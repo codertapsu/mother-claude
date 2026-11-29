@@ -201,6 +201,14 @@ const TOPICS: HelpTopicSource[] = [
             text: 'Push notifications for this device, the events that notify you, and in-app alerts.',
           },
           {
+            term: 'Usage limits',
+            text: 'Pause sessions near a plan limit, and resume them after it resets.',
+          },
+          {
+            term: 'Sessions working together',
+            text: 'Let sessions read, message, ask and start each other without asking, and the permissions you kept for it.',
+          },
+          {
             term: 'Appearance',
             text: 'The language, the theme (**Dark**, **Light** or **System**), the accent colour and the background.',
           },
@@ -937,6 +945,7 @@ const TOPICS: HelpTopicSource[] = [
       'permissions',
       'allow for',
       'always allow',
+      'sessions without asking',
       'remember',
       'rules',
       'patterns',
@@ -984,7 +993,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Anyone who may answer a request may remember it **In this session**.',
           'A project, or everywhere, needs the desktop app or a phone allowed dangerous actions (**Phone & devices**). Elsewhere those choices are greyed out and say where to answer instead.',
-          'Dangerous actions always ask: their card says **Can’t be remembered** and offers **Allow once** only.',
+          'Dangerous actions always ask: their card says **Can’t be remembered** and offers **Allow once** only. The one exception is a message to a session that runs without permission prompts: the desktop app, or a device allowed dangerous actions, may remember it, and the permission says so (**Also sessions without permission prompts**).',
         ],
       },
       {
@@ -1102,11 +1111,16 @@ const TOPICS: HelpTopicSource[] = [
         heading: 'Approve it, or allow it from now on',
         points: [
           'Reading, messaging, asking and starting each show a card on the session that asks: which session, where, and the message.',
-          'Press **Allow once**, or **Allow for…** and choose **From this session**, **From …** for its project, or **From every session on this Mac** (**From every session on this PC**). A project or every session needs the desktop app or a device allowed dangerous actions.',
-          'A message to a session that runs without permission prompts (**Bypass permissions**) is marked **dangerous**: only the desktop app or a device allowed dangerous actions can allow it, and it is never remembered.',
-          'What you allowed is on **Permissions**, as **Talking to other sessions**.',
+          'Press **Allow once**, or **Allow for…** and choose **With … only** for these two sessions, both ways, **From this session**, **From …** for its project, or **From every session on this Mac** (**From every session on this PC**). A project or every session needs the desktop app or a device allowed dangerous actions.',
+          'To never be asked, turn on **Let sessions talk to each other without asking** in **Settings › Sessions working together**. It stays on until you turn it off there.',
+          'A message to a session that runs without permission prompts (**Bypass permissions**) is marked **dangerous**: only the desktop app or a device allowed dangerous actions can allow it. Remembering it covers such sessions too, and says so: **Also sessions without permission prompts**. In Settings, that is **Also sessions that run without permission prompts**.',
+          'When Claude Code asks first whether a session may use these tools, the same permission answers that too: one card at most.',
+          'What you allowed is on **Permissions**, as **Talking to other sessions**, and in **Settings › Sessions working together**, where **Remove** takes one back.',
         ],
-        links: [{ label: 'Open Permissions', path: '/permissions' }],
+        links: [
+          { label: 'Open Permissions', path: '/permissions' },
+          { label: 'Open Settings', path: '/settings' },
+        ],
       },
       {
         heading: 'On your other computers',

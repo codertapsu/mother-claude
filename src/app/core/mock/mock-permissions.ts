@@ -1,11 +1,14 @@
 // Dev-only: permissions — what Claude may do without asking you — for
-// `?mock=1`: `GET/PATCH /api/permissions`, `PATCH/DELETE
+// `?mock=1`: `GET/PATCH/POST /api/permissions`, `PATCH/DELETE
 // /api/permissions/{id}`, `remember` on an answer, and the requests a
 // permission allows without asking. Mirrors the server's rules: a project
-// or the whole computer needs the dangerous right (here: the desktop), and
-// a pattern that can't be kept is a `422 invalid_pattern`. Three are there
-// to start with, and with `?mockmachines=1` the standing grant of runs on
-// DESKTOP-PC, as it became one. Never bundled in production builds.
+// or the whole computer needs the dangerous right (here: the desktop), as
+// does talking to sessions that run without permission prompts (`ungated`),
+// and a pattern that can't be kept is a `422 invalid_pattern`. Talking to
+// other sessions takes one pattern only: the other session of a permission
+// between two (both ways). Three are there to start with, and with
+// `?mockmachines=1` the standing grant of runs on DESKTOP-PC, as it became
+// one. Never bundled in production builds.
 
 import { GrantOffer, GrantScope, PatternKind, PendingItem, ServerFrame } from '../models';
 import {
@@ -62,6 +65,8 @@ function patternProblem(kind: PatternKind, p: string): string {
       return /^(\*\.)?([a-z0-9-]+\.)*[a-z0-9-]+$/i.test(p)
         ? ''
         : `“${p}” isn’t a site: use one such as docs.rs or *.github.com.`;
+    case 'session':
+      return /^[\w-]{1,64}$/.test(p) ? '' : 'Name the other session by its id.';
   }
 }
 
@@ -114,9 +119,30 @@ function matches(kind: PatternKind | undefined, p: string, subject: string): boo
   }
 }
 
+/** A session card's input: who it talks to (none: a start). */
+function talksTo(item: PendingItem): string {
+  const input = (item.input ?? {}) as Record<string, unknown>;
+  return typeof input['session'] === 'string' ? input['session'] : '';
+}
+
 /** The rule allows the request without asking. */
 function covers(r: PermissionRule, g: GrantOffer, item: PendingItem): boolean {
   if (r.kind !== g.kind) return false;
+  if (r.kind === 'sessions') {
+    // A session without permission prompts: only a permission saying so.
+    if (item.dangerous && !r.ungated) return false;
+    if (r.patterns.length) {
+      // Between two sessions, both ways.
+      const to = talksTo(item);
+      return (
+        !!to &&
+        ((r.session === g.session && r.patterns.includes(to)) ||
+          (r.patterns.includes(g.session) && to === r.session))
+      );
+    }
+    if (r.scope === 'session') return r.session === g.session;
+    return r.scope !== 'project' || r.project === g.project;
+  }
   if (r.kind === 'tool' ? r.tool !== g.tool : r.machine !== g.machine) return false;
   if (r.scope === 'session' && r.session !== g.session) return false;
   if (r.scope === 'project' && r.project !== g.project) return false;
@@ -144,6 +170,11 @@ function sameTarget(r: PermissionRule, g: GrantOffer, scope: GrantScope): boolea
     (scope !== 'session' || r.session === g.session) &&
     (scope !== 'project' || r.project === g.project)
   );
+}
+
+/** The ids of a permission between two sessions, in order. */
+function between(r: PermissionRule): string {
+  return [...r.patterns, r.session ?? ''].sort().join(' ');
 }
 
 function seed(now: number, machines: boolean): PermissionRule[] {
@@ -235,6 +266,7 @@ export class MockPermissions {
   route(path: string, method: string, body: unknown): Response | null {
     if (path === '/permissions') {
       if (method === 'GET') return json(this.view());
+      if (method === 'POST') return this.create(body);
       if (method !== 'PATCH') return null;
       const paused = (body as { paused?: unknown } | null)?.paused;
       if (typeof paused !== 'boolean') {
@@ -268,6 +300,7 @@ export class MockPermissions {
     if (scope === 'project' && !g.project) {
       return err(422, 'no_project', 'This session has no project folder.');
     }
+    if (g.kind === 'sessions') return this.rememberTalk(g, scope, c.patterns);
     const patterns = this.readPatterns(g.patterns, c.patterns);
     if (patterns instanceof Response) return patterns;
     if (scope !== 'session' && !this.host.desktop) return this.refused();
@@ -306,10 +339,12 @@ export class MockPermissions {
   }
 
   /** The permission that allows `item` without asking (none while they
-   * are paused, or for a dangerous request). */
+   * are paused, or for a dangerous request — but talking to a session
+   * without permission prompts, which a permission saying so covers). */
   covering(item: PendingItem): PermissionRule | undefined {
     const g = item.grant;
-    if (this.paused || item.dangerous || !g || g.blocked) return undefined;
+    if (this.paused || !g || g.blocked) return undefined;
+    if (item.dangerous && !(g.kind === 'sessions' && g.ungated)) return undefined;
     return this.rules.find((r) => covers(r, g, item));
   }
 
@@ -323,6 +358,19 @@ export class MockPermissions {
   /** A permission in a few words, as the server names it in
    * `pendingResolved` ("Bash commands like npm test in api-server"). */
   describe(r: PermissionRule): string {
+    if (r.kind === 'sessions') {
+      const even = r.ungated ? ', even without permission prompts' : '';
+      if (r.patterns.length) {
+        return `talking between ${r.sessionName ?? 'this session'} and ${r.withName ?? 'another session'}${even}`;
+      }
+      const from =
+        r.scope === 'session'
+          ? 'this session'
+          : r.scope === 'project'
+            ? (r.projectName ?? 'its project')
+            : 'any session here';
+      return `talking to other sessions from ${from}${even}`;
+    }
     const where =
       r.scope === 'session'
         ? `in ${r.sessionName ?? 'its session'}`
@@ -370,6 +418,94 @@ export class MockPermissions {
     );
   }
 
+  /** `remember` on a card about talking to another session: for a scope,
+   * or with the session it talks to only (`patterns: [its id]`), saying so
+   * when sessions without permission prompts are in it. */
+  private rememberTalk(g: GrantOffer, scope: GrantScope, raw: unknown): PermissionRule | Response {
+    const patterns = Array.isArray(raw) ? cleanPatterns(raw as string[]) : [];
+    const pair = patterns.length > 0;
+    if (pair && (!g.with || patterns.length !== 1 || patterns[0] !== g.with.id)) {
+      return invalid('This card can only remember talking with the session it names.');
+    }
+    if (pair && scope !== 'session') {
+      return invalid('Talking with one session is remembered for this session only.');
+    }
+    const ungated = pair ? !!g.with?.ungated : !!g.ungated;
+    if ((scope !== 'session' || ungated) && !this.host.desktop) return this.refused();
+    const rule: PermissionRule = {
+      id: `pr_${(0xb00 + ++this.made).toString(16).padStart(12, '0')}`,
+      kind: 'sessions',
+      patterns,
+      patternKind: 'session',
+      scope,
+      ...(scope === 'session'
+        ? { session: g.session, ...(g.sessionName ? { sessionName: g.sessionName } : {}) }
+        : {}),
+      ...(scope !== 'computer' && g.project
+        ? { project: g.project, ...(g.projectName ? { projectName: g.projectName } : {}) }
+        : {}),
+      ...(ungated ? { ungated: true } : {}),
+      ...(pair && g.with ? { withName: g.with.name } : {}),
+      createdAt: Date.now(),
+      createdBy: this.host.who,
+      uses: 0,
+    };
+    const same = this.rules.find(
+      (r) =>
+        r.kind === 'sessions' &&
+        (pair
+          ? r.patterns.length > 0 && between(r) === between(rule)
+          : !r.patterns.length &&
+            r.scope === scope &&
+            (scope !== 'session' || r.session === g.session) &&
+            (scope !== 'project' || r.project === g.project)),
+    );
+    if (same) {
+      if (ungated) same.ungated = true;
+      this.changed();
+      return same;
+    }
+    this.rules.push(rule);
+    this.changed();
+    return rule;
+  }
+
+  /** `POST /permissions {kind: 'sessions', scope: 'computer', ungated?}`:
+   * every session here may talk to the others (the desktop only). */
+  private create(body: unknown): Response {
+    const b = (body ?? {}) as { kind?: unknown; scope?: unknown; ungated?: unknown };
+    if (b.kind !== 'sessions' || b.scope !== 'computer') {
+      return err(
+        422,
+        'invalid_permission',
+        'Only talking to other sessions, from every session here, is allowed this way.',
+      );
+    }
+    if (!this.host.desktop) return this.refused();
+    const ungated = b.ungated === true;
+    let rule = this.rules.find(
+      (r) => r.kind === 'sessions' && r.scope === 'computer' && !r.patterns.length,
+    );
+    if (rule) {
+      if (ungated) rule.ungated = true;
+    } else {
+      rule = {
+        id: `pr_${(0xb00 + ++this.made).toString(16).padStart(12, '0')}`,
+        kind: 'sessions',
+        patterns: [],
+        patternKind: 'session',
+        scope: 'computer',
+        ...(ungated ? { ungated: true } : {}),
+        createdAt: Date.now(),
+        createdBy: this.host.who,
+        uses: 0,
+      };
+      this.rules.push(rule);
+    }
+    this.changed();
+    return json({ ...rule, patterns: [...rule.patterns] }, 201);
+  }
+
   /** The patterns asked for (none: any), or why they can't be kept. */
   private readPatterns(kind: PatternKind | undefined, raw: unknown): string[] | Response {
     if (raw === undefined || raw === null) return [];
@@ -388,9 +524,22 @@ export class MockPermissions {
     return list;
   }
 
-  /** `PATCH /permissions/{id}`: its patterns (`[]`: any) or its scope. */
+  /** `PATCH /permissions/{id}`: its patterns (`[]`: any), its scope, or
+   * — talking to sessions — whether sessions without permission prompts are
+   * in it. */
   private patch(rule: PermissionRule, body: unknown): Response {
-    const b = (body ?? {}) as { patterns?: unknown; scope?: unknown };
+    const b = (body ?? {}) as { patterns?: unknown; scope?: unknown; ungated?: unknown };
+    if (b.ungated !== undefined) {
+      if (typeof b.ungated !== 'boolean') {
+        return err(400, 'invalid_request', 'ungated must be true or false.');
+      }
+      if (b.ungated && rule.kind !== 'sessions') {
+        return invalid(
+          'Only talking to other sessions can include sessions without permission prompts.',
+        );
+      }
+      if (b.ungated && !rule.ungated && !this.host.desktop) return this.refused();
+    }
     let scope = rule.scope;
     if (b.scope !== undefined) {
       const s = SCOPES.find((x) => x === b.scope);
@@ -416,6 +565,10 @@ export class MockPermissions {
     if (widens && scope !== 'session' && !this.host.desktop) return this.refused();
     rule.scope = scope;
     rule.patterns = patterns;
+    if (typeof b.ungated === 'boolean') {
+      if (b.ungated) rule.ungated = true;
+      else delete rule.ungated;
+    }
     this.changed();
     return json({ ...rule, patterns: [...rule.patterns] });
   }

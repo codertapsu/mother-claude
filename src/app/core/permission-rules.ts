@@ -2,9 +2,13 @@
 // Each one is an answer you remembered on a card (*Allow for…*): a tool in a
 // session, in a project or everywhere on this computer; a command or a task
 // a session sends to another computer; a session talking to other sessions
-// (reading, messaging, asking, starting them). Anything else, and anything
-// dangerous, still asks. The words for them live here, shared by the card,
-// the Permissions page and its sheet.
+// (reading, messaging, asking, starting them) — from a session, a project,
+// every session here (also Settings › Sessions working together), or
+// between two sessions, both ways. Anything else, and anything dangerous,
+// still asks — but talking to sessions that run without permission prompts,
+// which a permission that says so (`ungated`) covers. The words for them
+// live here, shared by the card, the Permissions page, its sheet and
+// Settings.
 
 import { computerNoun, tr } from './i18n/i18n';
 import type { GrantKind, GrantOffer, GrantScope, PatternKind } from './models';
@@ -27,6 +31,11 @@ export interface PermissionRule {
   /** A run's or a task's: the computer it runs on. */
   machine?: string;
   machineName?: string;
+  /** Talking to other sessions: also sessions that run without permission
+   * prompts (dangerous). */
+  ungated?: boolean;
+  /** Between two sessions: the other one's name (its id is the pattern). */
+  withName?: string;
   /** Epoch ms. */
   createdAt: number;
   /** Who saved it ("Mac", a device's name). */
@@ -47,6 +56,17 @@ export interface PermissionsView {
 export interface PermissionRulePatch {
   patterns?: string[];
   scope?: GrantScope;
+  /** Talking to other sessions: also sessions that run without permission
+   * prompts (saying so needs the dangerous right). */
+  ungated?: boolean;
+}
+
+/** `POST /api/permissions`: every session here may talk to the others
+ * without asking — the one permission made without a card. */
+export interface SessionsEverywhere {
+  kind: 'sessions';
+  scope: 'computer';
+  ungated?: boolean;
 }
 
 /** `{t:'permissions'}`: they changed — refetch. */
@@ -90,7 +110,7 @@ const oneOf = <T extends string>(v: unknown, list: readonly T[]): T | undefined 
   list.includes(v as T) ? (v as T) : undefined;
 
 const KINDS: readonly GrantKind[] = ['tool', 'run', 'task', 'sessions'];
-const PATTERN_KINDS: readonly PatternKind[] = ['command', 'path', 'domain'];
+const PATTERN_KINDS: readonly PatternKind[] = ['command', 'path', 'domain', 'session'];
 
 /** One rule as the server sent it, read field by field (null: not one). */
 export function normalizeRule(v: unknown): PermissionRule | null {
@@ -121,10 +141,12 @@ export function normalizeRule(v: unknown): PermissionRule | null {
     'projectName',
     'machine',
     'machineName',
+    'withName',
   ] as const) {
     const s = str(o[key]);
     if (s) rule[key] = s;
   }
+  if (o['ungated'] === true) rule.ungated = true;
   const usedAt = num(o['usedAt']);
   if (usedAt) rule.usedAt = usedAt;
   return rule;
@@ -240,9 +262,39 @@ export function matchingOf(t: GrantTarget & { patternKind?: PatternKind }): stri
   }
 }
 
-/** What a rule allows, before its patterns (shown as chips). */
+/** A permission between two sessions (its session and the one its pattern
+ * names, both ways). */
+export function isBetween(r: Pick<PermissionRule, 'kind' | 'patterns'>): boolean {
+  return r.kind === 'sessions' && r.patterns.length > 0;
+}
+
+/** The other session of a permission between two, by name. */
+export function betweenName(r: Pick<PermissionRule, 'patterns' | 'withName'>): string {
+  return r.withName || (r.patterns[0] ?? '').slice(0, 8);
+}
+
+/** Every session here may talk to the others (Settings › Sessions working
+ * together): the computer's permission for talking to sessions. */
+export function isSessionsEverywhere(r: PermissionRule): boolean {
+  return r.kind === 'sessions' && r.scope === 'computer' && !r.patterns.length;
+}
+
+/** What a rule allows, before its patterns (shown as chips; a permission
+ * between two sessions shows none: its words name the other one). */
 export function ruleAction(r: PermissionRule): string {
+  if (isBetween(r)) return tr('Talking with “{name}”, both ways', { name: betweenName(r) });
   return r.patterns.length ? matchingOf(r) : anyOf(r);
+}
+
+/** The patterns a rule shows as chips. */
+export function shownPatterns(r: PermissionRule): string[] {
+  return isBetween(r) ? [] : r.patterns;
+}
+
+/** What remembering covers beyond the rest: sessions that run without
+ * permission prompts. */
+export function ungatedText(): string {
+  return tr('Includes sessions that run without permission prompts.');
 }
 
 /** The heading over the pattern rows. */
@@ -326,9 +378,15 @@ export function scopeLabel(kind: GrantKind, scope: GrantScope, names: ScopeNames
 
 /** A one-tap choice of *Allow for…*: its label, and all it covers. */
 export interface QuickChoice {
+  /** Unique among the choices (two may share a scope). */
+  key: string;
   scope: GrantScope;
+  /** Talking with one session: its id. */
+  patterns?: string[];
   label: string;
   hint: string;
+  /** It covers sessions that run without permission prompts: dangerous. */
+  ungated?: boolean;
 }
 
 /** The one-tap choices an offer has, narrowest first (no project: none
@@ -337,80 +395,112 @@ export interface QuickChoice {
  * MacBook — "Commands from this session", "Commands from shop", "Every
  * command on MacBook". */
 export function quickChoices(offer: GrantOffer, host: string | null = null): QuickChoice[] {
+  const scopes = SCOPES.filter((s) => s !== 'project' || !!offer.project);
+  const choices = scopes.map((scope) => ({ key: scope, ...scopeChoice(offer, scope, host) }));
+  if (offer.kind !== 'sessions') return choices;
+  // Talking to sessions: *with this session only* first (both ways), and
+  // what each covers when sessions without permission prompts are in it.
+  const ungated = (c: QuickChoice, yes: boolean): QuickChoice =>
+    yes ? { ...c, ungated: true, hint: `${c.hint} ${ungatedText()}` } : c;
+  const out = choices.map((c) => ungated(c, !!offer.ungated));
+  const w = offer.with;
+  if (w) {
+    out.unshift(
+      ungated(
+        {
+          key: 'with',
+          scope: 'session',
+          patterns: [w.id],
+          label: tr('With “{name}” only', { name: w.name }),
+          hint: tr(
+            'This session and “{name}” may read, message and ask each other without asking.',
+            { name: w.name },
+          ),
+        },
+        !!w.ungated,
+      ),
+    );
+  }
+  return out;
+}
+
+/** One scope's choice (no key yet). */
+function scopeChoice(
+  offer: GrantOffer,
+  scope: GrantScope,
+  host: string | null,
+): Omit<QuickChoice, 'key'> {
   const project = offer.projectName || tr('this project');
   const name = machineOf(offer);
-  const scopes = SCOPES.filter((s) => s !== 'project' || !!offer.project);
-  return scopes.map((scope) => {
-    switch (offer.kind) {
-      case 'run':
-        return {
-          scope,
-          label:
-            scope === 'session'
-              ? tr('Commands from this session')
-              : scope === 'project'
-                ? tr('Commands from {project}', { project })
-                : tr('Every command on {name}', { name }),
-          hint:
-            scope === 'session'
-              ? tr('Any command this session runs on {name}.', { name })
-              : scope === 'project'
-                ? tr('Any command a session of {project} runs on {name}.', { project, name })
-                : tr('From every session, in every project.'),
-        };
-      case 'sessions':
-        return {
-          scope,
-          label: scopeLabel('sessions', scope, { project, host }),
-          hint:
-            scope === 'session'
-              ? tr('This session may read, message, ask and start other sessions without asking.')
-              : scope === 'project'
-                ? tr(
-                    'Every session of {project} may read, message, ask and start other sessions without asking.',
-                    { project },
-                  )
-                : tr(
-                    'Every session on this {computer} may read, message, ask and start other sessions without asking.',
-                    { computer: computerNoun() },
-                  ),
-        };
-      case 'task':
-        return {
-          scope,
-          label:
-            scope === 'session'
-              ? tr('Tasks from this session')
-              : scope === 'project'
-                ? tr('Tasks from {project}', { project })
-                : tr('Every task handed to {name}', { name }),
-          hint:
-            scope === 'session'
-              ? tr('Any task this session hands to {name}.', { name })
-              : scope === 'project'
-                ? tr('Any task a session of {project} hands to {name}.', { project, name })
-                : tr('From every session, in every project.'),
-        };
-      default: {
-        const what = anyOf(offer);
-        return {
-          scope,
-          label: scopeLabel('tool', scope, { project, host }),
-          hint:
-            scope === 'session'
-              ? tr('{what}, in this session only.', { what })
-              : scope === 'project'
-                ? tr('{what}, in every session of {project}.', { what, project })
-                : host
-                  ? tr('{what}, in every project on {name}.', { what, name: host })
-                  : tr('{what}, in every project on this {computer}.', {
-                      what,
-                      computer: computerNoun(),
-                    }),
-        };
-      }
+  switch (offer.kind) {
+    case 'run':
+      return {
+        scope,
+        label:
+          scope === 'session'
+            ? tr('Commands from this session')
+            : scope === 'project'
+              ? tr('Commands from {project}', { project })
+              : tr('Every command on {name}', { name }),
+        hint:
+          scope === 'session'
+            ? tr('Any command this session runs on {name}.', { name })
+            : scope === 'project'
+              ? tr('Any command a session of {project} runs on {name}.', { project, name })
+              : tr('From every session, in every project.'),
+      };
+    case 'sessions':
+      return {
+        scope,
+        label: scopeLabel('sessions', scope, { project, host }),
+        hint:
+          scope === 'session'
+            ? tr('This session may read, message, ask and start other sessions without asking.')
+            : scope === 'project'
+              ? tr(
+                  'Every session of {project} may read, message, ask and start other sessions without asking.',
+                  { project },
+                )
+              : tr(
+                  'Every session on this {computer} may read, message, ask and start other sessions without asking.',
+                  { computer: computerNoun() },
+                ),
+      };
+    case 'task':
+      return {
+        scope,
+        label:
+          scope === 'session'
+            ? tr('Tasks from this session')
+            : scope === 'project'
+              ? tr('Tasks from {project}', { project })
+              : tr('Every task handed to {name}', { name }),
+        hint:
+          scope === 'session'
+            ? tr('Any task this session hands to {name}.', { name })
+            : scope === 'project'
+              ? tr('Any task a session of {project} hands to {name}.', { project, name })
+              : tr('From every session, in every project.'),
+      };
+    default: {
+      const what = anyOf(offer);
+      return {
+        scope,
+        label: scopeLabel('tool', scope, { project, host }),
+        hint:
+          scope === 'session'
+            ? tr('{what}, in this session only.', { what })
+            : scope === 'project'
+              ? tr('{what}, in every session of {project}.', { what, project })
+              : host
+                ? tr('{what}, in every project on {name}.', { what, name: host })
+                : tr('{what}, in every project on this {computer}.', {
+                    what,
+                    computer: computerNoun(),
+                  }),
+      };
     }
-  });
+  }
 }
 
 /** What the card says once the answer is allowed and remembered. */
@@ -420,13 +510,18 @@ export function rememberedText(
   patterns: readonly string[] = [],
   host: string | null = null,
 ): string {
+  if (offer.kind === 'sessions' && patterns.length && offer.with) {
+    return tr('Allowed and remembered: {where}', {
+      where: tr('With “{name}” only', { name: offer.with.name }),
+    });
+  }
   if (patterns.length) {
     return tr('Allowed and remembered: {where}, matching {patterns}', {
       where: scopeLabel(offer.kind, scope, { project: offer.projectName, host }),
       patterns: patterns.join(', '),
     });
   }
-  const choice = quickChoices(offer, host).find((c) => c.scope === scope);
+  const choice = quickChoices(offer, host).find((c) => c.scope === scope && !c.patterns);
   return tr('Allowed and remembered: {where}', {
     where: choice?.label ?? scopeLabel(offer.kind, scope, { project: offer.projectName, host }),
   });

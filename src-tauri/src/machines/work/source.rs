@@ -333,6 +333,7 @@ async fn approve(
         blocked: dangerous
             .is_some()
             .then(|| "Dangerous commands always ask: this one can't be remembered.".to_string()),
+        ..Default::default()
     };
     let folder_there = if cwd.is_empty() {
         there.checkout.clone()
@@ -514,6 +515,7 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
             project: Some(&project),
             machine: Some(&peer.id),
             subject: Some(&command),
+            ..Default::default()
         })
     } else {
         None

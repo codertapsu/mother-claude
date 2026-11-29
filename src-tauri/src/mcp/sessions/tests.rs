@@ -307,6 +307,7 @@ fn send_card<'a>(m: &'a Me, t: &'a Target, dangerous: Option<String>) -> Card<'a
         message: Some("ship the docs"),
         last: None,
         dangerous,
+        caller_unprompted: false,
     }
 }
 
@@ -336,6 +337,21 @@ fn the_card_names_the_action_and_offers_talking_to_sessions() {
     assert_eq!(offer.session, ME);
     assert_eq!(offer.project.as_deref(), Some("/tmp/proj"));
     assert!(offer.blocked.is_none() && offer.machine.is_none() && offer.patterns.is_none());
+    assert!(!offer.ungated);
+    // *These two sessions*: one on this computer.
+    let with = offer.with.unwrap();
+    assert_eq!(
+        (with.id.as_str(), with.name.as_str()),
+        (OTHER, "Video dubbing")
+    );
+    assert!(!with.ungated);
+
+    // The caller runs without permission prompts: what comes back is
+    // dangerous, so *these two* says so.
+    let mut c = send_card(&m, &t, None);
+    c.caller_unprompted = true;
+    let offer = approve::item(&c).grant.unwrap();
+    assert!(!offer.ungated && offer.with.unwrap().ungated);
 
     let there = target(OTHER, peer(), true, 0);
     let item = approve::item(&send_card(&m, &there, Some("it bypasses".into())));
@@ -345,7 +361,10 @@ fn the_card_names_the_action_and_offers_talking_to_sessions() {
     );
     assert!(item.dangerous);
     assert_eq!(item.dangerous_reason.as_deref(), Some("it bypasses"));
-    assert!(item.grant.unwrap().blocked.is_some(), "never remembered");
+    let offer = item.grant.unwrap();
+    assert!(offer.blocked.is_none(), "remembered, saying so");
+    assert!(offer.ungated);
+    assert!(offer.with.is_none(), "another computer's session");
 }
 
 async fn waiting_card(st: &crate::state::AppState) -> crate::claude::model::PendingItem {
@@ -513,4 +532,194 @@ async fn tools_need_to_know_who_calls_them() {
     let out = r.call("session_list", ctx, json!({})).await.unwrap();
     assert!(!out.is_error, "{out:?}");
     assert!(out.structured_content.unwrap()["sessions"].is_array());
+}
+
+fn remember(scope: RuleScope, patterns: &[&str]) -> Decision {
+    Decision {
+        remember: Some(Remember {
+            scope,
+            patterns: patterns.iter().map(|p| p.to_string()).collect(),
+        }),
+        ..Decision::allow()
+    }
+}
+
+fn phone() -> ClientContext {
+    let mut c = ClientContext::unknown();
+    c.principal = Principal::Device {
+        id: "d1".into(),
+        allow_dangerous: false,
+    };
+    c
+}
+
+#[tokio::test]
+async fn a_card_for_a_session_without_prompts_is_remembered_saying_so() {
+    let st = state();
+    let m = me();
+    let t = target(OTHER, Place::Here, true, 0);
+    let bypass = || Some("“Video dubbing” runs without permission prompts".to_string());
+
+    // A plain permission does not cover it.
+    st.rules
+        .add(crate::pending::rules::sessions_everywhere(false, "Mac"));
+    let task = {
+        let (st, m, t) = (st.clone(), m.clone(), t.clone());
+        tokio::spawn(async move { approve::approve(&st, send_card(&m, &t, bypass())).await })
+    };
+    let card = waiting_card(&st).await;
+    assert!(card.dangerous);
+    let offer = card.grant.clone().unwrap();
+    assert!(offer.ungated && offer.blocked.is_none());
+    // Someone without the dangerous right can't keep it, even for this
+    // session; this computer can.
+    let refused = pending::respond(
+        &st,
+        ME,
+        &card.id,
+        remember(RuleScope::Session, &[]),
+        &phone(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(refused, pending::RespondError::Forbidden(_)),
+        "{refused:?}"
+    );
+    pending::respond(
+        &st,
+        ME,
+        &card.id,
+        remember(RuleScope::Session, &[]),
+        &desktop(),
+    )
+    .await
+    .unwrap();
+    let allowed = task.await.unwrap().unwrap();
+    assert!(allowed.dangerous, "allowed with the dangerous right");
+    let kept = st
+        .rules
+        .list()
+        .0
+        .into_iter()
+        .find(|r| r.scope == RuleScope::Session)
+        .unwrap();
+    assert!(kept.ungated);
+
+    // The next one asks nothing, and its delivery carries that right.
+    let allowed = approve::approve(&st, send_card(&m, &t, bypass()))
+        .await
+        .unwrap();
+    assert_eq!(allowed.rule.as_deref(), Some(kept.id.as_str()));
+    assert!(allowed.dangerous);
+    assert!(allowed
+        .by
+        .unwrap()
+        .contains("even to sessions without permission prompts"));
+    assert!(st.pending.list(ME).is_empty());
+}
+
+#[tokio::test]
+async fn these_two_sessions_talk_both_ways_without_asking() {
+    let st = state();
+    let m = me();
+    let t = target(OTHER, Place::Here, true, 0);
+    let task = {
+        let (st, m, t) = (st.clone(), m.clone(), t.clone());
+        tokio::spawn(async move { approve::approve(&st, send_card(&m, &t, None)).await })
+    };
+    let card = waiting_card(&st).await;
+    pending::respond(
+        &st,
+        ME,
+        &card.id,
+        remember(RuleScope::Session, &[OTHER]),
+        &phone(),
+    )
+    .await
+    .unwrap();
+    assert!(task.await.unwrap().is_ok());
+    let (rules, _) = st.rules.list();
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0].patterns, [OTHER]);
+    assert_eq!(rules[0].with_name, "Video dubbing");
+
+    // The other one reads this one back: no card.
+    let other = Me {
+        session: OTHER.into(),
+        name: "Video dubbing".into(),
+        project: Some("/tmp/video".into()),
+        project_name: Some("video".into()),
+        computer: "Studio Mac".into(),
+    };
+    let mine = Target {
+        id: ME.into(),
+        name: "Docs writer".into(),
+        ..target(ME, Place::Here, true, 0)
+    };
+    let read = Card {
+        action: Action::Read,
+        last: Some(10),
+        message: None,
+        ..send_card(&other, &mine, None)
+    };
+    let allowed = approve::approve(&st, read).await.unwrap();
+    assert_eq!(allowed.rule.as_deref(), Some(rules[0].id.as_str()));
+    assert_eq!(
+        allowed.by.as_deref(),
+        Some("your permission (talking between “Docs writer” and “Video dubbing”)")
+    );
+
+    // A third session still asks.
+    let third = target(THIRD, Place::Here, true, 0);
+    let task = {
+        let (st, m) = (st.clone(), m.clone());
+        tokio::spawn(async move { approve::approve(&st, send_card(&m, &third, None)).await })
+    };
+    let card = waiting_card(&st).await;
+    assert_eq!(card.input.as_ref().unwrap()["session"], THIRD);
+    pending::respond(&st, ME, &card.id, Decision::deny(None), &desktop())
+        .await
+        .unwrap();
+    assert!(task.await.unwrap().is_err());
+
+    // These two, when one runs without permission prompts: only with the
+    // dangerous right, saying so.
+    let task = {
+        let (st, m) = (st.clone(), m.clone());
+        let t = target(THIRD, Place::Here, true, 0);
+        tokio::spawn(async move {
+            let mut c = send_card(&m, &t, None);
+            c.caller_unprompted = true;
+            approve::approve(&st, c).await
+        })
+    };
+    let card = waiting_card(&st).await;
+    assert!(!card.dangerous);
+    let refused = pending::respond(
+        &st,
+        ME,
+        &card.id,
+        remember(RuleScope::Session, &[THIRD]),
+        &phone(),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(refused, pending::RespondError::Forbidden(_)));
+    pending::respond(
+        &st,
+        ME,
+        &card.id,
+        remember(RuleScope::Session, &[THIRD]),
+        &desktop(),
+    )
+    .await
+    .unwrap();
+    assert!(task.await.unwrap().is_ok());
+    assert!(st
+        .rules
+        .list()
+        .0
+        .iter()
+        .any(|r| r.patterns == [THIRD] && r.ungated));
 }

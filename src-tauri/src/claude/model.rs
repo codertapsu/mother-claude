@@ -776,6 +776,9 @@ pub enum PatternKind {
     Path,
     /// Sites (`docs.rs`, `*.github.com`).
     Domain,
+    /// Sessions, by id: talking to other sessions between this one and
+    /// those, both ways.
+    Session,
 }
 
 /// Where a rule applies.
@@ -823,6 +826,28 @@ pub struct GrantOffer {
     /// Why nothing can be remembered (a dangerous action): only *Allow once*.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
+    /// `kind: sessions`, on a card that is dangerous because the session it
+    /// talks to runs without permission prompts: what it remembers covers
+    /// those sessions too, so every choice needs the dangerous right.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ungated: bool,
+    /// `kind: sessions`: the session the card talks to, on this computer —
+    /// offered as *with this session only* (both ways).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub with: Option<TalkWith>,
+}
+
+/// The other session of a permission between two sessions
+/// (`GrantOffer::with`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TalkWith {
+    pub id: String,
+    pub name: String,
+    /// One of the two runs without permission prompts: remembering it
+    /// covers that, and needs the dangerous right.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ungated: bool,
 }
 
 /// Quick answers offered on a list card (single single-select question with

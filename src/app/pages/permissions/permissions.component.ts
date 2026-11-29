@@ -19,6 +19,7 @@ import {
   familyOf,
   ruleAction,
   scopeLabel,
+  shownPatterns,
 } from '../../core/permission-rules';
 import { PermissionRulesService } from '../../core/permission-rules.service';
 import { NoticeService } from '../../core/notice.service';
@@ -232,8 +233,14 @@ function scopeGroups(rules: PermissionRule[]): ScopeGroup[] {
                       <span class="action">{{ action(r) }}</span>
                       <!-- A space between the words and each chip, for whoever
                            reads the text (the flex gap only shows it). -->
-                      @for (p of r.patterns; track p) {
+                      @for (p of shown(r); track p) {
                         {{ ' ' }}<code class="pat">{{ p }}</code>
+                      }
+                      @if (r.ungated) {
+                        {{ ' '
+                        }}<span class="badge ungated">{{
+                          'Also sessions without permission prompts' | t
+                        }}</span>
                       }
                     </div>
                     <span class="muted small meta">{{ meta(r) }}</span>
@@ -370,6 +377,11 @@ function scopeGroups(rules: PermissionRule[]): ScopeGroup[] {
       .action {
         overflow-wrap: anywhere;
       }
+      .ungated {
+        color: var(--amber);
+        border-color: var(--amber-border);
+        background: var(--amber-soft);
+      }
       .pat {
         font-size: 0.78rem;
         padding: 0.05rem 0.45rem;
@@ -462,9 +474,16 @@ export class PermissionsComponent {
     return ruleAction(r);
   }
 
+  /** Its patterns as chips (a permission between two sessions names the
+   * other one in its words instead). */
+  protected shown(r: PermissionRule): string[] {
+    return shownPatterns(r);
+  }
+
   /** What it allows, its patterns too (a button's name). */
   protected label(r: PermissionRule): string {
-    return r.patterns.length ? `${ruleAction(r)} ${r.patterns.join(', ')}` : ruleAction(r);
+    const p = shownPatterns(r);
+    return p.length ? `${ruleAction(r)} ${p.join(', ')}` : ruleAction(r);
   }
 
   /** How often it was used and when last; who added it, when. */

@@ -207,6 +207,7 @@ async fn approve(
                 "A task that would run without asking always asks: this one can't be remembered."
                     .to_string()
             }),
+            ..Default::default()
         }),
         ..Default::default()
     };
@@ -363,6 +364,7 @@ pub async fn hand_over(state: &AppState, caller: &Caller, ask: Ask) -> Result<St
             project: Some(&top),
             machine: Some(&peer.id),
             subject: None,
+            ..Default::default()
         })
     };
     let approved_by = match covered {

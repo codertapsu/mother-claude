@@ -2,12 +2,22 @@
 //! ("talking to other sessions", `pending::rules`), else a card on the
 //! calling session (`PendingSource::Session`) — and the audit line each
 //! read, send, ask and start leaves.
+//!
+//! A card offers to remember the answer for this session, its project or
+//! every session here, and — when it talks to a session on this computer —
+//! for *these two sessions*, both ways. A card that is dangerous because the
+//! session it talks to runs without permission prompts can be remembered
+//! too, by someone with the dangerous right: the permission then says it
+//! covers such sessions (`ungated`), and only such a permission covers
+//! them; the delivery it allows carries that right, as an approval does.
 
 use serde_json::{json, Value};
 
 use super::target::{Me, Target};
 use super::APPROVAL_TIMEOUT;
-use crate::claude::model::{GrantOffer, PendingItem, PendingKind, PendingSource, RuleKind};
+use crate::claude::model::{
+    GrantOffer, PendingItem, PendingKind, PendingSource, RuleKind, TalkWith,
+};
 use crate::mcp::ToolError;
 use crate::pending::{self, rules, WaitEnd};
 use crate::server::devices::audit::AuditEntry;
@@ -63,6 +73,10 @@ pub(crate) struct Card<'a> {
     pub last: Option<usize>,
     /// Why it is dangerous (the target runs without permission prompts).
     pub dangerous: Option<String>,
+    /// The calling session runs without permission prompts: what the other
+    /// session would say back to it is dangerous too (*these two sessions*
+    /// covers both ways).
+    pub caller_unprompted: bool,
 }
 
 /// Who agreed.
@@ -173,11 +187,17 @@ pub(crate) fn item(c: &Card) -> PendingItem {
             project_name: c.me.project_name.clone(),
             machine: None,
             machine_name: None,
-            blocked: c.dangerous.as_ref().map(|_| {
-                "Talking to a session that runs without permission prompts always asks: this \
-                 can't be remembered."
-                    .to_string()
-            }),
+            blocked: None,
+            ungated: c.dangerous.is_some(),
+            // These two, both ways: a session on this computer (the other
+            // way round is asked here too).
+            with: t
+                .filter(|t| t.place.is_here() && t.id != c.me.session)
+                .map(|t| TalkWith {
+                    id: t.id.clone(),
+                    name: t.name.clone(),
+                    ungated: c.dangerous.is_some() || c.caller_unprompted,
+                }),
         }),
         ..Default::default()
     }
@@ -194,23 +214,27 @@ pub(crate) fn strip_nulls(v: Value) -> Value {
 /// A permission covers it, else a person allows it on the card (or it is
 /// refused, unanswered or withdrawn).
 pub(crate) async fn approve(state: &AppState, c: Card<'_>) -> Result<Allowed, ToolError> {
-    if c.dangerous.is_none() {
-        let covered = state.rules.covering(&rules::Ask {
-            kind: RuleKind::Sessions,
-            tool: None,
-            session: &c.me.session,
-            folder: c.me.project.as_deref(),
-            project: c.me.project.as_deref(),
-            machine: None,
-            subject: None,
+    let dangerous = c.dangerous.is_some();
+    // A dangerous card (its target runs without permission prompts) is
+    // covered only by a permission that says so, saved with the dangerous
+    // right: the delivery then acts with that right.
+    let covered = state.rules.covering(&rules::Ask {
+        kind: RuleKind::Sessions,
+        tool: None,
+        session: &c.me.session,
+        folder: c.me.project.as_deref(),
+        project: c.me.project.as_deref(),
+        machine: None,
+        subject: c.target.map(|t| t.id.as_str()),
+        unprompted: dangerous,
+        any_target: false,
+    });
+    if let Some(rule) = covered {
+        return Ok(Allowed {
+            by: Some(format!("your permission ({})", rules::describe(&rule))),
+            rule: Some(rule.id),
+            dangerous,
         });
-        if let Some(rule) = covered {
-            return Ok(Allowed {
-                by: Some(format!("your permission ({})", rules::describe(&rule))),
-                rule: Some(rule.id),
-                dangerous: false,
-            });
-        }
     }
     let what = match c.action {
         Action::Read => "reading that session",
@@ -218,7 +242,6 @@ pub(crate) async fn approve(state: &AppState, c: Card<'_>) -> Result<Allowed, To
         Action::Ask => "this question",
         Action::Start => "starting that session",
     };
-    let dangerous = c.dangerous.is_some();
     let (guard, rx) = pending::raise(state, item(&c)).await;
     let id = guard.id().to_string();
     match pending::wait_end(rx, APPROVAL_TIMEOUT).await {

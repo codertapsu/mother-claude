@@ -8,12 +8,16 @@ import { resolutionText } from './pending.service';
 import {
   PermissionRule,
   cleanPatterns,
+  isBetween,
+  isSessionsEverywhere,
   needsDangerous,
   normalizePermissions,
+  normalizeRule,
   quickChoices,
   rememberedText,
   ruleAction,
   scopeLabel,
+  shownPatterns,
   wider,
 } from './permission-rules';
 import { PermissionRulesService } from './permission-rules.service';
@@ -120,7 +124,7 @@ describe('permission words (core/permission-rules.ts)', () => {
     );
   });
 
-  it('words talking to other sessions: who talks, never patterns', () => {
+  it('words talking to other sessions: who talks', () => {
     const talk: GrantOffer = {
       kind: 'sessions',
       session: 's1',
@@ -138,12 +142,76 @@ describe('permission words (core/permission-rules.ts)', () => {
     expect(quickChoices(talk, 'DESKTOP-PC')[2].label).toBe('From every session on DESKTOP-PC');
     const r = rule({ kind: 'sessions', tool: undefined, scope: 'computer' });
     expect(ruleAction(r)).toBe('Talking to other sessions');
-    expect(ruleAction({ ...r, patterns: ['x'] })).toBe('Talking to other sessions');
     expect(rememberedText(talk, 'session')).toBe('Allowed and remembered: From this session');
     expect(
       normalizePermissions({ rules: [{ id: 'pr_9', kind: 'sessions', scope: 'project' }] }).rules
         .length,
     ).toBe(1);
+  });
+
+  it('offers these two sessions, both ways, and says when sessions without prompts are in it', () => {
+    const talk: GrantOffer = {
+      kind: 'sessions',
+      session: 's1',
+      sessionName: 'docs',
+      project: '/Users/me/dev/shop',
+      projectName: 'shop',
+      with: { id: 's2', name: 'video' },
+    };
+    const choices = quickChoices(talk);
+    expect(choices.map((c) => c.key)).toEqual(['with', 'session', 'project', 'computer']);
+    expect(choices[0]).toEqual(
+      expect.objectContaining({
+        scope: 'session',
+        patterns: ['s2'],
+        label: 'With “video” only',
+        hint: 'This session and “video” may read, message and ask each other without asking.',
+      }),
+    );
+    expect(choices.some((c) => c.ungated)).toBe(false);
+    expect(rememberedText(talk, 'session', ['s2'])).toBe(
+      'Allowed and remembered: With “video” only',
+    );
+    expect(rememberedText(talk, 'session')).toBe('Allowed and remembered: From this session');
+
+    // A card dangerous because the other runs without permission prompts:
+    // every choice says so; *these two* when either does.
+    const dangerous = quickChoices({
+      ...talk,
+      ungated: true,
+      with: { ...talk.with!, ungated: true },
+    });
+    expect(dangerous.every((c) => c.ungated)).toBe(true);
+    expect(dangerous[1].hint).toBe(
+      'This session may read, message, ask and start other sessions without asking. Includes sessions that run without permission prompts.',
+    );
+    const back = quickChoices({ ...talk, with: { ...talk.with!, ungated: true } });
+    expect(back.map((c) => !!c.ungated)).toEqual([true, false, false, false]);
+
+    // As permissions: two sessions by name, no chips; everywhere is Settings'.
+    const between = normalizeRule({
+      id: 'pr_7',
+      kind: 'sessions',
+      scope: 'session',
+      session: 's1',
+      sessionName: 'docs',
+      patterns: ['s2'],
+      patternKind: 'session',
+      withName: 'video',
+      ungated: true,
+    })!;
+    expect(between.ungated).toBe(true);
+    expect(between.withName).toBe('video');
+    expect(isBetween(between)).toBe(true);
+    expect(ruleAction(between)).toBe('Talking with “video”, both ways');
+    expect(shownPatterns(between)).toEqual([]);
+    expect(isSessionsEverywhere(between)).toBe(false);
+    const everywhere = normalizeRule({ id: 'pr_8', kind: 'sessions', scope: 'computer' })!;
+    expect(everywhere.ungated).toBeUndefined();
+    expect(isSessionsEverywhere(everywhere)).toBe(true);
+    expect(
+      normalizeRule({ id: 'pr_9', kind: 'sessions', scope: 'computer', ungated: 'yes' })!.ungated,
+    ).toBeUndefined();
   });
 
   it('cleans patterns, ranks scopes and reads the list tolerantly', () => {

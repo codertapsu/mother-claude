@@ -26,6 +26,7 @@ import { PageHeadComponent } from '../../shared/page-head.component';
 import { UpdaterComponent } from '../../shared/updater.component';
 import { SettingsPagesComponent } from './settings-pages.component';
 import { StartupSettingComponent } from './startup-setting.component';
+import { SessionTalkSettingComponent } from './session-talk-setting.component';
 import { UsageGuardSettingComponent } from './usage-guard-setting.component';
 
 type PrefKey =
@@ -63,8 +64,9 @@ const INGRESS: Record<string, string> = {
   'bridge-loopback': 'This computer (API port)',
 };
 
-/** What is set once: notifications, theme, Claude Code tools (a row with
- * its state, opening its page), connection details and about. How often
+/** What is set once: notifications, usage limits, sessions working
+ * together, theme, Claude Code tools (a row with its state, opening its
+ * page), connection details and about. How often
  * plan usage is read is Accounts › Usage's; what else works with Mother
  * Claude (Phone & devices, Browser…) has places of its own. */
 @Component({
@@ -73,6 +75,7 @@ const INGRESS: Record<string, string> = {
     RouterLink,
     IconComponent,
     PageHeadComponent,
+    SessionTalkSettingComponent,
     SettingsPagesComponent,
     StartupSettingComponent,
     TPipe,

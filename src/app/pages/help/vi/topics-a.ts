@@ -201,6 +201,14 @@ const TOPICS: HelpTopicSource[] = [
             text: 'Thông báo đẩy cho thiết bị này, các sự kiện sẽ báo cho bạn, và cảnh báo trong ứng dụng.',
           },
           {
+            term: 'Giới hạn sử dụng',
+            text: 'Tạm dừng các phiên khi gần chạm giới hạn của gói, và tiếp tục chúng sau khi giới hạn được đặt lại.',
+          },
+          {
+            term: 'Các phiên làm việc cùng nhau',
+            text: 'Cho các phiên đọc, nhắn tin, hỏi và khởi động lẫn nhau mà không cần hỏi, cùng các quyền bạn đã ghi nhớ cho việc đó.',
+          },
+          {
             term: 'Hiển thị',
             text: 'Ngôn ngữ, giao diện (**Tối**, **Sáng** hoặc **Theo hệ thống**), màu nhấn và nền.',
           },
@@ -987,7 +995,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Ai trả lời được một yêu cầu thì cũng ghi nhớ được nó **Trong phiên này**.',
           'Một dự án, hoặc mọi nơi, cần ứng dụng máy tính hoặc một điện thoại được phép thực hiện thao tác nguy hiểm (**Điện thoại & thiết bị**). Ở nơi khác, các lựa chọn đó bị làm mờ và cho biết nên trả lời ở đâu.',
-          'Thao tác nguy hiểm luôn hỏi: thẻ của chúng ghi **Không thể ghi nhớ** và chỉ có **Cho phép một lần**.',
+          'Thao tác nguy hiểm luôn hỏi: thẻ của chúng ghi **Không thể ghi nhớ** và chỉ có **Cho phép một lần**. Ngoại lệ duy nhất là tin nhắn cho một phiên chạy không hỏi quyền: ứng dụng máy tính, hoặc thiết bị được phép thực hiện thao tác nguy hiểm, có thể ghi nhớ nó, và quyền đó ghi rõ điều này (**Cả phiên không hỏi quyền**).',
         ],
       },
       {
@@ -1102,11 +1110,16 @@ const TOPICS: HelpTopicSource[] = [
         heading: 'Duyệt, hoặc cho phép từ nay về sau',
         points: [
           'Mỗi lần đọc, nhắn tin, hỏi hay khởi động đều hiện một thẻ trên phiên đang yêu cầu: phiên nào, ở đâu, và nội dung tin nhắn.',
-          'Nhấn **Cho phép một lần**, hoặc **Cho phép và ghi nhớ…** rồi chọn **Từ phiên này**, **Từ …** cho dự án của nó, hoặc **Từ mọi phiên trên máy Mac này** (**Từ mọi phiên trên máy PC này**). Một dự án hay mọi phiên cần ứng dụng máy tính hoặc một thiết bị được phép thực hiện thao tác nguy hiểm.',
-          'Tin nhắn cho một phiên chạy không có lời nhắc xin quyền (**Bỏ qua quyền**) được đánh dấu **nguy hiểm**: chỉ ứng dụng máy tính hoặc thiết bị được phép thực hiện thao tác nguy hiểm mới cho phép được, và nó không bao giờ được ghi nhớ.',
-          'Những gì bạn đã cho phép nằm trong **Quyền**, với tên **Trao đổi với các phiên khác**.',
+          'Nhấn **Cho phép một lần**, hoặc **Cho phép và ghi nhớ…** rồi chọn **Chỉ với “…”** cho hai phiên này, theo cả hai chiều, **Từ phiên này**, **Từ …** cho dự án của nó, hoặc **Từ mọi phiên trên máy Mac này** (**Từ mọi phiên trên máy PC này**). Một dự án hay mọi phiên cần ứng dụng máy tính hoặc một thiết bị được phép thực hiện thao tác nguy hiểm.',
+          'Để không bao giờ bị hỏi, hãy bật **Cho các phiên trao đổi với nhau mà không cần hỏi** trong **Cài đặt › Các phiên làm việc cùng nhau**. Nó vẫn bật cho đến khi bạn tắt ở đó.',
+          'Tin nhắn cho một phiên chạy không có lời nhắc xin quyền (**Bỏ qua quyền**) được đánh dấu **nguy hiểm**: chỉ ứng dụng máy tính hoặc thiết bị được phép thực hiện thao tác nguy hiểm mới cho phép được. Ghi nhớ nó thì cũng bao gồm các phiên như vậy, và ghi rõ: **Cả phiên không hỏi quyền**. Trong Cài đặt, đó là **Cả các phiên chạy không hỏi quyền**.',
+          'Khi Claude Code hỏi trước liệu một phiên có được dùng các công cụ này không, cùng quyền đó cũng trả lời luôn: nhiều nhất một thẻ.',
+          'Những gì bạn đã cho phép nằm trong **Quyền**, với tên **Trao đổi với các phiên khác**, và trong **Cài đặt › Các phiên làm việc cùng nhau**, nơi **Gỡ bỏ** rút lại từng quyền.',
         ],
-        links: [{ label: 'Mở trang Quyền', path: '/permissions' }],
+        links: [
+          { label: 'Mở trang Quyền', path: '/permissions' },
+          { label: 'Mở Cài đặt', path: '/settings' },
+        ],
       },
       {
         heading: 'Trên các máy tính khác của bạn',

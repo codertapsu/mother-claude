@@ -585,7 +585,10 @@ fn validate(item: &PendingItem, d: &Decision) -> Result<(), RespondError> {
         let offer = item.grant.as_ref().ok_or_else(|| {
             RespondError::Unrememberable("Nothing can be remembered for this request.".into())
         })?;
-        if item.dangerous {
+        // Talking to a session that runs without permission prompts is the
+        // one dangerous request a permission may cover: one that says so
+        // (`ungated`), saved with the dangerous right (`is_dangerous`).
+        if item.dangerous && !offer.ungated {
             return Err(RespondError::Unrememberable(
                 "Dangerous actions always ask: this one can't be remembered.".into(),
             ));
@@ -740,12 +743,19 @@ pub fn is_dangerous(item: &PendingItem, d: &Decision) -> bool {
         return true;
     }
     // A permission for a project or the computer outlives the session: a
-    // standing grant. One for the session is not.
-    if d.remember
-        .as_ref()
-        .is_some_and(|r| r.scope != crate::claude::model::RuleScope::Session)
-    {
-        return true;
+    // standing grant. One for the session is not — unless it covers talking
+    // to sessions that run without permission prompts.
+    if let Some(r) = &d.remember {
+        if r.scope != crate::claude::model::RuleScope::Session {
+            return true;
+        }
+        if item
+            .grant
+            .as_ref()
+            .is_some_and(|offer| rules::remembers_ungated(offer, r.scope, &r.patterns))
+        {
+            return true;
+        }
     }
     d.suggestion
         .and_then(|i| item.suggestions.iter().find(|s| s.index == i))
@@ -1200,11 +1210,16 @@ fn tool_ask_parts(
     Some((cwd.map(rules::project_of), subject))
 }
 
-/// The permission that allows `item` at once (counted as used), if any.
+/// The permission that allows `item` at once (counted as used), if any:
+/// one for its tool, or — Claude Code's own prompt for one of Mother
+/// Claude's session tools — one for talking to other sessions (Mother
+/// Claude's own card for the call then decides the rest).
 fn covering(state: &AppState, item: &PendingItem, cwd: Option<&str>) -> Option<rules::Rule> {
     let (project, subject) = tool_ask_parts(item, cwd)?;
     let ask = rules::ask_of(item, cwd, project.as_deref(), subject.as_deref())?;
-    state.rules.covering(&ask)
+    state.rules.covering(&ask).or_else(|| {
+        rules::session_tool_ask(item, project.as_deref()).and_then(|a| state.rules.covering(&a))
+    })
 }
 
 /// Whether a permission would allow `item` at once (nothing counted): a
@@ -1215,6 +1230,8 @@ pub fn would_be_allowed(state: &AppState, item: &PendingItem, cwd: Option<&str>)
     };
     rules::ask_of(item, cwd, project.as_deref(), subject.as_deref())
         .is_some_and(|ask| state.rules.would_cover(&ask))
+        || rules::session_tool_ask(item, project.as_deref())
+            .is_some_and(|ask| state.rules.would_cover(&ask))
 }
 
 /// How waiting for a decision ended.
@@ -1363,11 +1380,16 @@ fn machine_ask_parts(
 /// Allows every request still waiting that a newly saved permission
 /// covers — the others like the one it was saved from — as `raise` would
 /// have, and publishes them.
-async fn settle_covered(state: &AppState, rule: &rules::Rule) {
+pub(crate) async fn settle_covered(state: &AppState, rule: &rules::Rule) {
     let what = rules::describe(rule);
     let mut sessions: Vec<String> = Vec::new();
     for item in state.pending.all() {
-        if item.dangerous || item.kind != PendingKind::Permission || !item.answerable {
+        if item.kind != PendingKind::Permission || !item.answerable {
+            continue;
+        }
+        // Dangerous ones stay — but talking to a session that runs without
+        // permission prompts, which a permission saying so covers.
+        if item.dangerous && !(item.source == PendingSource::Session && rule.ungated) {
             continue;
         }
         let covered = if item.source == PendingSource::Machine {
@@ -1382,18 +1404,21 @@ async fn settle_covered(state: &AppState, rule: &rules::Rule) {
                         project: Some(&project),
                         machine: Some(&machine),
                         subject: subject.as_deref(),
+                        ..Default::default()
                     },
                 )
             })
         } else if item.source == PendingSource::Session {
             // Talking to another session: the asking session's project, from
             // the card's input (`mcp::sessions`).
-            let project = item
-                .input
-                .as_ref()
-                .and_then(|i| i.get("project"))
-                .and_then(Value::as_str)
-                .filter(|p| !p.is_empty());
+            let field = |k: &str| {
+                item.input
+                    .as_ref()
+                    .and_then(|i| i.get(k))
+                    .and_then(Value::as_str)
+                    .filter(|p| !p.is_empty())
+            };
+            let project = field("project");
             rules::applies(
                 rule,
                 &rules::Ask {
@@ -1403,7 +1428,10 @@ async fn settle_covered(state: &AppState, rule: &rules::Rule) {
                     folder: project,
                     project,
                     machine: None,
-                    subject: None,
+                    // The session it talks to (none: a start).
+                    subject: field("session"),
+                    unprompted: item.dangerous,
+                    any_target: false,
                 },
             )
         } else {
@@ -1419,6 +1447,8 @@ async fn settle_covered(state: &AppState, rule: &rules::Rule) {
                     subject.as_deref(),
                 )
                 .is_some_and(|ask| rules::applies(rule, &ask))
+                    || rules::session_tool_ask(&item, project.as_deref())
+                        .is_some_and(|ask| rules::applies(rule, &ask))
             })
         };
         if covered && state.pending.resolve_by_rule(&item.id, &what) {

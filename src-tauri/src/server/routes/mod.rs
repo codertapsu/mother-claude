@@ -386,7 +386,9 @@ pub fn api_router() -> Router<AppState> {
         // ── what Claude may do without asking (pending::rules, docs/PERMISSIONS.md) ──
         .route(
             "/permissions",
-            get(permissions::list).patch(permissions::set_paused),
+            get(permissions::list)
+                .patch(permissions::set_paused)
+                .post(permissions::create),
         )
         .route(
             "/permissions/{id}",

@@ -21,8 +21,10 @@ import {
   SCOPES,
   anyOf,
   cleanPatterns,
+  isBetween,
   needsDangerous,
   patternsHeading,
+  ruleAction,
   scopeLabel,
   wider,
 } from '../../core/permission-rules';
@@ -38,10 +40,14 @@ let sheets = 0;
  * *Edit* on Permissions: what one allows — anything of its kind, or only
  * what matches its patterns (`mc-pattern-rows`) — and where it applies (its
  * session, its project, everywhere: the ones it has a session or a project
- * for). Allowing more for a project or everywhere needs the dangerous
- * right: without it those choices are disabled and say so; the server
- * decides the rest (`403`, `422` shown as they come). Saving changes only
- * what changed. Opens while `rule` is set; `closed` when done.
+ * for). Talking to other sessions also says whether sessions that run
+ * without permission prompts are in it, and a permission between two
+ * sessions stays theirs (no other place). Allowing more for a project or
+ * everywhere — or sessions without permission prompts — needs the
+ * dangerous right: without it those choices are disabled and say so; the
+ * server decides the rest (`403`, `422` shown as they come). Saving
+ * changes only what changed. Opens while `rule` is set; `closed` when
+ * done.
  */
 @Component({
   selector: 'mc-rule-sheet',
@@ -56,13 +62,13 @@ let sheets = 0;
               <span class="tag mono">{{ r.tool }}</span>
             } @else if (r.kind === 'sessions') {
               <mc-icon name="sessions" [size]="14" />
-              <span>{{ 'Talking to other sessions' | t }}</span>
+              <span>{{ talkText() }}</span>
             } @else {
               <mc-icon name="monitor" [size]="14" />
               <span>{{ r.machineName }}</span>
             }
           </p>
-          @if (r.patternKind; as kind) {
+          @if (r.kind !== 'sessions' && r.patternKind; as kind) {
             <fieldset>
               <legend class="field-label">{{ 'What it allows' | t }}</legend>
               <label class="radio" [class.locked]="anyLocked()">
@@ -104,6 +110,22 @@ let sheets = 0;
               </label>
             }
           </fieldset>
+          @if (r.kind === 'sessions') {
+            <label class="check" [class.locked]="ungatedLocked()">
+              <input
+                type="checkbox"
+                [checked]="ungated()"
+                [disabled]="ungatedLocked()"
+                (change)="ungated.set($any($event.target).checked)"
+              />
+              <span>
+                {{ 'Also sessions that run without permission prompts' | t }}
+                <span class="muted small hint">{{
+                  'Dangerous: what they’re told runs with nobody approving it.' | t
+                }}</span>
+              </span>
+            </label>
+          }
           @if (lockedText()) {
             <p class="muted small why">{{ lockedText() }}</p>
           }
@@ -169,8 +191,24 @@ let sheets = 0;
         font-size: 0.9rem;
         overflow-wrap: anywhere;
       }
-      .radio.locked {
+      .radio.locked,
+      .check.locked {
         color: var(--muted);
+      }
+      .check {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.5rem;
+        font-size: 0.9rem;
+      }
+      .check input {
+        margin-top: 0.2rem;
+      }
+      .check > span {
+        display: flex;
+        flex-direction: column;
+        gap: 0.1rem;
+        min-width: 0;
       }
       .why,
       .error-text {
@@ -203,6 +241,18 @@ export class RuleSheetComponent {
     return p.length ? [...p] : [''];
   });
   protected readonly scope = linkedSignal<GrantScope>(() => this.rule()?.scope ?? 'session');
+  /** Talking to sessions: also the ones without permission prompts. */
+  protected readonly ungated = linkedSignal<boolean>(() => !!this.rule()?.ungated);
+  /** Saying so allows more: the dangerous right (taking it back is
+   * anyone's). */
+  protected readonly ungatedLocked = computed(
+    () => !this.rule()?.ungated && !this.auth.canDangerous(),
+  );
+  /** What a permission for talking to sessions allows. */
+  protected readonly talkText = computed(() => {
+    const r = this.rule();
+    return r && isBetween(r) ? ruleAction(r) : anyOf({ kind: 'sessions' });
+  });
   protected readonly saving = signal(false);
   protected readonly error = linkedSignal({ source: this.rule, computation: () => '' });
 
@@ -219,6 +269,16 @@ export class RuleSheetComponent {
     const r = this.rule();
     if (!r) return [];
     const session = r.sessionName || r.session?.slice(0, 8);
+    // Between two sessions: theirs only.
+    if (isBetween(r)) {
+      return [
+        {
+          scope: r.scope,
+          label: scopeLabel(r.kind, r.scope, { project: r.projectName, session }),
+          locked: false,
+        },
+      ];
+    }
     return SCOPES.filter(
       (s) => s === r.scope || s === 'computer' || (s === 'project' ? !!r.project : !!r.session),
     ).map((scope) => ({
@@ -232,14 +292,20 @@ export class RuleSheetComponent {
   protected readonly anyLocked = computed(
     () => !!this.rule()?.patterns.length && this.locked(this.scope()),
   );
-  protected readonly lockedText = computed(() =>
-    this.anyLocked() || this.scopes().some((c) => c.locked)
+  protected readonly lockedText = computed(() => {
+    if (this.rule()?.kind === 'sessions' && this.ungatedLocked()) {
+      return tr(
+        'To allow more — a project, everywhere, or sessions that run without permission prompts — use the {computer}, or a device allowed to take dangerous actions (Phone & devices).',
+        { computer: computerNoun() },
+      );
+    }
+    return this.anyLocked() || this.scopes().some((c) => c.locked)
       ? tr(
           'To allow more for a project or everywhere, use the {computer}, or a device allowed to take dangerous actions (Phone & devices).',
           { computer: computerNoun() },
         )
-      : '',
-  );
+      : '';
+  });
   protected readonly valid = computed(
     () => this.mode() === 'any' || cleanPatterns(this.rows()).length > 0,
   );
@@ -252,11 +318,12 @@ export class RuleSheetComponent {
     const r = this.rule();
     if (!r || !this.valid() || this.saving()) return;
     const patch: PermissionRulePatch = {};
-    if (r.patternKind) {
+    if (r.patternKind && r.kind !== 'sessions') {
       const patterns = this.mode() === 'any' ? [] : cleanPatterns(this.rows());
       if (patterns.join('\n') !== r.patterns.join('\n')) patch.patterns = patterns;
     }
     if (this.scope() !== r.scope) patch.scope = this.scope();
+    if (r.kind === 'sessions' && this.ungated() !== !!r.ungated) patch.ungated = this.ungated();
     if (!Object.keys(patch).length) {
       this.closed.emit();
       return;

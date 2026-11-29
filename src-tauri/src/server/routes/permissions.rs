@@ -4,10 +4,12 @@
 //! |---|---|---|
 //! | `GET /api/permissions` | Authed | `{rules: […], paused}` |
 //! | `PATCH /api/permissions` `{paused}` | ManageData (resuming: the dangerous right) | pauses or resumes them all; answers the list |
-//! | `PATCH /api/permissions/{id}` `{patterns?, scope?}` | ManageData (a change that allows more: the dangerous right) | the rule as it is now |
+//! | `POST /api/permissions` `{kind: "sessions", scope: "computer", ungated?}` | ManageData and the dangerous right | every session here may talk to the others without asking (Settings › Sessions working together); `201` with the rule |
+//! | `PATCH /api/permissions/{id}` `{patterns?, scope?, ungated?}` | ManageData (a change that allows more: the dangerous right) | the rule as it is now |
 //! | `DELETE /api/permissions/{id}` | ManageData | removes one; answers the list |
 //!
-//! Rules are made by answering a card with `remember` (`pending::respond`).
+//! Rules are made by answering a card with `remember` (`pending::respond`),
+//! but one: every session talking to the others, which Settings turns on.
 //! Pausing and removing only ever take away, so any paired device that may
 //! manage data does them; resuming and a change that lets a rule allow more
 //! are a standing grant, so they need the dangerous right, as saving one
@@ -15,14 +17,15 @@
 //! pattern's text) and told to every client as `{t:"permissions"}`.
 
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::claude::model::RuleScope;
+use crate::claude::model::{RuleKind, RuleScope};
 use crate::pending::rules::{self, RuleError};
 use crate::server::auth::{note_device_action, Authed, ManageData};
-use crate::server::context::ClientContext;
+use crate::server::context::{ClientContext, Principal};
 use crate::server::devices::audit::AuditEntry;
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::routes::Body;
@@ -96,14 +99,82 @@ pub async fn set_paused(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateBody {
+    kind: RuleKind,
+    scope: RuleScope,
+    #[serde(default)]
+    ungated: bool,
+}
+
+/// Who saves a permission, by name: a paired device or computer, else this
+/// computer.
+fn saved_by(state: &AppState, ctx: &ClientContext) -> String {
+    match &ctx.principal {
+        Principal::Peer { machine, .. } => crate::machines::peer_name(state, machine),
+        Principal::Device { .. } => ctx
+            .device_id()
+            .and_then(|device| state.devices.get(device))
+            .map(|d| d.name)
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "a paired device".to_string()),
+        _ => crate::claude::paths::machine_noun().to_string(),
+    }
+}
+
+/// `POST /api/permissions` `{kind: "sessions", scope: "computer", ungated?}`:
+/// every session here may read, message, ask and start the others without
+/// asking — with `ungated`, sessions that run without permission prompts
+/// too. A standing grant: the dangerous right. The cards it covers that
+/// wait now are answered.
+pub async fn create(
+    ManageData(ctx): ManageData,
+    State(state): State<AppState>,
+    Body(body): Body<CreateBody>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    if body.kind != RuleKind::Sessions || body.scope != RuleScope::Computer {
+        return Err(ApiError::unprocessable(
+            "invalid_permission",
+            "Only talking to other sessions, from every session here, is allowed this way: other \
+             permissions come from Allow for… on a card.",
+        ));
+    }
+    require_dangerous(
+        &ctx,
+        if body.ungated {
+            "Letting sessions talk to sessions that run without permission prompts"
+        } else {
+            "Letting every session talk to the others"
+        },
+    )?;
+    let rule = state.rules.add(rules::sessions_everywhere(
+        body.ungated,
+        &saved_by(&state, &ctx),
+    ));
+    changed(
+        &state,
+        &ctx,
+        "permission.add",
+        rules::audit_detail(&rule),
+        "let sessions talk to each other without asking",
+    );
+    crate::pending::settle_covered(&state, &rule).await;
+    Ok((StatusCode::CREATED, Json(rules::view(&state, &rule))))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct UpdateBody {
     #[serde(default)]
     patterns: Option<Vec<String>>,
     #[serde(default)]
     scope: Option<RuleScope>,
+    /// Talking to other sessions: also sessions that run without
+    /// permission prompts.
+    #[serde(default)]
+    ungated: Option<bool>,
 }
 
-/// `PATCH /api/permissions/{id}` `{patterns?, scope?}`.
+/// `PATCH /api/permissions/{id}` `{patterns?, scope?, ungated?}`.
 pub async fn update(
     ManageData(ctx): ManageData,
     State(state): State<AppState>,
@@ -115,15 +186,19 @@ pub async fn update(
     }
     let before = state.rules.get(&id).ok_or_else(unknown)?;
     // Judged first: a change that allows more needs the right.
-    let (_, widened) =
-        rules::changed(&before, body.patterns.as_deref(), body.scope).map_err(rule_error)?;
+    let (_, widened) = rules::changed(&before, body.patterns.as_deref(), body.scope, body.ungated)
+        .map_err(rule_error)?;
     if widened {
         require_dangerous(&ctx, "Widening a permission")?;
     }
     let (rule, _) = state
         .rules
-        .update(&id, body.patterns.as_deref(), body.scope)
+        .update(&id, body.patterns.as_deref(), body.scope, body.ungated)
         .map_err(rule_error)?;
+    if widened {
+        // What it allows now may answer cards that wait.
+        crate::pending::settle_covered(&state, &rule).await;
+    }
     changed(
         &state,
         &ctx,

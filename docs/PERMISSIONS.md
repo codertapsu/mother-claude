@@ -5,13 +5,18 @@ page, run a command or hand a task to another computer, talk to another
 session — Mother Claude shows a card. **Allow** answers it once. **Allow for…** answers it and
 remembers the answer as a *permission*, so the same kind of request is
 allowed from then on without a card. Everything else — and everything
-dangerous — still asks. Permissions are listed, paused, changed and
-removed on the **Permissions** page.
+dangerous — still asks, but for one thing a permission may cover when it
+says so: talking to a session that runs without permission prompts
+(below, "Sessions working together"). Permissions are listed, paused,
+changed and removed on the **Permissions** page; the ones for sessions
+working together also in **Settings › Sessions working together**.
 
 Code: `src-tauri/src/pending/rules.rs` (the rules, matching, the store),
 `pending::raise` (applying them), `pending::respond` (saving one),
 `server/routes/permissions.rs` (the page's routes); the card is
-`shared/pending-card.component`, the page `pages/permissions`.
+`shared/pending-card.component` (its *Allow for…*:
+`shared/remember-panel.component`), the page `pages/permissions`, the
+Settings section `pages/settings/session-talk-setting.component`.
 
 ## What a permission names
 
@@ -19,7 +24,7 @@ Code: `src-tauri/src/pending/rules.rs` (the rules, matching, the store),
 |---|---|
 | **Kind** | a session's tool call — by family: `Bash`, `PowerShell`, `Edit` (Edit, Write, MultiEdit, NotebookEdit), `Read` (Read, Glob, Grep, LS), `WebFetch`, `WebSearch`, or one exact tool such as `mcp__github__create_issue` · a **run**: a command a session runs on another computer (`machine_run`) · a **task** handed to another computer (`machine_task`) · **sessions**: talking to other sessions — reading, messaging, asking or starting one, here or on another computer (`session_read`, `session_send`, `session_ask`, `session_start`; docs/MCP.md "Sessions working together") |
 | **Where** | **this session** · **this project** (every session whose project folder is this one: the repository's top, a worktree under `.claude/worktrees/` counting as its project, else the folder itself) · **this computer** (every project; for runs and tasks: every project, on the computer they run on; for sessions: every session here, whichever session it talks to) |
-| **Patterns** (optional) | commands: their first words at a word boundary (`cargo test` covers `cargo test --lib`, never `cargo test-foo`; a trailing `*` means the same) · files: globs relative to the session's folder (`src/**`, `*.md`; never a path outside it) · sites: a host (`docs.rs`) or its subdomains (`*.github.com`) · tasks and sessions take none |
+| **Patterns** (optional) | commands: their first words at a word boundary (`cargo test` covers `cargo test --lib`, never `cargo test-foo`; a trailing `*` means the same) · files: globs relative to the session's folder (`src/**`, `*.md`; never a path outside it) · sites: a host (`docs.rs`) or its subdomains (`*.github.com`) · tasks take none · sessions: only the other session of a permission *between two sessions* (its id; for one session only, both ways) |
 
 No patterns means *any* of that kind there. A command pattern never covers a
 command holding a shell metacharacter (`;` `&` `|` `` ` `` `$` `(` `)` `{`
@@ -35,13 +40,59 @@ interpreter alone (`python`, `node`, `npx` — name what it runs:
   an account's config directory, `.mcp.json`, shell startup files, git hooks,
   launch agents, Mother Claude's data, credentials…; a run another computer
   calls dangerous; a task that would run in `bypassPermissions` or
-  `dontAsk`; a message, question or start for a session that runs in one).
-  Its card says it can't be remembered.
+  `dontAsk`). Its card says it can't be remembered. A message or question
+  for a session that runs in one is dangerous too, but a permission for
+  talking to other sessions that says so covers it (below).
 - Questions, plans and elicitation forms: a permission only answers a
   permission request.
 - Browser actions keep their own standing grants (docs/BROWSER.md).
 - Everything, while the permissions are **paused** (the page's switch; the
   rules are kept).
+
+## Sessions working together
+
+Reading, messaging, asking and starting another session (docs/MCP.md
+"Sessions working together") is one kind, *talking to other sessions*,
+and its card's **Allow for…** offers:
+
+- **With “…” only** — this session and the one the card talks to, both
+  ways (offered when that one is on this computer, never for a start): a
+  rule for this session whose one pattern is the other session's id
+  (`PatternKind::Session`, `withName` its name then). It covers either of
+  the two reading, messaging or asking the other, and nothing else; it is
+  kept once whichever side saved it, and stays for one session (no project
+  or computer, no other session: `422`).
+- **From this session**, **From …** (its project), **From every session
+  on this …** — as any permission's places, talking to any session.
+
+**Sessions that run without permission prompts.** A message or question
+for a session in `bypassPermissions` or `dontAsk` makes the card dangerous
+(whatever it is told runs with nobody approving it). Such a card can be
+remembered too — by someone with the dangerous right, for any of the
+choices — and what it saves says so: `ungated` (*Also sessions without
+permission prompts* on the page). Only a permission that says so covers
+those cards; one that does not still asks for them. *With “…” only* says
+so as well when the calling session runs without permission prompts
+itself, since what comes back to it is dangerous the same way. A covered
+dangerous message is delivered with the dangerous right, as one a person
+allowed is.
+
+**Settings › Sessions working together** has the switch *Let sessions talk
+to each other without asking*: this computer's permission for talking to
+other sessions from every session, made without a card (`POST
+/api/permissions`, the dangerous right; off removes it), and under it
+*Also sessions that run without permission prompts* (`ungated`, `PATCH`
+with the dangerous right to turn on, anyone who may manage data to turn
+off). Below them, the ones kept from cards, each with **Remove**. Each
+computer keeps its own.
+
+**One card, not two.** A session in a mode that asks may first get Claude
+Code's own prompt to use Mother Claude's session tools
+(`mcp__plugin_mother-claude_mc__session_*`). A permission for talking to
+other sessions from that session (any of its places, or one between it
+and another) answers that prompt too (`rules::session_tool_ask`), and its
+card's **Allow for…** saves this kind; Mother Claude's own card for the
+call then decides the rest.
 
 ## Who may save one
 
@@ -51,12 +102,14 @@ The card's **Allow for…** offers what fits the request
 may answer the card. **This project** and **this computer** outlive the
 session — a standing grant — so they need the dangerous right: this
 computer, or a device allowed dangerous actions (`403 dangerous_blocked`
-otherwise). A pattern that does not fit is `422 invalid_pattern`.
+otherwise), as does anything `ungated`, in any place. A pattern that does
+not fit is `422 invalid_pattern`.
 
 On the page, pausing and removing only take away, so any paired device that
 may manage data does them (never the local-script token); turning the
 permissions back on, and a change that lets one allow more (a wider place,
-patterns added or removed), need the dangerous right too.
+patterns added or removed, `ungated` turned on), need the dangerous right
+too.
 
 ## How it applies
 
@@ -93,12 +146,15 @@ as `{t:"permissions"}`.
 |---|---|---|
 | `GET /api/permissions` | Authed | `{rules: […], paused}` |
 | `PATCH /api/permissions` `{paused}` | ManageData (resuming: the dangerous right) | pauses or resumes them |
-| `PATCH /api/permissions/{id}` `{patterns?, scope?}` | ManageData (allowing more: the dangerous right) | the rule as it is now |
+| `POST /api/permissions` `{kind: "sessions", scope: "computer", ungated?}` | ManageData and the dangerous right | every session here talks to the others without asking (the one made without a card; the one already there, made `ungated` when asked); `201` with the rule, and the cards it covers that wait are answered |
+| `PATCH /api/permissions/{id}` `{patterns?, scope?, ungated?}` | ManageData (allowing more: the dangerous right) | the rule as it is now (cards it covers now are answered) |
 | `DELETE /api/permissions/{id}` | ManageData | removes one; answers the list |
 
 A rule: `{id, kind, tool?, patterns, patternKind?, scope, session?,
-sessionName?, project?, projectName?, machine?, machineName?, createdAt,
-createdBy, usedAt?, uses}` (times in epoch ms).
+sessionName?, project?, projectName?, machine?, machineName?, ungated?,
+withName?, createdAt, createdBy, usedAt?, uses}` (times in epoch ms;
+`ungated` only on talking to sessions; an older build skips a rule between
+two sessions rather than read it wider).
 
 Each computer keeps its own: a session's requests are answered where the
 session runs, so a card answered from another computer through Machines

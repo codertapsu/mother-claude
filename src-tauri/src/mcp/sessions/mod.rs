@@ -22,10 +22,12 @@
 //! **Approvals.** Reading, messaging, asking and starting each raise a card
 //! (`PendingSource::Session`, on the calling session) unless a permission
 //! covers it (`RuleKind::Sessions`, "talking to other sessions": from this
-//! session, its project or any session here; `pending::rules`). A target
-//! that runs without permission prompts (`bypassPermissions`, `dontAsk`)
-//! makes the card dangerous: only someone with the dangerous right may allow
-//! it, and it is never remembered.
+//! session, its project or any session here, or between this session and
+//! the target, both ways; `pending::rules`). A target that runs without
+//! permission prompts (`bypassPermissions`, `dontAsk`) makes the card
+//! dangerous: only someone with the dangerous right may allow it, and only
+//! a permission that says it covers such sessions (`ungated`, saved with
+//! that right) covers it.
 //!
 //! **Delivery.** Here, through what the dashboard's composer uses
 //! (`routes::control::deliver_message`: an owned session, an HTTP API

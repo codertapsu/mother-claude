@@ -1,7 +1,12 @@
 import { Injectable, inject, signal } from '@angular/core';
 
 import { ApiService, describeError } from './api.service';
-import { PermissionRule, PermissionRulePatch, PermissionsView } from './permission-rules';
+import {
+  PermissionRule,
+  PermissionRulePatch,
+  PermissionsView,
+  SessionsEverywhere,
+} from './permission-rules';
 import { RealtimeService } from './realtime.service';
 
 /**
@@ -70,10 +75,22 @@ export class PermissionRulesService {
     this.apply(await this.api.setPermissionsPaused(paused));
   }
 
-  /** Change one's patterns or scope; answers it as saved. */
+  /** Change one's patterns, scope or `ungated`; answers it as saved. */
   async update(id: string, patch: PermissionRulePatch): Promise<PermissionRule> {
     const rule = await this.api.updatePermission(id, patch);
     this.rules.update((list) => list.map((r) => (r.id === rule.id ? rule : r)));
+    return rule;
+  }
+
+  /** Every session here may talk to the others without asking (Settings ›
+   * Sessions working together); answers the permission kept. */
+  async create(body: SessionsEverywhere): Promise<PermissionRule> {
+    const rule = await this.api.createPermission(body);
+    this.rules.update((list) =>
+      list.some((r) => r.id === rule.id)
+        ? list.map((r) => (r.id === rule.id ? rule : r))
+        : [rule, ...list],
+    );
     return rule;
   }
 

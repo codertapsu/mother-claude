@@ -433,6 +433,20 @@ async fn deliver_there(
     })
 }
 
+/// Whether the calling session runs without permission prompts — then what
+/// another session says back to it is dangerous, as messaging such a
+/// session is (*these two sessions* on a card covers both ways).
+async fn me_unprompted(state: &AppState, me: &Me) -> bool {
+    if owned::runs_unapproved(state, &me.session).await {
+        return true;
+    }
+    let mode = state
+        .find_session(&me.session)
+        .await
+        .and_then(|s| s.permission_mode);
+    owned::is_dangerous_mode(mode.as_deref())
+}
+
 /// Why messaging `t` is dangerous: it runs without permission prompts, so
 /// whatever it is told runs with nobody approving it.
 async fn unapproved(state: &AppState, t: &Target) -> Option<String> {
@@ -480,7 +494,8 @@ fn delivered_json(t: &Target, d: &Delivered, a: &Allowed) -> Value {
 }
 
 /// The card for a read, a message or a question to `t`.
-fn card<'a>(
+async fn card<'a>(
+    state: &AppState,
     action: Action,
     me: &'a Me,
     t: &'a Target,
@@ -488,6 +503,7 @@ fn card<'a>(
     last: Option<usize>,
     dangerous: Option<String>,
 ) -> Card<'a> {
+    let caller_unprompted = t.place.is_here() && me_unprompted(state, me).await;
     Card {
         action,
         me,
@@ -499,6 +515,7 @@ fn card<'a>(
         message,
         last,
         dangerous,
+        caller_unprompted,
     }
 }
 
@@ -526,7 +543,8 @@ pub(crate) async fn read(
 ) -> Result<String, ToolError> {
     let t = target::resolve(state, me, wanted, computer, false).await?;
     may(state, &t, Grant::View)?;
-    approve::approve(state, card(Action::Read, me, &t, None, Some(last), None)).await?;
+    let c = card(state, Action::Read, me, &t, None, Some(last), None).await;
+    approve::approve(state, c).await?;
     let lines = recent_lines(state, &t, last, tools).await?;
     approve::audit(
         state,
@@ -552,11 +570,8 @@ pub(crate) async fn send(
     let t = target::resolve(state, me, wanted, computer, true).await?;
     may(state, &t, Grant::Control)?;
     let dangerous = unapproved(state, &t).await;
-    let allowed = approve::approve(
-        state,
-        card(Action::Send, me, &t, Some(message), None, dangerous),
-    )
-    .await?;
+    let c = card(state, Action::Send, me, &t, Some(message), None, dangerous).await;
+    let allowed = approve::approve(state, c).await?;
     let text = format::message(me, Kind::Message, message);
     let d = deliver(state, &t, &text, start_if_ended, allowed.dangerous).await?;
     approve::audit(
@@ -798,11 +813,8 @@ pub(crate) async fn ask(
     let t = target::resolve(state, me, wanted, computer, true).await?;
     may(state, &t, Grant::Control)?;
     let dangerous = unapproved(state, &t).await;
-    let allowed = approve::approve(
-        state,
-        card(Action::Ask, me, &t, Some(question), None, dangerous),
-    )
-    .await?;
+    let c = card(state, Action::Ask, me, &t, Some(question), None, dangerous).await;
+    let allowed = approve::approve(state, c).await?;
     let m = mark(state, &t).await;
     let text = format::message(me, Kind::Question, question);
     let d = deliver(state, &t, &text, start_if_ended, allowed.dangerous).await?;
@@ -941,6 +953,7 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
             message: Some(&a.prompt),
             last: None,
             dangerous: None,
+            caller_unprompted: false,
         },
     )
     .await?;

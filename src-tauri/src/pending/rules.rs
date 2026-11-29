@@ -18,10 +18,18 @@
 //! rule's answer is an *allow* as if the user had given it (the resolution
 //! names the rule, `ResolverKind::Permission`). A rule never covers a
 //! dangerous item — the classifier's word is final, so those always ask —
-//! nor anything while the rules are paused. Answering a card with
-//! `remember` makes one: for one session by anyone who may answer it, for a
-//! project or the computer only with the dangerous right (a standing
-//! grant, [`super::is_dangerous`]).
+//! nor anything while the rules are paused. The one exception is talking
+//! to a session that runs without permission prompts: a rule for talking to
+//! other sessions that says so (`ungated`, saved only with the dangerous
+//! right) covers it. Answering a card with `remember` makes one: for one
+//! session by anyone who may answer it, for a project or the computer only
+//! with the dangerous right (a standing grant, [`super::is_dangerous`]).
+//!
+//! Talking to other sessions has no patterns but one: the other session of
+//! a rule *between two sessions* (its own session and the one its pattern
+//! names, both ways; `PatternKind::Session`, for one session only). The
+//! same rules answer Claude Code's own prompt for Mother Claude's session
+//! tools ([`session_tool_ask`]), so a call they cover asks nothing at all.
 //!
 //! Kept in `<app data>/permissions.json` (0600, written whole and
 //! atomically), read entry by entry: one this build cannot read is skipped.
@@ -83,6 +91,16 @@ pub struct Rule {
     pub machine: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub machine_name: String,
+    /// `kind: sessions`: it also covers talking to sessions that run without
+    /// permission prompts (whatever they are told runs with nobody
+    /// approving it), which is dangerous — saved only with the dangerous
+    /// right.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ungated: bool,
+    /// `kind: sessions` between two sessions: the other one's name, as it
+    /// was when the rule was made (its pattern is its id).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub with_name: String,
     /// Epoch ms.
     pub created_at: i64,
     /// Who saved it (a name).
@@ -108,8 +126,16 @@ pub struct Ask<'a> {
     pub project: Option<&'a str>,
     /// `kind: run | task`: the computer.
     pub machine: Option<&'a str>,
-    /// What patterns read: the command, the file, the site.
+    /// What patterns read: the command, the file, the site; talking to
+    /// other sessions: the session it talks to (`None`: a start).
     pub subject: Option<&'a str>,
+    /// `kind: sessions`: the session it talks to runs without permission
+    /// prompts — only an `ungated` rule covers it.
+    pub unprompted: bool,
+    /// `kind: sessions`: Claude Code's own prompt for a session tool, before
+    /// the session it talks to is known (Mother Claude's card decides that
+    /// next): a rule between two sessions covers its two sessions' calls.
+    pub any_target: bool,
 }
 
 /// Why a rule could not be made or changed.
@@ -163,7 +189,8 @@ pub fn family_of(tool: &str) -> &str {
 pub fn pattern_kind(kind: RuleKind, tool: Option<&str>) -> Option<PatternKind> {
     match kind {
         RuleKind::Run => Some(PatternKind::Command),
-        RuleKind::Task | RuleKind::Sessions => None,
+        RuleKind::Sessions => Some(PatternKind::Session),
+        RuleKind::Task => None,
         RuleKind::Tool => match tool? {
             "Bash" | "PowerShell" => Some(PatternKind::Command),
             "Edit" | "Read" => Some(PatternKind::Path),
@@ -273,6 +300,13 @@ pub fn clean_pattern(kind: PatternKind, raw: &str) -> Result<String, String> {
             }
             Ok(t)
         }
+        PatternKind::Session => {
+            let t = t.to_ascii_lowercase();
+            if !crate::claude::ids::is_session_id(&t) {
+                return Err("Name the other session by its id.".into());
+            }
+            Ok(t)
+        }
     }
 }
 
@@ -338,7 +372,25 @@ fn pattern_matches(kind: PatternKind, pattern: &str, ask: &Ask) -> bool {
             .folder
             .is_some_and(|base| path_matches(pattern, subject, base)),
         PatternKind::Domain => domain_matches(pattern, subject),
+        PatternKind::Session => pattern == subject,
     }
+}
+
+/// Whether a rule between two sessions (its own session and the ones its
+/// patterns name) allows what `a` asks: one of them talking to the other,
+/// either way — never a start, never a third session.
+fn between_applies(r: &Rule, a: &Ask) -> bool {
+    let Some(mine) = r.session.as_deref() else {
+        return false;
+    };
+    let named = |id: &str| r.patterns.iter().any(|p| p == id);
+    if a.any_target {
+        return a.session == mine || named(a.session);
+    }
+    let Some(to) = a.subject else {
+        return false;
+    };
+    (a.session == mine && named(to)) || (named(a.session) && to == mine)
 }
 
 /// How narrow a scope is: the narrowest rule that allows something is the
@@ -371,6 +423,14 @@ pub fn applies(r: &Rule, a: &Ask) -> bool {
         RuleKind::Sessions => {
             if r.machine.is_some() || r.tool.is_some() {
                 return false;
+            }
+            // A session that runs without permission prompts: only a rule
+            // that says so.
+            if a.unprompted && !r.ungated {
+                return false;
+            }
+            if !r.patterns.is_empty() {
+                return r.scope == RuleScope::Session && between_applies(r, a);
             }
         }
     }
@@ -418,6 +478,25 @@ pub fn what(kind: RuleKind, tool: Option<&str>, machine_name: &str) -> String {
 /// One line for a rule: what it allows, like which patterns, where
 /// ("commands like cargo test in shop").
 pub fn describe(r: &Rule) -> String {
+    if r.kind == RuleKind::Sessions && !r.patterns.is_empty() {
+        let quoted = |n: &str, or: &str| {
+            if n.trim().is_empty() {
+                or.to_string()
+            } else {
+                format!("“{n}”")
+            }
+        };
+        return format!(
+            "talking between {} and {}{}",
+            quoted(&r.session_name, "this session"),
+            quoted(&r.with_name, "another session"),
+            if r.ungated {
+                ", even without permission prompts"
+            } else {
+                ""
+            }
+        );
+    }
     let what = what(r.kind, r.tool.as_deref(), &r.machine_name);
     let like = if r.patterns.is_empty() {
         String::new()
@@ -444,7 +523,12 @@ pub fn describe(r: &Rule) -> String {
         ),
         (RuleKind::Run | RuleKind::Task, RuleScope::Computer) => "from any project".to_string(),
     };
-    format!("{what}{like} {place}")
+    let even = if r.ungated {
+        ", even to sessions without permission prompts"
+    } else {
+        ""
+    };
+    format!("{what}{like} {place}{even}")
 }
 
 // ─────────────────────────────── offers ───────────────────────────────
@@ -486,7 +570,7 @@ pub fn suggest(
     };
     match kind {
         PatternKind::Command => cmd::suggested_prefix(subject).into_iter().collect(),
-        PatternKind::Domain => vec![subject.to_string()],
+        PatternKind::Domain | PatternKind::Session => vec![subject.to_string()],
         PatternKind::Path => {
             use crate::orchestration::guard::{resolve, Parts};
             let Some(root) = folder.and_then(Parts::absolute) else {
@@ -518,6 +602,40 @@ fn tool_source(s: PendingSource) -> bool {
     )
 }
 
+/// Mother Claude's own tools a session finds, reads, messages, asks and
+/// starts other sessions with (`mcp::sessions`), by the name Claude Code
+/// asks about them.
+pub fn is_session_tool(tool: &str) -> bool {
+    tool.strip_prefix(crate::mcp::plugin::TOOL_PREFIX)
+        .is_some_and(|t| {
+            matches!(
+                t,
+                "session_list" | "session_read" | "session_send" | "session_ask" | "session_start"
+            )
+        })
+}
+
+/// Claude Code's own prompt for one of Mother Claude's session tools, as a
+/// rule for talking to other sessions reads it: whichever session it is
+/// about (Mother Claude's own card for the call decides that, and whether
+/// it is dangerous), from this session in `project`.
+pub fn session_tool_ask<'a>(item: &'a PendingItem, project: Option<&'a str>) -> Option<Ask<'a>> {
+    if item.kind != PendingKind::Permission || !tool_source(item.source) {
+        return None;
+    }
+    if !is_session_tool(item.tool_name.as_deref()?) {
+        return None;
+    }
+    Some(Ask {
+        kind: RuleKind::Sessions,
+        session: &item.session_id,
+        folder: project,
+        project,
+        any_target: true,
+        ..Default::default()
+    })
+}
+
 /// What a session's tool call asks, as rules read it (`folder`: the
 /// session's, `project`: [`project_of`] it, `subject`: [`subject_of`]).
 pub fn ask_of<'a>(
@@ -538,6 +656,7 @@ pub fn ask_of<'a>(
         project,
         machine: None,
         subject,
+        ..Default::default()
     })
 }
 
@@ -553,10 +672,27 @@ pub fn tool_offer(
         return None;
     }
     let tool = item.tool_name.as_deref().filter(|t| !t.is_empty())?;
+    let project = folder.map(project_of);
+    if is_session_tool(tool) {
+        // Mother Claude's session tools: remembered as talking to other
+        // sessions, which also answers Mother Claude's own card for them.
+        return Some(GrantOffer {
+            kind: RuleKind::Sessions,
+            session: item.session_id.clone(),
+            session_name,
+            project_name: project
+                .as_deref()
+                .map(crate::machines::setup::folders::name_of),
+            project,
+            blocked: item
+                .dangerous
+                .then(|| "Dangerous actions always ask: this one can't be remembered.".to_string()),
+            ..Default::default()
+        });
+    }
     let family = family_of(tool).to_string();
     let kind = pattern_kind(RuleKind::Tool, Some(&family));
     let subject = item.input.as_ref().and_then(|i| subject_of(tool, i));
-    let project = folder.map(project_of);
     Some(GrantOffer {
         kind: RuleKind::Tool,
         suggested: suggest(kind, subject.as_deref(), folder),
@@ -573,6 +709,7 @@ pub fn tool_offer(
         blocked: item
             .dangerous
             .then(|| "Dangerous actions always ask: this one can't be remembered.".to_string()),
+        ..Default::default()
     })
 }
 
@@ -599,6 +736,29 @@ pub fn rule_from_offer(
     }
     let patterns = clean_patterns(pattern_kind(offer.kind, offer.tool.as_deref()), patterns)
         .map_err(RuleError::Invalid)?;
+    let (ungated, with_name) = if offer.kind != RuleKind::Sessions {
+        (false, String::new())
+    } else if patterns.is_empty() {
+        (offer.ungated, String::new())
+    } else {
+        // Between this session and the one the card talks to: that one
+        // only, and for this session only.
+        let with = offer
+            .with
+            .as_ref()
+            .filter(|w| patterns.len() == 1 && patterns[0] == w.id.to_ascii_lowercase())
+            .ok_or_else(|| {
+                RuleError::Invalid(
+                    "This card can only remember talking with the session it names.".into(),
+                )
+            })?;
+        if scope != RuleScope::Session {
+            return Err(RuleError::Invalid(
+                "Talking with one session is remembered for this session only.".into(),
+            ));
+        }
+        (with.ungated, with.name.clone())
+    };
     Ok(Rule {
         id: new_rule_id(),
         kind: offer.kind,
@@ -616,6 +776,8 @@ pub fn rule_from_offer(
             .clone()
             .filter(|_| matches!(offer.kind, RuleKind::Run | RuleKind::Task)),
         machine_name: offer.machine_name.clone().unwrap_or_default(),
+        ungated,
+        with_name: crate::server::devices::sanitize_label(&with_name, 120),
         created_at: now(),
         created_by: crate::server::devices::sanitize_label(by, 64),
         used_at: None,
@@ -623,18 +785,74 @@ pub fn rule_from_offer(
     })
 }
 
-/// `r` with new patterns and scope, and whether it then allows more than
-/// before — a wider scope, patterns removed or added (which needs the
-/// dangerous right).
+/// Every session on this computer may talk to the others without asking
+/// (Settings › Sessions working together) — `ungated`: sessions that run
+/// without permission prompts too. The one permission made without a card.
+pub fn sessions_everywhere(ungated: bool, by: &str) -> Rule {
+    Rule {
+        id: new_rule_id(),
+        kind: RuleKind::Sessions,
+        tool: None,
+        patterns: Vec::new(),
+        scope: RuleScope::Computer,
+        session: None,
+        session_name: String::new(),
+        project: None,
+        project_name: String::new(),
+        machine: None,
+        machine_name: String::new(),
+        ungated,
+        with_name: String::new(),
+        created_at: now(),
+        created_by: crate::server::devices::sanitize_label(by, 64),
+        used_at: None,
+        uses: 0,
+    }
+}
+
+/// Whether remembering the answer this way covers sessions that run without
+/// permission prompts (`Rule::ungated`): a dangerous answer.
+pub fn remembers_ungated(offer: &GrantOffer, scope: RuleScope, patterns: &[String]) -> bool {
+    rule_from_offer(offer, scope, patterns, "").is_ok_and(|r| r.ungated)
+}
+
+/// `r` with new patterns, scope and `ungated`, and whether it then allows
+/// more than before — a wider scope, patterns removed or added, sessions
+/// without permission prompts included (which needs the dangerous right).
 pub fn changed(
     r: &Rule,
     patterns: Option<&[String]>,
     scope: Option<RuleScope>,
+    ungated: Option<bool>,
 ) -> Result<(Rule, bool), RuleError> {
     let mut next = r.clone();
     if let Some(p) = patterns {
         next.patterns = clean_patterns(pattern_kind(next.kind, next.tool.as_deref()), p)
             .map_err(RuleError::Invalid)?;
+        // Between two sessions: the other one stays (its name is kept);
+        // dropping it lets this session talk to any.
+        if next.kind == RuleKind::Sessions
+            && !next.patterns.is_empty()
+            && next.patterns != r.patterns
+        {
+            return Err(RuleError::Invalid(
+                "A permission between two sessions can't name another one: remove it, and allow \
+                 the other from its card."
+                    .into(),
+            ));
+        }
+        if next.patterns.is_empty() {
+            next.with_name.clear();
+        }
+    }
+    if let Some(u) = ungated {
+        if u && next.kind != RuleKind::Sessions {
+            return Err(RuleError::Invalid(
+                "Only talking to other sessions can include sessions without permission prompts."
+                    .into(),
+            ));
+        }
+        next.ungated = u;
     }
     if let Some(s) = scope {
         let anchored = match s {
@@ -652,11 +870,22 @@ pub fn changed(
         }
         next.scope = s;
     }
+    if next.kind == RuleKind::Sessions
+        && !next.patterns.is_empty()
+        && next.scope != RuleScope::Session
+    {
+        return Err(RuleError::Invalid(
+            "Talking with one session is for that session only: drop it to allow a project or \
+             everywhere."
+                .into(),
+        ));
+    }
     let wider_place = rank(next.scope) < rank(r.scope);
     // No patterns allow anything: from there every change narrows it.
     let wider_patterns = !r.patterns.is_empty()
         && (next.patterns.is_empty() || next.patterns.iter().any(|p| !r.patterns.contains(p)));
-    Ok((next, wider_place || wider_patterns))
+    let wider_reach = next.ungated && !r.ungated;
+    Ok((next, wider_place || wider_patterns || wider_reach))
 }
 // ─────────────────────────────── the store ───────────────────────────────
 
@@ -706,11 +935,56 @@ fn readable(r: &Rule) -> bool {
             .machine
             .as_deref()
             .is_some_and(crate::machines::ids::is_machine_id),
-        RuleKind::Sessions => r.machine.is_none() && r.tool.is_none(),
+        // Patterns only between two sessions, for one of them.
+        RuleKind::Sessions => {
+            r.machine.is_none()
+                && r.tool.is_none()
+                && (r.patterns.is_empty() || r.scope == RuleScope::Session)
+        }
     };
     let patterns_ok = clean_patterns(pattern_kind(r.kind, r.tool.as_deref()), &r.patterns)
         .is_ok_and(|c| c == r.patterns);
-    is_rule_id(&r.id) && anchored && kind_ok && patterns_ok
+    let ungated_ok = !r.ungated || r.kind == RuleKind::Sessions;
+    is_rule_id(&r.id) && anchored && kind_ok && patterns_ok && ungated_ok
+}
+
+/// The two sessions of a rule between two sessions, in order (`None`: it is
+/// not one).
+fn between(r: &Rule) -> Option<Vec<&str>> {
+    if r.kind != RuleKind::Sessions || r.patterns.is_empty() {
+        return None;
+    }
+    let mut ids: Vec<&str> = r.patterns.iter().map(String::as_str).collect();
+    ids.push(r.session.as_deref()?);
+    ids.sort_unstable();
+    ids.dedup();
+    Some(ids)
+}
+
+/// Whether `a` and `b` name the same thing the same way (`ungated` aside):
+/// a rule between two sessions is the same from either of them.
+fn same_thing(a: &Rule, b: &Rule) -> bool {
+    if a.kind != b.kind || a.tool != b.tool || a.machine != b.machine {
+        return false;
+    }
+    if let (Some(x), Some(y)) = (between(a), between(b)) {
+        return x == y;
+    }
+    let sorted = |r: &Rule| {
+        let mut p = r.patterns.clone();
+        p.sort();
+        p
+    };
+    a.scope == b.scope
+        && sorted(a) == sorted(b)
+        && match b.scope {
+            RuleScope::Session => a.session == b.session,
+            RuleScope::Project => matches!(
+                (&a.project, &b.project),
+                (Some(x), Some(y)) if crate::claude::paths::same_path(x, y)
+            ),
+            RuleScope::Computer => true,
+        }
 }
 
 /// The standing grants for runs of v0.11–v0.13, as rules for their project.
@@ -729,6 +1003,8 @@ fn import_run_grants(data_dir: &Path) -> Vec<Rule> {
             project_name: g.project_name,
             machine: Some(g.machine),
             machine_name: String::new(),
+            ungated: false,
+            with_name: String::new(),
             created_at: g.created_at,
             created_by: g.created_by,
             used_at: g.used_at,
@@ -855,29 +1131,17 @@ impl Rules {
     }
 
     /// Keeps `rule` — or the one there already naming the same thing, the
-    /// same way. The one kept.
+    /// same way (made `ungated` when `rule` is). The one kept.
     pub fn add(&self, rule: Rule) -> Rule {
         let mut k = self.lock();
-        let mut wanted = rule.patterns.clone();
-        wanted.sort();
-        if let Some(same) = k.rules.iter().find(|r| {
-            let mut p = r.patterns.clone();
-            p.sort();
-            r.kind == rule.kind
-                && r.tool == rule.tool
-                && r.scope == rule.scope
-                && r.machine == rule.machine
-                && p == wanted
-                && match rule.scope {
-                    RuleScope::Session => r.session == rule.session,
-                    RuleScope::Project => matches!(
-                        (&r.project, &rule.project),
-                        (Some(a), Some(b)) if crate::claude::paths::same_path(a, b)
-                    ),
-                    RuleScope::Computer => true,
-                }
-        }) {
-            return same.clone();
+        if let Some(at) = k.rules.iter().position(|r| same_thing(r, &rule)) {
+            if rule.ungated && !k.rules[at].ungated {
+                k.rules[at].ungated = true;
+                let out = k.rules[at].clone();
+                self.save(&k);
+                return out;
+            }
+            return k.rules[at].clone();
         }
         if k.rules.len() >= MAX_RULES {
             // The one used (or made) longest ago makes room.
@@ -896,13 +1160,14 @@ impl Rules {
         rule
     }
 
-    /// Changes a rule's patterns and scope ([`changed`]). The rule as it is
-    /// now, and whether it allows more than before.
+    /// Changes a rule's patterns, scope and `ungated` ([`changed`]). The
+    /// rule as it is now, and whether it allows more than before.
     pub fn update(
         &self,
         id: &str,
         patterns: Option<&[String]>,
         scope: Option<RuleScope>,
+        ungated: Option<bool>,
     ) -> Result<(Rule, bool), RuleError> {
         let mut k = self.lock();
         let r = k
@@ -910,7 +1175,7 @@ impl Rules {
             .iter_mut()
             .find(|r| r.id == id)
             .ok_or(RuleError::NotFound)?;
-        let (next, widened) = changed(r, patterns, scope)?;
+        let (next, widened) = changed(r, patterns, scope, ungated)?;
         *r = next.clone();
         self.save(&k);
         Ok((next, widened))
@@ -946,6 +1211,8 @@ pub fn view(state: &crate::state::AppState, r: &Rule) -> Value {
         "projectName": (!r.project_name.is_empty()).then_some(&r.project_name),
         "machine": r.machine,
         "machineName": (!machine_name.is_empty()).then_some(machine_name),
+        "ungated": r.ungated.then_some(true),
+        "withName": (!r.with_name.is_empty()).then_some(&r.with_name),
         "createdAt": r.created_at,
         "createdBy": r.created_by,
         "usedAt": r.used_at,
@@ -963,6 +1230,7 @@ pub fn audit_detail(r: &Rule) -> Value {
         "scope": r.scope,
         "project": r.project_name,
         "machine": r.machine,
+        "ungated": r.ungated,
         "patterns": r.patterns.len(),
         "patternsSha256": r.patterns.iter().map(|p| crate::machines::work::command_sha256(p)).collect::<Vec<_>>(),
     })

@@ -4,7 +4,7 @@ use axum::http::HeaderMap;
 use serde_json::json;
 
 use super::*;
-use crate::claude::model::ResolverKind;
+use crate::claude::model::{ResolverKind, TalkWith};
 use crate::pending::{Decision, Remember};
 use crate::server::context::{ClientContext, Ingress, Principal};
 use crate::state::AppState;
@@ -25,6 +25,8 @@ fn rule(kind: RuleKind, tool: Option<&str>, patterns: &[&str], scope: RuleScope)
         project_name: "shop".into(),
         machine: matches!(kind, RuleKind::Run | RuleKind::Task).then(|| MAC.to_string()),
         machine_name: "MacBook".into(),
+        ungated: false,
+        with_name: String::new(),
         created_at: now(),
         created_by: "Mac".into(),
         used_at: None,
@@ -41,6 +43,7 @@ fn bash_ask<'a>(session: &'a str, project: Option<&'a str>, command: &'a str) ->
         project,
         machine: None,
         subject: Some(command),
+        ..Default::default()
     }
 }
 
@@ -176,6 +179,7 @@ fn a_rule_applies_to_its_kind_place_and_patterns_only() {
         project: Some(folder),
         machine: None,
         subject: Some(file),
+        ..Default::default()
     };
     assert!(applies(&r, &write("/w/app/src/main.rs", "/w/app")));
     assert!(
@@ -204,6 +208,7 @@ fn a_rule_applies_to_its_kind_place_and_patterns_only() {
         project: None,
         machine: None,
         subject: Some(host),
+        ..Default::default()
     };
     assert!(applies(&r, &fetch("api.github.com")));
     assert!(applies(&r, &fetch("docs.rs")));
@@ -221,6 +226,7 @@ fn a_rule_applies_to_its_kind_place_and_patterns_only() {
         project: Some(shop),
         machine: Some(machine),
         subject: Some(cmd),
+        ..Default::default()
     };
     assert!(applies(&r, &run(MAC, "cargo test --lib")));
     assert!(!applies(&r, &run(PC, "cargo test")), "another computer");
@@ -298,23 +304,29 @@ fn the_store_finds_the_narrowest_rule_counts_it_and_keeps_rules_across_a_restart
 
     // Changing one: narrower is not widening; more is.
     let (r, widened) = back
-        .update(&wide.id, Some(&["npm test".into()]), None)
+        .update(&wide.id, Some(&["npm test".into()]), None, None)
         .unwrap();
     assert!(!widened && r.patterns == ["npm test"]);
     let (_, widened) = back
-        .update(&wide.id, Some(&["npm test".into(), "make".into()]), None)
+        .update(
+            &wide.id,
+            Some(&["npm test".into(), "make".into()]),
+            None,
+            None,
+        )
         .unwrap();
     assert!(widened, "a pattern added");
     let (_, widened) = back
-        .update(&narrow.id, None, Some(RuleScope::Project))
+        .update(&narrow.id, None, Some(RuleScope::Project), None)
         .unwrap();
     assert!(widened, "a wider place");
     assert!(matches!(
-        back.update(&narrow.id, Some(&["bash".into()]), None),
+        back.update(&narrow.id, Some(&["bash".into()]), None, None),
         Err(RuleError::Invalid(_))
     ));
     assert_eq!(
-        back.update("pr_000000000000", None, None).unwrap_err(),
+        back.update("pr_000000000000", None, None, None)
+            .unwrap_err(),
         RuleError::NotFound
     );
 
@@ -670,7 +682,7 @@ async fn saving_a_permission_answers_the_cards_like_it_already_waiting() {
 }
 
 #[test]
-fn talking_to_other_sessions_is_one_kind_without_patterns_or_a_computer() {
+fn talking_to_other_sessions_is_one_kind_without_a_computer() {
     let shop = "/Users/me/shop";
     let talk = |session: &'static str, project: Option<&'static str>| Ask {
         kind: RuleKind::Sessions,
@@ -680,8 +692,13 @@ fn talking_to_other_sessions_is_one_kind_without_patterns_or_a_computer() {
         project,
         machine: None,
         subject: None,
+        ..Default::default()
     };
-    assert_eq!(pattern_kind(RuleKind::Sessions, None), None);
+    // Its one pattern: the other session of a permission between two.
+    assert_eq!(
+        pattern_kind(RuleKind::Sessions, None),
+        Some(PatternKind::Session)
+    );
     let r = rule(RuleKind::Sessions, None, &[], RuleScope::Session);
     assert!(applies(&r, &talk("s1", Some(shop))));
     assert!(!applies(&r, &talk("s2", Some(shop))), "another session");
@@ -707,7 +724,8 @@ fn talking_to_other_sessions_is_one_kind_without_patterns_or_a_computer() {
     assert_eq!(describe(&p), "talking to other sessions from shop");
     assert!(describe(&c).starts_with("talking to other sessions from any session on this "));
 
-    // From a card's offer: no computer kept, no patterns taken.
+    // From a card's offer: no computer kept, no patterns but the session it
+    // talks to (below).
     let offer = GrantOffer {
         kind: RuleKind::Sessions,
         tool: None,
@@ -720,10 +738,250 @@ fn talking_to_other_sessions_is_one_kind_without_patterns_or_a_computer() {
         machine: Some(MAC.into()),
         machine_name: None,
         blocked: None,
+        ..Default::default()
     };
     let made = rule_from_offer(&offer, RuleScope::Project, &[], "Mac").unwrap();
     assert_eq!(made.kind, RuleKind::Sessions);
     assert!(made.machine.is_none() && made.tool.is_none() && made.patterns.is_empty());
     assert!(readable(&made));
     assert!(rule_from_offer(&offer, RuleScope::Session, &["x".into()], "Mac").is_err());
+}
+
+const A: &str = "0f1e2d3c-4b5a-4968-8776-655443322110";
+const B: &str = "1a2b3c4d-5e6f-4a0b-8c1d-2e3f4a5b6c7d";
+const C: &str = "2b3c4d5e-6f70-4a1b-8c2d-3e4f5a6b7c8d";
+
+fn talk_to<'a>(from: &'a str, to: Option<&'a str>) -> Ask<'a> {
+    Ask {
+        kind: RuleKind::Sessions,
+        session: from,
+        folder: Some("/Users/me/shop"),
+        project: Some("/Users/me/shop"),
+        subject: to,
+        ..Default::default()
+    }
+}
+
+fn between_rule(ungated: bool) -> Rule {
+    Rule {
+        session: Some(A.into()),
+        session_name: "Docs writer".into(),
+        with_name: "Video dubbing".into(),
+        ungated,
+        ..rule(RuleKind::Sessions, None, &[B], RuleScope::Session)
+    }
+}
+
+#[test]
+fn a_permission_between_two_sessions_covers_them_both_ways_and_nothing_else() {
+    let r = between_rule(false);
+    assert!(readable(&r));
+    assert!(applies(&r, &talk_to(A, Some(B))), "A to B");
+    assert!(applies(&r, &talk_to(B, Some(A))), "B back to A");
+    assert!(!applies(&r, &talk_to(A, Some(C))), "A to a third session");
+    assert!(!applies(&r, &talk_to(C, Some(A))), "a third session to A");
+    assert!(!applies(&r, &talk_to(B, Some(C))), "B to a third session");
+    assert!(!applies(&r, &talk_to(A, None)), "never a start");
+    // Claude Code's own prompt for a session tool, before the target is known.
+    let any = |from| Ask {
+        any_target: true,
+        ..talk_to(from, None)
+    };
+    assert!(applies(&r, &any(A)) && applies(&r, &any(B)));
+    assert!(!applies(&r, &any(C)));
+    assert_eq!(
+        describe(&r),
+        "talking between “Docs writer” and “Video dubbing”"
+    );
+
+    // Only for one session: a project's or the computer's is not one.
+    let wide = Rule {
+        scope: RuleScope::Project,
+        ..r.clone()
+    };
+    assert!(!readable(&wide) && !applies(&wide, &talk_to(A, Some(B))));
+    assert!(changed(&r, None, Some(RuleScope::Computer), None).is_err());
+    // It keeps its other session; dropping it lets A talk to any (more).
+    assert!(changed(&r, Some(&[C.into()]), None, None).is_err());
+    let (any_one, widened) = changed(&r, Some(&[]), None, None).unwrap();
+    assert!(widened && any_one.with_name.is_empty());
+    assert!(applies(&any_one, &talk_to(A, Some(C))));
+
+    // The same permission from either side is kept once.
+    let rules = Rules::load(None);
+    let kept = rules.add(r.clone());
+    let back = Rule {
+        id: new_rule_id(),
+        session: Some(B.into()),
+        patterns: vec![A.into()],
+        ..r.clone()
+    };
+    assert_eq!(rules.add(back).id, kept.id);
+    assert_eq!(rules.list().0.len(), 1);
+
+    // From a card: only the session it talks to, for this session only.
+    let offer = GrantOffer {
+        kind: RuleKind::Sessions,
+        session: A.into(),
+        session_name: Some("Docs writer".into()),
+        project: Some("/Users/me/shop".into()),
+        with: Some(TalkWith {
+            id: B.into(),
+            name: "Video dubbing".into(),
+            ungated: false,
+        }),
+        ..Default::default()
+    };
+    let made = rule_from_offer(&offer, RuleScope::Session, &[B.into()], "Mac").unwrap();
+    assert_eq!(made.patterns, [B]);
+    assert_eq!(made.with_name, "Video dubbing");
+    assert!(!made.ungated && readable(&made));
+    assert!(rule_from_offer(&offer, RuleScope::Session, &[C.into()], "Mac").is_err());
+    assert!(rule_from_offer(&offer, RuleScope::Project, &[B.into()], "Mac").is_err());
+    let no_with = GrantOffer {
+        with: None,
+        ..offer.clone()
+    };
+    assert!(rule_from_offer(&no_with, RuleScope::Session, &[B.into()], "Mac").is_err());
+}
+
+#[test]
+fn sessions_without_permission_prompts_are_covered_only_by_a_permission_that_says_so() {
+    let unprompted = |from, to| Ask {
+        unprompted: true,
+        ..talk_to(from, to)
+    };
+    let plain = rule(RuleKind::Sessions, None, &[], RuleScope::Computer);
+    assert!(applies(&plain, &talk_to(A, Some(B))));
+    assert!(!applies(&plain, &unprompted(A, Some(B))));
+    let ungated = Rule {
+        ungated: true,
+        ..plain.clone()
+    };
+    assert!(readable(&ungated));
+    assert!(applies(&ungated, &unprompted(A, Some(B))));
+    assert!(applies(&ungated, &talk_to(A, Some(B))), "and the rest");
+    assert!(describe(&ungated).ends_with(", even to sessions without permission prompts"));
+    let pair = between_rule(true);
+    assert!(applies(&pair, &unprompted(B, Some(A))));
+    assert!(!applies(&between_rule(false), &unprompted(B, Some(A))));
+    assert!(describe(&pair).ends_with(", even without permission prompts"));
+
+    // Only talking to sessions can say so (a file edited by hand is not read).
+    let tool = Rule {
+        ungated: true,
+        ..rule(RuleKind::Tool, Some("Bash"), &[], RuleScope::Session)
+    };
+    assert!(!readable(&tool));
+    let bash = rule(RuleKind::Tool, Some("Bash"), &[], RuleScope::Session);
+    assert!(changed(&bash, None, None, Some(true)).is_err());
+
+    // Saying so allows more; taking it back does not.
+    assert!(changed(&plain, None, None, Some(true)).unwrap().1);
+    assert!(!changed(&ungated, None, None, Some(false)).unwrap().1);
+
+    // Remembered on a card that is dangerous for that reason: it says so.
+    let offer = GrantOffer {
+        kind: RuleKind::Sessions,
+        session: A.into(),
+        project: Some("/Users/me/shop".into()),
+        ungated: true,
+        ..Default::default()
+    };
+    assert!(
+        rule_from_offer(&offer, RuleScope::Session, &[], "Mac")
+            .unwrap()
+            .ungated
+    );
+    assert!(remembers_ungated(&offer, RuleScope::Computer, &[]));
+    let quiet = GrantOffer {
+        ungated: false,
+        ..offer.clone()
+    };
+    assert!(!remembers_ungated(&quiet, RuleScope::Computer, &[]));
+
+    // Added again saying so, the one kept says so too.
+    let rules = Rules::load(None);
+    let kept = rules.add(plain.clone());
+    let again = rules.add(Rule {
+        id: new_rule_id(),
+        ..ungated.clone()
+    });
+    assert_eq!(again.id, kept.id);
+    assert!(again.ungated && rules.get(&kept.id).unwrap().ungated);
+
+    // Settings' own: every session, here.
+    let everywhere = sessions_everywhere(true, "Mac");
+    assert!(readable(&everywhere) && everywhere.scope == RuleScope::Computer);
+    assert!(applies(&everywhere, &unprompted(C, Some(A))));
+}
+
+fn session_tool_call(session: &str, tool: &str) -> PendingItem {
+    PendingItem {
+        session_id: session.into(),
+        kind: PendingKind::Permission,
+        source: PendingSource::Owned,
+        tool_name: Some(tool.into()),
+        title: "Claude wants to use a tool".into(),
+        input: Some(json!({"session": "docs", "message": "hi"})),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn claude_codes_own_prompt_for_a_session_tool_is_answered_by_talking_to_sessions() {
+    let st = state();
+    let send = format!("{}session_send", crate::mcp::plugin::TOOL_PREFIX);
+    assert!(is_session_tool(&send));
+    assert!(!is_session_tool("mcp__other__session_send"));
+    assert!(!is_session_tool(&format!(
+        "{}browser_click",
+        crate::mcp::plugin::TOOL_PREFIX
+    )));
+
+    // Its card offers talking to other sessions.
+    let (guard, _rx) = crate::pending::raise(&st, session_tool_call(A, &send)).await;
+    let item = st.pending.get(guard.id()).unwrap();
+    let offer = item.grant.clone().unwrap();
+    assert_eq!(offer.kind, RuleKind::Sessions);
+    assert!(offer.with.is_none() && !offer.ungated && offer.blocked.is_none());
+    // Remembered for this session: answered, and the next asks nothing.
+    crate::pending::respond(
+        &st,
+        A,
+        &item.id,
+        remember(RuleScope::Session, &[]),
+        &desktop(),
+    )
+    .await
+    .unwrap();
+    let rule = &st.rules.list().0[0];
+    assert_eq!(rule.kind, RuleKind::Sessions);
+    let (guard, rx) = crate::pending::raise(&st, session_tool_call(A, &send)).await;
+    let decided = crate::pending::wait(rx, Duration::from_secs(1)).await;
+    assert!(decided.is_some_and(|d| d.is_allow()), "covered at once");
+    drop(guard);
+    assert!(crate::pending::would_be_allowed(
+        &st,
+        &session_tool_call(A, &send),
+        None
+    ));
+    // Another session's call still asks.
+    assert!(!crate::pending::would_be_allowed(
+        &st,
+        &session_tool_call(B, &send),
+        None
+    ));
+    // A permission between two sessions covers its two sessions' calls.
+    st.rules.add(between_rule(false));
+    assert!(crate::pending::would_be_allowed(
+        &st,
+        &session_tool_call(B, &send),
+        None
+    ));
+    assert!(!crate::pending::would_be_allowed(
+        &st,
+        &session_tool_call(C, &send),
+        None
+    ));
 }

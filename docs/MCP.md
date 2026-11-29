@@ -383,15 +383,21 @@ How a call goes:
   `input` `{action, session, sessionName, sessionProject, folder, computer,
   machine?, here, live, status, permissionMode, message, last, from,
   fromSession, project, projectName}` — `project` is the caller's, what a
-  permission compares), with the offer `grant: {kind: "sessions"}` (no
-  patterns, no computer; docs/PERMISSIONS.md) — unless a permission covers
-  it already (`RuleKind::Sessions`, "talking to other sessions": from this
-  session, its project, or any session on this computer; the answer then
-  names it in `approvedBy`). A target in `bypassPermissions` or `dontAsk`
-  makes the card dangerous: never covered, never remembered, allowed only
-  by someone with the dangerous right (the delivery then carries it, as a
-  dangerous `machine_run` does). Denied: `denied`, with the user's note;
-  unanswered for 10 minutes: `approval_timeout`.
+  permission compares), with the offer `grant: {kind: "sessions",
+  ungated?, with?: {id, name, ungated?}}` (no computer; `with`: the target
+  on this computer, for *with this session only*; docs/PERMISSIONS.md
+  "Sessions working together") — unless a permission covers it already
+  (`RuleKind::Sessions`, "talking to other sessions": from this session,
+  its project, or any session on this computer, or between this session
+  and the target, both ways; the answer then names it in `approvedBy`). A
+  target in `bypassPermissions` or `dontAsk` makes the card dangerous:
+  allowed only by someone with the dangerous right, and covered only by a
+  permission that says it covers such sessions (`ungated`, saved with that
+  right — on such a card, its offer is `ungated`); the delivery then
+  carries the right, as a dangerous `machine_run` does. Claude Code's own
+  prompt to use these tools, in a mode that asks, is answered by the same
+  permissions (`pending::rules::session_tool_ask`). Denied: `denied`, with
+  the user's note; unanswered for 10 minutes: `approval_timeout`.
 * **Delivery here** is the dashboard composer's
   (`routes::control::deliver_message`): an owned session (queued behind a
   running turn and taken at its next step), an HTTP API conversation, tmux

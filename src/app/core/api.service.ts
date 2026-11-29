@@ -59,6 +59,7 @@ import {
   PermissionRule,
   PermissionRulePatch,
   PermissionsView,
+  SessionsEverywhere,
   normalizePermissions,
   normalizeRule,
 } from './permission-rules';
@@ -590,9 +591,24 @@ export class ApiService {
     return normalizePermissions(v);
   }
 
-  /** `PATCH /api/permissions/{id}`: its patterns or its scope (`422
-   * invalid_pattern`; `403 dangerous_blocked` when it widens it without
-   * the dangerous right). */
+  /** `POST /api/permissions {kind: 'sessions', scope: 'computer',
+   * ungated?}`: every session here may talk to the others without asking
+   * (`403 dangerous_blocked` without the dangerous right). Answers the
+   * permission — the one already there when there is one. */
+  async createPermission(body: SessionsEverywhere): Promise<PermissionRule> {
+    const rule = normalizeRule(
+      await this.req<unknown>('/permissions', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    );
+    if (!rule) throw unreadable();
+    return rule;
+  }
+
+  /** `PATCH /api/permissions/{id}`: its patterns, its scope or (talking to
+   * sessions) `ungated` (`422 invalid_pattern`; `403 dangerous_blocked`
+   * when it widens it without the dangerous right). */
   async updatePermission(id: string, patch: PermissionRulePatch): Promise<PermissionRule> {
     const rule = normalizeRule(
       await this.req<unknown>(`/permissions/${enc(id)}`, {

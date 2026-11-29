@@ -537,8 +537,11 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   resolution names the rule (`ResolverKind::Permission`) — no card, no
   push. A channel that would not hold a request nobody sees asks
   `pending::would_be_allowed` first.
-- **Never a dangerous item**, never a question, plan or elicitation, never
-  while paused; the browser keeps its own standing grants. A command
+- **Never a dangerous item** — but talking to a session that runs without
+  permission prompts, which only a permission for talking to sessions that
+  says so covers (`Rule::ungated`, saved with the dangerous right, in any
+  place) — never a question, plan or elicitation, never while paused; the
+  browser keeps its own standing grants. A command
   pattern never covers a command with a shell metacharacter, and may not
   start with a shell (`bash`, `env`, `sudo`, …) or name an interpreter
   alone.
@@ -608,8 +611,13 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   here and on paired computers (their `view`/`control` grant, `X-MC-Acting:
   machine`). Each read, send, ask and start is a `crate::pending` card on
   the *calling* session (`source: session`) unless a `RuleKind::Sessions`
-  permission covers it; a target without permission prompts makes it
-  dangerous (never covered or remembered). Delivery is the composer's
+  permission covers it (a session, a project, every session — Settings ›
+  Sessions working together, `POST /api/permissions`, the one made without
+  a card — or two sessions both ways, `PatternKind::Session`); a target
+  without permission prompts makes it dangerous, covered only by an
+  `ungated` permission (the delivery then carries the dangerous right).
+  The same permissions answer Claude Code's own prompt for the
+  `session_*` tools (`rules::session_tool_ask`). Delivery is the composer's
   (`routes::control::deliver_message`; an ended session is continued as
   owned), every message's first line names its sender, a session never
   talks to itself, and the audit keeps the text's SHA-256, never the text.

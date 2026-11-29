@@ -177,25 +177,89 @@ describe('PendingCardComponent: a session working with another', () => {
     expect(choices(el).every((c) => c.enabled)).toBe(true);
   });
 
-  it('marks a message to a session without prompts dangerous, never remembered', async () => {
+  it('marks a message to a session without prompts dangerous, remembered only saying so', async () => {
     await goLive();
-    asDesktop();
-    const { el } = render(
+    const dangerous = (id: string) =>
       send({
+        id,
         dangerous: true,
         dangerousReason: '“Video dubbing” runs without permission prompts (bypassPermissions).',
         input: { ...(send().input as object), permissionMode: 'bypassPermissions' },
-        grant: {
-          ...offer,
-          blocked: 'Talking to a session that runs without permission prompts always asks.',
-        },
-      }),
-    );
+        grant: { ...offer, ungated: true },
+      });
+    // A phone without the dangerous right: neither answer.
+    let { el, fixture } = render(dangerous('req-d1'));
     expect(text(el)).toContain('dangerous');
     expect(text(el)).toContain('runs without permission prompts');
-    expect(button(el, 'Allow once')?.disabled).toBe(false);
-    expect(button(el, 'Allow for…')).toBeUndefined();
+    expect(button(el, 'Allow once')?.disabled).toBe(true);
+    expect(button(el, 'Allow for…')?.disabled).toBe(true);
     expect(el.querySelector('mc-session-talk-action .warn')).not.toBeNull();
+    fixture.destroy();
+
+    // This computer: every choice says sessions without prompts are in it.
+    asDesktop();
+    ({ el, fixture } = render(dangerous('req-d2')));
+    expect(button(el, 'Allow once')?.disabled).toBe(false);
+    button(el, 'Allow for…')!.click();
+    fixture.detectChanges();
+    expect(choices(el).every((c) => c.enabled)).toBe(true);
+    const hints = [...el.querySelectorAll('mc-remember-panel .choice .chint')].map((h) => text(h));
+    expect(
+      hints.every((h) => h.endsWith('Includes sessions that run without permission prompts.')),
+    ).toBe(true);
+    expect(text(el.querySelector('mc-remember-panel .foot'))).toContain(
+      'Talking to sessions that run without permission prompts is dangerous',
+    );
+    button(el, 'From every session on this computer')!.click();
+    await flush();
+    expect(backend.bodyOf('POST /sessions/s1/respond')).toEqual({
+      requestId: 'req-d2',
+      decision: 'allow',
+      remember: { scope: 'computer' },
+    });
+  });
+
+  it('remembers these two sessions, both ways, with the session it talks to', async () => {
+    await goLive();
+    const here = (id: string, ungated = false) =>
+      send({
+        id,
+        title: 'Message the session “Video dubbing”',
+        input: { ...(send().input as object), here: true, computer: 'Studio' },
+        grant: {
+          ...offer,
+          with: { id: OTHER, name: 'Video dubbing', ...(ungated ? { ungated } : {}) },
+        },
+      });
+    let { el, fixture } = render(here('req-w1'));
+    button(el, 'Allow for…')!.click();
+    fixture.detectChanges();
+    expect(choices(el)).toEqual([
+      { label: 'With “Video dubbing” only', enabled: true },
+      { label: 'From this session', enabled: true },
+      { label: 'From app', enabled: false },
+      { label: 'From every session on this computer', enabled: false },
+    ]);
+    button(el, 'With “Video dubbing” only')!.click();
+    await flush();
+    fixture.detectChanges();
+    expect(backend.bodyOf('POST /sessions/s1/respond')).toEqual({
+      requestId: 'req-w1',
+      decision: 'allow',
+      remember: { scope: 'session', patterns: [OTHER] },
+    });
+    fixture.destroy();
+
+    // This session runs without permission prompts: what comes back is
+    // dangerous, so *these two* waits for the dangerous right.
+    ({ el, fixture } = render(here('req-w2', true)));
+    button(el, 'Allow for…')!.click();
+    fixture.detectChanges();
+    expect(choices(el)[0]).toEqual({ label: 'With “Video dubbing” only', enabled: false });
+    expect(choices(el)[1].enabled).toBe(true);
+    expect(text(el.querySelector('mc-remember-panel .why'))).toContain(
+      'with sessions that run without permission prompts',
+    );
   });
 
   it("reads the server's title and detail in the language shown", async () => {

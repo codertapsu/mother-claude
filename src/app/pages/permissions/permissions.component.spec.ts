@@ -332,6 +332,49 @@ describe('PermissionsComponent', () => {
     expect(sheet().open).toBe(false);
   });
 
+  it('names the other session of a permission between two, and says when it includes sessions without prompts', async () => {
+    const pair = rule('pr_0000000000d1', {
+      kind: 'sessions',
+      tool: undefined,
+      scope: 'session',
+      session: 's1',
+      sessionName: 'docs',
+      patterns: ['f6a178a5-8c73-41cc-a6b9-908469891531'],
+      patternKind: 'session',
+      withName: 'video',
+      ungated: true,
+    });
+    view = { rules: [pair], paused: false };
+    backend.routes.set(`/permissions/${pair.id}`, (_method, body) => {
+      const saved = { ...view.rules[0], ...(body as object) };
+      view = { ...view, rules: [saved] };
+      return { status: 200, body: saved };
+    });
+    const el = await open();
+    expect(text(el.querySelector('h3'))).toBe('From the session docs');
+    const what = row(el, pair.id).querySelector('.what');
+    expect(text(what)).toBe(
+      'Talking with “video”, both ways Also sessions without permission prompts',
+    );
+    expect(what?.querySelector('.pat')).toBeNull();
+
+    // Its sheet: no other place, no patterns to type; taking the sessions
+    // without prompts back.
+    button(row(el, pair.id), 'Edit')!.click();
+    await settle();
+    const dlg = sheet();
+    expect(text(dlg.querySelector('.for'))).toBe('Talking with “video”, both ways');
+    expect(dlg.querySelectorAll('input[type="radio"]').length).toBe(1);
+    expect(dlg.querySelector('.prow')).toBeNull();
+    const check = dlg.querySelector<HTMLInputElement>('.check input')!;
+    expect(check.checked).toBe(true);
+    check.click();
+    await settle();
+    button(dlg, 'Save')!.click();
+    await settle();
+    expect(backend.bodyOf(`PATCH /permissions/${pair.id}`)).toEqual({ ungated: false });
+  });
+
   it('teaches how to make one when there is none', async () => {
     view = { rules: [], paused: false };
     const el = await open();

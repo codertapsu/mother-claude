@@ -350,8 +350,9 @@ export type GrantKind = 'tool' | 'run' | 'task' | 'sessions';
 export type GrantScope = 'session' | 'project' | 'computer';
 
 /** What a pattern means: the first words of a command, files relative to
- * the project (a glob), or a site. */
-export type PatternKind = 'command' | 'path' | 'domain';
+ * the project (a glob), a site, or — talking to other sessions — the other
+ * session of a permission between two sessions (its id). */
+export type PatternKind = 'command' | 'path' | 'domain' | 'session';
 
 /**
  * A permission card's offer to remember the answer (`PendingItem.grant`):
@@ -380,11 +381,29 @@ export interface GrantOffer {
    * MacBook" when that is another computer's session. */
   machineName?: string;
   blocked?: string;
+  /** Talking to other sessions, on a card that is dangerous because the
+   * session it talks to runs without permission prompts: what it remembers
+   * covers those too, so every choice needs the dangerous right. */
+  ungated?: boolean;
+  /** Talking to other sessions: the session on this computer it talks to,
+   * offered as *with this session only* (both ways). */
+  with?: TalkWith;
+}
+
+/** The other session of a permission between two sessions. */
+export interface TalkWith {
+  id: string;
+  name: string;
+  /** One of the two runs without permission prompts: remembering it covers
+   * that, and needs the dangerous right. */
+  ungated?: boolean;
 }
 
 /** `remember` on an allow: keep the answer as a permission (1–20 patterns,
- * only when the offer takes them). A project or the whole computer needs
- * the dangerous right; this session is open to anyone who may answer. */
+ * only when the offer takes them; talking to other sessions: the offer's
+ * `with.id`, for *with this session only*). A project or the whole
+ * computer — or anything `ungated` — needs the dangerous right; this
+ * session is open to anyone who may answer. */
 export interface RememberChoice {
   scope: GrantScope;
   patterns?: string[];

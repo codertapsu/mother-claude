@@ -19,6 +19,7 @@ import { TPipe } from '../core/i18n/t.pipe';
 import { GrantOffer, GrantScope, RememberChoice } from '../core/models';
 import {
   MAX_PATTERNS,
+  QuickChoice,
   SCOPES,
   cleanPatterns,
   needsDangerous,
@@ -37,13 +38,16 @@ let panels = 0;
  * request now and remember the answer, so only what lies outside it asks
  * again. One tap for this session, its project (every session) or the
  * whole computer, worded for what is asked — a Bash command, a file edit,
- * a command on another computer (`quickChoices`); or *Only matching…*:
- * patterns first (prefilled from the offer's `suggested`, a row each, up
- * to 20), a scope, *Allow and remember*. A project or the whole computer
- * needs the dangerous right: without it those choices are disabled, with
- * where to answer instead. Claude Code's own suggestions, when the request
- * has any, come in as content. Escape goes back (to the choices, then
- * out); the first choice takes the focus.
+ * a command on another computer (`quickChoices`); talking to another
+ * session also offers *with this session only* (both ways); or *Only
+ * matching…*: patterns first (prefilled from the offer's `suggested`, a
+ * row each, up to 20), a scope, *Allow and remember*. A project or the
+ * whole computer needs the dangerous right, as does anything that covers
+ * sessions running without permission prompts (`ungated`, said under each
+ * such choice): without it those choices are disabled, with where to
+ * answer instead. Claude Code's own suggestions, when the request has any,
+ * come in as content. Escape goes back (to the choices, then out); the
+ * first choice takes the focus.
  *
  * Inputs: `offer` (the item's `grant`), `canDangerous`, `disabled` (an
  * answer in flight, offline), `host` (another computer the request waits
@@ -58,13 +62,15 @@ let panels = 0;
     @if (mode() === 'choices') {
       <p class="muted small lead">{{ 'Allow now, and remember it:' | t }}</p>
       <div class="choices" role="group" [attr.aria-label]="'Allow for…' | t">
-        @for (c of choices(); track c.scope) {
+        @for (c of choices(); track c.key) {
           <button
             type="button"
             class="choice"
+            [class.ungated]="c.ungated"
             [attr.data-scope]="c.scope"
+            [attr.data-key]="c.key"
             [disabled]="disabled() || c.locked"
-            (click)="pick(c.scope)"
+            (click)="pick(c)"
           >
             <span class="clabel">{{ c.label }}</span>
             <span class="chint">{{ c.hint }}</span>
@@ -122,10 +128,17 @@ let panels = 0;
         </div>
       </form>
     }
-    <p class="foot small">
-      <mc-icon name="shield" [size]="14" />
+    <p class="foot small" [class.warn]="ungated()">
+      <mc-icon [name]="ungated() ? 'alert' : 'shield'" [size]="14" />
       <span>
-        {{ 'Dangerous actions always ask.' | t }}
+        @if (ungated()) {
+          {{
+            'Talking to sessions that run without permission prompts is dangerous: what they’re told runs with nobody approving it.'
+              | t
+          }}
+        } @else {
+          {{ 'Dangerous actions always ask.' | t }}
+        }
         @if (host(); as name) {
           {{ 'Change it later in Permissions on {name}.' | t: { name } }}
         } @else {
@@ -191,6 +204,9 @@ let panels = 0;
         cursor: default;
         opacity: 0.6;
       }
+      .choice.ungated {
+        border-color: var(--amber-border);
+      }
       .clabel {
         font-weight: 500;
         overflow-wrap: anywhere;
@@ -242,6 +258,9 @@ let panels = 0;
         flex: 0 0 auto;
         margin-top: 0.1rem;
       }
+      .foot.warn mc-icon {
+        color: var(--amber);
+      }
       .foot span {
         flex: 1;
         min-width: 0;
@@ -286,8 +305,13 @@ export class RememberPanelComponent {
   private readonly locked = (scope: GrantScope) => needsDangerous(scope) && !this.canDangerous();
 
   protected readonly choices = computed(() =>
-    quickChoices(this.offer(), this.host()).map((c) => ({ ...c, locked: this.locked(c.scope) })),
+    quickChoices(this.offer(), this.host()).map((c) => ({
+      ...c,
+      locked: this.locked(c.scope) || (!!c.ungated && !this.canDangerous()),
+    })),
   );
+  /** Some choice covers sessions that run without permission prompts. */
+  protected readonly ungated = computed(() => this.choices().some((c) => c.ungated));
   protected readonly scopes = computed(() => {
     const o = this.offer();
     return SCOPES.filter((s) => s !== 'project' || !!o.project).map((scope) => ({
@@ -301,6 +325,17 @@ export class RememberPanelComponent {
   protected readonly lockedText = computed(() => {
     if (this.canDangerous()) return '';
     const name = this.host();
+    if (this.choices().some((c) => c.locked && c.ungated)) {
+      return name
+        ? tr(
+            'To remember it for a project, everywhere, or with sessions that run without permission prompts, answer at {name}, or on a computer it allows dangerous actions.',
+            { name },
+          )
+        : tr(
+            'To remember it for a project, everywhere, or with sessions that run without permission prompts, answer on the {computer}, or let this device take dangerous actions (Phone & devices).',
+            { computer: computerNoun() },
+          );
+    }
     return name
       ? tr(
           'To remember it for a project or everywhere, answer at {name}, or on a computer it allows dangerous actions.',
@@ -321,9 +356,9 @@ export class RememberPanelComponent {
     afterNextRender(() => this.focus('.choice:not(:disabled)'));
   }
 
-  protected pick(scope: GrantScope): void {
-    if (this.disabled() || this.locked(scope)) return;
-    this.chose.emit({ scope });
+  protected pick(c: QuickChoice & { locked: boolean }): void {
+    if (this.disabled() || c.locked) return;
+    this.chose.emit(c.patterns ? { scope: c.scope, patterns: c.patterns } : { scope: c.scope });
   }
 
   protected openPatterns(): void {
