@@ -44,6 +44,7 @@ import {
 } from '../../shared/session-settings';
 import { SheetComponent } from '../../shared/sheet.component';
 import { PERMISSION_MODES, effortLabel, modeLabel, switchPlace } from '../../shared/util';
+import { SessionBrowserComponent } from './session-browser.component';
 import { PickerKind, SessionContext } from './session-context';
 
 type ExplainKind = PickerKind | 'ultracode' | 'thinking' | 'fast';
@@ -70,7 +71,8 @@ interface Why {
 
 /**
  * The session's second header row (it scrolls horizontally and scrolls away
- * with the page): where it runs and how it's reached, then model, mode and
+ * with the page): where it runs and how it's reached, the browser tabs it
+ * acts in (`mc-session-browser`, once it used the browser), then model, mode and
  * effort — native pickers when the session can change them, otherwise a
  * disabled chip whose tap explains why (with the fixes) — ultracode and
  * thinking (switches on sessions that take them, an on/off choice while
@@ -93,6 +95,7 @@ interface Why {
     CostComponent,
     IconComponent,
     RouterLink,
+    SessionBrowserComponent,
     SheetComponent,
     TPipe,
   ],
@@ -107,6 +110,8 @@ interface Why {
       >
         @if (part() !== 'settings') {
           <mc-channel-badge [surface]="s.surface" [control]="s.control" [session]="s" />
+          <!-- The browser tabs it acts in, once it used the browser -->
+          <mc-session-browser [session]="s" />
         }
 
         @if (part() !== 'rest') {

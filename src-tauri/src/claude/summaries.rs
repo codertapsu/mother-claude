@@ -1165,6 +1165,7 @@ pub fn build_one(state: &AppState, id: &str, ctx: &BuildCtx) -> Option<SessionSu
         account: account_chip(state, id, ctx),
         switching_to: state.control.switches.target(id),
         lives_on: crate::machines::lease::lives_on(state, id),
+        browser: crate::extension::session_view::summary(state, id),
     };
     if owned_handle {
         // What the control protocol reported (model, mode, effort,

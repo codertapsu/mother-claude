@@ -541,12 +541,21 @@ fn event(state: &AppState, conn: &Conn, v: &Value) {
     match str_field(v, "event").unwrap_or_default() {
         "tab.updated" => {
             if let (Some(session), Some(t)) = (session(), tab) {
-                leases.with_tab(&session, t, |info| info.navigated(s("url"), s("title")));
+                let changed = leases.with_tab(&session, t, |info| {
+                    let before = (info.url.clone(), info.title.clone());
+                    info.navigated(s("url"), s("title"));
+                    before != (info.url.clone(), info.title.clone())
+                });
+                // A session page showing its tabs reads them again.
+                if changed {
+                    super::notify_soon(state, "leases");
+                }
             }
         }
         "tab.closed" => {
             if let (Some(session), Some(t)) = (session(), tab) {
                 leases.close_tab(&session, t);
+                super::notify_soon(state, "leases");
             }
         }
         "dialog.opened" => {

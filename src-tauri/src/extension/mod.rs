@@ -40,6 +40,7 @@ pub mod page;
 pub mod pairing;
 pub mod redact;
 pub mod routes;
+pub mod session_view;
 pub mod sites;
 pub mod store;
 pub mod upload;

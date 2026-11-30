@@ -234,6 +234,33 @@ impl Leases {
         }
     }
 
+    /// The tabs of a session's lease the desktop knows a page of, by tab id
+    /// (one whose id is not known yet stands as the active tab).
+    pub fn tabs_of(&self, session: &str) -> Vec<(i64, TabInfo)> {
+        let g = self.lock();
+        let active = g.leases.get(session).and_then(|l| l.active_tab);
+        let mut out: Vec<(i64, TabInfo)> = g
+            .tabs
+            .get(session)
+            .into_iter()
+            .flatten()
+            .filter(|(_, t)| t.url.is_some())
+            .map(|(id, t)| {
+                (
+                    if *id == ACTIVE {
+                        active.unwrap_or(ACTIVE)
+                    } else {
+                        *id
+                    },
+                    t.clone(),
+                )
+            })
+            .collect();
+        out.sort_by_key(|(id, _)| *id);
+        out.dedup_by_key(|(id, _)| *id);
+        out
+    }
+
     /// The session whose lease has this tab (events name a tab, maybe a
     /// lease).
     pub fn session_of_tab(&self, browser: &str, lease: Option<&str>, tab: i64) -> Option<String> {

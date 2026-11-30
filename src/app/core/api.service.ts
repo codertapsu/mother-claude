@@ -23,8 +23,10 @@ import type {
   BrowserPairCode,
   BrowserSettingsPatch,
   GrantAction,
+  SessionBrowserView,
   SiteMode,
 } from './browser';
+import { normalizeSessionBrowser } from './browser';
 import { AuthService } from './auth.service';
 import { ConfigService } from './config.service';
 import { computerNoun, tr } from './i18n/i18n';
@@ -1456,6 +1458,13 @@ export class ApiService {
 
   async removeBrowserGrant(id: string): Promise<void> {
     await this.req<unknown>(`/browser/grants/${enc(id)}`, { method: 'DELETE' });
+  }
+
+  /** `GET /api/sessions/{id}/browser`: the browser tabs a session acts in
+   * (another computer's session: through its proxy, with its See
+   * permission). */
+  async getSessionBrowser(id: string): Promise<SessionBrowserView> {
+    return normalizeSessionBrowser(await this.req<unknown>(`/sessions/${enc(id)}/browser`));
   }
 
   /** Stop a session's browser use now (refused for a minute). */

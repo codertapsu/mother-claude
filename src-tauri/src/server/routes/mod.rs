@@ -260,6 +260,10 @@ pub fn api_router() -> Router<AppState> {
         .route("/sessions/{id}/mcp/reconnect", post(control::mcp_reconnect))
         .route("/sessions/{id}/mcp/enabled", post(control::mcp_enabled))
         .route("/sessions/{id}/plugins", get(control::session_plugins))
+        .route(
+            "/sessions/{id}/browser",
+            get(crate::extension::routes::get_session_browser),
+        )
         .route("/sessions/{id}/plugins/reload", post(control::reload_plugins))
         .route("/sessions/{id}/plugins/add", post(control::add_plugin))
         // ── foreign control (B4) ──

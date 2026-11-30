@@ -28,5 +28,21 @@
   "It reaches the session saying which session sent it and how to answer.": "Tin nhắn đến phiên đó kèm theo tên phiên đã gửi và cách trả lời.",
   "It is not running: the message continues it as a session Mother Claude runs.": "Phiên đó không chạy: tin nhắn sẽ tiếp tục nó thành một phiên do Mother Claude chạy.",
   "A Claude Code session wants to work with another session through Mother Claude": "Một phiên Claude Code muốn làm việc với một phiên khác thông qua Mother Claude",
-  "another session": "phiên khác"
+  "another session": "phiên khác",
+  "1 tab": "1 thẻ",
+  "{n} tabs": "{n} thẻ",
+  "Browser settings": "Cài đặt trình duyệt",
+  "Browser stopped": "Trình duyệt đã dừng",
+  "Browser tabs": "Thẻ trình duyệt",
+  "Browser tabs in {browser}": "Thẻ trình duyệt trên {browser}",
+  "Browser tabs in {browser} (not connected)": "Thẻ trình duyệt trên {browser} (chưa kết nối)",
+  "In {browser}": "Trên {browser}",
+  "It is not using the browser now.": "Phiên không dùng trình duyệt lúc này.",
+  "Its browser is on {name}: stop it from there.": "Trình duyệt của phiên ở trên {name}: hãy dừng nó từ máy đó.",
+  "Its browser use goes on": "Phiên tiếp tục dùng trình duyệt",
+  "Its browser use is stopped in {browser}": "Việc dùng trình duyệt của phiên đã dừng trên {browser}",
+  "No tab with a page yet.": "Chưa có thẻ nào mở trang.",
+  "Stopped its browser use": "Đã dừng việc dùng trình duyệt của phiên",
+  "active": "đang dùng",
+  "not connected": "chưa kết nối"
 }

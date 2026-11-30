@@ -1075,6 +1075,8 @@ pub fn peer_route_grant(method: &axum::http::Method, path: &str) -> Option<Grant
         // switched, reloaded; a plugin folder of that computer loaded (the
         // route asks the dangerous right, intersected there).
         (["sessions", _, "plugins"], true, _) => Grant::View,
+        // The browser tabs it acts in there (docs/BROWSER.md).
+        (["sessions", _, "browser"], true, _) => Grant::View,
         (
             ["sessions", _, "mcp", "reconnect" | "enabled"]
             | ["sessions", _, "plugins", "reload" | "add"],
@@ -1486,6 +1488,23 @@ mod tests {
         }
         // The plugin manager stays this computer's own.
         for p in ["plugins", "plugins/install", "plugins/marketplaces"] {
+            assert_eq!(g(Method::GET, p), None, "{p}");
+            assert_eq!(g(Method::POST, p), None, "{p}");
+        }
+    }
+
+    #[test]
+    fn a_sessions_browser_tabs_are_read_with_view_and_the_browser_page_stays_here() {
+        use axum::http::Method;
+        let g = |m: Method, p: &str| peer_route_grant(&m, p);
+        assert_eq!(g(Method::GET, "sessions/s1/browser"), Some(Grant::View));
+        assert_eq!(g(Method::POST, "sessions/s1/browser"), None);
+        // Stop, Resume and the rest of the Browser page are this computer's.
+        for p in [
+            "browser",
+            "browser/sessions/s1/stop",
+            "browser/sessions/s1/resume",
+        ] {
             assert_eq!(g(Method::GET, p), None, "{p}");
             assert_eq!(g(Method::POST, p), None, "{p}");
         }

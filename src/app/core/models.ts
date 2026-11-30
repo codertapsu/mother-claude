@@ -300,6 +300,23 @@ export interface SessionSummary {
    * (docs/PLAN-MACHINES.md §5.7): this copy is read only and it runs there.
    * Absent while it lives where this summary comes from. */
   livesOn?: LivesOn;
+  /** Its browser tabs (docs/BROWSER.md): absent when it never used the
+   * browser where it runs. The tabs themselves: `GET
+   * /api/sessions/{id}/browser`. */
+  browser?: SessionBrowser;
+}
+
+/** A session's browser use (`claude/model.rs` `SessionBrowser`). */
+export interface SessionBrowser {
+  /** The tabs of its group the desktop knows a page of. */
+  tabs: number;
+  /** The browser's name. */
+  browser: string;
+  /** Its tab group's colour (Chrome's names); absent while stopped. */
+  color?: string;
+  connected: boolean;
+  /** Stopped by the user: its browser actions are refused until then (ms). */
+  stoppedUntil?: number;
 }
 
 /** The computer a session lives on, as the computer that sent the summary

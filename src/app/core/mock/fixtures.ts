@@ -417,6 +417,8 @@ export function buildFixtures(now: number): Fixtures {
       surface: 'mother-claude',
       entrypoint: 'sdk-cli',
       owned: true,
+      // Its tab group in Chrome (docs/BROWSER.md): the chip on its page.
+      browser: { tabs: 2, browser: 'Chrome', color: 'blue', connected: true },
       status: 'waiting',
       waitingFor: 'permission prompt',
       activity: {

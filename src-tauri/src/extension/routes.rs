@@ -12,6 +12,7 @@
 //! | `DELETE /api/browser/grants/{id}` | `ManageData` |
 //! | `POST /api/browser/sessions/{id}/stop` — stop a session's browser use | `Authed` |
 //! | `POST /api/browser/sessions/{id}/resume` — undo a Stop | `ManageData` |
+//! | `GET /api/sessions/{id}/browser` — one session's lease, tabs and Stop (`session_view::detail`; a paired computer with `view` too) | `Authed` |
 //!
 //! Every change is an audit line; a paired device's changes are named to
 //! the desktop.
@@ -485,6 +486,17 @@ pub async fn post_stop(
         json!({ "session": id, "by": by }),
     );
     Ok(Json(json!(stop)))
+}
+
+/// `GET /api/sessions/{id}/browser`: the session's lease, its tabs (title
+/// and origin + path, never a query) and the Stop that holds it.
+pub async fn get_session_browser(
+    Authed(_): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    crate::claude::ids::require_session_id(&id)?;
+    Ok(Json(super::session_view::detail(&state, &id)))
 }
 
 /// `POST /api/browser/sessions/{id}/resume`.

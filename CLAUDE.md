@@ -675,6 +675,11 @@ the `browser_*` tools are `extension::mcp`). Invariants:
   from the desktop only; every connect and message is audited (no text)
   and noticed on the desktop. Which sessions have the tools:
   `McpState::session_seen` (`mcp-sessions.json`).
+- **A session's page shows its tabs** (`extension::session_view`:
+  `SessionSummary.browser` — the lease's browser, colour, tab count,
+  connected, a Stop — and `GET /api/sessions/{id}/browser`, a peer with
+  `view`): each tab's title and origin + path, never a query string or a
+  fragment.
 - **Stop holds for a minute.** `lease.revoked` fails the lease's in-flight
   commands `stopped`, withdraws its approvals and refuses the session for
   60 s unless it is resumed from the desktop, a device or that browser's

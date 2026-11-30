@@ -539,6 +539,40 @@ class FixtureBackend implements MockBackend {
         });
         if (own) return own;
       }
+      if (sub === 'browser' && method === 'GET') {
+        // Its tab group, when it has one (fixtures' `browser`).
+        const b = s?.browser;
+        return json({
+          lease:
+            b && !b.stoppedUntil
+              ? {
+                  browser: 'br_mock',
+                  browserName: b.browser,
+                  color: b.color ?? 'blue',
+                  connected: b.connected,
+                  openedAt: Date.now() - 40 * 60_000,
+                  lastUsed: Date.now() - 2 * 60_000,
+                }
+              : null,
+          tabs: b
+            ? [
+                {
+                  tabId: 101,
+                  title: 'Pull requests · marcus/api-server',
+                  url: 'https://github.com/marcus/api-server/pulls',
+                  active: true,
+                },
+                {
+                  tabId: 102,
+                  title: 'Middleware | Express',
+                  url: 'https://expressjs.com/en/guide/using-middleware.html',
+                  active: false,
+                },
+              ].slice(0, b.tabs)
+            : [],
+          stop: null,
+        });
+      }
       if (sub.startsWith('media/')) return svgImage();
       if (sub === 'agents') {
         return json({ agents: this.fx.agents[id] ?? [], workflows: this.fx.workflows[id] ?? [] });

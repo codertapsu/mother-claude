@@ -3268,7 +3268,17 @@ const TOPICS: HelpTopicSource[] = [
     summary: 'Let sessions read and act in your own Chrome, Edge or Brave, with your approval.',
     intro:
       'The Mother Claude extension lets your Claude Code sessions read and act in your own browser, signed in as you. Each session works only in its own coloured tab group, every site starts **Off**, and risky steps wait for your answer. Nothing leaves your computer.',
-    keywords: ['chrome', 'edge', 'brave', 'extension', 'tab', 'site', 'side panel', 'lease'],
+    keywords: [
+      'chrome',
+      'edge',
+      'brave',
+      'extension',
+      'tab',
+      'tabs',
+      'site',
+      'side panel',
+      'lease',
+    ],
     sections: [
       {
         heading: 'Install the extension',
@@ -3327,6 +3337,7 @@ const TOPICS: HelpTopicSource[] = [
           "A session's first browser action opens a coloured tab group named after the session and its project. It works only in that group's tabs.",
           'Drag a tab into the group to give it to the session, or out to take it back.',
           "The side panel's **Sessions in this browser** shows what each one is doing.",
+          "In Mother Claude, a session's page shows a chip with its group's colour and how many tabs it has. Tap it for the tabs: each one's title and address (never its query string), the one it acts in marked, and **Stop**.",
           'A session stays connected to its tab group until you press **Stop**, close the group, close the browser or quit Mother Claude — however long it goes without a browser action, and even after it ends.',
         ],
       },

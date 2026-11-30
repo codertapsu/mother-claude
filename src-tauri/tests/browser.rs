@@ -578,6 +578,107 @@ async fn a_snapshot_round_trips_and_is_redacted() {
 }
 
 #[tokio::test]
+async fn a_sessions_tabs_show_on_its_page_without_their_queries() {
+    let (base, st) = boot().await;
+    let (mut ws, _, _) = paired(&base, &st).await;
+    set_mode(&st, "https://example.test", "read").await;
+    let task = call(&st, SESSION, "browser_snapshot", json!({}));
+    let lease = open_lease_with_tab(&mut ws, "https://example.test/a?token=zzz").await;
+    let cmd = next_of(&mut ws, "command").await;
+    send(
+        &mut ws,
+        json!({"type": "result", "id": cmd["id"], "ok": true, "data": {
+            "snapshot": "- main", "url": "https://example.test/a?token=zzz",
+            "title": "Example", "truncated": false, "nodes": 1
+        }}),
+    )
+    .await;
+    assert!(!task.await.unwrap().is_error);
+
+    // Its summary says how many tabs, in which browser.
+    let s = mother_claude_lib::extension::session_view::summary(&st, SESSION).unwrap();
+    assert_eq!(s.tabs, 1);
+    assert!(s.connected && s.stopped_until.is_none());
+    assert!(!s.color.is_empty());
+    assert!(mother_claude_lib::extension::session_view::summary(&st, OTHER_SESSION).is_none());
+
+    // Its page reads the tabs: the origin and path, never the query.
+    let c = reqwest::Client::new();
+    let get = |id: &'static str| {
+        let (c, base, token) = (c.clone(), base.clone(), st.auth.token.clone());
+        async move {
+            let r = c
+                .get(format!("{base}/api/sessions/{id}/browser"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap();
+            (r.status(), r.json::<Value>().await.unwrap_or(Value::Null))
+        }
+    };
+    let (status, v) = get(SESSION).await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["lease"]["connected"], true);
+    assert_eq!(v["tabs"][0]["tabId"], 7);
+    assert_eq!(v["tabs"][0]["url"], "https://example.test/a");
+    assert_eq!(v["tabs"][0]["title"], "Example");
+    assert_eq!(v["tabs"][0]["active"], true);
+    assert!(!v.to_string().contains("zzz"));
+    let (status, v) = get(OTHER_SESSION).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(v["lease"].is_null() && v["tabs"].as_array().unwrap().is_empty());
+    let r = c
+        .get(format!("{base}/api/sessions/not-a-session/browser"))
+        .bearer_auth(&st.auth.token)
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_client_error());
+
+    // A tab the user adds to its group shows, and every client is told.
+    let mut bus = st.bus.subscribe();
+    send(
+        &mut ws,
+        json!({"type": "event", "event": "tab.updated", "tabId": 8, "lease": lease,
+               "url": "https://example.test/b#top", "title": "Second", "status": "complete"}),
+    )
+    .await;
+    let mut told = false;
+    for _ in 0..40 {
+        if std::iter::from_fn(|| bus.try_recv().ok()).any(|e| {
+            matches!(
+                &*e,
+                mother_claude_lib::server::ws::ServerEvent::Browser { .. }
+            )
+        }) {
+            told = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(told, "a browser frame tells the session's page");
+    let (_, v) = get(SESSION).await;
+    assert_eq!(v["tabs"].as_array().unwrap().len(), 2);
+    assert_eq!(v["tabs"][1]["url"], "https://example.test/b");
+    // Closed: gone again.
+    send(
+        &mut ws,
+        json!({"type": "event", "event": "tab.closed", "tabId": 8, "lease": lease}),
+    )
+    .await;
+    for _ in 0..40 {
+        if mother_claude_lib::extension::session_view::summary(&st, SESSION)
+            .is_some_and(|s| s.tabs == 1)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let (_, v) = get(SESSION).await;
+    assert_eq!(v["tabs"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn site_modes_are_enforced_before_anything_is_sent() {
     let (base, st) = boot().await;
     let (mut ws, _, _) = paired(&base, &st).await;

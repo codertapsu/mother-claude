@@ -231,7 +231,24 @@ page, or in the side panel, lifts that early (a Resume from the side panel
 shows a notice on the desktop). During that minute any **other** session
 acting in the same browser needs your approval.
 
-The Browser page has a **Stop** button for each session too.
+The Browser page has a **Stop** button for each session too, and so has
+the sheet of a session's tabs on its page (below).
+
+### Which tabs a session has
+
+A session's page shows, once it used the browser, a chip in its header row:
+its tab group's colour and how many tabs it has (dashed while that browser
+is not connected; *Browser stopped* during a Stop). The session list's
+summaries carry the same (`SessionSummary.browser`, rebuilt with every
+summary). Tapping it opens the tabs (`GET /api/sessions/{id}/browser`,
+`extension::session_view`): each one's title and address — its origin and
+path, never a query string or a fragment, which can carry a token — the
+one it acts in marked, the browser and the last action, with **Stop** (or
+**Resume**) for this computer's sessions. The list reads again on every
+browser frame, and a tab that navigates or closes sends one (`tab.updated`,
+`tab.closed`). Another computer's session is read through its proxy with
+the **See** permission it gave this one (`peer_route_grant`), and stopped
+there.
 
 ## 8. Uploads
 

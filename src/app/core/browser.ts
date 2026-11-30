@@ -92,6 +92,85 @@ export interface BrowserLease {
   connected: boolean;
 }
 
+/** Chrome's tab group colours, as a swatch shows them. */
+export const GROUP_COLORS: Readonly<Record<string, string>> = {
+  blue: '#1a73e8',
+  green: '#1e8e3e',
+  purple: '#a142f4',
+  orange: '#fa903e',
+  cyan: '#007b83',
+  pink: '#d01884',
+  yellow: '#f9ab00',
+  red: '#d93025',
+  grey: '#5f6368',
+};
+
+/** One tab of a session's group: its title and address (origin and path,
+ * never a query), and whether it is the one the session acts in. */
+export interface SessionTab {
+  tabId: number;
+  title?: string;
+  url: string;
+  active: boolean;
+}
+
+/** `GET /api/sessions/{id}/browser`: the browser tabs a session acts in,
+ * and the Stop that holds it (each null when there is none). */
+export interface SessionBrowserView {
+  lease: {
+    browser: string;
+    browserName: string;
+    color: string;
+    connected: boolean;
+    openedAt: number;
+    lastUsed: number;
+  } | null;
+  tabs: SessionTab[];
+  stop: { browser: string; browserName: string; at: number; until: number; by: string } | null;
+}
+
+/** `GET /api/sessions/{id}/browser` as the server sent it, read field by
+ * field. */
+export function normalizeSessionBrowser(v: unknown): SessionBrowserView {
+  const o = (v && typeof v === 'object' ? v : {}) as Record<string, unknown>;
+  const rec = (x: unknown) => (x && typeof x === 'object' ? (x as Record<string, unknown>) : null);
+  const str = (x: unknown) => (typeof x === 'string' ? x : '');
+  const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
+  const l = rec(o['lease']);
+  const st = rec(o['stop']);
+  const tabs = Array.isArray(o['tabs']) ? o['tabs'] : [];
+  return {
+    lease: l
+      ? {
+          browser: str(l['browser']),
+          browserName: str(l['browserName']) || str(l['browser']),
+          color: str(l['color']),
+          connected: l['connected'] === true,
+          openedAt: num(l['openedAt']),
+          lastUsed: num(l['lastUsed']),
+        }
+      : null,
+    tabs: tabs
+      .map(rec)
+      .filter((t): t is Record<string, unknown> => !!t && typeof t['tabId'] === 'number')
+      .map((t) => ({
+        tabId: t['tabId'] as number,
+        ...(str(t['title']) ? { title: str(t['title']) } : {}),
+        url: str(t['url']),
+        active: t['active'] === true,
+      })),
+    stop: st
+      ? {
+          browser: str(st['browser']),
+          browserName: str(st['browserName']) || str(st['browser']),
+          at: num(st['at']),
+          until: num(st['until']),
+          by: str(st['by']),
+        }
+      : null,
+  };
+}
+
 /** A session the user stopped (refused until `until`, unless resumed). */
 export interface BrowserStop {
   session: string;

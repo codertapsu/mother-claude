@@ -553,6 +553,31 @@ pub struct SessionSummary {
     /// it runs there. Absent while it lives here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lives_on: Option<LivesOn>,
+    /// Its browser tabs (docs/BROWSER.md): the browser its lease is in, how
+    /// many tabs, whether that browser is connected — or that the user
+    /// stopped it. Absent when it never used the browser here; the tabs
+    /// themselves are `GET /api/sessions/{id}/browser`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<SessionBrowser>,
+}
+
+/// A session's browser use, as the session list and its page show it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SessionBrowser {
+    /// The tabs of its group the desktop knows a page of.
+    pub tabs: u32,
+    /// The browser's name (Browser › its row).
+    pub browser: String,
+    /// Its tab group's colour (Chrome's names: blue, green, …); empty while
+    /// stopped.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub color: String,
+    /// That browser is connected now.
+    pub connected: bool,
+    /// The user stopped it: its browser actions are refused until then (ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped_until: Option<i64>,
 }
 
 /// The computer a session lives on, when it is not this one.
