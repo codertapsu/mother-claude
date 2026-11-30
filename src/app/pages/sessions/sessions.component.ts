@@ -80,10 +80,12 @@ const HERE = 'here';
  * from where it is). Every project on disk is the *Projects* tab
  * (`/projects`).
  *
- * Pinned sessions (`PinsService`, the pin on each card) lead the page in a
- * *Pinned* group, in the order they were pinned, and show only there — also
- * one no longer active lately, as the pins bring it; the search and
- * filters apply to them as to the rest.
+ * The groups: *Needs you*, *Working*, then *Pinned* — the sessions pinned
+ * (`PinsService`, the pin on each card), in the order they were pinned,
+ * which show only there, also one no longer active lately, as the pins
+ * bring it — then *Will resume* (background work or a wakeup), *Idle* and
+ * *Ended recently*. The search and filters apply to pinned ones as to the
+ * rest.
  *
  * Other computers' sessions (docs/PLAN-MACHINES.md §6.1) join the same
  * groups with their computer's chip, and a *Computer* filter picks every
@@ -283,7 +285,8 @@ export class SessionsComponent {
   protected readonly groups = computed<Group[]>(() => {
     const pinnedAt = (s: SessionSummary) => this.pins.pinnedAt(s.id, s.machine) ?? 0;
     const all = this.visible();
-    // Pinned ones lead, in the order they were pinned, and show only there.
+    // Pinned ones, in the order they were pinned, show only in their group
+    // (after what needs you and what is working).
     const pinned = [
       ...all.filter((s) => this.pins.isPinned(s.id, s.machine)),
       ...this.pinnedElsewhere(),
@@ -292,7 +295,6 @@ export class SessionsComponent {
     const needs = list.filter(needsYou);
     const rest = list.filter((s) => !needsYou(s));
     const groups: Group[] = [
-      { key: 'pinned', title: tr('Pinned'), items: pinned },
       {
         key: 'needs',
         title: tr('Needs you'),
@@ -303,6 +305,7 @@ export class SessionsComponent {
         title: tr('Working'),
         items: rest.filter((s) => s.status === 'working' || s.status === 'starting').sort(byRecent),
       },
+      { key: 'pinned', title: tr('Pinned'), items: pinned },
       {
         // Between turns, but not done: background work or a wakeup resumes
         // them by themselves.

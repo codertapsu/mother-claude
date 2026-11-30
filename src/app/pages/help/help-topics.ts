@@ -344,14 +344,14 @@ const TOPICS: HelpTopicSource[] = [
         heading: 'How the list is grouped',
         terms: [
           {
-            term: 'Pinned',
-            text: 'The sessions you pinned, in the order you pinned them, whatever they are doing — also ones that ended long ago. They show only here.',
-          },
-          {
             term: 'Needs you',
             text: 'A permission, question or plan waits for you. The oldest comes first.',
           },
           { term: 'Working', text: 'Claude is working on a turn, or the session is starting.' },
+          {
+            term: 'Pinned',
+            text: 'The sessions you pinned, in the order you pinned them, whatever they are doing — also ones that ended long ago. They show only here.',
+          },
           {
             term: 'Will resume',
             text: "The turn ended, but work it started still runs, or a scheduled wakeup will wake it. It isn't done.",
@@ -373,7 +373,7 @@ const TOPICS: HelpTopicSource[] = [
         heading: 'Pin the sessions you work with',
         steps: [
           'Press the pin at the end of the card’s top row (with a mouse it shows when you point at the card), or open the session and choose **⋮ › Pin to the top**.',
-          'It moves to **Pinned** at the top of **Sessions**. Press the pin again, or **⋮ › Unpin**, to put it back.',
+          'It moves to **Pinned** on **Sessions**, right below **Needs you** and **Working**. Press the pin again, or **⋮ › Unpin**, to put it back.',
         ],
         points: [
           'Pins are kept by Mother Claude, so they are the same on the desktop and on your phone.',

@@ -345,14 +345,14 @@ const TOPICS: HelpTopicSource[] = [
         heading: 'Danh sách được nhóm thế nào',
         terms: [
           {
-            term: 'Đã ghim',
-            text: 'Các phiên bạn đã ghim, theo thứ tự bạn ghim, dù chúng đang làm gì — kể cả phiên đã kết thúc từ lâu. Chúng chỉ hiện ở đây.',
-          },
-          {
             term: 'Cần bạn',
             text: 'Một yêu cầu cấp quyền, câu hỏi hoặc kế hoạch đang chờ bạn. Mục cũ nhất đứng đầu.',
           },
           { term: 'Đang làm việc', text: 'Claude đang xử lý một lượt, hoặc phiên đang khởi động.' },
+          {
+            term: 'Đã ghim',
+            text: 'Các phiên bạn đã ghim, theo thứ tự bạn ghim, dù chúng đang làm gì — kể cả phiên đã kết thúc từ lâu. Chúng chỉ hiện ở đây.',
+          },
           {
             term: 'Sẽ tiếp tục',
             text: 'Lượt đã kết thúc, nhưng việc mà lượt đó bắt đầu vẫn đang chạy, hoặc một lần đánh thức đã hẹn sẽ đánh thức phiên. Phiên chưa xong.',
@@ -374,7 +374,7 @@ const TOPICS: HelpTopicSource[] = [
         heading: 'Ghim các phiên bạn hay làm việc',
         steps: [
           'Nhấn vào ghim ở cuối hàng trên cùng của thẻ (khi dùng chuột, ghim hiện ra lúc bạn trỏ vào thẻ), hoặc mở phiên và chọn **⋮ › Ghim lên đầu**.',
-          'Phiên chuyển lên mục **Đã ghim** ở đầu trang **Phiên**. Nhấn ghim lần nữa, hoặc **⋮ › Bỏ ghim**, để đưa nó về chỗ cũ.',
+          'Phiên chuyển vào mục **Đã ghim** trên trang **Phiên**, ngay dưới **Cần bạn** và **Đang làm việc**. Nhấn ghim lần nữa, hoặc **⋮ › Bỏ ghim**, để đưa nó về chỗ cũ.',
         ],
         points: [
           'Mother Claude giữ các ghim, nên chúng giống nhau trên máy tính và trên điện thoại của bạn.',

@@ -92,7 +92,7 @@ describe('pinned sessions', () => {
     expect(pinKey('a', 'mac')).not.toBe(pinKey('a'));
   });
 
-  it('pins from the card, and the page leads with them in the order they were pinned', async () => {
+  it('pins from the card, and shows them after what is working, in the order they were pinned', async () => {
     const now = Date.now();
     store([
       session('a', { lastActivityAt: now }),
@@ -115,9 +115,16 @@ describe('pinned sessions', () => {
         title: words(g.querySelector('h2')),
         cards: [...g.querySelectorAll('mc-session-card .name')].map((n) => words(n)),
       }));
-    expect(group()[0]).toEqual({ title: 'Pinned 2', cards: ['Session c', 'Session old'] });
+    const pinnedGroup = () => group().find((g) => g.title.startsWith('Pinned'));
+    // Needs you and Working first, then the pinned ones.
+    expect(group().map((g) => g.title)).toEqual(['Working 2', 'Pinned 2']);
+    expect(pinnedGroup()).toEqual({ title: 'Pinned 2', cards: ['Session c', 'Session old'] });
     // Shown only there.
-    expect(group().flatMap((g) => g.cards).filter((n) => n === 'Session c').length).toBe(1);
+    expect(
+      group()
+        .flatMap((g) => g.cards)
+        .filter((n) => n === 'Session c').length,
+    ).toBe(1);
 
     // The pin on a card pins it: last in the group.
     const cardOf = (name: string) =>
@@ -131,7 +138,8 @@ describe('pinned sessions', () => {
     await flush();
     fixture.detectChanges();
     expect(backend.calls).toContain('PUT /pins/a');
-    expect(group()[0].cards).toEqual(['Session c', 'Session old', 'Session a']);
+    expect(pinnedGroup()?.cards).toEqual(['Session c', 'Session old', 'Session a']);
+    expect(group()[0]).toEqual({ title: 'Working 1', cards: ['Session b'] });
     const pinned = cardOf('Session a').querySelector('button.pin') as HTMLButtonElement;
     expect(pinned.getAttribute('aria-pressed')).toBe('true');
     expect(pinned.classList.contains('on')).toBe(true);
@@ -143,7 +151,7 @@ describe('pinned sessions', () => {
     fixture.detectChanges();
     await flush();
     fixture.detectChanges();
-    expect(group()[0]).toEqual({ title: 'Pinned 1', cards: ['Session a'] });
+    expect(group()).toEqual([{ title: 'Pinned 1', cards: ['Session a'] }]);
 
     // Unpinned from its card: back in its own group.
     search.value = '';
@@ -153,7 +161,7 @@ describe('pinned sessions', () => {
     await flush();
     fixture.detectChanges();
     expect(backend.calls).toContain('DELETE /pins/c');
-    expect(group()[0].cards).toEqual(['Session old', 'Session a']);
+    expect(pinnedGroup()?.cards).toEqual(['Session old', 'Session a']);
     expect(group().find((g) => g.title.startsWith('Idle'))?.cards).toEqual(['Session c']);
   });
 
