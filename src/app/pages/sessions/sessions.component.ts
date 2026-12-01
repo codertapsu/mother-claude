@@ -55,6 +55,29 @@ function byRecent(a: SessionSummary, b: SessionSummary): number {
   return (b.lastActivityAt ?? b.startedAt ?? 0) - (a.lastActivityAt ?? a.startedAt ?? 0);
 }
 
+/** Where a pinned session goes within *Pinned*: what needs you, what is
+ * working, what resumes by itself (background work, a scheduled wakeup) and
+ * any other state first, then the idle ones, the ended ones last. */
+export function pinnedRank(s: SessionSummary): number {
+  if (needsYou(s)) return 0;
+  switch (s.status) {
+    case 'working':
+    case 'starting':
+      return 1;
+    case 'background':
+      return 2;
+    case 'idle':
+      return 4;
+    case 'ended':
+    case 'failed':
+    case 'stopped':
+      return 5;
+    default:
+      // A state a newer server knows: shown with the active ones.
+      return 3;
+  }
+}
+
 /** A card's identity: another computer's session may share an id with one
  * here (a session continued on another computer keeps its id). */
 function cardKey(s: SessionSummary): string {
@@ -81,11 +104,12 @@ const HERE = 'here';
  * (`/projects`).
  *
  * The groups: *Needs you*, *Working*, then *Pinned* — the sessions pinned
- * (`PinsService`, the pin on each card), in the order they were pinned,
- * which show only there, also one no longer active lately, as the pins
- * bring it — then *Will resume* (background work or a wakeup), *Idle* and
- * *Ended recently*. The search and filters apply to pinned ones as to the
- * rest.
+ * (`PinsService`, the pin on each card), which show only there, also one no
+ * longer active lately, as the pins bring it: those that need you, work or
+ * will resume first, then the idle ones, the ended ones last, each in the
+ * order they were pinned (`pinnedRank`) — then *Will resume* (background
+ * work or a wakeup), *Idle* and *Ended recently*. The search and filters
+ * apply to pinned ones as to the rest.
  *
  * Other computers' sessions (docs/PLAN-MACHINES.md §6.1) join the same
  * groups with their computer's chip, and a *Computer* filter picks every
@@ -285,12 +309,13 @@ export class SessionsComponent {
   protected readonly groups = computed<Group[]>(() => {
     const pinnedAt = (s: SessionSummary) => this.pins.pinnedAt(s.id, s.machine) ?? 0;
     const all = this.visible();
-    // Pinned ones, in the order they were pinned, show only in their group
-    // (after what needs you and what is working).
+    // Pinned ones show only in their group (after what needs you and what
+    // is working): the active ones first, then idle, then ended, each in the
+    // order they were pinned.
     const pinned = [
       ...all.filter((s) => this.pins.isPinned(s.id, s.machine)),
       ...this.pinnedElsewhere(),
-    ].sort((a, b) => pinnedAt(a) - pinnedAt(b));
+    ].sort((a, b) => pinnedRank(a) - pinnedRank(b) || pinnedAt(a) - pinnedAt(b));
     const list = all.filter((s) => !this.pins.isPinned(s.id, s.machine));
     const needs = list.filter(needsYou);
     const rest = list.filter((s) => !needsYou(s));

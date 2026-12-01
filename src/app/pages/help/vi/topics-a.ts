@@ -351,7 +351,7 @@ const TOPICS: HelpTopicSource[] = [
           { term: 'Đang làm việc', text: 'Claude đang xử lý một lượt, hoặc phiên đang khởi động.' },
           {
             term: 'Đã ghim',
-            text: 'Các phiên bạn đã ghim, theo thứ tự bạn ghim, dù chúng đang làm gì — kể cả phiên đã kết thúc từ lâu. Chúng chỉ hiện ở đây.',
+            text: 'Các phiên bạn đã ghim, dù chúng đang làm gì — kể cả phiên đã kết thúc từ lâu. Phiên cần bạn, đang làm việc hoặc sẽ tiếp tục đứng trước, rồi đến phiên rảnh, cuối cùng là phiên đã kết thúc; trong mỗi nhóm, theo thứ tự bạn ghim. Chúng chỉ hiện ở đây.',
           },
           {
             term: 'Sẽ tiếp tục',

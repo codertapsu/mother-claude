@@ -350,7 +350,7 @@ const TOPICS: HelpTopicSource[] = [
           { term: 'Working', text: 'Claude is working on a turn, or the session is starting.' },
           {
             term: 'Pinned',
-            text: 'The sessions you pinned, in the order you pinned them, whatever they are doing — also ones that ended long ago. They show only here.',
+            text: 'The sessions you pinned, whatever they are doing — also ones that ended long ago. The ones that need you, are working or will resume come first, then idle ones, then ended ones; within each, the order you pinned them. They show only here.',
           },
           {
             term: 'Will resume',

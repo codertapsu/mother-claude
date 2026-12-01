@@ -126,7 +126,8 @@ describe('pinned sessions', () => {
         .filter((n) => n === 'Session c').length,
     ).toBe(1);
 
-    // The pin on a card pins it: last in the group.
+    // The pin on a card pins it: working, it leads the group (idle and
+    // ended ones come last).
     const cardOf = (name: string) =>
       [...el.querySelectorAll('mc-session-card')].find(
         (c) => words(c.querySelector('.name')) === name,
@@ -138,7 +139,7 @@ describe('pinned sessions', () => {
     await flush();
     fixture.detectChanges();
     expect(backend.calls).toContain('PUT /pins/a');
-    expect(pinnedGroup()?.cards).toEqual(['Session c', 'Session old', 'Session a']);
+    expect(pinnedGroup()?.cards).toEqual(['Session a', 'Session c', 'Session old']);
     expect(group()[0]).toEqual({ title: 'Working 1', cards: ['Session b'] });
     const pinned = cardOf('Session a').querySelector('button.pin') as HTMLButtonElement;
     expect(pinned.getAttribute('aria-pressed')).toBe('true');
@@ -161,8 +162,65 @@ describe('pinned sessions', () => {
     await flush();
     fixture.detectChanges();
     expect(backend.calls).toContain('DELETE /pins/c');
-    expect(pinnedGroup()?.cards).toEqual(['Session old', 'Session a']);
+    expect(pinnedGroup()?.cards).toEqual(['Session a', 'Session old']);
     expect(group().find((g) => g.title.startsWith('Idle'))?.cards).toEqual(['Session c']);
+  });
+
+  it('puts the pinned ones that need you, work or will resume first, idle and ended last', async () => {
+    const now = Date.now();
+    const at = (n: number) => now - n * 60_000;
+    store([
+      session('p1', {
+        status: 'idle',
+        activity: { kind: 'idle', label: 'Idle' },
+        lastActivityAt: at(1),
+      }),
+      session('p2', {
+        status: 'ended',
+        live: false,
+        activity: { kind: 'idle', label: 'Ended' },
+        lastActivityAt: at(2),
+      }),
+      session('p3', { lastActivityAt: at(3) }),
+      session('p4', {
+        status: 'background',
+        activity: { kind: 'scheduled', label: 'Scheduled to resume', resumesAt: now + 600_000 },
+        lastActivityAt: at(4),
+      }),
+      session('p5', { status: 'waiting', lastActivityAt: at(5) }),
+      session('p6', { status: 'starting', lastActivityAt: at(6) }),
+      session('p7', {
+        status: 'idle',
+        activity: { kind: 'idle', label: 'Idle' },
+        lastActivityAt: at(7),
+      }),
+      session('p8', {
+        status: 'background',
+        activity: { kind: 'background', label: 'Background work' },
+        lastActivityAt: at(8),
+      }),
+    ]);
+    // Pinned in this order.
+    pins = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'].map((id, i) => ({ id, at: i + 1 }));
+    const fixture = TestBed.createComponent(SessionsComponent);
+    fixture.detectChanges();
+    await flush();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const pinned = [...el.querySelectorAll('section.group')].find((g) =>
+      words(g.querySelector('h2')).startsWith('Pinned'),
+    );
+    expect([...(pinned?.querySelectorAll('mc-session-card .name') ?? [])].map(words)).toEqual([
+      // Needs you, working (pinned first, first), will resume, idle, ended.
+      'Session p5',
+      'Session p3',
+      'Session p6',
+      'Session p4',
+      'Session p8',
+      'Session p1',
+      'Session p7',
+      'Session p2',
+    ]);
   });
 
   it("pins another computer's session as its own, and follows every client's changes", async () => {
