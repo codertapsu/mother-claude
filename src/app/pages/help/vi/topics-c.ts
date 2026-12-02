@@ -82,7 +82,7 @@ const TOPICS: HelpTopicSource[] = [
           },
           {
             term: 'Khởi động khi bạn đăng nhập',
-            text: 'Sau khi khởi động lại, các máy khác chỉ kết nối được với máy này khi Mother Claude chạy lại. **Bật** cho ứng dụng khởi động khi bạn đăng nhập, trong khay hệ thống, giống như **Cài đặt › Khởi động**.',
+            text: 'Sau khi khởi động lại, các máy khác chỉ kết nối được với máy này khi Mother Claude chạy lại. **Bật** cho ứng dụng khởi động khi bạn đăng nhập, trong khay hệ thống, giống như **Cài đặt › Khởi động và thoát**.',
           },
           {
             term: 'Quyền truy cập Mạng cục bộ (máy Mac)',

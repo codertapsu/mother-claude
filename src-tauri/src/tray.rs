@@ -34,6 +34,8 @@ fn labels(lang: &str) -> (&'static str, &'static str) {
 /// loading) the menu is in English. No tray, nothing to do.
 #[tauri::command]
 pub fn tray_language<R: Runtime>(app: AppHandle<R>, lang: String) {
+    // *Ask before quitting* speaks it too (its dialog, a Mac's menu).
+    crate::quit::set_language(&app, &lang);
     let Some(items) = app.try_state::<Items<R>>() else {
         return;
     };

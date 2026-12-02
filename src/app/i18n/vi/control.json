@@ -674,5 +674,11 @@
   "its background work": "việc chạy nền của nó",
   "the turn it is working on": "lượt nó đang làm",
   "{name} goes on here. Its old process stopped, and with it: {what}.": "{name} tiếp tục ở đây. Tiến trình cũ của nó đã dừng, kèm theo: {what}.",
-  "{name} goes on here.": "{name} tiếp tục ở đây."
+  "{name} goes on here.": "{name} tiếp tục ở đây.",
+  "Ask before quitting": "Hỏi trước khi thoát",
+  "Closing the window or Alt+F4 asks first, so a stray click doesn’t disconnect your phone and your other computers.": "Đóng cửa sổ hoặc nhấn Alt+F4 sẽ hỏi trước, để một lần bấm nhầm không làm ngắt kết nối điện thoại và các máy tính khác của bạn.",
+  "Mother Claude asks before quitting.": "Mother Claude sẽ hỏi trước khi thoát.",
+  "Mother Claude quits without asking.": "Mother Claude sẽ thoát mà không hỏi.",
+  "Startup and quitting": "Khởi động và thoát",
+  "⌘Q, ⌘W or closing the window asks first, so a stray shortcut doesn’t disconnect your phone and your other computers.": "⌘Q, ⌘W hoặc đóng cửa sổ sẽ hỏi trước, để một phím tắt bấm nhầm không làm ngắt kết nối điện thoại và các máy tính khác của bạn."
 }

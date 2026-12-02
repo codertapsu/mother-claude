@@ -225,8 +225,8 @@ const TOPICS: HelpTopicSource[] = [
             text: 'A one-time code for the iPhone Home Screen app (paired devices only).',
           },
           {
-            term: 'Startup',
-            text: 'Start Mother Claude when you sign in, in the tray (desktop app only).',
+            term: 'Startup and quitting',
+            text: 'Start Mother Claude when you sign in, in the tray, and ask before quitting (desktop app only).',
           },
           { term: 'Software updates', text: 'New versions of the app (desktop app only).' },
           { term: 'About', text: 'The version, and **Help**.' },
@@ -291,7 +291,7 @@ const TOPICS: HelpTopicSource[] = [
           'A computer nobody opens Mother Claude on after a restart, such as a build box or a desktop at home, can start it by itself, with no window, so your phone and your other computers still reach it.',
         steps: [
           'Open **Settings** in the desktop app.',
-          'Under **Startup**, switch on **Start Mother Claude when you sign in, in the tray**.',
+          'Under **Startup and quitting**, switch on **Start Mother Claude when you sign in, in the tray**.',
         ],
         points: [
           'The next time you sign in to the computer, Mother Claude starts with no window, only its icon in the tray (the menu bar on a Mac), and serves your phone and your other computers as usual.',
@@ -299,6 +299,18 @@ const TOPICS: HelpTopicSource[] = [
           'Closing the window keeps it running in the tray; **Quit Mother Claude** ends it.',
           'Opening Mother Claude again while it runs brings its window to the front: a second copy never starts.',
           'It is off until you switch it on, and switching it off removes it from the computer’s startup items. On Windows, **Task Manager › Startup apps** can switch it off too: **Settings** then says so, and switching it on here starts it again.',
+        ],
+      },
+      {
+        heading: 'Ask before quitting',
+        where: 'desktop',
+        intro:
+          'Quitting Mother Claude disconnects your phone and your other computers, and the sessions it started can’t take messages until you open it again. So it asks first.',
+        points: [
+          'On a Mac, **⌘Q**, **⌘W** and the window’s close button ask **Quit Mother Claude?** first; on Windows, the close button and **Alt+F4** do. Choose **Quit** or **Cancel**.',
+          'The question says how many sessions Mother Claude started are busy.',
+          'It is on until you switch it off: **Settings › Startup and quitting › Ask before quitting**.',
+          'The tray’s **Quit Mother Claude**, and the restart after an update, quit without asking.',
         ],
       },
       {
@@ -1577,7 +1589,7 @@ const TOPICS: HelpTopicSource[] = [
           },
           {
             term: 'Starts when you sign in',
-            text: 'After a restart, the others reach this computer only once Mother Claude runs again. **Turn on** makes it start when you sign in, in the tray, as **Settings › Startup** does.',
+            text: 'After a restart, the others reach this computer only once Mother Claude runs again. **Turn on** makes it start when you sign in, in the tray, as **Settings › Startup and quitting** does.',
           },
           {
             term: 'Local Network access (Mac)',

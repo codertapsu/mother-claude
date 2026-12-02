@@ -26,6 +26,7 @@ import { PageHeadComponent } from '../../shared/page-head.component';
 import { UpdaterComponent } from '../../shared/updater.component';
 import { SettingsPagesComponent } from './settings-pages.component';
 import { StartupSettingComponent } from './startup-setting.component';
+import { QuitSettingComponent } from './quit-setting.component';
 import { SessionTalkSettingComponent } from './session-talk-setting.component';
 import { UsageGuardSettingComponent } from './usage-guard-setting.component';
 
@@ -75,6 +76,7 @@ const INGRESS: Record<string, string> = {
     RouterLink,
     IconComponent,
     PageHeadComponent,
+    QuitSettingComponent,
     SessionTalkSettingComponent,
     SettingsPagesComponent,
     StartupSettingComponent,

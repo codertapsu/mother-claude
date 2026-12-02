@@ -36,6 +36,7 @@ import type {
   AccountsTable,
   AskBody,
   AutostartView,
+  QuitView,
   FoldersView,
   Grants,
   IntroduceResult,
@@ -284,7 +285,8 @@ import {
  *             getRoots() · saveRoots(change) ·
  *             getSessionsChoice(machine) · setSessionsMode(machine, mode) ·
  *             setSessionSynced(machine, session, synced)
- *   Startup   getAutostart() · setAutostart(enabled)
+ *   Startup   getAutostart() · setAutostart(enabled) · getQuitSetting() ·
+ *             setQuitSetting(ask)
  *   Moves     moveSessionPreflight(id, body) · moveSession(id, body) ·
  *             takeOverSession(id, self, opts?) · listMoves() · getMove(id) ·
  *             cancelMove(id) · undoMove(id) · retryMove(id) · removeMoveWorktree(id)
@@ -1921,6 +1923,16 @@ export class ApiService {
       method: 'PUT',
       body: JSON.stringify({ enabled }),
     });
+  }
+
+  /** *Ask before quitting* (the desktop app's setting, on by default). */
+  getQuitSetting(): Promise<QuitView> {
+    return this.req<QuitView>('/app/quit');
+  }
+
+  /** Desktop: ask before quitting, or not. */
+  setQuitSetting(ask: boolean): Promise<QuitView> {
+    return this.req<QuitView>('/app/quit', { method: 'PUT', body: JSON.stringify({ ask }) });
   }
 
   // ─── Moving a session to another computer (docs/PLAN-MACHINES.md §5.8) ──

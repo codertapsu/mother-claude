@@ -1006,3 +1006,40 @@ async fn starting_at_sign_in_is_the_desktops_switch_and_only_recorded_here() {
     let line = &a.audited("app.autostart")[0];
     assert_eq!(line["detail"]["on"], false, "{line}");
 }
+#[tokio::test]
+async fn asking_before_quitting_is_on_by_default_and_the_desktops_switch() {
+    let lookup = MemoryLookup::new();
+    let a = machine(&lookup, "MacBook").await;
+    let (s, v) = a.call("GET", "/app/quit", None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["ask"], true, "on by default");
+
+    // A local script may look, never switch it.
+    let script = a.st.auth.script_token.clone();
+    let (s, _) = a.call_as(&script, "GET", "/app/quit", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, v) = a
+        .call_as(&script, "PUT", "/app/quit", Some(json!({ "ask": false })))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["error"]["code"], "desktop_only");
+    assert!(a.st.quit.ask());
+
+    // The desktop's switch: kept, and audited.
+    let (s, v) = a
+        .call("PUT", "/app/quit", Some(json!({ "ask": false })))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["ask"], false);
+    assert!(!a.st.quit.ask());
+    let line = &a.audited("app.quit_confirm")[0];
+    assert_eq!(line["detail"]["ask"], false, "{line}");
+    let (s, _) = a
+        .call("PUT", "/app/quit", Some(json!({ "ask": "no" })))
+        .await;
+    assert!(s.is_client_error(), "only true or false");
+    let (_, v) = a
+        .call("PUT", "/app/quit", Some(json!({ "ask": true })))
+        .await;
+    assert_eq!(v["ask"], true);
+}

@@ -225,8 +225,8 @@ const TOPICS: HelpTopicSource[] = [
             text: 'Mã dùng một lần cho ứng dụng trên Màn hình chính của iPhone (chỉ thiết bị đã ghép nối).',
           },
           {
-            term: 'Khởi động',
-            text: 'Khởi động Mother Claude khi bạn đăng nhập, trong khay hệ thống (chỉ ứng dụng máy tính).',
+            term: 'Khởi động và thoát',
+            text: 'Khởi động Mother Claude khi bạn đăng nhập, trong khay hệ thống, và hỏi trước khi thoát (chỉ ứng dụng máy tính).',
           },
           {
             term: 'Cập nhật phần mềm',
@@ -292,7 +292,7 @@ const TOPICS: HelpTopicSource[] = [
           'Một máy tính mà sau khi khởi động lại không ai mở Mother Claude, như máy dựng mã hay máy tính để bàn ở nhà, có thể tự khởi động ứng dụng, không cửa sổ, để điện thoại và các máy tính khác của bạn vẫn kết nối được.',
         steps: [
           'Mở **Cài đặt** trong ứng dụng máy tính.',
-          'Trong **Khởi động**, bật **Khởi động Mother Claude khi bạn đăng nhập, trong khay hệ thống**.',
+          'Trong **Khởi động và thoát**, bật **Khởi động Mother Claude khi bạn đăng nhập, trong khay hệ thống**.',
         ],
         points: [
           'Lần tới khi bạn đăng nhập vào máy, Mother Claude khởi động mà không có cửa sổ, chỉ có biểu tượng trong khay hệ thống (thanh menu trên máy Mac), và vẫn phục vụ điện thoại cùng các máy tính khác của bạn như thường.',
@@ -300,6 +300,18 @@ const TOPICS: HelpTopicSource[] = [
           'Đóng cửa sổ vẫn giữ ứng dụng chạy trong khay hệ thống; **Thoát Mother Claude** mới thoát hẳn.',
           'Mở Mother Claude lần nữa khi nó đang chạy sẽ đưa cửa sổ của nó lên trước: không bao giờ có bản thứ hai chạy cùng lúc.',
           'Tùy chọn này tắt cho đến khi bạn bật, và tắt nó sẽ gỡ ứng dụng khỏi danh sách khởi động của máy. Trên Windows, **Trình quản lý tác vụ › Ứng dụng khởi động** cũng tắt được: khi đó **Cài đặt** sẽ báo, và bật lại ở đây sẽ cho ứng dụng khởi động như cũ.',
+        ],
+      },
+      {
+        heading: 'Hỏi trước khi thoát',
+        where: 'desktop',
+        intro:
+          'Thoát Mother Claude sẽ ngắt kết nối điện thoại và các máy tính khác của bạn, và các phiên do ứng dụng khởi động sẽ không nhận được tin nhắn cho đến khi bạn mở lại. Vì vậy ứng dụng hỏi trước.',
+        points: [
+          'Trên máy Mac, **⌘Q**, **⌘W** và nút đóng cửa sổ sẽ hỏi **Thoát Mother Claude?** trước; trên Windows là nút đóng và **Alt+F4**. Chọn **Thoát** hoặc **Hủy**.',
+          'Câu hỏi cho biết có bao nhiêu phiên do Mother Claude khởi động đang làm việc.',
+          'Tùy chọn này bật cho đến khi bạn tắt: **Cài đặt › Khởi động và thoát › Hỏi trước khi thoát**.',
+          '**Thoát Mother Claude** trong khay hệ thống, và việc khởi động lại sau khi cập nhật, sẽ thoát mà không hỏi.',
         ],
       },
       {

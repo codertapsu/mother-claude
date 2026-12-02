@@ -159,6 +159,8 @@ class FixtureBackend implements MockBackend {
   private readonly machines: MockMachines;
   /** *Start Mother Claude when you sign in, in the tray* (`/app/autostart`). */
   private autostart = false;
+  /** *Ask before quitting* (`/app/quit`): on by default. */
+  private askBeforeQuit = true;
   /** Moving sessions between them (`?mockmachines=1`: `/moves*`,
    * `/sessions/:id/move*`, the other computers' proxies). */
   private readonly computerMoves: MockMoves | null;
@@ -504,6 +506,14 @@ class FixtureBackend implements MockBackend {
         overridden: false,
         startedInTray: false,
       });
+    }
+    // *Ask before quitting* (`quit.rs`).
+    if (path === '/app/quit') {
+      if (method === 'PUT') {
+        if (!desktop) return deskOnly();
+        this.askBeforeQuit = (body as { ask?: unknown }).ask === true;
+      }
+      return json({ ask: this.askBeforeQuit });
     }
     if (path === '/services') {
       return json({

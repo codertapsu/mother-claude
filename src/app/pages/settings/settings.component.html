@@ -306,10 +306,11 @@
   }
 
   @if (desktopApp()) {
-    <h2 id="startup">{{ 'Startup' | t }}</h2>
+    <h2 id="startup">{{ 'Startup and quitting' | t }}</h2>
     <section class="card">
       <div class="list">
         <mc-startup-setting />
+        <mc-quit-setting />
       </div>
     </section>
 

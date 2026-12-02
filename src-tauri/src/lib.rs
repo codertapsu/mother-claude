@@ -21,6 +21,7 @@ pub mod pending;
 pub mod permissions;
 pub mod persist;
 pub mod proc;
+pub mod quit;
 pub mod server;
 pub mod state;
 mod tray;
@@ -263,9 +264,18 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
         second_launch(app, &argv)
     }));
+    // A Mac: Tauri's own menu but for *Quit*, which asks first (`quit.rs`).
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(quit::app_menu).on_menu_event(|app, event| {
+        if event.id() == quit::MENU_QUIT {
+            quit::request(app);
+        }
+    });
     builder
         .manage(app_state.clone())
         .plugin(tauri_plugin_process::init())
+        // *Ask before quitting*'s dialog (`quit.rs`).
+        .plugin(tauri_plugin_dialog::init())
         .setup(move |app| {
             // In-app auto-updater (desktop-only). It checks the GitHub Release
             // `latest.json` against this build's version; the UI drives
@@ -311,13 +321,27 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(move |window, event| {
+            let tauri::WindowEvent::CloseRequested { api, .. } = event else {
+                return;
+            };
+            if window.label() != "main" {
+                return;
+            }
             // Started in the tray: closing the window hides it, and the app
             // goes on serving (*Quit* is in the tray's menu).
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if in_tray && window.label() == "main" {
-                    api.prevent_close();
-                    tray::hide_main(window);
-                }
+            if in_tray {
+                api.prevent_close();
+                tray::hide_main(window);
+                return;
+            }
+            // Closing the window quits the app: ask first, while the
+            // setting says so (`quit.rs`).
+            if window
+                .try_state::<state::AppState>()
+                .is_some_and(|s| s.quit.ask())
+            {
+                api.prevent_close();
+                quit::request(window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![

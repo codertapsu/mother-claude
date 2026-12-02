@@ -196,6 +196,12 @@ export interface AutostartView {
   startedInTray: boolean;
 }
 
+/** `GET`/`PUT /api/app/quit`: *Ask before quitting* (the desktop app's
+ * setting, on by default). */
+export interface QuitView {
+  ask: boolean;
+}
+
 /** How many of a paired computer's sessions this one knows, and how many
  * run. */
 export interface PeerSessions {

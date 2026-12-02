@@ -858,6 +858,15 @@ developed on `main`, as the rest of the app is. Invariants:
   language: the window tells it through the `tray_language` invoke (an OS
   concern; the choice lives in the webview's storage, so Rust can't read
   it), English until then.
+- **Ask before quitting** (`quit.rs`, on by default): ⌘Q (the app menu's
+  *Quit* is ours: tao answers no `applicationShouldTerminate`, so the
+  system's own quits without asking), ⌘W, the close button and Alt+F4 ask
+  in a native dialog (`tauri-plugin-dialog`, pinned to the release that
+  takes this Tauri), one at a time, in the window's language
+  (`tray_language`). The setting is `<app data>/quit.json` (`PUT
+  /api/app/quit`, DesktopOnly, audited). A tray start's close still only
+  hides the window; the tray's *Quit*, an update's restart, signing out
+  and shutting down never ask.
 - **One Mother Claude at a time** (`tauri-plugin-single-instance`,
   registered first in `lib.rs`): a second launch exits before its server,
   endpoint or window start, and the running one shows its window

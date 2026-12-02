@@ -1182,8 +1182,8 @@ Claude Code versions. When they differ:
 ## Starting at sign-in, in the tray
 
 A computer nobody opens Mother Claude on after a restart — a build box, a
-desktop at home — can start it by itself: **Settings › Startup › Start
-Mother Claude when you sign in, in the tray** (the desktop app; off by
+desktop at home — can start it by itself: **Settings › Startup and
+quitting › Start Mother Claude when you sign in, in the tray** (the desktop app; off by
 default). At the next sign-in Mother Claude starts with **no window**, only
 its icon in the tray (the menu bar on a Mac), and serves your phone and
 your other computers as usual. *Open Mother Claude* in the icon's menu (on
