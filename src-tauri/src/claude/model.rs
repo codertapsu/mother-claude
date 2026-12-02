@@ -559,6 +559,32 @@ pub struct SessionSummary {
     /// themselves are `GET /api/sessions/{id}/browser`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser: Option<SessionBrowser>,
+    /// Its scheduled prompts (`claude::schedule`): how many will send, the
+    /// soonest, whether one waits. Absent when none will.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled: Option<ScheduledSummary>,
+}
+
+/// A session's scheduled prompts, as the session list and its page show
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ScheduledSummary {
+    /// The ones that will send (on, with a next time).
+    pub count: u32,
+    /// The soonest (epoch ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_at: Option<i64>,
+    /// One is due and waits (for the turn to end, or a usage pause).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub waiting: bool,
+    /// The paused ones that keep a time (sent nothing until resumed).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub paused: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A session's browser use, as the session list and its page show it.

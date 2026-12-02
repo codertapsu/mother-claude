@@ -45,6 +45,7 @@ import { MoveFrame, normalizeMove } from './moves';
 import type { PermissionsFrame } from './permission-rules';
 import type { UsageGuardFrame } from './usage-guard';
 import type { PinsFrame } from './pins';
+import type { SchedulesFrame } from './schedules';
 import type { TeamsFrame } from './teams';
 import { TranscriptStore, TranscriptStoreOptions } from './transcript-store';
 import { computerNoun, tr } from './i18n/i18n';
@@ -385,6 +386,9 @@ export class RealtimeService {
   /** `{t:'pins'}`: the pinned sessions changed. */
   private readonly pinsS = new Subject<PinsFrame>();
   readonly pins$: Observable<PinsFrame> = this.pinsS.asObservable();
+  /** `{t:'schedules', session}`: a session's scheduled prompts changed. */
+  private readonly schedulesS = new Subject<SchedulesFrame>();
+  readonly schedules$: Observable<SchedulesFrame> = this.schedulesS.asObservable();
   readonly refetch$: Observable<RefetchReason> = this.refetchS.asObservable();
   readonly pollTick$: Observable<void> = this.pollTickS.asObservable();
 
@@ -1098,6 +1102,9 @@ export class RealtimeService {
         break;
       case 'usageGuard':
         this.usageGuardS.next(frame);
+        break;
+      case 'schedules':
+        this.schedulesS.next(frame);
         break;
       case 'pins':
         this.pinsS.next(frame);

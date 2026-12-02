@@ -73,6 +73,31 @@ describe('SessionCardComponent chips', () => {
     expect(list[3].title).toContain('9.8k tokens, 24% of the output');
   });
 
+  it('says when its next scheduled prompt sends, or that one waits', () => {
+    const chip = (s: SessionSummary) => {
+      const fixture = TestBed.createComponent(SessionCardComponent);
+      fixture.componentRef.setInput('session', s);
+      fixture.detectChanges();
+      const c = (fixture.nativeElement as HTMLElement).querySelector('.chips mc-chip.schip');
+      return c
+        ? {
+            shown: (c.querySelector('.stext')?.textContent ?? '').trim(),
+            title: c.getAttribute('title') ?? '',
+            tone: c.getAttribute('data-tone') ?? '',
+          }
+        : null;
+    };
+    expect(chip(base({}))).toBeNull();
+    const next = chip(base({ scheduled: { count: 1, nextAt: Date.now() + 2 * 3_600_000 } }))!;
+    expect(next.shown).toBe('Prompt in 2 h');
+    expect(next.title).toMatch(/^Scheduled prompt: it sends /);
+    expect(next.tone).toBe('accent');
+    const waits = chip(base({ scheduled: { count: 1, nextAt: Date.now(), waiting: true } }))!;
+    expect(waits.shown).toBe('Prompt waiting');
+    expect(waits.tone).toBe('amber');
+    expect(chip(base({ scheduled: { count: 0, paused: 1 } }))!.shown).toBe('Prompt paused');
+  });
+
   it('says thinking is off; ultracode that is not running gets no chip', () => {
     const texts = chips(
       base({

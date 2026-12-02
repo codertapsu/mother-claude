@@ -619,7 +619,8 @@ const TOPICS: HelpTopicSource[] = [
     title: 'Tin nhắn và điều khiển',
     icon: 'send',
     group: 'sessions',
-    summary: 'Gửi tin nhắn và tệp, Gửi ngay, ngắt, và đổi mô hình, mức nỗ lực, chế độ.',
+    summary:
+      'Gửi tin nhắn và tệp, Gửi ngay, lên lịch lời nhắc, ngắt, và đổi mô hình, mức nỗ lực, chế độ.',
     intro:
       'Những gì bạn làm được với một phiên tùy vào việc ai đã bắt đầu nó. Phiên do Mother Claude bắt đầu (gọi là phiên **thuộc Mother Claude**) được điều khiển hoàn toàn. Phiên bắt đầu ở nơi khác được kết nối qua plugin Mother Claude hoặc tmux, hoặc được tiếp quản bằng **Tiếp tục ở đây**.',
     keywords: [
@@ -634,6 +635,12 @@ const TOPICS: HelpTopicSource[] = [
       'đính kèm',
       'hình ảnh',
       'ảnh',
+      'lên lịch',
+      'hẹn giờ',
+      'gửi sau',
+      'nhắc',
+      'hằng ngày',
+      'hằng tuần',
     ],
     sections: [
       {
@@ -686,6 +693,28 @@ const TOPICS: HelpTopicSource[] = [
           '**Gửi ngay** khiến Claude đọc tin nhắn tức thì: Claude Code dừng bước đang làm, hoặc chuyển bước đó sang chạy nền, để nhận tin nhắn của bạn.',
           'Nhấn **✕** trên một tin nhắn đang chờ để rút lại trước khi Claude đọc.',
           'Trong phiên bắt đầu ở nơi khác, tin nhắn chờ đến lần gọi công cụ kế tiếp của Claude hoặc đến cuối lượt (**chờ bước kế tiếp**). **Ngắt & gửi** sẽ ngắt lượt và gửi tin nhắn.',
+        ],
+      },
+      {
+        heading: 'Lên lịch một lời nhắc',
+        intro:
+          'Để Mother Claude gửi một lời nhắc cho phiên vào lúc sau: một lần (chẳng hạn sau 2 giờ), hằng ngày, vào những ngày đã chọn trong tuần, hoặc theo một biểu thức cron. Mother Claude tự giữ giờ, nên không tốn gì cho đến khi lời nhắc được gửi đi.',
+        steps: [
+          'Gõ lời nhắc vào ô soạn tin (hoặc để trống và viết ở bước sau).',
+          'Nhấn nút đồng hồ cạnh **Gửi**.',
+          'Ở mục **Khi nào**, chọn **Một lần** (chẳng hạn chạm **Sau 2 giờ**, hoặc chọn ngày và giờ), **Hằng ngày**, **Hằng tuần** (kèm các ngày) hoặc **Cron**.',
+          'Kiểm tra thời điểm hiện bên dưới, rồi nhấn **Lên lịch**.',
+        ],
+        points: [
+          'Phiên hiện một nhãn có hình đồng hồ ở phía trên, chẳng hạn **Lời nhắc sau 2 giờ**, và thẻ của phiên trong danh sách Phiên cũng vậy. Chạm vào nhãn để xem các lời nhắc đã lên lịch, và để **Sửa**, **Tạm dừng**, **Gửi ngay** hoặc **Gỡ bỏ** từng lời nhắc.',
+          'Nếu đến giờ mà phiên đang ở giữa một lượt, lời nhắc chờ tối đa một giờ để lượt kết thúc, rồi vẫn được gửi: Claude đọc nó sau bước hiện tại. Khi Mother Claude tạm dừng phiên vì gần chạm giới hạn sử dụng, lời nhắc chờ đến khi hết tạm dừng.',
+          'Phiên đã kết thúc sẽ được tiếp tục với lời nhắc, như khi nhấn **Tiếp tục**.',
+          'Giờ hằng ngày, hằng tuần và cron là giờ địa phương của máy đang chạy phiên. Khi thiết bị của bạn ở múi giờ khác, biểu mẫu sẽ cho biết múi giờ đó.',
+          'Nếu lúc đó Mother Claude không chạy (máy tắt hoặc đang ngủ), lời nhắc một lần vẫn được gửi trong vòng một ngày, còn lời nhắc lặp lại trong vòng 15 phút; muộn hơn, nó được ghi là **Bị lỡ** và lời nhắc lặp lại chờ đến lần kế tiếp.',
+          'Lời nhắc không gửi được sẽ hiện lý do trong danh sách, và một thông báo cho bạn biết.',
+        ],
+        tips: [
+          'Biểu thức cron có năm trường: phút, giờ, ngày trong tháng, tháng và ngày trong tuần. `0 9 * * 1-5` là 9:00 từ thứ Hai đến thứ Sáu; `*/30 * * * *` là mỗi 30 phút. Chạm vào một ví dụ để bắt đầu từ đó.',
         ],
       },
       {

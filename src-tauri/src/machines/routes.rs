@@ -1077,6 +1077,17 @@ pub fn peer_route_grant(method: &axum::http::Method, path: &str) -> Option<Grant
         (["sessions", _, "plugins"], true, _) => Grant::View,
         // The browser tabs it acts in there (docs/BROWSER.md).
         (["sessions", _, "browser"], true, _) => Grant::View,
+        // Its scheduled prompts (`claude::schedule`): read, previewed;
+        // added, changed, removed and sent now.
+        (["sessions", _, "schedules"], true, _) => Grant::View,
+        (["sessions", _, "schedules", "preview"], _, _) if *method == Method::POST => Grant::View,
+        (["sessions", _, "schedules"], _, _) if *method == Method::POST => Grant::Control,
+        (["sessions", _, "schedules", _], _, _)
+            if *method == Method::PATCH || *method == Method::DELETE =>
+        {
+            Grant::Control
+        }
+        (["sessions", _, "schedules", _, "run"], _, _) if *method == Method::POST => Grant::Control,
         (
             ["sessions", _, "mcp", "reconnect" | "enabled"]
             | ["sessions", _, "plugins", "reload" | "add"],
@@ -1508,6 +1519,35 @@ mod tests {
             assert_eq!(g(Method::GET, p), None, "{p}");
             assert_eq!(g(Method::POST, p), None, "{p}");
         }
+    }
+
+    #[test]
+    fn a_sessions_scheduled_prompts_are_read_with_view_and_changed_with_control() {
+        use axum::http::Method;
+        let g = |m: Method, p: &str| peer_route_grant(&m, p);
+        assert_eq!(g(Method::GET, "sessions/s1/schedules"), Some(Grant::View));
+        assert_eq!(
+            g(Method::POST, "sessions/s1/schedules/preview"),
+            Some(Grant::View)
+        );
+        assert_eq!(
+            g(Method::POST, "sessions/s1/schedules"),
+            Some(Grant::Control)
+        );
+        assert_eq!(
+            g(Method::PATCH, "sessions/s1/schedules/sch_1"),
+            Some(Grant::Control)
+        );
+        assert_eq!(
+            g(Method::DELETE, "sessions/s1/schedules/sch_1"),
+            Some(Grant::Control)
+        );
+        assert_eq!(
+            g(Method::POST, "sessions/s1/schedules/sch_1/run"),
+            Some(Grant::Control)
+        );
+        // Every session's list stays this computer's own.
+        assert_eq!(g(Method::GET, "schedules"), None);
     }
 
     #[test]

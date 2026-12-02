@@ -45,6 +45,7 @@ import {
 import { SheetComponent } from '../../shared/sheet.component';
 import { PERMISSION_MODES, effortLabel, modeLabel, switchPlace } from '../../shared/util';
 import { SessionBrowserComponent } from './session-browser.component';
+import { SessionSchedulesComponent } from './session-schedules.component';
 import { PickerKind, SessionContext } from './session-context';
 
 type ExplainKind = PickerKind | 'ultracode' | 'thinking' | 'fast';
@@ -72,7 +73,8 @@ interface Why {
 /**
  * The session's second header row (it scrolls horizontally and scrolls away
  * with the page): where it runs and how it's reached, the browser tabs it
- * acts in (`mc-session-browser`, once it used the browser), then model, mode and
+ * acts in (`mc-session-browser`, once it used the browser), its scheduled
+ * prompts (`mc-session-schedules`, once one keeps a time), then model, mode and
  * effort — native pickers when the session can change them, otherwise a
  * disabled chip whose tap explains why (with the fixes) — ultracode and
  * thinking (switches on sessions that take them, an on/off choice while
@@ -96,6 +98,7 @@ interface Why {
     IconComponent,
     RouterLink,
     SessionBrowserComponent,
+    SessionSchedulesComponent,
     SheetComponent,
     TPipe,
   ],
@@ -112,6 +115,8 @@ interface Why {
           <mc-channel-badge [surface]="s.surface" [control]="s.control" [session]="s" />
           <!-- The browser tabs it acts in, once it used the browser -->
           <mc-session-browser [session]="s" />
+          <!-- Its scheduled prompts, and the sheet the composer's Schedule… opens -->
+          <mc-session-schedules [session]="s" />
         }
 
         @if (part() !== 'rest') {

@@ -209,6 +209,10 @@ pub enum ServerEvent {
     /// The pinned sessions changed (everyone): `{t:"pins"}` — refetch `GET
     /// /api/pins` (`server::pins`).
     Pins,
+    /// A session's scheduled prompts changed — added, changed, removed, or
+    /// one ran or waits (everyone): `{t:"schedules", session}` — refetch `GET
+    /// /api/sessions/{session}/schedules` (`claude::schedule`).
+    Schedules { session: String },
     /// A move of a session to or from another computer changed (everyone):
     /// `{t:"move", move}` with the move's whole record as `GET
     /// /api/moves/{id}` answers it (`machines::moves`, docs/PLAN-MACHINES.md
@@ -260,7 +264,8 @@ impl ServerEvent {
             | ServerEvent::Jobs { .. }
             | ServerEvent::Permissions
             | ServerEvent::UsageGuard
-            | ServerEvent::Pins => Audience::All,
+            | ServerEvent::Pins
+            | ServerEvent::Schedules { .. } => Audience::All,
             ServerEvent::Teams(_) | ServerEvent::Machines { .. } | ServerEvent::Move { .. } => {
                 Audience::All
             }

@@ -350,6 +350,26 @@ paused. With the guard on, `claude::usage` reads while sessions work with no
 dashboard open, and every minute near the threshold (never the helper while
 reads are manual only).
 
+## Scheduled prompts
+
+`claude::schedule` (`schedule/cron.rs`, `server/routes/schedules.rs`, Help ›
+Messages and control › Schedule a prompt): a prompt Mother Claude sends a
+session at a time — once, every day, on chosen days of the week, or by a
+five-field cron expression (our own parser, the computer's local time) —
+with its own timer: no model, no tokens. The computer the session runs on
+keeps it in `<app data>/schedules.json` (0600, atomic, read entry by entry;
+another computer's session is scheduled there through its proxy, `view` to
+read, `control` to change). Each one goes out through
+`routes::control::deliver_message` with the right of whoever last changed it
+(`dangerous`), an ended session is continued with it (`owned::continue_as`),
+and its next time is kept *before* it is sent, so a crash never sends it
+twice. A busy turn gets up to an hour; a usage-guard pause holds it; a time
+missed while nothing ran still goes within a day (once) or 15 minutes
+(repeating), else it is recorded as missed. A miss or a failure the timer
+meets is a notice on its session. Audits keep the prompt's SHA-256, never
+its text; `{t:"schedules", session}` and `SessionSummary::scheduled` (the
+chip on its card and page) tell the clients.
+
 ## Architecture rules (enforced)
 
 - **All data for both desktop and mobile flows through the axum server, never

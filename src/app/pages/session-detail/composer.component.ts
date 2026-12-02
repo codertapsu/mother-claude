@@ -175,6 +175,8 @@ function builtinCommands(): CommandInfo[] {
  *   attach the same way; a paste that carries text pastes the text.
  * - Waiting messages are listed with ✕ while they can still be taken back,
  *   and Send now where the session takes it.
+ * - The clock beside Send (*Schedule…*) opens the scheduler with what is
+ *   typed (`mc-session-schedules`); once it is kept, the draft goes.
  * - A session that can't take messages explains why, with its fixes; another
  *   computer's says when that computer is offline or lets this one watch
  *   only.
@@ -393,6 +395,19 @@ export class ComposerComponent {
         this.failed.set(false);
         this.closePalette();
         queueMicrotask(() => this.autosize());
+      });
+    });
+    // Scheduled from here (*Schedule…*): the draft goes, as after a send,
+    // when it is still what was handed over.
+    effect(() => {
+      const done = this.ctx.scheduled();
+      if (!done) return;
+      untracked(() => {
+        this.ctx.scheduled.set(null);
+        if (this.text() !== done.prompt) return;
+        this.setText('');
+        const id = this.ctx.id();
+        if (id) storageRemove(DRAFT_PREFIX + id);
       });
     });
     // Text handed over by another part (e.g. unsent pending feedback).
@@ -841,6 +856,12 @@ export class ComposerComponent {
     } finally {
       this.takingOver.set(false);
     }
+  }
+
+  /** *Schedule…*: the scheduler's form, with what is typed here. */
+  protected schedule(): void {
+    this.closePalette();
+    this.ctx.scheduling.set({ prompt: this.text(), at: Date.now() });
   }
 
   /** The message went out: take it out of the composer, keeping whatever

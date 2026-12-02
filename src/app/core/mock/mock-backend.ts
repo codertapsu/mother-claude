@@ -52,6 +52,7 @@ import { MockSwitch } from './mock-switch';
 import { MockMachines } from './mock-machines';
 import { MOCK_MACHINES, MockMoves } from './mock-moves';
 import { MockRuns, addMachineRequests } from './mock-runs';
+import { MockSchedules } from './mock-schedules';
 import { MockTeams } from './mock-teams';
 import { MockMove } from './mock-move';
 import { mockFolder, mockFoldersLike, mockHostOs } from './mock-os';
@@ -152,6 +153,8 @@ class FixtureBackend implements MockBackend {
   private readonly claudeApi: MockClaudeApi;
   /** The browser extension (`/browser*`, docs/BROWSER.md). */
   private readonly browser: MockBrowser;
+  /** Scheduled prompts (`/sessions/:id/schedules*`, `/schedules`). */
+  private readonly schedules: MockSchedules;
   /** Teams of sessions: templates, teams, boards (`/team-templates*`,
    * `/teams*`). */
   private readonly teams: MockTeams;
@@ -307,6 +310,11 @@ class FixtureBackend implements MockBackend {
       addPending: (item) => this.addPending(item),
       broadcast: (frame) => this.broadcast(frame),
     });
+    this.schedules = new MockSchedules({
+      sessions: () => this.fx.sessions,
+      patchSession: (id, change) => this.patch(id, change),
+      broadcast: (frame) => this.broadcast(frame),
+    });
     this.servers = new MockServers({
       desktop: role === 'desktop',
       main: () => this.fx.bridge,
@@ -394,6 +402,15 @@ class FixtureBackend implements MockBackend {
     // The browser extension
     const browser = this.browser.route(path, method, body, q);
     if (browser) return browser;
+    // Scheduled prompts
+    const scheduled = this.schedules.route(
+      path,
+      seg,
+      method,
+      body,
+      seg[0] === 'sessions' && seg[1] ? this.find(decodeURIComponent(seg[1])) : undefined,
+    );
+    if (scheduled) return scheduled;
     // Teams of sessions (docs/TEAMS.md)
     const teams = this.teams.route(path, method, body);
     if (teams) return teams;

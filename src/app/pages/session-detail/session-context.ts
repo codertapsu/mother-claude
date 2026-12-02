@@ -115,6 +115,12 @@ export class SessionContext {
   readonly composerFocused = signal(false);
   /** Text another part wants in the composer (e.g. unsent feedback). */
   readonly composerInsert = signal<{ text: string; at: number } | null>(null);
+  /** *Schedule…* in the composer: open the scheduler with this prompt
+   * (`mc-session-schedules`). */
+  readonly scheduling = signal<{ prompt: string; at: number } | null>(null);
+  /** The scheduler kept what the composer handed it (`prompt`, as handed):
+   * the composer lets its draft go when it is still the same. */
+  readonly scheduled = signal<{ prompt: string; at: number } | null>(null);
   /** `/` palette entries, loaded once per session. */
   readonly commands = signal<CommandInfo[] | null>(null);
 

@@ -23,6 +23,7 @@ pub mod pins;
 pub mod plugins;
 pub mod push;
 pub mod remote;
+pub mod schedules;
 pub mod transfers;
 pub mod uploads;
 pub mod usage;
@@ -263,6 +264,24 @@ pub fn api_router() -> Router<AppState> {
         .route(
             "/sessions/{id}/browser",
             get(crate::extension::routes::get_session_browser),
+        )
+        // ── scheduled prompts (claude::schedule) ──
+        .route("/schedules", get(schedules::all))
+        .route(
+            "/sessions/{id}/schedules",
+            get(schedules::list).post(schedules::create),
+        )
+        .route(
+            "/sessions/{id}/schedules/preview",
+            post(schedules::preview),
+        )
+        .route(
+            "/sessions/{id}/schedules/{sid}",
+            axum::routing::patch(schedules::update).delete(schedules::remove),
+        )
+        .route(
+            "/sessions/{id}/schedules/{sid}/run",
+            post(schedules::run_now),
         )
         .route("/sessions/{id}/plugins/reload", post(control::reload_plugins))
         .route("/sessions/{id}/plugins/add", post(control::add_plugin))

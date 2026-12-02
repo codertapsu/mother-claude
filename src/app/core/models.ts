@@ -304,6 +304,10 @@ export interface SessionSummary {
    * browser where it runs. The tabs themselves: `GET
    * /api/sessions/{id}/browser`. */
   browser?: SessionBrowser;
+  /** Its scheduled prompts (`claude::schedule`): how many will send, the
+   * soonest, whether one waits, how many are paused. Absent when none keeps
+   * a time. */
+  scheduled?: { count: number; nextAt?: number; waiting?: boolean; paused?: number };
 }
 
 /** A session's browser use (`claude/model.rs` `SessionBrowser`). */
@@ -1995,7 +1999,8 @@ export type ServerFrame =
   | import('./permission-rules').PermissionsFrame
   | import('./usage-guard').UsageGuardFrame
   // The pinned sessions changed (`core/pins.ts`).
-  | import('./pins').PinsFrame;
+  | import('./pins').PinsFrame
+  | import('./schedules').SchedulesFrame;
 
 /** `machine` on `sub`/`unsub`: another computer's session (its id). */
 export type ClientFrame =

@@ -9,6 +9,7 @@ import { PendingRef, SessionSummary } from '../core/models';
 import { NowService } from '../core/now.service';
 import type { MachineTag } from '../core/remote-sessions.service';
 import { pinKey } from '../core/pins';
+import { scheduledChip } from '../core/schedules';
 import { PinsService } from '../core/pins.service';
 import { sessionLink } from '../core/session-links';
 import { UsageGuardService } from '../core/usage-guard.service';
@@ -59,6 +60,10 @@ interface PackedPart {
  * the card is greyed, says since when, and offers no quick answers
  * (docs/PLAN-MACHINES.md §6.1). A session that moved to another computer
  * (`livesOn`) is shaded, with a chip saying where it lives now (§5.7).
+ *
+ * A session with scheduled prompts (Help › Schedule a prompt) has a chip
+ * saying when the next one sends ("Prompt in 2 h"), that one waits, or
+ * that they are paused.
  *
  * A session the usage guard holds (Settings › Usage limits) has an amber
  * edge and leads its chips with *Paused until …* — ⏸ when its work was
@@ -157,6 +162,16 @@ interface PackedPart {
       }
       @if (livesText(); as l) {
         <mc-chip class="lchip" icon="monitor" tone="amber" [attr.title]="l">{{ l }}</mc-chip>
+      }
+      @if (scheduled(); as c) {
+        <mc-chip
+          class="schip"
+          [icon]="c.tone === 'muted' ? 'pause' : 'clock'"
+          [tone]="c.tone"
+          [attr.title]="c.title"
+          ><span class="visually-hidden">{{ c.title }} </span
+          ><span class="stext" aria-hidden="true">{{ c.text }}</span></mc-chip
+        >
       }
       <mc-channel-badge [surface]="s.surface" [control]="s.control" [session]="s" />
       @if (s.account; as a) {
@@ -490,6 +505,12 @@ export class SessionCardComponent {
       return tr('Lives on this {computer}', { computer: computerNoun() });
     }
     return tr('Lives on {name}', { name: this.machines.peer(l.machine)?.name || l.name });
+  });
+  /** Its scheduled prompts (Help › Schedule a prompt): when the next one
+   * sends, or that one waits or all are paused. */
+  protected readonly scheduled = computed(() => {
+    const sc = this.session().scheduled;
+    return sc ? scheduledChip(sc, this.clock.now()) : null;
   });
   protected readonly link = computed(() =>
     sessionLink(this.session().id, this.machine()?.id ?? this.session().machine),

@@ -249,6 +249,18 @@
       (blur)="onBlur()"
     ></textarea>
     <button
+      class="btn ghost icon-only sched"
+      type="button"
+      data-act="schedule"
+      [attr.aria-label]="
+        text().trim() ? ('Schedule this message…' | t) : ('Schedule a prompt…' | t)
+      "
+      [title]="'Send it later: once, every day, every week or by cron' | t"
+      (click)="schedule()"
+    >
+      <mc-icon name="clock" />
+    </button>
+    <button
       class="btn primary send"
       type="button"
       [disabled]="!canSend()"

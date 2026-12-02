@@ -169,6 +169,8 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
     push::start(&state);
     crate::claude::usage::start(&state);
     crate::claude::usage_guard::start(&state);
+    // Scheduled prompts: the app's own timer (`claude::schedule`).
+    crate::claude::schedule::start(&state);
     crate::claude::backup::ops::start(&state);
     crate::orchestration::scheduler::start(&state);
     crate::extension::start(&state);

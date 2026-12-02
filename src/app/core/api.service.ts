@@ -67,6 +67,15 @@ import {
   normalizeRule,
 } from './permission-rules';
 import { UsageGuardPatch, UsageGuardView, normalizeUsageGuard } from './usage-guard';
+import {
+  Repeat,
+  ScheduledPrompt,
+  SchedulePreview,
+  SchedulesView,
+  normalizePreview,
+  normalizeSchedule,
+  normalizeSchedules,
+} from './schedules';
 import { PinsView, normalizePins } from './pins';
 import {
   CatalogView,
@@ -1923,6 +1932,65 @@ export class ApiService {
       method: 'PUT',
       body: JSON.stringify({ enabled }),
     });
+  }
+
+  // ─────────── Scheduled prompts (claude::schedule, Help › Schedule a prompt)
+
+  /** `GET /api/sessions/{id}/schedules`: its scheduled prompts. */
+  async getSchedules(session: string): Promise<SchedulesView> {
+    return normalizeSchedules(await this.req<unknown>(`/sessions/${enc(session)}/schedules`));
+  }
+
+  /** `POST /api/sessions/{id}/schedules`: a new one (`422` says what is
+   * wrong with it). */
+  async createSchedule(session: string, prompt: string, repeat: Repeat): Promise<ScheduledPrompt> {
+    const s = normalizeSchedule(
+      await this.post<unknown>(`/sessions/${enc(session)}/schedules`, { prompt, repeat }),
+    );
+    if (!s) throw unreadable();
+    return s;
+  }
+
+  /** `POST /api/sessions/{id}/schedules/preview`: its next times. */
+  async previewSchedule(session: string, repeat: Repeat): Promise<SchedulePreview> {
+    return normalizePreview(
+      await this.post<unknown>(`/sessions/${enc(session)}/schedules/preview`, { repeat }),
+    );
+  }
+
+  /** `PATCH /api/sessions/{id}/schedules/{sid}`: its prompt, its times, on
+   * or paused. */
+  async updateSchedule(
+    session: string,
+    id: string,
+    patch: { prompt?: string; repeat?: Repeat; enabled?: boolean },
+  ): Promise<ScheduledPrompt> {
+    const s = normalizeSchedule(
+      await this.req<unknown>(`/sessions/${enc(session)}/schedules/${enc(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }),
+    );
+    if (!s) throw unreadable();
+    return s;
+  }
+
+  /** `DELETE /api/sessions/{id}/schedules/{sid}`: answers what is left. */
+  async deleteSchedule(session: string, id: string): Promise<SchedulesView> {
+    return normalizeSchedules(
+      await this.req<unknown>(`/sessions/${enc(session)}/schedules/${enc(id)}`, {
+        method: 'DELETE',
+      }),
+    );
+  }
+
+  /** `POST /api/sessions/{id}/schedules/{sid}/run`: *Send now*. */
+  async runSchedule(session: string, id: string): Promise<ScheduledPrompt> {
+    const s = normalizeSchedule(
+      await this.post<unknown>(`/sessions/${enc(session)}/schedules/${enc(id)}/run`, {}),
+    );
+    if (!s) throw unreadable();
+    return s;
   }
 
   /** *Ask before quitting* (the desktop app's setting, on by default). */

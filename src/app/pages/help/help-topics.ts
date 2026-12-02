@@ -618,7 +618,8 @@ const TOPICS: HelpTopicSource[] = [
     title: 'Messages and control',
     icon: 'send',
     group: 'sessions',
-    summary: 'Send messages and files, Send now, interrupt, and switch model, effort and mode.',
+    summary:
+      'Send messages and files, Send now, schedule prompts, interrupt, and switch model, effort and mode.',
     intro:
       'What you can do with a session depends on who started it. Sessions Mother Claude started (**owned**) can be fully controlled. Sessions started elsewhere are reached through the Mother Claude plugin or tmux, or taken over with **Continue here**.',
     keywords: [
@@ -633,6 +634,14 @@ const TOPICS: HelpTopicSource[] = [
       'attach',
       'image',
       'photo',
+      'schedule',
+      'scheduled',
+      'later',
+      'timer',
+      'reminder',
+      'cron',
+      'daily',
+      'weekly',
     ],
     sections: [
       {
@@ -684,6 +693,28 @@ const TOPICS: HelpTopicSource[] = [
           '**Send now** makes Claude read it at once: Claude Code stops the step it is on, or moves it to the background, to take your message.',
           'Press **✕** on a waiting message to take it back before Claude reads it.',
           "In a session started elsewhere, a message waits for Claude's next tool call or the end of its turn (**waiting for next step**). **Interrupt & send** interrupts the turn and sends it.",
+        ],
+      },
+      {
+        heading: 'Schedule a prompt',
+        intro:
+          'Have Mother Claude send a prompt to a session later: once (in 2 hours, say), every day, on chosen days of the week, or by a cron expression. Mother Claude keeps the time itself, so nothing is spent until the prompt goes out.',
+        steps: [
+          'Type the prompt in the message box (or leave it empty and write it in the next step).',
+          'Press the clock beside **Send**.',
+          'Under **When**, choose **Once** (tap **In 2 hours**, say, or pick a date and time), **Every day**, **Every week** (with its days) or **Cron**.',
+          'Check the time shown under it, and press **Schedule prompt**.',
+        ],
+        points: [
+          'The session shows a chip with a clock at the top, such as **Prompt in 2 h**, and so does its card in the Sessions list. Tap the chip to see its scheduled prompts, and to **Edit**, **Pause**, **Send now** or **Remove** one.',
+          'If the session is in the middle of a turn when the time comes, the prompt waits up to an hour for the turn to end, then goes anyway: Claude reads it after its current step. While Mother Claude pauses the session near a usage limit, the prompt waits for the pause to end.',
+          'An ended session is continued with the prompt, as **Resume** would.',
+          'Daily, weekly and cron times are the local time of the computer the session runs on. When your device keeps another time zone, the form says which.',
+          'If Mother Claude wasn’t running at that time (the computer was off or asleep), a one-time prompt still goes within a day and a repeating one within 15 minutes; later, it is marked **Missed** and a repeating one waits for its next time.',
+          'A prompt that could not be sent shows why in the list, and a notice tells you.',
+        ],
+        tips: [
+          'A cron expression has five fields: minute, hour, day of month, month and day of week. `0 9 * * 1-5` is 9:00 from Monday to Friday; `*/30 * * * *` is every 30 minutes. Tap an example to start from it.',
         ],
       },
       {

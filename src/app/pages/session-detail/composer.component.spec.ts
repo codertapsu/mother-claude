@@ -255,6 +255,30 @@ describe('ComposerComponent', () => {
     expect(backend.calls).toContain('POST /sessions/s1/queue/q2/send-now');
   });
 
+  it('schedules what is typed, and lets the draft go once it is kept', async () => {
+    const ctx = TestBed.inject(SessionContext);
+    const el = fixture.nativeElement as HTMLElement;
+    const clock = el.querySelector<HTMLButtonElement>('button[data-act=schedule]')!;
+    expect(clock.getAttribute('aria-label')).toBe('Schedule a prompt…');
+    type('Run the tests again');
+    fixture.detectChanges();
+    expect(clock.getAttribute('aria-label')).toBe('Schedule this message…');
+    clock.click();
+    expect(ctx.scheduling()?.prompt).toBe('Run the tests again');
+    // Kept as something else (edited in the form): the draft stays.
+    ctx.scheduled.set({ prompt: 'Something else', at: Date.now() });
+    fixture.detectChanges();
+    await flush();
+    expect(cmp.text()).toBe('Run the tests again');
+    // Kept as handed over: it goes, as after a send.
+    ctx.scheduled.set({ prompt: 'Run the tests again', at: Date.now() + 1 });
+    fixture.detectChanges();
+    await flush();
+    expect(cmp.text()).toBe('');
+    expect(ta.value).toBe('');
+    expect(ctx.scheduled()).toBeNull();
+  });
+
   it('opens the palette when the answer is still current', async () => {
     backend.routes.set('/sessions/s1/commands', () => ({
       status: 200,

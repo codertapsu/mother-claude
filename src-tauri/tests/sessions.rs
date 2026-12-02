@@ -686,3 +686,174 @@ async fn a_session_reads_and_messages_one_on_another_computer() {
     );
     owned::kill(&b.st, &t).await.unwrap();
 }
+
+/// Serves `st`'s routes and calls them as the desktop: status and body.
+async fn desktop_api(
+    st: &AppState,
+) -> impl Fn(
+    &'static str,
+    String,
+    Option<Value>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = (StatusCode, Value)> + Send>> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = server::router(st.clone());
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let token = st.auth.token.clone();
+    move |method: &'static str, path: String, body: Option<Value>| {
+        let token = token.clone();
+        Box::pin(async move {
+            let client = reqwest::Client::new();
+            let url = format!("http://{addr}/api{path}");
+            let req = match method {
+                "GET" => client.get(url),
+                "POST" => client.post(url),
+                "PATCH" => client.patch(url),
+                "DELETE" => client.delete(url),
+                m => panic!("method {m}"),
+            };
+            let req = req.bearer_auth(token);
+            let req = match body {
+                Some(b) => req.json(&b),
+                None => req,
+            };
+            let resp = req.send().await.unwrap();
+            let status = resp.status();
+            (status, resp.json::<Value>().await.unwrap_or(Value::Null))
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_scheduled_prompt_reaches_its_session_at_its_time_with_no_model_asked() {
+    use mother_claude_lib::claude::schedule;
+    let h = Here::new().await;
+    let b = h.other().await;
+    monitor::refresh_once(&h.st).await;
+    let api = desktop_api(&h.st).await;
+    const HOUR: i64 = 3600 * 1000;
+    let at = now() + 2 * HOUR;
+
+    // In two hours, through the routes.
+    let (s, v) = api(
+        "POST",
+        format!("/sessions/{b}/schedules"),
+        Some(json!({ "prompt": "Run the nightly check.", "repeat": { "kind": "once", "at": at } })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v["nextAt"], at);
+    assert_eq!(v["enabled"], true);
+    let sid = v["id"].as_str().unwrap().to_string();
+    let (s, v) = api("GET", format!("/sessions/{b}/schedules"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["schedules"].as_array().unwrap().len(), 1);
+    assert!(v["zone"]["offsetMinutes"].is_i64());
+    // Its summary says so.
+    let sum = h.st.schedules.summary(&b).unwrap();
+    assert_eq!((sum.count, sum.next_at), (1, Some(at)));
+
+    // A preview of a cron's next times; what is wrong is said.
+    let (s, v) = api(
+        "POST",
+        format!("/sessions/{b}/schedules/preview"),
+        Some(json!({ "repeat": { "kind": "cron", "expr": "*/30 * * * *" } })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let next = v["next"].as_array().unwrap();
+    assert_eq!(next.len(), 3);
+    assert_eq!(
+        next[1].as_i64().unwrap() - next[0].as_i64().unwrap(),
+        30 * 60_000
+    );
+    let (s, v) = api(
+        "POST",
+        format!("/sessions/{b}/schedules/preview"),
+        Some(json!({ "repeat": { "kind": "cron", "expr": "0 9 * *" } })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert!(v["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("five fields"));
+    // A time already gone is refused.
+    let (s, _) = api(
+        "POST",
+        format!("/sessions/{b}/schedules"),
+        Some(json!({ "prompt": "late", "repeat": { "kind": "once", "at": now() - HOUR } })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // An hour from now: not yet.
+    assert_eq!(schedule::tick(&h.st, now() + HOUR).await, 0);
+    assert!(!received_texts(h.b.path())
+        .iter()
+        .any(|t| t.contains("nightly")));
+    // At its time: the session gets it, as a plain message of yours.
+    assert_eq!(schedule::tick(&h.st, at).await, 1);
+    wait_for("the scheduled prompt", || {
+        received_texts(h.b.path())
+            .iter()
+            .any(|t| t == "Run the nightly check.")
+    })
+    .await;
+    let done = h.st.schedules.get(&sid).unwrap();
+    assert_eq!(done.last.as_ref().unwrap().outcome, schedule::Outcome::Sent);
+    assert_eq!((done.next_at, done.runs), (None, 1));
+    assert!(h.st.schedules.summary(&b).is_none(), "nothing left to send");
+    turn_done(&h.st, &b).await;
+
+    // Every day at a time, paused, then *Send now*.
+    let (s, v) = api(
+        "POST",
+        format!("/sessions/{b}/schedules"),
+        Some(json!({ "prompt": "Morning summary, please.", "repeat": { "kind": "daily", "time": "9:00" } })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v["repeat"]["time"], "09:00");
+    let daily = v["id"].as_str().unwrap().to_string();
+    let (s, v) = api(
+        "PATCH",
+        format!("/sessions/{b}/schedules/{daily}"),
+        Some(json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["enabled"], false);
+    let (s, v) = api("POST", format!("/sessions/{b}/schedules/{daily}/run"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["last"]["outcome"], "sent");
+    assert!(v["nextAt"].is_i64(), "a daily one keeps its next time");
+    wait_for("the prompt sent now", || {
+        received_texts(h.b.path())
+            .iter()
+            .any(|t| t == "Morning summary, please.")
+    })
+    .await;
+    // Removed; another session's id finds nothing.
+    let (s, _) = api("DELETE", format!("/sessions/{SID}/schedules/{daily}"), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, v) = api("DELETE", format!("/sessions/{b}/schedules/{daily}"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["schedules"].as_array().unwrap().len(),
+        1,
+        "the one that ran stays a week"
+    );
+    // Recorded without its text.
+    let audit = serde_json::to_string(&h.st.devices.audit.recent(200)).unwrap();
+    assert!(audit.contains("schedule.add") && audit.contains("schedule.run"));
+    assert!(!audit.contains("nightly check") && !audit.contains("Morning summary"));
+    owned::kill(&h.st, &b).await.unwrap();
+}

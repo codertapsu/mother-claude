@@ -155,6 +155,8 @@ pub struct Inner {
     pub pins: crate::server::pins::Pins,
     /// *Ask before quitting* (`quit.rs`): the desktop app's setting.
     pub quit: crate::quit::QuitGuard,
+    /// Scheduled prompts (`claude/schedule.rs`).
+    pub schedules: crate::claude::schedule::Schedules,
     /// The Claude accounts sessions can run under, and their secrets
     /// (`claude/accounts.rs`, docs/ACCOUNTS.md).
     pub accounts: AccountRegistry,
@@ -264,6 +266,7 @@ impl Inner {
             usage_guard: crate::claude::usage_guard::UsageGuard::load(data_dir),
             pins: crate::server::pins::Pins::load(data_dir),
             quit: crate::quit::QuitGuard::load(data_dir),
+            schedules: crate::claude::schedule::Schedules::load(data_dir),
             accounts,
             jobs,
             reveal: crate::claude::reveal::Revealer::default(),
