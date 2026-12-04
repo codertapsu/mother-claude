@@ -237,14 +237,26 @@ async fn deliver_on(
     text: &str,
     images: &[ImageInput],
 ) -> ApiResult<MessageReceipt> {
-    // Someone chose to go on with it: a usage pause leaves it alone now.
-    crate::claude::usage_guard::note_message(state, id).await;
+    match &route {
+        // Nothing reaches it: refused before a pause lets go of what it holds.
+        Route::None(s) => return Err(no_channel(s)),
+        Route::Owned => return deliver_owned(state, ctx, id, text, images).await,
+        _ => {}
+    }
+    // Someone chose to go on with it: a usage pause leaves it alone now (one
+    // they paused by hand is over), and the message says what the pause
+    // had stopped — it takes the resume's place.
+    let noted = crate::claude::usage_guard::note_message(state, id)
+        .await
+        .map(|note| format!("{note}\n\n{text}"));
+    let text = noted.as_deref().unwrap_or(text);
     let message_id = uuid::Uuid::new_v4().to_string();
     let delivery = match route {
         Route::Bridge => {
             crate::bridge::send_message(state, id, text).await?;
             Delivery::Sent
         }
+        // Answered above, as is `Route::None`.
         Route::Owned => return owned::send_as(state, ctx.may_dangerous(), id, text, images).await,
         Route::Tmux(s) => match tmux::send_text_as(state, ctx, &s, text).await {
             Ok(()) => Delivery::Relayed,
@@ -267,6 +279,48 @@ async fn deliver_on(
         delivery,
         message_id,
     })
+}
+
+/// [`deliver_on`] to one of Mother Claude's own sessions. What the pauses
+/// that hold it stopped and held goes first, in the same message, and they
+/// let go of it only once the message is in: one refused (too long to carry
+/// it, a bad image, its process gone) leaves them holding everything.
+/// Meanwhile the turn it starts is someone's, never stopped as one that
+/// started by itself.
+async fn deliver_owned(
+    state: &AppState,
+    ctx: &ClientContext,
+    id: &str,
+    text: &str,
+    images: &[ImageInput],
+) -> ApiResult<MessageReceipt> {
+    use crate::claude::usage_guard;
+    let noted = match usage_guard::went_on(state, id) {
+        Some(note) if note.len() + 2 + text.len() > owned::MAX_TEXT_BYTES => {
+            return Err(owned::too_long_with_held());
+        }
+        Some(note) => Some(format!("{note}\n\n{text}")),
+        None => None,
+    };
+    let mark = usage_guard::mark_message(state, id);
+    match owned::send_as(
+        state,
+        ctx.may_dangerous(),
+        id,
+        noted.as_deref().unwrap_or(text),
+        images,
+    )
+    .await
+    {
+        Ok(receipt) => {
+            usage_guard::note_message(state, id).await;
+            Ok(receipt)
+        }
+        Err(e) => {
+            usage_guard::unmark_message(state, id, mark);
+            Err(e)
+        }
+    }
 }
 
 /// Queue `text` for a hooked foreign session.

@@ -328,3 +328,217 @@ async fn a_scheduled_run_elsewhere_is_held_and_stopped_when_it_fires() {
     let v = usage_guard::view(&st);
     assert!(v.pauses[0].sessions.iter().all(|s| s.id != TYPED));
 }
+
+/// The report: on a paused session's page, *Resume now* resumed every
+/// paused session. A session's own *Resume* takes only it out of the pause
+/// (`POST /api/sessions/{id}/resume`); the others stay paused until the
+/// pause resumes.
+#[tokio::test]
+async fn resuming_one_paused_session_leaves_the_others_paused() {
+    const A: &str = "0b9f3c1e-2d4a-4f6b-8c7d-9e0f1a2b3c4d";
+    const B: &str = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
+    let st = state();
+    let base = serve(server::router(st.clone())).await;
+    let c = reqwest::Client::new();
+    let token = st.auth.token.clone();
+    set_sessions(
+        &st,
+        vec![
+            elsewhere(A, SessionStatus::Working, ActivityKind::Thinking, None),
+            elsewhere(B, SessionStatus::Working, ActivityKind::Thinking, None),
+        ],
+    )
+    .await;
+    five_hour_at(&st, 95.0, now() + HOUR);
+    usage_guard::tick(&st).await;
+    let pause = usage_guard::view(&st).pauses[0].clone();
+    assert_eq!(pause.sessions.len(), 2);
+    for id in [A, B] {
+        let s = usage_guard::paused_summary(&st, id).unwrap();
+        assert_eq!((s.kind.as_str(), s.state.as_str()), ("limit", "stopped"));
+        assert_eq!(s.resume_at, Some(pause.resume_at));
+    }
+
+    // Both stopped; A's turn ended. Resume A alone.
+    set_sessions(
+        &st,
+        vec![
+            elsewhere(A, SessionStatus::Idle, ActivityKind::Idle, None),
+            elsewhere(B, SessionStatus::Idle, ActivityKind::Idle, None),
+        ],
+    )
+    .await;
+    let r = c
+        .post(format!("{base}/api/sessions/{A}/resume"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["session"], A);
+    assert_eq!(v["pauses"], json!([pause.id]));
+    assert_eq!(v["told"], true, "{v}");
+
+    // B is still paused, the pause still on; A no longer.
+    assert!(usage_guard::paused_summary(&st, A).is_none());
+    assert!(usage_guard::paused_summary(&st, B).is_some());
+    let v = usage_guard::view(&st);
+    assert!(v.pauses[0].active());
+    let a = v.pauses[0].sessions.iter().find(|s| s.id == A).unwrap();
+    assert!(a.resumed_at.is_some());
+    // A works again (its resume): left alone, never stopped again.
+    set_sessions(
+        &st,
+        vec![
+            elsewhere(A, SessionStatus::Working, ActivityKind::Thinking, None),
+            elsewhere(B, SessionStatus::Idle, ActivityKind::Idle, None),
+        ],
+    )
+    .await;
+    usage_guard::tick(&st).await;
+    let v = usage_guard::view(&st);
+    let a = v.pauses[0].sessions.iter().find(|s| s.id == A).unwrap();
+    assert!(a.resumed_at.is_some() && a.resume_error.is_none(), "{a:?}");
+    // Its scheduled prompts go again; B's still wait.
+    let a_now = st.find_session(A).await.unwrap();
+    let b_now = st.find_session(B).await.unwrap();
+    assert!(st.usage_guard.holding(&a_now).is_none());
+    assert!(st.usage_guard.holding(&b_now).is_some());
+
+    // Resumed already: nothing to resume.
+    let r = c
+        .post(format!("{base}/api/sessions/{A}/resume"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+    let e: Value = r.json().await.unwrap();
+    assert_eq!(e["error"]["code"], "not_paused");
+
+    // The banner's *Resume all* resumes the rest.
+    usage_guard::resume_now(&st, None).await.unwrap();
+    assert!(usage_guard::paused_summary(&st, B).is_none());
+}
+
+/// Pausing a session started elsewhere by hand, through the routes: asked
+/// to stop at its next tool call through its hooks; *Cancel* (its Resume)
+/// calls that off.
+#[tokio::test]
+async fn a_session_elsewhere_pauses_at_its_next_tool_call_or_not_at_all() {
+    const ID: &str = "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a";
+    const NONE: &str = "3e4f5a6b-7c8d-4e9f-8a1b-2c3d4e5f6a7b";
+    let st = state();
+    let base = serve(server::router(st.clone())).await;
+    let c = reqwest::Client::new();
+    let token = st.auth.token.clone();
+    let mut unreachable = elsewhere(NONE, SessionStatus::Working, ActivityKind::Thinking, None);
+    unreachable.control.channel = ControlChannel::None;
+    set_sessions(
+        &st,
+        vec![
+            elsewhere(ID, SessionStatus::Working, ActivityKind::Thinking, None),
+            unreachable,
+        ],
+    )
+    .await;
+
+    let r = c
+        .get(format!("{base}/api/sessions/{ID}/pause"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(
+        (v["can"].clone(), v["channel"].clone(), v["moment"].clone()),
+        (json!(true), json!("hooks"), json!("nextTool"))
+    );
+    // Nothing important runs (no step known): no question.
+    assert_eq!(v["confirm"], false);
+    // Nothing reaches the other: it cannot be paused, and says why.
+    let v: Value = c
+        .get(format!("{base}/api/sessions/{NONE}/pause"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(v["can"], false);
+    assert!(v["why"].as_str().unwrap().contains("can't reach"), "{v}");
+    let r = c
+        .post(format!("{base}/api/sessions/{NONE}/pause"))
+        .bearer_auth(&token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::CONFLICT);
+
+    let r = c
+        .post(format!("{base}/api/sessions/{ID}/pause"))
+        .bearer_auth(&token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["paused"]["state"], "pausing");
+    assert_eq!(v["paused"]["nextTool"], true);
+    assert!(server::hooks::interrupt_pending(&st, ID));
+    // Its turn goes on meanwhile: not stopped again by the guard's looks.
+    usage_guard::tick(&st).await;
+    assert_eq!(
+        usage_guard::paused_summary(&st, ID).map(|p| p.state),
+        Some("pausing".into())
+    );
+
+    // Cancelled before it landed: the interrupt is called off, nothing told.
+    let r = c
+        .post(format!("{base}/api/sessions/{ID}/resume"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["told"], false);
+    assert!(!server::hooks::interrupt_pending(&st, ID));
+    assert!(usage_guard::paused_summary(&st, ID).is_none());
+
+    // Paused again; its turn ends by itself: paused as it is.
+    let r = c
+        .post(format!("{base}/api/sessions/{ID}/pause"))
+        .bearer_auth(&token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    set_sessions(
+        &st,
+        vec![elsewhere(ID, SessionStatus::Idle, ActivityKind::Idle, None)],
+    )
+    .await;
+    usage_guard::tick(&st).await;
+    let s = usage_guard::paused_summary(&st, ID).unwrap();
+    assert_eq!((s.kind.as_str(), s.state.as_str()), ("manual", "paused"));
+    // A turn typed there: someone went on with it — the pause is over.
+    set_sessions(
+        &st,
+        vec![elsewhere(
+            ID,
+            SessionStatus::Working,
+            ActivityKind::Tool,
+            None,
+        )],
+    )
+    .await;
+    usage_guard::tick(&st).await;
+    assert!(usage_guard::paused_summary(&st, ID).is_none());
+}

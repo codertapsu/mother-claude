@@ -255,6 +255,81 @@ describe('ComposerComponent', () => {
     expect(backend.calls).toContain('POST /sessions/s1/queue/q2/send-now');
   });
 
+  it('offers Pause beside Interrupt while it works, and says what a message does while paused', async () => {
+    const ctx = TestBed.inject(SessionContext);
+    const el = fixture.nativeElement as HTMLElement;
+    const text = (e: Element | null) => (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const at = (status: string, paused?: unknown) =>
+      ctx.detail.set({
+        id: 's1',
+        live: true,
+        owned: true,
+        status,
+        activity: { kind: status === 'working' ? 'tool' : status, label: '' },
+        pending: [],
+        ...(paused ? { paused } : {}),
+        control: {
+          channel: 'owned',
+          message: 'direct',
+          interrupt: 'immediate',
+          slashCommands: true,
+          limits: [],
+        } as unknown as ControlCaps,
+      } as unknown as SessionDetail);
+    const pauseButton = () => el.querySelector<HTMLButtonElement>('.under [data-act="pause"]');
+    at('working');
+    fixture.detectChanges();
+    expect(text(pauseButton())).toBe('Pause');
+    // Between turns while its background work runs, too; not when idle.
+    at('background');
+    fixture.detectChanges();
+    expect(pauseButton()).not.toBeNull();
+    at('idle');
+    fixture.detectChanges();
+    expect(pauseButton()).toBeNull();
+    // Nothing important runs: it pauses at once.
+    at('working');
+    fixture.detectChanges();
+    backend.routes.set('/sessions/s1/pause', (method) =>
+      method === 'GET'
+        ? {
+            status: 200,
+            body: {
+              session: 's1',
+              can: true,
+              channel: 'owned',
+              working: true,
+              moment: 'now',
+              agents: [],
+              workflows: [],
+              shells: [],
+              scheduled: 0,
+              confirm: false,
+            },
+          }
+        : {
+            status: 200,
+            body: { paused: { pause: 'up_1', kind: 'manual', state: 'stopped', since: 1 } },
+          },
+    );
+    pauseButton()!.click();
+    await flush();
+    expect(backend.bodyOf('POST /sessions/s1/pause')).toEqual({ confirmed: false });
+    // Paused: no Pause, and a message resumes it.
+    at('idle', { pause: 'up_1', kind: 'manual', state: 'stopped', since: 1 });
+    fixture.detectChanges();
+    expect(pauseButton()).toBeNull();
+    expect(text(el.querySelector('.under .hint.paused'))).toBe(
+      'Paused: sending a message resumes it, and Claude is told what stopped.',
+    );
+    at('working', { pause: 'up_1', kind: 'manual', state: 'pausing', since: 1 });
+    fixture.detectChanges();
+    expect(text(el.querySelector('.under .hint.paused'))).toBe(
+      'Sending a message calls the pause off.',
+    );
+    expect(pauseButton()).toBeNull();
+  });
+
   it('schedules what is typed, and lets the draft go once it is kept', async () => {
     const ctx = TestBed.inject(SessionContext);
     const el = fixture.nativeElement as HTMLElement;

@@ -25,6 +25,12 @@ import { PendingService } from '../../core/pending.service';
 import { RealtimeService } from '../../core/realtime.service';
 import { SessionActionsService } from '../../core/session-actions.service';
 import { TranscriptStore } from '../../core/transcript-store';
+import {
+  PauseBackground,
+  PausePreview,
+  normalizePausePreview,
+  sessionPaused,
+} from '../../core/usage-guard';
 import { activityIsBusy, effortLabel, sessionName } from '../../shared/util';
 
 export type SessionTab = 'chat' | 'agents' | 'changes' | 'info';
@@ -94,6 +100,18 @@ export class SessionContext {
     const s = this.session();
     return !!s && !s.live && ['ended', 'failed', 'stopped', 'idle'].includes(s.status);
   });
+  /** How a pause holds it (near a plan limit, or by hand). */
+  readonly paused = computed(() => sessionPaused(this.session()));
+  /** *Pause* can be asked for: it runs, Mother Claude reaches it, and no
+   * pause by hand holds it yet. */
+  readonly pauseOffered = computed(() => {
+    const s = this.session();
+    if (!s?.live || s.livesOn) return false;
+    const p = this.paused();
+    if (p?.kind === 'manual') return false;
+    const ch = s.control?.channel;
+    return s.owned || ch === 'owned' || ch === 'hooks' || ch === 'tmux';
+  });
   readonly canAct = this.realtime.canAct;
   readonly canDangerous = this.auth.canDangerous;
   readonly isDesktop = this.auth.isDesktop;
@@ -121,6 +139,11 @@ export class SessionContext {
   /** The scheduler kept what the composer handed it (`prompt`, as handed):
    * the composer lets its draft go when it is still the same. */
   readonly scheduled = signal<{ prompt: string; at: number } | null>(null);
+  /** *Pause*: what runs in it, for the person to confirm (`mc-pause-sheet`
+   * shows it while set). */
+  readonly pauseAsk = signal<PausePreview | null>(null);
+  /** A pause or resume is on its way. */
+  readonly pauseBusy = signal(false);
   /** `/` palette entries, loaded once per session. */
   readonly commands = signal<CommandInfo[] | null>(null);
 
@@ -192,6 +215,7 @@ export class SessionContext {
     this.commandsLoading = undefined;
     this.openPicker.set(null);
     this.terminalOpen.set(false);
+    this.pauseAsk.set(null);
     if (!id) return;
     this.store.set(this.realtime.openTranscript(id));
     this.stream.set(new LiveStream(this.realtime, id, this.zone));
@@ -330,6 +354,118 @@ export class SessionContext {
       next ? tr('Interrupt requested: it stops at the next tool call.') : tr('Interrupted.'),
       tr('Could not interrupt'),
     );
+  }
+
+  /** *Pause*: what runs in it first. Nothing important runs: it pauses at
+   * once. Else the sheet explains what runs and asks (`pauseAsk`). */
+  async pause(): Promise<void> {
+    const id = this.id();
+    if (!id || this.pauseBusy()) return;
+    this.pauseBusy.set(true);
+    try {
+      const preview = await this.api.getPausePreview(id);
+      if (id !== this.id()) return;
+      if (!preview.can) {
+        this.notices.warn(preview.why || tr('It can’t be paused now.'));
+        return;
+      }
+      if (preview.confirm) {
+        this.pauseAsk.set(preview);
+        return;
+      }
+      await this.sendPause(id, { confirmed: false });
+    } catch (e) {
+      this.notices.error(e, undefined, tr('Could not pause'));
+    } finally {
+      this.pauseBusy.set(false);
+    }
+  }
+
+  /** The sheet's answer: pause once its step is done, or `now`; its
+   * background agents finish or stop with it. */
+  async confirmPause(now: boolean, background: PauseBackground): Promise<boolean> {
+    const id = this.id();
+    if (!id || this.pauseBusy()) return false;
+    this.pauseBusy.set(true);
+    try {
+      return await this.sendPause(id, { now, background, confirmed: true });
+    } catch (e) {
+      this.notices.error(e, undefined, tr('Could not pause'));
+      return false;
+    } finally {
+      this.pauseBusy.set(false);
+    }
+  }
+
+  /** *Pause now* while it waits for its safe moment: its step is cut off. */
+  async pauseNow(): Promise<boolean> {
+    return this.confirmPause(true, this.paused()?.background ?? 'wait');
+  }
+
+  private async sendPause(
+    id: string,
+    body: { now?: boolean; background?: PauseBackground; confirmed: boolean },
+  ): Promise<boolean> {
+    try {
+      const paused = await this.api.pauseSession(id, body);
+      this.pauseAsk.set(null);
+      this.notices.success(
+        paused?.state === 'pausing'
+          ? paused.nextTool
+            ? tr('Pausing: it stops at its next tool call.')
+            : tr('Pausing: it stops once its current step is done.')
+          : tr('Paused. It waits until you resume it.'),
+      );
+      return true;
+    } catch (e) {
+      // Work started meanwhile: the sheet shows what runs, and asks.
+      if (e instanceof ApiError && e.code === 'confirm_pause' && e.extra['preview']) {
+        this.pauseAsk.set(normalizePausePreview(e.extra['preview']));
+        return false;
+      }
+      throw e;
+    }
+  }
+
+  /** *Resume* this session alone: out of every pause that holds it (the
+   * account's other sessions stay paused), told what stopped. While it
+   * still waits for its moment, the pause is called off. */
+  async resumePaused(): Promise<boolean> {
+    const id = this.id();
+    if (!id || this.pauseBusy()) return false;
+    const wasPausing = this.paused()?.state === 'pausing';
+    this.pauseBusy.set(true);
+    try {
+      const r = await this.api.resumeSession(id);
+      if (r.error && r.kept) {
+        this.notices.warn(
+          tr(
+            'Couldn’t reach it to resume it: {why} It stays paused with everything it held; try again once it can be reached.',
+            { why: r.error },
+          ),
+        );
+        return false;
+      }
+      if (r.error) {
+        this.notices.warn(
+          tr('Resumed, but telling it what stopped failed: {why}', { why: r.error }),
+        );
+      } else {
+        this.notices.success(
+          wasPausing
+            ? tr('It won’t be paused.')
+            : r.told
+              ? tr('Resumed: Claude is told what stopped and goes on.')
+              : tr('Resumed.'),
+        );
+      }
+      return true;
+    } catch (e) {
+      this.notices.error(e, undefined, tr('Could not resume'));
+      return false;
+    } finally {
+      this.pauseBusy.set(false);
+    }
   }
 
   setModel(model: string): Promise<boolean> {

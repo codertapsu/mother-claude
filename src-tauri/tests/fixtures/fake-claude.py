@@ -405,6 +405,11 @@ log({"argv": ARGS, "pid": os.getpid(), "env": {k: os.environ.get(k) for k in ENV
 SESSION = arg("--session-id") or arg("--resume") or str(uuidlib.uuid4())
 MODE = arg("--permission-mode") or "default"
 MODEL = arg("--model") or "claude-fake-1"
+if MODEL == "fake-exit":
+    # A CLI that ends at startup before it reads anything (a resume it
+    # refuses): what is written to it next finds its input closed.
+    print("No conversation found with session ID: " + SESSION, file=sys.stderr, flush=True)
+    sys.exit(1)
 STATE = {"mode": MODE, "started": False, "interrupted": False, "busy": None,
          # What `get_settings` reports (CLI 2.1.284 shapes).
          "model": MODEL, "effort": arg("--effort"), "ultracode": False,
@@ -736,7 +741,12 @@ def can_use_tool(tool, tool_input, suggestions=None):
 def run_turn(msg):
     answered = [msg["uuid"]] if msg.get("uuid") else []
     text = text_of(msg).strip()
+    log({"turn": text})
     images = [b for b in msg.get("message", {}).get("content") or [] if isinstance(b, dict) and b.get("type") == "image"]
+    if not STATE["started"] and "exit-before-init" in text:
+        # Ends after reading the message, before it starts on it.
+        print("crashed before the first turn", file=sys.stderr, flush=True)
+        sys.exit(1)
     if not STATE["started"]:
         STATE["started"] = True
         sys_msg("init", cwd=os.getcwd(), model=MODEL,
@@ -869,6 +879,37 @@ def run_turn(msg):
         _, resp = ask(can_use_tool("Edit", {"file_path": path, "old_string": "a", "new_string": "b"}))
         log({"decision": resp, "path": path})
         result("edit " + str(resp.get("behavior")), answered)
+    elif text == "step":
+        # One tool step that runs a while (a Bash call), then Claude writes
+        # until the turn ends or is interrupted. The real CLI kills a
+        # command an interrupt cuts off; this fake notes whether one came
+        # while the step ran (`step_cut`).
+        STATE["busy"] = True
+        mid = "msg_" + uuidlib.uuid4().hex[:12]
+        tid = "toolu_" + uuidlib.uuid4().hex[:10]
+        out({"type": "assistant", "message": {"id": mid, "model": MODEL, "role": "assistant",
+                                              "content": [{"type": "tool_use", "id": tid, "name": "Bash",
+                                                           "input": {"command": "npm test",
+                                                                     "description": "Run the tests"}}]},
+             "session_id": SESSION, "uuid": str(uuidlib.uuid4()), "parent_tool_use_id": None})
+        deadline = time.time() + 1.0
+        while time.time() < deadline:
+            if STATE["interrupted"]:
+                time.sleep(0.02)
+            else:
+                pump(deadline)
+        log({"step_cut": STATE["interrupted"]})
+        out({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": tid, "content": "42 passed"}]},
+             "session_id": SESSION, "uuid": str(uuidlib.uuid4()), "parent_tool_use_id": None})
+        if not STATE["interrupted"]:
+            pump(time.time() + 3.0)
+        STATE["busy"] = None
+        if STATE["interrupted"]:
+            result("[Request interrupted by user]", answered, "error_during_execution", True)
+        else:
+            stream_text("All 42 tests pass", answered)
+            result("step done", answered)
     elif text == "fail":
         result("API Error: overloaded", answered, "error_during_execution_api", True)
     elif text == "limits":

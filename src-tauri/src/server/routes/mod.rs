@@ -18,6 +18,7 @@ pub mod data;
 pub mod disk;
 pub mod foreign;
 pub mod pairing;
+pub mod pause;
 pub mod permissions;
 pub mod pins;
 pub mod plugins;
@@ -226,6 +227,8 @@ pub fn api_router() -> Router<AppState> {
             post(control::send_now),
         )
         .route("/sessions/{id}/interrupt", post(control::interrupt))
+        .route("/sessions/{id}/pause", get(pause::preview).post(pause::pause))
+        .route("/sessions/{id}/resume", post(pause::resume))
         .route("/sessions/{id}/model", post(control::set_model))
         .route("/sessions/{id}/mode", post(control::set_mode))
         .route("/sessions/{id}/effort", post(control::set_effort))

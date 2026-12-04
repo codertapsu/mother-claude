@@ -286,6 +286,8 @@
       >
     } @else if (mode() === 'resume') {
       <span class="hint">{{ 'Sending resumes this conversation here.' | t }}</span>
+    } @else if (pausedHint()) {
+      <span class="hint paused">{{ pausedHint() }}</span>
     } @else if (waitHint() && hasContent()) {
       <span class="hint">{{ waitHint() }}</span>
     } @else if (steers() && ctx.busy() && hasContent()) {
@@ -296,45 +298,65 @@
       <span class="hint">{{ keysHint() }}</span>
     }
     <span class="spacer"></span>
-    @if (onePermission() && hasContent()) {
-      <button
-        class="btn small danger"
-        type="button"
-        [disabled]="!canSend()"
-        (click)="submit('deny')"
-      >
-        {{ 'Deny & send as feedback' | t }}
-      </button>
-    } @else if (ctx.busy() && hasContent() && steers()) {
-      <button
-        class="btn small"
-        type="button"
-        [disabled]="!canSend()"
-        [title]="'Claude stops its current step and reads this at once' | t"
-        (click)="submit('now')"
-      >
-        {{ 'Send now' | t }}
-      </button>
-    } @else if (ctx.busy() && hasContent() && caps()?.interrupt !== 'none') {
-      <button class="btn small" type="button" [disabled]="!canSend()" (click)="submit('interrupt')">
-        {{ 'Interrupt & send' | t }}
-      </button>
-    }
-    @if (ctx.busy() && caps()?.interrupt !== 'none') {
-      <button
-        class="btn small"
-        type="button"
-        [disabled]="!ctx.canAct()"
-        [title]="
-          caps()?.interrupt === 'immediate'
-            ? ('Stop the current turn' | t)
-            : ('Stops at the next tool call' | t)
-        "
-        (click)="ctx.interrupt()"
-      >
-        <mc-icon name="pause" [size]="14" /> {{ interruptLabel() }}
-      </button>
-    }
+    <!-- One group: a long hint moves them to a line of their own together. -->
+    <span class="acts">
+      @if (onePermission() && hasContent()) {
+        <button
+          class="btn small danger"
+          type="button"
+          [disabled]="!canSend()"
+          (click)="submit('deny')"
+        >
+          {{ 'Deny & send as feedback' | t }}
+        </button>
+      } @else if (ctx.busy() && hasContent() && steers()) {
+        <button
+          class="btn small"
+          type="button"
+          [disabled]="!canSend()"
+          [title]="'Claude stops its current step and reads this at once' | t"
+          (click)="submit('now')"
+        >
+          {{ 'Send now' | t }}
+        </button>
+      } @else if (ctx.busy() && hasContent() && caps()?.interrupt !== 'none') {
+        <button
+          class="btn small"
+          type="button"
+          [disabled]="!canSend()"
+          (click)="submit('interrupt')"
+        >
+          {{ 'Interrupt & send' | t }}
+        </button>
+      }
+      @if (ctx.busy() && caps()?.interrupt !== 'none') {
+        <button
+          class="btn small"
+          type="button"
+          [disabled]="!ctx.canAct()"
+          [title]="
+            caps()?.interrupt === 'immediate'
+              ? ('Stop the current turn' | t)
+              : ('Stops at the next tool call' | t)
+          "
+          (click)="ctx.interrupt()"
+        >
+          <mc-icon name="stopCircle" [size]="14" /> {{ interruptLabel() }}
+        </button>
+      }
+      @if (pauseHere()) {
+        <button
+          class="btn small"
+          type="button"
+          data-act="pause"
+          [disabled]="!ctx.canAct() || ctx.pauseBusy()"
+          [title]="'Pause at a safe moment, once its current step is done' | t"
+          (click)="ctx.pause()"
+        >
+          <mc-icon name="pauseCircle" [size]="14" /> {{ 'Pause' | t }}
+        </button>
+      }
+    </span>
   </div>
 }
 

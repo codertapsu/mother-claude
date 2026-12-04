@@ -331,6 +331,67 @@ fn task_status(s: &str) -> AgentStatus {
     }
 }
 
+/// A tool call an owned session's turn runs now (`OwnedLive::running_tools`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RunningTool {
+    /// The call's `tool_use` id.
+    pub id: String,
+    pub name: String,
+    /// What it does, in a few words ([`tool_detail`]).
+    pub detail: Option<String>,
+    /// Epoch ms its call came.
+    pub since: i64,
+}
+
+/// What a tool call does, in a few words, from its input: a command's
+/// description (else its first line), a file's name, an agent's task, a
+/// pattern, a site. `None` when the input says nothing short.
+pub fn tool_detail(name: &str, input: &Value) -> Option<String> {
+    let text = |k: &str| {
+        input
+            .get(k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+    };
+    let file = |k: &str| {
+        text(k).map(|p| {
+            p.rsplit(['/', '\\'])
+                .find(|part| !part.is_empty())
+                .unwrap_or(p)
+                .to_string()
+        })
+    };
+    let out = match name {
+        "Bash" | "PowerShell" => text("description").map(str::to_string).or_else(|| {
+            text("command")
+                .and_then(|c| c.lines().next())
+                .map(str::to_string)
+        }),
+        "Read" | "Write" | "Edit" | "MultiEdit" | "NotebookEdit" => {
+            file("file_path").or_else(|| file("notebook_path"))
+        }
+        "Agent" | "Task" => text("description").map(str::to_string),
+        "Grep" | "Glob" => text("pattern").map(str::to_string),
+        "WebFetch" => text("url").map(|u| {
+            u.split("://")
+                .nth(1)
+                .unwrap_or(u)
+                .split('/')
+                .next()
+                .unwrap_or(u)
+                .to_string()
+        }),
+        "WebSearch" => text("query").map(str::to_string),
+        _ => text("description").map(str::to_string),
+    }?;
+    let mut short: String = out.chars().take(120).collect();
+    if out.chars().count() > 120 {
+        short.push('…');
+    }
+    Some(short)
+}
+
 /// Thinking as Mother Claude set it on an owned session. Nothing in the CLI
 /// reports it back, so this is what the host remembers it sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -402,6 +463,10 @@ pub struct OwnedLive {
     /// back before the session switches to a mode without approvals.
     pub restricted_queued: Vec<String>,
     pub tasks: Vec<OwnedTask>,
+    /// The tools its turn runs now: each call's `assistant` message came,
+    /// its `tool_result` not yet. A pause waits for them
+    /// (`claude::usage_guard`): nothing is cut off halfway.
+    pub running_tools: Vec<RunningTool>,
     pub last_error: Option<LastError>,
     /// Launched with `--allow-dangerously-skip-permissions`.
     pub bypass_available: bool,
@@ -797,6 +862,29 @@ impl ControlRegistry {
         self.get(id).map(|h| h.live().clone())
     }
 
+    /// The messages queued behind an owned session's turn, in order: each
+    /// one's id, its whole content, and whether a caller without the
+    /// dangerous right sent it.
+    pub fn queued_messages(&self, id: &str) -> Vec<(String, QueuedContent, bool)> {
+        let Some(h) = self.get(id) else {
+            return Vec::new();
+        };
+        let live = h.live();
+        let content = lock(&h.queued_content);
+        live.queued
+            .iter()
+            .filter_map(|q| {
+                content.get(&q.id).map(|c| {
+                    (
+                        q.id.clone(),
+                        c.clone(),
+                        live.restricted_queued.contains(&q.id),
+                    )
+                })
+            })
+            .collect()
+    }
+
     /// Which machinery drives an owned session.
     pub fn driver(&self, id: &str) -> Option<Driver> {
         self.get(id).map(|h| h.driver)
@@ -1105,7 +1193,35 @@ impl ControlRegistry {
         if driver == Driver::Stream && (!opts.prompt.trim().is_empty() || !opts.images.is_empty()) {
             let uuid = Uuid::new_v4().to_string();
             if let Err(e) = write_user(&handle, &opts.prompt, &opts.images, &uuid).await {
+                // Its input is closed: the process ended (or is ending)
+                // before it took the message. Not a launch that went ahead
+                // — the caller must not count the message as in (a pause's
+                // held messages, a resume) — so it is stopped, quietly,
+                // and its own last words say why.
                 tracing::warn!(session = %id, error = %e, "could not write the first message");
+                handle.quiet.store(true, Ordering::SeqCst);
+                let mut reaped = handle.reaped.subscribe();
+                handle.kill.notify_one();
+                let _ = tokio::time::timeout(
+                    KILL_GRACE + Duration::from_secs(3),
+                    reaped.wait_for(|done| *done),
+                )
+                .await;
+                // Its last words may still be on their way from the pipe.
+                let mut tail: Vec<String> = Vec::new();
+                for _ in 0..10 {
+                    tail = lock(&handle.stderr_tail).iter().cloned().collect();
+                    if !tail.is_empty() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                let said = if tail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" Claude Code said: {}", tail.join("\n"))
+                };
+                anyhow::bail!("The session ended before it took the message ({e}).{said}");
             }
         } else if driver == Driver::Sidecar && !opts.prompt.trim().is_empty() {
             start_turn(&handle);
@@ -1178,6 +1294,7 @@ impl ControlRegistry {
             {
                 let mut live = handle.live();
                 live.turn_active = false;
+                live.running_tools.clear();
                 for q in &mut live.queued {
                     q.status = QueueStatus::Failed;
                     q.cancellable = false;
@@ -1568,15 +1685,32 @@ async fn dispatch(
         "user" => {
             // Tool results (and, with --replay-user-messages, our own message
             // echoed back): the model is thinking again.
-            let is_tool_result = v
+            let results: Vec<String> = v
                 .pointer("/message/content")
                 .and_then(Value::as_array)
-                .is_some_and(|c| {
-                    c.iter()
-                        .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
-                });
+                .into_iter()
+                .flatten()
+                .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+                .map(|b| {
+                    b.get("tool_use_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect();
+            let is_tool_result = !results.is_empty();
+            let step_done = is_tool_result && {
+                let mut live = h.live();
+                let before = live.running_tools.len();
+                live.running_tools.retain(|r| !results.contains(&r.id));
+                before > 0 && live.running_tools.is_empty()
+            };
             if is_tool_result && h.live().turn_active {
                 note_activity(state, h, Activity::new(ActivityKind::Thinking, "Thinking")).await;
+            }
+            // Its step finished: a pause waiting for that moment takes it.
+            if step_done {
+                crate::claude::usage_guard::poke(state, &h.id);
             }
         }
         "result" => {
@@ -2110,6 +2244,44 @@ async fn on_assistant(state: &AppState, h: &OwnedHandle, v: &Value) {
             crate::claude::accounts::status::note_auth_failed(state, &h.account).await;
         }
     }
+    // The main thread's tool calls run from now until their results come
+    // (a subagent's own calls carry its `parent_tool_use_id`).
+    let main = v
+        .get("parent_tool_use_id")
+        .is_none_or(serde_json::Value::is_null);
+    if main {
+        let now = crate::claude::registry::now_ms();
+        let calls: Vec<RunningTool> = v
+            .pointer("/message/content")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
+            .filter_map(|b| {
+                let id = b.get("id").and_then(Value::as_str)?.to_string();
+                let name = b
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("tool")
+                    .to_string();
+                let detail = tool_detail(&name, b.get("input").unwrap_or(&Value::Null));
+                Some(RunningTool {
+                    id,
+                    name,
+                    detail,
+                    since: now,
+                })
+            })
+            .collect();
+        if !calls.is_empty() {
+            let mut live = h.live();
+            for c in calls {
+                if !live.running_tools.iter().any(|r| r.id == c.id) {
+                    live.running_tools.push(c);
+                }
+            }
+        }
+    }
     // Without partial messages (the sidecar) this is the only activity hint.
     let last_tool = v
         .pointer("/message/content")
@@ -2165,6 +2337,7 @@ async fn on_result(state: &AppState, h: &OwnedHandle, v: &Value) {
         // Messages still queued start the next turn right away.
         let busy = !live.queued.is_empty();
         live.turn_active = busy;
+        live.running_tools.clear();
         if !busy {
             live.turn_started_at = None;
         } else if live.turn_started_at.is_none() {
@@ -2255,6 +2428,8 @@ async fn on_result(state: &AppState, h: &OwnedHandle, v: &Value) {
             error: text.filter(|_| is_error && subtype != "error_during_execution"),
         },
     );
+    // A pause waiting for a safe moment takes the turn's end.
+    crate::claude::usage_guard::poke(state, &h.id);
 }
 
 // ───────────────────────── CLI → host control requests ─────────────────────────

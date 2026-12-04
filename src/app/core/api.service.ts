@@ -66,7 +66,17 @@ import {
   normalizePermissions,
   normalizeRule,
 } from './permission-rules';
-import { UsageGuardPatch, UsageGuardView, normalizeUsageGuard } from './usage-guard';
+import {
+  PausePreview,
+  PauseRequest,
+  ResumedSession,
+  UsageGuardPatch,
+  UsageGuardView,
+  normalizePausePreview,
+  normalizeResumed,
+  normalizeUsageGuard,
+  sessionPaused,
+} from './usage-guard';
 import {
   Repeat,
   ScheduledPrompt,
@@ -166,6 +176,7 @@ import {
   ServicesInfo,
   SessionAgents,
   SessionDetail,
+  SessionPaused,
   SessionPushPref,
   SessionsPage,
   SessionsQuery,
@@ -223,7 +234,8 @@ import {
  *             setPlanUsageSettings(intervalSecs)
  *   Guard     getUsageGuard() · setUsageGuardSettings(patch) ·
  *             resumeUsagePause(pause?) · holdUsagePause(id, hold) ·
- *             dismissUsagePause(id)
+ *             dismissUsagePause(id) · getPausePreview(id) ·
+ *             pauseSession(id, body) · resumeSession(id)
  *   Pins      getPins() · pinSession(id, machine?) · unpinSession(id, machine?)
  *   Accounts  getAccounts() · addAccount(body) · updateAccount(id, patch) ·
  *             removeAccount(id) · setAccountDefaults(d) ·
@@ -658,8 +670,8 @@ export class ApiService {
     );
   }
 
-  /** `POST /api/usage-guard/resume {pause?}`: *Resume now* — that pause, or
-   * every active one. */
+  /** `POST /api/usage-guard/resume {pause?}`: *Resume now* — that pause (one
+   * paused by hand resumes its session), or every active limit's. */
   async resumeUsagePause(pause?: string): Promise<UsageGuardView> {
     return normalizeUsageGuard(
       await this.req<unknown>('/usage-guard/resume', {
@@ -680,11 +692,37 @@ export class ApiService {
     );
   }
 
-  /** `DELETE /api/usage-guard/pauses/{id}`: forget it without resuming. */
-  async dismissUsagePause(id: string): Promise<UsageGuardView> {
+  /** `DELETE /api/usage-guard/pauses/{id}`: forget it without resuming. A
+   * pause Mother Claude kept for a session it could not reach hands its
+   * messages over first: `409 confirm_drop` (with `messages`) while nothing
+   * reaches the session, unless `drop`. */
+  async dismissUsagePause(id: string, drop = false): Promise<UsageGuardView> {
+    const q = drop ? '?drop=true' : '';
     return normalizeUsageGuard(
-      await this.req<unknown>(`/usage-guard/pauses/${enc(id)}`, { method: 'DELETE' }),
+      await this.req<unknown>(`/usage-guard/pauses/${enc(id)}${q}`, { method: 'DELETE' }),
     );
+  }
+
+  /** `GET /api/sessions/{id}/pause`: what runs in it — the step, an answer
+   * it waits for, its background work — before pausing it by hand. */
+  async getPausePreview(id: string): Promise<PausePreview> {
+    return normalizePausePreview(await this.req<unknown>(`/sessions/${enc(id)}/pause`));
+  }
+
+  /** `POST /api/sessions/{id}/pause`: pause it at its safe moment (`now`:
+   * at once). `409 confirm_pause` (with `preview`) until `confirmed` while
+   * work runs; `409 cannot_pause` says why; `409 already_paused`. Answers
+   * how it is paused now. */
+  async pauseSession(id: string, body: PauseRequest): Promise<SessionPaused | null> {
+    const r = await this.post<{ paused?: unknown }>(`/sessions/${enc(id)}/pause`, body);
+    return sessionPaused(r);
+  }
+
+  /** `POST /api/sessions/{id}/resume`: this session only — out of every
+   * pause that holds it (the account's other sessions stay paused), told
+   * what stopped. `409 not_paused`. */
+  async resumeSession(id: string): Promise<ResumedSession> {
+    return normalizeResumed(await this.post<unknown>(`/sessions/${enc(id)}/resume`, {}));
   }
 
   // ─────────────────────────────────────────────────────────── Pins

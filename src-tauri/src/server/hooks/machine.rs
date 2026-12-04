@@ -175,6 +175,14 @@ pub struct SessionHooks {
     pub turn_started_ms: i64,
     last_prompt_id: Option<String>,
     pub interrupt: bool,
+    /// When the interrupt last landed (a tool call answered `continue:false`,
+    /// a held prompt answered deny + interrupt).
+    pub interrupt_landed_ms: i64,
+    /// When someone last typed a prompt in it: a new main-thread
+    /// UserPromptSubmit that is neither a background task's result nor a
+    /// relay (0: none since its hooks were heard). A session paused by hand
+    /// tells a turn someone typed from one that started by itself with it.
+    pub typed_prompt_ms: i64,
     /// The per-session relay marker.
     pub marker: String,
     /// The marker explanation reached the session (SessionStart context or a
@@ -493,6 +501,12 @@ impl Default for Hub {
     }
 }
 
+/// A prompt Claude Code submits for a background task that finished (its
+/// `<task-notification>`), not one someone typed.
+fn is_task_result(prompt: &str) -> bool {
+    prompt.trim_start().starts_with("<task-notification>")
+}
+
 fn session_mut<'a>(
     sessions: &'a mut HashMap<String, SessionHooks>,
     secret: &[u8],
@@ -631,6 +645,7 @@ impl Hub {
                     s.start_turn(now);
                     if s.interrupt {
                         out.response = relay::interrupt_output();
+                        s.interrupt_landed_ms = now;
                     }
                 }
             }
@@ -674,6 +689,7 @@ impl Hub {
                     s.start_turn(now);
                     if s.interrupt {
                         out.response = relay::interrupt_output();
+                        s.interrupt_landed_ms = now;
                     } else if let Some((text, msgs)) = s.claim(now) {
                         out.response = relay::additional_context("PostToolUse", &text);
                         out.delivered = msgs;
@@ -723,6 +739,12 @@ impl Hub {
                     s.last_prompt_id = ev.prompt_id.map(str::to_string);
                     s.turn_active = true;
                     s.turn_started_ms = now;
+                    if !ev
+                        .prompt
+                        .is_some_and(|p| is_task_result(p) || relay::contains_marker(p, &s.marker))
+                    {
+                        s.typed_prompt_ms = now;
+                    }
                 }
                 if ev
                     .prompt
@@ -852,6 +874,31 @@ impl Hub {
         self.sessions.get(session).is_some_and(|s| s.interrupt)
     }
 
+    /// When someone last typed a prompt in the session (0: none since its
+    /// hooks were heard).
+    pub fn typed_prompt_ms(&self, session: &str) -> i64 {
+        self.sessions.get(session).map_or(0, |s| s.typed_prompt_ms)
+    }
+
+    /// Whether an interrupt landed in the session at `since` or later.
+    pub fn interrupt_landed_since(&self, session: &str, since: i64) -> bool {
+        self.sessions
+            .get(session)
+            .is_some_and(|s| s.interrupt_landed_ms > 0 && s.interrupt_landed_ms >= since)
+    }
+
+    /// Call off a requested interrupt that has not landed yet (a pause
+    /// someone cancelled). Whether one was pending.
+    pub fn cancel_interrupt(&mut self, session: &str) -> bool {
+        match self.sessions.get_mut(session) {
+            Some(s) if s.interrupt => {
+                s.interrupt = false;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the tool call of a PermissionRequest that arrived at
     /// `arrived_ms` already finished (answered at the desk before we got to
     /// it) — checked before raising a card for it.
@@ -897,6 +944,11 @@ impl Hub {
         let fire = (h.agent_id.is_none() && self.interrupt_pending(&h.session))
             .then(|| h.interrupt.take())
             .flatten();
+        if fire.is_some() {
+            if let Some(s) = self.sessions.get_mut(&h.session) {
+                s.interrupt_landed_ms = h.created_ms.max(1);
+            }
+        }
         self.held.insert(pending_id, h);
         Ok(fire)
     }
@@ -917,11 +969,19 @@ impl Hub {
         if s.last_event_ms == 0 {
             s.last_event_ms = now;
         }
-        self.held
+        let fired: Vec<oneshot::Sender<()>> = self
+            .held
             .values_mut()
             .filter(|h| h.session == session && h.agent_id.is_none())
             .filter_map(|h| h.interrupt.take())
-            .collect()
+            .collect();
+        if !fired.is_empty() {
+            // A held prompt is answered deny + interrupt: it lands now.
+            if let Some(s) = self.sessions.get_mut(session) {
+                s.interrupt_landed_ms = now;
+            }
+        }
+        fired
     }
 
     /// [`Self::enqueue_from`] for a sender with the dangerous right.
@@ -1854,6 +1914,51 @@ mod tests {
             2,
         );
         assert_eq!(hub.session(S).unwrap().confirmed_relays, 1);
+    }
+
+    #[test]
+    fn a_typed_prompt_is_told_from_a_task_result_and_a_relay() {
+        let mut hub = Hub::new();
+        assert_eq!(hub.typed_prompt_ms(S), 0);
+        hub.on_event(&ev("SessionStart"), 1);
+        let marker = hub.session(S).unwrap().marker.clone();
+        let prompt = |hub: &mut Hub, id: &str, text: &str, at: i64| {
+            hub.on_event(
+                &Event {
+                    prompt: Some(text),
+                    prompt_id: Some(id),
+                    ..ev("UserPromptSubmit")
+                },
+                at,
+            );
+        };
+        prompt(&mut hub, "p1", "Fix the failing test", 10);
+        assert_eq!(hub.typed_prompt_ms(S), 10);
+        // A background task's result and a relay: nobody typed them.
+        prompt(
+            &mut hub,
+            "p2",
+            "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>",
+            20,
+        );
+        prompt(&mut hub, "p3", &format!("[[MC-RELAY {marker}]] hi"), 30);
+        assert_eq!(hub.typed_prompt_ms(S), 10);
+        // The same prompt again (a relay merged into its turn) is no new one.
+        prompt(&mut hub, "p3", "Fix the failing test", 40);
+        assert_eq!(hub.typed_prompt_ms(S), 10);
+        // A subagent's prompt is its own.
+        hub.on_event(
+            &Event {
+                prompt: Some("Look around"),
+                prompt_id: Some("a1"),
+                agent_id: Some("agent1"),
+                ..ev("UserPromptSubmit")
+            },
+            50,
+        );
+        assert_eq!(hub.typed_prompt_ms(S), 10);
+        prompt(&mut hub, "p4", "And the docs", 60);
+        assert_eq!(hub.typed_prompt_ms(S), 60);
     }
 
     #[test]

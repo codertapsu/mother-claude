@@ -66,7 +66,7 @@ describe('ScheduledPageComponent', () => {
         id: 'sch_000000000004',
         prompt: 'Look at the deploy',
         nextAt: Date.now() - M,
-        waiting: { since: Date.now() - M, why: 'paused' },
+        waiting: { since: Date.now() - M, why: 'held' },
       }),
     ];
     there = [
@@ -171,9 +171,9 @@ describe('ScheduledPageComponent', () => {
     // The other computer's session it doesn't show: not here.
     expect(item(el, 'sch_00000000000b')).toBeNull();
 
-    // Due: it waits for the usage limit to reset.
+    // Due: it waits until its session is resumed.
     expect(text(item(el, 'sch_000000000004').querySelector('.state'))).toBe(
-      'Due: waiting for the usage limit to reset',
+      'Due: waiting until the session is resumed',
     );
     // Each names its session, a link to its page; another computer's says
     // which computer.

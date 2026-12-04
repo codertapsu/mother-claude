@@ -8,6 +8,7 @@ import {
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
+import { ApiError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { NoticeService } from '../../core/notice.service';
@@ -19,6 +20,7 @@ import {
   THRESHOLD_MIN,
   UsageGuardPatch,
   UsagePause,
+  pausedOf,
   windowText,
 } from '../../core/usage-guard';
 import { UsageGuardService } from '../../core/usage-guard.service';
@@ -29,8 +31,9 @@ import { formatCountdown, pastClock, resetClock } from '../../shared/util';
 /**
  * *Usage limits* (`claude::usage_guard`): pause an account's sessions when
  * one of its plan windows reaches the threshold (90 % by default), resume
- * them a minute after the window resets; the pauses now and the last few.
- * The desktop or a paired device (`ManageData`).
+ * them a minute after the window resets; the pauses now and the last few,
+ * the sessions paused by hand (*Pause*) among them. The desktop or a paired
+ * device (`ManageData`).
  */
 @Component({
   selector: 'mc-usage-guard-setting',
@@ -110,7 +113,7 @@ import { formatCountdown, pastClock, resetClock } from '../../shared/util';
         <h3 class="pauses-head">{{ 'Pauses' | t }}</h3>
         <ul class="pauses">
           @for (p of guard.active(); track p.id) {
-            <li class="pause">
+            <li class="pause" [class.manual]="p.kind === 'manual'">
               <span class="what">{{ line(p) }}</span>
               <span class="muted small">{{ when(p) }}</span>
               @if (listed(p).length) {
@@ -118,7 +121,15 @@ import { formatCountdown, pastClock, resetClock } from '../../shared/util';
                   @for (s of listed(p); track s.id) {
                     <li class="small">
                       <mc-icon
-                        [name]="s.released ? 'check' : s.stopped ? 'pause' : 'clock'"
+                        [name]="
+                          s.released || s.resumedAt
+                            ? 'check'
+                            : p.pausing
+                              ? 'hourglass'
+                              : s.stopped || !s.held
+                                ? 'pause'
+                                : 'clock'
+                        "
                         [size]="13"
                       />
                       <a [routerLink]="link(s)">{{ s.name }}</a>
@@ -127,22 +138,71 @@ import { formatCountdown, pastClock, resetClock } from '../../shared/util';
                   }
                 </ul>
               }
+              @for (s of unreached(p); track s.id) {
+                <span class="error-text small">{{ s.name }}: {{ s.resumeError }}</span>
+              }
               <span class="acts">
                 <button class="btn small" type="button" [disabled]="busy()" (click)="resume(p)">
-                  {{ 'Resume now' | t }}
+                  {{ p.kind === 'manual' && p.pausing ? ("Don't pause" | t) : ('Resume now' | t) }}
                 </button>
-                <button class="btn small ghost" type="button" [disabled]="busy()" (click)="hold(p)">
-                  {{ p.hold ? ('Resume by itself' | t) : ("Don't resume" | t) }}
-                </button>
-                <button
-                  class="btn small ghost"
-                  type="button"
-                  [disabled]="busy()"
-                  (click)="dismiss(p)"
-                >
-                  {{ 'Dismiss pause' | t }}
-                </button>
+                @if (p.kept) {
+                  <button
+                    class="btn small ghost"
+                    type="button"
+                    [disabled]="busy()"
+                    [title]="
+                      'The messages it holds go to the session if it can be reached; what stopped is not resumed.'
+                        | t
+                    "
+                    (click)="dismiss(p)"
+                  >
+                    {{ 'Dismiss pause' | t }}
+                  </button>
+                }
+                @if (p.kind === 'limit') {
+                  <button
+                    class="btn small ghost"
+                    type="button"
+                    [disabled]="busy()"
+                    (click)="hold(p)"
+                  >
+                    {{ p.hold ? ('Resume by itself' | t) : ("Don't resume" | t) }}
+                  </button>
+                  <button
+                    class="btn small ghost"
+                    type="button"
+                    [disabled]="busy()"
+                    (click)="dismiss(p)"
+                  >
+                    {{ 'Dismiss pause' | t }}
+                  </button>
+                }
               </span>
+              @if (dropping(); as d) {
+                @if (d.id === p.id) {
+                  <div class="drop" role="alert">
+                    <span class="small">{{ dropText(d.messages) }}</span>
+                    <span class="acts">
+                      <button
+                        class="btn small danger"
+                        type="button"
+                        [disabled]="busy()"
+                        (click)="dismiss(p, true)"
+                      >
+                        {{ 'Drop and dismiss' | t }}
+                      </button>
+                      <button
+                        class="btn small ghost"
+                        type="button"
+                        [disabled]="busy()"
+                        (click)="dropping.set(null)"
+                      >
+                        {{ 'Keep it paused' | t }}
+                      </button>
+                    </span>
+                  </div>
+                }
+              }
             </li>
           }
           @for (p of guard.ended(); track p.id) {
@@ -229,6 +289,11 @@ import { formatCountdown, pastClock, resetClock } from '../../shared/util';
         gap: 0.35rem;
         margin-top: 0.3rem;
       }
+      .drop {
+        margin-top: 0.4rem;
+        padding: 0.4rem 0.5rem;
+        border-left: 2px solid var(--amber);
+      }
     `,
   ],
 })
@@ -237,6 +302,9 @@ export class UsageGuardSettingComponent {
   private readonly clock = inject(NowService);
   private readonly notices = inject(NoticeService);
   protected readonly busy = signal(false);
+  /** A kept pause whose Dismiss would drop the messages it holds (nothing
+   * reaches its session): asked before it goes. */
+  protected readonly dropping = signal<{ id: string; messages: number } | null>(null);
   protected readonly min = THRESHOLD_MIN;
   protected readonly max = THRESHOLD_MAX;
   private readonly now = computed(() => this.clock.now());
@@ -247,6 +315,13 @@ export class UsageGuardSettingComponent {
   }
 
   protected line(p: UsagePause): string {
+    if (p.kind === 'manual') {
+      const name = p.sessions[0]?.name || (p.session ?? '').slice(0, 8);
+      if (p.kept) return tr('{name}: kept paused, Mother Claude couldn’t reach it', { name });
+      return p.by
+        ? tr('{name}: paused by hand ({by})', { name, by: p.by })
+        : tr('{name}: paused by hand', { name });
+    }
     return tr('{account}: {pct} % of {window}', {
       account: p.accountName,
       pct: Math.round(p.pct),
@@ -255,6 +330,7 @@ export class UsageGuardSettingComponent {
   }
 
   protected when(p: UsagePause): string {
+    if (p.pausing) return tr('Waits for a safe moment to pause.');
     if (p.hold) return tr('Waits until you resume it.');
     const now = this.now();
     return tr('Resumes at {time} (in {left}).', {
@@ -276,15 +352,20 @@ export class UsageGuardSettingComponent {
   }
 
   /** The sessions it stopped or holds (stopped first), and those someone
-   * sent a message to since. */
+   * sent a message to or resumed by hand since; a pause by hand, its one
+   * session. */
   protected listed(p: UsagePause): PausedSession[] {
-    const rank = (s: PausedSession) => (s.released ? 2 : s.stopped ? 0 : 1);
-    return p.sessions.filter((s) => s.stopped || s.held).sort((a, b) => rank(a) - rank(b));
+    const rank = (s: PausedSession) => (s.released || s.resumedAt ? 2 : s.stopped ? 0 : 1);
+    return p.sessions
+      .filter((s) => p.kind === 'manual' || s.stopped || s.held)
+      .sort((a, b) => rank(a) - rank(b));
   }
 
   protected state(p: UsagePause, s: PausedSession): string {
     if (s.released) return tr('you sent it a message: left alone');
-    return pausedWhat({ pause: p, session: s, kind: s.stopped ? 'stopped' : 'held' }, this.now());
+    if (s.resumedAt) return tr('resumed by hand');
+    if (p.pausing) return tr('waits for a safe moment to pause');
+    return pausedWhat(pausedOf({ pause: p, session: s }), this.now());
   }
 
   protected link(s: PausedSession): string[] {
@@ -293,6 +374,12 @@ export class UsageGuardSettingComponent {
 
   protected failed(p: UsagePause): PausedSession[] {
     return p.sessions.filter((s) => !!s.resumeError);
+  }
+
+  /** The sessions an active pause still holds whose last resume reached
+   * nothing (it holds them again, with why). */
+  protected unreached(p: UsagePause): PausedSession[] {
+    return this.failed(p).filter((s) => !s.released && !s.resumedAt);
   }
 
   protected setThreshold(input: HTMLInputElement): void {
@@ -324,8 +411,37 @@ export class UsageGuardSettingComponent {
     );
   }
 
-  protected async dismiss(p: UsagePause): Promise<void> {
-    await this.act(() => this.guard.dismiss(p.id), tr('Dismissed.'));
+  /** *Dismiss pause*; a kept pause's (`drop`: the person chose to drop the
+   * messages it holds, as nothing reaches its session). */
+  protected async dismiss(p: UsagePause, drop = false): Promise<void> {
+    if (this.busy()) return;
+    this.busy.set(true);
+    try {
+      await this.guard.dismiss(p.id, drop);
+      this.dropping.set(null);
+      this.notices.success(tr('Dismissed.'));
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'confirm_drop') {
+        const n = e.extra['messages'];
+        this.dropping.set({ id: p.id, messages: typeof n === 'number' && n > 0 ? n : 1 });
+      } else {
+        this.notices.error(e);
+      }
+      void this.guard.load();
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  protected dropText(n: number): string {
+    return n === 1
+      ? tr(
+          'Mother Claude can’t reach this session to hand it the message the pause holds. Dismissing the pause now drops that message.',
+        )
+      : tr(
+          'Mother Claude can’t reach this session to hand it the {n} messages the pause holds. Dismissing the pause now drops those messages.',
+          { n },
+        );
   }
 
   private async act(run: () => Promise<void>, done: string): Promise<void> {

@@ -1,40 +1,86 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
-import { tr } from '../core/i18n/i18n';
 import { TPipe } from '../core/i18n/t.pipe';
-import { NoticeService } from '../core/notice.service';
+import { SessionSummary } from '../core/models';
 import { NowService } from '../core/now.service';
-import { UsageGuardService } from '../core/usage-guard.service';
+import { sessionPaused } from '../core/usage-guard';
 import { IconComponent } from './icon.component';
 import { pausedWhat, pausedWhy } from './usage-paused';
 
 /**
- * Under a session page's header while the usage guard holds that session
- * (Settings › Usage limits): why — its work was stopped, or its scheduled
- * run waits — and when it goes on, with *Resume now* (its whole pause) and
- * *Details*. A message sent from the page goes through and leaves it alone.
- * Nothing for a session that is not held.
+ * Under a session page's header while a pause holds that session — near a
+ * plan limit (Settings › Usage limits) or by hand (*Pause*), here or on
+ * another computer: why (its work was stopped, its scheduled run waits, or
+ * it waits for a safe moment to pause), what stopped, and when it goes on.
+ *
+ * *Resume this session* (or *Resume*) resumes this session alone: the
+ * account's other paused sessions stay paused (the banner above every page
+ * resumes them all). While it waits for its safe moment: *Pause now* (its
+ * step is cut off) and *Don't pause*. A message sent from the page resumes
+ * it too, telling Claude what stopped. Nothing for a session no pause
+ * holds. The page's `SessionContext` does what it asks (`askResume`,
+ * `askPauseNow`).
  */
 @Component({
   selector: 'mc-usage-paused-line',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [IconComponent, RouterLink, TPipe],
   template: `
-    @if (info(); as x) {
-      <div class="upl" role="status">
-        <mc-icon [name]="x.kind === 'held' ? 'clock' : 'pause'" [size]="16" />
+    @if (paused(); as x) {
+      <div class="upl" role="status" [class.pausing]="x.state === 'pausing'">
+        <mc-icon [name]="icon()" [size]="16" />
         <span class="txt">
-          <span>{{ detail() }}</span>
-          <span class="what">{{ what() }}</span>
+          <span class="why">{{ why() }}</span>
+          @if (what(); as w) {
+            <span class="what">{{ w }}</span>
+          }
         </span>
         <span class="acts">
-          <button class="btn small" type="button" [disabled]="busy()" (click)="resume()">
-            {{ 'Resume now' | t }}
-          </button>
-          <a class="btn small ghost" routerLink="/settings" fragment="usage-limits">{{
-            'Details' | t
-          }}</a>
+          @if (x.state === 'pausing') {
+            @if (!x.nextTool) {
+              <button
+                class="btn small"
+                type="button"
+                data-act="pause-now"
+                [disabled]="busy() || !canAct()"
+                [title]="'Stop its step now: Claude is told to check whether it finished' | t"
+                (click)="askPauseNow.emit()"
+              >
+                {{ 'Pause now' | t }}
+              </button>
+            }
+            <button
+              class="btn small ghost"
+              type="button"
+              data-act="resume"
+              [disabled]="busy() || !canAct()"
+              (click)="askResume.emit()"
+            >
+              {{ "Don't pause" | t }}
+            </button>
+          } @else {
+            <button
+              class="btn small"
+              type="button"
+              data-act="resume"
+              [disabled]="busy() || !canAct()"
+              [title]="
+                x.kind === 'limit'
+                  ? ('Resume only this session: the account’s other paused sessions stay paused'
+                    | t)
+                  : ('Claude is told what stopped and goes on' | t)
+              "
+              (click)="askResume.emit()"
+            >
+              {{ x.kind === 'limit' ? ('Resume this session' | t) : ('Resume' | t) }}
+            </button>
+            @if (x.kind === 'limit' && !machine()) {
+              <a class="btn small ghost" routerLink="/settings" fragment="usage-limits">{{
+                'Details' | t
+              }}</a>
+            }
+          }
         </span>
       </div>
     }
@@ -80,35 +126,37 @@ import { pausedWhat, pausedWhy } from './usage-paused';
   ],
 })
 export class UsagePausedLineComponent {
-  private readonly guard = inject(UsageGuardService);
   private readonly clock = inject(NowService);
-  private readonly notices = inject(NoticeService);
 
-  /** The session (this computer's). */
-  readonly session = input.required<string>();
+  /** The session (this computer's or another's). */
+  readonly session = input.required<SessionSummary>();
+  /** It runs on another computer (Settings there has the details). */
+  readonly machine = input(false);
+  /** An action is on its way. */
+  readonly busy = input(false);
+  /** Changes can be sent (live, and the other computer online). */
+  readonly canAct = input(true);
+  /** *Resume this session* / *Resume* / *Don't pause*. */
+  readonly askResume = output<void>();
+  /** *Pause now*: stop its step. */
+  readonly askPauseNow = output<void>();
 
-  protected readonly busy = signal(false);
-  protected readonly info = computed(() => this.guard.pausedFor(this.session()));
-  protected readonly detail = computed(() => {
-    const x = this.info();
+  protected readonly paused = computed(() => {
+    const s = this.session();
+    const x = sessionPaused(s);
+    // A scheduled run waits only while its process runs.
+    return x?.state === 'held' && !s.live ? null : x;
+  });
+  protected readonly icon = computed(() => {
+    const state = this.paused()?.state;
+    return state === 'held' ? 'clock' : state === 'pausing' ? 'hourglass' : 'pause';
+  });
+  protected readonly why = computed(() => {
+    const x = this.paused();
     return x ? pausedWhy(x, this.clock.now()) : '';
   });
   protected readonly what = computed(() => {
-    const x = this.info();
+    const x = this.paused();
     return x ? pausedWhat(x, this.clock.now()) : '';
   });
-
-  protected async resume(): Promise<void> {
-    const x = this.info();
-    if (!x || this.busy()) return;
-    this.busy.set(true);
-    try {
-      await this.guard.resume(x.pause.id);
-      this.notices.success(tr('Resumed.'));
-    } catch (e) {
-      this.notices.error(e);
-    } finally {
-      this.busy.set(false);
-    }
-  }
 }

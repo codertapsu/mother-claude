@@ -102,7 +102,10 @@ describe('SessionHeaderComponent', () => {
     expect(groups(el)).toEqual([
       ['Continue', ['Continue here, as a new session']],
       ['Organize', ['Pin to the top', 'Rename…', 'Project settings…', 'Delete…']],
-      ['This session', ['Terminal view', 'Session info', 'claude --resume s1…']],
+      [
+        'This session',
+        ['Pause this session', 'Terminal view', 'Session info', 'claude --resume s1…'],
+      ],
       ['Its process', ['Stop', 'Restart', 'Remove']],
     ]);
     // An ended one is continued as it is; a session Mother Claude runs has

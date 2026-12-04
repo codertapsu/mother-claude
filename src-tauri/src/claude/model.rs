@@ -563,6 +563,72 @@ pub struct SessionSummary {
     /// soonest, whether one waits. Absent when none will.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled: Option<ScheduledSummary>,
+    /// How a pause holds it (`claude::usage_guard`): near a plan limit, or
+    /// paused by hand. Absent while nothing does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<PausedSummary>,
+}
+
+/// How a pause holds a session, as the session list and its page show it
+/// (`claude::usage_guard::paused_summary`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PausedSummary {
+    /// The pause (`up_…`).
+    pub pause: String,
+    /// `limit` (near a plan limit) or `manual` (someone paused it).
+    pub kind: String,
+    /// `pausing` (it waits for a safe moment), `stopped` (its work was
+    /// stopped), `held` (its scheduled run waits) or `paused` (between
+    /// turns, nothing stopped).
+    pub state: String,
+    /// When it paused (or was asked to).
+    pub since: i64,
+    /// When it resumes by itself (a limit's reset plus the buffer); absent:
+    /// it waits for someone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume_at: Option<i64>,
+    /// A limit's: the window's use then, its key and label.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Paused by hand: by whom.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// Pausing: the step it waits for, since when; `nextTool`: through the
+    /// plugin's hooks it stops at its next tool call.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step_since: Option<i64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub next_tool: bool,
+    /// What stopped (the turn, agents, workflows), in Mother Claude's words.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub doing: Vec<String>,
+    /// Held: its scheduled run, when due.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_at: Option<i64>,
+    /// Paused by hand: its background agents and workflows finish their
+    /// work (`wait`) or stopped with it (`stop`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    /// Messages that were queued behind its turn, held until it goes on.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub messages: u32,
+    /// Mother Claude keeps it paused: a resume reached nothing, so what it
+    /// was to carry waits for *Resume* or a message (`usage_guard::
+    /// keep_unreached`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
+    /// Why its last resume reached nothing, if one did not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// A session's scheduled prompts, as the session list and its page show

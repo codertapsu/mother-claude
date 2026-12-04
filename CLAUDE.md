@@ -350,6 +350,63 @@ paused. With the guard on, `claude::usage` reads while sessions work with no
 dashboard open, and every minute near the threshold (never the helper while
 reads are manual only).
 
+**Pausing one session by hand** (`usage_guard::manual`, `routes::pause`:
+`GET|POST /api/sessions/{id}/pause`, `POST /api/sessions/{id}/resume`,
+`Authed` as the Interrupt button, a peer's `view`/`control`): a
+`PauseKind::Manual` pause of one session, kept with the others in
+`usage-guard.json` and taken at a **safe moment** (`manual::moment`): an
+owned session between two steps (never while `running_tools` run; a tool
+result pokes the guard), a foreign one through its hooks at its next tool
+call, or between two steps through its tmux pane; *now* cuts the step off
+and the resume says so. While a step, an answer it waits for or background
+agents, workflows or shells run, the pause answers `409 confirm_pause` with
+the preview until the person confirms; an owned session's background agents
+and workflows finish or stop with it (`Background`). While it holds, every
+turn that starts by itself is stopped and noted (elsewhere: one its hooks
+saw nobody type, `hooks::typed_at`; a prompt typed there ends the pause),
+its scheduled prompts wait (`WaitReason::Held`) and other sessions'
+`session_send`/`session_ask` are refused; its *Resume*, or the first
+message someone sends it
+(`note_message` puts the note before the text; a *Continue* of the ended
+session with a message is one, `continue_as` prefixing it, while one
+without leaves the pause holding it: `note_started`'s `message`), tells
+Claude what stopped.
+**Messages queued behind an owned session's turn** (a pause by hand when
+it is asked, a limit's before its interrupt) are taken back
+(`take_back_queued`: `cancel_async_message`) so the CLI starts no turn on
+them — all or none, so their order holds (`may_hold`: one with images, a
+restricted caller's, or past `HELD_BUDGET` with what is held already
+leaves the queue as it is; the sheet's count agrees, `would_hold`) —
+kept on the pause's entry (`PausedSession::messages`, saved; the view and
+the summary carry only how many) and handed over after what stopped — by
+the resume, ahead of the message that ends it (the pauses let go only
+once it is in, `deliver_owned` with `mark_message` meanwhile, so one
+refused — too long to carry them, `message_too_long`, a bad image, its
+process gone — leaves them holding everything), as they were on *Don't
+pause*, and on *Dismiss pause* (to a pause that still holds it, else at
+once); put back when the interrupt fails.
+`SessionSummary::paused` (`PausedSummary`: pausing, stopped, held, paused)
+carries every pause that holds a session to its card and page, here and on
+paired computers. A session's *Resume* takes it out of every pause that
+holds it and leaves the account's other sessions paused (one that reaches
+nothing puts it back as it was, with what is still to go and why:
+`hold_again`, `Resumed::kept`); the banner's *Resume now* is the limit's
+(`POST /api/usage-guard/resume {pause}`). **Nothing a resume cannot hand
+over is dropped**: what the limit's resume, or the held messages of a
+*Dismiss pause*, could not deliver stays with the session in a pause of
+its own (`keep_unreached`: a `PauseKind::Manual` with `kept`, made by
+Mother Claude, never blocking `capacity::admit`; a pause that holds the
+session already takes it instead), with why (`PausedSummary::kept`,
+`error`), until its *Resume* or a message; that pause's own *Dismiss*
+drops its messages only when asked (`409 confirm_drop`, `?drop=true`).
+Delivered means Claude Code took it: `ControlRegistry::spawn` fails (the
+process stopped, its stderr in the error) when the first message cannot
+be written, and a continue that carries what a pause held — and the
+guard's own continue — counts only once the CLI starts on it
+(`owned::took_first_message`: `system/init` comes only once a message
+starts a turn, never on `initialize` alone, verified on CLI 2.1.336;
+still starting after 8 s counts as taken).
+
 ## Scheduled prompts
 
 `claude::schedule` (`schedule/cron.rs`, `server/routes/schedules.rs`, Help ›
@@ -363,7 +420,8 @@ read, `control` to change). Each one goes out through
 `routes::control::deliver_message` with the right of whoever last changed it
 (`dangerous`), an ended session is continued with it (`owned::continue_as`),
 and its next time is kept *before* it is sent, so a crash never sends it
-twice. A busy turn gets up to an hour; a usage-guard pause holds it; a time
+twice. A busy turn gets up to an hour; a pause holds it until the session
+is resumed (`WaitReason::Paused` near a limit, `Held` by hand); a time
 missed while nothing ran still goes within a day (once) or 15 minutes
 (repeating), else it is recorded as missed. A miss or a failure the timer
 meets is a notice on its session. Audits keep the prompt's SHA-256, never

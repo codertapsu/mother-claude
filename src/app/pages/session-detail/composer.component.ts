@@ -177,6 +177,9 @@ function builtinCommands(): CommandInfo[] {
  *   and Send now where the session takes it.
  * - The clock beside Send (*Schedule…*) opens the scheduler with what is
  *   typed (`mc-session-schedules`); once it is kept, the draft goes.
+ * - *Pause* beside Interrupt (it works, or its background work runs) stops
+ *   it at a safe moment, asking first while work runs (`mc-pause-sheet`);
+ *   while it is paused, a hint says that a message resumes it.
  * - A session that can't take messages explains why, with its fixes; another
  *   computer's says when that computer is offline or lets this one watch
  *   only.
@@ -349,6 +352,26 @@ export class ComposerComponent {
   protected readonly interruptLabel = computed(() =>
     this.caps()?.interrupt === 'next-tool' ? tr('Interrupt at next tool') : tr('Interrupt'),
   );
+  /** *Pause* beside Interrupt: it works, or work it started runs in the
+   * background, and no pause holds it yet. */
+  protected readonly pauseHere = computed(() => {
+    const s = this.session();
+    return (
+      !!s &&
+      this.mode() === 'message' &&
+      this.ctx.pauseOffered() &&
+      !this.ctx.paused() &&
+      (this.ctx.busy() || s.status === 'background')
+    );
+  });
+  /** A pause holds it: what a message does then. */
+  protected readonly pausedHint = computed(() => {
+    const p = this.ctx.paused();
+    if (!p || this.mode() === 'blocked') return '';
+    return p.state === 'pausing'
+      ? tr('Sending a message calls the pause off.')
+      : tr('Paused: sending a message resumes it, and Claude is told what stopped.');
+  });
   protected readonly placeholder = computed(() =>
     this.mode() === 'resume' ? tr('Message to resume it here…') : tr('Message Claude…'),
   );

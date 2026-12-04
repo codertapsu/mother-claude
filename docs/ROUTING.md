@@ -97,7 +97,9 @@ account's work before a plan window cuts it off mid-step:
   when work resumes and the sessions held (⏸ stopped, 🕑 a scheduled run
   waiting; five at most, the rest in Settings); each held session's card
   shows *Paused until …* with an amber edge, and its page a line saying why,
-  with *Resume now*.
+  with *Resume this session*: that session alone (`POST
+  /api/sessions/{id}/resume`), while the banner's *Resume now* (*Resume
+  all* when it holds several) resumes every session of the pause.
 - **Resuming.** A timer in Mother Claude — not in Claude — fires the buffer
   (60 s) after the reset, checks the window again (still full: it waits for
   the next reset), and sends each stopped session a message that names what
@@ -110,6 +112,57 @@ account's work before a plan window cuts it off mid-step:
   work even with no dashboard open, and every minute once a window is within
   10 points of the threshold; with reads set to manual only it never starts
   the helper for it (owned sessions' stream and the CLI's own snapshot).
+- **By hand.** A session's *Pause* (`usage_guard::manual`) is a pause of
+  that one session, kept with the others and seen the same way (Settings
+  lists it), that waits for someone's *Resume* or message (a *Resume* that
+  reaches nothing leaves it paused as it was, saying why). It stops at a
+  safe moment: an owned session once the step it runs is done, one started
+  elsewhere at its next tool call (its hooks) or between two steps (its tmux
+  pane); *Pause now* cuts the step off, and the resume tells Claude to check
+  it. When a step, an answer it waits for or background work runs, the
+  person sees it first (`GET /api/sessions/{id}/pause`; the pause answers
+  `409 confirm_pause` until confirmed) and chooses whether an owned
+  session's background agents and workflows finish or stop with it.
+  Meanwhile a turn that starts by itself is stopped (in a session started
+  elsewhere, one its hooks saw nobody type; a prompt typed there ends the
+  pause), its scheduled prompts wait, and other sessions cannot message it.
+  It holds nothing else: `capacity::admit` does not count it, and a task a
+  team gives a paused role session waits in its conversation for the
+  resume.
+- **Messages waiting behind a turn.** A message queued behind an owned
+  session's turn would start its next turn the moment the turn stops, so
+  a pause takes it back from the CLI (`cancel_async_message`; a pause by
+  hand as soon as it is asked, a limit's just before its interrupt) and
+  keeps its text with the pause (`usage-guard.json`; clients only see how
+  many). It goes to the session after what stopped: with the resume,
+  ahead of the message someone sends instead, as it was on *Don't pause*,
+  and on *Dismiss pause* (to a pause that still holds the session, else at
+  once). It takes all of them or none, so their order holds: when one is
+  a restricted caller's (the resume goes as the desktop, which would lend
+  it the dangerous right) or has images, or together they pass
+  `HELD_BUDGET` (a quarter of a message, with what is held already), they
+  all stay queued — the turn they start is stopped as one that started by
+  itself, their text in the conversation — and so does everything when
+  the interrupt fails. The pauses let go of a session only once the
+  message that goes on with it is in, so a refused one (too long to go
+  with what is held, `message_too_long`; a bad image; its process gone)
+  leaves them holding everything. *Continue here* of
+  an ended session paused by hand brings it back still paused; with a
+  message, its prompt carries the note and what was held, and the pause
+  is over — once Claude Code took that message (`owned::
+  took_first_message`; a launch whose first message cannot be written
+  fails, `ControlRegistry::spawn`).
+- **What a resume cannot reach stays paused.** When the limit's resume
+  (or the hand-over of a dismissed pause's held messages) reaches nothing
+  — its folder gone, its process ending first — the session stays paused
+  in a pause of its own that Mother Claude makes (`keep_unreached`:
+  `PauseKind::Manual`, `kept`; a pause that holds the session already
+  takes it instead), with what stopped, the messages held and why, until
+  its *Resume* or a message. Like a pause by hand it holds nothing else:
+  `capacity::admit` does not count it. Its own *Dismiss pause* hands the
+  messages over first and, while nothing reaches the session, answers
+  `409 confirm_drop` until the person chooses to drop them
+  (`DELETE /api/usage-guard/pauses/{id}?drop=true`).
 
 The last decision per (project, role) is kept with its reasons (a waiting one
 for 10 minutes after its last ask, a started one for 2 minutes), and the role
@@ -289,6 +342,7 @@ replaced whole) and is refused with the field that is wrong.
 | `POST /api/routing/classify {title, goal, haiku?}` | any signed-in caller; `haiku: true` the desktop or a paired device, and only when it is on |
 | `GET /api/usage-guard` (the settings and the pauses, now and the last ten) | any signed-in caller |
 | `PUT /api/usage-guard/settings {enabled?, thresholdPct?, autoResume?, bufferSecs?, includeElsewhere?}`, `POST /api/usage-guard/resume {pause?}`, `POST /api/usage-guard/pauses/{id}/hold {hold}`, `DELETE /api/usage-guard/pauses/{id}` | the desktop or a paired device (never the local-script token); a device's change is named on the desktop |
+| `GET /api/sessions/{id}/pause` (what runs in it), `POST /api/sessions/{id}/pause {now?, background?, confirmed?}`, `POST /api/sessions/{id}/resume` | any signed-in caller, as the Interrupt button; a peer with `view` to read, `control` to pause or resume; a device's pause or resume is named on the desktop |
 
 ## Tuning
 

@@ -209,6 +209,8 @@ pub enum WaitReason {
     Busy,
     /// The usage guard holds it near a plan limit.
     Paused,
+    /// Someone paused the session (its *Pause…*): it waits for the resume.
+    Held,
 }
 
 /// A due prompt waiting, since when.
@@ -623,9 +625,15 @@ pub enum Step {
     Fail(String),
 }
 
-/// What `s`, due, does at `now`, its session as the list knows it and
-/// whether the usage guard holds it.
-pub fn decide(s: &Schedule, session: Option<&SessionSummary>, paused: bool, now: i64) -> Step {
+/// What `s`, due, does at `now`, its session as the list knows it and why
+/// a pause holds it, if one does ([`WaitReason::Paused`] near a plan limit,
+/// [`WaitReason::Held`] paused by hand).
+pub fn decide(
+    s: &Schedule,
+    session: Option<&SessionSummary>,
+    held: Option<WaitReason>,
+    now: i64,
+) -> Step {
     let due = s.next_at.unwrap_or(now);
     if s.waiting.is_none() {
         let limit = if s.repeat.once() {
@@ -643,8 +651,8 @@ pub fn decide(s: &Schedule, session: Option<&SessionSummary>, paused: bool, now:
     if let Some(l) = &sess.lives_on {
         return Step::Fail(format!("It runs on {} now: schedule it there.", l.name));
     }
-    if paused {
-        return Step::Wait(WaitReason::Paused);
+    if let Some(why) = held {
+        return Step::Wait(why);
     }
     let busy = sess.live
         && matches!(
@@ -820,12 +828,19 @@ pub async fn tick(state: &AppState, now: i64) -> usize {
     for s in state.schedules.due(now) {
         let due = s.next_at.unwrap_or(now);
         let session = state.find_session(&s.session).await;
-        let paused = session
+        let held = session
             .as_ref()
-            .is_some_and(|x| state.usage_guard.pause_covering(x).is_some());
+            .and_then(|x| state.usage_guard.holding(x))
+            .map(|p| {
+                if p.manual() {
+                    WaitReason::Held
+                } else {
+                    WaitReason::Paused
+                }
+            });
         // A repeating one goes on from now; a one-time one is done.
         let next = s.repeat.next_after(now.max(due));
-        match decide(&s, session.as_ref(), paused, now) {
+        match decide(&s, session.as_ref(), held, now) {
             Step::Wait(why) => {
                 if state.schedules.set_waiting(&s.id, why, now) {
                     changed.insert(s.session.clone());

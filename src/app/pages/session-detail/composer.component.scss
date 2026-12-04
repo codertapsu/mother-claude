@@ -96,9 +96,23 @@ textarea:focus {
   min-height: 1rem;
   padding: 0 0.3rem;
 }
+/* Send now, Interrupt and Pause never part: they wrap as one, to the right. */
+.under .acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-left: auto;
+}
+.under .acts:empty {
+  display: none;
+}
 .hint {
   font-size: 0.75rem;
   color: var(--faint);
+}
+/* A pause holds it: a message resumes it. */
+.hint.paused {
+  color: var(--muted);
 }
 .failed {
   display: inline-flex;

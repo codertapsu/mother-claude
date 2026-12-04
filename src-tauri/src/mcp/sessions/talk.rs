@@ -285,6 +285,21 @@ fn ended(t: &Target) -> ToolError {
     )
 }
 
+/// The user paused `t` in Mother Claude: no session's message starts its
+/// work again (theirs, or their *Resume*, does).
+pub(super) fn paused_by_hand(t: &Target) -> Option<ToolError> {
+    t.paused_by_hand.then(|| {
+        ToolError::new(
+            "paused",
+            format!(
+                "The user paused “{}” in Mother Claude: it takes no messages from other sessions \
+                 until they resume it. Tell the user what you wanted it to do instead.",
+                t.name
+            ),
+        )
+    })
+}
+
 /// Why a session (that runs) can't be reached, and what would reach it.
 fn unreachable(t: &Target) -> ToolError {
     ToolError::new(
@@ -569,6 +584,9 @@ pub(crate) async fn send(
 ) -> Result<Value, ToolError> {
     let t = target::resolve(state, me, wanted, computer, true).await?;
     may(state, &t, Grant::Control)?;
+    if let Some(e) = paused_by_hand(&t) {
+        return Err(e);
+    }
     let dangerous = unapproved(state, &t).await;
     let c = card(state, Action::Send, me, &t, Some(message), None, dangerous).await;
     let allowed = approve::approve(state, c).await?;
@@ -812,6 +830,9 @@ pub(crate) async fn ask(
 ) -> Result<Value, ToolError> {
     let t = target::resolve(state, me, wanted, computer, true).await?;
     may(state, &t, Grant::Control)?;
+    if let Some(e) = paused_by_hand(&t) {
+        return Err(e);
+    }
     let dangerous = unapproved(state, &t).await;
     let c = card(state, Action::Ask, me, &t, Some(question), None, dangerous).await;
     let allowed = approve::approve(state, c).await?;

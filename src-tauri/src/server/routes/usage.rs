@@ -15,14 +15,14 @@
 //! |---|---|---|
 //! | `GET /api/usage-guard` | Authed | `{settings, pauses}` |
 //! | `PUT /api/usage-guard/settings` `{enabled?, thresholdPct?, autoResume?, bufferSecs?, includeElsewhere?}` | ManageData | the new view (`422 invalid_settings`) |
-//! | `POST /api/usage-guard/resume` `{pause?}` | ManageData | *Resume now*: that pause, or every active one |
+//! | `POST /api/usage-guard/resume` `{pause?}` | ManageData | *Resume now*: that pause (one paused by hand resumes its session), or every active limit's |
 //! | `POST /api/usage-guard/pauses/{id}/hold` `{hold}` | ManageData | *Don't resume* (or let it resume again) |
-//! | `DELETE /api/usage-guard/pauses/{id}` | ManageData | forget it without resuming |
+//! | `DELETE /api/usage-guard/pauses/{id}` `?drop=true` | ManageData | forget it without resuming; one Mother Claude kept for a session it could not reach hands its messages over first (`409 confirm_drop` while nothing reaches it, unless `drop`) |
 //!
 //! Each change is audited, told to the desktop when a device made it, and to
 //! every client as `{t:"usageGuard"}`.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -223,19 +223,28 @@ pub async fn post_guard_hold(
     Ok(Json(view))
 }
 
-/// `DELETE /api/usage-guard/pauses/{id}`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DismissQuery {
+    /// A pause Mother Claude kept for a session it could not reach: drop
+    /// the messages it holds if nothing reaches the session now.
+    pub drop: bool,
+}
+
+/// `DELETE /api/usage-guard/pauses/{id}[?drop=true]`.
 pub async fn delete_guard_pause(
     ManageData(ctx): ManageData,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<DismissQuery>,
 ) -> ApiResult<Json<GuardView>> {
     let id = pause_id(&id)?;
-    let view = usage_guard::dismiss(&state, id).map_err(|_| no_pause())?;
+    let view = usage_guard::dismiss_pause(&state, id, q.drop).await?;
     guard_changed(
         &state,
         &ctx,
         "usage.guard.dismiss",
-        json!({ "pause": id }),
+        json!({ "pause": id, "drop": q.drop }),
         "dismissed a usage pause without resuming it",
     );
     Ok(Json(view))

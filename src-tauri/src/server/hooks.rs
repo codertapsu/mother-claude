@@ -1309,6 +1309,31 @@ pub async fn request_interrupt(state: &AppState, session_id: &str) -> ApiResult<
     Ok(())
 }
 
+/// Whether an interrupt requested through the hooks waits for the
+/// session's next tool call.
+pub fn interrupt_pending(state: &AppState, session_id: &str) -> bool {
+    state.hooks.lock().interrupt_pending(session_id)
+}
+
+/// Call off an interrupt requested through the hooks that has not landed
+/// yet (someone cancelled the pause that asked for it).
+pub fn cancel_interrupt(state: &AppState, session_id: &str) -> bool {
+    state.hooks.lock().cancel_interrupt(session_id)
+}
+
+/// Whether an interrupt requested through the hooks landed at `since` or
+/// later (the session stopped at a tool call, or a held prompt was
+/// answered with it).
+pub fn interrupt_landed_since(state: &AppState, session_id: &str, since: i64) -> bool {
+    state.hooks.lock().interrupt_landed_since(session_id, since)
+}
+
+/// When someone last typed a prompt in a session its hooks reach (0: none
+/// since they were heard); `None` while its hooks are not heard.
+pub fn typed_at(state: &AppState, session_id: &str) -> Option<i64> {
+    is_active(state, session_id).then(|| state.hooks.lock().typed_prompt_ms(session_id))
+}
+
 /// Cancel a still-queued relay message.
 pub async fn cancel_queued(state: &AppState, session_id: &str, message_id: &str) -> ApiResult<()> {
     let res = state.hooks.lock().cancel(session_id, message_id);

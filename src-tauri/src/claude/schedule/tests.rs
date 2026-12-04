@@ -180,11 +180,11 @@ fn a_due_prompt_waits_for_a_busy_turn_up_to_an_hour_and_for_a_pause() {
     let due = NOW + H;
     // Idle, or between turns with background work: now.
     assert_eq!(
-        decide(&s, Some(&session(SessionStatus::Idle)), false, due),
+        decide(&s, Some(&session(SessionStatus::Idle)), None, due),
         Step::Send
     );
     assert_eq!(
-        decide(&s, Some(&session(SessionStatus::Background)), false, due),
+        decide(&s, Some(&session(SessionStatus::Background)), None, due),
         Step::Send
     );
     // Ended: continued with it.
@@ -193,7 +193,7 @@ fn a_due_prompt_waits_for_a_busy_turn_up_to_an_hour_and_for_a_pause() {
         status: SessionStatus::Ended,
         ..session(SessionStatus::Ended)
     };
-    assert_eq!(decide(&s, Some(&ended), false, due), Step::Send);
+    assert_eq!(decide(&s, Some(&ended), None, due), Step::Send);
     // In the middle of a turn, or waiting for an answer: it waits…
     for busy in [
         SessionStatus::Working,
@@ -201,7 +201,7 @@ fn a_due_prompt_waits_for_a_busy_turn_up_to_an_hour_and_for_a_pause() {
         SessionStatus::Waiting,
     ] {
         assert_eq!(
-            decide(&s, Some(&session(busy)), false, due),
+            decide(&s, Some(&session(busy)), None, due),
             Step::Wait(WaitReason::Busy)
         );
     }
@@ -212,11 +212,11 @@ fn a_due_prompt_waits_for_a_busy_turn_up_to_an_hour_and_for_a_pause() {
     });
     let working = session(SessionStatus::Working);
     assert_eq!(
-        decide(&s, Some(&working), false, due + BUSY_WAIT_MS - 1),
+        decide(&s, Some(&working), None, due + BUSY_WAIT_MS - 1),
         Step::Wait(WaitReason::Busy)
     );
     assert_eq!(
-        decide(&s, Some(&working), false, due + BUSY_WAIT_MS),
+        decide(&s, Some(&working), None, due + BUSY_WAIT_MS),
         Step::Send
     );
     // Waiting never counts as missed, however long.
@@ -224,15 +224,30 @@ fn a_due_prompt_waits_for_a_busy_turn_up_to_an_hour_and_for_a_pause() {
         decide(
             &s,
             Some(&session(SessionStatus::Idle)),
-            false,
+            None,
             due + 3 * 24 * H
         ),
         Step::Send
     );
     // Held near a plan limit: it waits for the pause to end.
     assert_eq!(
-        decide(&s, Some(&session(SessionStatus::Idle)), true, due),
+        decide(
+            &s,
+            Some(&session(SessionStatus::Idle)),
+            Some(WaitReason::Paused),
+            due
+        ),
         Step::Wait(WaitReason::Paused)
+    );
+    // Paused by hand: it waits for the resume, however long.
+    assert_eq!(
+        decide(
+            &s,
+            Some(&session(SessionStatus::Idle)),
+            Some(WaitReason::Held),
+            due
+        ),
+        Step::Wait(WaitReason::Held)
     );
     // A pause, then a busy turn: the hour counts from the turn.
     s.waiting = Some(Waiting {
@@ -240,7 +255,7 @@ fn a_due_prompt_waits_for_a_busy_turn_up_to_an_hour_and_for_a_pause() {
         why: WaitReason::Paused,
     });
     assert_eq!(
-        decide(&s, Some(&working), false, due + 2 * H),
+        decide(&s, Some(&working), None, due + 2 * H),
         Step::Wait(WaitReason::Busy)
     );
 }
@@ -251,19 +266,19 @@ fn a_time_missed_while_nothing_ran_still_goes_a_little_late() {
     let idle = session(SessionStatus::Idle);
     let due = NOW + H;
     // A one-time prompt: within a day.
-    assert_eq!(decide(&s, Some(&idle), false, due + 23 * H), Step::Send);
-    assert_eq!(decide(&s, Some(&idle), false, due + 25 * H), Step::Missed);
+    assert_eq!(decide(&s, Some(&idle), None, due + 23 * H), Step::Send);
+    assert_eq!(decide(&s, Some(&idle), None, due + 25 * H), Step::Missed);
     // A repeating one: within 15 minutes.
     let mut r = sched(daily("09:00"));
     let at = r.next_at.unwrap();
     r.next_at = Some(at);
-    assert_eq!(decide(&r, Some(&idle), false, at + 14 * 60_000), Step::Send);
+    assert_eq!(decide(&r, Some(&idle), None, at + 14 * 60_000), Step::Send);
     assert_eq!(
-        decide(&r, Some(&idle), false, at + 16 * 60_000),
+        decide(&r, Some(&idle), None, at + 16 * 60_000),
         Step::Missed
     );
     // A session Mother Claude doesn't know, or one that moved: it says so.
-    assert!(matches!(decide(&s, None, false, due), Step::Fail(_)));
+    assert!(matches!(decide(&s, None, None, due), Step::Fail(_)));
     let moved = SessionSummary {
         lives_on: Some(LivesOn {
             machine: "m".into(),
@@ -273,7 +288,7 @@ fn a_time_missed_while_nothing_ran_still_goes_a_little_late() {
         }),
         ..idle.clone()
     };
-    match decide(&s, Some(&moved), false, due) {
+    match decide(&s, Some(&moved), None, due) {
         Step::Fail(why) => assert!(why.contains("DESKTOP-PC"), "{why}"),
         other => panic!("{other:?}"),
     }

@@ -1079,6 +1079,10 @@ pub fn peer_route_grant(method: &axum::http::Method, path: &str) -> Option<Grant
         (["sessions", _, "plugins"], true, _) => Grant::View,
         // The browser tabs it acts in there (docs/BROWSER.md).
         (["sessions", _, "browser"], true, _) => Grant::View,
+        // Pausing it by hand, resuming it (`claude::usage_guard`): what runs
+        // in it read; paused, resumed.
+        (["sessions", _, "pause"], true, _) => Grant::View,
+        (["sessions", _, "pause" | "resume"], _, true) if *method == Method::POST => Grant::Control,
         // Its scheduled prompts (`claude::schedule`): read, previewed;
         // added, changed, removed and sent now.
         (["sessions", _, "schedules"], true, _) => Grant::View,
@@ -1552,6 +1556,21 @@ mod tests {
         // `view`; it changes nothing.
         assert_eq!(g(Method::GET, "schedules"), Some(Grant::View));
         assert_eq!(g(Method::POST, "schedules"), None);
+    }
+
+    #[test]
+    fn a_session_is_paused_and_resumed_with_control() {
+        use axum::http::Method;
+        let g = |m: Method, p: &str| peer_route_grant(&m, p);
+        // What runs in it, read with `view`; paused or resumed with
+        // `control`.
+        assert_eq!(g(Method::GET, "sessions/s1/pause"), Some(Grant::View));
+        assert_eq!(g(Method::POST, "sessions/s1/pause"), Some(Grant::Control));
+        assert_eq!(g(Method::POST, "sessions/s1/resume"), Some(Grant::Control));
+        assert_eq!(g(Method::GET, "sessions/s1/resume"), None);
+        assert_eq!(g(Method::DELETE, "sessions/s1/pause"), None);
+        // The account's pauses stay this computer's.
+        assert_eq!(g(Method::POST, "usage-guard/resume"), None);
     }
 
     #[test]

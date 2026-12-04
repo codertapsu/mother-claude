@@ -2,19 +2,15 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 
 import { ApiService, describeError } from './api.service';
 import { RealtimeService } from './realtime.service';
-import {
-  PausedInfo,
-  UsageGuardPatch,
-  UsageGuardView,
-  UsagePause,
-  pausedSessions,
-} from './usage-guard';
+import { UsageGuardPatch, UsageGuardView, UsagePause } from './usage-guard';
 
 /**
  * The usage guard (Settings › Usage limits) for every screen that shows it:
  * `GET /api/usage-guard`, refetched on each `{t:'usageGuard'}` frame (and
  * after a reconnect) while a screen watches. Its changes answer with the
- * view, which replaces the copy here at once.
+ * view, which replaces the copy here at once. How a pause holds one session
+ * is in that session's summary (`sessionPaused`), here and on another
+ * computer alike.
  */
 @Injectable({ providedIn: 'root' })
 export class UsageGuardService {
@@ -28,30 +24,13 @@ export class UsageGuardService {
   readonly active = computed<UsagePause[]>(() =>
     (this.view()?.pauses ?? []).filter((p) => !p.ended),
   );
+  /** The active pauses near a plan limit (an account's sessions; the
+   * banner's), without the sessions paused by hand. */
+  readonly limits = computed<UsagePause[]>(() => this.active().filter((p) => p.kind === 'limit'));
   /** The last few that ended. */
   readonly ended = computed<UsagePause[]>(() =>
     (this.view()?.pauses ?? []).filter((p) => !!p.ended),
   );
-  /** This computer's paused sessions by id (stopped before held, when two
-   * pauses hold one). */
-  readonly paused = computed<ReadonlyMap<string, PausedInfo>>(() => {
-    const out = new Map<string, PausedInfo>();
-    for (const p of this.active()) {
-      for (const info of pausedSessions(p)) {
-        const seen = out.get(info.session.id);
-        if (!seen || (seen.kind === 'held' && info.kind === 'stopped')) {
-          out.set(info.session.id, info);
-        }
-      }
-    }
-    return out;
-  });
-
-  /** How session `id` of this computer is paused (null: it is not). */
-  pausedFor(id: string): PausedInfo | null {
-    return this.paused().get(id) ?? null;
-  }
-
   private watchers = 0;
   private loading: Promise<void> | null = null;
   private again = false;
@@ -97,7 +76,8 @@ export class UsageGuardService {
     this.apply(await this.api.setUsageGuardSettings(patch));
   }
 
-  /** *Resume now*: one pause, or every active one. */
+  /** *Resume now*: one pause (one paused by hand resumes its session), or
+   * every active limit's. One session alone: `ApiService.resumeSession`. */
   async resume(pause?: string): Promise<void> {
     this.apply(await this.api.resumeUsagePause(pause));
   }
@@ -108,8 +88,8 @@ export class UsageGuardService {
   }
 
   /** Forget a pause without resuming its sessions. */
-  async dismiss(pause: string): Promise<void> {
-    this.apply(await this.api.dismissUsagePause(pause));
+  async dismiss(pause: string, drop = false): Promise<void> {
+    this.apply(await this.api.dismissUsagePause(pause, drop));
   }
 
   private apply(v: UsageGuardView): void {

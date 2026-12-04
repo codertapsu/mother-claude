@@ -2611,3 +2611,773 @@ async fn a_session_an_earlier_run_left_running_goes_on_here_in_place() {
     assert_eq!(again.unwrap_err().code, "already_owned");
     owned::kill(&f.st, ID).await.unwrap();
 }
+
+/// What the fake read from the host as user messages' text.
+fn user_texts(f: &Fixture) -> Vec<String> {
+    f.received()
+        .into_iter()
+        .filter(|l| l["type"] == "user")
+        .map(|l| {
+            l["message"]["content"]
+                .as_array()
+                .map(|c| {
+                    c.iter()
+                        .filter_map(|b| b["text"].as_str())
+                        .collect::<String>()
+                })
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// Pausing one session by hand: what runs is shown first and pausing asks
+/// to be confirmed; it waits for the step its turn runs (never cutting it
+/// off) and stops the turn right after; while paused its scheduled prompts
+/// wait; *Resume* takes it out and tells Claude what stopped.
+#[tokio::test]
+async fn a_session_paused_by_hand_stops_after_its_step_and_resumes() {
+    use mother_claude_lib::claude::usage_guard::{self, PauseRequest};
+    let f = Fixture::new();
+    let id = f.spawn_text("step").await;
+    wait_for("the step to run", || {
+        owned::live_state(&f.st, &id).is_some_and(|l| !l.running_tools.is_empty())
+    })
+    .await;
+    mother_claude_lib::server::monitor::refresh_once(&f.st).await;
+
+    let preview = usage_guard::preview(&f.st, &id).await.unwrap();
+    assert!(preview.can && preview.confirm, "{preview:?}");
+    assert_eq!(preview.channel, "owned");
+    assert_eq!(preview.moment, "afterStep");
+    assert_eq!(
+        preview.step.as_ref().map(|s| s.words()).as_deref(),
+        Some("Bash: Run the tests")
+    );
+    // Not confirmed: asked first, nothing paused.
+    let e = usage_guard::pause_session(&f.st, "Studio Mac", &id, &PauseRequest::default())
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "confirm_pause");
+    assert!(usage_guard::paused_summary(&f.st, &id).is_none());
+
+    let paused = usage_guard::pause_session(
+        &f.st,
+        "Studio Mac",
+        &id,
+        &PauseRequest {
+            confirmed: true,
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        (paused.kind.as_str(), paused.state.as_str()),
+        ("manual", "pausing")
+    );
+    assert_eq!(paused.step.as_deref(), Some("Bash: Run the tests"));
+    assert_eq!(paused.by.as_deref(), Some("Studio Mac"));
+    // Its summary says so at once.
+    let listed = f.st.find_session(&id).await.unwrap();
+    assert_eq!(listed.paused.map(|p| p.state), Some("pausing".to_string()));
+
+    // The step finishes untouched, then the turn stops.
+    wait_for("the step's result", || {
+        owned::live_state(&f.st, &id).is_some_and(|l| l.running_tools.is_empty())
+    })
+    .await;
+    usage_guard::tick(&f.st).await;
+    wait_turn_done(&f.st, &id).await;
+    assert_eq!(
+        f.logged("step_cut"),
+        vec![json!(false)],
+        "the step ran to its end"
+    );
+    let s = usage_guard::paused_summary(&f.st, &id).unwrap();
+    assert_eq!(s.state, "stopped");
+    assert_eq!(s.doing, vec!["the turn it was working on".to_string()]);
+    // Asked again: it is paused already.
+    let e = usage_guard::pause_session(&f.st, "Studio Mac", &id, &PauseRequest::default())
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "already_paused");
+
+    // Resume: told what stopped, and paused no more.
+    let r = usage_guard::resume_session(&f.st, &id).await.unwrap();
+    assert!(r.told, "{r:?}");
+    assert!(usage_guard::paused_summary(&f.st, &id).is_none());
+    wait_turn_done(&f.st, &id).await;
+    let texts = user_texts(&f);
+    let resume = texts.last().unwrap();
+    assert!(
+        resume.starts_with(
+            "The user paused this session in Mother Claude and resumes it now. Continue exactly \
+             where you left off."
+        ),
+        "{resume}"
+    );
+    assert!(resume.contains("- the turn it was working on"), "{resume}");
+    // Nothing to resume twice.
+    let e = usage_guard::resume_session(&f.st, &id).await.unwrap_err();
+    assert_eq!(e.code, "not_paused");
+}
+
+/// A message someone sends a session paused by hand ends the pause, and
+/// carries what the pause had stopped.
+#[tokio::test]
+async fn a_message_to_a_session_paused_by_hand_ends_it_and_says_what_stopped() {
+    use mother_claude_lib::claude::usage_guard::{self, PauseRequest};
+    let f = Fixture::new();
+    let id = f.spawn_text("slow").await;
+    wait_for("the turn to start", || {
+        owned::live_state(&f.st, &id).is_some_and(|l| l.turn_active)
+    })
+    .await;
+    mother_claude_lib::server::monitor::refresh_once(&f.st).await;
+    // Claude writes (no step runs): stopped now, no question asked.
+    let paused = usage_guard::pause_session(&f.st, "Studio Mac", &id, &PauseRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(paused.state, "stopped", "{paused:?}");
+    wait_turn_done(&f.st, &id).await;
+
+    let ctx = desktop();
+    mother_claude_lib::server::routes::control::deliver_message(&f.st, &ctx, &id, "go on")
+        .await
+        .unwrap();
+    wait_turn_done(&f.st, &id).await;
+    assert!(usage_guard::paused_summary(&f.st, &id).is_none());
+    assert!(usage_guard::view(&f.st).pauses.iter().all(|p| !p.active()));
+    let texts = user_texts(&f);
+    assert_eq!(
+        texts.last().map(String::as_str),
+        Some(
+            "(Mother Claude had paused this session. When it paused, this was stopped:\n- the \
+             turn it was working on\nStart that again if it is still needed.)\n\ngo on"
+        )
+    );
+}
+
+/// A message queued behind a turn when someone pauses the session is held:
+/// the CLI starts no turn on it while paused, and *Resume* hands it over
+/// after what stopped.
+#[tokio::test]
+async fn a_message_queued_behind_a_paused_turn_waits_for_the_resume() {
+    use mother_claude_lib::claude::usage_guard::{self, PauseRequest};
+    let f = Fixture::new();
+    let id = f.spawn_text("slow").await;
+    wait_for("the turn to start", || {
+        owned::live_state(&f.st, &id).is_some_and(|l| l.turn_active)
+    })
+    .await;
+    let ctx = desktop();
+    let r = mother_claude_lib::server::routes::control::deliver_message(
+        &f.st,
+        &ctx,
+        &id,
+        "Also update the changelog",
+    )
+    .await
+    .unwrap();
+    assert_eq!(r.delivery, Delivery::Queued);
+    mother_claude_lib::server::monitor::refresh_once(&f.st).await;
+    // The sheet says it waits; it asks nothing more for it.
+    let preview = usage_guard::preview(&f.st, &id).await.unwrap();
+    assert_eq!(preview.queued, 1, "{preview:?}");
+    assert!(!preview.confirm, "{preview:?}");
+
+    let paused = usage_guard::pause_session(&f.st, "Studio Mac", &id, &PauseRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(paused.state, "stopped", "{paused:?}");
+    assert_eq!(paused.messages, 1, "{paused:?}");
+    // Taken back from the CLI: nothing queued, and no turn starts on it.
+    assert!(owned::queued(&f.st, &id).is_empty());
+    wait_turn_done(&f.st, &id).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(f.logged("turn"), vec![json!("slow")]);
+    let listed = f.st.find_session(&id).await.unwrap();
+    assert_eq!(listed.paused.map(|p| p.messages), Some(1));
+
+    let r = usage_guard::resume_session(&f.st, &id).await.unwrap();
+    assert!(r.told, "{r:?}");
+    wait_turn_done(&f.st, &id).await;
+    let turns = f.logged("turn");
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    let resume = turns[1].as_str().unwrap();
+    assert!(resume.contains("- the turn it was working on"), "{resume}");
+    assert!(
+        resume.ends_with("Read it now:\n\nAlso update the changelog"),
+        "{resume}"
+    );
+}
+
+/// A message refused after the pauses would have let go of the session (a
+/// bad image here) leaves them holding it and everything they held; sent
+/// right, it goes on with all of it.
+#[tokio::test]
+async fn a_refused_message_leaves_the_pause_holding_what_it_held() {
+    use mother_claude_lib::claude::usage_guard::{self, PauseRequest};
+    let f = Fixture::new();
+    let id = f.spawn_text("slow").await;
+    wait_for("the turn to start", || {
+        owned::live_state(&f.st, &id).is_some_and(|l| l.turn_active)
+    })
+    .await;
+    let ctx = desktop();
+    mother_claude_lib::server::routes::control::deliver_message(
+        &f.st,
+        &ctx,
+        &id,
+        "Also update the changelog",
+    )
+    .await
+    .unwrap();
+    mother_claude_lib::server::monitor::refresh_once(&f.st).await;
+    let paused = usage_guard::pause_session(&f.st, "Studio Mac", &id, &PauseRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(paused.messages, 1, "{paused:?}");
+    wait_turn_done(&f.st, &id).await;
+
+    let base = serve(mother_claude_lib::server::router(f.st.clone())).await;
+    let token = f.st.auth.token.clone();
+    let c = reqwest::Client::new();
+    let post = |body: Value| {
+        c.post(format!("{base}/api/sessions/{id}/message"))
+            .bearer_auth(&token)
+            .json(&body)
+            .send()
+    };
+    let r = post(json!({
+        "text": "go on",
+        "images": [{ "mediaType": "image/png", "data": "bm90IGFuIGltYWdl" }],
+    }))
+    .await
+    .unwrap();
+    assert_eq!(r.status(), 422);
+    let v: Value = r.json().await.unwrap();
+    assert_eq!(v["error"]["code"], "invalid_image");
+    let still = usage_guard::paused_summary(&f.st, &id).expect("still paused");
+    assert_eq!((still.state.as_str(), still.messages), ("stopped", 1));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(f.logged("turn"), vec![json!("slow")]);
+
+    let r = post(json!({ "text": "go on" })).await.unwrap();
+    assert_eq!(r.status(), 200);
+    wait_for("its turn", || f.logged("turn").len() == 2).await;
+    assert!(usage_guard::paused_summary(&f.st, &id).is_none());
+    let turns = f.logged("turn");
+    let turn = turns[1].as_str().unwrap();
+    assert!(turn.contains("- the turn it was working on"), "{turn}");
+    assert!(
+        turn.ends_with(
+            "Read it now:\n\nAlso update the changelog\n\nThen this new message:\n\ngo on"
+        ),
+        "{turn}"
+    );
+    owned::kill(&f.st, &id).await.unwrap();
+}
+
+/// Images alone are a message too: *Continue here* with only an image goes
+/// on with it (carrying what the pause held), and the pause is over — its
+/// turn is not stopped as one that started by itself.
+#[tokio::test]
+async fn an_ended_paused_session_continued_with_only_an_image_goes_on() {
+    use mother_claude_lib::claude::usage_guard;
+    let f = Fixture::new();
+    let id = ended_while_paused_with_a_held_message(&f).await;
+    owned::continue_as(
+        &f.st,
+        PLAIN,
+        &id,
+        &f.cwd(),
+        ContinueRequest {
+            images: vec![png()],
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    wait_for("its turn", || f.logged("turn").len() == 2).await;
+    assert!(usage_guard::paused_summary(&f.st, &id).is_none());
+    let turns = f.logged("turn");
+    let turn = turns[1].as_str().unwrap();
+    assert!(
+        turn.ends_with("Read it now:\n\nAlso update the changelog\n\nThen this new message:"),
+        "{turn}"
+    );
+    owned::kill(&f.st, &id).await.unwrap();
+}
+
+/// One message with an image among those queued: the pause holds none of
+/// them (taking back only some would change their order), the sheet says
+/// nothing is held, and the CLI still gets every one.
+#[tokio::test]
+async fn a_queued_message_with_an_image_leaves_the_queue_as_it_is() {
+    use mother_claude_lib::claude::usage_guard::{self, PauseRequest};
+    let f = Fixture::new();
+    let id = f.spawn_text("slow").await;
+    wait_for("the turn to start", || {
+        owned::live_state(&f.st, &id).is_some_and(|l| l.turn_active)
+    })
+    .await;
+    let r = owned::send(&f.st, &id, "look at this", &[png()])
+        .await
+        .unwrap();
+    assert_eq!(r.delivery, Delivery::Queued);
+    let ctx = desktop();
+    mother_claude_lib::server::routes::control::deliver_message(
+        &f.st,
+        &ctx,
+        &id,
+        "Also update the changelog",
+    )
+    .await
+    .unwrap();
+    mother_claude_lib::server::monitor::refresh_once(&f.st).await;
+    let preview = usage_guard::preview(&f.st, &id).await.unwrap();
+    assert_eq!(preview.queued, 0, "{preview:?}");
+
+    let paused = usage_guard::pause_session(&f.st, "Studio Mac", &id, &PauseRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(paused.messages, 0, "{paused:?}");
+    // Nothing taken back: the CLI goes on to both, in order.
+    wait_for("the queued messages' turns", || f.logged("turn").len() >= 3).await;
+    assert_eq!(
+        f.logged("turn")[1..3],
+        [json!("look at this"), json!("Also update the changelog")]
+    );
+    owned::kill(&f.st, &id).await.unwrap();
+}
+
+/// Near a plan limit too: what was queued behind the turn it stops is held,
+/// and the message someone sends instead of the resume carries it first.
+#[tokio::test]
+async fn a_limit_pause_holds_what_was_queued_behind_the_turn() {
+    use mother_claude_lib::claude::usage::StreamUpdate;
+    use mother_claude_lib::claude::usage_guard;
+    let f = Fixture::new();
+    let id = f.spawn_text("slow").await;
+    wait_for("the turn to start", || {
+        owned::live_state(&f.st, &id).is_some_and(|l| l.turn_active)
+    })
+    .await;
+    let ctx = desktop();
+    let deliver = |text: &'static str| {
+        let (st, ctx, id) = (f.st.clone(), ctx.clone(), id.clone());
+        async move {
+            mother_claude_lib::server::routes::control::deliver_message(&st, &ctx, &id, text)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        deliver("Also update the changelog").await.delivery,
+        Delivery::Queued
+    );
+    mother_claude_lib::server::monitor::refresh_once(&f.st).await;
+
+    let resets = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    usage::merge_stream_for(
+        &f.st,
+        "default",
+        StreamUpdate {
+            windows: vec![("five_hour".into(), 95.0, Some(resets))],
+            rejected: false,
+        },
+    );
+    usage_guard::tick(&f.st).await;
+    let s = usage_guard::paused_summary(&f.st, &id).expect("paused");
+    assert_eq!((s.kind.as_str(), s.state.as_str()), ("limit", "stopped"));
+    assert_eq!(s.messages, 1, "{s:?}");
+    assert!(owned::queued(&f.st, &id).is_empty());
+    wait_turn_done(&f.st, &id).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(f.logged("turn"), vec![json!("slow")]);
+
+    // Too long to carry it: refused, and still held.
+    let long = "x".repeat(owned::MAX_TEXT_BYTES - 100);
+    let e = mother_claude_lib::server::routes::control::deliver_message(&f.st, &ctx, &id, &long)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "message_too_long");
+    let still = usage_guard::paused_summary(&f.st, &id).expect("still paused");
+    assert_eq!(still.messages, 1);
+
+    // Someone goes on with it: the held message first, then theirs.
+    deliver("go on").await;
+    wait_turn_done(&f.st, &id).await;
+    assert!(usage_guard::paused_summary(&f.st, &id).is_none());
+    let texts = user_texts(&f);
+    assert_eq!(
+        texts.last().map(String::as_str),
+        Some(
+            "(Mother Claude had paused this session. When it paused, this was stopped:\n- the \
+             turn it was working on\nStart that again if it is still needed.)\n\nThis message \
+             was sent to you while you worked, before the session paused; Mother Claude held it \
+             meanwhile. Read it now:\n\nAlso update the changelog\n\nThen this new message:\n\ngo \
+             on"
+        )
+    );
+    // The limit's resume leaves it alone: it went on already.
+    let pause = s.pause.clone();
+    usage_guard::resume_now(&f.st, Some(&pause)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(f.logged("turn").len(), 2);
+}
+
+/// A session paused by hand with a message held, whose process then ended
+/// (as when Mother Claude restarts).
+async fn ended_while_paused_with_a_held_message(f: &Fixture) -> String {
+    use mother_claude_lib::claude::usage_guard::{self, PauseRequest};
+    let id = f.spawn_text("slow").await;
+    wait_for("the turn to start", || {
+        owned::live_state(&f.st, &id).is_some_and(|l| l.turn_active)
+    })
+    .await;
+    let ctx = desktop();
+    mother_claude_lib::server::routes::control::deliver_message(
+        &f.st,
+        &ctx,
+        &id,
+        "Also update the changelog",
+    )
+    .await
+    .unwrap();
+    mother_claude_lib::server::monitor::refresh_once(&f.st).await;
+    let paused = usage_guard::pause_session(&f.st, "Studio Mac", &id, &PauseRequest::default())
+        .await
+        .unwrap();
+    assert_eq!((paused.state.as_str(), paused.messages), ("stopped", 1));
+    wait_turn_done(&f.st, &id).await;
+    owned::kill(&f.st, &id).await.unwrap();
+    wait_for("its process to end", || {
+        owned::live_state(&f.st, &id).is_none()
+    })
+    .await;
+    mother_claude_lib::server::monitor::refresh_once(&f.st).await;
+    id
+}
+
+/// A *Resume* that reaches nothing leaves it paused with everything it held
+/// (here its process ended and nothing lists it to be continued: the fake
+/// CLI writes no transcript); once it runs again, *Resume* goes on with all
+/// of it.
+#[tokio::test]
+async fn a_resume_that_reaches_nothing_leaves_it_paused() {
+    use mother_claude_lib::claude::usage_guard;
+    let f = Fixture::new();
+    let id = ended_while_paused_with_a_held_message(&f).await;
+    let r = usage_guard::resume_session(&f.st, &id).await.unwrap();
+    assert!(r.kept && !r.told && r.error.is_some(), "{r:?}");
+    let s = usage_guard::paused_summary(&f.st, &id).expect("still paused");
+    assert_eq!((s.state.as_str(), s.messages), ("stopped", 1));
+
+    owned::continue_as(&f.st, PLAIN, &id, &f.cwd(), ContinueRequest::default())
+        .await
+        .unwrap();
+    wait_for("it to run again", || {
+        owned::live_state(&f.st, &id).is_some()
+    })
+    .await;
+    let r = usage_guard::resume_session(&f.st, &id).await.unwrap();
+    assert!(r.told && !r.kept, "{r:?}");
+    wait_for("the resume", || f.logged("turn").len() == 2).await;
+    assert!(usage_guard::paused_summary(&f.st, &id).is_none());
+    let turns = f.logged("turn");
+    let resume = turns[1].as_str().unwrap();
+    assert!(resume.contains("- the turn it was working on"), "{resume}");
+    assert!(
+        resume.ends_with("Read it now:\n\nAlso update the changelog"),
+        "{resume}"
+    );
+    owned::kill(&f.st, &id).await.unwrap();
+}
+
+/// *Continue here* without a message brings it back still paused, nothing
+/// it held lost; *Resume* then hands it all over.
+#[tokio::test]
+async fn an_ended_paused_session_continued_without_a_message_stays_paused() {
+    use mother_claude_lib::claude::usage_guard;
+    let f = Fixture::new();
+    let id = ended_while_paused_with_a_held_message(&f).await;
+    let same = owned::continue_as(&f.st, PLAIN, &id, &f.cwd(), ContinueRequest::default())
+        .await
+        .unwrap();
+    assert_eq!(same, id);
+    wait_for("it to run again", || {
+        owned::live_state(&f.st, &id).is_some()
+    })
+    .await;
+    let s = usage_guard::paused_summary(&f.st, &id).expect("still paused");
+    assert_eq!((s.state.as_str(), s.messages), ("stopped", 1));
+    assert_eq!(f.logged("turn"), vec![json!("slow")]);
+
+    let r = usage_guard::resume_session(&f.st, &id).await.unwrap();
+    assert!(r.told, "{r:?}");
+    wait_for("the resume", || f.logged("turn").len() == 2).await;
+    let turns = f.logged("turn");
+    let resume = turns[1].as_str().unwrap();
+    assert!(resume.contains("- the turn it was working on"), "{resume}");
+    assert!(
+        resume.ends_with("Read it now:\n\nAlso update the changelog"),
+        "{resume}"
+    );
+    owned::kill(&f.st, &id).await.unwrap();
+}
+
+/// With a message, *Continue here* goes on with it as a message would: its
+/// prompt says what stopped and carries what the pause held, and the pause
+/// is over.
+#[tokio::test]
+async fn an_ended_paused_session_continued_with_a_message_carries_what_it_held() {
+    use mother_claude_lib::claude::usage_guard;
+    let f = Fixture::new();
+    let id = ended_while_paused_with_a_held_message(&f).await;
+    let same = owned::continue_as(
+        &f.st,
+        PLAIN,
+        &id,
+        &f.cwd(),
+        ContinueRequest {
+            prompt: Some("go on".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(same, id);
+    wait_for("its turn", || f.logged("turn").len() == 2).await;
+    assert!(usage_guard::paused_summary(&f.st, &id).is_none());
+    assert_eq!(
+        f.logged("turn")[1],
+        json!(
+            "(Mother Claude had paused this session. When it paused, this was stopped:\n- the \
+             turn it was working on\nStart that again if it is still needed.)\n\nThis message \
+             was sent to you while you worked, before the session paused; Mother Claude held it \
+             meanwhile. Read it now:\n\nAlso update the changelog\n\nThen this new message:\n\ngo \
+             on"
+        )
+    );
+    owned::kill(&f.st, &id).await.unwrap();
+}
+
+/// A session a limit's pause stopped with a message held, whose process
+/// then ended (as when Mother Claude restarts): its id and the pause's.
+async fn ended_after_a_limit_pause_with_a_held_message(f: &Fixture) -> (String, String) {
+    use mother_claude_lib::claude::usage::StreamUpdate;
+    use mother_claude_lib::claude::usage_guard;
+    let id = f.spawn_text("slow").await;
+    wait_for("the turn to start", || {
+        owned::live_state(&f.st, &id).is_some_and(|l| l.turn_active)
+    })
+    .await;
+    mother_claude_lib::server::routes::control::deliver_message(
+        &f.st,
+        &desktop(),
+        &id,
+        "Also update the changelog",
+    )
+    .await
+    .unwrap();
+    mother_claude_lib::server::monitor::refresh_once(&f.st).await;
+    let resets = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    usage::merge_stream_for(
+        &f.st,
+        "default",
+        StreamUpdate {
+            windows: vec![("five_hour".into(), 95.0, Some(resets))],
+            rejected: false,
+        },
+    );
+    usage_guard::tick(&f.st).await;
+    let s = usage_guard::paused_summary(&f.st, &id).expect("paused");
+    assert_eq!(
+        (s.kind.as_str(), s.state.as_str(), s.messages),
+        ("limit", "stopped", 1)
+    );
+    wait_turn_done(&f.st, &id).await;
+    owned::kill(&f.st, &id).await.unwrap();
+    wait_for("its process to end", || {
+        owned::live_state(&f.st, &id).is_none()
+    })
+    .await;
+    mother_claude_lib::server::monitor::refresh_once(&f.st).await;
+    (id, s.pause)
+}
+
+/// The limit's resume reaches nothing (nothing lists the session to be
+/// continued: the fake CLI writes no transcript): the session stays paused
+/// on its own with what stopped, the message it held and why — teams are
+/// not held up by it — and once it runs again *Resume* hands it all over.
+#[tokio::test]
+async fn a_limit_resume_that_reaches_nothing_keeps_it_paused_on_its_own() {
+    use mother_claude_lib::claude::usage_guard;
+    let f = Fixture::new();
+    let (id, pause) = ended_after_a_limit_pause_with_a_held_message(&f).await;
+    usage_guard::resume_now(&f.st, Some(&pause)).await.unwrap();
+    let s = usage_guard::paused_summary(&f.st, &id).expect("kept paused");
+    assert_eq!(
+        (s.kind.as_str(), s.state.as_str(), s.messages, s.kept),
+        ("manual", "stopped", 1, true),
+        "{s:?}"
+    );
+    assert!(s.error.is_some(), "{s:?}");
+    assert_ne!(s.pause, pause);
+    let view = usage_guard::view(&f.st);
+    let limit = view.pauses.iter().find(|p| p.id == pause).unwrap();
+    assert!(!limit.active() && limit.sessions[0].resume_error.is_some());
+    assert!(usage_guard::admission_reason(&f.st, "default", "", 0).is_none());
+
+    owned::continue_as(&f.st, PLAIN, &id, &f.cwd(), ContinueRequest::default())
+        .await
+        .unwrap();
+    wait_for("it to run again", || {
+        owned::live_state(&f.st, &id).is_some()
+    })
+    .await;
+    assert!(usage_guard::paused_summary(&f.st, &id).is_some_and(|s| s.kept));
+    let r = usage_guard::resume_session(&f.st, &id).await.unwrap();
+    assert!(r.told && !r.kept, "{r:?}");
+    wait_for("the resume", || f.logged("turn").len() == 2).await;
+    assert!(usage_guard::paused_summary(&f.st, &id).is_none());
+    let turns = f.logged("turn");
+    let resume = turns[1].as_str().unwrap();
+    assert!(
+        resume.starts_with(
+            "Mother Claude paused this session at 95 % of the 5-hour limit and could not reach \
+             it to resume it then; the user resumes it now."
+        ),
+        "{resume}"
+    );
+    assert!(resume.contains("- the turn it was working on"), "{resume}");
+    assert!(
+        resume.ends_with("Read it now:\n\nAlso update the changelog"),
+        "{resume}"
+    );
+    owned::kill(&f.st, &id).await.unwrap();
+}
+
+/// *Dismiss pause* on a limit's pause whose held message reaches nothing:
+/// the message stays with the session in a pause of its own. Dismissing
+/// that one asks first while nothing reaches it (`409 confirm_drop`), and
+/// drops the message only when told to.
+#[tokio::test]
+async fn a_dismissed_pause_keeps_a_held_message_it_could_not_hand_over() {
+    use mother_claude_lib::claude::usage_guard;
+    let f = Fixture::new();
+    let (id, pause) = ended_after_a_limit_pause_with_a_held_message(&f).await;
+    usage_guard::dismiss(&f.st, &pause).unwrap();
+    wait_for("the message kept", || {
+        usage_guard::paused_summary(&f.st, &id).is_some_and(|s| s.kept)
+    })
+    .await;
+    let s = usage_guard::paused_summary(&f.st, &id).unwrap();
+    // Only the message: the dismissed pause's work is not resumed.
+    assert_eq!((s.state.as_str(), s.messages), ("paused", 1), "{s:?}");
+    assert!(s.doing.is_empty());
+
+    let e = usage_guard::dismiss_pause(&f.st, &s.pause, false)
+        .await
+        .unwrap_err();
+    assert_eq!(e.code, "confirm_drop");
+    let still = usage_guard::paused_summary(&f.st, &id).expect("still kept");
+    assert_eq!(
+        (still.pause.as_str(), still.messages),
+        (s.pause.as_str(), 1)
+    );
+
+    usage_guard::dismiss_pause(&f.st, &s.pause, true)
+        .await
+        .unwrap();
+    assert!(usage_guard::paused_summary(&f.st, &id).is_none());
+}
+
+/// A continue that carries what the pause held, whose Claude Code ends
+/// before it takes the message: refused, and the pause holds everything
+/// still; the next one goes on with it all.
+#[tokio::test]
+async fn a_continue_whose_cli_ends_before_the_message_leaves_it_paused() {
+    use mother_claude_lib::claude::usage_guard;
+    let f = Fixture::new();
+    let id = ended_while_paused_with_a_held_message(&f).await;
+    let e = owned::continue_as(
+        &f.st,
+        PLAIN,
+        &id,
+        &f.cwd(),
+        ContinueRequest {
+            prompt: Some("exit-before-init".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code, "spawn_failed", "{e:?}");
+    let s = usage_guard::paused_summary(&f.st, &id).expect("still paused");
+    assert_eq!((s.state.as_str(), s.messages), ("stopped", 1));
+
+    owned::continue_as(
+        &f.st,
+        PLAIN,
+        &id,
+        &f.cwd(),
+        ContinueRequest {
+            prompt: Some("go on".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    wait_for("its turn", || {
+        f.logged("turn")
+            .last()
+            .and_then(|t| {
+                t.as_str()
+                    .map(|t| t.ends_with("Then this new message:\n\ngo on"))
+            })
+            .unwrap_or(false)
+    })
+    .await;
+    assert!(usage_guard::paused_summary(&f.st, &id).is_none());
+    let turns = f.logged("turn");
+    let last = turns.last().and_then(|t| t.as_str()).unwrap();
+    assert!(last.contains("Also update the changelog"), "{last}");
+    owned::kill(&f.st, &id).await.unwrap();
+}
+
+/// A first message Claude Code's input never takes (it ended at startup):
+/// the launch fails with what it said, nothing counted as delivered.
+#[tokio::test]
+async fn a_first_message_that_cannot_be_written_fails_the_launch() {
+    use mother_claude_lib::claude::usage_guard;
+    let f = Fixture::new();
+    let id = ended_while_paused_with_a_held_message(&f).await;
+    // Longer than a pipe holds, so the write meets the closed input.
+    let long = format!("go on {}", "x".repeat(256 * 1024));
+    let e = owned::continue_as(
+        &f.st,
+        PLAIN,
+        &id,
+        &f.cwd(),
+        ContinueRequest {
+            prompt: Some(long),
+            model: Some("fake-exit".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(e.code, "spawn_failed", "{e:?}");
+    assert!(
+        e.message.contains("No conversation found with session ID"),
+        "{}",
+        e.message
+    );
+    assert!(owned::live_state(&f.st, &id).is_none());
+    assert!(!owned::has_handle(&f.st, &id));
+    let s = usage_guard::paused_summary(&f.st, &id).expect("still paused");
+    assert_eq!((s.state.as_str(), s.messages), ("stopped", 1));
+}

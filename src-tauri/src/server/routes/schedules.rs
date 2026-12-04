@@ -59,7 +59,7 @@ fn error(e: ScheduleError) -> ApiError {
 }
 
 /// Who acts, by name: a paired device or computer, else this computer.
-fn who(state: &AppState, ctx: &ClientContext) -> String {
+pub(crate) fn who(state: &AppState, ctx: &ClientContext) -> String {
     match &ctx.principal {
         Principal::Peer { machine, .. } => crate::machines::peer_name(state, machine),
         Principal::Device { .. } => ctx

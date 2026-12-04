@@ -13,7 +13,7 @@ import { TPipe } from '../core/i18n/t.pipe';
 import { NoticeService } from '../core/notice.service';
 import { NowService } from '../core/now.service';
 import { sessionLink } from '../core/session-links';
-import { PausedInfo, UsagePause, pausedSessions, windowText } from '../core/usage-guard';
+import { PausedInfo, UsagePause, pausedOf, pausedSessions, windowText } from '../core/usage-guard';
 import { UsageGuardService } from '../core/usage-guard.service';
 import { IconComponent } from './icon.component';
 import { pausedWhat } from './usage-paused';
@@ -23,19 +23,20 @@ import { formatCountdown, resetClock } from './util';
 const SHOWN = 5;
 
 /**
- * Above every page while the usage guard holds work (Settings › Usage
- * limits): which account reached which limit, when its work resumes (the
- * reset plus a minute, counting down), the sessions it holds — each a link
- * to its page, ⏸ for one whose work was stopped, 🕑 for one whose
- * scheduled run waits, the rest in Settings — and *Resume now* / *Don't
- * resume*.
+ * Above every page while the usage guard holds work near a plan limit
+ * (Settings › Usage limits): which account reached which limit, when its
+ * work resumes (the reset plus a minute, counting down), the sessions it
+ * holds — each a link to its page, ⏸ for one whose work was stopped, 🕑 for
+ * one whose scheduled run waits, the rest in Settings — and *Resume now*
+ * (all of them: one session's page resumes that one alone) / *Don't
+ * resume*. A session paused by hand shows on its own card and page only.
  */
 @Component({
   selector: 'mc-usage-pause-banner',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [IconComponent, RouterLink, TPipe],
   template: `
-    @for (p of guard.active(); track p.id) {
+    @for (p of guard.limits(); track p.id) {
       @let list = sessions(p);
       <section class="ub" role="status" [attr.aria-label]="headline(p)">
         <mc-icon class="ub-icon" name="pause" />
@@ -69,8 +70,18 @@ const SHOWN = 5;
           }
         </div>
         <div class="ub-acts">
-          <button class="btn small" type="button" [disabled]="busy()" (click)="resume(p)">
-            {{ 'Resume now' | t }}
+          <button
+            class="btn small"
+            type="button"
+            [disabled]="busy()"
+            [title]="
+              list.length > 1
+                ? ('Resume every session this limit paused' | t)
+                : ('Resume what this limit paused' | t)
+            "
+            (click)="resume(p)"
+          >
+            {{ list.length > 1 ? ('Resume all' | t) : ('Resume now' | t) }}
           </button>
           <button class="btn small ghost" type="button" [disabled]="busy()" (click)="hold(p)">
             {{ p.hold ? ('Resume by itself' | t) : ("Don't resume" | t) }}
@@ -223,7 +234,7 @@ export class UsagePauseBannerComponent {
   }
 
   protected what(x: PausedInfo): string {
-    return pausedWhat(x, this.now());
+    return pausedWhat(pausedOf(x), this.now());
   }
 
   protected link(x: PausedInfo): string[] {

@@ -30,8 +30,9 @@ export interface ScheduledPrompt {
   createdBy: string;
   /** When it sends next (absent: a one-time prompt that ran, or no more). */
   nextAt?: number;
-  /** Due, it waits: for the session's turn to end, or a usage pause. */
-  waiting?: { since: number; why: 'busy' | 'paused' };
+  /** Due, it waits: for the session's turn to end, a usage pause near a
+   * plan limit, or the resume of a session someone paused (`held`). */
+  waiting?: { since: number; why: 'busy' | 'paused' | 'held' };
   last?: { at: number; due: number; outcome: ScheduleOutcome; detail?: string };
   runs: number;
   /** Every session's list (`GET /api/schedules`): its session as the
@@ -120,7 +121,7 @@ export function normalizeSchedule(v: unknown): ScheduledPrompt | null {
   if (str(o['sessionName'])) s.sessionName = str(o['sessionName']);
   if (str(o['projectName'])) s.projectName = str(o['projectName']);
   const w = rec(o['waiting']);
-  if (w && (w['why'] === 'busy' || w['why'] === 'paused')) {
+  if (w && (w['why'] === 'busy' || w['why'] === 'paused' || w['why'] === 'held')) {
     s.waiting = { since: num(w['since']) ?? 0, why: w['why'] };
   }
   const l = rec(o['last']);
@@ -248,9 +249,14 @@ export function lastText(s: ScheduledPrompt): string {
 /** Its state now: when next, paused, waiting, done. */
 export function stateText(s: ScheduledPrompt, now: number): string {
   if (s.waiting) {
-    return s.waiting.why === 'busy'
-      ? tr('Due: waiting for the session’s turn to end')
-      : tr('Due: waiting for the usage limit to reset');
+    switch (s.waiting.why) {
+      case 'busy':
+        return tr('Due: waiting for the session’s turn to end');
+      case 'held':
+        return tr('Due: waiting until the session is resumed');
+      default:
+        return tr('Due: waiting for the usage limit to reset');
+    }
   }
   if (!s.enabled) return tr('Paused');
   if (s.nextAt === undefined) return s.runs ? tr('Done') : tr('Nothing more to send');

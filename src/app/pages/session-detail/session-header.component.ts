@@ -53,6 +53,7 @@ import { SwitchPendingComponent } from '../../shared/switch-pending.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { UsagePausedLineComponent } from '../../shared/usage-paused-line.component';
 import { sessionName } from '../../shared/util';
+import { PauseSheetComponent } from './pause-sheet.component';
 import { SessionContext } from './session-context';
 
 /**
@@ -60,8 +61,9 @@ import { SessionContext } from './session-context';
  * account (while there are several) and what it is doing right now (with
  * elapsed time), the connection state when it isn't Live, and a ⋮ menu in
  * four headed groups (docs/UI-REDESIGN.md §6.8). Under it, a switch of
- * account waiting for the turn's end, and a usage pause holding the
- * session (`mc-usage-paused-line`). The menu's groups:
+ * account waiting for the turn's end, and a pause holding the session —
+ * near a plan limit or by hand (`mc-usage-paused-line`, with *Resume this
+ * session*). The menu's groups:
  *
  * - **Continue** — *Continue here* (as a new session while it runs where
  *   it is; a sheet with the launch options), *Bring back to this …*,
@@ -71,8 +73,10 @@ import { SessionContext } from './session-context';
  *   *Move or copy…* it or its project to
  *   another account or a storage, *Project settings…* (its project's
  *   settings sheet, docs/UI-REDESIGN.md §9), *Delete…*;
- * - **This session** — its notifications (a phone), *Terminal view*,
- *   *Open in VS Code*, *Session info*, the resume command to copy;
+ * - **This session** — *Pause this session* (at a safe moment; the sheet
+ *   asks first while work runs, `mc-pause-sheet`) or *Resume this
+ *   session*, its notifications (a phone), *Terminal view*, *Open in VS
+ *   Code*, *Session info*, the resume command to copy;
  * - **Its process** — a background job's *Stop*, *Restart* and *Remove*.
  *
  * Beside its list on a wide screen (docs/UI-REDESIGN.md §9) back is ✕,
@@ -100,6 +104,7 @@ import { SessionContext } from './session-context';
     KeepCopySheetComponent,
     LaunchOptionsComponent,
     DeleteDataSheetComponent,
+    PauseSheetComponent,
     MoveDataSheetComponent,
     MoveSessionSheetComponent,
     SheetComponent,
@@ -180,10 +185,16 @@ import { SessionContext } from './session-context';
         </button>
       </div>
       <mc-switch-pending [session]="s" />
-      @if (!machine) {
-        <!-- Held near a plan limit (another computer pauses its own). -->
-        <mc-usage-paused-line [session]="s.id" />
-      }
+      <!-- Held by a pause: near a plan limit, or by hand. Its Resume
+           resumes this session alone. -->
+      <mc-usage-paused-line
+        [session]="s"
+        [machine]="!!machine"
+        [busy]="ctx.pauseBusy()"
+        [canAct]="ctx.canAct()"
+        (askResume)="ctx.resumePaused()"
+        (askPauseNow)="ctx.pauseNow()"
+      />
 
       <mc-sheet [open]="menu()" [title]="name()" (closed)="menu.set(false)">
         <div class="menu">
@@ -272,8 +283,34 @@ import { SessionContext } from './session-context';
             </button>
           }
 
-          <!-- Looking at it, and being told about it. -->
+          <!-- Pausing it, looking at it, and being told about it. -->
           <h2 class="group">{{ 'This session' | t }}</h2>
+          @if (ctx.paused(); as p) {
+            <button
+              class="item"
+              type="button"
+              data-act="resume"
+              [disabled]="ctx.pauseBusy() || !ctx.canAct()"
+              (click)="resumeFromMenu()"
+            >
+              <mc-icon name="play" [size]="18" />
+              <span>{{
+                p.state === 'pausing' ? ("Don't pause" | t) : ('Resume this session' | t)
+              }}</span>
+            </button>
+          } @else if (ctx.pauseOffered()) {
+            <button
+              class="item"
+              type="button"
+              data-act="pause"
+              [disabled]="ctx.pauseBusy() || !ctx.canAct()"
+              (click)="pauseFromMenu()"
+            >
+              <mc-icon name="pauseCircle" [size]="18" />
+              <span>{{ 'Pause this session' | t }}</span>
+              <span class="note">{{ 'at a safe moment' | t }}</span>
+            </button>
+          }
           @if (pushAvailable()) {
             <div class="item static">
               <mc-icon [name]="pushPref() === 'mute' ? 'bellOff' : 'bell'" [size]="18" />
@@ -472,6 +509,9 @@ import { SessionContext } from './session-context';
         [since]="computerMove() === 'back' ? leftHereAt() : null"
         (closed)="computerMove.set(null)"
       />
+
+      <!-- Pause: what runs in it, to confirm. -->
+      <mc-pause-sheet />
 
       <!-- Keep a copy on another computer (docs/PLAN-MACHINES.md §5.9). -->
       <mc-keep-copy-sheet [open]="keepCopy()" [session]="s.id" (closed)="keepCopy.set(false)" />
@@ -1107,6 +1147,20 @@ export class SessionHeaderComponent {
   protected openTerminal(): void {
     this.menu.set(false);
     this.ctx.terminalOpen.set(true);
+  }
+
+  /** *Pause this session*: at once when nothing important runs, else the
+   * sheet asks. */
+  protected pauseFromMenu(): void {
+    this.menu.set(false);
+    void this.ctx.pause();
+  }
+
+  /** *Resume this session* (or *Don't pause* while it waits for its
+   * moment). */
+  protected resumeFromMenu(): void {
+    this.menu.set(false);
+    void this.ctx.resumePaused();
   }
 
   protected showInfo(): void {

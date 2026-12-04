@@ -288,6 +288,9 @@ pub(crate) struct Target {
     pub surface: String,
     /// The computer its lease says it lives on now, for a copy here.
     pub lives_on: Option<String>,
+    /// The user paused it in Mother Claude (`SessionSummary::paused`): it
+    /// takes no message from another session until they resume it.
+    pub paused_by_hand: bool,
 }
 
 impl Target {
@@ -335,6 +338,7 @@ pub(crate) async fn from_summary(state: &AppState, s: &SessionSummary) -> Target
         last_activity_at: s.last_activity_at,
         surface: word(s.surface),
         lives_on: s.lives_on.as_ref().map(|l| l.machine.clone()),
+        paused_by_hand: s.paused.as_ref().is_some_and(|p| p.kind == "manual"),
     }
 }
 
@@ -379,6 +383,7 @@ pub(crate) fn from_value(v: &Value, machine: &str, computer: &str) -> Option<Tar
         last_activity_at: v.get("lastActivityAt").and_then(Value::as_i64),
         surface: s("surface").unwrap_or_default(),
         lives_on: None,
+        paused_by_hand: v.pointer("/paused/kind").and_then(Value::as_str) == Some("manual"),
         id,
     })
 }

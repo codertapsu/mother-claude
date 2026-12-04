@@ -221,6 +221,28 @@ fn another_computers_summary_reads_back() {
     assert_eq!(row["reach"], "hooks");
     assert_eq!(row["here"], false);
     assert!(row.get("waitingFor").is_none(), "nulls left out: {row}");
+
+    // Paused there by hand: another session's message is refused (a pause
+    // near a plan limit takes it, as before).
+    assert!(!t.paused_by_hand);
+    assert!(super::talk::paused_by_hand(&t).is_none());
+    let mut paused = v.clone();
+    paused["paused"] = json!({"pause": "up_1", "kind": "manual", "state": "paused", "since": 1});
+    let t = target::from_value(&paused, "m1", "DESKTOP").unwrap();
+    assert!(t.paused_by_hand);
+    let e = super::talk::paused_by_hand(&t).unwrap();
+    assert_eq!(e.code, "paused");
+    assert!(
+        e.message.contains("The user paused “Video dubbing”"),
+        "{}",
+        e.message
+    );
+    paused["paused"]["kind"] = json!("limit");
+    assert!(
+        !target::from_value(&paused, "m1", "D")
+            .unwrap()
+            .paused_by_hand
+    );
 }
 
 fn ev(kind: UiKind, role: UiRole, text: &str) -> UiEvent {

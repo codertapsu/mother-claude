@@ -202,7 +202,7 @@ const TOPICS: HelpTopicSource[] = [
           },
           {
             term: 'Giới hạn sử dụng',
-            text: 'Tạm dừng các phiên khi gần chạm giới hạn của gói, và tiếp tục chúng sau khi giới hạn được đặt lại.',
+            text: 'Tạm dừng các phiên khi gần chạm giới hạn của gói và tiếp tục chúng sau khi giới hạn được đặt lại, cùng các phiên chính bạn đã tạm dừng.',
           },
           {
             term: 'Các phiên làm việc cùng nhau',
@@ -601,7 +601,7 @@ const TOPICS: HelpTopicSource[] = [
           },
           {
             term: 'Phiên này',
-            text: 'Trên điện thoại, **Thông báo** của phiên (**Theo dõi**, **Mặc định** hoặc **Tắt tiếng**) và **Báo cho tôi khi lượt này xong** trong lúc phiên làm việc. **Xem terminal**, những gì terminal của phiên đang hiện (phiên tmux và tác vụ nền), kèm các phím để trả lời hộp thoại đang mở ở đó; **Mở trong VS Code**; **Thông tin phiên**, tức thẻ **Thông tin**; và lệnh `claude --resume …`, mà **Sao chép** đưa vào bộ nhớ tạm.',
+            text: 'Trên điện thoại, **Thông báo** của phiên (**Theo dõi**, **Mặc định** hoặc **Tắt tiếng**) và **Báo cho tôi khi lượt này xong** trong lúc phiên làm việc. **Tạm dừng phiên này**, vào một thời điểm an toàn, và **Tiếp tục** khi phiên đã tạm dừng. **Xem terminal**, những gì terminal của phiên đang hiện (phiên tmux và tác vụ nền), kèm các phím để trả lời hộp thoại đang mở ở đó; **Mở trong VS Code**; **Thông tin phiên**, tức thẻ **Thông tin**; và lệnh `claude --resume …`, mà **Sao chép** đưa vào bộ nhớ tạm.',
           },
           {
             term: 'Tiến trình của phiên',
@@ -620,7 +620,7 @@ const TOPICS: HelpTopicSource[] = [
     icon: 'send',
     group: 'sessions',
     summary:
-      'Gửi tin nhắn và tệp, Gửi ngay, lên lịch lời nhắc, ngắt, và đổi mô hình, mức nỗ lực, chế độ.',
+      'Gửi tin nhắn và tệp, Gửi ngay, lên lịch lời nhắc, ngắt hoặc tạm dừng phiên, và đổi mô hình, mức nỗ lực, chế độ.',
     intro:
       'Những gì bạn làm được với một phiên tùy vào việc ai đã bắt đầu nó. Phiên do Mother Claude bắt đầu (gọi là phiên **thuộc Mother Claude**) được điều khiển hoàn toàn. Phiên bắt đầu ở nơi khác được kết nối qua plugin Mother Claude hoặc tmux, hoặc được tiếp quản bằng **Tiếp tục ở đây**.',
     keywords: [
@@ -641,6 +641,10 @@ const TOPICS: HelpTopicSource[] = [
       'nhắc',
       'hằng ngày',
       'hằng tuần',
+      'tạm dừng',
+      'đã tạm dừng',
+      'chạy tiếp',
+      'thời điểm an toàn',
     ],
     sections: [
       {
@@ -707,7 +711,7 @@ const TOPICS: HelpTopicSource[] = [
         ],
         points: [
           'Phiên hiện một nhãn có hình đồng hồ ở phía trên, chẳng hạn **Lời nhắc sau 2 giờ**, và thẻ của phiên trong danh sách Phiên cũng vậy. Chạm vào nhãn để xem các lời nhắc đã lên lịch, và để **Sửa**, **Tạm dừng**, **Gửi ngay** hoặc **Gỡ bỏ** từng lời nhắc.',
-          'Nếu đến giờ mà phiên đang ở giữa một lượt, lời nhắc chờ tối đa một giờ để lượt kết thúc, rồi vẫn được gửi: Claude đọc nó sau bước hiện tại. Khi Mother Claude tạm dừng phiên vì gần chạm giới hạn sử dụng, lời nhắc chờ đến khi hết tạm dừng.',
+          'Nếu đến giờ mà phiên đang ở giữa một lượt, lời nhắc chờ tối đa một giờ để lượt kết thúc, rồi vẫn được gửi: Claude đọc nó sau bước hiện tại. Khi phiên đang tạm dừng (do bạn, hoặc vì gần chạm giới hạn sử dụng), lời nhắc chờ đến khi phiên được chạy tiếp.',
           'Phiên đã kết thúc sẽ được tiếp tục với lời nhắc, như khi nhấn **Tiếp tục**.',
           'Giờ hằng ngày, hằng tuần và cron là giờ địa phương của máy đang chạy phiên. Khi thiết bị của bạn ở múi giờ khác, biểu mẫu sẽ cho biết múi giờ đó.',
           'Nếu lúc đó Mother Claude không chạy (máy tắt hoặc đang ngủ), lời nhắc một lần vẫn được gửi trong vòng một ngày, còn lời nhắc lặp lại trong vòng 15 phút; muộn hơn, nó được ghi là **Bị lỡ** và lời nhắc lặp lại chờ đến lần kế tiếp.',
@@ -768,6 +772,27 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Trong phiên bắt đầu ở nơi khác, nút ghi **Ngắt ở công cụ kế tiếp**: lệnh ngắt có hiệu lực ở lần gọi công cụ kế tiếp của Claude, chứ không phải giữa chừng một câu.',
           'Khi có đúng một yêu cầu cấp quyền đang chờ, **Từ chối & gửi làm góp ý** từ chối nó và gửi nội dung bạn viết làm lý do; **Xếp sau yêu cầu này** gửi tin nhắn của bạn sau yêu cầu đó.',
+        ],
+      },
+      {
+        heading: 'Tạm dừng một phiên',
+        intro:
+          'Tạm dừng sẽ dừng một phiên vào một thời điểm an toàn và giữ nó dừng cho đến khi bạn cho chạy tiếp. Không mất gì cả: khi phiên chạy tiếp, Claude được báo chính xác những gì đã dừng.',
+        steps: [
+          'Nhấn **Tạm dừng** cạnh **Ngắt** bên dưới ô soạn tin, hoặc **Tạm dừng phiên này** trong menu **⋮**, kể cả giữa các lượt.',
+          'Nếu có việc đang chạy, Mother Claude cho bạn xem trước: bước Claude đang làm, câu trả lời nó đang chờ, các tác tử nền, quy trình và lệnh nền của nó. Nhấn **Tạm dừng sau bước này** (hoặc **Tạm dừng**), hoặc **Tạm dừng ngay**.',
+          'Để chạy tiếp, nhấn **Tiếp tục** trên trang của phiên, hoặc gửi cho nó một tin nhắn.',
+        ],
+        points: [
+          'Phiên do Mother Claude chạy dừng khi bước hiện tại (một lệnh, một lần sửa tệp) xong, không bao giờ dừng giữa chừng. Phiên bắt đầu ở nơi khác dừng ở lần gọi công cụ kế tiếp, qua plugin Mother Claude hoặc khung tmux của nó. **Tạm dừng ngay** cắt ngang bước đó, và Claude được dặn kiểm tra xem bước ấy đã xong chưa.',
+          'Trong lúc chờ thời điểm đó, phiên hiện **Đang tạm dừng…** cùng bước nó đang chờ; **Đừng tạm dừng** hủy việc tạm dừng.',
+          'Các tác tử nền và quy trình của phiên do Mother Claude chạy có thể làm xong việc của chúng (kết quả chờ đến lúc chạy tiếp) hoặc dừng cùng phiên (Claude được dặn khởi động lại chúng). Phiên bắt đầu ở nơi khác để chúng làm xong. Lệnh nền vẫn tiếp tục chạy.',
+          'Trong lúc tạm dừng, không gì bắt đầu một lượt mới: một lần đánh thức `/loop`, một tác vụ cron hay một kết quả chạy nền đều bị dừng và được giữ lại cho lúc chạy tiếp, các lời nhắc đã lên lịch của phiên chờ, và các phiên khác không nhắn tin cho nó được.',
+          'Các tin nhắn đang chờ sau lượt của phiên (những tin bạn gửi trong lúc nó làm việc) cũng được giữ lại, để chúng không bắt đầu một lượt mới, và đến với phiên khi phiên làm tiếp, sau phần báo những gì đã dừng. Nếu một trong số đó có hình ảnh, hoặc đến từ một thiết bị không được phép thực hiện thao tác nguy hiểm, thì tất cả vẫn nằm trong hàng chờ: lượt chúng bắt đầu bị dừng ngay, nội dung của chúng vẫn ở trong cuộc trò chuyện, và Claude được báo khi làm tiếp. Tin nhắn gửi tới phiên bắt đầu ở nơi khác vẫn ở chỗ cũ.',
+          'Cuộc trò chuyện, các tệp và danh sách việc cần làm của phiên giữ nguyên. **Tiếp tục**, hoặc một tin nhắn bạn gửi, cho Claude biết những gì đã dừng, và Claude làm tiếp từ đó.',
+          'Một phiên đang tạm dừng mà tiến trình đã kết thúc (chẳng hạn khi Mother Claude khởi động lại) vẫn tạm dừng sau **Tiếp tục tại đây**: nhấn **Tiếp tục**, hoặc gửi cho nó một tin nhắn, để nó làm tiếp. Nếu Claude Code kết thúc trước khi nhận tin nhắn đó, phiên vẫn tạm dừng và giữ nguyên mọi thứ đã giữ.',
+          'Nếu **Tiếp tục** không liên lạc được với phiên (chẳng hạn thư mục của nó không còn), phiên vẫn tạm dừng, giữ nguyên mọi thứ đã giữ và cho biết lý do: hãy thử lại khi liên lạc được với nó.',
+          'Phiên đang tạm dừng hiện **Tạm dừng** trong danh sách Phiên và trên trang của nó, cả trên các máy tính khác của bạn, và **Cài đặt › Giới hạn sử dụng** trên máy đang chạy phiên liệt kê nó. Bạn cũng có thể tạm dừng từ đây một phiên trên máy tính khác của bạn.',
         ],
       },
       {

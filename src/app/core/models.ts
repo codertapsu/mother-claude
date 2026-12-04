@@ -308,6 +308,55 @@ export interface SessionSummary {
    * soonest, whether one waits, how many are paused. Absent when none keeps
    * a time. */
   scheduled?: { count: number; nextAt?: number; waiting?: boolean; paused?: number };
+  /** How a pause holds it (`claude::usage_guard`): near a plan limit, or
+   * paused by hand. Absent while nothing holds it. Read with
+   * `sessionPaused` (usage-guard.ts). */
+  paused?: SessionPaused;
+}
+
+/** How a pause holds a session (`claude/model.rs` `PausedSummary`). */
+export interface SessionPaused {
+  /** The pause (`up_…`). */
+  pause: string;
+  /** `limit`: near a plan limit; `manual`: someone paused it. */
+  kind: 'limit' | 'manual';
+  /** `pausing`: it waits for a safe moment; `stopped`: its work was
+   * stopped; `held`: its scheduled run waits; `paused`: between turns,
+   * nothing stopped. */
+  state: 'pausing' | 'stopped' | 'held' | 'paused';
+  /** When it paused, or was asked to (ms). */
+  since: number;
+  /** When it resumes by itself (a limit's reset plus the buffer); absent:
+   * it waits for someone. */
+  resumeAt?: number;
+  /** A limit's: the window's use then, its key and label. */
+  pct?: number;
+  window?: string;
+  label?: string;
+  /** Paused by hand: by whom. */
+  by?: string;
+  /** Pausing: the step it waits for ("Bash: Run the tests"), since when. */
+  step?: string;
+  stepSince?: number;
+  /** Pausing through the plugin's hooks: it stops at its next tool call. */
+  nextTool?: boolean;
+  /** What stopped (the turn, agents, workflows), in Mother Claude's words
+   * (English: `doingText` says it in the page's language). */
+  doing?: string[];
+  /** Held: its scheduled run, and when it is due. */
+  run?: string;
+  runAt?: number;
+  /** Messages queued behind its turn when it paused: held, handed over
+   * when it goes on (absent: none). */
+  messages?: number;
+  /** Paused by hand: its background agents and workflows finish their
+   * work (`wait`) or stopped with it (`stop`). */
+  background?: 'wait' | 'stop';
+  /** Mother Claude keeps it paused: a resume reached nothing, so what it
+   * was to carry waits for *Resume* or a message. */
+  kept?: boolean;
+  /** Why its last resume reached nothing, if one did not. */
+  error?: string;
 }
 
 /** A session's browser use (`claude/model.rs` `SessionBrowser`). */

@@ -12,7 +12,7 @@ import { pinKey } from '../core/pins';
 import { scheduledChip } from '../core/schedules';
 import { PinsService } from '../core/pins.service';
 import { sessionLink } from '../core/session-links';
-import { UsageGuardService } from '../core/usage-guard.service';
+import { sessionPaused } from '../core/usage-guard';
 import { ViewportService } from '../core/viewport.service';
 import { AccountChipComponent } from './account-chip.component';
 import { ActivityLineComponent } from './activity-line.component';
@@ -65,10 +65,11 @@ interface PackedPart {
  * saying when the next one sends ("Prompt in 2 h"), that one waits, or
  * that they are paused.
  *
- * A session the usage guard holds (Settings › Usage limits) has an amber
- * edge and leads its chips with *Paused until …* — ⏸ when its work was
- * stopped, 🕑 when its scheduled run waits — whose tooltip says why and
- * when it goes on.
+ * A paused session — near a plan limit (Settings › Usage limits) or by
+ * hand (*Pause…*), here or on another computer — has an amber edge and
+ * leads its chips with *Paused until …* or *Paused* (⏸ when its work was
+ * stopped, 🕑 when its scheduled run waits, ⌛ while it waits for a safe
+ * moment to pause), whose tooltip says why and when it goes on.
  *
  * The pin at the end of the top row keeps the session at the top of
  * Sessions (its *Pinned* group, `PinsService`); with a mouse it shows on
@@ -150,7 +151,7 @@ interface PackedPart {
       @if (paused(); as x) {
         <mc-chip
           class="pchip"
-          [icon]="x.kind === 'held' ? 'clock' : 'pause'"
+          [icon]="x.state === 'held' ? 'clock' : x.state === 'pausing' ? 'hourglass' : 'pause'"
           tone="amber"
           [attr.title]="pausedTitle()"
           ><span class="visually-hidden">{{ pausedTitle() }} </span
@@ -459,7 +460,6 @@ export class SessionCardComponent {
   private clock = inject(NowService);
   private machines = inject(MachinesService);
   private listDetail = inject(ListDetailService);
-  private guard = inject(UsageGuardService);
   private pins = inject(PinsService);
   protected readonly viewport = inject(ViewportService);
   readonly session = input.required<SessionSummary>();
@@ -481,13 +481,12 @@ export class SessionCardComponent {
   protected readonly pinBusy = computed(() =>
     this.pins.busy().has(pinKey(this.session().id, this.onMachine())),
   );
-  /** How the usage guard holds it (this computer's sessions only: another
-   * computer pauses its own). */
+  /** How a pause holds it (its summary says, wherever it runs). */
   protected readonly paused = computed(() => {
     const s = this.session();
-    const x = this.machine() || s.machine ? null : this.guard.pausedFor(s.id);
+    const x = sessionPaused(s);
     // A scheduled run waits only while its process runs.
-    return x?.kind === 'held' && !s.live ? null : x;
+    return x?.state === 'held' && !s.live ? null : x;
   });
   protected readonly pausedText = computed(() => {
     const x = this.paused();

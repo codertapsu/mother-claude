@@ -1,11 +1,14 @@
 import { tr } from './i18n/i18n';
+import { SessionPaused } from './models';
 
 /**
  * The usage guard (Settings › Usage limits; `claude::usage_guard`): when an
  * account reaches the threshold of a plan window, Mother Claude pauses its
  * sessions' work, saves where each was, and resumes it a minute after the
- * window resets. `GET /api/usage-guard` answers this; `{t:'usageGuard'}`
- * says it changed.
+ * window resets. Someone may also pause one session by hand (*Pause…*): it
+ * stops at a safe moment and waits until they resume it. `GET
+ * /api/usage-guard` answers this; `{t:'usageGuard'}` says it changed. Each
+ * session's summary says how a pause holds it (`paused`, `sessionPaused`).
  */
 
 export interface UsageGuardSettings {
@@ -39,6 +42,9 @@ export interface PausedSession {
   run?: string;
   /** What stopped: the turn, agents, workflows. */
   doing: string[];
+  /** Messages queued behind its turn when it paused: held, handed over
+   * when it goes on (how many; their text stays on the computer). */
+  messageCount?: number;
   /** Its todos then: [done, total]. */
   todos?: [number, number];
   /** Someone sent it a message while paused: left alone. */
@@ -49,9 +55,39 @@ export interface PausedSession {
 
 export type PauseEnded = 'resumed' | 'resumedByHand' | 'dismissed';
 
-/** One window of one account paused. */
+/** `limit`: a window of an account reached the threshold; `manual`:
+ * someone paused one session. */
+export type PauseKind = 'limit' | 'manual';
+
+/** What a pause by hand does with the session's background agents and
+ * workflows: they finish their work, or stop with it. */
+export type PauseBackground = 'wait' | 'stop';
+
+/** A pause by hand waiting for its safe moment. */
+export interface PausePausing {
+  since: number;
+  /** The step it waits for ("Bash: Run the tests"), since when. */
+  step?: string;
+  stepSince?: number;
+  /** Through the plugin's hooks: it stops at its next tool call. */
+  nextTool: boolean;
+  /** Asked to stop at once: the step is cut off. */
+  now: boolean;
+}
+
+/** One window of one account paused, or one session paused by hand. */
 export interface UsagePause {
   id: string;
+  kind: PauseKind;
+  /** Paused by hand: the session, who paused it, what its background work
+   * does, and whether it still waits for its safe moment. */
+  session?: string;
+  by?: string;
+  background: PauseBackground;
+  pausing?: PausePausing;
+  /** Paused by Mother Claude for one session a resume could not reach:
+   * what it was to carry waits for *Resume* or a message. */
+  kept?: boolean;
   account: string;
   accountName: string;
   /** `five_hour`, `seven_day`, `seven_day_<model>`. */
@@ -121,6 +157,14 @@ export function normalizeUsageGuard(raw: unknown): UsageGuardView {
     },
     pauses: list(r['pauses']).map((p) => ({
       id: str(p['id']),
+      kind: p['kind'] === 'manual' ? ('manual' as const) : ('limit' as const),
+      ...(str(p['session']) ? { session: str(p['session']) } : {}),
+      ...(str(p['by']) ? { by: str(p['by']) } : {}),
+      background: p['background'] === 'stop' ? ('stop' as const) : ('wait' as const),
+      ...(p['pausing'] && typeof p['pausing'] === 'object'
+        ? { pausing: readPausing(p['pausing'] as Record<string, unknown>) }
+        : {}),
+      ...(p['kept'] === true ? { kept: true } : {}),
       account: str(p['account']),
       accountName: str(p['accountName']) || str(p['account']),
       window: str(p['window']),
@@ -143,6 +187,7 @@ export function normalizeUsageGuard(raw: unknown): UsageGuardView {
         doing: Array.isArray(x['doing'])
           ? (x['doing'] as unknown[]).filter((d): d is string => typeof d === 'string')
           : [],
+        ...(num(x['messageCount'], 0) > 0 ? { messageCount: num(x['messageCount'], 0) } : {}),
         ...(Array.isArray(x['todos']) && x['todos'].length === 2
           ? { todos: [num(x['todos'][0], 0), num(x['todos'][1], 0)] as [number, number] }
           : {}),
@@ -156,6 +201,245 @@ export function normalizeUsageGuard(raw: unknown): UsageGuardView {
         ? { ended: str(p['ended']) as PauseEnded }
         : {}),
     })),
+  };
+}
+
+function readPausing(w: Record<string, unknown>): PausePausing {
+  return {
+    since: num(w['since'], 0),
+    ...(str(w['step']) ? { step: str(w['step']) } : {}),
+    ...(typeof w['stepSince'] === 'number' ? { stepSince: w['stepSince'] } : {}),
+    nextTool: w['nextTool'] === true,
+    now: w['now'] === true,
+  };
+}
+
+const PAUSED_STATES: readonly SessionPaused['state'][] = ['pausing', 'stopped', 'held', 'paused'];
+
+/** How a pause holds a session, read tolerantly from its summary (another
+ * computer may run an older or a newer Mother Claude). Null: nothing holds
+ * it. */
+export function sessionPaused(s: { paused?: unknown } | null | undefined): SessionPaused | null {
+  const r = s?.paused;
+  if (!r || typeof r !== 'object') return null;
+  const x = r as Record<string, unknown>;
+  const pause = str(x['pause']);
+  const state = str(x['state']) as SessionPaused['state'];
+  if (!pause || !PAUSED_STATES.includes(state)) return null;
+  const opt = (key: string): number | undefined => {
+    const v = x[key];
+    return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+  };
+  const out: SessionPaused = {
+    pause,
+    kind: x['kind'] === 'manual' ? 'manual' : 'limit',
+    state,
+    since: num(x['since'], 0),
+  };
+  const resumeAt = opt('resumeAt');
+  if (resumeAt !== undefined) out.resumeAt = resumeAt;
+  const pct = opt('pct');
+  if (pct !== undefined) out.pct = pct;
+  if (str(x['window'])) out.window = str(x['window']);
+  if (str(x['label'])) out.label = str(x['label']);
+  if (str(x['by'])) out.by = str(x['by']);
+  if (str(x['step'])) out.step = str(x['step']);
+  const stepSince = opt('stepSince');
+  if (stepSince !== undefined) out.stepSince = stepSince;
+  if (x['nextTool'] === true) out.nextTool = true;
+  const doing = strings(x['doing']);
+  if (doing.length) out.doing = doing;
+  if (str(x['run'])) out.run = str(x['run']);
+  const runAt = opt('runAt');
+  if (runAt !== undefined) out.runAt = runAt;
+  const messages = opt('messages');
+  if (messages !== undefined && messages > 0) out.messages = messages;
+  if (x['background'] === 'wait' || x['background'] === 'stop') out.background = x['background'];
+  if (x['kept'] === true) out.kept = true;
+  if (str(x['error'])) out.error = str(x['error']);
+  return out;
+}
+
+const strings = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((d): d is string => typeof d === 'string') : [];
+
+/** A session a pause holds, as its summary would say it: what the banner
+ * and Settings read with the same words as the session's own page. */
+export function pausedOf(info: Pick<PausedInfo, 'pause' | 'session'>): SessionPaused {
+  const p = info.pause;
+  const s = info.session;
+  const out: SessionPaused = {
+    pause: p.id,
+    kind: p.kind,
+    state: p.pausing ? 'pausing' : s.stopped ? 'stopped' : s.held ? 'held' : 'paused',
+    since: p.pausing?.since ?? p.pausedAt,
+  };
+  if (p.kind === 'limit') {
+    if (!p.hold) out.resumeAt = p.resumeAt;
+    out.pct = p.pct;
+    out.window = p.window;
+    out.label = p.label;
+  } else if (p.kept) {
+    out.kept = true;
+  } else {
+    if (p.by) out.by = p.by;
+    out.background = p.background;
+  }
+  if (s.resumeError) out.error = s.resumeError;
+  if (p.pausing?.step) out.step = p.pausing.step;
+  if (p.pausing?.stepSince) out.stepSince = p.pausing.stepSince;
+  if (p.pausing?.nextTool) out.nextTool = true;
+  if (s.doing.length) out.doing = s.doing;
+  if (s.run) out.run = s.run;
+  if (s.runAt) out.runAt = s.runAt;
+  if (s.messageCount) out.messages = s.messageCount;
+  return out;
+}
+
+// ───────────────────────────── pausing one session by hand
+
+/** A step a turn runs: a tool call. */
+export interface PauseStep {
+  tool: string;
+  /** What it does, in a few words. */
+  detail?: string;
+  since?: number;
+  /** More tool calls running beside it. */
+  more: number;
+}
+
+/** A piece of background work. */
+export interface PauseWork {
+  label: string;
+  since?: number;
+}
+
+/** What runs in a session someone wants to pause (`GET
+ * /api/sessions/{id}/pause`): what the *Pause…* sheet shows before asking. */
+export interface PausePreview {
+  session: string;
+  name: string;
+  /** It can be paused now (else `why`). */
+  can: boolean;
+  why?: string;
+  /** How Mother Claude reaches it: it runs it (`owned`), the plugin's
+   * hooks, tmux, or nothing. */
+  channel: 'owned' | 'hooks' | 'tmux' | 'none';
+  /** It works on a turn. */
+  working: boolean;
+  /** It waits for an answer (a permission, a question). */
+  waiting: boolean;
+  /** The step its turn runs now. */
+  step?: PauseStep;
+  /** When it would stop: at once, once its step is done, or at its next
+   * tool call (through its hooks). */
+  moment: 'now' | 'afterStep' | 'nextTool';
+  /** Background agents and workflows (they spend usage); background shells
+   * and monitors (they keep running and spend none). */
+  agents: PauseWork[];
+  workflows: PauseWork[];
+  shells: PauseWork[];
+  /** Its background agents and workflows can stop with it; else they
+   * finish their work. */
+  canStopBackground: boolean;
+  /** The run it waits on (a /loop wakeup, a cron job), when due. */
+  run?: string;
+  runAt?: number;
+  /** Mother Claude's scheduled prompts for it: they wait while it is paused. */
+  scheduled: number;
+  /** Messages queued behind its turn that the pause holds (a session Mother
+   * Claude runs; all of them or none): handed over when it goes on. */
+  queued: number;
+  todos?: [number, number];
+  /** Something important runs: ask before pausing. */
+  confirm: boolean;
+  /** How a pause holds it already. */
+  paused?: SessionPaused;
+}
+
+/** `POST /api/sessions/{id}/pause`. */
+export interface PauseRequest {
+  /** Stop at once, cutting its step off (else once the step is done). */
+  now?: boolean;
+  background?: PauseBackground;
+  /** The person saw what runs and confirmed. */
+  confirmed?: boolean;
+}
+
+/** What `POST /api/sessions/{id}/resume` did. */
+export interface ResumedSession {
+  session: string;
+  /** The pauses it was taken out of (the account's others stay). */
+  pauses: string[];
+  /** It was told what stopped (a message went to it). */
+  told: boolean;
+  /** Why that message could not go. */
+  error?: string;
+  /** Nothing reached it, so it stays paused with everything the pauses
+   * held: Resume (or a message) tries again. */
+  kept?: boolean;
+}
+
+const works = (v: unknown): PauseWork[] =>
+  list(v).map((w) => ({
+    label: str(w['label']),
+    ...(typeof w['since'] === 'number' ? { since: w['since'] } : {}),
+  }));
+
+const CHANNELS: readonly PausePreview['channel'][] = ['owned', 'hooks', 'tmux', 'none'];
+const MOMENTS: readonly PausePreview['moment'][] = ['now', 'afterStep', 'nextTool'];
+
+export function normalizePausePreview(raw: unknown): PausePreview {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const step =
+    r['step'] && typeof r['step'] === 'object' ? (r['step'] as Record<string, unknown>) : null;
+  const channel = str(r['channel']) as PausePreview['channel'];
+  const moment = str(r['moment']) as PausePreview['moment'];
+  const todos = r['todos'];
+  const paused = sessionPaused({ paused: r['paused'] });
+  return {
+    session: str(r['session']),
+    name: str(r['name']) || str(r['session']).slice(0, 8),
+    can: r['can'] === true,
+    ...(str(r['why']) ? { why: str(r['why']) } : {}),
+    channel: CHANNELS.includes(channel) ? channel : 'none',
+    working: r['working'] === true,
+    waiting: r['waiting'] === true,
+    ...(step && str(step['tool'])
+      ? {
+          step: {
+            tool: str(step['tool']),
+            ...(str(step['detail']) ? { detail: str(step['detail']) } : {}),
+            ...(typeof step['since'] === 'number' ? { since: step['since'] } : {}),
+            more: num(step['more'], 0),
+          },
+        }
+      : {}),
+    moment: MOMENTS.includes(moment) ? moment : 'now',
+    agents: works(r['agents']),
+    workflows: works(r['workflows']),
+    shells: works(r['shells']),
+    canStopBackground: r['canStopBackground'] === true,
+    ...(str(r['run']) ? { run: str(r['run']) } : {}),
+    ...(typeof r['runAt'] === 'number' ? { runAt: r['runAt'] } : {}),
+    scheduled: num(r['scheduled'], 0),
+    queued: num(r['queued'], 0),
+    ...(Array.isArray(todos) && todos.length === 2
+      ? { todos: [num(todos[0], 0), num(todos[1], 0)] as [number, number] }
+      : {}),
+    confirm: r['confirm'] === true,
+    ...(paused ? { paused } : {}),
+  };
+}
+
+export function normalizeResumed(raw: unknown): ResumedSession {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return {
+    session: str(r['session']),
+    pauses: strings(r['pauses']),
+    told: r['told'] === true,
+    ...(str(r['error']) ? { error: str(r['error']) } : {}),
+    ...(r['kept'] === true ? { kept: true } : {}),
   };
 }
 

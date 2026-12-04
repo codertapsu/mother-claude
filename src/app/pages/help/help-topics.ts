@@ -202,7 +202,7 @@ const TOPICS: HelpTopicSource[] = [
           },
           {
             term: 'Usage limits',
-            text: 'Pause sessions near a plan limit, and resume them after it resets.',
+            text: 'Pause sessions near a plan limit and resume them after it resets, and the sessions you paused yourself.',
           },
           {
             term: 'Sessions working together',
@@ -600,7 +600,7 @@ const TOPICS: HelpTopicSource[] = [
           },
           {
             term: 'This session',
-            text: 'On a phone, its **Notifications** (**Follow**, **Default** or **Mute**) and **Notify me when this turn finishes** while it works. **Terminal view**, what its terminal shows (tmux sessions and background jobs), with the keys that answer a dialog open there; **Open in VS Code**; **Session info**, the **Info** tab; and the `claude --resume …` command, which **Copy** puts on your clipboard.',
+            text: 'On a phone, its **Notifications** (**Follow**, **Default** or **Mute**) and **Notify me when this turn finishes** while it works. **Pause this session**, at a safe moment, and **Resume** once it is paused. **Terminal view**, what its terminal shows (tmux sessions and background jobs), with the keys that answer a dialog open there; **Open in VS Code**; **Session info**, the **Info** tab; and the `claude --resume …` command, which **Copy** puts on your clipboard.',
           },
           {
             term: 'Its process',
@@ -619,7 +619,7 @@ const TOPICS: HelpTopicSource[] = [
     icon: 'send',
     group: 'sessions',
     summary:
-      'Send messages and files, Send now, schedule prompts, interrupt, and switch model, effort and mode.',
+      'Send messages and files, Send now, schedule prompts, interrupt or pause a session, and switch model, effort and mode.',
     intro:
       'What you can do with a session depends on who started it. Sessions Mother Claude started (**owned**) can be fully controlled. Sessions started elsewhere are reached through the Mother Claude plugin or tmux, or taken over with **Continue here**.',
     keywords: [
@@ -642,6 +642,11 @@ const TOPICS: HelpTopicSource[] = [
       'cron',
       'daily',
       'weekly',
+      'pause',
+      'paused',
+      'resume',
+      'hold',
+      'safe moment',
     ],
     sections: [
       {
@@ -707,7 +712,7 @@ const TOPICS: HelpTopicSource[] = [
         ],
         points: [
           'The session shows a chip with a clock at the top, such as **Prompt in 2 h**, and so does its card in the Sessions list. Tap the chip to see its scheduled prompts, and to **Edit**, **Pause**, **Send now** or **Remove** one.',
-          'If the session is in the middle of a turn when the time comes, the prompt waits up to an hour for the turn to end, then goes anyway: Claude reads it after its current step. While Mother Claude pauses the session near a usage limit, the prompt waits for the pause to end.',
+          'If the session is in the middle of a turn when the time comes, the prompt waits up to an hour for the turn to end, then goes anyway: Claude reads it after its current step. While the session is paused (by you, or near a usage limit), the prompt waits until it is resumed.',
           'An ended session is continued with the prompt, as **Resume** would.',
           'Daily, weekly and cron times are the local time of the computer the session runs on. When your device keeps another time zone, the form says which.',
           'If Mother Claude wasn’t running at that time (the computer was off or asleep), a one-time prompt still goes within a day and a repeating one within 15 minutes; later, it is marked **Missed** and a repeating one waits for its next time.',
@@ -768,6 +773,27 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           "In a session started elsewhere the button says **Interrupt at next tool**: it lands at Claude's next tool call, not mid-sentence.",
           'With exactly one permission waiting, **Deny & send as feedback** refuses it and sends your text as the reason; **Queue after this** sends your message after it.',
+        ],
+      },
+      {
+        heading: 'Pause a session',
+        intro:
+          'Pause stops a session at a safe moment and keeps it stopped until you resume it. Nothing is lost: when it goes on, Claude is told exactly what stopped.',
+        steps: [
+          'Press **Pause** beside **Interrupt** under the message box, or **Pause this session** in the **⋮** menu, also between turns.',
+          'If work runs, Mother Claude shows it first: the step Claude is on, an answer it waits for, its background agents, workflows and commands. Press **Pause after this step** (or **Pause**), or **Pause now**.',
+          'To go on, press **Resume** on its page, or send it a message.',
+        ],
+        points: [
+          'A session Mother Claude runs stops once its current step (a command, a file edit) is done, never halfway. One started elsewhere stops at its next tool call, through the Mother Claude plugin or its tmux pane. **Pause now** cuts the step off, and Claude is told to check whether it finished.',
+          "While it waits for that moment it shows **Pausing…** and the step it waits for; **Don't pause** calls it off.",
+          'Background agents and workflows of a session Mother Claude runs can finish their work (their results wait for the resume) or stop with it (Claude is told to start them again). One started elsewhere lets them finish. Background commands keep running.',
+          'While it is paused nothing starts a new turn: a `/loop` wakeup, a cron job or a background result is stopped and kept for the resume, its scheduled prompts wait, and other sessions can’t message it.',
+          'Messages waiting behind its turn (ones you sent while it worked) are held too, so they don’t start a new turn, and go to it when it goes on, after what stopped. If one of them has images, or came from a device not allowed dangerous actions, they all stay in its queue: the turn they start is stopped at once, their text stays in the conversation, and Claude is told when it goes on. Messages to a session started elsewhere stay where they were.',
+          'Its conversation, files and to-do list stay as they are. **Resume**, or a message you send, tells Claude what stopped, and it goes on from there.',
+          'A paused session whose process ended (when Mother Claude restarted, say) is still paused after **Continue here**: press **Resume**, or send it a message, to go on. If Claude Code ends before it takes that message, the session stays paused with everything it held.',
+          'If **Resume** can’t reach the session (its folder is gone, say), it stays paused with everything it held and says why: try again once it can be reached.',
+          'A paused session shows **Paused** in the Sessions list and on its page, also on your other computers, and **Settings › Usage limits** on the computer it runs on lists it. You can pause a session on another of your computers from here too.',
         ],
       },
       {
@@ -2938,7 +2964,10 @@ const TOPICS: HelpTopicSource[] = [
           'When the 5-hour or weekly limit of an account reaches it, that account’s working sessions stop at a safe point: Mother Claude’s own at once (their background agents too), sessions started elsewhere at their next tool call. A per-model weekly limit stops only the sessions on that model. Conversations of the HTTP API are left alone: their apps send each request themselves.',
           'A session **Scheduled to resume** (a `/loop` wakeup or a scheduled job) is held: if its run comes while the account is paused, the turn it starts is stopped at once and goes on with the others.',
           'What each was doing is saved. A minute after the limit resets, each one is told to go on exactly where it left off, also after Mother Claude was closed in between.',
-          "A banner above every page names the paused sessions (⏸ work stopped, 🕑 a scheduled run waiting) and says when they resume. In the list each one shows **Paused until …**, and its page says why. **Resume now** starts them again at once; **Don't resume** keeps them stopped until you do.",
+          'If Mother Claude can’t reach a session then (its folder is gone, say), that session stays paused on its own, with what stopped and the messages it held, and its page says why: press **Resume**, or send it a message, once it can be reached. The same goes for a held message **Dismiss pause** can’t hand over. **Settings › Usage limits** lists such a session as **kept paused**; its **Dismiss pause** hands what it holds to the session, and when nothing reaches it, asks first: only **Drop and dismiss** lets those messages go.',
+          'Messages you sent one of Mother Claude’s own sessions while it worked, still waiting behind its turn, are held as well and go to it with the resume. If one of them has images, or came from a device not allowed dangerous actions, they all stay in its queue instead.',
+          "A banner above every page names the paused sessions (⏸ work stopped, 🕑 a scheduled run waiting) and says when they resume. Its **Resume now** (**Resume all** when it paused several) starts them all again at once; **Don't resume** keeps them stopped until you do.",
+          'In the list each one shows **Paused until …**, and its page says why: **Resume this session** there starts that one alone, and the others stay paused.',
           'A message you send a paused session goes through: it is left alone after that, as is a session you start or continue meanwhile. Teams start no role session on that account meanwhile.',
           'Turn off **Resume by itself after the reset** to resume by hand, or **Also sessions started elsewhere** to pause only Mother Claude’s own sessions.',
         ],

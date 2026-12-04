@@ -890,6 +890,8 @@ pub async fn spawn_as(state: &AppState, caller: Caller, req: SpawnRequest) -> Ap
             "The prompt is too long.",
         ));
     }
+    // Text or images: the first message it gets ([`ControlRegistry::spawn`]).
+    let message = !prompt.trim().is_empty() || !images.is_empty();
     let opts = SpawnOptions {
         cwd,
         prompt,
@@ -910,8 +912,52 @@ pub async fn spawn_as(state: &AppState, caller: Caller, req: SpawnRequest) -> Ap
         .await
         .map_err(spawn_error)?;
     // Someone started it: a usage pause leaves it alone.
-    crate::claude::usage_guard::note_started(state, &id);
+    crate::claude::usage_guard::note_started(state, &id, message);
     Ok(id)
+}
+
+/// A message (or a continue's prompt) too long to carry what a pause held
+/// for the session ([`crate::claude::usage_guard::went_on`]): nothing is
+/// sent, and the pause keeps holding it.
+pub fn too_long_with_held() -> ApiError {
+    ApiError::unprocessable(
+        "message_too_long",
+        "This message is too long to go together with what the pause held for this session: \
+         resume the session first, then send it.",
+    )
+}
+
+/// How long a launch whose first message must not be lost waits for Claude
+/// Code to take it ([`took_first_message`]).
+pub const FIRST_MESSAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// Whether the session just launched as `id` took its first message: it has
+/// once Claude Code starts on it (`system/init`), not when its process ends
+/// first (a resume it refused, a crash at startup; the reaper's notice says
+/// why). Still starting after `within`: taken — the message waits in its
+/// input, and a process that ends later says so itself.
+pub async fn took_first_message(
+    state: &AppState,
+    id: &str,
+    within: std::time::Duration,
+) -> ApiResult<()> {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        match live_state(state, id) {
+            Some(l) if l.started => return Ok(()),
+            Some(l) if l.activity.kind != super::model::ActivityKind::Ended => {}
+            _ => {
+                return Err(ApiError::unprocessable(
+                    "spawn_failed",
+                    "Claude Code ended before it took the message.",
+                ))
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
 }
 
 /// Continue session `id` as an owned session; returns the (possibly new) id.
@@ -1033,9 +1079,33 @@ pub async fn continue_as(
     let model = req.model.as_deref().map(validate_model).transpose()?;
     let images = validate_images(&req.images)?;
     let fork = req.fork.unwrap_or(false) || account != source || live_elsewhere(state, id).await;
+    let mut prompt = req.prompt.unwrap_or_default();
+    if prompt.len() > MAX_TEXT_BYTES {
+        return Err(ApiError::unprocessable(
+            "message_too_long",
+            "The prompt is too long.",
+        ));
+    }
+    // Text or images: the first message it gets ([`ControlRegistry::spawn`]).
+    let message = !prompt.trim().is_empty() || !images.is_empty();
+    // Going on with a session a pause holds, with a message: the prompt says
+    // what the pause stopped and carries the messages it held, as a message
+    // to it would (`usage_guard::note_message`). A fork leaves them with the
+    // original; a continue without a message leaves the pause holding it.
+    let noted = if message && !fork {
+        crate::claude::usage_guard::went_on(state, id)
+    } else {
+        None
+    };
+    if let Some(note) = &noted {
+        if note.len() + 2 + prompt.len() > MAX_TEXT_BYTES {
+            return Err(too_long_with_held());
+        }
+        prompt = format!("{note}\n\n{prompt}");
+    }
     let opts = SpawnOptions {
         cwd,
-        prompt: req.prompt.unwrap_or_default(),
+        prompt,
         model,
         effort: req.effort,
         thinking: req.thinking,
@@ -1050,14 +1120,36 @@ pub async fn continue_as(
         account_env,
         ..Default::default()
     };
-    let id = state
-        .control
-        .spawn(state, opts)
-        .await
-        .map_err(spawn_error)?;
-    // Someone continued it: a usage pause leaves it alone.
-    crate::claude::usage_guard::note_started(state, &id);
-    Ok(id)
+    // Its turn is left alone from its start — the pauses let go of it only
+    // once the message is in (below).
+    let mark = if message && !fork {
+        crate::claude::usage_guard::mark_message(state, id)
+    } else {
+        None
+    };
+    let new_id = match state.control.spawn(state, opts).await {
+        Ok(new_id) => new_id,
+        Err(e) => {
+            crate::claude::usage_guard::unmark_message(state, id, mark);
+            return Err(spawn_error(e));
+        }
+    };
+    // What a pause held goes only with a message Claude Code took: one
+    // whose process ends first leaves the pause holding everything.
+    if noted.is_some() {
+        if let Err(e) = took_first_message(state, &new_id, FIRST_MESSAGE_WAIT).await {
+            crate::claude::usage_guard::unmark_message(state, id, mark);
+            return Err(e);
+        }
+    }
+    // Someone continued it: a usage pause leaves it alone (a pause by hand
+    // only with a message). A message goes on with it, as one sent to it
+    // does: the pauses let go of it (what they held went with it).
+    crate::claude::usage_guard::note_started(state, &new_id, message);
+    if message && !fork {
+        crate::claude::usage_guard::note_message(state, id).await;
+    }
+    Ok(new_id)
 }
 
 /// [`send`] for a caller: a message a caller without the dangerous right
