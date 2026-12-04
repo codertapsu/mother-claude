@@ -110,11 +110,12 @@ export const PLACES: readonly NavPlace[] = [
     group: 'work',
     help: 'sessions',
     // `new`: the home's primary button; `session`: one of them.
-    sections: ['', 'agents', 'projects', 'new', 'session'],
+    sections: ['', 'agents', 'projects', 'scheduled', 'new', 'session'],
     tabs: [
       { path: '/', label: 'Sessions', exact: true },
       { path: '/agents', label: 'Agents', badge: 'agents' },
       { path: '/projects', label: 'Projects' },
+      { path: '/scheduled', label: 'Scheduled' },
     ],
   },
   {

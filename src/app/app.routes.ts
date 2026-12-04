@@ -51,6 +51,8 @@ const work: Routes = [
   { path: 'agents', loadComponent: listRoute, data: { list: 'agents' } },
   // Every project folder that holds conversations (docs/ACCOUNTS.md §14.4).
   { path: 'projects', loadComponent: listRoute, data: { list: 'projects' } },
+  // Every scheduled prompt, here and on the other computers.
+  { path: 'scheduled', loadComponent: listRoute, data: { list: 'scheduled' } },
   {
     path: 'session/:id',
     loadComponent: () =>

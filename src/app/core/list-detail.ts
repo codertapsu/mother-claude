@@ -14,7 +14,7 @@ import { Router } from '@angular/router';
  */
 
 /** The lists of the work a session can open beside. */
-export type WorkList = 'sessions' | 'inbox' | 'agents' | 'projects';
+export type WorkList = 'sessions' | 'inbox' | 'agents' | 'projects' | 'scheduled';
 
 /** Where each list lives. */
 export const LIST_PATHS: Readonly<Record<WorkList, string>> = {
@@ -22,6 +22,7 @@ export const LIST_PATHS: Readonly<Record<WorkList, string>> = {
   inbox: '/inbox',
   agents: '/agents',
   projects: '/projects',
+  scheduled: '/scheduled',
 };
 
 /** From this width a session opens beside its list. */

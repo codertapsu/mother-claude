@@ -185,6 +185,7 @@ describe('old routes (docs/UI-REDESIGN.md §10.1)', () => {
       'inbox',
       'agents',
       'projects',
+      'scheduled',
       'session/:id',
       'session/:id/agent/:agentId',
       'session/:id/on/:machine',

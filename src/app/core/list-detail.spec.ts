@@ -24,8 +24,14 @@ describe('list and detail (docs/UI-REDESIGN.md §9, stage 9)', () => {
   });
 
   it('knows the lists, where they live, and the place each belongs to', () => {
-    expect(Object.keys(LIST_PATHS)).toEqual(['sessions', 'inbox', 'agents', 'projects']);
-    for (const list of ['sessions', 'inbox', 'agents', 'projects']) {
+    expect(Object.keys(LIST_PATHS)).toEqual([
+      'sessions',
+      'inbox',
+      'agents',
+      'projects',
+      'scheduled',
+    ]);
+    for (const list of ['sessions', 'inbox', 'agents', 'projects', 'scheduled']) {
       expect(isWorkList(list), list).toBe(true);
     }
     expect(isWorkList('teams')).toBe(false);
@@ -33,7 +39,7 @@ describe('list and detail (docs/UI-REDESIGN.md §9, stage 9)', () => {
     // The sidebar marks the list's place beside a session: the Inbox's, or
     // Sessions' for its tabs.
     expect(placeOf(listSection('inbox'))?.id).toBe('inbox');
-    for (const list of ['sessions', 'agents', 'projects'] as const) {
+    for (const list of ['sessions', 'agents', 'projects', 'scheduled'] as const) {
       expect(placeOf(listSection(list))?.id, list).toBe('sessions');
     }
     // Each list is a page of the map.

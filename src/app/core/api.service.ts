@@ -1941,6 +1941,12 @@ export class ApiService {
     return normalizeSchedules(await this.req<unknown>(`/sessions/${enc(session)}/schedules`));
   }
 
+  /** `GET /api/schedules`: every session's scheduled prompts on this
+   * computer (Sessions › Scheduled). */
+  async getAllSchedules(): Promise<SchedulesView> {
+    return normalizeSchedules(await this.req<unknown>('/schedules'));
+  }
+
   /** `POST /api/sessions/{id}/schedules`: a new one (`422` says what is
    * wrong with it). */
   async createSchedule(session: string, prompt: string, repeat: Repeat): Promise<ScheduledPrompt> {

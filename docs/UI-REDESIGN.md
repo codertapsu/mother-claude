@@ -467,7 +467,7 @@ of 4), and *More* lists the sidebar's second group in the same order.
 
 | Place | Tabs (routes) | From today |
 |---|---|---|
-| **Sessions** | Sessions `/` · Agents `/agents` · Projects `/projects` | Sessions; Agents; the *Projects* switch; Teams' *Agent teams in your sessions* (as *Teammates*, under Agents); *New session* as the page's button |
+| **Sessions** | Sessions `/` · Agents `/agents` · Projects `/projects` · Scheduled `/scheduled` | Sessions; Agents; the *Projects* switch; Teams' *Agent teams in your sessions* (as *Teammates*, under Agents); *New session* as the page's button; every scheduled prompt, here and on the paired computers (Scheduled, added after the redesign) |
 | **Inbox** | — (sections) | Inbox, plus Browser's waiting approvals, Remote's pairing requests, Machines' asks and health problems, code sync conflicts, Accounts' sign-in warnings, failed data jobs, the update |
 | **Teams** | Teams `/teams` · Templates `/teams/templates` · Capacity `/teams/capacity` | Teams; a team (`/teams/:id`, unchanged); Capacity, its sections renamed Now · Budgets · Models · Costs · Settings |
 | **Computers** | Overview `/computers` · Code sync · Activity · Options (+ the setup, `/computers/setup`) | Machines and its setup; the folders and *Each project* out of the wizard; *Settings › Permissions*; Services' daemon, MCP servers and background jobs (*This Mac › Details*) |
@@ -1259,7 +1259,7 @@ What a stage took on beyond the plan, or left:
   limit); a page head without a ⋯ menu makes no sheet.
 - **Stage 9** is one layout for the work's lists and the sessions they
   open (`pages/list-detail`): `/`, `/inbox`, `/agents` and `/projects`
-  are its list routes and every `/session/…` page (an agent's too) its
+  (and since, `/scheduled`) are its list routes and every `/session/…` page (an agent's too) its
   detail routes, the paths as before. The layout draws the list itself,
   so the list stays the same one — scrolled where it was, its search and
   filters kept — while sessions open beside it from 1280 px (the list

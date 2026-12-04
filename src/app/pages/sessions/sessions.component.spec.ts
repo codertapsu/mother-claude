@@ -385,6 +385,7 @@ describe('SessionsComponent accounts', () => {
       'Sessions',
       'Agents',
       'Projects',
+      'Scheduled',
     ]);
     // Projects is a tab of its own (`/projects`): no switch on the list.
     expect(el.querySelector('mc-projects-view')).toBeNull();

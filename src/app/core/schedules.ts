@@ -34,6 +34,10 @@ export interface ScheduledPrompt {
   waiting?: { since: number; why: 'busy' | 'paused' };
   last?: { at: number; due: number; outcome: ScheduleOutcome; detail?: string };
   runs: number;
+  /** Every session's list (`GET /api/schedules`): its session as the
+   * computer that keeps it names it, while it knows the session. */
+  sessionName?: string;
+  projectName?: string;
 }
 
 /** The computer the session runs on: its offset from UTC (minutes). */
@@ -113,6 +117,8 @@ export function normalizeSchedule(v: unknown): ScheduledPrompt | null {
   };
   const next = num(o['nextAt']);
   if (next !== undefined) s.nextAt = next;
+  if (str(o['sessionName'])) s.sessionName = str(o['sessionName']);
+  if (str(o['projectName'])) s.projectName = str(o['projectName']);
   const w = rec(o['waiting']);
   if (w && (w['why'] === 'busy' || w['why'] === 'paused')) {
     s.waiting = { since: num(w['since']) ?? 0, why: w['why'] };

@@ -131,5 +131,12 @@
   "{n} scheduled prompts: the next sends {when}": "{n} lời nhắc đã lên lịch: lời nhắc kế tiếp gửi vào {when}",
   "Fridays at {time}": "Thứ Sáu lúc {time}",
   "The 1st of the month at {time}": "Ngày 1 hằng tháng lúc {time}",
-  "Tomorrow at {time}": "{time} ngày mai"
+  "Tomorrow at {time}": "{time} ngày mai",
+  "Choose a session…": "Chọn một phiên…",
+  "Coming up": "Sắp tới",
+  "Due now": "Đã đến giờ",
+  "No session to schedule a prompt for.": "Không có phiên nào để lên lịch lời nhắc.",
+  "Prompts Mother Claude sends your sessions by itself, at their time — here and on your other computers. No tokens until then.": "Các lời nhắc Mother Claude tự gửi cho phiên của bạn đúng giờ — trên máy này và trên các máy tính khác của bạn. Không tốn token cho đến lúc đó.",
+  "Schedule one here, or from a session: the clock beside Send keeps what you typed for later — once, every day, on chosen days, or by cron.": "Lên lịch ở đây, hoặc từ một phiên: nút đồng hồ cạnh Gửi giữ lại nội dung bạn đã gõ để gửi sau — một lần, mỗi ngày, vào những ngày đã chọn, hoặc theo cron.",
+  "{name}: {why}": "{name}: {why}"
 }

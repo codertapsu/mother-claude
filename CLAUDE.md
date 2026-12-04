@@ -368,7 +368,10 @@ missed while nothing ran still goes within a day (once) or 15 minutes
 (repeating), else it is recorded as missed. A miss or a failure the timer
 meets is a notice on its session. Audits keep the prompt's SHA-256, never
 its text; `{t:"schedules", session}` and `SessionSummary::scheduled` (the
-chip on its card and page) tell the clients.
+chip on its card and page) tell the clients. **Sessions › Scheduled**
+(`#/scheduled`) lists every one, here (`GET /api/schedules`, each with its
+session's `sessionName` and `projectName`) and on paired computers (through
+their proxy, `view`), each changed on the computer that keeps it.
 
 ## Architecture rules (enforced)
 

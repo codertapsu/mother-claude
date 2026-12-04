@@ -16,12 +16,13 @@ import { ListNavDirective, focusTarget, isField } from '../../shared/list-nav.di
 import { AgentsComponent } from '../agents/agents.component';
 import { InboxComponent } from '../inbox/inbox.component';
 import { ProjectsPageComponent } from '../sessions/projects-page.component';
+import { ScheduledPageComponent } from '../sessions/scheduled-page.component';
 import { SessionsComponent } from '../sessions/sessions.component';
 
 /**
  * The work's lists and the sessions they open, as one layout
- * (docs/UI-REDESIGN.md §9, stage 9): Sessions, its Agents and Projects
- * tabs and the Inbox are its list routes, and a session's pages
+ * (docs/UI-REDESIGN.md §9, stage 9): Sessions, its Agents, Projects and
+ * Scheduled tabs and the Inbox are its list routes, and a session's pages
  * (`session/:id`, `…/on/:machine`, an agent's) its detail routes. It draws
  * the list itself — the list routes' own outlet shows nothing — so the
  * list stays the same one, scrolled where it was, its search and filters
@@ -42,6 +43,7 @@ import { SessionsComponent } from '../sessions/sessions.component';
     InboxComponent,
     ListNavDirective,
     ProjectsPageComponent,
+    ScheduledPageComponent,
     SessionsComponent,
   ],
   host: {
@@ -60,6 +62,9 @@ import { SessionsComponent } from '../sessions/sessions.component';
           }
           @case ('projects') {
             <mc-projects-page />
+          }
+          @case ('scheduled') {
+            <mc-scheduled-page />
           }
           @default {
             <mc-sessions />

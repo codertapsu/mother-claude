@@ -192,11 +192,13 @@ describe('the map (core/nav.ts)', () => {
   });
 
   it('gives each place its tabs', () => {
-    // Sessions: the list, the agents, the projects on disk (§6.2).
+    // Sessions: the list, the agents, the projects on disk (§6.2), and
+    // every scheduled prompt.
     expect(tabsOf('sessions').map((t) => [t.label, t.path])).toEqual([
       ['Sessions', '/'],
       ['Agents', '/agents'],
       ['Projects', '/projects'],
+      ['Scheduled', '/scheduled'],
     ]);
     expect(tabsOf('sessions')[0].exact).toBe(true);
     expect(tabsOf('sessions')[1].badge).toBe('agents');

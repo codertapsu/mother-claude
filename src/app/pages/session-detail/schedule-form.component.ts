@@ -308,11 +308,14 @@ let forms = 0;
   ],
 })
 export class ScheduleFormComponent {
-  private readonly api = inject(ApiService);
+  private readonly pageApi = inject(ApiService);
   private readonly clock = inject(NowService);
 
   /** The session it is for (its computer counts the times). */
   readonly session = input.required<string>();
+  /** That computer's API, when it isn't the page's (Sessions › Scheduled
+   * lists every computer's). */
+  readonly api = input<ApiService | null>(null);
   readonly draft = input<ScheduleDraft>({ prompt: '' });
   /** An existing one: *Save* rather than *Schedule*. */
   readonly editing = input(false);
@@ -425,7 +428,7 @@ export class ScheduleFormComponent {
       const mine = ++asked;
       timer = setTimeout(async () => {
         try {
-          const p = await this.api.previewSchedule(session, r);
+          const p = await (this.api() ?? this.pageApi).previewSchedule(session, r);
           if (mine === asked) this.preview.set(p);
         } catch (e) {
           if (mine === asked) this.previewError.set(describeError(e).text);

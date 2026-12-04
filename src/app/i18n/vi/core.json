@@ -693,5 +693,6 @@
   "Pin {name} to the top": "Ghim {name} lên đầu",
   "Unpin {name}": "Bỏ ghim {name}",
   "{name} is pinned to the top of Sessions.": "Đã ghim {name} lên đầu trang Phiên.",
-  "{name} is unpinned.": "Đã bỏ ghim {name}."
+  "{name} is unpinned.": "Đã bỏ ghim {name}.",
+  "Paused.": "Đã tạm dừng."
 }

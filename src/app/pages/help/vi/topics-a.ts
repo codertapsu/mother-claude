@@ -82,7 +82,7 @@ const TOPICS: HelpTopicSource[] = [
         heading: 'Làm quen với ứng dụng',
         points: [
           'Trên ứng dụng máy tính, thanh bên có ba nhóm. **Công việc**: **Phiên**, **Hộp thư** và **Nhóm**. **Kết nối**: **Máy tính**, **Điện thoại & thiết bị**, **Phiên bắt đầu ở nơi khác**, **Trình duyệt** và **HTTP API**. **Quản lý**: **Tài khoản**, **Bản sao lưu**, **Quyền** và **Cài đặt**. **Trợ giúp** nằm ở dưới cùng.',
-          'Nơi nào có nhiều trang sẽ hiện chúng thành các thẻ dưới tên của nó: **Phiên**, **Tác tử** và **Dự án**; **Nhóm**, **Mẫu quy trình** và **Công suất**; **Máy tính**: **Tổng quan**, **Đồng bộ mã nguồn**, **Hoạt động** và **Tùy chọn**; **Tài khoản**: **Tài khoản**, **Mức dùng** và **Thay đổi gần đây**. **Cài đặt** mở **Công cụ cho Claude Code** ở một trang riêng.',
+          'Nơi nào có nhiều trang sẽ hiện chúng thành các thẻ dưới tên của nó: **Phiên**, **Tác tử**, **Dự án** và **Đã lên lịch**; **Nhóm**, **Mẫu quy trình** và **Công suất**; **Máy tính**: **Tổng quan**, **Đồng bộ mã nguồn**, **Hoạt động** và **Tùy chọn**; **Tài khoản**: **Tài khoản**, **Mức dùng** và **Thay đổi gần đây**. **Cài đặt** mở **Công cụ cho Claude Code** ở một trang riêng.',
           'Trên điện thoại, các thẻ ở dưới cùng là **Phiên**, **Hộp thư**, **Nhóm** và **Thêm**. **Thêm** có các nơi còn lại dưới cùng những tiêu đề đó, **Kết nối** và **Quản lý**, rồi đến **Trợ giúp**, mỗi mục kèm một dòng cho biết tình trạng của nó hoặc nó dùng để làm gì.',
           'Chấm ở cuối thanh bên (ở trên cùng trên điện thoại) cho biết trạng thái kết nối. **Trực tiếp** nghĩa là cập nhật đến ngay khi có.',
           'Nút bên cạnh đổi giao diện giữa tối, sáng và theo hệ thống. **Cài đặt › Hiển thị** còn có ngôn ngữ, màu nhấn và nền.',
@@ -335,7 +335,7 @@ const TOPICS: HelpTopicSource[] = [
     summary:
       'Mọi phiên Claude Code trên máy tính của bạn, phiên đó đang làm gì, và cách tìm một phiên.',
     intro:
-      'Trang **Phiên** liệt kê mọi phiên Claude Code trên máy tính của bạn đang chạy hoặc có hoạt động trong 24 giờ qua, bất kể thứ gì đã bắt đầu nó: terminal, VS Code, JetBrains, Claude Desktop, một tác vụ nền hay chính Mother Claude. Hai thẻ còn lại, **Tác tử** và **Dự án**, hiện các tác tử đang làm việc và mọi dự án trên ổ đĩa.',
+      'Trang **Phiên** liệt kê mọi phiên Claude Code trên máy tính của bạn đang chạy hoặc có hoạt động trong 24 giờ qua, bất kể thứ gì đã bắt đầu nó: terminal, VS Code, JetBrains, Claude Desktop, một tác vụ nền hay chính Mother Claude. Các thẻ còn lại, **Tác tử**, **Dự án** và **Đã lên lịch**, hiện các tác tử đang làm việc, mọi dự án trên ổ đĩa và mọi lời nhắc đã lên lịch.',
     keywords: [
       'danh sách',
       'bộ lọc',
@@ -715,6 +715,22 @@ const TOPICS: HelpTopicSource[] = [
         ],
         tips: [
           'Biểu thức cron có năm trường: phút, giờ, ngày trong tháng, tháng và ngày trong tuần. `0 9 * * 1-5` là 9:00 từ thứ Hai đến thứ Sáu; `*/30 * * * *` là mỗi 30 phút. Chạm vào một ví dụ để bắt đầu từ đó.',
+        ],
+      },
+      {
+        heading: 'Mọi lời nhắc đã lên lịch ở một nơi',
+        intro:
+          '**Phiên › Đã lên lịch** liệt kê các lời nhắc đã lên lịch của mọi phiên, trên máy tính này và trên các máy tính khác của bạn.',
+        steps: [
+          'Mở **Phiên** và chọn thẻ **Đã lên lịch**.',
+          'Tìm lời nhắc. Chúng được chia thành **Đã đến giờ**, **Sắp tới**, **Tạm dừng** và **Hoàn tất**, lời nhắc sớm nhất đứng trước.',
+          'Nhấn **Sửa** để đổi lời nhắc hoặc thời điểm của nó, hoặc **Tạm dừng**, **Tiếp tục**, **Gửi ngay** hay **Gỡ bỏ…**.',
+        ],
+        points: [
+          'Mỗi lời nhắc ghi tên phiên của nó (chạm vào tên để mở phiên) và dự án; lời nhắc của máy tính khác ghi thêm tên máy đó.',
+          '**Đã đến giờ** chứa lời nhắc tới giờ trong lúc phiên của nó đang bận hoặc đang tạm dừng: lời nhắc được gửi khi lượt kết thúc hoặc khi phiên được chạy tiếp.',
+          '**Lên lịch mới** hỏi phiên trước, rồi đến lời nhắc và thời điểm.',
+          'Máy tính khác tự giữ và gửi lời nhắc của các phiên trên máy đó: những gì bạn thay đổi được gửi tới máy đó, nên máy phải đang trực tuyến.',
         ],
       },
       {

@@ -90,7 +90,7 @@ const TOPICS: HelpTopicSource[] = [
         heading: 'Find your way around',
         points: [
           'On the desktop app, the sidebar has three groups. **Work**: **Sessions**, **Inbox** and **Teams**. **Connections**: **Computers**, **Phone & devices**, **Sessions started elsewhere**, **Browser** and **HTTP API**. **Manage**: **Accounts**, **Backups**, **Permissions** and **Settings**. **Help** is at the bottom.',
-          'A place with more than one page shows them as tabs under its name: **Sessions**, **Agents** and **Projects**; **Teams**, **Templates** and **Capacity**; **Computers**: **Overview**, **Code sync**, **Activity** and **Options**; **Accounts**: **Accounts**, **Usage** and **Recent changes**. **Settings** opens **Claude Code tools** on a page of its own.',
+          'A place with more than one page shows them as tabs under its name: **Sessions**, **Agents**, **Projects** and **Scheduled**; **Teams**, **Templates** and **Capacity**; **Computers**: **Overview**, **Code sync**, **Activity** and **Options**; **Accounts**: **Accounts**, **Usage** and **Recent changes**. **Settings** opens **Claude Code tools** on a page of its own.',
           'On a phone, the tabs at the bottom are **Sessions**, **Inbox**, **Teams** and **More**. **More** has the other places under the same headings, **Connections** and **Manage**, then **Help**, each with a line saying how it stands or what it is for.',
           'The dot at the bottom of the sidebar (at the top on a phone) shows the connection. **Live** means updates arrive as they happen.',
           'The button beside it switches the theme between dark, light and system. **Settings › Appearance** also has the language, the accent colour and the background.',
@@ -333,7 +333,7 @@ const TOPICS: HelpTopicSource[] = [
     group: 'sessions',
     summary: "Every Claude Code session on your computer, what it's doing, and how to find one.",
     intro:
-      '**Sessions** lists every Claude Code session on your computer that is live or was active in the last 24 hours, whatever started it: a terminal, VS Code, JetBrains, Claude Desktop, a background job or Mother Claude itself. Its other tabs, **Agents** and **Projects**, show the agents at work and every project on disk.',
+      '**Sessions** lists every Claude Code session on your computer that is live or was active in the last 24 hours, whatever started it: a terminal, VS Code, JetBrains, Claude Desktop, a background job or Mother Claude itself. Its other tabs, **Agents**, **Projects** and **Scheduled**, show the agents at work, every project on disk and every scheduled prompt.',
     keywords: [
       'list',
       'filter',
@@ -715,6 +715,22 @@ const TOPICS: HelpTopicSource[] = [
         ],
         tips: [
           'A cron expression has five fields: minute, hour, day of month, month and day of week. `0 9 * * 1-5` is 9:00 from Monday to Friday; `*/30 * * * *` is every 30 minutes. Tap an example to start from it.',
+        ],
+      },
+      {
+        heading: 'Every scheduled prompt in one place',
+        intro:
+          '**Sessions › Scheduled** lists the scheduled prompts of every session, on this computer and on your other computers.',
+        steps: [
+          'Open **Sessions** and choose the **Scheduled** tab.',
+          'Find the prompt. They are grouped as **Due now**, **Coming up**, **Paused** and **Finished**, the soonest first.',
+          'Press **Edit** to change its prompt or its times, or **Pause**, **Resume**, **Send now** or **Remove…**.',
+        ],
+        points: [
+          'Each one names its session (tap the name to open it) and its project, and another computer’s names that computer.',
+          '**Due now** holds a prompt whose time came while its session was busy or paused: it goes once the turn ends or the session is resumed.',
+          '**New schedule** asks which session first, then the prompt and when.',
+          'Another computer keeps and sends its own sessions’ prompts: what you change there goes to it, so it has to be online.',
         ],
       },
       {

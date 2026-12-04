@@ -10,7 +10,7 @@ import { PageHeadComponent } from '../../shared/page-head.component';
  * The head of every Sessions page (docs/UI-REDESIGN.md §6.3): the name,
  * what a page adds (the content: the list's *Select*), *New session* — the
  * place's one primary action — one sentence with *How it works ›*, and the
- * tabs: Sessions · Agents · Projects.
+ * tabs: Sessions · Agents · Projects · Scheduled.
  */
 @Component({
   selector: 'mc-sessions-head',

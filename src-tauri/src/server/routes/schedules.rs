@@ -8,7 +8,7 @@
 //! | `PATCH /api/sessions/{id}/schedules/{sid}` `{prompt?, repeat?, enabled?}` | Authed | the one as it is now |
 //! | `DELETE /api/sessions/{id}/schedules/{sid}` | Authed | `{schedules}` left |
 //! | `POST /api/sessions/{id}/schedules/{sid}/run` | Authed | sends it now; the one, its last run said |
-//! | `GET /api/schedules` | Authed | every session's |
+//! | `GET /api/schedules` | Authed | every session's (Sessions › Scheduled), each with its session's `sessionName` and `projectName` while this computer knows it |
 //!
 //! `repeat` is `{kind: "once", at}` (epoch ms), `{kind: "daily", time}`
 //! (`HH:MM`), `{kind: "weekly", days: [0–6, 0 Sunday], time}` or `{kind:
@@ -109,8 +109,28 @@ pub async fn list(
 
 /// `GET /api/schedules`.
 pub async fn all(Authed(_): Authed, State(state): State<AppState>) -> Json<Value> {
-    let list: Vec<Value> = state.schedules.all().iter().map(Schedule::view).collect();
+    let mut list: Vec<Value> = Vec::new();
+    for s in state.schedules.all() {
+        let mut v = s.view();
+        // The list names each prompt's session, ended ones too (they are
+        // continued with their prompt).
+        if let (Some(sum), Some(obj)) = (state.find_session(&s.session).await, v.as_object_mut()) {
+            obj.insert("sessionName".into(), json!(session_name(&sum)));
+            obj.insert("projectName".into(), json!(sum.project_name));
+        }
+        list.push(v);
+    }
     Json(json!({ "schedules": list, "zone": zone() }))
+}
+
+/// A session as people know it: its title, else its name, else its
+/// project.
+fn session_name(s: &crate::claude::model::SessionSummary) -> String {
+    s.title
+        .clone()
+        .filter(|t| !t.trim().is_empty())
+        .or_else(|| Some(s.name.clone()).filter(|n| !n.trim().is_empty()))
+        .unwrap_or_else(|| s.project_name.clone())
 }
 
 #[derive(Deserialize)]

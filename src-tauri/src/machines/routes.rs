@@ -1063,7 +1063,9 @@ pub fn peer_route_grant(method: &axum::http::Method, path: &str) -> Option<Grant
         ) => Grant::View,
         (["sessions", _, "media", _, _, _], true, _) => Grant::View,
         (["sessions", _, "tasks", _, "output"], true, _) => Grant::View,
-        (["agents" | "projects" | "defaults" | "inbox" | "usage"], true, _) => Grant::View,
+        (["agents" | "projects" | "defaults" | "inbox" | "usage" | "schedules"], true, _) => {
+            Grant::View
+        }
         (
             ["sessions", _, "message" | "uploads" | "interrupt" | "model" | "mode" | "effort" | "ultracode"
             | "thinking" | "rename" | "respond" | "continue" | "stop" | "respawn" | "keys"],
@@ -1546,8 +1548,10 @@ mod tests {
             g(Method::POST, "sessions/s1/schedules/sch_1/run"),
             Some(Grant::Control)
         );
-        // Every session's list stays this computer's own.
-        assert_eq!(g(Method::GET, "schedules"), None);
+        // Every session's list (Sessions › Scheduled there) is read with
+        // `view`; it changes nothing.
+        assert_eq!(g(Method::GET, "schedules"), Some(Grant::View));
+        assert_eq!(g(Method::POST, "schedules"), None);
     }
 
     #[test]

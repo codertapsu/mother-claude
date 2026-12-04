@@ -54,6 +54,7 @@ describe('Sessions › Projects', () => {
       'Sessions',
       'Agents',
       'Projects',
+      'Scheduled',
     ]);
     // The head's one action is New session; the projects' Select is theirs.
     expect([...head.querySelectorAll('.page-head .btn')].map((b) => text(b))).toEqual([
