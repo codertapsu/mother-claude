@@ -3992,7 +3992,7 @@ dependencies = [
 
 [[package]]
 name = "mother-claude"
-version = "0.17.6"
+version = "0.17.7"
 dependencies = [
  "age",
  "anyhow",
