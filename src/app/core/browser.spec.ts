@@ -1,11 +1,15 @@
 import {
+  BrowserLease,
   actNeedsDesktop,
   activityText,
   browserActionView,
   fileSize,
+  leasesBySession,
+  normalizeSessionBrowser,
   normalizeSite,
   outcomeBadge,
   sensitiveCategory,
+  tabsByBrowser,
 } from './browser';
 
 const SENSITIVE = [
@@ -71,5 +75,107 @@ describe('browser helpers', () => {
     expect(v.reasons).toEqual(['It fills a form.']);
     expect(browserActionView(null)).toBeNull();
     expect(browserActionView({ url: 'x' })).toBeNull();
+    expect(v.private).toBeUndefined();
+    expect(browserActionView({ action: 'eval', browser: 'Edge', private: true })!.private).toBe(
+      true,
+    );
+  });
+
+  it("reads a session's browsers and tabs, from an older computer too", () => {
+    const lease = (browser: string, name: string) => ({
+      browser,
+      browserName: name,
+      color: 'blue',
+      connected: true,
+      openedAt: 1,
+      lastUsed: 2,
+    });
+    const v = normalizeSessionBrowser({
+      lease: lease('br_e', 'Edge'),
+      leases: [lease('br_e', 'Edge'), lease('br_c', 'Chrome'), 'junk'],
+      tabs: [
+        {
+          tabId: 100000,
+          browser: 'br_e',
+          browserName: 'Edge',
+          url: 'https://a/',
+          active: true,
+          private: true,
+        },
+        { tabId: 7, browser: 'br_c', browserName: 'Chrome', url: 'https://b/', active: false },
+        { tabId: 'x' },
+      ],
+      stop: null,
+    });
+    expect(v.leases.map((l) => l.browserName)).toEqual(['Edge', 'Chrome']);
+    expect(v.lease?.browser).toBe('br_e');
+    expect(v.tabs).toEqual([
+      {
+        tabId: 100000,
+        browser: 'br_e',
+        browserName: 'Edge',
+        url: 'https://a/',
+        active: true,
+        private: true,
+      },
+      { tabId: 7, browser: 'br_c', browserName: 'Chrome', url: 'https://b/', active: false },
+    ]);
+    expect(tabsByBrowser(v).map((g) => [g.lease.browserName, g.tabs.map((t) => t.tabId)])).toEqual([
+      ['Edge', [100000]],
+      ['Chrome', [7]],
+    ]);
+
+    // An older Mother Claude: one lease, tabs without a browser.
+    const old = normalizeSessionBrowser({
+      lease: lease('br_c', 'Chrome'),
+      tabs: [{ tabId: 7, url: 'https://b/', active: true }],
+      stop: null,
+    });
+    expect(old.leases.length).toBe(1);
+    expect(old.tabs[0]).toEqual({
+      tabId: 7,
+      browser: 'br_c',
+      browserName: 'Chrome',
+      url: 'https://b/',
+      active: true,
+    });
+    expect(tabsByBrowser(old)[0].tabs.length).toBe(1);
+
+    // Nothing: no lease, no tabs.
+    const none = normalizeSessionBrowser({});
+    expect([none.lease, none.leases, none.tabs, none.stop]).toEqual([null, [], [], null]);
+  });
+
+  it('puts a tab whose lease is gone under its own browser', () => {
+    const v = normalizeSessionBrowser({
+      leases: [],
+      tabs: [{ tabId: 3, browser: 'br_x', browserName: 'Brave', url: 'https://c/', active: false }],
+    });
+    const groups = tabsByBrowser(v);
+    expect(groups.length).toBe(1);
+    expect(groups[0].lease.browserName).toBe('Brave');
+    expect(groups[0].lease.connected).toBe(false);
+  });
+
+  it('groups the Browser page by session, the most recently used first', () => {
+    const l = (id: string, session: string, browser: string, lastUsed: number): BrowserLease => ({
+      id,
+      session,
+      title: session,
+      browser,
+      color: 'blue',
+      openedAt: 0,
+      lastUsed,
+      connected: true,
+    });
+    const rows = leasesBySession([
+      l('l1', 's1', 'chrome', 10),
+      l('l2', 's2', 'chrome', 30),
+      l('l3', 's1', 'edge', 50),
+    ]);
+    expect(rows.map((r) => [r.session, r.leases.map((x) => x.id)])).toEqual([
+      ['s1', ['l3', 'l1']],
+      ['s2', ['l2']],
+    ]);
   });
 });

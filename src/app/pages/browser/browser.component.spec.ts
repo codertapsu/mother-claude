@@ -146,6 +146,52 @@ describe('BrowserComponent', () => {
     expect(also?.getAttribute('href')).toBe('/inbox');
   });
 
+  it('shows a session working in two browsers as one row, and which allow private windows', async () => {
+    state = {
+      ...overview(),
+      browsers: [
+        ...overview().browsers,
+        {
+          id: 'brw_2',
+          name: 'Edge on MacBook',
+          browser: { name: 'Edge', version: '142.0' },
+          extensionVersion: '0.1.6',
+          origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop',
+          createdAt: Date.now() - 60_000,
+          revoked: false,
+          connected: true,
+          capabilities: { tabGroups: true, windows: true, privateWindows: true },
+        },
+      ],
+      leases: [
+        ...overview().leases,
+        {
+          id: 'l_2',
+          session: 's1',
+          title: 'Docs · website',
+          browser: 'brw_2',
+          color: 'green',
+          openedAt: Date.now() - 30_000,
+          lastUsed: Date.now() - 1_000,
+          connected: true,
+        },
+      ],
+    };
+    const el = await render();
+    const rows = [...el.querySelectorAll('.browsers .list-row')].map(text);
+    expect(rows[0]).not.toContain('private windows allowed');
+    expect(rows[1]).toContain('private windows allowed');
+    const leases = el.querySelectorAll('.list-row.lease:not(.stopped)');
+    expect(leases.length).toBe(1);
+    const row = text(leases[0]);
+    // The browser it used last first.
+    expect(row.indexOf('in Edge on MacBook')).toBeLessThan(row.indexOf('in Chrome on MacBook'));
+    expect(leases[0].querySelectorAll('.swatch').length).toBe(2);
+    expect(leases[0].querySelector('button')!.getAttribute('title')).toBe(
+      'It stops in every browser.',
+    );
+  });
+
   it('on a phone without the dangerous grant: no pairing, act locked where the desktop decides', async () => {
     const el = await render();
     expect(el.querySelector('.pair .btn.primary')).toBeNull();

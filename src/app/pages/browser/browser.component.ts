@@ -22,6 +22,7 @@ import {
   activityText,
   grantLabel,
   hostOf,
+  leasesBySession,
   normalizeSite,
   outcomeBadge,
   sensitiveCategory,
@@ -102,6 +103,8 @@ export class BrowserComponent {
     (this.data()?.browsers ?? []).filter((b) => !b.revoked),
   );
   protected readonly connected = computed(() => this.browsers().filter((b) => b.connected));
+  /** Sessions using a browser: one row each, with its lease in every browser. */
+  protected readonly using = computed(() => leasesBySession(this.data()?.leases ?? []));
   protected readonly defaultMode = computed<SiteMode>(
     () => this.data()?.settings.defaultMode ?? 'off',
   );
@@ -193,6 +196,12 @@ export class BrowserComponent {
 
   protected browserName(id: string): string {
     return this.data()?.browsers.find((b) => b.id === id)?.name ?? tr('a browser');
+  }
+
+  /** Whether a connected browser lets sessions open private windows (the
+   * extension's own switch: Allow in Incognito, Allow in InPrivate). */
+  protected privateWindows(b: { capabilities?: Record<string, unknown> | null }): boolean {
+    return b.capabilities?.['privateWindows'] === true;
   }
 
   protected isBusy(key: string): boolean {

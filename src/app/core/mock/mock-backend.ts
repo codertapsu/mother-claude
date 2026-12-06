@@ -575,38 +575,47 @@ class FixtureBackend implements MockBackend {
         if (own) return own;
       }
       if (sub === 'browser' && method === 'GET') {
-        // Its tab group, when it has one (fixtures' `browser`).
+        // Its tab groups, when it has some (fixtures' `browser`): the
+        // browser it works in now, then the others.
         const b = s?.browser;
-        return json({
-          lease:
-            b && !b.stoppedUntil
-              ? {
-                  browser: 'br_mock',
-                  browserName: b.browser,
-                  color: b.color ?? 'blue',
-                  connected: b.connected,
-                  openedAt: Date.now() - 40 * 60_000,
-                  lastUsed: Date.now() - 2 * 60_000,
-                }
-              : null,
-          tabs: b
-            ? [
-                {
-                  tabId: 101,
-                  title: 'Pull requests · marcus/api-server',
-                  url: 'https://github.com/marcus/api-server/pulls',
-                  active: true,
-                },
-                {
-                  tabId: 102,
-                  title: 'Middleware | Express',
-                  url: 'https://expressjs.com/en/guide/using-middleware.html',
-                  active: false,
-                },
-              ].slice(0, b.tabs)
-            : [],
-          stop: null,
-        });
+        const leases =
+          b && !b.stoppedUntil
+            ? [b.browser, ...(b.others ?? [])].map((name, i) => ({
+                browser: `br_mock_${i}`,
+                browserName: name,
+                color: i === 0 ? (b.color ?? 'blue') : 'green',
+                connected: i === 0 ? b.connected : true,
+                openedAt: Date.now() - (40 + i * 10) * 60_000,
+                lastUsed: Date.now() - (2 + i * 5) * 60_000,
+              }))
+            : [];
+        const pages = [
+          {
+            title: 'Pull requests · marcus/api-server',
+            url: 'https://github.com/marcus/api-server/pulls',
+          },
+          {
+            title: 'Middleware | Express',
+            url: 'https://expressjs.com/en/guide/using-middleware.html',
+          },
+          { title: 'Sign in · Staging', url: 'https://staging.example.com/login' },
+        ];
+        const tabs = leases.length
+          ? pages.slice(0, b?.tabs ?? 0).map((p, i) => {
+              // The first tabs in the browser it works in now, the last in the others.
+              const lease = i < pages.length - (leases.length - 1) ? leases[0] : leases[1];
+              return {
+                tabId: 101 + i,
+                browser: lease.browser,
+                browserName: lease.browserName,
+                ...p,
+                active: i === 0,
+                // The last ones are in private windows.
+                ...(i >= (b?.tabs ?? 0) - (b?.privateTabs ?? 0) ? { private: true } : {}),
+              };
+            })
+          : [];
+        return json({ lease: leases[0] ?? null, leases, tabs, stop: null });
       }
       if (sub.startsWith('media/')) return svgImage();
       if (sub === 'agents') {

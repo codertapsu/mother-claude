@@ -31,18 +31,61 @@ const session = (over: Partial<SessionSummary> = {}): SessionSummary => ({
   ...over,
 });
 
+const chrome = {
+  browser: 'br_1',
+  browserName: 'Chrome',
+  color: 'blue',
+  connected: true,
+  openedAt: Date.now() - 60_000,
+  lastUsed: Date.now() - 5_000,
+};
+
 const tabs: SessionBrowserView = {
-  lease: {
-    browser: 'br_1',
-    browserName: 'Chrome',
-    color: 'blue',
-    connected: true,
-    openedAt: Date.now() - 60_000,
-    lastUsed: Date.now() - 5_000,
-  },
+  lease: chrome,
+  leases: [chrome],
   tabs: [
-    { tabId: 7, title: 'Pull requests', url: 'https://github.com/me/api/pulls', active: true },
-    { tabId: 8, url: 'https://docs.rs/serde/', active: false },
+    {
+      tabId: 7,
+      browser: 'br_1',
+      browserName: 'Chrome',
+      title: 'Pull requests',
+      url: 'https://github.com/me/api/pulls',
+      active: true,
+    },
+    {
+      tabId: 8,
+      browser: 'br_1',
+      browserName: 'Chrome',
+      url: 'https://docs.rs/serde/',
+      active: false,
+    },
+  ],
+  stop: null,
+};
+
+/** The same session in Edge too (where it works now), one tab in a private window. */
+const edge = {
+  browser: 'br_2',
+  browserName: 'Edge',
+  color: 'green',
+  connected: true,
+  openedAt: Date.now() - 30_000,
+  lastUsed: Date.now() - 1_000,
+};
+const twoBrowsers: SessionBrowserView = {
+  lease: edge,
+  leases: [edge, chrome],
+  tabs: [
+    {
+      tabId: 100000,
+      browser: 'br_2',
+      browserName: 'Edge',
+      title: 'Bank',
+      url: 'https://bank.example/',
+      active: true,
+      private: true,
+    },
+    ...tabs.tabs.map((t) => ({ ...t, active: false })),
   ],
   stop: null,
 };
@@ -132,6 +175,7 @@ describe('SessionBrowserComponent', () => {
 
     view = {
       lease: null,
+      leases: [],
       tabs: [],
       stop: {
         browser: 'br_1',
@@ -161,6 +205,39 @@ describe('SessionBrowserComponent', () => {
     [...d.querySelectorAll<HTMLButtonElement>('button')].find((b) => text(b) === 'Resume')!.click();
     await flush();
     expect(backend.calls).toContain('POST /browser/sessions/s1/resume');
+  });
+
+  it('lists its tabs by browser, and the ones in private windows', async () => {
+    setup();
+    view = twoBrowsers;
+    const { fixture, el } = await render(
+      session({
+        browser: {
+          tabs: 3,
+          browser: 'Edge',
+          color: 'green',
+          connected: true,
+          others: ['Chrome'],
+          privateTabs: 1,
+        },
+      }),
+    );
+    const chip = el.querySelector<HTMLButtonElement>('button.pick')!;
+    expect(text(chip)).toBe('3 tabs');
+    expect(chip.getAttribute('title')).toBe('Browser tabs in Edge, Chrome · 1 in a private window');
+    expect(chip.querySelector('mc-icon.priv')).not.toBeNull();
+    await open(fixture, el);
+    const d = dialog(el)!;
+    const groups = [...d.querySelectorAll('section.group')];
+    expect(groups.map((g) => text(g.querySelector('.where')).split(' · ')[0])).toEqual([
+      'In Edge',
+      'In Chrome',
+    ]);
+    expect([...groups[0].querySelectorAll('li.tab')].map(text)).toEqual([
+      'Bank active private window https://bank.example/',
+    ]);
+    expect(groups[1].querySelectorAll('li.tab').length).toBe(2);
+    expect(text(d)).toContain('It stops in every browser.');
   });
 
   it("reads another computer's session through its proxy, and changes it there", async () => {

@@ -520,6 +520,7 @@
   "Sessions using the browser": "Phiên đang dùng trình duyệt",
   "in {browser}": "trên {browser}",
   "in {browser} (not connected)": "trên {browser} (chưa kết nối)",
+  "private windows allowed": "được dùng cửa sổ ẩn danh",
   "last action": "thao tác cuối",
   "its browser actions are refused for {n} s more": "thao tác trình duyệt của phiên bị từ chối thêm {n} giây",
   "No session is using the browser.": "Không có phiên nào đang dùng trình duyệt.",

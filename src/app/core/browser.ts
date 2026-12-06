@@ -92,6 +92,22 @@ export interface BrowserLease {
   connected: boolean;
 }
 
+/** The Browser page's rows: one per session, with its lease in each
+ * browser it works in (the most recently used first; so are the rows). */
+export function leasesBySession(
+  leases: readonly BrowserLease[],
+): { session: string; leases: BrowserLease[] }[] {
+  const by = new Map<string, BrowserLease[]>();
+  for (const l of leases) by.set(l.session, [...(by.get(l.session) ?? []), l]);
+  const latest = (ls: BrowserLease[]) => Math.max(...ls.map((l) => l.lastUsed));
+  return [...by.entries()]
+    .map(([session, ls]) => ({
+      session,
+      leases: [...ls].sort((a, b) => b.lastUsed - a.lastUsed),
+    }))
+    .sort((a, b) => latest(b.leases) - latest(a.leases));
+}
+
 /** Chrome's tab group colours, as a swatch shows them. */
 export const GROUP_COLORS: Readonly<Record<string, string>> = {
   blue: '#1a73e8',
@@ -105,28 +121,65 @@ export const GROUP_COLORS: Readonly<Record<string, string>> = {
   grey: '#5f6368',
 };
 
-/** One tab of a session's group: its title and address (origin and path,
- * never a query), and whether it is the one the session acts in. */
+/** One tab of a session's groups: the browser it is in, its title and
+ * address (origin and path, never a query), whether it is in a private
+ * (incognito, InPrivate) window and whether it is the one the session acts
+ * in. `tabId` is the session's own id for it, apart across browsers. */
 export interface SessionTab {
   tabId: number;
+  /** The paired browser's id, and its name. */
+  browser: string;
+  browserName: string;
   title?: string;
   url: string;
   active: boolean;
+  private?: boolean;
 }
 
-/** `GET /api/sessions/{id}/browser`: the browser tabs a session acts in,
- * and the Stop that holds it (each null when there is none). */
+/** A session's lease in one browser: its tab groups there. */
+export interface SessionLease {
+  browser: string;
+  browserName: string;
+  color: string;
+  connected: boolean;
+  openedAt: number;
+  lastUsed: number;
+}
+
+/** `GET /api/sessions/{id}/browser`: the browsers a session acts in (the
+ * one its commands without a tab go to first, also as `lease`), its tabs in
+ * all of them, and the Stop that holds it (each null when there is none). */
 export interface SessionBrowserView {
-  lease: {
-    browser: string;
-    browserName: string;
-    color: string;
-    connected: boolean;
-    openedAt: number;
-    lastUsed: number;
-  } | null;
+  lease: SessionLease | null;
+  leases: SessionLease[];
   tabs: SessionTab[];
   stop: { browser: string; browserName: string; at: number; until: number; by: string } | null;
+}
+
+/** A session's tabs by browser, in the order of its leases (a tab whose
+ * lease is gone comes last, under its own browser). */
+export function tabsByBrowser(
+  v: SessionBrowserView,
+): { lease: SessionLease; tabs: SessionTab[] }[] {
+  const out = v.leases.map((lease) => ({
+    lease,
+    tabs: v.tabs.filter((t) => t.browser === lease.browser),
+  }));
+  for (const t of v.tabs) {
+    if (out.some((g) => g.lease.browser === t.browser)) continue;
+    out.push({
+      lease: {
+        browser: t.browser,
+        browserName: t.browserName,
+        color: '',
+        connected: false,
+        openedAt: 0,
+        lastUsed: 0,
+      },
+      tabs: v.tabs.filter((x) => x.browser === t.browser),
+    });
+  }
+  return out;
 }
 
 /** `GET /api/sessions/{id}/browser` as the server sent it, read field by
@@ -136,29 +189,46 @@ export function normalizeSessionBrowser(v: unknown): SessionBrowserView {
   const rec = (x: unknown) => (x && typeof x === 'object' ? (x as Record<string, unknown>) : null);
   const str = (x: unknown) => (typeof x === 'string' ? x : '');
   const num = (x: unknown) => (typeof x === 'number' && Number.isFinite(x) ? x : 0);
+  const lease = (x: Record<string, unknown>): SessionLease => ({
+    browser: str(x['browser']),
+    browserName: str(x['browserName']) || str(x['browser']),
+    color: str(x['color']),
+    connected: x['connected'] === true,
+    openedAt: num(x['openedAt']),
+    lastUsed: num(x['lastUsed']),
+  });
   const l = rec(o['lease']);
   const st = rec(o['stop']);
   const tabs = Array.isArray(o['tabs']) ? o['tabs'] : [];
+  // A computer on an older Mother Claude sends `lease` alone.
+  const leases = Array.isArray(o['leases'])
+    ? o['leases'].map(rec).filter((x): x is Record<string, unknown> => !!x)
+    : l
+      ? [l]
+      : [];
+  const first = leases[0] ?? l;
+  const firstBrowser = first ? str(first['browser']) : '';
+  const firstName = first ? str(first['browserName']) || firstBrowser : '';
   return {
-    lease: l
-      ? {
-          browser: str(l['browser']),
-          browserName: str(l['browserName']) || str(l['browser']),
-          color: str(l['color']),
-          connected: l['connected'] === true,
-          openedAt: num(l['openedAt']),
-          lastUsed: num(l['lastUsed']),
-        }
-      : null,
+    lease: first ? lease(first) : null,
+    leases: leases.map(lease),
     tabs: tabs
       .map(rec)
       .filter((t): t is Record<string, unknown> => !!t && typeof t['tabId'] === 'number')
-      .map((t) => ({
-        tabId: t['tabId'] as number,
-        ...(str(t['title']) ? { title: str(t['title']) } : {}),
-        url: str(t['url']),
-        active: t['active'] === true,
-      })),
+      .map((t) => {
+        const browser = str(t['browser']) || firstBrowser;
+        const browserName =
+          str(t['browserName']) || (browser === firstBrowser ? firstName : browser);
+        return {
+          tabId: t['tabId'] as number,
+          browser,
+          browserName,
+          ...(str(t['title']) ? { title: str(t['title']) } : {}),
+          url: str(t['url']),
+          active: t['active'] === true,
+          ...(t['private'] === true ? { private: true } : {}),
+        };
+      }),
     stop: st
       ? {
           browser: str(st['browser']),
@@ -399,6 +469,8 @@ export interface BrowserActionView {
   text?: string;
   key?: string;
   expression?: string;
+  /** The tab is in a private (incognito, InPrivate) window. */
+  private?: boolean;
   touchesStorage?: boolean;
   submit?: boolean;
   /** `cookies` with `export`: the values go to a file for a program, never to the session. */
@@ -433,6 +505,7 @@ export function browserActionView(input: unknown): BrowserActionView | null {
     text: str(i['text']),
     key: str(i['key']),
     expression: str(i['expression']),
+    ...(i['private'] === true ? { private: true } : {}),
     touchesStorage: i['touchesStorage'] === true,
     submit: i['submit'] === true,
     export: i['export'] === true,

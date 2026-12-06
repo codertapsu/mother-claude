@@ -12,7 +12,7 @@ import {
 import { RouterLink } from '@angular/router';
 
 import { ApiService, describeError } from '../../core/api.service';
-import { GROUP_COLORS, SessionBrowserView } from '../../core/browser';
+import { GROUP_COLORS, SessionBrowserView, tabsByBrowser } from '../../core/browser';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { MachineContext } from '../../core/machine-context';
@@ -30,16 +30,18 @@ const REMOTE_EVERY_MS = 5000;
 
 /**
  * A session's browser tabs (docs/BROWSER.md): a chip in its header row —
- * the tab group's colour and how many tabs, or that the user stopped it —
- * shown once the session used the browser (`SessionSummary.browser`), which
- * opens a sheet with the tabs (`GET /api/sessions/{id}/browser`): each
- * one's title and address (origin and path, never a query), the one it acts
- * in marked; the browser, whether it is connected, the last action. This
- * computer's sessions also get *Stop* (or *Resume* while stopped) and a
- * link to Browser; another computer's are read through its proxy (its See
- * permission) and changed there. The sheet reads again on every browser
- * frame here, when the summary changes, and every few seconds for another
- * computer's session.
+ * the colour of its tab group in the browser it works in now and how many
+ * tabs it has in every browser (an eye when some are in private windows),
+ * or that the user stopped it — shown once the session used a browser
+ * (`SessionSummary.browser`), which opens a sheet with the tabs (`GET
+ * /api/sessions/{id}/browser`) by browser: whether each browser is
+ * connected and its last action, then each tab's title and address (origin
+ * and path, never a query), whether it is in a private window, the one it
+ * acts in marked. This computer's sessions also get *Stop* (in every
+ * browser at once; *Resume* while stopped) and a link to Browser; another
+ * computer's are read through its proxy (its See permission) and changed
+ * there. The sheet reads again on every browser frame here, when the
+ * summary changes, and every few seconds for another computer's session.
  */
 @Component({
   selector: 'mc-session-browser',
@@ -62,44 +64,61 @@ const REMOTE_EVERY_MS = 5000;
           <span class="sw" [style.background]="swatch(b.color)" aria-hidden="true"></span>
         }
         <span class="pv">{{ chipText() }}</span>
+        @if (b.privateTabs && !b.stoppedUntil) {
+          <mc-icon class="priv" name="eyeOff" [size]="13" />
+        }
       </button>
 
       <mc-sheet [open]="opened()" [title]="'Browser tabs' | t" (closed)="close()">
         @if (view(); as v) {
-          @if (v.lease; as l) {
-            <p class="where">
-              <span class="sw" [style.background]="swatch(l.color)" aria-hidden="true"></span>
-              <span>
-                {{ 'In {browser}' | t: { browser: l.browserName } }}
-                @if (!l.connected) {
-                  <span class="muted"> · {{ 'not connected' | t }}</span>
-                }
-                @if (l.lastUsed) {
-                  <span class="muted">
-                    · {{ 'last action' | t }} <mc-time [ms]="l.lastUsed"
-                  /></span>
-                }
-              </span>
-            </p>
-            @if (v.tabs.length) {
-              <ul class="tabs">
-                @for (t of v.tabs; track t.tabId) {
-                  <li class="tab" [class.active]="t.active" [attr.data-tab]="t.tabId">
-                    <span class="ttitle">
-                      {{ t.title || t.url }}
-                      @if (t.active) {
-                        <span class="badge">{{ 'active' | t }}</span>
-                      }
-                    </span>
-                    @if (t.title) {
-                      <!-- A space between the title and the address, for whoever reads the text. -->
-                      {{ ' ' }} <span class="turl muted small">{{ t.url }}</span>
+          @if (v.lease) {
+            @for (g of groups(); track g.lease.browser) {
+              <section class="group" [attr.data-browser]="g.lease.browser">
+                <p class="where">
+                  <span
+                    class="sw"
+                    [style.background]="swatch(g.lease.color)"
+                    aria-hidden="true"
+                  ></span>
+                  <span>
+                    {{ 'In {browser}' | t: { browser: g.lease.browserName } }}
+                    @if (!g.lease.connected) {
+                      <span class="muted"> · {{ 'not connected' | t }}</span>
                     }
-                  </li>
+                    @if (g.lease.lastUsed) {
+                      <span class="muted">
+                        · {{ 'last action' | t }} <mc-time [ms]="g.lease.lastUsed"
+                      /></span>
+                    }
+                  </span>
+                </p>
+                @if (g.tabs.length) {
+                  <ul class="tabs">
+                    @for (t of g.tabs; track t.tabId) {
+                      <li class="tab" [class.active]="t.active" [attr.data-tab]="t.tabId">
+                        <span class="ttitle">
+                          {{ t.title || t.url }}
+                          @if (t.active) {
+                            <span class="badge">{{ 'active' | t }}</span>
+                          }
+                          @if (t.private) {
+                            <span class="badge priv">
+                              <mc-icon name="eyeOff" [size]="12" />
+                              {{ 'private window' | t }}</span
+                            >
+                          }
+                        </span>
+                        @if (t.title) {
+                          <!-- A space between the title and the address, for whoever reads the text. -->
+                          {{ ' ' }} <span class="turl muted small">{{ t.url }}</span>
+                        }
+                      </li>
+                    }
+                  </ul>
+                } @else {
+                  <p class="muted small">{{ 'No tab with a page yet.' | t }}</p>
                 }
-              </ul>
-            } @else {
-              <p class="muted small">{{ 'No tab with a page yet.' | t }}</p>
+              </section>
             }
           } @else if (v.stop; as st) {
             <p class="where">
@@ -127,6 +146,9 @@ const REMOTE_EVERY_MS = 5000;
                 <button class="btn danger small" type="button" [disabled]="busy()" (click)="stop()">
                   <mc-icon name="stop" [size]="13" /> {{ 'Stop' | t }}
                 </button>
+                @if (v.leases.length > 1) {
+                  <span class="muted small">{{ 'It stops in every browser.' | t }}</span>
+                }
               } @else if (v.stop) {
                 <button class="btn small" type="button" [disabled]="busy()" (click)="resume()">
                   {{ 'Resume' | t }}
@@ -174,6 +196,9 @@ const REMOTE_EVERY_MS = 5000;
       .pick mc-icon {
         color: var(--muted);
       }
+      .group + .group {
+        margin-top: 0.9rem;
+      }
       .sw {
         width: 0.7rem;
         height: 0.7rem;
@@ -216,6 +241,11 @@ const REMOTE_EVERY_MS = 5000;
       .badge {
         margin-left: 0.35rem;
         font-weight: 400;
+      }
+      .badge.priv {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.2rem;
       }
       .acts {
         display: flex;
@@ -262,9 +292,24 @@ export class SessionBrowserComponent {
     if (!b) return '';
     if (b.stoppedUntil)
       return tr('Its browser use is stopped in {browser}', { browser: b.browser });
-    return b.connected
+    // The browser it works in now first (whether it is connected), then the others.
+    const where = b.connected
       ? tr('Browser tabs in {browser}', { browser: b.browser })
       : tr('Browser tabs in {browser} (not connected)', { browser: b.browser });
+    const parts = [[where, ...(b.others ?? [])].join(', ')];
+    if (b.privateTabs)
+      parts.push(
+        b.privateTabs === 1
+          ? tr('1 in a private window')
+          : tr('{n} in private windows', { n: b.privateTabs }),
+      );
+    return parts.join(' · ');
+  });
+
+  /** Its tabs by browser, the one it works in now first. */
+  protected readonly groups = computed(() => {
+    const v = this.view();
+    return v ? tabsByBrowser(v) : [];
   });
 
   constructor() {

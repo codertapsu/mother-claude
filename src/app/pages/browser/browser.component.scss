@@ -82,6 +82,14 @@ h2 {
   background: var(--faint);
 }
 
+/* A session's tab group in each browser it works in. */
+.swatches {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  flex: 0 0 auto;
+}
+
 .swatch[data-color='blue'] {
   background: #1a73e8;
 }

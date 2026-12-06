@@ -361,15 +361,20 @@ export interface SessionPaused {
 
 /** A session's browser use (`claude/model.rs` `SessionBrowser`). */
 export interface SessionBrowser {
-  /** The tabs of its group the desktop knows a page of. */
+  /** The tabs of its groups the desktop knows a page of, in every browser. */
   tabs: number;
-  /** The browser's name. */
+  /** The name of the browser it works in now. */
   browser: string;
   /** Its tab group's colour (Chrome's names); absent while stopped. */
   color?: string;
   connected: boolean;
   /** Stopped by the user: its browser actions are refused until then (ms). */
   stoppedUntil?: number;
+  /** The other browsers it has tabs in, by name (`browser` is the one its
+   * commands without a tab go to). */
+  others?: string[];
+  /** How many of its tabs are in private (incognito, InPrivate) windows. */
+  privateTabs?: number;
 }
 
 /** The computer a session lives on, as the computer that sent the summary

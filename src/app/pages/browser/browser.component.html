@@ -47,6 +47,9 @@
                 {{ 'extension {version}' | t: { version: b.extensionVersion || '?' } }} ·
                 @if (b.connected) {
                   {{ 'connected' | t }}
+                  @if (privateWindows(b)) {
+                    · {{ 'private windows allowed' | t }}
+                  }
                 } @else if (b.lastSeenAt) {
                   {{ 'last seen' | t }} <mc-time [ms]="b.lastSeenAt" />
                 } @else {
@@ -157,25 +160,32 @@
     <h2>{{ 'Sessions using the browser' | t }}</h2>
     @if (d.leases.length || stops().length) {
       <div class="card list">
-        @for (l of d.leases; track l.id) {
+        @for (u of using(); track u.session) {
           <div class="list-row lease">
-            <span class="swatch" [attr.data-color]="l.color" aria-hidden="true"></span>
+            <span class="swatches" aria-hidden="true">
+              @for (l of u.leases; track l.id) {
+                <span class="swatch" [attr.data-color]="l.color"></span>
+              }
+            </span>
             <span class="grow">
-              <a [routerLink]="['/session', l.session]">{{ sessionLabel(l.session) }}</a>
-              <span class="muted small block">
-                @if (l.connected) {
-                  {{ 'in {browser}' | t: { browser: browserName(l.browser) } }}
-                } @else {
-                  {{ 'in {browser} (not connected)' | t: { browser: browserName(l.browser) } }}
-                }
-                · {{ 'last action' | t }} <mc-time [ms]="l.lastUsed" />
-              </span>
+              <a [routerLink]="['/session', u.session]">{{ sessionLabel(u.session) }}</a>
+              @for (l of u.leases; track l.id) {
+                <span class="muted small block">
+                  @if (l.connected) {
+                    {{ 'in {browser}' | t: { browser: browserName(l.browser) } }}
+                  } @else {
+                    {{ 'in {browser} (not connected)' | t: { browser: browserName(l.browser) } }}
+                  }
+                  · {{ 'last action' | t }} <mc-time [ms]="l.lastUsed" />
+                </span>
+              }
             </span>
             <button
               class="btn danger small"
               type="button"
-              [disabled]="isBusy('stop:' + l.session)"
-              (click)="stop(l.session)"
+              [disabled]="isBusy('stop:' + u.session)"
+              [title]="u.leases.length > 1 ? ('It stops in every browser.' | t) : ('Stop' | t)"
+              (click)="stop(u.session)"
             >
               <mc-icon name="stop" [size]="13" /> {{ 'Stop' | t }}
             </button>

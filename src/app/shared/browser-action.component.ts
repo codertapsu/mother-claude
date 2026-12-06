@@ -28,7 +28,8 @@ const VERBS: Record<string, string> = {
  * What a browser approval would do (the pending card's body for items whose
  * source is `browser`): the action, the page, the element, what would be
  * typed (never into a secret field: those are refused), the script, the
- * files. Read tolerantly from the item's `input`.
+ * files, the browser (and whether the tab is in a private window). Read
+ * tolerantly from the item's `input`.
  */
 @Component({
   selector: 'mc-browser-action',
@@ -96,9 +97,16 @@ const VERBS: Record<string, string> = {
             </ul>
           </dd>
         }
-        @if (v.browser) {
+        @if (v.browser || v.private) {
           <dt>{{ 'Browser' | t }}</dt>
-          <dd>{{ v.browser }}</dd>
+          <dd>
+            {{ v.browser }}
+            @if (v.private) {
+              <span class="priv">
+                <mc-icon name="eyeOff" [size]="13" /> {{ 'private window' | t }}</span
+              >
+            }
+          </dd>
         }
       </dl>
       @if (v.expression) {
@@ -126,6 +134,12 @@ const VERBS: Record<string, string> = {
       .fields {
         margin: 0;
         padding-left: 1rem;
+      }
+      .priv {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.2rem;
+        margin-left: 0.3rem;
       }
       .script {
         white-space: pre-wrap;
