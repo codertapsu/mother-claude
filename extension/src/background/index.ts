@@ -2,7 +2,7 @@
 // the top level (that is what lets an event wake a stopped MV3 worker); the
 // work behind them waits for the stored state to load.
 
-import { messageOf } from '../shared/errors.ts';
+import { CommandError, messageOf } from '../shared/errors.ts';
 import type {
   IncomingFrame,
   LeaseCloseFrame,
@@ -166,12 +166,18 @@ async function applyState(s: StateFrame): Promise<void> {
 async function openLease(f: LeaseOpenFrame): Promise<void> {
   try {
     const groupId = await leases.open(f);
-    conn.send({ type: 'lease.opened', id: f.id, lease: f.lease, groupId });
+    // No group yet for a private window: its first page makes it.
+    conn.send({
+      type: 'lease.opened',
+      id: f.id,
+      lease: f.lease,
+      ...(groupId !== null ? { groupId } : {}),
+    });
   } catch (e) {
     conn.send({
       type: 'error',
       id: f.id,
-      code: 'internal',
+      code: e instanceof CommandError ? e.code : 'internal',
       message: `cannot open the tab group: ${messageOf(e)}`,
     });
   }
@@ -498,10 +504,8 @@ async function handleUi(req: UiRequest): Promise<UiResponse> {
       const rec = leases.get(req.lease);
       if (!rec) return fail('no_lease', 'That session no longer works in this browser.');
       try {
-        if (rec.groupId !== null)
-          await chrome.tabs.group({ groupId: rec.groupId, tabIds: [req.tabId] });
-        else return fail('no_group', 'The session has no tab group right now.');
-        leases.noteTab(req.tabId, rec.groupId);
+        // Into the session's group in this tab's own window (a new one there if none).
+        await leases.addTab(rec, req.tabId);
         uiChanged();
         return { ok: true };
       } catch (e) {
@@ -600,6 +604,7 @@ function tabEvent(
     url,
     title: tab.title ?? '',
     status,
+    private: !!tab.incognito,
   });
 }
 
@@ -642,7 +647,9 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   });
 });
 
-chrome.tabs.onRemoved.addListener((tabId) => {
+chrome.tabs.onRemoved.addListener((tabId, info) => {
+  // Its window is closing: the groups there go with it, which is no Stop.
+  if (info.isWindowClosing) leases.noteWindowClosing(info.windowId);
   void ready.then(async () => {
     const rec = leases.leaseOfClosedTab(tabId);
     if (rec && rec.placeholderTabId !== tabId)
@@ -669,7 +676,11 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 });
 
 chrome.tabGroups.onRemoved.addListener((group) => {
-  void ready.then(() => leases.onGroupRemoved(group.id));
+  void ready.then(() => leases.onGroupRemoved(group));
+});
+
+chrome.windows.onRemoved.addListener((windowId) => {
+  leases.noteWindowClosing(windowId);
 });
 
 chrome.permissions.onAdded.addListener(() => void ready.then(permissionsChanged));

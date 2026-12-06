@@ -166,6 +166,21 @@ export async function fileSchemeAccess(): Promise<boolean> {
   }
 }
 
+/**
+ * The browser's "Allow in Incognito" (Chrome) / "Allow in InPrivate" (Edge)
+ * for this extension (chrome://extensions → Details). Without it the
+ * extension never sees a private window, so it cannot open a tab there or
+ * act in one. Chrome reloads the extension when the switch changes, so the
+ * hello after that says the new state.
+ */
+export async function privateAllowed(): Promise<boolean> {
+  try {
+    return await chrome.extension.isAllowedIncognitoAccess();
+  } catch {
+    return false;
+  }
+}
+
 export async function capabilities(): Promise<Record<string, boolean>> {
   return {
     debugger: (await hasPermission('debugger')) && typeof chrome.debugger !== 'undefined',
@@ -177,5 +192,9 @@ export async function capabilities(): Promise<Record<string, boolean>> {
     // 0.1.5: `upload` with `paths`.
     uploadPaths: true,
     fileAccess: await fileSchemeAccess(),
+    // 0.1.6: a lease spans windows (a group in each), `private` on
+    // `lease.open` and `tabs.open`.
+    windows: true,
+    privateWindows: await privateAllowed(),
   };
 }

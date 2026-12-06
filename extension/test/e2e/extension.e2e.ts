@@ -171,7 +171,8 @@ describe(
         behavior: 'allow',
         downloadPath: downloads,
       });
-      extensionId = await browser.loadExtension(BUILD);
+      // Allowed in private windows, as a user who turned on "Allow in Incognito".
+      extensionId = await browser.loadExtension(BUILD, { incognito: true });
       await connectWorker();
       await sw(
         `chrome.storage.local.set({ config: { host: '127.0.0.1', port: ${desktop.port}, browserName: 'E2E Chrome' } })`,
@@ -253,6 +254,8 @@ describe(
       assert.equal(caps['sidePanel'], true);
       assert.equal(caps['uploadPaths'], true);
       assert.equal(caps['fileAccess'], true, 'file access on (the launch switch)');
+      assert.equal(caps['windows'], true, 'a lease spans windows (0.1.6)');
+      assert.equal(caps['privateWindows'], true, 'allowed in incognito (the load option)');
       assert.ok((hello['granted'] as string[]).includes('debugger'), JSON.stringify(hello));
       assert.ok(desktop.origins.every((o) => o === `chrome-extension://${EXPECTED_ID}`));
       const status = await ui(options.sessionId, { op: 'status' });
@@ -1271,6 +1274,114 @@ describe(
         fails(await cmd('tabs.list', {}, { lease }), 'no_lease', 'the closed lease');
         if (!closeTabs) await sw(`chrome.tabs.remove(${tab})`);
       }
+    });
+
+    it('works in several windows, a private one too, and a closed window is no Stop', async () => {
+      const lease = 'l_windows';
+      const opened = await desktop.request({
+        type: 'lease.open',
+        lease,
+        session: { id: lease, title: 'Two windows' },
+        color: 'purple',
+      });
+      assert.equal(opened.type, 'lease.opened');
+      const first = opened['groupId'] as number;
+      const c = (action: string, params: Record<string, unknown> = {}, tab?: number) =>
+        cmd(action, params, tab === undefined ? { lease } : { lease, tabId: tab });
+      interface Tab {
+        id: number;
+        windowId: number;
+        groupId: number;
+        incognito: boolean;
+      }
+      const tabOf = (id: number) => sw<Tab>(`chrome.tabs.get(${id})`);
+      const t1 = ok(await c('tabs.open', { url: `${fixtures.base}/spa.html` }), 'open')[
+        'tabId'
+      ] as number;
+      assert.equal((await tabOf(t1)).groupId, first, 'the placeholder’s group');
+
+      // The user's tab in another window joins the lease there: never moved.
+      const other = await sw<{ tab: number; window: number }>(
+        `chrome.windows.create({ url: '${fixtures.base}/form.html', focused: false }).then((w) => ({ tab: w.tabs[0].id, window: w.id }))`,
+      );
+      const panel = await extensionPage('sidepanel.html');
+      const added = await ui(panel.sessionId, { op: 'addToLease', lease, tabId: other.tab });
+      assert.equal(added['ok'], true, JSON.stringify(added));
+      const joined = await tabOf(other.tab);
+      assert.equal(joined.windowId, other.window, 'still in its own window');
+      assert.notEqual(joined.groupId, first);
+      const group = await sw<{ title: string; color: string }>(
+        `chrome.tabGroups.get(${joined.groupId})`,
+      );
+      assert.deepEqual([group.title, group.color], ['Two windows', 'purple']);
+      ok(await c('snapshot', {}, other.tab), 'a command in the other window');
+
+      // A private window: its own group, a page in it, commands there.
+      const priv = ok(
+        await c('tabs.open', { url: `${fixtures.base}/form.html`, private: true }),
+        'open private',
+      );
+      assert.equal(priv['private'], true);
+      const p = await tabOf(priv['tabId'] as number);
+      assert.equal(p.incognito, true);
+      assert.ok(![first, joined.groupId].includes(p.groupId), 'a group of its own');
+      ok(await c('snapshot', {}, p.id), 'a command in the private window');
+      // Unsaid, a new tab is as private as the active one, in the same group.
+      ok(await c('tabs.select', { tabId: p.id }), 'select the private tab');
+      const next = ok(await c('tabs.open', { url: `${fixtures.base}/spa.html` }), 'open next');
+      const n = await tabOf(next['tabId'] as number);
+      assert.deepEqual([n.incognito, n.groupId], [true, p.groupId]);
+      const list = ok(await c('tabs.list'), 'list')['tabs'] as {
+        tabId: number;
+        private: boolean;
+        windowId: number;
+      }[];
+      assert.equal(list.length, 4);
+      assert.equal(list.filter((t) => t.private).length, 2);
+      assert.equal(new Set(list.map((t) => t.windowId)).size, 3);
+
+      // Closing the private window, then the other one, is no Stop.
+      for (const w of [p.windowId, other.window]) {
+        const since = Date.now();
+        await sw(`chrome.windows.remove(${w})`);
+        await desktop.event('tab.closed', () => true, 5000, since);
+        const revoked = await desktop
+          .event('lease.revoked', (f) => f['lease'] === lease, 1500, since)
+          .catch(() => null);
+        assert.equal(revoked, null, 'no Stop');
+      }
+      const left = ok(await c('tabs.list'), 'list after')['tabs'] as { tabId: number }[];
+      assert.deepEqual(
+        left.map((t) => t.tabId),
+        [t1],
+      );
+      assert.equal(
+        (await desktop.request({ type: 'lease.close', lease, closeTabs: true })).type,
+        'ok',
+      );
+
+      // A lease opened for a private window: no placeholder, its first page there.
+      const fresh = await desktop.request({
+        type: 'lease.open',
+        lease: 'l_private',
+        session: { id: 'l_private', title: 'Private' },
+        color: 'cyan',
+        private: true,
+      });
+      assert.equal(fresh.type, 'lease.opened');
+      assert.equal(fresh['groupId'], undefined, 'no group yet');
+      const page = ok(
+        await cmd('tabs.open', { url: `${fixtures.base}/spa.html` }, { lease: 'l_private' }),
+        'first page',
+      );
+      assert.equal((await tabOf(page['tabId'] as number)).incognito, true);
+      const done = await desktop.request({
+        type: 'lease.close',
+        lease: 'l_private',
+        closeTabs: true,
+      });
+      assert.equal(done.type, 'ok');
+      await browser.send('Target.closeTarget', { targetId: panel.targetId });
     });
 
     it('revokes the lease when the user closes its group', async () => {

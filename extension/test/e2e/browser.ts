@@ -141,8 +141,12 @@ export class Browser {
     return () => this.listeners.delete(listener);
   }
 
-  async loadExtension(path: string): Promise<string> {
-    const r = await this.send<{ id: string }>('Extensions.loadUnpacked', { path });
+  /** `incognito`: as "Allow in Incognito" turned on (Chrome 136+ takes it at load). */
+  async loadExtension(path: string, opts: { incognito?: boolean } = {}): Promise<string> {
+    const r = await this.send<{ id: string }>('Extensions.loadUnpacked', {
+      path,
+      ...(opts.incognito ? { enableInIncognito: true } : {}),
+    });
     return r.id;
   }
 

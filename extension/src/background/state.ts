@@ -32,12 +32,21 @@ export interface Auth {
   pairedAt: number;
 }
 
+/** One of a lease's tab groups: one per window the session works in. */
+export interface LeaseGroup {
+  groupId: number;
+  /** In a private (incognito, InPrivate) window. */
+  private: boolean;
+}
+
 export interface LeaseRecord {
   lease: string;
   session: SessionRef;
   color: TabGroupColor;
-  groupId: number | null;
-  windowId: number | null;
+  /** Its groups, the first one made first (the one `lease.opened` named). */
+  groups: LeaseGroup[];
+  /** Opened for a private window (`lease.open` with `private`): its first page goes there. */
+  startsPrivate?: boolean;
   /** The "waiting for its first page" tab that holds an empty group open. */
   placeholderTabId: number | null;
   /** Where commands without a tabId run. */
@@ -81,6 +90,19 @@ export interface SessionData {
    * (`freshBrowser`), and the desktop ends the leases from before.
    */
   freshBrowser: boolean;
+}
+
+/** A record saved by 0.1.5 (one `groupId`) gets the groups list. */
+export function normalizeLease(rec: LeaseRecord): void {
+  const old = rec as LeaseRecord & { groupId?: number | null };
+  if (!Array.isArray(rec.groups)) {
+    rec.groups =
+      typeof old.groupId === 'number' && old.groupId >= 0
+        ? [{ groupId: old.groupId, private: false }]
+        : [];
+  }
+  delete old.groupId;
+  delete (rec as { windowId?: unknown }).windowId;
 }
 
 export function normalizeHost(raw: string): string | null {
@@ -138,6 +160,7 @@ export class Store {
       const saved = s['mc'] as Partial<SessionData> | undefined;
       if (saved) {
         this.session = { ...emptySession(), ...saved };
+        for (const rec of Object.values(this.session.leases)) normalizeLease(rec);
       } else {
         // Empty: the browser started, or the extension was reloaded. Kept at
         // once, so a worker restart before the desktop answers still knows.

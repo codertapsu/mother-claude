@@ -213,11 +213,11 @@ export class Router {
     } catch {
       throw new CommandError('no_tab', `tab ${tabId} is gone`);
     }
-    const inLease = rec.groupId !== null && tab.groupId === rec.groupId;
+    const inLease = this.d.leases.hasGroup(rec, tab.groupId);
     const shared = this.d.store.session.shared;
     const isShared = !!shared && shared.tabId === tabId && shared.origin === originOf(tab.url);
     if (!inLease && !isShared) {
-      throw new CommandError('no_tab', `tab ${tabId} is not in this session's tab group`);
+      throw new CommandError('no_tab', `tab ${tabId} is not in this session's tab groups`);
     }
     const action = frame.action;
     const url = tab.url ?? tab.pendingUrl;

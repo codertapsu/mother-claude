@@ -63,7 +63,7 @@ src/background/          the service worker
   connection.ts          the WebSocket: pair, hello, ping every 20 s, reconnect 1 → 30 s with jitter
   router.ts              one command at a time per tab, the deadline rule, lease/site/dialog checks, Stop
   commands.ts            each action
-  leases.ts              lease ⇄ tab group, the placeholder, re-attaching after a restart
+  leases.ts              lease ⇄ its tab groups (one per window, private ones too), the placeholder, re-attaching after a restart
   page.ts                injecting and calling the content script; the page hook
   debugger.ts            chrome.debugger: trusted input, screenshots, console, dialogs, network idle
   state.ts               what survives a worker restart (storage.local / storage.session)
@@ -94,11 +94,12 @@ Notes for changing it:
 
 ## Tests
 
-`npm run ext:test` runs the unit tests (75, about 2 seconds): snapshot
+`npm run ext:test` runs the unit tests (94, about 2 seconds): snapshot
 format and the protocol's own example, accessible names, roles, refs,
 redaction, Markdown/text/HTML reading, find, the actions (including a
 React-style value tracker), the codec, site modes (wildcards, sensitive sites),
-the queue and deadline, backoff and keys. happy-dom has no layout, so nothing
+the queue and deadline, backoff and keys, and which of a lease's groups a
+new tab joins (`shared/windows.ts`). happy-dom has no layout, so nothing
 there depends on boxes.
 
 `npm run ext:e2e` builds `dist-extension/chrome-e2e/` and drives it in the
@@ -129,9 +130,11 @@ installed Google Chrome:
   command round trips (p50/p95), the deadline and Stop timings.
 
 `MC_E2E_BROWSER=/path/to/binary` runs it against another Chromium (Brave,
-Edge, Chrome for Testing); `MC_E2E_HEADFUL=1` shows the window. All 37 tests
-pass on macOS in Google Chrome 156.0.8078.80 and in Brave 1.99.55 (Chromium
-157); Edge has not been run.
+Edge, Chrome for Testing); `MC_E2E_HEADFUL=1` shows the window. All 47 tests
+pass on macOS in Google Chrome 158 (the first 37 also in Chrome 156.0.8078.80
+and in Brave 1.99.55, Chromium 157); Edge has not been run. The extension is
+loaded with `enableInIncognito` (_Allow in Incognito_ on), so the suite can
+open incognito windows.
 
 The side panel's **Work here with a session** lists the Claude Code sessions
 running on the computer (`sessions`), connects one to the tab you are on
@@ -188,6 +191,19 @@ message}` when the action opened a JavaScript dialog (answer it with
   `dialog`); `newTab: {tabId, url}` when a link meant for a new tab was opened
   in the lease (a scripted click cannot open one: the popup blocker drops it).
 - `scroll` answers `atEnd`; `select` answers `selected`; `upload` answers `files`.
+- _(0.1.6)_ Windows and private windows: `hello.capabilities` carries
+  `windows: true` and `privateWindows` (`chrome.extension.isAllowedIncognitoAccess()`,
+  the user's _Allow in Incognito_ / _Allow in InPrivate_; the manifest's
+  `"incognito": "spanning"` keeps one worker for both). A lease keeps a group
+  per window (`LeaseRecord.groups`); a new tab joins the group of its opener's
+  or the active tab's window of the kind asked (`private` on `lease.open` and
+  `tabs.open`, else the active tab's kind), never moving a tab between
+  windows. A private window's first group starts with the session's page, not
+  the placeholder (Chrome shows an extension page asked for in an incognito
+  window in a normal one). `tabs.list` answers `private` and `windowId`,
+  `tab.updated` carries `private`; a group gone with its window, removed by
+  the extension or one of several is no Stop (docs/BROWSER-PROTOCOL.md,
+  additions 22–26).
 - `eval` needs the `debugger` permission (it runs through `Runtime.evaluate`:
   no `eval()` in extension code, and page CSP does not block it); an exception
   is `internal` with `data.exception`.

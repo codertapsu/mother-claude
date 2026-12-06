@@ -391,6 +391,8 @@ export class Commands {
       title: t.title ?? '',
       active: t.id === active,
       inLease: true,
+      private: !!t.incognito,
+      windowId: t.windowId,
     }));
     const shared = this.d.store.session.shared;
     if (shared && !out.some((o) => o.tabId === shared.tabId)) {
@@ -403,6 +405,8 @@ export class Commands {
             title: t.title ?? '',
             active: false,
             inLease: false,
+            private: !!t.incognito,
+            windowId: t.windowId,
           });
         } else this.d.store.session.shared = null;
       } catch {
@@ -427,11 +431,14 @@ export class Commands {
     const url = checkUrl(str(c.params['url']));
     this.refuseTarget(url);
     const active = c.params['active'] !== false;
-    const tab = await this.d.leases.openTab(c.rec, url, active);
+    const priv = c.params['private'];
+    const tab = await this.d.leases.openTab(c.rec, url, active, {
+      ...(typeof priv === 'boolean' ? { private: priv } : {}),
+    });
     if (tab.id === undefined) throw new CommandError('internal', 'the new tab has no id');
     if (url !== 'about:blank') await this.waitForLoad(tab.id, c, 'load', true);
     const info = await this.pageInfo(tab.id);
-    return { tabId: tab.id, url: info.url || url, title: info.title };
+    return { tabId: tab.id, url: info.url || url, title: info.title, private: !!tab.incognito };
   }
 
   private async tabsSelect(c: Cmd): Promise<Data> {
@@ -658,7 +665,8 @@ export class Commands {
     if (modeFor(openUrl, siteModes, settings) === 'off') {
       return { ...result, newTab: { url: openUrl, refused: 'site_off' } };
     }
-    const tab = await this.d.leases.openTab(c.rec, openUrl, true);
+    // In the window of the tab the link was in (a private one stays private).
+    const tab = await this.d.leases.openTab(c.rec, openUrl, true, c.tab ? { near: c.tab } : {});
     return { ...result, newTab: { tabId: tab.id, url: openUrl } };
   }
 

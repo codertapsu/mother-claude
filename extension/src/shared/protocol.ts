@@ -36,6 +36,9 @@ export const ERROR_CODES = [
   // `upload` by path (0.1.5): Chrome's "Allow access to file URLs" is off for
   // the extension, so it cannot hand a page a file from the disk.
   'file_access_off',
+  // A private window (0.1.6): the browser's "Allow in Incognito" / "Allow in
+  // InPrivate" is off for the extension, so it never sees private windows.
+  'private_not_allowed',
 ] as const;
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
@@ -139,6 +142,8 @@ export interface LeaseOpenFrame {
   lease: string;
   session: SessionRef;
   color?: string;
+  /** Optional addition (0.1.6): make the lease's first group in a private window. */
+  private?: boolean;
 }
 export interface LeaseCloseFrame {
   type: 'lease.close';
@@ -358,6 +363,7 @@ export function decodeIncoming(text: string): Decoded {
       };
       const color = str(raw['color']);
       if (color) frame.color = color;
+      if (raw['private'] === true) frame.private = true;
       return { ok: true, frame };
     }
     case 'lease.close': {
