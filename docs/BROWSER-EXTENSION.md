@@ -10,6 +10,7 @@ way, and it does nothing on a site until you let it.
 - [Pair it with Mother Claude](#pair-it-with-mother-claude)
 - [Work on a page with a session you already have](#work-on-a-page-with-a-session-you-already-have)
 - [What you see while a session works](#what-you-see-while-a-session-works)
+- [Several windows, private windows, several browsers](#several-windows-private-windows-several-browsers)
 - [Stop](#stop)
 - [Site modes: off, read, act](#site-modes-off-read-act)
 - [Permissions, and why each is asked](#permissions-and-why-each-is-asked)
@@ -40,7 +41,7 @@ The browser may remind you now and then that a developer-mode extension is
 installed. That is expected for side-loaded extensions.
 
 Each browser is paired separately: install it in Edge and in Chrome, and both
-show up in Mother Claude.
+show up in Mother Claude. A session can then work in both at once.
 
 ## Pair it with Mother Claude
 
@@ -77,7 +78,8 @@ started.
 5. Write what it should do (for example "compare the three plans on this
    page"), and press **Connect and send**.
 
-The tab moves into the session's tab group, and the session gets your words
+The tab joins the session's tab group in the tab's own window (a private
+window too, when the extension is allowed there), and the session gets your words
 the way Mother Claude reaches it: at once for a session Mother Claude
 started; for one in VS Code or a terminal, through the Mother Claude plugin,
 when it is idle or at its next step. Later, its card under **Sessions in this
@@ -128,15 +130,51 @@ The toolbar button shows a number: how many sessions work here, or — in
 orange — how many approvals wait for you. A grey **!** means the extension is
 paired but cannot reach Mother Claude.
 
+## Several windows, private windows, several browsers
+
+*(0.1.6)* A session's tabs can be in several windows: it has a group in each
+window it works in, all with its name and colour. The extension never moves
+a tab from one window to another. A tab the session opens joins its group
+in the window of the tab it works in; when it has no group in a window of
+that kind (private or not), a new group starts in the window of that kind
+you used last, or in a new window if there is none.
+
+**Private windows** (Chrome's Incognito, Edge's InPrivate, Brave's private
+windows) keep their own cookies, apart from your normal windows: a session
+opens one when it needs a clean, signed-out browser. The extension works in
+them only if you let it:
+
+1. Open `chrome://extensions` (Edge: `edge://extensions`).
+2. Mother Claude → **Details**.
+3. Turn on **Allow in Incognito** (Edge: **Allow in InPrivate**).
+
+The browser restarts the extension when you change it; Mother Claude's
+Browser page then says *private windows allowed* next to this browser.
+Until then a session that asks for a private window is told how to turn it
+on, and nothing opens. A private window's tab shows *private window* in
+Mother Claude, on approval cards too. The extension's first page in a
+private window is the session's tab itself (the browser does not show the
+extension's own pages there).
+
+**Closing a window** ends only that window's group: the session's tabs in
+other windows (and other browsers) stay, and it is not a Stop.
+
+**Several browsers.** Pair the extension in each browser (Chrome and Edge,
+say) and a session can work in all of them at once, each with its own
+group; it names a browser when it opens a tab there. Its Stop stops it in
+every browser.
+
 ## Stop
 
 **Stop** in the side panel ends what the session is doing in the browser at
-once: the command it is running fails right away, and its next commands are
-refused for a minute. Its tabs stay as they are; nothing is closed. **Resume**
-(the same button, a second after Stop) lets it continue before the minute is
-up; Mother Claude lifts its own stop too, and says so on the desktop.
+once — in every browser it works in: the command it is running fails right
+away, and its next commands are refused for a minute. Its tabs stay as they
+are; nothing is closed. **Resume** (the same button, a second after Stop)
+lets it continue before the minute is up; Mother Claude lifts its own stop
+too, and says so on the desktop.
 
-Closing a session's tab group (or its last tab) does the same as Stop.
+Ungrouping a session's last tab group (or closing all its tabs) does the
+same as Stop. Closing its window does not (above).
 
 ## Site modes: off, read, act
 
@@ -174,7 +212,7 @@ Always granted (asked at install):
 | ---------- | -------------------------------------------------------------------------- |
 | Storage    | Keeps the pairing, the app's address and the sessions' tab groups.         |
 | Tabs       | Sees the sessions' tabs (their address and title) and opens tabs for them. |
-| Tab groups | One group per session, named and colored.                                  |
+| Tab groups | One group per session in each window, named and colored.                  |
 | Scripting  | Reads and acts in pages of the sites you allowed.                          |
 | Active tab | Lets you share the tab you clicked the button on.                          |
 | Side panel | The panel with Stop, approvals and site modes.                             |
@@ -258,6 +296,8 @@ working.
 - **"Another connection of this browser took over"**: the extension runs twice
   with the same pairing (two profiles copied from one?). Press **Reconnect now**
   on the options page in the one you want.
+- **A session says it may not open private windows**: turn on **Allow in
+  Incognito** (Edge: **Allow in InPrivate**) for the extension (above).
 
 Other browsers: Firefox has a separate build that has not been tested yet and
 lacks the debugger features; Safari is not supported. Mobile browsers cannot

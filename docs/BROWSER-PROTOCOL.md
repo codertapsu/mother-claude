@@ -111,35 +111,47 @@ the desktop.
 ### Leases: which session acts in which tabs
 
 A **lease** is one Claude Code session's right to act in the browser. Each
-lease owns one tab group (colored, titled after the session). A session acts
-only in tabs of its lease; a tab the user adds to the group joins the lease.
+lease owns a tab group (colored, titled after the session) — *(0.1.6)* one
+in each window it uses, private windows included; a tab never moves between
+windows. A session acts only in tabs of its lease; a tab the user adds to
+one of its groups joins the lease. A session may hold a lease in each
+paired browser at once (one per browser).
 
 | Direction | Frame | Meaning |
 |---|---|---|
-| app → ext | `{"type":"lease.open","id":"…","lease":"l_…","session":{"id":"<uuid>","title":"Frontend · my-app"},"color":"blue"}` | Create the tab group (empty until a command opens a tab). Reply `{"type":"lease.opened","id":"…","lease":"l_…","groupId":123}`. |
-| app → ext | `{"type":"lease.close","id":"…","lease":"l_…","closeTabs":false}` | End it: ungroup (or close) its tabs, detach the debugger. Reply `ok`. |
-| ext → app | `{"type":"event","event":"lease.revoked","lease":"l_…","by":"user"}` | The user pressed Stop or closed the group: the desktop fails in-flight commands with `stopped` and refuses new ones for 60 s unless the user resumes. |
+| app → ext | `{"type":"lease.open","id":"…","lease":"l_…","session":{"id":"<uuid>","title":"Frontend · my-app"},"color":"blue","private"?:true}` | Create the tab group (empty until a command opens a tab). Reply `{"type":"lease.opened","id":"…","lease":"l_…","groupId":123}`. *(0.1.6)* With `private: true` its first group goes in a private window, made with the first tab (`groupId` then absent: an extension page cannot be a private window's placeholder); refused `private_not_allowed` where the user did not allow the extension in private windows. |
+| app → ext | `{"type":"lease.close","id":"…","lease":"l_…","closeTabs":false}` | End it: ungroup (or close) its tabs in every window, detach the debugger. Reply `ok`. |
+| ext → app | `{"type":"event","event":"lease.revoked","lease":"l_…","by":"user"}` | The user pressed Stop or closed the group (*(0.1.6)* its last one, not by closing its window): the desktop fails in-flight commands with `stopped` and refuses new ones for 60 s unless the user resumes. |
 
 How the desktop uses leases *(added detail)*: it opens one on a session's
 first command (and waits 10 s for `lease.opened`; an `error` reply fails
-that command), in the pinned browser or else the one the extension used most
-recently, colours chosen so the leases of one browser differ. A lease stays
-however long its session goes without a command, ended sessions' too (a
-session continued later keeps its tabs). The desktop sends `lease.close`
-(`closeTabs: false`) when the user stops the session from the desktop,
-connects it in another browser, or removes the browser; the reply is not
-awaited for long. A `hello` with `freshBrowser: true` ends that browser's
-leases from before, with no `lease.close` (the browser that held them is
-gone), so the `state` that follows names none of them. A command whose
-lease's browser is not connected waits up to 10 s for it to come back
-before the session gets a new lease elsewhere. On `lease.revoked`
-the desktop fails that lease's in-flight requests itself (a `result` with
-`error.code` `stopped`: the extension needn't answer them any more), refuses
+that command), in the browser the session named, else the pinned one, else
+the one the extension used most recently, colours chosen so the leases of
+one browser differ. A session's **current** lease — the one it opened,
+selected or was given a tab in last — gets its commands that name no tab;
+a command naming a tab goes to that tab's lease. Tab ids are the session's
+own: the browser's id unless another of its browsers' tabs has that number
+already, else a fresh one from 100000 up; the desktop puts the browser's own
+id back on every frame, so the extension only ever sees its own. A lease
+stays however long its session goes without a command, ended sessions' too
+(a session continued later keeps its tabs). The desktop sends `lease.close`
+(`closeTabs: false`) when the user stops the session (to every browser it
+works in, but the one whose `lease.revoked` started it) or removes the
+browser; the reply is not awaited for long. A `hello` with `freshBrowser:
+true` ends that browser's leases from before, with no `lease.close` (the
+browser that held them is gone), so the `state` that follows names none of
+them; the session's leases in other browsers stay. A command whose lease's
+browser is not connected waits up to 10 s for it to come back; then a
+command that names no tab or browser goes on in the session's lease in
+another connected browser (or a new one), and one that does fails
+`unavailable`. On `lease.revoked` the desktop fails the session's in-flight
+requests itself (a `result` with `error.code` `stopped`: the extension
+needn't answer them any more), closes its leases in other browsers, refuses
 the session's commands for 60 s unless the user resumes it on the desktop,
-withdraws the session's approvals, and asks the user's approval for any other
-session's action in that browser during that minute. The user resumes it on
-the desktop, or *(added)* in the side panel: the extension then sends the
-event `lease.resumed` (below).
+withdraws the session's approvals, and asks the user's approval for any
+other session's action in those browsers during that minute. The user
+resumes it on the desktop, or *(added)* in the side panel: the extension
+then sends the event `lease.resumed` (below).
 
 ### Commands
 
@@ -204,8 +216,8 @@ What the desktop does around commands *(added detail)*:
 
 | `action` | `params` | `data` on success |
 |---|---|---|
-| `tabs.list` | — | `{"tabs":[{"tabId","url","title","active","inLease"}]}` (lease tabs, plus the active tab when the user granted it) |
-| `tabs.open` | `{"url"?,"active"?:true}` | `{"tabId","url","title"}` (opened in the lease's group) |
+| `tabs.list` | — | `{"tabs":[{"tabId","url","title","active","inLease","private","windowId"}]}` (lease tabs, plus the active tab when the user granted it; `private`, `windowId` *(0.1.6)*) |
+| `tabs.open` | `{"url"?,"active"?:true,"private"?:bool}` | `{"tabId","url","title","private"}` (opened in the lease's group; *(0.1.6)* in a private window's with `private: true`, a normal window's with `false`, else the kind of window its active tab is in) |
 | `tabs.select` / `tabs.close` | `{"tabId"}` | `{}` |
 | `navigate` | `{"url","waitUntil"?:"load"\|"domcontentloaded"\|"networkidle"}` | `{"url","title","status"?}` |
 | `back` / `forward` / `reload` | — | `{"url","title"}` |
@@ -266,7 +278,7 @@ iframes appear as one line; `[ref=…]` only on elements a user could act on.
 
 | `event` | Fields | Meaning |
 |---|---|---|
-| `tab.updated` | `tabId, lease?, url, title, status` | A lease tab navigated or finished loading |
+| `tab.updated` | `tabId, lease?, url, title, status, private?` | A lease tab navigated or finished loading (`private` *(0.1.6)*: it is in a private window) |
 | `tab.closed` | `tabId, lease?` | A lease tab closed |
 | `dialog.opened` | `tabId, lease?, kind: alert\|confirm\|prompt\|beforeunload, message` | A JavaScript dialog blocks the tab until `dialog` (the desktop tells the model, `message` redacted and cut at 300 characters) |
 | `download.started` | `tabId?, lease?, url, filename` | A download began in a lease tab |
@@ -384,10 +396,14 @@ Connecting a session from the side panel (both sides):
     most).
 17. ext → app `{"type":"session.connect","id","session","tab":{"tabId","url"}}`
     → the desktop sends `lease.open` for that session (or keeps its lease
-    here; one in another browser closes), then `ok` with `data: {lease,
-    title, color, hasTools}`. The extension then moves the tab into the
-    lease's group as its active tab and closes an untouched placeholder.
-    Errors: `invalid`, `not_found` (not running), `unavailable` (no group).
+    here) and makes it the session's current one, then `ok` with `data:
+    {lease, title, color, hasTools}`. The extension then moves the tab into
+    the lease's group as its active tab and closes an untouched
+    placeholder. *(0.1.6)* The tab joins the lease's group in its own
+    window (a new group there if it has none, a private window's too), and
+    the session's leases in other browsers stay (a desktop before that
+    closed one in another browser). Errors: `invalid`, `not_found` (not
+    running), `unavailable` (no group).
 18. ext → app `{"type":"session.tell","id","session","message","tab"?:
     {"tabId","url"}}` → `ok` with `data: {delivery: "sent"|"relayed"|
     "queued"}`. The message (at most 4,000 characters) reaches the session
@@ -415,3 +431,27 @@ A closed browser (both sides):
     worker restarts. The extension keeps the flag there until a `welcome`.
     The desktop ends that browser's leases from before (above). A desktop
     that does not know it keeps them until it quits or the user stops them.
+
+Several windows, private windows, several browsers (both sides, extension
+0.1.6):
+
+22. `hello`'s `capabilities` add `windows: true` (a lease spans windows:
+    a group in each) and `privateWindows` (the user allowed the extension
+    in private windows: *Allow in Incognito*, Edge's *Allow in InPrivate*;
+    Chrome reloads the extension when that changes, so the next hello says
+    the new state). The desktop sends `private` to an extension that says
+    both and refuses a private window otherwise (`extension_outdated`,
+    `private_not_allowed`) without sending anything.
+23. `lease.open` may carry `private: true`; `lease.opened` may then come
+    without `groupId` (and `state.leases[].groupId` may be `null`); the
+    extension keeps the groups of a lease itself.
+24. `tabs.open` takes `private` and answers it; `tabs.list` answers
+    `private` and `windowId` for each tab; `tab.updated` may carry
+    `private`. The result error code `private_not_allowed`.
+25. A group that goes because its window closed, because the extension
+    removed it, or while the lease has others, is no Stop: only the user
+    removing the lease's last group sends `lease.revoked`.
+26. A session holds a lease in each browser it works in; the desktop keeps
+    which one is current and the session's tab ids apart across browsers
+    (above). Nothing changes for the extension: it sees one lease of the
+    session and its own tab ids.

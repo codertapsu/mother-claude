@@ -2,10 +2,12 @@
 
 Mother Claude can let Claude Code sessions work in **your own browser** —
 signed in as you, with your cookies and extensions — through the Mother
-Claude browser extension. Every session gets its own tab group, every site
-is off until you open it, the risky steps wait for your approval (on the
-Mac, on a phone you allowed, or in the extension's side panel), and **Stop**
-in the extension ends a session's browsing at once.
+Claude browser extension. Every session gets its own tab group — in as
+many browsers and windows as it works in, private (incognito, InPrivate)
+windows too — every site is off until you open it, the risky steps wait
+for your approval (on the Mac, on a phone you allowed, or in the
+extension's side panel), and **Stop** in the extension ends a session's
+browsing at once, in every browser.
 
 It complements Claude Code's own *Claude in Chrome* (`claude --chrome`): this
 one works for every account kind (token accounts, API keys), for the
@@ -59,8 +61,8 @@ Sessions call the `browser_*` tools of Mother Claude's MCP server (through
 the Mother Claude plugin, or the server Mother Claude gives the sessions it
 starts): `browser_navigate`, `browser_snapshot`, `browser_click`,
 `browser_type`, `browser_fill_form`, `browser_screenshot`, … A session's
-first browser call opens its **lease**: a tab group in your browser, titled
-after the session and coloured. The session acts only in that group's tabs
+first browser call opens its **lease** in a browser: a tab group, titled
+after the session and coloured. The session acts only in its groups' tabs
 (and in the active tab of a window only when you granted the extension that
 tab). The lease stays however long the session goes without a browser
 action — idle, busy with something else, or even ended (continued later, it
@@ -68,8 +70,33 @@ keeps its tabs) — until you disconnect it (Stop, or closing its group),
 close the browser, or quit Mother Claude. If the extension loses its
 connection for a moment, the session waits for it to come back.
 
-With several browsers connected, a session uses the one you used most
-recently, unless you pin one (*Use for new sessions*).
+**Several browsers.** A session can work in several browsers at once —
+Chrome and Edge, say — with a lease in each: `browser_tabs` `open` with
+`browser` (a paired browser's name, a word of it, or its id) opens a tab
+there. With none named, a session's first tab goes to the browser you used
+most recently, unless you pin one (*Use for new sessions*); after that,
+an action without a `tabId` goes to the browser it worked in last (where it
+opened, selected or was given a tab), and one with a `tabId` to that tab's
+browser. Tab ids are the session's own: one number never names tabs in two
+browsers. `browser_tabs` lists the tabs of every browser it works in, each
+with its browser, and the paired browsers (connected, private windows
+allowed, the one it works in now). Within a browser a lease has a group in
+each window it uses; a tab never moves from one window to another. Closing
+a window (or a whole browser) ends only what was there: the session's tabs
+elsewhere stay, and it is no Stop.
+
+**Private windows.** `browser_tabs` `open` with `private: true` opens the
+tab in a private window — Chrome's Incognito, Edge's InPrivate, Brave's
+private window — in the session's group there, with that window's own
+cookies: nothing you are signed in to elsewhere. A tab opened without
+`private` goes to the kind of window the session's active tab is in. The
+extension works in private windows only where you let it: on its details
+page (`chrome://extensions` › Mother Claude › **Details**) turn on **Allow
+in Incognito** (Edge: **Allow in InPrivate**); until then the tool answers
+`private_not_allowed` with those steps, and the browser's row on
+**Browser** says *private windows allowed* once it is on. Sites keep their
+modes there, and an approval card says when its tab is in a private
+window. Needs extension 0.1.6 or later.
 
 **Several sites at once.** A session can keep many tabs in its group — one
 site in each, or several pages of one — and name the tab in any tool
@@ -97,9 +124,10 @@ tools, sessions can too:
 
 The other way round: from the extension's side panel you choose a session
 that is already running and give it the tab you are on (**Work here with a
-session**). The desktop opens that session's lease in this browser — moving
-it from another browser, lifting a Stop of it — and the extension moves your
-tab into its group, as its active tab. What you write then reaches the
+session**). The desktop opens that session's lease in this browser (its
+leases in other browsers stay; this one becomes where its actions without a
+`tabId` go), lifting a Stop of it, and the extension puts your tab into its
+group in that tab's own window — a private one too — as its active tab. What you write then reaches the
 session through whatever reaches it (`routes::control::deliver_message`, as
 the dashboard's composer): an owned session's stream, the hooks relay for a
 foreign one (when it is idle, or at its next step), or its tmux pane. The
@@ -223,28 +251,35 @@ The Stop rule has no grant.
 
 ## 7. Stop
 
-**Stop** in the extension's side panel (or closing the session's tab group)
-ends that session's browsing at once: the action in flight fails, its
-approvals go, and its browser actions are refused for a minute — the model is
-told you stopped it and not to retry on its own. *Resume* on the Browser
-page, or in the side panel, lifts that early (a Resume from the side panel
-shows a notice on the desktop). During that minute any **other** session
-acting in the same browser needs your approval.
+**Stop** in the extension's side panel (or closing the session's last tab
+group: ungrouping it or closing its tabs, not closing its window) ends that
+session's browsing at once, in every browser it works in: the action in
+flight fails, its approvals go, its groups are ungrouped (your tabs stay
+open), and its browser actions are refused for a minute — the model is told
+you stopped it and not to retry on its own. *Resume* on the Browser page,
+or in the side panel, lifts that early (a Resume from the side panel shows
+a notice on the desktop). During that minute any **other** session acting
+in a browser the stopped one worked in needs your approval.
 
-The Browser page has a **Stop** button for each session too, and so has
-the sheet of a session's tabs on its page (below).
+The Browser page has a **Stop** button for each session too (one row per
+session, listing every browser it works in), and so has the sheet of a
+session's tabs on its page (below).
 
 ### Which tabs a session has
 
 A session's page shows, once it used the browser, a chip in its header row:
-its tab group's colour and how many tabs it has (dashed while that browser
-is not connected; *Browser stopped* during a Stop). The session list's
-summaries carry the same (`SessionSummary.browser`, rebuilt with every
-summary). Tapping it opens the tabs (`GET /api/sessions/{id}/browser`,
-`extension::session_view`): each one's title and address — its origin and
-path, never a query string or a fragment, which can carry a token — the
-one it acts in marked, the browser and the last action, with **Stop** (or
-**Resume**) for this computer's sessions. The list reads again on every
+the colour of its tab group in the browser it works in now and how many
+tabs it has in all of them, with an eye when some are in private windows
+(dashed while that browser is not connected; *Browser stopped* during a
+Stop; its tooltip names every browser). The session list's summaries carry
+the same (`SessionSummary.browser`: `browser`, `others`, `tabs`,
+`privateTabs`, rebuilt with every summary). Tapping it opens the tabs by
+browser (`GET /api/sessions/{id}/browser`, `extension::session_view`):
+whether each browser is connected and its last action, then each tab's
+title and address — its origin and path, never a query string or a
+fragment, which can carry a token — *private window* where it is one, the
+one it acts in marked, with **Stop** (or **Resume**) for this computer's
+sessions. The list reads again on every
 browser frame, and a tab that navigates or closes sends one (`tab.updated`,
 `tab.closed`). Another computer's session is read through its proxy with
 the **See** permission it gave this one (`peer_route_grant`), and stopped
@@ -345,5 +380,7 @@ result — so open only the sites you are happy for it to read.
 | *Nobody approved …* (`approval_timeout`) | Answer approvals sooner, or add a grant. |
 | *needs the extension's optional debugger permission* | Press **Grant** next to **Debugger** on the extension's options page. |
 | *Chrome does not let the Mother Claude extension hand files …* (`file_access_off`) | Turn on **Allow access to file URLs** for the extension (chrome://extensions → Mother Claude → Details). |
-| *… needs the Mother Claude extension 0.1.5 or later* (`extension_outdated`) | Update the extension (§1). |
+| *… needs the Mother Claude extension 0.1.5 or later* (`extension_outdated`; 0.1.6 for private windows) | Update the extension (§1). |
+| *… may not open private windows* (`private_not_allowed`) | Turn on **Allow in Incognito** (Edge: **Allow in InPrivate**) for the extension (chrome://extensions → Mother Claude → Details). |
+| *… is not connected right now* (`unavailable`) / *No paired browser is called …* (`invalid`) | Open that browser (the extension reconnects by itself), or name another; `browser_tabs` lists the paired ones. |
 | *Mother Claude could not tell which session is calling* (`no_session`) | The session reaches Mother Claude without its identity; check that the Mother Claude plugin is enabled in it. |

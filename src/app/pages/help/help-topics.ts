@@ -3366,6 +3366,10 @@ const TOPICS: HelpTopicSource[] = [
       'site',
       'side panel',
       'lease',
+      'incognito',
+      'inprivate',
+      'private window',
+      'window',
     ],
     sections: [
       {
@@ -3422,11 +3426,33 @@ const TOPICS: HelpTopicSource[] = [
       {
         heading: 'Tab groups',
         points: [
-          "A session's first browser action opens a coloured tab group named after the session and its project. It works only in that group's tabs.",
+          "A session's first browser action opens a coloured tab group named after the session and its project. It works only in its own groups' tabs: one group in each window it uses.",
           'Drag a tab into the group to give it to the session, or out to take it back.',
           "The side panel's **Sessions in this browser** shows what each one is doing.",
-          "In Mother Claude, a session's page shows a chip with its group's colour and how many tabs it has. Tap it for the tabs: each one's title and address (never its query string), the one it acts in marked, and **Stop**.",
+          "In Mother Claude, a session's page shows a chip with its group's colour and how many tabs it has in every browser. Tap it for the tabs by browser: each one's title and address (never its query string), **private window** where it is one, the one it acts in marked, and **Stop**.",
           'A session stays connected to its tab group until you press **Stop**, close the group, close the browser or quit Mother Claude — however long it goes without a browser action, and even after it ends.',
+        ],
+      },
+      {
+        heading: 'Several browsers and private windows',
+        points: [
+          'Pair the extension in each browser you use, Chrome and Edge for example: a session can then work in all of them at once, with a tab group in each. It names the browser when it opens a tab there.',
+          'Actions that name no tab go to the browser the session worked in last. Its tab numbers never repeat across browsers.',
+          'A session can open a private window (Incognito in Chrome, InPrivate in Edge) when it needs a clean, signed-out browser. Its tabs there show **private window**, and so do approval cards.',
+          'Closing a window, or a whole browser, ends only the tabs that were there: the session keeps its others, and it is not a Stop.',
+          'On the **Browser** page each session is one row listing its browsers, and its **Stop** stops it in all of them.',
+        ],
+      },
+      {
+        heading: 'Let the extension into private windows',
+        steps: [
+          'Open `chrome://extensions` (`edge://extensions` in Edge).',
+          'On **Mother Claude**, press **Details**.',
+          'Turn on **Allow in Incognito** (in Edge, **Allow in InPrivate**).',
+        ],
+        points: [
+          "The browser restarts the extension. The browser's row on the **Browser** page then says **private windows allowed**.",
+          'Until then, a session that asks for a private window is told how to turn it on, and nothing opens. It needs extension 0.1.6 or later.',
         ],
       },
       {
@@ -3455,9 +3481,9 @@ const TOPICS: HelpTopicSource[] = [
         heading: 'Stop and Resume',
         steps: ['In the side panel, press **Stop** on the session.'],
         points: [
-          'Its running command fails, its approvals are withdrawn, and its browser actions are refused for 60 seconds. Closing its tab group does the same.',
+          'Its running command fails, its approvals are withdrawn, and its browser actions are refused for 60 seconds, in every browser it works in. Ungrouping its last tab group does the same; closing a window does not.',
           '**Resume** lifts it early, from the side panel or under **Sessions using the browser** on the **Browser** page (which has **Stop** too).',
-          'During that minute, other sessions acting in that browser need approval.',
+          'During that minute, other sessions acting in those browsers need approval.',
         ],
       },
       {
@@ -3471,7 +3497,7 @@ const TOPICS: HelpTopicSource[] = [
           'Press **Connect and send**.',
         ],
         points: [
-          "The tab joins the session's tab group. Later, **Tell it what to do** on its card sends more.",
+          "The tab joins the session's tab group in its own window, a private one too. Later, **Tell it what to do** on its card sends more.",
           "The session gets your words and the site, never the page's title or path.",
           'A session that runs without permission prompts is told what to do from the desktop app only.',
         ],

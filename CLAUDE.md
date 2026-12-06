@@ -748,24 +748,35 @@ the `browser_*` tools are `extension::mcp`). Invariants:
   reads the files itself — refused before any approval unless the hello
   said `uploadPaths` and `fileAccess` (Chrome's "Allow access to file
   URLs").
+- **A lease per session and browser** (`extension::leases`): a session may
+  work in several paired browsers at once, a tab group in each window
+  (extension 0.1.6+), private ones only where the hello said
+  `privateWindows` (the user's *Allow in Incognito/InPrivate*; else
+  `private_not_allowed` before anything is sent). Its current lease takes
+  the commands that name no tab; `tabId`s are the session's own handles,
+  kept apart across browsers and translated back to the browser's own id on
+  every frame (`Leases::handle`/`resolve`). A browser that restarts
+  (`freshBrowser`) ends only its own leases; Stop ends them all.
 - **Connecting from the side panel reuses a session, never starts one.**
   `extension::connect`: the live sessions, a lease opened in the asking
-  browser, the user's tab adopted into it, then the user's words through
+  browser (its leases elsewhere stay), the user's tab adopted into it, then the user's words through
   `routes::control::deliver_message` with the tab's origin only (never the
   page's title or path). `bypassPermissions` sessions are told what to do
   from the desktop only; every connect and message is audited (no text)
   and noticed on the desktop. Which sessions have the tools:
   `McpState::session_seen` (`mcp-sessions.json`).
 - **A session's page shows its tabs** (`extension::session_view`:
-  `SessionSummary.browser` — the lease's browser, colour, tab count,
-  connected, a Stop — and `GET /api/sessions/{id}/browser`, a peer with
-  `view`): each tab's title and origin + path, never a query string or a
-  fragment.
-- **Stop holds for a minute.** `lease.revoked` fails the lease's in-flight
-  commands `stopped`, withdraws its approvals and refuses the session for
-  60 s unless it is resumed from the desktop, a device or that browser's
-  side panel (`lease.resumed`, its own Stops only, a desktop notice); other
-  sessions acting in that browser need approval meanwhile.
+  `SessionSummary.browser` — the current lease's browser, colour, tab count
+  in all, the other browsers, private tabs, connected, a Stop — and `GET
+  /api/sessions/{id}/browser`, a peer with `view`): each tab's browser,
+  title and origin + path, never a query string or a fragment.
+- **Stop holds for a minute.** `lease.revoked` (the user removing a lease's
+  last group; a closed window is none) fails the session's in-flight
+  commands `stopped`, closes its leases in its other browsers, withdraws
+  its approvals and refuses the session for 60 s unless it is resumed from
+  the desktop, a device or that browser's side panel (`lease.resumed`, its
+  own Stops only, a desktop notice); other sessions acting in those
+  browsers need approval meanwhile.
 
 ## Your other computers: Machines (docs/PLAN-MACHINES.md)
 

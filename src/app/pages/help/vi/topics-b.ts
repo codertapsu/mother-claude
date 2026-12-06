@@ -611,6 +611,10 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
       'bảng bên',
       'ghép nối',
       'tải lên',
+      'ẩn danh',
+      'cửa sổ ẩn danh',
+      'inprivate',
+      'cửa sổ',
     ],
     sections: [
       {
@@ -669,11 +673,33 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
       {
         heading: 'Nhóm thẻ',
         points: [
-          'Thao tác trình duyệt đầu tiên của một phiên sẽ mở một nhóm thẻ có màu, đặt tên theo phiên và dự án của nó. Phiên chỉ làm việc trong các thẻ của nhóm đó.',
+          'Thao tác trình duyệt đầu tiên của một phiên sẽ mở một nhóm thẻ có màu, đặt tên theo phiên và dự án của nó. Phiên chỉ làm việc trong các thẻ thuộc nhóm của chính nó: mỗi cửa sổ phiên dùng có một nhóm.',
           'Kéo một thẻ vào nhóm để giao nó cho phiên, hoặc kéo ra để lấy lại.',
           '**Sessions in this browser** trong bảng bên cho biết mỗi phiên đang làm gì.',
-          'Trong Mother Claude, trang của một phiên có một nhãn mang màu nhóm thẻ và số thẻ của phiên. Nhấn vào để xem các thẻ: tiêu đề và địa chỉ của từng thẻ (không bao giờ kèm chuỗi truy vấn), thẻ phiên đang dùng được đánh dấu, và nút **Dừng**.',
+          'Trong Mother Claude, trang của một phiên có một nhãn mang màu nhóm thẻ và số thẻ của phiên trên mọi trình duyệt. Nhấn vào để xem các thẻ theo từng trình duyệt: tiêu đề và địa chỉ của từng thẻ (không bao giờ kèm chuỗi truy vấn), **cửa sổ ẩn danh** nếu thẻ nằm trong cửa sổ như vậy, thẻ phiên đang dùng được đánh dấu, và nút **Dừng**.',
           'Một phiên vẫn kết nối với nhóm thẻ của nó cho đến khi bạn nhấn **Stop**, đóng nhóm, đóng trình duyệt hoặc thoát Mother Claude — dù bao lâu không có thao tác trình duyệt nào, và cả sau khi phiên kết thúc.',
+        ],
+      },
+      {
+        heading: 'Nhiều trình duyệt và cửa sổ ẩn danh',
+        points: [
+          'Ghép nối tiện ích trong từng trình duyệt bạn dùng, ví dụ Chrome và Edge: khi đó một phiên có thể làm việc trên tất cả cùng lúc, mỗi trình duyệt một nhóm thẻ. Phiên nêu tên trình duyệt khi mở thẻ ở đó.',
+          'Thao tác không nêu thẻ nào sẽ chạy trên trình duyệt phiên làm việc gần nhất. Số thẻ của phiên không bao giờ trùng nhau giữa các trình duyệt.',
+          'Phiên có thể mở cửa sổ ẩn danh (Incognito trong Chrome, InPrivate trong Edge) khi cần một trình duyệt sạch, chưa đăng nhập. Các thẻ ở đó hiện **cửa sổ ẩn danh**, và các yêu cầu duyệt cũng vậy.',
+          'Đóng một cửa sổ, hay cả một trình duyệt, chỉ kết thúc những thẻ ở đó: phiên vẫn giữ các thẻ khác, và đó không phải là Dừng.',
+          'Trên trang **Trình duyệt**, mỗi phiên là một dòng liệt kê các trình duyệt của nó, và nút **Dừng** của dòng đó dừng phiên trên tất cả các trình duyệt.',
+        ],
+      },
+      {
+        heading: 'Cho tiện ích vào cửa sổ ẩn danh',
+        steps: [
+          'Mở `chrome://extensions` (`edge://extensions` trong Edge).',
+          'Trên **Mother Claude**, nhấn **Details** (chi tiết).',
+          'Bật **Allow in Incognito** (trong Edge là **Allow in InPrivate**).',
+        ],
+        points: [
+          'Trình duyệt sẽ khởi động lại tiện ích. Sau đó dòng của trình duyệt này trên trang **Trình duyệt** ghi **được dùng cửa sổ ẩn danh**.',
+          'Cho đến lúc đó, phiên nào xin mở cửa sổ ẩn danh sẽ được hướng dẫn cách bật, và không có gì được mở. Cần tiện ích bản 0.1.6 trở lên.',
         ],
       },
       {
@@ -702,9 +728,9 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         heading: 'Dừng và tiếp tục',
         steps: ['Trong bảng bên, nhấn **Stop** trên phiên đó.'],
         points: [
-          'Lệnh đang chạy của phiên sẽ thất bại, các yêu cầu duyệt của nó bị rút lại, và thao tác trình duyệt của nó bị từ chối trong 60 giây. Đóng nhóm thẻ của phiên cũng có tác dụng như vậy.',
+          'Lệnh đang chạy của phiên sẽ thất bại, các yêu cầu duyệt của nó bị rút lại, và thao tác trình duyệt của nó bị từ chối trong 60 giây, trên mọi trình duyệt phiên đang dùng. Bỏ nhóm thẻ cuối cùng của phiên cũng có tác dụng như vậy; đóng một cửa sổ thì không.',
           'Muốn gỡ sớm hơn, nhấn **Resume** trong bảng bên, hoặc **Tiếp tục** ở **Phiên đang dùng trình duyệt** trên trang **Trình duyệt** (nơi đó cũng có **Dừng**).',
-          'Trong một phút đó, các phiên khác thao tác trong trình duyệt ấy cần được cho phép.',
+          'Trong một phút đó, các phiên khác thao tác trong các trình duyệt ấy cần được cho phép.',
         ],
       },
       {
@@ -718,7 +744,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Nhấn **Connect and send**.',
         ],
         points: [
-          'Thẻ sẽ vào nhóm thẻ của phiên. Về sau, nhấn **Tell it what to do** trên ô của phiên để gửi thêm.',
+          'Thẻ sẽ vào nhóm thẻ của phiên ngay trong cửa sổ của thẻ đó, kể cả cửa sổ ẩn danh. Về sau, nhấn **Tell it what to do** trên ô của phiên để gửi thêm.',
           'Phiên nhận lời bạn viết và trang web (chỉ địa chỉ gốc), không bao giờ nhận tiêu đề hay đường dẫn của trang.',
           'Phiên chạy mà không hỏi xin quyền chỉ nhận chỉ dẫn từ ứng dụng máy tính.',
         ],
