@@ -817,7 +817,7 @@ async fn an_action_result_says_no_more_than_the_session_may_see() {
         ),
         "{text}"
     );
-    let tab = st.extension.leases.tab(SESSION, 99).unwrap();
+    let tab = st.extension.leases.session_tab(SESSION, 99).unwrap();
     assert_eq!(tab.url.as_deref(), Some("https://other.test"));
 
     // On a site it may read, a dialog the action opened is said.
@@ -1861,4 +1861,347 @@ async fn a_large_upload_goes_by_path_only_to_an_extension_that_can() {
         text.contains("by path") && text.contains("progress"),
         "{text}"
     );
+}
+
+// ───────────────────────────────────────────────────────── several browsers
+
+/// Capabilities of an extension (0.1.6+) whose leases span windows.
+fn spanning(private: bool) -> Value {
+    json!({"tabGroups": true, "windows": true, "privateWindows": private})
+}
+
+/// Pair and authenticate a fake extension under `name` with `caps`: its
+/// socket, token and browser id.
+async fn paired_as(base: &str, st: &AppState, name: &str, caps: Value) -> (Ws, String, String) {
+    let code = pair_code(base, st).await;
+    let mut ws = connect(base).await;
+    send(
+        &mut ws,
+        json!({"type": "pair", "id": "p1", "code": code, "name": name,
+               "browser": {"name": "Chrome", "version": "158.0"}, "extensionVersion": "0.1.6"}),
+    )
+    .await;
+    let paired = next_of(&mut ws, "paired").await;
+    let token = paired["token"].as_str().unwrap().to_string();
+    let id = paired["browserId"].as_str().unwrap().to_string();
+    let ws = hello_with(base, &token, caps).await;
+    (ws, token, id)
+}
+
+/// Say hello again with these capabilities (the extension restarted with a
+/// switch changed).
+async fn hello_with(base: &str, token: &str, caps: Value) -> Ws {
+    let mut ws = connect(base).await;
+    send(
+        &mut ws,
+        json!({"type": "hello", "id": "h1", "token": token, "extensionVersion": "0.1.6",
+               "browser": {"name": "Chrome", "version": "158.0"}, "capabilities": caps}),
+    )
+    .await;
+    let _ = next_of(&mut ws, "welcome").await;
+    let _ = next_of(&mut ws, "state").await;
+    ws
+}
+
+/// Answer the next `lease.open` (with a group, or none: a private window's
+/// first page makes it). Its lease id and the frame.
+async fn answer_open(ws: &mut Ws, group: Option<i64>) -> (String, Value) {
+    let open = next_of(ws, "lease.open").await;
+    let lease = open["lease"].as_str().unwrap().to_string();
+    let mut reply = json!({"type": "lease.opened", "id": open["id"], "lease": lease});
+    if let Some(g) = group {
+        reply["groupId"] = json!(g);
+    }
+    send(ws, reply).await;
+    (lease, open)
+}
+
+/// Answer the next command with `data`; the command.
+async fn answer(ws: &mut Ws, data: Value) -> Value {
+    let cmd = next_of(ws, "command").await;
+    send(
+        ws,
+        json!({"type": "result", "id": cmd["id"], "ok": true, "data": data}),
+    )
+    .await;
+    cmd
+}
+
+/// A session works in Chrome and Edge at once: a lease in each, the tab
+/// both browsers call 7 told apart, every command in the browser of its
+/// tab, the list showing both, a restart of one leaving the other, and the
+/// desktop's Stop ending it everywhere.
+#[tokio::test]
+async fn a_session_works_in_two_browsers_and_their_tab_ids_stay_apart() {
+    let (base, st) = boot().await;
+    let (mut chrome, _, chrome_id) = paired_as(&base, &st, "Chrome on Test", spanning(true)).await;
+    let (mut edge, edge_token, edge_id) =
+        paired_as(&base, &st, "Edge on Test", spanning(false)).await;
+    set_mode(&st, "https://c.test", "act").await;
+    set_mode(&st, "https://e.test", "act").await;
+    let leases = &st.extension.leases;
+
+    // A tab in Chrome, named in full.
+    let task = call(
+        &st,
+        SESSION,
+        "browser_tabs",
+        json!({"action": "open", "url": "https://c.test/", "browser": "Chrome on Test"}),
+    );
+    let (chrome_lease, _) = answer_open(&mut chrome, Some(5)).await;
+    let cmd = answer(
+        &mut chrome,
+        json!({"tabId": 7, "url": "https://c.test/", "title": "C", "private": false}),
+    )
+    .await;
+    assert_eq!(cmd["action"], "tabs.open");
+    assert_eq!(cmd["lease"], chrome_lease.as_str());
+    let text = text_of(&task.await.unwrap());
+    assert!(text.contains("(tabId 7)"), "{text}");
+
+    // Another in Edge, by a word of its name: Edge's own tab 7 gets another id.
+    let task = call(
+        &st,
+        SESSION,
+        "browser_tabs",
+        json!({"action": "open", "url": "https://e.test/", "browser": "edge"}),
+    );
+    let (edge_lease, _) = answer_open(&mut edge, Some(8)).await;
+    let cmd = answer(
+        &mut edge,
+        json!({"tabId": 7, "url": "https://e.test/", "title": "E", "private": false}),
+    )
+    .await;
+    assert_eq!(cmd["lease"], edge_lease.as_str());
+    let text = text_of(&task.await.unwrap());
+    let edge_tab = leases.handle(&edge_id, 7);
+    assert_ne!(edge_tab, 7);
+    assert!(text.contains(&format!("(tabId {edge_tab})")), "{text}");
+    assert_eq!(leases.of_session(SESSION).len(), 2, "both leases kept");
+
+    // Each id reaches its own browser, as that browser's own id.
+    let snap = |title: &str| {
+        json!({"url": format!("https://{}.test/", title.to_lowercase()), "title": title,
+               "snapshot": format!("- heading \"{title}\" [level=1]")})
+    };
+    let task = call(&st, SESSION, "browser_snapshot", json!({"tabId": edge_tab}));
+    let cmd = answer(&mut edge, snap("E")).await;
+    assert_eq!(
+        (cmd["action"].as_str(), cmd["tabId"].as_i64()),
+        (Some("snapshot"), Some(7))
+    );
+    assert!(!task.await.unwrap().is_error);
+    let task = call(&st, SESSION, "browser_snapshot", json!({"tabId": 7}));
+    let cmd = answer(&mut chrome, snap("C")).await;
+    assert_eq!(cmd["tabId"], 7);
+    assert_eq!(cmd["lease"], chrome_lease.as_str());
+    assert!(!task.await.unwrap().is_error);
+
+    // Without a tabId: the tab opened last, in Edge.
+    let task = call(&st, SESSION, "browser_snapshot", json!({}));
+    let cmd = answer(&mut edge, snap("E")).await;
+    assert!(cmd.get("tabId").is_none(), "{cmd}");
+    assert!(!task.await.unwrap().is_error);
+
+    // The list: both browsers' tabs by the session's ids, and the browsers.
+    let task = call(&st, SESSION, "browser_tabs", json!({}));
+    answer(
+        &mut edge,
+        json!({"tabs": [{"tabId": 7, "url": "https://e.test/", "title": "E", "active": true,
+                         "inLease": true, "private": false}]}),
+    )
+    .await;
+    answer(
+        &mut chrome,
+        json!({"tabs": [{"tabId": 7, "url": "https://c.test/", "title": "C", "active": true,
+                         "inLease": true, "private": false}]}),
+    )
+    .await;
+    let out = task.await.unwrap();
+    let v: Value = serde_json::from_str(&text_of(&out)).unwrap();
+    let tabs = v["tabs"].as_array().unwrap();
+    assert_eq!(tabs.len(), 2, "{v}");
+    assert_eq!(
+        (&tabs[0]["tabId"], &tabs[0]["browser"], &tabs[0]["active"]),
+        (&json!(edge_tab), &json!("Edge on Test"), &json!(true))
+    );
+    assert_eq!(
+        (&tabs[1]["tabId"], &tabs[1]["browser"], &tabs[1]["active"]),
+        (&json!(7), &json!("Chrome on Test"), &json!(false)),
+        "only the active tab of the browser it works in now"
+    );
+    let browsers = v["browsers"].as_array().unwrap();
+    assert_eq!(browsers.len(), 2);
+    let edge_row = browsers
+        .iter()
+        .find(|b| b["id"] == edge_id.as_str())
+        .unwrap();
+    assert_eq!(edge_row["current"], true);
+    assert_eq!(edge_row["privateWindows"], false);
+    let chrome_row = browsers
+        .iter()
+        .find(|b| b["id"] == chrome_id.as_str())
+        .unwrap();
+    assert_eq!(chrome_row["inUse"], true);
+    assert_eq!(chrome_row["privateWindows"], true);
+
+    // Selecting Chrome's tab makes Chrome where commands without a tab go.
+    let task = call(
+        &st,
+        SESSION,
+        "browser_tabs",
+        json!({"action": "select", "tabId": 7}),
+    );
+    let cmd = answer(&mut chrome, json!({})).await;
+    assert_eq!(cmd["action"], "tabs.select");
+    assert_eq!(cmd["params"]["tabId"], 7);
+    let _ = task.await.unwrap();
+    assert_eq!(leases.get(SESSION).unwrap().browser, chrome_id);
+
+    // The summary names both browsers.
+    let s = mother_claude_lib::extension::session_view::summary(&st, SESSION).unwrap();
+    assert_eq!(s.browser, "Chrome on Test");
+    assert_eq!(s.others, vec!["Edge on Test".to_string()]);
+    assert_eq!(s.tabs, 2);
+
+    // Edge's extension restarts (the browser stays open): nothing ends.
+    drop(edge);
+    gone(&st, &edge_id).await;
+    let edge = hello_with(&base, &edge_token, spanning(false)).await;
+    assert_eq!(leases.of_session(SESSION).len(), 2);
+    assert_eq!(leases.resolve(edge_tab), Some((edge_id.clone(), 7)));
+
+    // Edge is closed and started again: its lease and ids end, Chrome's stay.
+    drop(edge);
+    let mut edge = {
+        gone(&st, &edge_id).await;
+        let mut ws = connect(&base).await;
+        send(
+            &mut ws,
+            json!({"type": "hello", "id": "h3", "token": edge_token, "extensionVersion": "0.1.6",
+                   "browser": {"name": "Chrome", "version": "158.0"},
+                   "capabilities": spanning(false), "freshBrowser": true}),
+        )
+        .await;
+        let _ = next_of(&mut ws, "welcome").await;
+        let state = next_of(&mut ws, "state").await;
+        assert_eq!(state["leases"], json!([]), "nothing from before");
+        ws
+    };
+    assert_eq!(leases.of_session(SESSION).len(), 1);
+    assert_eq!(leases.get(SESSION).unwrap().id, chrome_lease);
+    assert!(leases.resolve(edge_tab).is_none());
+
+    // The desktop's Stop ends it in every browser it works in.
+    let task = call(
+        &st,
+        SESSION,
+        "browser_tabs",
+        json!({"action": "open", "url": "https://e.test/", "browser": "Edge on Test"}),
+    );
+    let (edge_lease, _) = answer_open(&mut edge, Some(9)).await;
+    answer(
+        &mut edge,
+        json!({"tabId": 3, "url": "https://e.test/", "title": "E"}),
+    )
+    .await;
+    let _ = task.await.unwrap();
+    let r = reqwest::Client::new()
+        .post(format!("{base}/api/browser/sessions/{SESSION}/stop"))
+        .bearer_auth(&st.auth.token)
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success());
+    assert_eq!(
+        next_of(&mut chrome, "lease.close").await["lease"],
+        chrome_lease.as_str()
+    );
+    assert_eq!(
+        next_of(&mut edge, "lease.close").await["lease"],
+        edge_lease.as_str()
+    );
+    assert!(leases.of_session(SESSION).is_empty());
+    assert!(leases.stopped(SESSION).is_some());
+    assert!(leases.after_stop(&chrome_id, OTHER_SESSION));
+    assert!(leases.after_stop(&edge_id, OTHER_SESSION));
+}
+
+/// A private window: refused where the extension predates it or the user
+/// did not allow it (saying how), else the lease starts in one, the tab is
+/// known as private, and an approval card says so.
+#[tokio::test]
+async fn a_private_window_opens_only_where_the_user_allowed_it() {
+    let (base, st) = boot().await;
+    set_mode(&st, "https://p.test", "act").await;
+    let open_private = json!({"action": "open", "url": "https://p.test/", "private": true});
+
+    // An extension older than 0.1.6: refused, nothing sent.
+    let (ws, token, id) = paired_as(&base, &st, "Chrome on Test", json!({"tabGroups": true})).await;
+    let out = call(&st, SESSION, "browser_tabs", open_private.clone())
+        .await
+        .unwrap();
+    let text = text_of(&out);
+    assert!(
+        out.is_error && text.contains("(extension_outdated)") && text.contains("0.1.6"),
+        "{text}"
+    );
+
+    // Not allowed in private windows: the user's switch, in both browsers' words.
+    drop(ws);
+    gone(&st, &id).await;
+    let ws = hello_with(&base, &token, spanning(false)).await;
+    let out = call(&st, SESSION, "browser_tabs", open_private.clone())
+        .await
+        .unwrap();
+    let text = text_of(&out);
+    assert!(
+        out.is_error && text.contains("(private_not_allowed)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Allow in Incognito") && text.contains("Allow in InPrivate"),
+        "{text}"
+    );
+    assert!(
+        st.extension.leases.get(SESSION).is_none(),
+        "no lease opened"
+    );
+
+    // Allowed: the lease starts in a private window, with the tab.
+    drop(ws);
+    gone(&st, &id).await;
+    let mut ws = hello_with(&base, &token, spanning(true)).await;
+    let task = call(&st, SESSION, "browser_tabs", open_private.clone());
+    let (_, open) = answer_open(&mut ws, None).await;
+    assert_eq!(open["private"], true);
+    let cmd = answer(
+        &mut ws,
+        json!({"tabId": 3, "url": "https://p.test/", "title": "P", "private": true}),
+    )
+    .await;
+    assert_eq!(cmd["action"], "tabs.open");
+    assert_eq!(cmd["params"]["private"], true);
+    let text = text_of(&task.await.unwrap());
+    assert!(text.contains("in a private window (tabId 3)"), "{text}");
+    assert!(st.extension.leases.session_tab(SESSION, 3).unwrap().private);
+    let s = mother_claude_lib::extension::session_view::summary(&st, SESSION).unwrap();
+    assert_eq!(s.private_tabs, 1);
+
+    // A card for that tab says the window is private.
+    let task = call(
+        &st,
+        SESSION,
+        "browser_eval",
+        json!({"expression": "document.title"}),
+    );
+    let pending = pending_approval(&st).await;
+    let item = st.pending.get(&pending).unwrap();
+    assert_eq!(item.input.as_ref().unwrap()["private"], true);
+    send(
+        &mut ws,
+        json!({"type": "answer", "id": "a1", "pending": pending, "allow": false}),
+    )
+    .await;
+    assert!(text_of(&task.await.unwrap()).contains("(denied)"));
 }

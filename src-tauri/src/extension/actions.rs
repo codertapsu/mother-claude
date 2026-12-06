@@ -4,8 +4,10 @@
 //!
 //! 1. the calling session (`ToolCtx.caller.session_id`; none → refused);
 //! 2. its Stop, if the user pressed one in the last minute → refused;
-//! 3. its lease ([`ensure_lease`]: the existing one, or `lease.open` in the
-//!    browser to use — the pinned one, else the most recently active);
+//! 3. its lease ([`ensure_lease`]): the one in the browser of the tab it
+//!    names, the one in the browser it asks for (`browser_tabs` open), or its
+//!    current one — else `lease.open` in the browser to use (the one asked
+//!    for, else the pinned one, else the most recently active);
 //! 4. the page: what the desktop knows about the tab (asked with `tabs.list`
 //!    when it knows nothing);
 //! 5. the site mode of the page (or of the target URL), before anything is
@@ -68,6 +70,12 @@ pub struct Call {
     pub summary: String,
     /// `upload`: the files, already checked (read after the approval).
     pub upload: Option<Vec<super::upload::UploadFile>>,
+    /// `tabs.open`: the browser to open it in (its id), when the session
+    /// named one.
+    pub browser: Option<String>,
+    /// `tabs.open`: in a private window (`true`) or a normal one (`false`);
+    /// unsaid, the kind of the session's active tab there.
+    pub private: Option<bool>,
 }
 
 impl Call {
@@ -81,6 +89,8 @@ impl Call {
             target_url: None,
             summary: String::new(),
             upload: None,
+            browser: None,
+            private: None,
         }
     }
 }
@@ -417,6 +427,18 @@ pub async fn session_title(state: &AppState, session: &str) -> String {
 
 // ───────────────────────────────────────────────────────── leases
 
+/// A browser's name as the user knows it (its id when it is not paired any
+/// more).
+pub fn browser_name(state: &AppState, browser: &str) -> String {
+    state
+        .extension
+        .browsers
+        .get(browser)
+        .map(|b| b.name)
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| browser.to_string())
+}
+
 /// The browser to open a lease in: the pinned one, else the one the
 /// extension used most recently.
 fn pick_browser(state: &AppState) -> Result<Arc<Conn>, ToolError> {
@@ -442,52 +464,247 @@ fn pick_browser(state: &AppState) -> Result<Arc<Conn>, ToolError> {
     ext.hub.most_recent().ok_or_else(|| no_browser(state))
 }
 
+/// A paired browser that is not connected now.
+fn browser_away(state: &AppState, browser: &str) -> ToolError {
+    ToolError::new(
+        "unavailable",
+        format!(
+            "{} is not connected right now. Ask the user to open it (the extension reconnects \
+             by itself), or work in another browser (browser_tabs lists them).",
+            browser_name(state, browser)
+        ),
+    )
+}
+
+/// A `tabId` the session has no tab with.
+fn not_your_tab(tab: i64) -> ToolError {
+    ToolError::new(
+        "no_tab",
+        format!(
+            "tabId {tab} is not one of this session's tabs (it may have closed). List them with \
+             browser_tabs."
+        ),
+    )
+}
+
+/// What the user does to let the extension into private windows.
+const PRIVATE_HOW: &str = "Ask the user to allow the Mother Claude extension in private \
+    windows — Chrome: chrome://extensions › Mother Claude › Details › Allow in Incognito; \
+    Edge: edge://extensions › Mother Claude › Details › Allow in InPrivate — then try again.";
+
+/// Whether this browser's extension opens private windows for sessions: one
+/// that spans windows (0.1.6 or later) and that the user allowed in
+/// private windows, as its hello said (Chrome reloads the extension when
+/// that switch changes).
+fn check_private(state: &AppState, conn: &Conn) -> Result<(), ToolError> {
+    let caps = conn
+        .capabilities
+        .lock()
+        .map(|c| c.clone())
+        .unwrap_or_default();
+    let name = browser_name(state, &conn.browser);
+    if caps.get("windows").and_then(Value::as_bool) != Some(true) {
+        return Err(ToolError::new(
+            "extension_outdated",
+            format!(
+                "Private windows need the Mother Claude extension 0.1.6 or later, and {name} \
+                 has an older one. Ask the user to update the extension (Mother Claude › \
+                 Browser), then try again."
+            ),
+        ));
+    }
+    if caps.get("privateWindows").and_then(Value::as_bool) != Some(true) {
+        return Err(ToolError::new(
+            "private_not_allowed",
+            format!("{name} does not let the extension into private windows. {PRIVATE_HOW}"),
+        ));
+    }
+    Ok(())
+}
+
 fn new_lease_id() -> String {
     let bytes = crate::server::auth::random_bytes(9);
     let s: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     format!("l_{s}")
 }
 
-/// The session's lease and its connection: the existing one, or a new one.
+/// Where a call acts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// The session's current lease (its active tab, or the tab the call
+    /// names by the browser's own id).
+    Current,
+    /// One of the session's tabs, by the id the session sees.
+    Tab(i64),
+    /// A browser, by id: the session's lease there, or a new one (in a
+    /// private window when `private`).
+    Browser { browser: String, private: bool },
+}
+
+impl Target {
+    /// Where a call goes: the tab it names, else the browser it names, else
+    /// the session's current lease.
+    pub fn of(call: &Call) -> Self {
+        match (call.tab, &call.browser) {
+            (Some(t), _) => Target::Tab(t),
+            (None, Some(b)) => Target::Browser {
+                browser: b.clone(),
+                private: call.private == Some(true),
+            },
+            (None, None) => Target::Current,
+        }
+    }
+}
+
+/// A lease to act in: the lease, its browser's connection and the
+/// browser's own id of the tab the call names (`None`: the lease's active
+/// tab).
+#[derive(Debug, Clone)]
+pub struct Leased {
+    pub lease: Lease,
+    pub conn: Arc<Conn>,
+    pub tab: Option<i64>,
+}
+
+enum Wait {
+    Here(Arc<Conn>),
+    /// The lease ended meanwhile (a `freshBrowser` hello, a Stop).
+    Gone,
+    /// Its browser stayed away.
+    Away,
+}
+
 /// A lease whose browser is away for the moment waits up to
 /// [`RECONNECT_WAIT`] for it: the extension reconnects by itself (its
 /// service worker restarted, the network blinked), and a new lease would be
 /// a new tab group without the tabs the user connected.
+async fn wait_for(state: &AppState, lease: &Lease) -> Wait {
+    let ext = &state.extension;
+    let deadline = Instant::now() + RECONNECT_WAIT;
+    loop {
+        if ext.leases.by_id(&lease.id).is_none() {
+            return Wait::Gone;
+        }
+        if let Some(conn) = ext.hub.get(&lease.browser) {
+            return Wait::Here(conn);
+        }
+        if Instant::now() >= deadline {
+            return Wait::Away;
+        }
+        tokio::time::sleep(RECONNECT_POLL).await;
+    }
+}
+
+/// The session's lease for `target`, and its connection: an existing one,
+/// or a new one.
 pub async fn ensure_lease(
     state: &AppState,
     session: &str,
-) -> Result<(Lease, Arc<Conn>), ToolError> {
+    target: &Target,
+) -> Result<Leased, ToolError> {
     let ext = &state.extension;
     let lock = ext.lease_lock(session);
     let _held = lock.lock().await;
-    if let Some(lease) = ext.leases.get(session) {
-        let deadline = Instant::now() + RECONNECT_WAIT;
-        loop {
-            // Still this lease: a `freshBrowser` hello may have ended it.
-            if ext.leases.get(session).map(|l| l.id) != Some(lease.id.clone()) {
-                break;
+    match target {
+        Target::Current => current_lease(state, session).await,
+        Target::Tab(handle) => {
+            let (browser, native) = match ext.leases.resolve(*handle) {
+                Some(found) => found,
+                // An id the desktop never gave out: the current lease's
+                // browser's own (as with one browser); the extension says
+                // whether the session has that tab.
+                None => {
+                    let mut leased = current_lease(state, session).await?;
+                    ext.leases.handle(&leased.lease.browser, *handle);
+                    leased.tab = Some(*handle);
+                    return Ok(leased);
+                }
+            };
+            let lease = ext
+                .leases
+                .get_in(session, &browser)
+                .ok_or_else(|| not_your_tab(*handle))?;
+            match wait_for(state, &lease).await {
+                Wait::Here(conn) => {
+                    ext.leases.touch(&lease.id);
+                    Ok(Leased {
+                        lease,
+                        conn,
+                        tab: Some(native),
+                    })
+                }
+                Wait::Gone => Err(not_your_tab(*handle)),
+                Wait::Away => Err(browser_away(state, &browser)),
             }
-            if let Some(conn) = ext.hub.get(&lease.browser) {
-                ext.leases.touch(session);
-                return Ok((lease, conn));
+        }
+        Target::Browser { browser, private } => {
+            if let Some(lease) = ext.leases.get_in(session, browser) {
+                match wait_for(state, &lease).await {
+                    Wait::Here(conn) => {
+                        ext.leases.touch(&lease.id);
+                        return Ok(Leased {
+                            lease,
+                            conn,
+                            tab: None,
+                        });
+                    }
+                    Wait::Gone => {}
+                    Wait::Away => return Err(browser_away(state, browser)),
+                }
             }
-            if Instant::now() >= deadline {
-                // Its browser stayed away: a new lease, wherever the
-                // session can act.
-                ext.leases.remove(session);
-                break;
+            let conn = ext
+                .hub
+                .get(browser)
+                .ok_or_else(|| browser_away(state, browser))?;
+            if *private {
+                check_private(state, &conn)?;
             }
-            tokio::time::sleep(RECONNECT_POLL).await;
+            let lease = open_lease(state, session, &conn, *private).await?;
+            Ok(Leased {
+                lease,
+                conn,
+                tab: None,
+            })
         }
     }
-    let conn = pick_browser(state)?;
-    let lease = open_lease(state, session, &conn).await?;
-    Ok((lease, conn))
+}
+
+/// The session's current lease, or a new one: one whose browser stayed away
+/// goes, and the next one is tried — the session keeps working wherever it
+/// can act.
+async fn current_lease(state: &AppState, session: &str) -> Result<Leased, ToolError> {
+    let ext = &state.extension;
+    loop {
+        let Some(lease) = ext.leases.get(session) else {
+            let conn = pick_browser(state)?;
+            let lease = open_lease(state, session, &conn, false).await?;
+            return Ok(Leased {
+                lease,
+                conn,
+                tab: None,
+            });
+        };
+        match wait_for(state, &lease).await {
+            Wait::Here(conn) => {
+                ext.leases.touch(&lease.id);
+                return Ok(Leased {
+                    lease,
+                    conn,
+                    tab: None,
+                });
+            }
+            Wait::Gone => {}
+            Wait::Away => {
+                ext.leases.remove_lease(&lease.id);
+            }
+        }
+    }
 }
 
 /// The session's lease in the browser `conn` is: the one it has there, or a
-/// new one. The user chose this browser (the side panel's Connect), so a
-/// lease the session has in another browser closes, and a Stop of it lifts.
+/// new one, made its current one. The user chose this browser (the side
+/// panel's Connect): a Stop of the session lifts; its leases in other
+/// browsers stay.
 pub async fn lease_in(
     state: &AppState,
     session: &str,
@@ -504,30 +721,37 @@ pub async fn lease_in(
             json!({ "session": session, "browser": conn.browser, "by": "connect" }),
         );
     }
-    if let Some(lease) = ext.leases.get(session) {
-        if lease.browser == conn.browser && ext.hub.get(&lease.browser).is_some() {
-            ext.leases.touch(session);
-            return Ok(lease);
-        }
-        close_lease(state, &lease, "connected in another browser").await;
+    if let Some(lease) = ext.leases.get_in(session, &conn.browser) {
+        ext.leases.touch(&lease.id);
+        ext.leases.make_current(&lease.id);
+        return Ok(lease);
     }
-    open_lease(state, session, conn).await
+    open_lease(state, session, conn, false).await
 }
 
-/// `lease.open` → `lease.opened`.
-async fn open_lease(state: &AppState, session: &str, conn: &Arc<Conn>) -> Result<Lease, ToolError> {
+/// `lease.open` → `lease.opened` (its first group in a private window when
+/// `private`).
+async fn open_lease(
+    state: &AppState,
+    session: &str,
+    conn: &Arc<Conn>,
+    private: bool,
+) -> Result<Lease, ToolError> {
     let ext = &state.extension;
     let id = new_lease_id();
     let title = session_title(state, session).await;
     let color = ext.leases.pick_color(&conn.browser);
     let req = ext.hub.request_id("r");
-    let frame = json!({
+    let mut frame = json!({
         "type": "lease.open",
         "id": req,
         "lease": id,
         "session": { "id": session, "title": title },
         "color": color,
     });
+    if private {
+        frame["private"] = json!(true);
+    }
     let reply = conn
         .request(&req, Some(&id), &frame, LEASE_OPEN_TIMEOUT)
         .await
@@ -569,7 +793,8 @@ async fn open_lease(state: &AppState, session: &str, conn: &Arc<Conn>) -> Result
 /// the leases it held went with it. They end here and now, before its
 /// `state` (which then names none of them, so the extension adopts nothing
 /// from before); their approvals are withdrawn after. Its tabs are not its
-/// any more: no `lease.close` goes to it.
+/// any more: no `lease.close` goes to it. The sessions' leases in other
+/// browsers stay.
 pub fn browser_restarted(state: &AppState, browser: &str) {
     let gone = state.extension.leases.remove_browser(browser);
     if gone.is_empty() {
@@ -581,78 +806,86 @@ pub fn browser_restarted(state: &AppState, browser: &str) {
     let st = state.clone();
     tokio::spawn(async move {
         for lease in gone {
-            withdraw_approvals(&st, &lease.session, "browser closed").await;
+            withdraw_lease_approvals(&st, &lease.id, "browser closed").await;
         }
     });
     super::notify(state, "leases");
 }
 
-/// End a lease (`lease.close`, best effort): the user stopped it from the
-/// desktop, removed its browser, or connected its session in another one.
+/// Send `lease.close` (best effort, not awaited): the extension ungroups
+/// the lease's tabs.
+fn send_lease_close(state: &AppState, conn: Arc<Conn>, lease: &str) {
+    let req = state.extension.hub.request_id("r");
+    let frame = json!({
+        "type": "lease.close",
+        "id": req,
+        "lease": lease,
+        "closeTabs": false,
+    });
+    tokio::spawn(async move {
+        let _ = conn
+            .request(&req, None, &frame, Duration::from_secs(5))
+            .await;
+    });
+}
+
+/// End a lease (`lease.close`, best effort): the user removed its browser.
 pub async fn close_lease(state: &AppState, lease: &Lease, why: &str) {
     let ext = &state.extension;
-    if ext.leases.get(&lease.session).map(|l| l.id) != Some(lease.id.clone()) {
+    if ext.leases.remove_lease(&lease.id).is_none() {
         return;
     }
-    ext.leases.remove(&lease.session);
-    withdraw_approvals(state, &lease.session, why).await;
+    withdraw_lease_approvals(state, &lease.id, why).await;
     if let Some(conn) = ext.hub.get(&lease.browser) {
         conn.fail_lease(&lease.id, "stopped", why);
-        let req = ext.hub.request_id("r");
-        let frame = json!({
-            "type": "lease.close",
-            "id": req,
-            "lease": lease.id,
-            "closeTabs": false,
-        });
-        let conn = conn.clone();
-        tokio::spawn(async move {
-            let _ = conn
-                .request(&req, None, &frame, Duration::from_secs(5))
-                .await;
-        });
+        send_lease_close(state, conn, &lease.id);
     }
     lifecycle(state, lease, "lease.close", why);
     super::push_state(state, &lease.browser);
     super::notify(state, "leases");
 }
 
-/// The user pressed Stop (the side panel's `lease.revoked`, or the
-/// desktop): in-flight commands fail `stopped`, the session's commands are
-/// refused for a minute, its approvals go.
-pub async fn stop_session(state: &AppState, session: &str, by: &str) -> Option<Stop> {
+/// The user pressed Stop (a side panel's `lease.revoked` for `pressed`, or
+/// the desktop): in every browser the session works in, in-flight commands
+/// fail `stopped` and its lease ends; its commands are refused for a minute,
+/// its approvals go.
+pub async fn stop_session(
+    state: &AppState,
+    session: &str,
+    by: &str,
+    pressed: Option<&Lease>,
+) -> Option<Stop> {
     let ext = &state.extension;
-    let lease = ext.leases.remove(session);
-    let browser = lease
-        .as_ref()
+    let gone = ext.leases.remove(session);
+    // Where it was pressed: that lease's browser, else the session's
+    // current lease's (the first `remove` gives), else the browser used last.
+    let first = pressed.or(gone.first());
+    let browser = first
         .map(|l| l.browser.clone())
         .or_else(|| ext.hub.most_recent().map(|c| c.browser.clone()))?;
     let stop = ext
         .leases
-        .stop(session, &browser, lease.as_ref().map(|l| l.id.as_str()), by);
-    if let Some(lease) = &lease {
+        .stop(session, &browser, first.map(|l| l.id.as_str()), by);
+    for lease in &gone {
+        if lease.browser != browser {
+            ext.leases.note_stop_in(&lease.browser);
+        }
         if let Some(conn) = ext.hub.get(&lease.browser) {
             conn.fail_lease(&lease.id, "stopped", "The user pressed Stop.");
-            if by != "user" {
-                // From the desktop: the extension still has the group.
-                let req = ext.hub.request_id("r");
-                let frame = json!({
-                    "type": "lease.close",
-                    "id": req,
-                    "lease": lease.id,
-                    "closeTabs": false,
-                });
-                tokio::spawn(async move {
-                    let _ = conn
-                        .request(&req, None, &frame, Duration::from_secs(5))
-                        .await;
-                });
+            // The side panel that pressed it has ended its lease itself.
+            if !(by == "user" && pressed.is_some_and(|p| p.id == lease.id)) {
+                send_lease_close(state, conn, &lease.id);
             }
         }
         lifecycle(state, lease, "stop", by);
     }
     withdraw_approvals(state, session, "stopped by the user").await;
     super::push_state(state, &browser);
+    for lease in &gone {
+        if lease.browser != browser {
+            super::push_state(state, &lease.browser);
+        }
+    }
     super::notify(state, "leases");
     Some(stop)
 }
@@ -663,6 +896,20 @@ async fn withdraw_approvals(state: &AppState, session: &str, why: &str) {
         .approvals_for(None)
         .into_iter()
         .filter(|a| a.session == session)
+        .map(|a| a.id)
+        .collect();
+    for id in ids {
+        pending::withdraw(state, &id, why).await;
+    }
+}
+
+/// The approvals one lease waits for (the session's others stay).
+async fn withdraw_lease_approvals(state: &AppState, lease: &str, why: &str) {
+    let ids: Vec<String> = state
+        .extension
+        .approvals_for(None)
+        .into_iter()
+        .filter(|a| a.lease == lease)
         .map(|a| a.id)
         .collect();
     for id in ids {
@@ -760,24 +1007,27 @@ pub async fn command(
 }
 
 /// Ask the extension which tabs the lease has (and learn them).
-async fn refresh_tabs(state: &AppState, session: &str, lease: &Lease, conn: &Conn) {
+async fn refresh_tabs(state: &AppState, lease: &Lease, conn: &Conn) {
     if let Ok(data) = command(state, conn, &lease.id, None, "tabs.list", &json!({}), 5000).await {
-        learn(state, session, None, "tabs.list", &json!({}), &data);
+        learn(state, lease, None, "tabs.list", &json!({}), &data);
     }
 }
 
-/// What a result teaches about the lease's tabs.
+/// What a result teaches about the lease's tabs (`tab`, the tabs in
+/// `params` and `data`: the browser's own ids).
 fn learn(
     state: &AppState,
-    session: &str,
+    lease: &Lease,
     tab: Option<i64>,
     action: &str,
     params: &Value,
     data: &Value,
 ) {
     let leases = &state.extension.leases;
+    let id = lease.id.as_str();
     let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
-    let key = leases.tab_key(session, tab);
+    let private = |v: &Value| v.get("private").and_then(Value::as_bool);
+    let key = leases.tab_key(id, tab);
     match action {
         "tabs.list" => {
             for t in data
@@ -786,68 +1036,77 @@ fn learn(
                 .into_iter()
                 .flatten()
             {
-                let Some(id) = t.get("tabId").and_then(Value::as_i64) else {
+                let Some(tab) = t.get("tabId").and_then(Value::as_i64) else {
                     continue;
                 };
                 if t.get("inLease").and_then(Value::as_bool) == Some(false) {
                     continue;
                 }
                 if t.get("active").and_then(Value::as_bool) == Some(true)
-                    && leases.get(session).and_then(|l| l.active_tab).is_none()
+                    && leases.by_id(id).and_then(|l| l.active_tab).is_none()
                 {
-                    leases.set_active(session, id);
+                    leases.set_active(id, tab);
                 }
-                leases.with_tab(session, id, |info| {
-                    info.navigated(s(t, "url"), s(t, "title"))
+                leases.with_tab(id, tab, |info| {
+                    info.navigated(s(t, "url"), s(t, "title"));
+                    if let Some(p) = private(t) {
+                        info.private = p;
+                    }
                 });
             }
         }
         "tabs.open" => {
-            if let Some(id) = data.get("tabId").and_then(Value::as_i64) {
+            if let Some(tab) = data.get("tabId").and_then(Value::as_i64) {
                 if params.get("active").and_then(Value::as_bool) != Some(false) {
-                    leases.set_active(session, id);
+                    leases.set_active(id, tab);
+                    leases.make_current(id);
                 }
-                leases.with_tab(session, id, |info| {
-                    info.navigated(s(data, "url"), s(data, "title"))
+                leases.with_tab(id, tab, |info| {
+                    info.navigated(s(data, "url"), s(data, "title"));
+                    if let Some(p) = private(data).or_else(|| private(params)) {
+                        info.private = p;
+                    }
                 });
             }
         }
         "tabs.select" => {
-            if let Some(id) = params.get("tabId").and_then(Value::as_i64) {
-                leases.set_active(session, id);
+            if let Some(tab) = params.get("tabId").and_then(Value::as_i64) {
+                leases.set_active(id, tab);
+                leases.make_current(id);
             }
         }
         "tabs.close" => {
-            if let Some(id) = params.get("tabId").and_then(Value::as_i64) {
-                leases.close_tab(session, id);
+            if let Some(tab) = params.get("tabId").and_then(Value::as_i64) {
+                leases.close_tab(id, tab);
             }
         }
-        "navigate" | "back" | "forward" | "reload" => leases.with_tab(session, key, |info| {
+        "navigate" | "back" | "forward" | "reload" => leases.with_tab(id, key, |info| {
             if action == "reload" {
                 info.refs.clear();
                 info.secret_fields = false;
             }
             info.navigated(s(data, "url"), s(data, "title"));
         }),
-        "snapshot" => leases.with_tab(session, key, |info| {
+        "snapshot" => leases.with_tab(id, key, |info| {
             info.navigated(s(data, "url"), s(data, "title"));
             if let Some(tree) = data.get("snapshot").and_then(Value::as_str) {
                 info.learn_snapshot(tree, true);
             }
         }),
-        "read" => leases.with_tab(session, key, |info| {
+        "read" => leases.with_tab(id, key, |info| {
             info.navigated(s(data, "url"), s(data, "title"))
         }),
         "find" => {
             if let Some(m) = data.get("matches").and_then(Value::as_array) {
-                leases.with_tab(session, key, |info| info.learn_matches(m));
+                leases.with_tab(id, key, |info| info.learn_matches(m));
             }
         }
-        "dialog" => leases.with_tab(session, key, |info| info.dialog = None),
+        "dialog" => leases.with_tab(id, key, |info| info.dialog = None),
         // An action's result may name the page it ended on, what changed, a
-        // dialog it opened and a tab it opened (a `target=_blank` link).
+        // dialog it opened and a tab it opened (a `target=_blank` link, in
+        // the same window: as private as the tab it came from).
         _ if danger::class_of(action) == Class::Act => {
-            leases.with_tab(session, key, |info| {
+            let opener_private = leases.with_tab(id, key, |info| {
                 if data.get("url").is_some() {
                     info.navigated(s(data, "url"), s(data, "title"));
                 }
@@ -865,14 +1124,182 @@ fn learn(
                         .collect(),
                     });
                 }
+                info.private
             });
             let new_tab = data.get("newTab");
-            if let Some(id) = new_tab.and_then(|t| t.get("tabId")).and_then(Value::as_i64) {
+            if let Some(tab) = new_tab.and_then(|t| t.get("tabId")).and_then(Value::as_i64) {
                 let url = new_tab.and_then(|t| s(t, "url"));
-                leases.with_tab(session, id, |info| info.navigated(url, None));
+                leases.with_tab(id, tab, |info| {
+                    info.navigated(url, None);
+                    info.private = opener_private;
+                });
             }
         }
         _ => {}
+    }
+}
+
+/// The result as the session sees it: every tab id in it (the browser's
+/// own) becomes the id the session uses ([`super::leases::Leases::handle`]).
+fn present(state: &AppState, browser: &str, action: &str, data: &mut Value) {
+    let leases = &state.extension.leases;
+    let swap = |v: &mut Value| {
+        if let Some(t) = v.get("tabId").and_then(Value::as_i64) {
+            v["tabId"] = json!(leases.handle(browser, t));
+        }
+    };
+    match action {
+        "tabs.list" => {
+            if let Some(tabs) = data.get_mut("tabs").and_then(Value::as_array_mut) {
+                tabs.iter_mut().for_each(swap);
+            }
+        }
+        "tabs.open" => swap(data),
+        _ => {
+            if let Some(t) = data.get_mut("newTab").filter(|t| t.is_object()) {
+                swap(t);
+            }
+        }
+    }
+}
+
+/// `tabs.list` of the current lease, and of every other lease the session
+/// has: each tab says its browser (`browser`, an id), and only the current
+/// lease's active tab is `active` (commands without a `tabId` go there). A
+/// browser away for the moment is left out, not waited for.
+async fn list_everywhere(
+    state: &AppState,
+    session: &str,
+    leased: &Leased,
+    mut data: Value,
+) -> Value {
+    let ext = &state.extension;
+    let tag = |data: &mut Value, browser: &str, current: bool| {
+        if let Some(tabs) = data.get_mut("tabs").and_then(Value::as_array_mut) {
+            for t in tabs.iter_mut() {
+                t["browser"] = json!(browser);
+                if !current {
+                    t["active"] = json!(false);
+                }
+            }
+        }
+    };
+    let current = ext.leases.get(session).map(|l| l.id);
+    tag(
+        &mut data,
+        &leased.lease.browser,
+        current.as_deref() == Some(leased.lease.id.as_str()),
+    );
+    for lease in ext.leases.of_session(session) {
+        if lease.id == leased.lease.id {
+            continue;
+        }
+        let Some(conn) = ext.hub.get(&lease.browser) else {
+            continue;
+        };
+        let Ok(mut more) =
+            command(state, &conn, &lease.id, None, "tabs.list", &json!({}), 5000).await
+        else {
+            continue;
+        };
+        learn(state, &lease, None, "tabs.list", &json!({}), &more);
+        present(state, &lease.browser, "tabs.list", &mut more);
+        tag(&mut more, &lease.browser, false);
+        let extra = more
+            .get("tabs")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        match data.get_mut("tabs").and_then(Value::as_array_mut) {
+            Some(all) => all.extend(extra),
+            None => data["tabs"] = json!(extra),
+        }
+    }
+    data
+}
+
+/// The browsers a session can work in (`browser_tabs` list): each paired
+/// one's id and name, whether it is connected, whether the session has tabs
+/// there and works there now, and — for an extension that spans windows —
+/// whether it may open private windows.
+pub fn browsers_for(state: &AppState, session: Option<&str>) -> Vec<Value> {
+    let ext = &state.extension;
+    let current = session.and_then(|s| ext.leases.get(s)).map(|l| l.browser);
+    let mut list = ext.browsers.list();
+    list.retain(|b| !b.revoked);
+    list.into_iter()
+        .map(|b| {
+            let conn = ext.hub.get(&b.id);
+            let caps = conn
+                .as_ref()
+                .and_then(|c| c.capabilities.lock().ok().map(|c| c.clone()))
+                .unwrap_or_default();
+            let mut out = json!({
+                "id": b.id,
+                "name": browser_name(state, &b.id),
+                "connected": conn.is_some(),
+            });
+            if session.is_some_and(|s| ext.leases.get_in(s, &b.id).is_some()) {
+                out["inUse"] = json!(true);
+            }
+            if current.as_deref() == Some(b.id.as_str()) {
+                out["current"] = json!(true);
+            }
+            if caps.get("windows").and_then(Value::as_bool) == Some(true) {
+                out["privateWindows"] =
+                    json!(caps.get("privateWindows").and_then(Value::as_bool) == Some(true));
+            }
+            out
+        })
+        .collect()
+}
+
+/// The paired browser a session named (`browser_tabs` open `browser`): its
+/// id, or its name (any case), or the one name that holds the words (say
+/// "edge").
+pub fn resolve_browser(state: &AppState, wanted: &str) -> Result<String, ToolError> {
+    let wanted = wanted.trim();
+    let mut list = state.extension.browsers.list();
+    list.retain(|b| !b.revoked);
+    if let Some(b) = list.iter().find(|b| b.id == wanted) {
+        return Ok(b.id.clone());
+    }
+    let lower = wanted.to_lowercase();
+    let named: Vec<&super::store::BrowserView> = list
+        .iter()
+        .filter(|b| b.name.trim().to_lowercase() == lower)
+        .collect();
+    let named = if named.is_empty() {
+        list.iter()
+            .filter(|b| !lower.is_empty() && b.name.to_lowercase().contains(&lower))
+            .collect()
+    } else {
+        named
+    };
+    match named.as_slice() {
+        [one] => Ok(one.id.clone()),
+        _ => {
+            let names: Vec<String> = list
+                .iter()
+                .map(|b| format!("{} ({})", browser_name(state, &b.id), b.id))
+                .collect();
+            Err(ToolError::invalid(if list.is_empty() {
+                "No browser is paired with Mother Claude.".to_string()
+            } else if named.is_empty() {
+                format!(
+                    "No paired browser is called “{}”. The paired ones: {}.",
+                    clip(wanted, 60),
+                    names.join(", ")
+                )
+            } else {
+                format!(
+                    "More than one paired browser matches “{}”: name one by its id. The paired \
+                     ones: {}.",
+                    clip(wanted, 60),
+                    names.join(", ")
+                )
+            }))
+        }
     }
 }
 
@@ -929,6 +1356,10 @@ fn approval_input(
         "browser": browser,
         "reasons": dangers.iter().map(|d| d.text.clone()).collect::<Vec<_>>(),
     });
+    // A private (incognito, InPrivate) window: the card says so.
+    if tab.is_some_and(|t| t.private) || call.private == Some(true) {
+        out["private"] = json!(true);
+    }
     let url = call.target_url.as_deref().or(page_url);
     if let Some(u) = url.and_then(sites::url_without_query) {
         out["url"] = json!(u);
@@ -1186,18 +1617,17 @@ fn audit_approval(
 }
 
 /// Ask a person; `Ok` when they allowed it.
-#[allow(clippy::too_many_arguments)]
 async fn approve(
     state: &AppState,
     session: &str,
-    lease: &Lease,
-    conn: &Arc<Conn>,
+    leased: &Leased,
     call: &Call,
     page_url: Option<&str>,
     tab: Option<&TabInfo>,
     dangers: &[Danger],
 ) -> Result<(), ToolError> {
     let ext = &state.extension;
+    let (lease, conn) = (&leased.lease, &leased.conn);
     // Show the user what is about to be touched (best effort, not awaited).
     if let Some(r) = call.params.get("ref").and_then(Value::as_str) {
         let id = ext.hub.request_id("c");
@@ -1209,7 +1639,7 @@ async fn approve(
             "params": { "ref": r, "ms": 1500 },
             "timeoutMs": 3000,
         });
-        if let Some(t) = call.tab {
+        if let Some(t) = leased.tab {
             frame["tabId"] = json!(t);
         }
         let (conn, lease_id) = (conn.clone(), lease.id.clone());
@@ -1385,20 +1815,35 @@ async fn run(
     if let Some(stop) = ext.leases.stopped(session) {
         return Err(stopped(&stop));
     }
-    let (mut lease, mut conn) = ensure_lease(state, session).await?;
-    *browser = Some(lease.browser.clone());
+    // A private tab asked for with no browser named: in the browser the
+    // session works in now (else the one a new lease would take).
+    let target = match Target::of(call) {
+        Target::Current if call.private == Some(true) => Target::Browser {
+            browser: match ext.leases.get(session) {
+                Some(l) => l.browser,
+                None => pick_browser(state)?.browser.clone(),
+            },
+            private: true,
+        },
+        t => t,
+    };
+    let mut leased = ensure_lease(state, session, &target).await?;
+    *browser = Some(leased.lease.browser.clone());
+    if call.private == Some(true) {
+        check_private(state, &leased.conn)?;
+    }
     let class = danger::class_of(call.action);
 
     // The page.
     let concerns_page = matches!(class, Class::Observe | Class::Act | Class::History);
-    let mut tab = ext
-        .leases
-        .tab(session, ext.leases.tab_key(session, call.tab));
+    let page_of = |l: &Leased| {
+        ext.leases
+            .tab(&l.lease.id, ext.leases.tab_key(&l.lease.id, l.tab))
+    };
+    let mut tab = page_of(&leased);
     if concerns_page && tab.as_ref().and_then(|t| t.url.as_ref()).is_none() {
-        refresh_tabs(state, session, &lease, &conn).await;
-        tab = ext
-            .leases
-            .tab(session, ext.leases.tab_key(session, call.tab));
+        refresh_tabs(state, &leased.lease, &leased.conn).await;
+        tab = page_of(&leased);
     }
     let page_url = tab.as_ref().and_then(|t| t.url.clone());
     let page_origin = page_url.as_deref().and_then(sites::origin_of);
@@ -1452,7 +1897,7 @@ async fn run(
     // anyone is asked to approve it.
     if let Some(files) = &call.upload {
         if super::upload::mode(files) == super::upload::Mode::Paths {
-            check_path_uploads(&conn)?;
+            check_path_uploads(&leased.conn)?;
         }
     }
 
@@ -1479,15 +1924,14 @@ async fn run(
             .and_then(|o| sites::sensitive_category(sites::host_of(o))),
         over_limit,
         limit,
-        after_stop: ext.leases.after_stop(&lease.browser, session),
+        after_stop: ext.leases.after_stop(&leased.lease.browser, session),
     };
     let dangers = danger::uncovered(danger::classify(&facts), &settings);
     if !dangers.is_empty() {
         approve(
             state,
             session,
-            &lease,
-            &conn,
+            &leased,
             call,
             page_url.as_deref(),
             tab.as_ref(),
@@ -1504,9 +1948,7 @@ async fn run(
             }
         }
         // The lease may have changed while the person decided.
-        let (l, c) = ensure_lease(state, session).await?;
-        lease = l;
-        conn = c;
+        leased = ensure_lease(state, session, &target).await?;
     }
     if class.counts() {
         if let Some(o) = &counted {
@@ -1527,27 +1969,37 @@ async fn run(
             super::upload::Mode::Paths => params["paths"] = json!(super::upload::paths(files)?),
         }
     }
+    // `tabs.select` / `tabs.close` name their tab in the params too: the
+    // browser's own id.
+    if let (Some(native), Some(_)) = (leased.tab, params.get("tabId")) {
+        params["tabId"] = json!(native);
+    }
     let mut reply = command(
         state,
-        &conn,
-        &lease.id,
-        call.tab,
+        &leased.conn,
+        &leased.lease.id,
+        leased.tab,
         call.action,
         &params,
         call.timeout_ms,
     )
     .await;
     if matches!(&reply, Err(CmdError::Ext { code, .. }) if code == "no_lease") {
-        // The extension lost the lease (its service worker restarted).
-        ext.leases.remove(session);
-        let (l, c) = ensure_lease(state, session).await?;
-        lease = l;
-        conn = c;
+        // The extension lost the lease (its service worker restarted): a new
+        // one in the same browser.
+        ext.leases.remove_lease(&leased.lease.id);
+        let again = Target::Browser {
+            browser: leased.lease.browser.clone(),
+            private: call.private == Some(true),
+        };
+        let tab = leased.tab;
+        leased = ensure_lease(state, session, &again).await?;
+        leased.tab = tab;
         reply = command(
             state,
-            &conn,
-            &lease.id,
-            call.tab,
+            &leased.conn,
+            &leased.lease.id,
+            leased.tab,
             call.action,
             &params,
             call.timeout_ms,
@@ -1560,8 +2012,8 @@ async fn run(
         let open = json!({ "url": call.target_url, "active": true });
         reply = command(
             state,
-            &conn,
-            &lease.id,
+            &leased.conn,
+            &leased.lease.id,
             None,
             "tabs.open",
             &open,
@@ -1569,10 +2021,10 @@ async fn run(
         )
         .await;
         if let Ok(data) = &reply {
-            learn(state, session, None, "tabs.open", &open, data);
+            learn(state, &leased.lease, None, "tabs.open", &open, data);
         }
     }
-    ext.leases.touch(session);
+    ext.leases.touch(&leased.lease.id);
     let mut data = reply.map_err(|e| {
         if matches!(&e, CmdError::Ext { code, .. } if code == "stopped") {
             if let Some(stop) = ext.leases.stopped(session) {
@@ -1615,7 +2067,18 @@ async fn run(
             }
         }
     }
-    learn(state, session, call.tab, call.action, &call.params, &data);
+    learn(
+        state,
+        &leased.lease,
+        leased.tab,
+        call.action,
+        &params,
+        &data,
+    );
+    present(state, &leased.lease.browser, call.action, &mut data);
+    if call.action == "tabs.list" && target == Target::Current {
+        data = list_everywhere(state, session, &leased, data).await;
+    }
     if let Some(u) = &url {
         let shows_content = matches!(class, Class::Observe | Class::History | Class::Navigate);
         if shows_content && settings.mode_of_url(u) < SiteMode::Read {
@@ -1626,9 +2089,7 @@ async fn run(
             return Err(refusal);
         }
     }
-    let after = ext
-        .leases
-        .tab(session, ext.leases.tab_key(session, call.tab));
+    let after = page_of(&leased);
     let readable = |t: &TabInfo| {
         t.url
             .as_deref()

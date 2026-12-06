@@ -474,7 +474,7 @@ pub async fn post_stop(
     } else {
         "device"
     };
-    let stop = super::actions::stop_session(&state, &id, by)
+    let stop = super::actions::stop_session(&state, &id, by, None)
         .await
         .ok_or_else(|| {
             ApiError::conflict("not_browsing", "This session is not using the browser.")

@@ -1,10 +1,12 @@
 //! One session's browser use, as the dashboard shows it (docs/BROWSER.md
-//! "Which tabs a session has"): on its summary, the browser its lease is
-//! in, how many tabs, whether that browser is connected, or that the user
+//! "Which tabs a session has"): on its summary, the browser it works in now,
+//! the other browsers it has tabs in, how many tabs (and how many of them in
+//! private windows), whether that browser is connected, or that the user
 //! stopped it (`SessionSummary::browser`, rebuilt with every summary); and,
-//! for its page, the tabs themselves (`GET /api/sessions/{id}/browser`):
-//! each one's title and address — its origin and path, never a query string
-//! or a fragment, which can carry a token — and which one is active.
+//! for its page, its leases and tabs (`GET /api/sessions/{id}/browser`):
+//! each tab's browser, title and address — its origin and path, never a
+//! query string or a fragment, which can carry a token — whether it is in a
+//! private window, and which one is active.
 
 use serde_json::{json, Value};
 
@@ -16,26 +18,27 @@ const TITLE_CHARS: usize = 200;
 
 /// The browser's name (its id when it is not paired any more).
 fn browser_name(state: &AppState, browser: &str) -> String {
-    state
-        .extension
-        .browsers
-        .get(browser)
-        .map(|b| b.name)
-        .filter(|n| !n.trim().is_empty())
-        .unwrap_or_else(|| browser.to_string())
+    super::actions::browser_name(state, browser)
 }
 
 /// What the session list and the session's page say about its browser use:
 /// `None` when it has no lease here and no Stop holds it.
 pub fn summary(state: &AppState, session: &str) -> Option<SessionBrowser> {
     let ext = &state.extension;
-    if let Some(lease) = ext.leases.get(session) {
+    let leases = ext.leases.of_session(session);
+    if let Some(lease) = leases.first() {
+        let tabs = ext.leases.session_tabs(session);
         return Some(SessionBrowser {
-            tabs: ext.leases.tabs_of(session).len() as u32,
+            tabs: tabs.len() as u32,
             browser: browser_name(state, &lease.browser),
-            color: lease.color,
+            color: lease.color.clone(),
             connected: ext.hub.get(&lease.browser).is_some(),
             stopped_until: None,
+            others: leases[1..]
+                .iter()
+                .map(|l| browser_name(state, &l.browser))
+                .collect(),
+            private_tabs: tabs.iter().filter(|t| t.info.private).count() as u32,
         });
     }
     let stop = ext.leases.stopped(session)?;
@@ -45,6 +48,7 @@ pub fn summary(state: &AppState, session: &str) -> Option<SessionBrowser> {
         color: String::new(),
         connected: ext.hub.get(&stop.browser).is_some(),
         stopped_until: Some(stop.until),
+        ..Default::default()
     })
 }
 
@@ -70,46 +74,54 @@ fn clip(s: &str, n: usize) -> String {
     }
 }
 
-/// `GET /api/sessions/{id}/browser`: its lease (the browser, its colour,
-/// whether it is connected, when it opened and was last used), its tabs
-/// (`tabId`, `title`, `url` as [`shown_url`] gives it, `active`) and the
-/// Stop that holds it, each absent when there is none.
+/// `GET /api/sessions/{id}/browser`: its current lease (`lease`: the
+/// browser, its colour, whether it is connected, when it opened and was last
+/// used) and all of them (`leases`, the current one first), its tabs in
+/// every browser (`tabId` as the session sees it, `browser`, `browserName`,
+/// `title`, `url` as [`shown_url`] gives it, `active`, `private` when so)
+/// and the Stop that holds it, each absent when there is none.
 pub fn detail(state: &AppState, session: &str) -> Value {
     let ext = &state.extension;
-    let lease = ext.leases.get(session);
-    let active = lease.as_ref().and_then(|l| l.active_tab);
-    let tabs: Vec<Value> = if lease.is_some() {
-        ext.leases
-            .tabs_of(session)
-            .into_iter()
-            .map(|(id, t)| {
-                let url = t.url.as_deref().map(shown_url).unwrap_or_default();
-                let title = t
-                    .title
-                    .as_deref()
-                    .map(|s| clip(s, TITLE_CHARS))
-                    .filter(|s| !s.is_empty());
-                json!({
-                    "tabId": id,
-                    "title": title,
-                    "url": url,
-                    "active": active == Some(id),
-                })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let lease = lease.map(|l| {
-        json!({
-            "browser": l.browser,
-            "browserName": browser_name(state, &l.browser),
-            "color": l.color,
-            "connected": ext.hub.get(&l.browser).is_some(),
-            "openedAt": l.opened_at,
-            "lastUsed": l.last_used,
+    let leases = ext.leases.of_session(session);
+    let tabs: Vec<Value> = ext
+        .leases
+        .session_tabs(session)
+        .into_iter()
+        .map(|t| {
+            let url = t.info.url.as_deref().map(shown_url).unwrap_or_default();
+            let title = t
+                .info
+                .title
+                .as_deref()
+                .map(|s| clip(s, TITLE_CHARS))
+                .filter(|s| !s.is_empty());
+            let mut out = json!({
+                "tabId": t.id,
+                "browser": t.browser,
+                "browserName": browser_name(state, &t.browser),
+                "title": title,
+                "url": url,
+                "active": t.active,
+            });
+            if t.info.private {
+                out["private"] = json!(true);
+            }
+            out
         })
-    });
+        .collect();
+    let view: Vec<Value> = leases
+        .iter()
+        .map(|l| {
+            json!({
+                "browser": l.browser,
+                "browserName": browser_name(state, &l.browser),
+                "color": l.color,
+                "connected": ext.hub.get(&l.browser).is_some(),
+                "openedAt": l.opened_at,
+                "lastUsed": l.last_used,
+            })
+        })
+        .collect();
     let stop = ext.leases.stopped(session).map(|s| {
         json!({
             "browser": s.browser,
@@ -119,7 +131,12 @@ pub fn detail(state: &AppState, session: &str) -> Value {
             "by": s.by,
         })
     });
-    json!({ "lease": lease, "tabs": tabs, "stop": stop })
+    json!({
+        "lease": view.first(),
+        "leases": view,
+        "tabs": tabs,
+        "stop": stop,
+    })
 }
 
 #[cfg(test)]
@@ -154,44 +171,52 @@ mod tests {
         assert_eq!(shown_url("chrome://newtab/?x=1"), "chrome://newtab/");
     }
 
+    fn lease(id: &str, browser: &str, color: &str) -> Lease {
+        Lease {
+            id: id.into(),
+            session: S.into(),
+            title: "Docs".into(),
+            browser: browser.into(),
+            color: color.into(),
+            group_id: Some(7),
+            opened_at: 1,
+            last_used: 2,
+            active_tab: None,
+        }
+    }
+
     #[test]
     fn a_session_shows_its_tabs_and_a_stop_shows_instead() {
         let st = state();
         assert!(summary(&st, S).is_none(), "never used the browser");
         let leases = &st.extension.leases;
-        leases.insert(Lease {
-            id: "l_1".into(),
-            session: S.into(),
-            title: "Docs".into(),
-            browser: "br_1".into(),
-            color: "blue".into(),
-            group_id: Some(7),
-            opened_at: 1,
-            last_used: 2,
-            active_tab: None,
-        });
+        leases.insert(lease("l_1", "br_1", "blue"));
         // Learned before the active tab's id was known: it stands as that tab.
-        leases.with_tab(S, crate::extension::page::ACTIVE, |t| {
+        leases.with_tab("l_1", crate::extension::page::ACTIVE, |t| {
             t.navigated(Some("https://a.example/x?q=1".into()), Some("A".into()))
         });
-        leases.set_active(S, 41);
-        leases.with_tab(S, 42, |t| {
+        leases.set_active("l_1", 41);
+        leases.with_tab("l_1", 42, |t| {
             t.navigated(Some("https://b.example/".into()), Some("B\u{7}".into()))
         });
         // Nothing known about its page yet: not listed.
-        leases.with_tab(S, 43, |_| ());
+        leases.with_tab("l_1", 43, |_| ());
         let s = summary(&st, S).unwrap();
         assert_eq!(s.tabs, 2);
         assert_eq!(s.browser, "br_1", "an unpaired browser shows its id");
         assert_eq!(s.color, "blue");
         assert!(!s.connected && s.stopped_until.is_none());
+        assert!(s.others.is_empty() && s.private_tabs == 0);
         let d = detail(&st, S);
         assert_eq!(d["lease"]["color"], "blue");
+        assert_eq!(d["leases"].as_array().unwrap().len(), 1);
         let tabs = d["tabs"].as_array().unwrap();
         assert_eq!(tabs.len(), 2);
         assert_eq!(tabs[0]["tabId"], 41);
+        assert_eq!(tabs[0]["browser"], "br_1");
         assert_eq!(tabs[0]["url"], "https://a.example/x");
         assert_eq!(tabs[0]["active"], true);
+        assert!(tabs[0].get("private").is_none());
         assert_eq!(tabs[1]["title"], "B", "control characters go");
         assert_eq!(tabs[1]["active"], false);
         assert!(d["stop"].is_null());
@@ -204,6 +229,41 @@ mod tests {
         assert!(s.stopped_until.is_some());
         let d = detail(&st, S);
         assert!(d["lease"].is_null() && d["tabs"].as_array().unwrap().is_empty());
+        assert!(d["leases"].as_array().unwrap().is_empty());
         assert_eq!(d["stop"]["by"], "desktop");
+    }
+
+    /// Two browsers, both with a tab 7, one in a private window: the summary
+    /// names the current browser and the other, and counts the private tab;
+    /// the page lists both tabs apart.
+    #[test]
+    fn a_session_in_two_browsers_shows_both() {
+        let st = state();
+        let leases = &st.extension.leases;
+        leases.insert(lease("l_c", "br_chrome", "blue"));
+        leases.with_tab("l_c", 7, |t| {
+            t.navigated(Some("https://c.example/".into()), Some("C".into()))
+        });
+        leases.set_active("l_c", 7);
+        leases.insert(lease("l_e", "br_edge", "green"));
+        leases.with_tab("l_e", 7, |t| {
+            t.navigated(Some("https://e.example/".into()), Some("E".into()));
+            t.private = true;
+        });
+        leases.set_active("l_e", 7);
+        let s = summary(&st, S).unwrap();
+        assert_eq!(s.browser, "br_edge", "the newest is current");
+        assert_eq!(s.others, vec!["br_chrome".to_string()]);
+        assert_eq!((s.tabs, s.private_tabs), (2, 1));
+        let d = detail(&st, S);
+        assert_eq!(d["lease"]["browser"], "br_edge");
+        assert_eq!(d["leases"][1]["browser"], "br_chrome");
+        let tabs = d["tabs"].as_array().unwrap();
+        assert_eq!(tabs[0]["browser"], "br_edge");
+        assert_eq!(tabs[0]["private"], true);
+        assert_eq!(tabs[0]["active"], true);
+        assert_eq!(tabs[1]["browser"], "br_chrome");
+        assert_eq!(tabs[1]["active"], false, "only the current lease's");
+        assert_ne!(tabs[0]["tabId"], tabs[1]["tabId"], "ids stay apart");
     }
 }

@@ -11,8 +11,10 @@
 //!   pairing codes the desktop creates.
 //! * [`hub`] — one connection per paired browser; requests to the extension
 //!   with deadlines.
-//! * [`leases`] / [`page`] — one lease (a tab group) per calling session;
-//!   Stop; what the desktop knows about each tab.
+//! * [`leases`] / [`page`] — a session's lease in each browser it works in
+//!   (a tab group in each window, private windows too), its tab ids kept
+//!   apart across browsers; Stop, in all of them at once; what the desktop
+//!   knows about each tab.
 //! * [`sites`] — site modes (`off`/`read`/`act`), the sensitive list,
 //!   settings, standing grants.
 //! * [`danger`] — which actions need a person's approval; [`actions`] raises

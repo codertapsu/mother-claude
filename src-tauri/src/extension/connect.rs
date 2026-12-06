@@ -1,10 +1,11 @@
 //! Connect a session from the browser (docs/BROWSER.md "Connect a session"):
 //! the side panel lists the Claude Code sessions on this computer, connects
-//! one to this browser — its lease here, the user's tab moved into its group
-//! by the extension — and tells it what to do there, through whatever
-//! reaches it (`routes::control::deliver_message`: an owned session's
-//! stream, the hooks relay, tmux). The session keeps its context: nothing new
-//! is started.
+//! one to this browser — its lease here (made its current one; its leases in
+//! other browsers stay), the user's tab put into its group in that tab's own
+//! window by the extension, private windows too — and tells it what to do
+//! there, through whatever reaches it (`routes::control::deliver_message`:
+//! an owned session's stream, the hooks relay, tmux). The session keeps its
+//! context: nothing new is started.
 //!
 //! What a message says is the user's words plus where their tab is — the
 //! site's origin only, never the page's title or path, which the page sets
@@ -124,11 +125,7 @@ fn why_not(s: &SessionSummary) -> Option<&'static str> {
 }
 
 fn entry(state: &AppState, conn: &Conn, s: &SessionSummary) -> Value {
-    let lease = state
-        .extension
-        .leases
-        .get(&s.id)
-        .filter(|l| l.browser == conn.browser);
+    let lease = state.extension.leases.get_in(&s.id, &conn.browser);
     json!({
         "id": s.id,
         "name": display_name(s),
@@ -198,14 +195,16 @@ fn browser_name(state: &AppState, conn: &Conn) -> String {
         .unwrap_or_else(|| "The browser".into())
 }
 
-/// `session.connect`: the session's lease in this browser (opened here,
-/// moved here, or the one it has). The extension then moves the user's tab
-/// into its group.
+/// `session.connect`: the session's lease in this browser (opened here, or
+/// the one it has), now its current one. The extension then puts the user's
+/// tab into its group and makes it the lease's active tab: the desktop asks
+/// which tab that is at the next command.
 pub async fn connect(state: &AppState, conn: &Arc<Conn>, v: &Value) -> Result<Value, Refusal> {
     let s = live_session(state, v).await?;
     let lease = super::actions::lease_in(state, &s.id, conn)
         .await
         .map_err(|e| Refusal::new(&e.code, e.message))?;
+    state.extension.leases.forget_active(&lease.id);
     super::activity::audit_change(
         state,
         None,
@@ -289,8 +288,8 @@ pub async fn tell(
     let connected = state
         .extension
         .leases
-        .get(&s.id)
-        .is_some_and(|l| l.browser == conn.browser);
+        .get_in(&s.id, &conn.browser)
+        .is_some();
     if !connected {
         return Err(Refusal::new(
             "not_connected",

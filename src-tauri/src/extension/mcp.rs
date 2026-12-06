@@ -19,8 +19,8 @@ pub const MAX_NODES: u64 = 5000;
 pub const DEFAULT_READ_CHARS: u64 = 40_000;
 pub const MAX_READ_CHARS: u64 = 100_000;
 
-const SAFETY: &str = "It works in the user's real browser (signed in as the user) through \
-    the Mother Claude extension, in a tab group of this session's own. Every site has a mode \
+const SAFETY: &str = "It works in the user's real browsers (signed in as the user) through \
+    the Mother Claude extension, in tab groups of this session's own. Every site has a mode \
     the user sets: off (refused), read (observe only) or act; banking, payment and sign-in \
     sites stay off unless the user opens them. Some actions wait for the user's approval, \
     and the user can press Stop at any time: then don't retry on your own. Errors name the \
@@ -41,8 +41,8 @@ fn object(props: Value, required: &[&str]) -> Value {
 fn tab_prop() -> Value {
     json!({
         "type": "integer",
-        "description": "A tab of this session's group (ids from browser_tabs). Default: the \
-                        group's active tab."
+        "description": "One of this session's tabs, in any browser or window (ids from \
+                        browser_tabs). Default: its active tab."
     })
 }
 
@@ -300,13 +300,20 @@ pub fn register(r: &mut Registry) {
             "browser_tabs",
             "Browser tabs",
             format!(
-                "List, open, select or close the tabs of this session's tab group. action: list \
-                 (default) | open (url optional: opens in the group and makes it active; urls: \
-                 several sites at once, in background tabs) | select (tabId) | close (tabId). \
-                 To work on several sites or pages at once, open each in its own tab and pass \
-                 its tabId to any other browser tool: tabs are independent (one command at a \
-                 time per tab, calls on different tabs may run side by side), and each site \
-                 keeps its own mode. You only act in your own group's tabs. {SAFETY}"
+                "List, open, select or close this session's tabs — in every paired browser it \
+                 works in (Chrome and Edge, say) and every window, private (incognito, \
+                 InPrivate) windows too. action: list (default: every tab with its browser, \
+                 and the browsers you can use) | open (url optional: opens in your group and \
+                 makes it active; urls: several sites at once, in background tabs; browser: \
+                 another paired browser, by name or id; private: true for a private window, \
+                 false for a normal one — unsaid, the kind of your active tab there) | select \
+                 (tabId: makes it your active tab, in its browser) | close (tabId). Commands \
+                 without a tabId go to your active tab. To work on several sites or pages at \
+                 once, open each in its own tab and pass its tabId to any other browser tool: \
+                 tabs are independent (one command at a time per tab, calls on different tabs \
+                 may run side by side), and each site keeps its own mode. A private window \
+                 keeps its own sign-ins and cookies. You only act in your own groups' tabs. \
+                 {SAFETY}"
             ),
             object(
                 json!({
@@ -319,6 +326,8 @@ pub fn register(r: &mut Registry) {
                         "maxItems": 10,
                         "description": "For open: several http(s) URLs, each in a new background tab of the group."
                     },
+                    "browser": {"type": "string", "description": "For open: the paired browser to open it in, by name or id (browser_tabs list shows them). Default: the one you work in now."},
+                    "private": {"type": "boolean", "description": "For open: true opens it in a private (incognito, InPrivate) window, false in a normal one. Default: the kind of your active tab in that browser."},
                     "tabId": {"type": "integer", "description": "For select and close."},
                     "active": {"type": "boolean", "description": "For open: make it the active tab (default true)."}
                 }),
@@ -886,6 +895,34 @@ pub fn register(r: &mut Registry) {
 
 // ───────────────────────────────────────────────────────── handlers
 
+/// Where `open` puts a tab: the browser named (its id) and the kind of
+/// window asked for.
+fn open_where(ctx: &ToolCtx, args: &Value) -> Result<(Option<String>, Option<bool>), ToolError> {
+    let browser = match str_arg(args, "browser")?.map(str::trim) {
+        Some(b) if !b.is_empty() => Some(actions::resolve_browser(&ctx.state, b)?),
+        _ => None,
+    };
+    Ok((browser, bool_arg(args, "private")?))
+}
+
+/// A `tabs.open` call: in the browser and the kind of window asked for.
+fn open_call(params: Value, url: Option<&str>, at: &(Option<String>, Option<bool>)) -> Call {
+    let mut params = params;
+    if let Some(p) = at.1 {
+        params["private"] = json!(p);
+    }
+    let mut c = Call::new("browser_tabs", "tabs.open", params);
+    c.target_url = url.map(str::to_string);
+    c.summary = if at.1 == Some(true) {
+        "Open in a private window".into()
+    } else {
+        "Open".into()
+    };
+    c.browser = at.0.clone();
+    c.private = at.1;
+    c
+}
+
 async fn tabs(ctx: ToolCtx, args: Value) -> Result<ToolOutput, ToolError> {
     let action = one_of(&args, "action", &["list", "open", "select", "close"])?.unwrap_or("list");
     if action == "open" && args.get("urls").is_some_and(|u| !u.is_null()) {
@@ -903,10 +940,7 @@ async fn tabs(ctx: ToolCtx, args: Value) -> Result<ToolOutput, ToolError> {
             if let Some(a) = bool_arg(&args, "active")? {
                 params["active"] = json!(a);
             }
-            let mut c = Call::new("browser_tabs", "tabs.open", params);
-            c.target_url = url.map(str::to_string);
-            c.summary = "Open".into();
-            c
+            open_call(params, url, &open_where(&ctx, &args)?)
         }
         "select" | "close" => {
             let tab = int_arg(&args, "tabId")?
@@ -920,6 +954,7 @@ async fn tabs(ctx: ToolCtx, args: Value) -> Result<ToolOutput, ToolError> {
                 },
                 json!({ "tabId": tab }),
             );
+            c.tab = Some(tab);
             c.summary = format!("{action} a tab");
             c
         }
@@ -929,14 +964,32 @@ async fn tabs(ctx: ToolCtx, args: Value) -> Result<ToolOutput, ToolError> {
     let done = actions::perform(&ctx, c).await?;
     if action_name != "tabs.list" {
         let text = match action_name {
-            "tabs.open" => format!("Opened a tab. {}{}", page_line(&done), dialog_note(&done)),
+            "tabs.open" => {
+                let id = done
+                    .data
+                    .get("tabId")
+                    .and_then(Value::as_i64)
+                    .map(|t| format!(" (tabId {t})"))
+                    .unwrap_or_default();
+                let window = if done.data.get("private").and_then(Value::as_bool) == Some(true) {
+                    " in a private window"
+                } else {
+                    ""
+                };
+                format!(
+                    "Opened a tab{window}{id}. {}{}",
+                    page_line(&done),
+                    dialog_note(&done)
+                )
+            }
             "tabs.select" => "Selected the tab.".to_string(),
             _ => "Closed the tab.".to_string(),
         };
         return Ok(text_out(text));
     }
     // Tabs on sites the session may not see show no title or path.
-    let settings = ctx.state.extension.settings.get();
+    let state = &ctx.state;
+    let settings = state.extension.settings.get();
     let tabs: Vec<Value> = done
         .data
         .get("tabs")
@@ -952,6 +1005,12 @@ async fn tabs(ctx: ToolCtx, args: Value) -> Result<ToolOutput, ToolError> {
                 "inLease": t.get("inLease"),
                 "siteMode": mode.as_str(),
             });
+            if let Some(b) = t.get("browser").and_then(Value::as_str) {
+                out["browser"] = json!(actions::browser_name(state, b));
+            }
+            if t.get("private").and_then(Value::as_bool) == Some(true) {
+                out["private"] = json!(true);
+            }
             if mode >= SiteMode::Read {
                 out["url"] = json!(redact::text(url));
                 out["title"] = json!(redact::text(
@@ -963,7 +1022,10 @@ async fn tabs(ctx: ToolCtx, args: Value) -> Result<ToolOutput, ToolError> {
             out
         })
         .collect();
-    Ok(ToolOutput::json(json!({ "tabs": tabs })))
+    let browsers = actions::browsers_for(state, ctx.caller.session_id.as_deref());
+    Ok(ToolOutput::json(
+        json!({ "tabs": tabs, "browsers": browsers }),
+    ))
 }
 
 /// `browser_tabs` open with `urls`: each site in a background tab of its own,
@@ -986,16 +1048,11 @@ async fn open_many(ctx: ToolCtx, args: &Value) -> Result<ToolOutput, ToolError> 
     if urls.is_empty() || urls.len() > 10 {
         return Err(ToolError::invalid("`urls` holds 1 to 10 URLs."));
     }
+    let at = open_where(&ctx, args)?;
     let mut lines = Vec::with_capacity(urls.len());
     let mut opened = 0;
     for url in urls {
-        let mut c = Call::new(
-            "browser_tabs",
-            "tabs.open",
-            json!({ "url": url, "active": false }),
-        );
-        c.target_url = Some(url.clone());
-        c.summary = "Open".into();
+        let c = open_call(json!({ "url": url, "active": false }), Some(&url), &at);
         match actions::perform(&ctx, c).await {
             Ok(done) => {
                 opened += 1;
@@ -1008,7 +1065,16 @@ async fn open_many(ctx: ToolCtx, args: &Value) -> Result<ToolOutput, ToolError> 
                 lines.push(format!("- {tab}{}", page_line(&done)));
             }
             // The user's Stop, or no browser at all: nothing more is tried.
-            Err(e) if matches!(e.code.as_str(), "stopped" | "no_browser" | "unavailable") => {
+            Err(e)
+                if matches!(
+                    e.code.as_str(),
+                    "stopped"
+                        | "no_browser"
+                        | "unavailable"
+                        | "private_not_allowed"
+                        | "extension_outdated"
+                ) =>
+            {
                 if opened == 0 {
                     return Err(e);
                 }

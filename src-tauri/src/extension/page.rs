@@ -79,6 +79,8 @@ pub struct TabInfo {
     /// The last snapshot showed a secret field (with or without a ref).
     pub secret_fields: bool,
     pub dialog: Option<Dialog>,
+    /// In a private (incognito, InPrivate) window, as the extension said.
+    pub private: bool,
 }
 
 fn secret_line(name: &str, rest: &str) -> bool {

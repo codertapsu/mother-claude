@@ -657,12 +657,14 @@ fn is_zero(n: &u32) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SessionBrowser {
-    /// The tabs of its group the desktop knows a page of.
+    /// The tabs of its groups the desktop knows a page of, in every browser
+    /// it works in.
     pub tabs: u32,
-    /// The browser's name (Browser › its row).
+    /// The name of the browser it works in now (Browser › its row): where
+    /// its commands without a tab go.
     pub browser: String,
-    /// Its tab group's colour (Chrome's names: blue, green, …); empty while
-    /// stopped.
+    /// Its tab group's colour there (Chrome's names: blue, green, …); empty
+    /// while stopped.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub color: String,
     /// That browser is connected now.
@@ -670,6 +672,12 @@ pub struct SessionBrowser {
     /// The user stopped it: its browser actions are refused until then (ms).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopped_until: Option<i64>,
+    /// The other browsers it has tabs in, by name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<String>,
+    /// How many of its tabs are in private (incognito, InPrivate) windows.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub private_tabs: u32,
 }
 
 /// The computer a session lives on, when it is not this one.

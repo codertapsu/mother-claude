@@ -536,15 +536,20 @@ fn event(state: &AppState, conn: &Conn, v: &Value) {
     let leases = &state.extension.leases;
     let lease = str_field(v, "lease");
     let tab = v.get("tabId").and_then(Value::as_i64);
-    let session = || tab.and_then(|t| leases.session_of_tab(&conn.browser, lease, t));
+    // The lease the tab is in (its id is this browser's own).
+    let leased = || tab.and_then(|t| leases.lease_of_tab(&conn.browser, lease, t));
     let s = |k: &str| str_field(v, k).map(str::to_string);
     match str_field(v, "event").unwrap_or_default() {
         "tab.updated" => {
-            if let (Some(session), Some(t)) = (session(), tab) {
-                let changed = leases.with_tab(&session, t, |info| {
-                    let before = (info.url.clone(), info.title.clone());
+            if let (Some(l), Some(t)) = (leased(), tab) {
+                let private = v.get("private").and_then(Value::as_bool);
+                let changed = leases.with_tab(&l.id, t, |info| {
+                    let before = (info.url.clone(), info.title.clone(), info.private);
                     info.navigated(s("url"), s("title"));
-                    before != (info.url.clone(), info.title.clone())
+                    if let Some(p) = private {
+                        info.private = p;
+                    }
+                    before != (info.url.clone(), info.title.clone(), info.private)
                 });
                 // A session page showing its tabs reads them again.
                 if changed {
@@ -553,19 +558,19 @@ fn event(state: &AppState, conn: &Conn, v: &Value) {
             }
         }
         "tab.closed" => {
-            if let (Some(session), Some(t)) = (session(), tab) {
-                leases.close_tab(&session, t);
+            if let (Some(l), Some(t)) = (leased(), tab) {
+                leases.close_tab(&l.id, t);
                 super::notify_soon(state, "leases");
             }
         }
         "dialog.opened" => {
-            if let (Some(session), Some(t)) = (session(), tab) {
+            if let (Some(l), Some(t)) = (leased(), tab) {
                 let message = super::redact::text(str_field(v, "message").unwrap_or_default())
                     .chars()
                     .take(300)
                     .collect();
                 let kind = s("kind").unwrap_or_else(|| "alert".into());
-                leases.with_tab(&session, t, |info| {
+                leases.with_tab(&l.id, t, |info| {
                     info.dialog = Some(super::page::Dialog { kind, message })
                 });
             }
@@ -574,8 +579,8 @@ fn event(state: &AppState, conn: &Conn, v: &Value) {
             let session = lease
                 .and_then(|l| leases.by_id(l))
                 .filter(|l| l.browser == conn.browser)
-                .map(|l| l.session)
-                .or_else(session);
+                .or_else(leased)
+                .map(|l| l.session);
             if let Some(session) = session {
                 let origin = str_field(v, "url").and_then(sites::origin_of);
                 super::activity::record(
@@ -609,7 +614,7 @@ fn event(state: &AppState, conn: &Conn, v: &Value) {
                 );
                 let st = state.clone();
                 tokio::spawn(async move {
-                    super::actions::stop_session(&st, &l.session, "user").await;
+                    super::actions::stop_session(&st, &l.session, "user", Some(&l)).await;
                 });
             }
         }
