@@ -861,6 +861,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 3a. `fix(teams): a refused task change changes nothing` (an extra commit: *Changes to this plan*)
 - [x] 4. `feat(teams): workers propose tasks, the lead accepts`
 - [x] 5. `fix(teams): a restarted role takes over only its own task`
+- [x] 5a. `test(owned): wait for the earlier run's process before taking it over` (an extra commit: *Changes to this plan*)
 - [ ] 6. `feat(teams): several roles of one kind`
 - [ ] 7. `feat(teams): concerns, evidence and needs in results`
 - [ ] 8. `feat(teams): recorded rulings`
@@ -979,3 +980,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-08 | M2 commit 4: a worker's charter names `task_create` and when to propose (revision 3, still unreleased, grows again: a worker hears of it at its first resume), also a role on another computer whatever its version: a proposal is a board call, done on the lead's computer. | Proposing needs no new argument there, so no capability decides it. |
 | 2026-12-08 | M2 commit 5: a resumed conversation handed a task it never held is told its packet, no longer *You were working on this*. | Found while doing it, in v0.17.8 too: the first message read the task after the claim had made it held, so a role resumed for new work read that it had been working on it. |
 | 2026-12-08 | Found while doing M2 commit 5, left to commit 6: a task to do that the lead gives to another role between the loop's read and its hand-over (a start, or a session that runs) still goes to the role it was read for (`Board::assign` does not know the role). | Commit 6 makes `assign` take the role, to pin a kind's role on the task; the check comes with it (*two roles, two tasks, never the same one*). |
+| 2026-12-08 | An extra commit after M2 commit 5, `test(owned): wait for the earlier run's process before taking it over`. | Not a team's test, but the full suite failed on it about one run in three, which would hide a real failure in any commit's gate. The fake CLI's interpreter execs again after the spawn returns, and the take-over's second read of the process fell in that exec; a process an earlier run left running is long past it, so only the test changes. |

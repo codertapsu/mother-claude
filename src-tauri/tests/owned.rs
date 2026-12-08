@@ -2542,6 +2542,14 @@ async fn a_session_an_earlier_run_left_running_goes_on_here_in_place() {
         .spawn()
         .unwrap();
     let pid = old.id();
+    // Running as itself only once it logged its launch: the fake's
+    // `#!/usr/bin/env python3` (and macOS's python3) exec again after the
+    // spawn returns, and a read of its argv or environment during an exec
+    // fails. A process an earlier run left running is long past that.
+    wait_for("the earlier run's process", || {
+        read_log(f.cwd.path()).iter().any(|l| l["pid"] == pid)
+    })
+    .await;
     std::fs::create_dir_all(home.join("sessions")).unwrap();
     std::fs::write(
         home.join("sessions").join(format!("{pid}.json")),
