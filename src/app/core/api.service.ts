@@ -113,6 +113,7 @@ import {
   normalizePreflight,
 } from './moves';
 import type {
+  MessageSent,
   NewProject,
   NewProjectBody,
   ObservedEvent,
@@ -120,6 +121,8 @@ import type {
   StartTeamBody,
   TaskDraft,
   TaskPatch,
+  TeamMessage,
+  TeamMessageBody,
   TeamTask,
   TeamTemplate,
   TeamView,
@@ -1619,6 +1622,19 @@ export class ApiService {
       method: 'PATCH',
       body: JSON.stringify(patch),
     });
+  }
+
+  /** The team's thread: what its roles and the user wrote to each other,
+   * oldest first (the last 200). */
+  getTeamMessages(id: string): Promise<{ messages: TeamMessage[] }> {
+    return this.req<{ messages: TeamMessage[] }>(`/teams/${enc(id)}/messages`);
+  }
+
+  /** Write in the team's thread: to a role, to the lead (`lead`) or to every
+   * role (`all`). A role without permission prompts takes it only from a
+   * caller with the dangerous right. */
+  sendTeamMessage(id: string, body: TeamMessageBody): Promise<MessageSent> {
+    return this.post<MessageSent>(`/teams/${enc(id)}/messages`, body);
   }
 
   /** Agent-team events interactive sessions reported (observe only). */

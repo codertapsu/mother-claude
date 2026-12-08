@@ -13,9 +13,8 @@ the scheduler's (`orchestration/{router,capacity,metrics}.rs`); the teams
 side calls `router::choose`, `capacity::admit` and `metrics::record_outcome`
 and nothing else of it.
 
-What comes next (the team's thread on the team page; then goals, review
-stages, the gate, managing a running team) is planned in
-[PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
+What comes next (goals, review stages, the gate, managing a running team)
+is planned in [PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
 
 Everything marked **verified** was checked against Claude Code 2.1.319 on
 2026-11-06 (the spike, at the end of this document).
@@ -547,6 +546,22 @@ both:
 * **The audit** line (`team.message`) keeps the team, who wrote to whom
   (and the computer a role wrote from, when it is another one), the task
   and the text's SHA-256, never the text.
+
+**On the team page** the *Thread*, between the roles and the board, shows
+the messages newest first (five, then *Show earlier*; a long one opens with
+*Show all*): who wrote — a role, or *You* with the app or device you wrote
+from — to whom, the task it is about (`#3`, which opens the task's sheet),
+and the roles it still waits for. It stays current as messages come and
+reach their roles. Above it you write: *To* the lead (the first choice), any
+role the team runs or *Every role*, *About a task* that has not ended or
+none; Enter sends with a keyboard (Shift+Enter starts a new line), the
+button anywhere. The answer says what became of it: delivered to whom, who
+gets it later and why, and — to every role — who was left out. Without the
+dangerous right the composer says so before you send: to a role that runs
+without permission prompts it does not send at all, to every role it names
+the ones left out. A stopped team's composer is shut until you resume it. A
+task's sheet lists the thread's messages about that task. A phone does all
+of it.
 
 ## The guard
 

@@ -1,17 +1,25 @@
 // Dev-only: teams of sessions (docs/TEAMS.md) for `?mock=1` — the built-in
 // templates and the user's own, a demo team on "storefront" with its roles
 // in every state (running, idle, waiting for capacity with the reasons, not
-// started) and a board in every column, and every `/api/team-templates*`
-// and `/api/teams*` route with the server's refusals and `teams` frames.
-// Never bundled in production builds.
+// started), a board in every column and a thread, and every
+// `/api/team-templates*` and `/api/teams*` route with the server's refusals
+// and `teams` frames. Never bundled in production builds.
 
 import { ProjectInfo, SessionSummary } from '../models';
 import {
   ObservedEvent,
+  DANGEROUS_MODES,
+  MessageLater,
+  MessageSent,
   RoleDef,
   RoleView,
+  TEAM_MESSAGE_MAX,
+  THREAD_ALL,
+  THREAD_KEPT,
+  THREAD_USER,
   TaskPatch,
   TaskStatus,
+  TeamMessage,
   TeamTask,
   TeamTemplate,
   TeamView,
@@ -429,6 +437,8 @@ export class MockTeams {
   private readonly user = new Map<string, TemplateEntry>();
   private readonly teams = new Map<string, TeamView>();
   private readonly tasks = new Map<string, TeamTask[]>();
+  /** Each team's thread, oldest first. */
+  private readonly threads = new Map<string, TeamMessage[]>();
   private readonly events: ObservedEvent[] = [];
   private nextTask = new Map<string, number>();
   /** Project folders made here (`POST /teams/projects`). */
@@ -486,6 +496,7 @@ export class MockTeams {
     if (!rest && method === 'DELETE') {
       if (!team.stopped) return fail(409, 'team_running', 'Stop the team before removing it.');
       this.teams.delete(team.id);
+      this.threads.delete(team.id);
       this.host.broadcast({ t: 'teams', removed: team.id });
       return new Response(null, { status: 204 });
     }
@@ -508,6 +519,10 @@ export class MockTeams {
     if (rest === 'tasks' && method === 'GET') {
       return json({ tasks: [...(this.tasks.get(team.id) ?? [])].sort((a, c) => c.id - a.id) });
     }
+    if (rest === 'messages' && method === 'GET') {
+      return json({ messages: this.threads.get(team.id) ?? [] });
+    }
+    if (rest === 'messages' && method === 'POST') return this.postMessage(team, b);
     if (rest === 'tasks' && method === 'POST') return this.createTask(team, b);
     const km = /^tasks\/(\d+)$/.exec(rest);
     if (km) {
@@ -968,6 +983,102 @@ export class MockTeams {
     return json(next);
   }
 
+  // ───────────────────────────────────────────────────────────── the thread
+
+  /** `POST /teams/{id}/messages {to, text, task?}`, as the server answers
+   * it: a running role's session takes it at once; the others wait, the
+   * reason said as the server says it; to every role, a role without
+   * permission prompts is left out for a caller without the dangerous right
+   * (the dev mock: a phone). */
+  private postMessage(team: TeamView, b: Body): Response {
+    if (team.stopped) {
+      return fail(409, 'team_stopped', 'The team is stopped: resume it first.');
+    }
+    const text = typeof b['text'] === 'string' ? b['text'].trim() : '';
+    if (!text) return fail(422, 'invalid_message', 'Write the message.');
+    const chars = [...text].length;
+    if (chars > TEAM_MESSAGE_MAX) {
+      return fail(
+        422,
+        'invalid_message',
+        `A team message takes at most ${TEAM_MESSAGE_MAX} characters and this one has ${chars}: shorten it, or put the detail in a file or on the task and point to it.`,
+      );
+    }
+    const task = typeof b['task'] === 'number' ? b['task'] : undefined;
+    if (task !== undefined && !(this.tasks.get(team.id) ?? []).some((t) => t.id === task)) {
+      return fail(
+        422,
+        'invalid_message',
+        `No task ${task} on this team's board (task_list shows them).`,
+      );
+    }
+    const to = typeof b['to'] === 'string' ? b['to'].trim() : '';
+    const all = to.toLowerCase() === THREAD_ALL;
+    const lead = team.roles.find((r) => r.lead);
+    const one =
+      team.roles.find((r) => r.id === to) ?? (to.toLowerCase() === 'lead' ? lead : undefined);
+    if (!all && !one) {
+      return fail(
+        422,
+        'invalid_message',
+        `No role "${to}" in this team (roles: ${team.roles.map((r) => r.id).join(', ')}; "lead" is the lead).`,
+      );
+    }
+    if (one?.noFolder) return fail(422, 'invalid_message', one.noFolder);
+    const targets = all ? team.roles.filter((r) => !r.noFolder) : one ? [one] : [];
+    const unprompted = (r: RoleView) => DANGEROUS_MODES.includes(r.permissionMode);
+    const skipped: MessageLater[] = [];
+    const kept: RoleView[] = [];
+    for (const r of targets) {
+      if (unprompted(r) && !this.host.desktop) {
+        const why = `The ${r.title} role's session runs without permission prompts: writing to it is restricted to the Mother Claude desktop app, or to a device you granted dangerous actions in Phone & devices.`;
+        if (!all) return fail(403, 'dangerous_blocked', why);
+        skipped.push({ role: r.id, why });
+      } else {
+        kept.push(r);
+      }
+    }
+    if (!kept.length) return fail(403, 'denied', skipped.map((x) => x.why).join(' '));
+    const delivered: string[] = [];
+    const waiting: MessageLater[] = [];
+    for (const r of kept) {
+      if (r.state === 'running' || r.state === 'idle') {
+        delivered.push(r.id);
+      } else if (r.state === 'starting') {
+        waiting.push({
+          role: r.id,
+          why: 'its session is starting: it reads this as soon as it runs',
+        });
+      } else {
+        waiting.push({
+          role: r.id,
+          why: 'its session is not running: Mother Claude starts it as capacity allows, and it reads this first',
+        });
+      }
+    }
+    const thread = this.threads.get(team.id) ?? [];
+    const message: TeamMessage = {
+      id: (thread.at(-1)?.id ?? 0) + 1,
+      at: Date.now(),
+      from: THREAD_USER,
+      to: all ? THREAD_ALL : (one?.id ?? to),
+      ...(task !== undefined ? { task } : {}),
+      text,
+      ...(waiting.length ? { waiting: waiting.map((w) => w.role) } : {}),
+      by: this.host.desktop ? 'desktop' : 'Phone',
+      ...(this.host.desktop ? {} : { restricted: true }),
+    };
+    this.threads.set(team.id, [...thread, message].slice(-THREAD_KEPT));
+    this.host.broadcast({ t: 'teams', teamId: team.id, message });
+    const sent: MessageSent = {
+      message,
+      delivered,
+      ...(waiting.length ? { waiting } : {}),
+      ...(skipped.length ? { skipped } : {}),
+    };
+    return json(sent, 201);
+  }
+
   // ───────────────────────────────────────────────────────────── the demo
 
   private seed(now: number): void {
@@ -1074,6 +1185,55 @@ export class MockTeams {
     this.tasks.set(team.id, tasks);
     this.nextTask.set(team.id, 7);
     this.recount(team);
+    const said = (
+      id: number,
+      ago: number,
+      from: string,
+      to: string,
+      text: string,
+      over: Partial<TeamMessage> = {},
+    ): TeamMessage => ({ id, at: now - ago * M, from, to, text, ...over });
+    this.threads.set(team.id, [
+      said(
+        1,
+        40,
+        'lead',
+        THREAD_ALL,
+        'Plan for sign-in: the scout maps the auth code first, then the login API and the form go in parallel. Keep the session cookie as it is.',
+      ),
+      said(
+        2,
+        26,
+        'frontend',
+        'backend',
+        'Which error body does POST /api/login answer for a wrong password? I show its message under the form.',
+        { task: 3 },
+      ),
+      said(
+        3,
+        24,
+        'backend',
+        'frontend',
+        '401 with {"error":{"code":"bad_credentials","message":"…"}}. Show the message as it is.',
+        { task: 3 },
+      ),
+      said(
+        4,
+        15,
+        THREAD_USER,
+        'lead',
+        'Use the email provider we already have for the newsletter (Postmark) for the reset email.',
+        { task: 5, by: 'desktop' },
+      ),
+      said(
+        5,
+        12,
+        'lead',
+        'backend',
+        'Task 5 is unblocked: Postmark, the key is in the vault. Do it after Remember me.',
+        { task: 5, waiting: ['backend'] },
+      ),
+    ]);
     this.events.push(
       {
         at: now - 50 * M,

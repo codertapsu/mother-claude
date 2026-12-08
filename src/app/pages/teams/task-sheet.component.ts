@@ -5,13 +5,22 @@ import { RouterLink } from '@angular/router';
 import { ApiService, describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { PRIORITY_LABELS, STATUS_LABELS, TaskPatch, TeamTask, TeamView } from '../../core/teams';
+import {
+  PRIORITY_LABELS,
+  STATUS_LABELS,
+  TaskPatch,
+  TeamMessage,
+  TeamTask,
+  TeamView,
+  messageAuthor,
+  messageRecipient,
+} from '../../core/teams';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 
-/** One task: its packet, progress, result and history, and what the user
- * can do with it (reprioritise, reassign, note, accept, send back, cancel,
- * reopen). */
+/** One task: its packet, progress, the team's messages about it, result and
+ * history, and what the user can do with it (reprioritise, reassign, note,
+ * accept, send back, cancel, reopen). */
 @Component({
   selector: 'mc-task-sheet',
   imports: [FormsModule, RouterLink, SheetComponent, TimeAgoComponent, TPipe],
@@ -126,7 +135,23 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
               <div class="field-label">{{ 'Progress' | t }}</div>
               @for (n of t.progress; track $index) {
                 <div class="small note">
-                  <mc-time class="faint" [ms]="n.at" /> <strong>{{ n.by }}</strong> {{ n.text }}
+                  <mc-time class="faint" [ms]="n.at" />{{ ' ' }}<strong>{{ n.by }}</strong>
+                  {{ n.text }}
+                </div>
+              }
+            </div>
+          }
+
+          @if (about().length) {
+            <div>
+              <div class="field-label">{{ 'Messages' | t }}</div>
+              @for (m of about(); track m.id) {
+                <div class="small note message" [attr.data-message]="m.id">
+                  <div>
+                    <mc-time class="faint" [ms]="m.at" />{{ ' ' }}<strong>{{ author(m) }}</strong> →
+                    {{ recipient(m) }}
+                  </div>
+                  <div class="text">{{ m.text }}</div>
                 </div>
               }
             </div>
@@ -276,6 +301,12 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
       .warn-line {
         color: var(--amber);
       }
+      .message + .message {
+        margin-top: 0.4rem;
+      }
+      .message .text {
+        white-space: pre-wrap;
+      }
     `,
   ],
 })
@@ -285,6 +316,8 @@ export class TaskSheetComponent {
   readonly open = input(false);
   readonly team = input.required<TeamView>();
   readonly task = input<TeamTask | null>(null);
+  /** The team's thread: the messages about this task show here. */
+  readonly messages = input<TeamMessage[]>([]);
   readonly closed = output<void>();
   readonly changed = output<TeamTask>();
 
@@ -301,6 +334,11 @@ export class TaskSheetComponent {
   protected readonly ended = computed(() =>
     ['done', 'failed', 'cancelled'].includes(this.task()?.status ?? ''),
   );
+  /** The thread's messages about this task, oldest first. */
+  protected readonly about = computed(() => {
+    const id = this.task()?.id;
+    return id === undefined ? [] : this.messages().filter((m) => m.task === id);
+  });
 
   constructor() {
     effect(() => {
@@ -329,6 +367,14 @@ export class TaskSheetComponent {
       default:
         return '';
     }
+  }
+
+  protected author(m: TeamMessage): string {
+    return messageAuthor(this.team(), m);
+  }
+
+  protected recipient(m: TeamMessage): string {
+    return messageRecipient(this.team(), m);
   }
 
   /** The role whose session holds it, else the session's short id. */

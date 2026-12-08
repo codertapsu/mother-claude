@@ -6,17 +6,25 @@ import { ApiService, describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { RealtimeService } from '../../core/realtime.service';
-import { RoleView, TeamTask, TeamView, upsertTask } from '../../core/teams';
+import {
+  RoleView,
+  TeamMessage,
+  TeamTask,
+  TeamView,
+  upsertMessage,
+  upsertTask,
+} from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
 import { PageHeadComponent, PageState } from '../../shared/page-head.component';
 import { TeamBoardComponent } from './team-board.component';
 import { RoleTaken, TeamRosterComponent } from './team-roster.component';
+import { TeamThreadComponent } from './team-thread.component';
 
 /** One team: its head (stop, resume, remove), its brief, its roster
- * (`TeamRosterComponent`) and its board (`TeamBoardComponent`). It loads
- * the team and its tasks, keeps them current from the live frames, and does
- * what the roster asks. A phone follows it, adds tasks, reprioritises and
- * cancels. */
+ * (`TeamRosterComponent`), its thread (`TeamThreadComponent`) and its board
+ * (`TeamBoardComponent`). It loads the team, its tasks and its thread, keeps
+ * them current from the live frames, and does what the roster asks. A phone
+ * follows it, writes to the roles, adds tasks, reprioritises and cancels. */
 @Component({
   selector: 'mc-team',
   imports: [
@@ -25,6 +33,7 @@ import { RoleTaken, TeamRosterComponent } from './team-roster.component';
     PageHeadComponent,
     TPipe,
     TeamRosterComponent,
+    TeamThreadComponent,
     TeamBoardComponent,
   ],
   template: `
@@ -71,7 +80,21 @@ import { RoleTaken, TeamRosterComponent } from './team-roster.component';
           (release)="release($event)"
           (take)="take($event)"
         />
-        <mc-team-board [team]="t" [tasks]="tasks()" (changed)="changed($event)" />
+        <mc-team-thread
+          [team]="t"
+          [messages]="messages()"
+          [loadError]="threadError()"
+          [tasks]="tasks()"
+          (sent)="messageIn($event)"
+          (openTask)="board.open($event)"
+        />
+        <mc-team-board
+          #board
+          [team]="t"
+          [tasks]="tasks()"
+          [messages]="messages()"
+          (changed)="changed($event)"
+        />
       } @else if (loading()) {
         <p class="muted">{{ 'Loading…' | t }}</p>
       } @else {
@@ -102,6 +125,10 @@ export class TeamComponent {
   private readonly id = inject(ActivatedRoute).snapshot.paramMap.get('id') ?? '';
   protected readonly team = signal<TeamView | null>(null);
   protected readonly tasks = signal<TeamTask[]>([]);
+  /** The team's thread, oldest first. */
+  protected readonly messages = signal<TeamMessage[]>([]);
+  /** Why the thread could not be read. */
+  protected readonly threadError = signal('');
   protected readonly loading = signal(true);
   protected readonly busy = signal(false);
   /** A stopped team says so beside its name. */
@@ -119,6 +146,7 @@ export class TeamComponent {
         const task = f.task;
         this.tasks.update((list) => upsertTask(list, task));
       }
+      if (f.message && f.teamId === this.id) this.messageIn(f.message);
       if (f.removed === this.id) void this.router.navigate(['/teams']);
     });
     this.realtime.refetch$.pipe(takeUntilDestroyed(destroy)).subscribe(() => void this.load());
@@ -127,12 +155,20 @@ export class TeamComponent {
   protected async load(): Promise<void> {
     this.loading.set(true);
     try {
-      const [team, tasks] = await Promise.all([
+      const [team, tasks, thread] = await Promise.all([
         this.api.getTeam(this.id),
         this.api.getTeamTasks(this.id),
+        // A thread that cannot be read says so in its place, and leaves the
+        // team and its board.
+        this.api.getTeamMessages(this.id).then(
+          (r) => ({ messages: r.messages, error: '' }),
+          (e: unknown) => ({ messages: [] as TeamMessage[], error: describeError(e).text }),
+        ),
       ]);
       this.team.set(team);
       this.tasks.set(tasks.tasks);
+      this.messages.set(thread.messages);
+      this.threadError.set(thread.error);
       this.error.set('');
     } catch (e) {
       this.error.set(describeError(e).text);
@@ -199,6 +235,11 @@ export class TeamComponent {
   /** Give a role to a running session (the roster asked the person). */
   protected take({ role, sessionId }: RoleTaken): void {
     void this.act(() => this.api.takeTeamRole(this.id, role.id, sessionId));
+  }
+
+  /** A message of the thread: written here, new, or it reached a role. */
+  protected messageIn(message: TeamMessage): void {
+    this.messages.update((list) => upsertMessage(list, message));
   }
 
   /** A task a sheet created or changed. */

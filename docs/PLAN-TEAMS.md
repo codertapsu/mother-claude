@@ -849,7 +849,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 12. `feat(ui): folders, computers and a new project when starting a team`
 - [x] 12a. `feat(ui): a template's folders in the editor` (an extra commit for the plan's M1 screens: *Changes to this plan*)
 - [x] 13. `refactor(ui): split the team page into roster and board`
-- [ ] 14. `feat(ui): the team's thread`
+- [x] 14. `feat(ui): the team's thread`
 - [ ] 15. `docs(teams): several folders, in place on another computer, team messages`
 - [ ] End to end on both computers; released
 
@@ -957,3 +957,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-08 | M1 commit 12: a typed folder, the folder picker and *New project…* are the desktop's; elsewhere the start sheet offers the known projects only. | `POST /api/teams/projects` is `DesktopOnly`, and a start by anybody else needs a folder Claude Code trusts, which the known projects are. |
 | 2026-12-08 | M1 commit 12: the team page shows the team's folders, the folder each role works in, the account a role runs under when it is not the team's, and why a role whose folder was left out never starts (with no *Start* or *Take role…* for it). | The plan's team page named a role's folder and computer only; the rest is what the start sheet sets, read back. |
 | 2026-12-08 | An extra commit after M1 commit 12, `feat(ui): a template's folders in the editor`. | The plan's M1 screens name the template editor's *Folders* section and a folder per role, which no row of the commit table carried. |
+| 2026-12-08 | M1 commit 14: the *Thread* sits between the roles and the board, newest first, five messages and then *Show earlier*; a message's `#task` opens that task's sheet, which lists the thread's messages about it. Without the dangerous right the composer says before sending which roles without permission prompts a message would not reach, and does not send to one such role alone. The answer shows what became of the message in the server's words (delivered, later and why, left out and why). A thread that cannot be read says so in its place, and the team and its board show all the same. | The plan named a panel with a composer. A message's task is where its context is; a refusal known in advance should not cost a request; the server is the one that knows why a role gets a message later. |

@@ -8,6 +8,7 @@ import {
   STATUS_LABELS,
   TASK_STATUSES,
   TaskStatus,
+  TeamMessage,
   TeamTask,
   TeamView,
   columns,
@@ -19,9 +20,9 @@ import { TaskSheetComponent } from './task-sheet.component';
 
 /**
  * The team page's board: the tasks in a column per status on a wide
- * screen, one status at a time on a phone; a task opens in its sheet, and
- * *New task* writes one. What a sheet changes goes to the page, which
- * keeps the tasks (`changed`).
+ * screen, one status at a time on a phone; a task opens in its sheet (with
+ * the thread's messages about it), and *New task* writes one. What a sheet
+ * changes goes to the page, which keeps the tasks (`changed`).
  */
 @Component({
   selector: 'mc-team-board',
@@ -100,6 +101,7 @@ import { TaskSheetComponent } from './task-sheet.component';
       [open]="!!selected()"
       [team]="team()"
       [task]="selected()"
+      [messages]="messages()"
       (closed)="selectedId.set(null)"
       (changed)="changed.emit($event)"
     />
@@ -166,6 +168,8 @@ export class TeamBoardComponent {
 
   readonly team = input.required<TeamView>();
   readonly tasks = input.required<TeamTask[]>();
+  /** The team's thread, for a task's sheet. */
+  readonly messages = input<TeamMessage[]>([]);
   /** A task a sheet created or changed. */
   readonly changed = output<TeamTask>();
 
@@ -178,6 +182,11 @@ export class TeamBoardComponent {
   protected readonly status = signal<TaskStatus>('todo');
   protected readonly statuses = TASK_STATUSES;
   protected readonly byStatus = computed(() => columns(this.tasks()));
+
+  /** Open a task's sheet (a message about it was clicked). */
+  open(id: number): void {
+    this.selectedId.set(id);
+  }
 
   protected statusLabel(s: TaskStatus): string {
     return tr(STATUS_LABELS[s]);

@@ -482,13 +482,71 @@ export interface ObservedEvent {
   source?: string;
 }
 
-/** `{t:"teams"}`: a team's view, a task of a board, a removed team, or "the
+/** `from` of a message the user wrote (the server's `thread::USER`). */
+export const THREAD_USER = 'user';
+/** `to` of a message for every other role (`thread::ALL`). */
+export const THREAD_ALL = 'all';
+/** The longest team message, in characters (`thread::TEXT_MAX`). */
+export const TEAM_MESSAGE_MAX = 4000;
+/** Messages a team's thread keeps (`thread::KEPT`). */
+export const THREAD_KEPT = 200;
+
+/** One message of a team's thread (docs/TEAMS.md "Team messages"): what a
+ * role wrote with `team_send`, or the user on the team page. */
+export interface TeamMessage {
+  /** Its number in the thread, from 1. */
+  id: number;
+  at: number;
+  /** The role that wrote it, or `THREAD_USER`. */
+  from: string;
+  /** The role it is for, or `THREAD_ALL`. */
+  to: string;
+  /** The task it is about. */
+  task?: number;
+  text: string;
+  /** The roles it has not reached yet. */
+  waiting?: string[];
+  /** Who wrote it for the user ("desktop", a device's name). */
+  by?: string;
+  /** Its sender may not write to a session without permission prompts. */
+  restricted?: boolean;
+}
+
+/** `POST /api/teams/{id}/messages`. */
+export interface TeamMessageBody {
+  /** A role's id, `lead`, or `THREAD_ALL`. */
+  to: string;
+  text: string;
+  task?: number;
+}
+
+/** A role a message has not reached, and why (in the server's words). */
+export interface MessageLater {
+  role: string;
+  why: string;
+}
+
+/** What became of a message the user wrote. */
+export interface MessageSent {
+  message: TeamMessage;
+  /** The roles whose sessions took it. */
+  delivered: string[];
+  /** The roles that get it later. */
+  waiting?: MessageLater[];
+  /** To every role: the ones it was not sent to. */
+  skipped?: MessageLater[];
+}
+
+/** `{t:"teams"}`: a team's view, a task of a board, a message of a team's
+ * thread (new, or it reached another role), a removed team, or "the
  * templates changed". */
 export interface TeamsFrame {
   t: 'teams';
   team?: TeamView;
+  /** The team whose board `task` is on, or whose thread `message` is in. */
   teamId?: string;
   task?: TeamTask;
+  message?: TeamMessage;
   removed?: string;
   templates?: boolean;
 }
@@ -521,6 +579,35 @@ export function upsertTask(tasks: readonly TeamTask[], task: TeamTask): TeamTask
   const next = tasks.slice();
   next[i] = task;
   return next;
+}
+
+/** A thread with `message` added or replaced, oldest first, the last
+ * `THREAD_KEPT` kept (as the server keeps them). */
+export function upsertMessage(
+  messages: readonly TeamMessage[],
+  message: TeamMessage,
+): TeamMessage[] {
+  const next = messages.filter((m) => m.id !== message.id);
+  next.push(message);
+  next.sort((a, b) => a.id - b.id);
+  return next.slice(-THREAD_KEPT);
+}
+
+/** Who wrote a message of a team's thread: a role's title, or "You". */
+export function messageAuthor(team: TeamView, m: TeamMessage): string {
+  if (m.from === THREAD_USER) return tr('You');
+  return roleTitles(team, [m.from]);
+}
+
+/** Who a message is for: a role's title, or "every role". */
+export function messageRecipient(team: TeamView, m: TeamMessage): string {
+  if (m.to === THREAD_ALL) return tr('every role');
+  return roleTitles(team, [m.to]);
+}
+
+/** The titles of a team's roles, by id (an id it does not know as it is). */
+export function roleTitles(team: TeamView, ids: readonly string[]): string {
+  return ids.map((id) => team.roles.find((r) => r.id === id)?.title ?? id).join(', ');
 }
 
 /** A team list with `team` added or replaced, newest first. */

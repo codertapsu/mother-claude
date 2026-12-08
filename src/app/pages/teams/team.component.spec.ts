@@ -1,11 +1,11 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 
-import { FakeBackend, flush, useFakeServer } from '../../core/mock/fake-server.testing';
+import { FakeBackend, asDesktop, flush, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { goLive, remoteSession } from '../../core/mock/remote.testing';
 import { RealtimeService } from '../../core/realtime.service';
-import { RoleView, TeamTask, TeamView } from '../../core/teams';
+import { RoleView, TeamMessage, TeamTask, TeamView } from '../../core/teams';
 import { ViewportService } from '../../core/viewport.service';
 import { TeamComponent } from './team.component';
 
@@ -86,6 +86,14 @@ const task = (id: number, status: TeamTask['status'], over: Partial<TeamTask> = 
   ...over,
 });
 
+const said = (
+  id: number,
+  from: string,
+  to: string,
+  text: string,
+  over: Partial<TeamMessage> = {},
+): TeamMessage => ({ id, at: Date.now() - (10 - id) * 60_000, from, to, text, ...over });
+
 describe('TeamComponent', () => {
   let backend: FakeBackend;
   let fixture: ComponentFixture<TeamComponent>;
@@ -110,6 +118,10 @@ describe('TeamComponent', () => {
     ]);
     backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: team }));
     backend.routes.set(`/teams/${team.id}/tasks`, () => ({ status: 200, body: { tasks } }));
+    backend.routes.set(`/teams/${team.id}/messages`, () => ({
+      status: 200,
+      body: { messages: [] },
+    }));
     backend.routes.set(`/teams/${team.id}/tasks/2`, (method, body) => ({
       status: 200,
       body: { ...tasks[1], ...(body as object), ...(method === 'PATCH' ? {} : {}) },
@@ -384,6 +396,243 @@ describe('TeamComponent', () => {
     expect(picker(3)).toBeNull();
     expect(el.querySelectorAll('.role')[3].textContent).toContain('Idle');
     expect(names(picker(2))).toEqual(['Take role…', 'terminal']);
+  });
+
+  describe('the thread', () => {
+    const threadOf = (el: HTMLElement) => el.querySelector('mc-team-thread') as HTMLElement;
+    const shown = (el: HTMLElement) =>
+      [...threadOf(el).querySelectorAll('.message')].map((m) => m.getAttribute('data-message'));
+    /** A message's head as it reads: who, for whom, about which task. */
+    const heads = (el: HTMLElement) =>
+      [...threadOf(el).querySelectorAll('.message .head')].map((h) =>
+        [...h.children]
+          .filter((c) => c.tagName !== 'MC-TIME')
+          .map((c) => c.textContent?.trim())
+          .filter(Boolean)
+          .join(' '),
+      );
+    const control = <T extends HTMLElement>(el: HTMLElement, sel: string) =>
+      threadOf(el).querySelector(sel) as T;
+    const sendButton = (el: HTMLElement) => control<HTMLButtonElement>(el, 'button[type="submit"]');
+    const write = async (el: HTMLElement, to: string, text: string, task = '') => {
+      const pick = (sel: string, value: string) => {
+        const s = control<HTMLSelectElement>(el, sel);
+        s.value = value;
+        s.dispatchEvent(new Event('change'));
+      };
+      pick('select[name="to"]', to);
+      pick('select[name="task"]', task);
+      const box = control<HTMLTextAreaElement>(el, 'textarea');
+      box.value = text;
+      box.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      await flush();
+      fixture.detectChanges();
+    };
+
+    it('shows it newest first, and writes to a role about a task', async () => {
+      let thread = [
+        said(1, 'lead', 'all', 'Plan: the API first, then the form.'),
+        said(2, 'frontend', 'backend', 'Which error body?', { task: 3, waiting: ['backend'] }),
+        said(3, 'user', 'lead', 'Use Postmark for the emails.', { by: 'desktop' }),
+      ];
+      backend.routes.set(`/teams/${team.id}/messages`, (method, body) => {
+        if (method === 'GET') return { status: 200, body: { messages: thread } };
+        const b = body as { to: string; text: string; task?: number };
+        const message = said(4, 'user', b.to, b.text, {
+          task: b.task,
+          by: 'Pixel',
+          waiting: ['backend'],
+          restricted: true,
+        });
+        thread = [...thread, message];
+        return {
+          status: 201,
+          body: {
+            message,
+            delivered: [],
+            waiting: [
+              {
+                role: 'backend',
+                why: 'its session is not running: Mother Claude starts it as capacity allows, and it reads this first',
+              },
+            ],
+          },
+        };
+      });
+      const el = await render();
+      expect(shown(el)).toEqual(['3', '2', '1']);
+      expect(heads(el)).toEqual([
+        'You on the desktop app → Lead',
+        'Frontend → Backend #3',
+        'Lead → every role',
+      ]);
+      const second = threadOf(el).querySelectorAll('.message')[1];
+      expect(second.querySelector('.later')?.textContent?.trim()).toBe('Waits for Backend');
+      expect((second.querySelector('.about-task') as HTMLElement).title).toBe('#3 Task 3');
+
+      // To the lead at first; to any role the team runs, or to all of them.
+      const to = control<HTMLSelectElement>(el, 'select[name="to"]');
+      expect([...to.options].map((o) => o.textContent?.trim())).toEqual([
+        'Lead (lead)',
+        'Frontend',
+        'Backend',
+        'Every role',
+      ]);
+      expect(to.value).toBe('lead');
+      // About a task that has not ended, or none.
+      const about = control<HTMLSelectElement>(el, 'select[name="task"]');
+      expect([...about.options].map((o) => o.textContent?.trim())).toEqual([
+        'No task',
+        '#1 Task 1',
+        '#2 Task 2',
+        '#3 Task 3',
+      ]);
+      expect(sendButton(el).disabled).toBe(true);
+
+      await write(el, 'backend', '  The body is {"error":{"code":"bad_credentials"}}.  ', '3');
+      expect(sendButton(el).disabled).toBe(false);
+      sendButton(el).click();
+      await flush();
+      fixture.detectChanges();
+      await flush();
+      fixture.detectChanges();
+      expect(backend.bodyOf(`POST /teams/${team.id}/messages`)).toEqual({
+        to: 'backend',
+        text: '  The body is {"error":{"code":"bad_credentials"}}.  ',
+        task: 3,
+      });
+      // What became of it, in the server's words; the new message on top.
+      const outcome = threadOf(el).querySelector('.outcome')?.textContent ?? '';
+      expect(outcome).toContain('Backend gets it later: its session is not running');
+      expect(outcome).not.toContain('Delivered');
+      expect(shown(el)).toEqual(['4', '3', '2', '1']);
+      expect(heads(el)[0]).toBe('You on Pixel → Backend #3');
+      expect(control<HTMLTextAreaElement>(el, 'textarea').value).toBe('');
+    });
+
+    it('takes the live messages, and opens the task a message is about', async () => {
+      const asked = said(2, 'frontend', 'backend', 'Which error body?', {
+        task: 3,
+        waiting: ['backend'],
+      });
+      backend.routes.set(`/teams/${team.id}/messages`, () => ({
+        status: 200,
+        body: { messages: [asked] },
+      }));
+      const socket = await goLive(backend);
+      const el = await render();
+      expect(threadOf(el).textContent).toContain('Waits for Backend');
+      // It reached the backend, which answered; another team's is not here.
+      socket.frame({ t: 'teams', teamId: team.id, message: { ...asked, waiting: undefined } });
+      socket.frame({
+        t: 'teams',
+        teamId: team.id,
+        message: said(3, 'backend', 'frontend', '401, with an error body.', { task: 3 }),
+      });
+      socket.frame({ t: 'teams', teamId: 'tm_other', message: said(9, 'lead', 'all', 'Hi') });
+      await flush();
+      fixture.detectChanges();
+      expect(shown(el)).toEqual(['3', '2']);
+      expect(threadOf(el).textContent).not.toContain('Waits for');
+
+      (threadOf(el).querySelector('.about-task') as HTMLButtonElement).click();
+      fixture.detectChanges();
+      await flush();
+      fixture.detectChanges();
+      const sheet = el.querySelector('mc-task-sheet') as HTMLElement;
+      expect(sheet.textContent).toContain('Task 3');
+      const about = [...sheet.querySelectorAll('.message')].map((m) => [
+        m.querySelector('strong')?.textContent,
+        m.querySelector('.text')?.textContent,
+      ]);
+      expect(about).toEqual([
+        ['Frontend', 'Which error body?'],
+        ['Backend', '401, with an error body.'],
+      ]);
+    });
+
+    it('writes to a role without permission prompts only with the dangerous right', async () => {
+      const unprompted: TeamView = {
+        ...team,
+        roles: team.roles.map((r) =>
+          r.id === 'frontend' ? { ...r, permissionMode: 'bypassPermissions' } : r,
+        ),
+      };
+      backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: unprompted }));
+      backend.routes.set(`/teams/${team.id}/messages`, (method) =>
+        method === 'GET'
+          ? { status: 200, body: { messages: [] } }
+          : {
+              status: 422,
+              body: {
+                error: {
+                  code: 'invalid_message',
+                  message: 'The Frontend role runs on an older Mother Claude.',
+                },
+              },
+            },
+      );
+      const el = await render();
+      expect(threadOf(el).querySelector('.empty')?.textContent).toContain('Nothing yet.');
+      const note = () => threadOf(el).querySelector('.warn-line')?.textContent?.trim() ?? '';
+
+      // A phone without the right: not to that role…
+      await write(el, 'frontend', 'Hello');
+      expect(note()).toContain('The Frontend role runs without permission prompts');
+      expect(sendButton(el).disabled).toBe(true);
+      // …and to every role, the others only.
+      await write(el, 'all', 'Hello');
+      expect(note()).toContain('Not sent to Frontend:');
+      expect(sendButton(el).disabled).toBe(false);
+
+      // The desktop may; Enter sends (Shift+Enter is a new line), and a
+      // refusal is shown, the text kept.
+      asDesktop();
+      await write(el, 'frontend', 'Hello');
+      expect(note()).toBe('');
+      const box = control<HTMLTextAreaElement>(el, 'textarea');
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }));
+      await flush();
+      expect(backend.calls).not.toContain(`POST /teams/${team.id}/messages`);
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }));
+      await flush();
+      fixture.detectChanges();
+      expect(backend.bodyOf(`POST /teams/${team.id}/messages`)).toEqual({
+        to: 'frontend',
+        text: 'Hello',
+      });
+      expect(threadOf(el).querySelector('.notice.error')?.textContent).toContain(
+        'The Frontend role runs on an older Mother Claude.',
+      );
+      expect(box.value).toBe('Hello');
+    });
+
+    it('says so when it cannot be read, and shows the team all the same', async () => {
+      backend.routes.set(`/teams/${team.id}/messages`, () => ({
+        status: 500,
+        body: { error: { code: 'internal', message: 'The thread file is unreadable.' } },
+      }));
+      const el = await render();
+      const alert = threadOf(el).querySelector('.notice.error')?.textContent ?? '';
+      expect(alert).toContain('The thread could not be read:');
+      expect(alert).toContain('The thread file is unreadable.');
+      expect(threadOf(el).querySelector('.empty')).toBeNull();
+      expect(el.querySelectorAll('.role').length).toBe(3);
+      expect(el.querySelectorAll('.column').length).toBe(7);
+    });
+
+    it("keeps a stopped team's composer shut", async () => {
+      backend.routes.set(`/teams/${team.id}`, () => ({
+        status: 200,
+        body: { ...team, stopped: true },
+      }));
+      const el = await render();
+      const box = control<HTMLTextAreaElement>(el, 'textarea');
+      expect(box.disabled).toBe(true);
+      expect(box.placeholder).toBe('The team is stopped: resume it to write to its roles.');
+      expect(sendButton(el).disabled).toBe(true);
+    });
   });
 
   it('reprioritises and accepts a task from its sheet', async () => {

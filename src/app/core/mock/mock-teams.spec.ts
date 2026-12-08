@@ -1,5 +1,5 @@
 import { ProjectInfo, SessionSummary } from '../models';
-import { TeamTask, TeamView, TeamsFrame, TemplateEntry } from '../teams';
+import { MessageSent, TeamMessage, TeamTask, TeamView, TeamsFrame, TemplateEntry } from '../teams';
 import { MockTeams, validateTemplate } from './mock-teams';
 
 describe('MockTeams', () => {
@@ -149,6 +149,47 @@ describe('MockTeams', () => {
     expect(
       (await call(`/teams/${team.id}/tasks`, 'POST', { title: 'x', role: 'nobody' })).status,
     ).toBe(422);
+  });
+
+  it('keeps a thread and answers a message as the server does', async () => {
+    const team = (await call('/teams')).body.teams[0] as TeamView;
+    const seeded = (await call(`/teams/${team.id}/messages`)).body.messages as TeamMessage[];
+    expect(seeded.map((m) => m.id)).toEqual([1, 2, 3, 4, 5]);
+    expect(seeded[3]).toEqual(expect.objectContaining({ from: 'user', by: 'desktop', task: 5 }));
+
+    // The lead's session runs: it takes the message at once.
+    const sent = await call(`/teams/${team.id}/messages`, 'POST', {
+      to: 'lead',
+      text: '  Keep the old form for a week.  ',
+      task: 3,
+    });
+    expect(sent.status).toBe(201);
+    const out = sent.body as MessageSent;
+    expect(out.message).toEqual(
+      expect.objectContaining({ id: 6, from: 'user', to: 'lead', task: 3, by: 'desktop' }),
+    );
+    expect(out.message.text).toBe('Keep the old form for a week.');
+    expect(out.delivered).toEqual(['lead']);
+    expect(out.waiting).toBeUndefined();
+    expect(frames.at(-1)).toEqual({ t: 'teams', teamId: team.id, message: out.message });
+
+    // To every role: the ones not running get it later, and say why.
+    const all = (await call(`/teams/${team.id}/messages`, 'POST', { to: 'all', text: 'Hi' }))
+      .body as MessageSent;
+    expect(all.message.to).toBe('all');
+    expect(all.delivered).toEqual(['lead', 'frontend']);
+    expect(all.waiting?.map((w) => w.role)).toEqual(['backend', 'scout']);
+    expect(all.waiting?.[0].why).toContain('not running');
+    expect(all.message.waiting).toEqual(['backend', 'scout']);
+
+    // The server's refusals.
+    const post = (body: unknown) => call(`/teams/${team.id}/messages`, 'POST', body);
+    expect((await post({ to: 'lead', text: '   ' })).status).toBe(422);
+    expect((await post({ to: 'nobody', text: 'x' })).body.error.code).toBe('invalid_message');
+    expect((await post({ to: 'lead', text: 'x', task: 99 })).status).toBe(422);
+    expect((await post({ to: 'lead', text: 'x'.repeat(4001) })).status).toBe(422);
+    await call(`/teams/${team.id}/stop`, 'POST');
+    expect((await post({ to: 'lead', text: 'x' })).body.error.code).toBe('team_stopped');
   });
 
   it("keeps built-ins fixed and validates the user's templates", async () => {
