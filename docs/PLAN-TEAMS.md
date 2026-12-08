@@ -858,6 +858,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 1. `feat(teams): goals on the board`
 - [x] 2. `feat(teams): a goal's plan waits for approval`
 - [x] 3. `feat(teams): task dependencies with automatic wake`
+- [x] 3a. `fix(teams): a refused task change changes nothing` (an extra commit: *Changes to this plan*)
 - [ ] 4. `feat(teams): workers propose tasks, the lead accepts`
 - [ ] 5. `fix(teams): a restarted role takes over only its own task`
 - [ ] 6. `feat(teams): several roles of one kind`
@@ -972,3 +973,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-08 | M2 commit 3: a dependency counts as done only once accepted (`done`, never `review`); one no longer on the board counts as done; a task has one wait at a time, its goal's plan before its dependencies. | Work built on a task the lead has not accepted may have to be redone. Pruning keeps every task an open one depends on, so a missing one was ended by an older version's pruning, most likely done long ago. |
 | 2026-12-08 | M2 commit 3: `task_update`, `task_done` and `PATCH …/tasks/{n}` settle the board in the same write (`mutate_settled`), so a dependent starts at once; the loop still settles every board on each pass. | The plan relied on the change waking the launcher, but the wake comes from the dependent's own change, which only a settle makes. |
 | 2026-12-08 | M2 commit 3: the lead's charter names `dependsOn` now (revision 3, still unreleased, grows again), not with commit 11's recipes; `task_list` rows carry `dependsOn`. | A field the lead is not told of is one it does not use; commit 11 writes the recipe around it. |
+| 2026-12-08 | An extra commit after M2 commit 3, `fix(teams): a refused task change changes nothing`: a task's update asks everything that may refuse it (the move, the priority, the role, the class, the title, *escalate*) before it changes anything. | Found while writing commit 3, and older than it (v0.17.8 too). A change refused part way kept its first parts on the board: at once in memory, which the tools, the team page and the loop read, and on disk with the next change written. A holder's note sent with a move only the lead makes was kept although the call failed (and kept twice when tried again); a lead's new role sent with *escalate* alone took the task from its holder, the call answering an error. |

@@ -483,6 +483,23 @@ fn set_wait(task: &mut Task, want: Option<Wait>, now: i64) -> bool {
 /// How the board's history names Mother Claude.
 const SYSTEM: &str = "Mother Claude";
 
+/// Whether a task may go from `from` to `to` through an update: the holder
+/// works on it or gives it back (and finishes it through `finish`); the
+/// rest is the lead's or the user's (`manages`).
+fn may_move(from: TaskStatus, to: TaskStatus, manages: bool) -> bool {
+    match (from, to) {
+        (TaskStatus::Claimed, TaskStatus::InProgress) => true,
+        (TaskStatus::Claimed | TaskStatus::InProgress, TaskStatus::Todo) => true,
+        (_, TaskStatus::Cancelled) => manages && !from.ended(),
+        (TaskStatus::Review, TaskStatus::Done) => manages,
+        (TaskStatus::Review | TaskStatus::Done | TaskStatus::Failed, TaskStatus::Todo)
+        | (TaskStatus::Cancelled, TaskStatus::Todo) => manages,
+        (s, TaskStatus::Failed) => manages && !s.ended(),
+        (s, TaskStatus::Done) => manages && s.held(),
+        _ => false,
+    }
+}
+
 /// One task: a packet and everything that happened to it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -1354,7 +1371,8 @@ impl Board {
         Some(task.clone())
     }
 
-    /// Change a task.
+    /// Change a task. Everything that may refuse is asked first: a change
+    /// that is refused changes nothing.
     pub fn update(
         &mut self,
         id: u64,
@@ -1450,43 +1468,70 @@ impl Board {
         if let Some(e) = goal_refused.or(wait_refused) {
             return Err(e);
         }
-        if let Some(p) = patch.priority {
-            if p > 3 {
-                return Err(BoardError::Invalid("Priority is 0 (highest) to 3.".into()));
-            }
-            if p != task.priority {
-                task.log(
-                    now,
-                    &by,
-                    "priority",
-                    Some(format!("P{} → P{p}", task.priority)),
-                );
-                task.priority = p;
-                kinds.push(ChangeKind::Reprioritised);
-            }
+        if patch.priority.is_some_and(|p| p > 3) {
+            return Err(BoardError::Invalid("Priority is 0 (highest) to 3.".into()));
         }
-        if let Some(r) = patch.role.as_deref().map(str::trim) {
-            if !roles.iter().any(|x| x == r) {
-                return Err(BoardError::Invalid(format!(
-                    "No role {r:?} in this team (roles: {}).",
-                    roles.join(", ")
-                )));
-            }
-            if task.role.as_deref() != Some(r) {
-                task.log(now, &by, "role", Some(r.to_string()));
-                task.role = Some(r.to_string());
-                // Whoever held it no longer does.
-                if task.status.held() {
-                    task.status = TaskStatus::Todo;
-                    task.claimed_by = None;
+        let role = patch.role.as_deref().map(str::trim);
+        if let Some(r) = role.filter(|r| !roles.iter().any(|x| x == r)) {
+            return Err(BoardError::Invalid(format!(
+                "No role {r:?} in this team (roles: {}).",
+                roles.join(", ")
+            )));
+        }
+        if let Some(c) = patch.class.as_ref().filter(|c| !valid_class(c)) {
+            return Err(BoardError::Invalid(format!("{c:?} is not a task class.")));
+        }
+        let title = patch.title.as_deref().map(|t| clean(t, TITLE_MAX));
+        if title.as_deref() == Some("") {
+            return Err(BoardError::Invalid("A task needs a title.".into()));
+        }
+        // The move it makes: from todo when a new role takes it from whoever
+        // held it.
+        let reassigned = role.filter(|r| task.role.as_deref() != Some(*r));
+        let from = match reassigned {
+            Some(_) if task.status.held() => TaskStatus::Todo,
+            _ => task.status,
+        };
+        let to = patch.status.filter(|to| *to != from);
+        if let Some(to) = to.filter(|to| !may_move(from, *to, manages)) {
+            return Err(BoardError::Conflict(format!(
+                "Task {id} cannot go from {} to {}{}.",
+                from.as_str(),
+                to.as_str(),
+                if manages {
+                    ""
+                } else {
+                    " (finish it with task_done)"
                 }
-                kinds.push(ChangeKind::Reassigned);
+            )));
+        }
+        if patch.escalate && patch.status.is_none() {
+            return Err(BoardError::Invalid(
+                "Escalate goes with sending the task back (status todo).".into(),
+            ));
+        }
+        // Nothing is refused from here on.
+        if let Some(p) = patch.priority.filter(|p| *p != task.priority) {
+            task.log(
+                now,
+                &by,
+                "priority",
+                Some(format!("P{} → P{p}", task.priority)),
+            );
+            task.priority = p;
+            kinds.push(ChangeKind::Reprioritised);
+        }
+        if let Some(r) = reassigned {
+            task.log(now, &by, "role", Some(r.to_string()));
+            task.role = Some(r.to_string());
+            // Whoever held it no longer does.
+            if task.status.held() {
+                task.status = TaskStatus::Todo;
+                task.claimed_by = None;
             }
+            kinds.push(ChangeKind::Reassigned);
         }
         if let Some(c) = &patch.class {
-            if !valid_class(c) {
-                return Err(BoardError::Invalid(format!("{c:?} is not a task class.")));
-            }
             task.class = Some(c.clone());
             kinds.push(ChangeKind::Edited);
         }
@@ -1513,11 +1558,7 @@ impl Board {
             kinds.push(ChangeKind::Edited);
         }
         let mut edited = false;
-        if let Some(t) = &patch.title {
-            let t = clean(t, TITLE_MAX);
-            if t.is_empty() {
-                return Err(BoardError::Invalid("A task needs a title.".into()));
-            }
+        if let Some(t) = title {
             task.title = t;
             edited = true;
         }
@@ -1580,85 +1621,49 @@ impl Board {
                 kinds.push(ChangeKind::Note);
             }
         }
-        if let Some(to) = patch.status {
-            if to != task.status {
-                let from = task.status;
-                let allowed = match (from, to) {
-                    // The holder works, gives it back, or (through
-                    // `finish`) finishes it.
-                    (TaskStatus::Claimed, TaskStatus::InProgress) => true,
-                    (TaskStatus::Claimed | TaskStatus::InProgress, TaskStatus::Todo) => true,
-                    // The rest is the lead's or the user's.
-                    (_, TaskStatus::Cancelled) => manages && !from.ended(),
-                    (TaskStatus::Review, TaskStatus::Done) => manages,
-                    (
-                        TaskStatus::Review | TaskStatus::Done | TaskStatus::Failed,
-                        TaskStatus::Todo,
-                    )
-                    | (TaskStatus::Cancelled, TaskStatus::Todo) => manages,
-                    (s, TaskStatus::Failed) => manages && !s.ended(),
-                    (s, TaskStatus::Done) => manages && s.held(),
-                    _ => false,
-                };
-                if !allowed {
-                    return Err(BoardError::Conflict(format!(
-                        "Task {id} cannot go from {} to {}{}.",
-                        from.as_str(),
-                        to.as_str(),
-                        if manages {
-                            ""
-                        } else {
-                            " (finish it with task_done)"
-                        }
-                    )));
+        if let Some(to) = to {
+            task.status = to;
+            task.log(
+                now,
+                &by,
+                "status",
+                Some(format!("{} → {}", from.as_str(), to.as_str())),
+            );
+            match to {
+                TaskStatus::InProgress => kinds.push(ChangeKind::Started),
+                TaskStatus::Todo => {
+                    task.claimed_by = None;
+                    task.ended_at = None;
+                    if from.ended() || from == TaskStatus::Review {
+                        kinds.push(ChangeKind::Reopened);
+                    }
+                    if patch.escalate {
+                        task.escalations = task.escalations.saturating_add(1);
+                        task.log(
+                            now,
+                            &by,
+                            "escalated",
+                            Some(format!("step {}", task.escalations)),
+                        );
+                        kinds.push(ChangeKind::Escalated);
+                    }
                 }
-                task.status = to;
-                task.log(
-                    now,
-                    &by,
-                    "status",
-                    Some(format!("{} → {}", from.as_str(), to.as_str())),
-                );
-                match to {
-                    TaskStatus::InProgress => kinds.push(ChangeKind::Started),
-                    TaskStatus::Todo => {
-                        task.claimed_by = None;
-                        task.ended_at = None;
-                        if from.ended() || from == TaskStatus::Review {
-                            kinds.push(ChangeKind::Reopened);
-                        }
-                        if patch.escalate {
-                            task.escalations = task.escalations.saturating_add(1);
-                            task.log(
-                                now,
-                                &by,
-                                "escalated",
-                                Some(format!("step {}", task.escalations)),
-                            );
-                            kinds.push(ChangeKind::Escalated);
-                        }
-                    }
-                    TaskStatus::Done => {
-                        task.ended_at = Some(now);
-                        task.blocked = None;
-                        kinds.push(ChangeKind::Done);
-                    }
-                    TaskStatus::Failed => {
-                        task.ended_at = Some(now);
-                        kinds.push(ChangeKind::Failed);
-                    }
-                    TaskStatus::Cancelled => {
-                        task.ended_at = Some(now);
-                        task.claimed_by = None;
-                        kinds.push(ChangeKind::Cancelled);
-                    }
-                    _ => {}
+                TaskStatus::Done => {
+                    task.ended_at = Some(now);
+                    task.blocked = None;
+                    kinds.push(ChangeKind::Done);
                 }
+                TaskStatus::Failed => {
+                    task.ended_at = Some(now);
+                    kinds.push(ChangeKind::Failed);
+                }
+                TaskStatus::Cancelled => {
+                    task.ended_at = Some(now);
+                    task.claimed_by = None;
+                    kinds.push(ChangeKind::Cancelled);
+                }
+                _ => {}
             }
-        } else if patch.escalate {
-            return Err(BoardError::Invalid(
-                "Escalate goes with sending the task back (status todo).".into(),
-            ));
         }
         // What it waits for now: its goal, what it depends on, its status,
         // its blocked text may have changed.
@@ -3490,6 +3495,132 @@ mod tests {
             big.get(2).is_none() && big.get(3).is_none(),
             "the oldest others went"
         );
+    }
+
+    #[test]
+    fn a_refused_change_changes_nothing() {
+        let mut b = Board::new("/p");
+        for t in ["API", "Form"] {
+            b.create(draft(t, "frontend"), &lead(), &roles(), 1)
+                .unwrap();
+        }
+        b.assign(2, "wf", 2).unwrap();
+        let was = serde_json::to_value(&b).unwrap();
+        let (holder, lead) = (worker("wf", "frontend"), lead());
+        // Each of these used to be refused after its first parts were
+        // written.
+        let refused = [
+            // The holder's note and reason, with a move only the lead makes.
+            (
+                &holder,
+                TaskPatch {
+                    note: Some("Drafted.".into()),
+                    blocked: Some("Needs the API.".into()),
+                    status: Some(TaskStatus::Done),
+                    ..Default::default()
+                },
+                "conflict",
+            ),
+            // A priority, then an empty title.
+            (
+                &lead,
+                TaskPatch {
+                    priority: Some(0),
+                    title: Some(" ".into()),
+                    ..Default::default()
+                },
+                "invalid_arguments",
+            ),
+            // What it depends on, then an empty title.
+            (
+                &lead,
+                TaskPatch {
+                    depends_on: Some(vec![1]),
+                    title: Some(String::new()),
+                    ..Default::default()
+                },
+                "invalid_arguments",
+            ),
+            // A priority, then a class that is none.
+            (
+                &lead,
+                TaskPatch {
+                    priority: Some(1),
+                    class: Some("nonsense".into()),
+                    ..Default::default()
+                },
+                "invalid_arguments",
+            ),
+            // Another role, which takes it from its holder, then escalated
+            // without being sent back.
+            (
+                &lead,
+                TaskPatch {
+                    role: Some("backend".into()),
+                    escalate: true,
+                    ..Default::default()
+                },
+                "invalid_arguments",
+            ),
+            // Another role, then done: back in todo, nobody finished it.
+            (
+                &lead,
+                TaskPatch {
+                    role: Some("backend".into()),
+                    status: Some(TaskStatus::Done),
+                    ..Default::default()
+                },
+                "conflict",
+            ),
+        ];
+        for (actor, patch, code) in refused {
+            let e = b.update(2, patch.clone(), actor, &roles(), 3).unwrap_err();
+            assert_eq!(e.code(), code, "{patch:?}: {e}");
+            assert_eq!(serde_json::to_value(&b).unwrap(), was, "{patch:?}");
+        }
+        // Without what was refused, each goes through.
+        let c = b
+            .update(
+                2,
+                TaskPatch {
+                    note: Some("Drafted.".into()),
+                    status: Some(TaskStatus::InProgress),
+                    ..Default::default()
+                },
+                &holder,
+                &roles(),
+                4,
+            )
+            .unwrap();
+        assert!(c.is(ChangeKind::Started) && c.is(ChangeKind::Note));
+        let c = b
+            .update(
+                2,
+                TaskPatch {
+                    status: Some(TaskStatus::Todo),
+                    escalate: true,
+                    ..Default::default()
+                },
+                &lead,
+                &roles(),
+                5,
+            )
+            .unwrap();
+        assert!(c.is(ChangeKind::Escalated) && c.task.claimed_by.is_none());
+        let c = b
+            .update(
+                2,
+                TaskPatch {
+                    role: Some("backend".into()),
+                    priority: Some(1),
+                    ..Default::default()
+                },
+                &lead,
+                &roles(),
+                6,
+            )
+            .unwrap();
+        assert!(c.is(ChangeKind::Reassigned) && c.is(ChangeKind::Reprioritised));
     }
 
     #[test]
