@@ -176,6 +176,10 @@ describe('BackupComponent', () => {
       config: [],
     },
   });
+  // One time for every conversation: the list shows the newest first, and
+  // those of one time in the order given. A time read per conversation put
+  // a later one first whenever the clock ticked between two of them.
+  const at = Date.now() - H;
   const session = (id: string, action: string, extra: Record<string, unknown> = {}) => ({
     id,
     action,
@@ -183,8 +187,8 @@ describe('BackupComponent', () => {
     cwd: '/Users/marcus/dev/app',
     remoteBytes: 1000,
     host: 'marcus-air',
-    pushedAt: Date.now() - H,
-    newestMtime: Date.now() - H,
+    pushedAt: at,
+    newestMtime: at,
     ...extra,
   });
 
