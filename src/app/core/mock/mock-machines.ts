@@ -48,6 +48,7 @@ const ALL_CAPABILITIES = [
   'run',
   'tasks',
   'teamRoles',
+  'teamMessages',
   'sync',
   'introductions',
   'revokeEverywhere',
@@ -314,7 +315,15 @@ export class MockMachines {
       skew: older
         ? {
             app: 'older',
-            lacks: ['sync', 'run', 'tasks', 'teamRoles', 'introductions', 'revokeEverywhere'],
+            lacks: [
+              'sync',
+              'run',
+              'tasks',
+              'teamRoles',
+              'teamMessages',
+              'introductions',
+              'revokeEverywhere',
+            ],
           }
         : { claude: 'older' },
       pairedWith: [],

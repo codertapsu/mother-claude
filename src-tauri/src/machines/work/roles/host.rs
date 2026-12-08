@@ -16,7 +16,9 @@
 //! or a session sees it.
 //!
 //! The other way, [`relay`]: the role session's team tools here act on the
-//! lead's board through the peer link, with the binding.
+//! lead's board through the peer link, with the binding — `team_send` among
+//! them: what the role writes goes into the team's thread on the lead's
+//! computer, which hands it on.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -928,6 +930,24 @@ pub async fn start(
 
 // ─── its status, messages, stop and removal ────────────────────────────────────
 
+/// Whether a role's session here runs without permission prompts now: what
+/// it was started in, or what its running session was switched to since.
+fn unprompted(state: &AppState, r: &HostedRecord) -> bool {
+    r.dangerous
+        || r.session.as_deref().is_some_and(|s| {
+            let mode = owned::live_state(state, s).and_then(|l| l.permission_mode);
+            owned::is_dangerous_mode(mode.as_deref())
+        })
+}
+
+/// Whether a pause holds a role's session here (a plan limit's, or one by
+/// hand): it starts no turn until it goes on.
+fn paused(state: &AppState, r: &HostedRecord) -> bool {
+    r.session
+        .as_deref()
+        .is_some_and(|s| crate::claude::usage_guard::paused_summary(state, s).is_some())
+}
+
 /// A role's status as the lead reads it.
 pub fn status_view(state: &AppState, h: &Hosted) -> Value {
     let r = h.record();
@@ -937,6 +957,8 @@ pub fn status_view(state: &AppState, h: &Hosted) -> Value {
         "state": r.state,
         "alive": alive,
         "busy": busy,
+        "unprompted": alive && unprompted(state, &r),
+        "paused": alive && paused(state, &r),
         "session": r.session,
         "results": r.results,
         "resultTask": r.result_task,
@@ -987,11 +1009,24 @@ pub async fn status(
 #[derive(Debug, Deserialize)]
 pub struct MessageBody {
     pub text: String,
+    /// A team message somebody wrote (`team_send`, the team's thread): who,
+    /// as the log names them. Absent: Mother Claude's own word (a task's
+    /// packet, a board notice).
+    #[serde(default)]
+    pub from: Option<String>,
 }
 
-/// `POST /peer/teams/roles/{binding}/message {text}`: the lead's message to
-/// the role's session (its next task's packet, a board notice), queued
-/// behind a running turn as any message to an owned session is.
+/// `POST /peer/teams/roles/{binding}/message {text, from?}`: the lead's
+/// message to the role's session, queued behind a running turn as any
+/// message to an owned session is. Mother Claude's own word (its next task's
+/// packet, a board notice) comes with the right of whoever started the team;
+/// a team message (`from`) with its sender's (`X-MC-Acting`), as the
+/// composer's messages do: a session that runs without permission prompts
+/// *now* takes it only with the dangerous right (`403 dangerous_blocked`),
+/// one a sender without it queues behind a turn is taken back should the
+/// session stop asking first (`owned::send_as`), and a paused session takes
+/// none (`409 role_paused`: the lead's computer hands it over when the
+/// session goes on).
 pub async fn message(
     state: &AppState,
     ctx: &ClientContext,
@@ -1013,18 +1048,46 @@ pub async fn message(
             ))
         }
     };
-    // Whatever it is told then runs with nobody approving it.
-    check_dangerous(state, ctx, r.dangerous)?;
+    let sender = b.from.as_deref().map(|f| clean_label(f, 200));
+    match &sender {
+        // Whatever it is told then runs with nobody approving it.
+        None => check_dangerous(state, ctx, r.dangerous)?,
+        Some(_) => {
+            if unprompted(state, &r) && !ctx.may_dangerous() {
+                return Err(ApiError::dangerous_blocked(format!(
+                    "The role's session runs without permission prompts on {}: a message to it \
+                     needs its sender's dangerous right, and {}'s Dangerous permission for the \
+                     team's computer.",
+                    m::this_name(state),
+                    m::this_name(state)
+                )));
+            }
+            if paused(state, &r) {
+                return Err(ApiError::conflict(
+                    "role_paused",
+                    "The role's session is paused here: it takes the message when it goes on.",
+                ));
+            }
+        }
+    }
     let now = m::now();
     h.update(|r| r.heard_at = now);
     if state.machines.work.tasks.sessions_live() {
-        owned::send(state, &session, &b.text, &[]).await?;
+        match &sender {
+            None => owned::send(state, &session, &b.text, &[]).await?,
+            Some(_) => owned::send_as(state, ctx.may_dangerous(), &session, &b.text, &[]).await?,
+        };
     } else {
-        state.machines.work.roles.record_message(json!({
+        let mut said = json!({
             "binding": h.binding,
             "session": session,
             "text": b.text,
-        }));
+        });
+        if let Some(who) = &sender {
+            said["from"] = json!(who);
+            said["mayDangerous"] = json!(ctx.may_dangerous());
+        }
+        state.machines.work.roles.record_message(said);
     }
     Ok(json!({ "delivered": true }))
 }
@@ -1484,6 +1547,17 @@ pub async fn relay(
             "update_needed",
             format!("Update Mother Claude on {lead}: its board does not take calls from other computers yet."),
         )),
+        // An older Mother Claude there: it has no such tool yet.
+        Ok((404, v)) if v.pointer("/error/code").and_then(Value::as_str) == Some("unknown_tool") => {
+            Err(ToolError::new(
+                "update_needed",
+                format!(
+                    "The team's board is on {lead}, whose Mother Claude does not know {tool} yet \
+                     (it is older than this computer's). Report on the board instead: task_update \
+                     with a note, or blocked with your question."
+                ),
+            ))
+        }
         Ok((s, v)) => {
             let e = moves::refusal(s, &v, &lead);
             Err(ToolError::new(e.code, e.message))

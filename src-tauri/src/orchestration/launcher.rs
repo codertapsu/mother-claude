@@ -712,7 +712,7 @@ async fn launch(
     let Opening {
         text: prompt,
         carried,
-    } = opening(state, team, role, task, resume.is_some());
+    } = opening(state, team, role, task, resume.is_some(), None);
     let budget = session_budget(state, team, role);
     let mut opts = role_options(
         team,
@@ -848,20 +848,22 @@ pub(crate) struct Opening<'a> {
 /// working on this" when it resumes a task it held — then the messages of
 /// the team's thread that waited for it. A resumed conversation keeps the
 /// charter it started with: what changed in how the team works since then
-/// comes first, once ([`super::charter::update_for`]).
+/// comes first, once ([`super::charter::update_for`]). `place`: where it
+/// runs, when that is another computer.
 pub(crate) fn opening<'a>(
     state: &'a AppState,
     team: &Team,
     role: &RoleDef,
     task: Option<&Task>,
     resumed: bool,
+    place: Option<&crate::machines::work::roles::lead::Place>,
 ) -> Opening<'a> {
     let since = team
         .slot(&role.id)
         .charter_rev
         .unwrap_or(super::charter::FIRST_CHARTER_REV);
     let update = resumed
-        .then(|| super::charter::update_for(team, role, since))
+        .then(|| super::charter::update_for(team, role, since, place))
         .flatten();
     let body = Some(opening_body(state, team, role, task, resumed)).filter(|b| !b.is_empty());
     let (messages, carried) = super::delegation::waiting_for_opening(state, team, role);
@@ -1420,13 +1422,13 @@ mod tests {
         // …and is not in the first message of one the desktop's word starts.
         post("From the desk.", false);
         assert!(wanted_for_messages(&st, &t, &unprompted));
-        let first = opening(&st, &t, &unprompted, None, false);
+        let first = opening(&st, &t, &unprompted, None, false, None);
         assert_eq!(first.text, told("From the desk."));
         assert_eq!(first.carried.reached().len(), 1);
         let left = st.teams.threads.messages(&t.id);
         assert!(left[0].waits_for("backend") && !left[1].waits_for("backend"));
         // The same role asking for approvals gets it with its next start.
-        let first = opening(&st, &t, &asking, None, false);
+        let first = opening(&st, &t, &asking, None, false, None);
         assert_eq!(first.text, told("From a phone."));
         // Not started after all: it waits again.
         drop(first);

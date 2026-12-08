@@ -311,13 +311,21 @@ both:
   waits while the role's session runs without prompts, and one already
   queued behind a turn is taken back when the session's mode is switched
   (as a phone's queued message is; the session's page says so).
+* **Across computers.** The thread stays on the team's computer. What is
+  for a role on another computer goes to its session there through the peer
+  link, with its sender's right, and what that role writes with `team_send`
+  comes back the way its board calls do, with the role's binding (*A role
+  on another computer*, "Team messages"). It needs a Mother Claude that
+  carries team messages on that computer (the `teamMessages` capability;
+  Computers names a computer that lacks it): a role on one that does not is
+  not written to — to one role that is an error that says so, to every role
+  it is left out and named — and goes on reporting on the board, as its
+  charter there tells it.
 * **Limits.** A role sends at most 30 messages in ten minutes (the tool
   then says when the next may go); you are not counted.
-* **The audit** line (`team.message`) keeps the team, who wrote to whom,
-  the task and the text's SHA-256, never the text.
-
-A role on another computer is not reached by `team_send` yet (it reports
-on the board, as before): see [PLAN-TEAMS.md](PLAN-TEAMS.md).
+* **The audit** line (`team.message`) keeps the team, who wrote to whom
+  (and the computer a role wrote from, when it is another one), the task
+  and the text's SHA-256, never the text.
 
 ## The guard
 
@@ -406,9 +414,11 @@ launcher stay on the computer that started it.
   plan window and caps) and starts it as an owned session in a worktree of
   its own (`machines/work/roles/<binding>/<project>` in its data folder, a
   detached worktree of its checkout at this computer's code — never `-w`).
-  Its options are a local role's: its name, charter (saying where it runs
-  and that `SendMessage` does not reach the lead), `{"crossSessionInbound":
-  "accept"}` and nothing else, the team tools by exact name, the role
+  Its options are a local role's: its name, charter (saying where it runs,
+  that the thread and the board are on the team's computer and that
+  `SendMessage` does not reach the other roles from there),
+  `{"crossSessionInbound": "accept"}` and nothing else, the team tools by
+  exact name, the role
   definitions, the guard's callback with the role's globs (relative to the
   worktree there), the mode, model, effort, fallbacks and budget the router
   and the scheduler chose here. It runs under that computer's account of
@@ -452,6 +462,38 @@ launcher stay on the computer that started it.
   with the secret and the role's current session — then under the board's
   rules for a role session here (claims, updates, `task_done`, every end
   to `metrics::record_outcome`).
+* **Team messages.** Its `team_send` is one of those calls: what it writes
+  goes into the thread on this computer and on to the roles it is for,
+  under the rules for a role here (whom it may write to, 30 in ten
+  minutes, the audit). What is written to it — by a role, the lead or you
+  — goes to its session there (`POST /peer/teams/roles/{binding}/message
+  {text, from}`, that computer's *Run* permission, as the board's notices
+  do), and that computer decides once more: its session takes it as an
+  owned session takes the composer's (queued behind a running turn, taken
+  back should the session stop asking for approvals before it is read),
+  not while a pause holds it there (`409 role_paused`), and one that runs
+  without permission prompts *now* only with the sender's dangerous right
+  (`403 dangerous_blocked`).
+  **Each hop needs its grant.** A message into a session there that runs
+  without permission prompts needs that computer's *Dangerous* permission
+  for this one besides its sender's own right — without it nobody writes
+  to that session, you from the desktop included; and what a role there
+  writes into such a session here needs this computer's *Dangerous*
+  permission for that one besides the right of whoever started the team.
+  The sender is told which permission is missing and where to give it
+  (Computers, *Change* on the other computer's card).
+  That computer's status says whether its session is paused or runs
+  without prompts, so nothing is sent in vain: what waits for the role
+  goes when the pause ends, when the session asks for approvals again,
+  when the permission is given, or when that computer answers again.
+  The guard there points its role to the lead (`team_send`, to: `"lead"`)
+  as it does here.
+* **An older Mother Claude there** (one that does not list `teamMessages`)
+  gets the charter of before — the board only, no `team_send` — and nothing
+  is written to its role (above). Once that computer is updated, the role's
+  resumed conversation is told about the tool in its *team update* block,
+  once. The other way — this computer older than the one the role runs on
+  — the tool answers there that the board's computer does not know it yet.
 * **Its work.** When it finishes a task (`task_done`), that computer
   snapshots its worktree — its commits and what it left uncommitted — and
   this computer fetches it into the project as the branch
@@ -503,7 +545,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; starting or resuming a team with a role without permission prompts needs the dangerous right |
 | `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts needs the dangerous right |
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts and cancels |
-| `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right (`403 dangerous_blocked`; to every role it is left out) |
+| `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `GET /api/teams/events` | any authenticated caller |
 
 Every change is audited (`team.*`) and a device's is told to the desktop.
@@ -522,10 +564,12 @@ Every change is audited (`team.*`) and a device's is told to the desktop.
   that pay per token; on a plan the budget shows as *not applied*.
 * Foreign sessions cannot be started, stopped or resumed by a team; a dead
   one's role is taken over by an owned session when work arrives.
-* A role on another computer is reached neither by `team_send` (yet) nor
-  by `SendMessage` (cross-session messages stay on one computer), and does
-  not reach the lead with them: the board — notes, *blocked*, the notices —
-  is how they talk. While the lead's computer
+* A role on another computer is not reached by `SendMessage`
+  (cross-session messages stay on one computer) and does not reach the
+  others with it: `team_send` and the board are how they talk — the board
+  alone (notes, *blocked*, the notices) while that computer's Mother Claude
+  carries no team messages yet. What was written to such a role before its
+  first start there still goes with that start. While the lead's computer
   cannot be reached, its tools answer so and its work stays in its
   worktree. A role started there under a new binding (removed there, or on
   another computer) brings its work back as new commits that cannot move

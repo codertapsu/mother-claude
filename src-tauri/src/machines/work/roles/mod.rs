@@ -32,6 +32,15 @@
 //! branch rules: never checked out, never merged, moved only forward — and
 //! the board's task records it ([`crate::orchestration::board::RemoteWork`]).
 //!
+//! **Team messages** (docs/TEAMS.md "Team messages"). A computer that lists
+//! [`MESSAGES`] carries them for the roles it runs: what somebody wrote to
+//! such a role comes from the lead's computer with its sender's right to
+//! write to a session that runs without permission prompts (`X-MC-Acting`,
+//! which this computer's `dangerous` grant must back), and is held while the
+//! session is paused; the role's own `team_send` goes to the lead's computer
+//! as its board calls do, with the binding. The thread itself stays on the
+//! lead's computer.
+//!
 //! **Records.** Both computers audit starts, stops, removals and results
 //! (the team, the role, the computer — never a task's text); the computer
 //! that runs a role keeps its record in `<app data>/machines/work/roles/
@@ -58,6 +67,11 @@ use crate::state::AppState;
 
 /// The capability a computer lists when it runs team roles for others.
 pub const CAPABILITY: &str = "teamRoles";
+/// The capability a computer lists when the roles it runs write and take
+/// team messages (`team_send`, the team's thread): it checks each message's
+/// sender against what the role's session runs in *now*, and its roles'
+/// `team_send` calls reach the lead's board.
+pub const MESSAGES: &str = "teamMessages";
 /// The folder under `machines/work/` holding the roles' folders.
 pub const DIR: &str = "roles";
 /// A role's record in its folder (on the computer that runs it).
@@ -315,6 +329,15 @@ pub fn candidates(state: &AppState) -> Vec<Candidate> {
             }
         })
         .collect()
+}
+
+/// Whether the paired computer `machine` carries team messages: it lists
+/// [`MESSAGES`] (one that has said nothing yet does not).
+pub fn carries_messages(state: &AppState, machine: &str) -> bool {
+    state.machines.store_read(|f| {
+        f.peer(machine)
+            .is_some_and(|p| p.capabilities.iter().any(|c| c == MESSAGES))
+    })
 }
 
 /// Whether `spec` names this computer itself (its name or id).
@@ -805,10 +828,12 @@ pub fn liveness(state: &AppState, r: &HostedRecord) -> (bool, bool) {
 
 /// The guard's rule for a role session this computer runs for another one:
 /// the role's globs relative to its worktree here. The lead is on the other
-/// computer, so the reason never names a session to message.
+/// computer: the reason points to it only when that computer carries team
+/// messages (`team_send` reaches it then).
 pub fn guard_rule(state: &AppState, session: &str) -> Option<Rule> {
     let h = state.machines.work.roles.of_session(session)?;
     let r = h.record();
+    let lead_name = carries_messages(state, &r.lead).then(|| format!("{}/lead", r.team_label));
     let rule = Rule {
         team: r.team,
         role: r.role,
@@ -816,7 +841,7 @@ pub fn guard_rule(state: &AppState, session: &str) -> Option<Rule> {
         base: r.folder,
         globs: r.paths,
         read_only: r.read_only,
-        lead_name: None,
+        lead_name,
     };
     rule.limits().then_some(rule)
 }

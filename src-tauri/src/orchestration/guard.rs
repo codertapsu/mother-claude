@@ -54,7 +54,8 @@ pub struct Rule {
     pub read_only: bool,
     /// The lead's session name, when the role has a lead to write to (the
     /// reason then says so): `None` for the lead itself and for a role
-    /// this computer runs for another computer's team.
+    /// this computer runs for a team whose computer carries no team
+    /// messages.
     pub lead_name: Option<String>,
 }
 
@@ -1066,7 +1067,7 @@ pub fn check(
 
 /// What the model reads when a call is denied.
 pub fn message(rule: &Rule, tool: &str, d: &Denial) -> String {
-    // A role with a lead on its computer writes to it; any role can say so
+    // A role whose lead team_send reaches writes to it; any role can say so
     // on its task.
     let ask = match &rule.lead_name {
         Some(_) => {

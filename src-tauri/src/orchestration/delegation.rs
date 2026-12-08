@@ -31,6 +31,17 @@
 //! (`Message::restricted`), a later delivery checks the session again, and
 //! what goes into a session carries the right as the composer's messages
 //! do (`owned::send_as`, `hooks::enqueue_relay_for`).
+//!
+//! **Across computers** the thread stays here, on the lead's computer. A
+//! role on another computer writes through its board relay
+//! (`machines::work::roles`: the binding checked, its right the starter's
+//! *and* this computer's `dangerous` grant for that one), and what is for
+//! it goes to its session there with the sender's right (`X-MC-Acting`),
+//! which that computer weighs against what the session runs in now; its
+//! status says when that session is paused or stopped asking for
+//! approvals, so what waits for it is not sent in vain. A computer whose
+//! Mother Claude carries no team messages yet (`teamMessages`) is not
+//! written to: its role reports on the board.
 
 use serde::Serialize;
 use serde_json::json;
@@ -192,11 +203,17 @@ async fn deliver_live(
     let sid = slot.session_id.as_deref()?;
     if slot.remote.is_some() {
         // A role on another computer: through the peer link, to its
-        // session there.
+        // session there. That computer checks a message's sender against
+        // what the session runs in now.
         if super::teams::liveness(state, &slot).await.0 {
-            return Some(
-                crate::machines::work::roles::lead::message(state, team, role, text).await,
-            );
+            use crate::machines::work::roles::lead;
+            return Some(match carry {
+                Carry::Notice => lead::message(state, team, role, text).await,
+                Carry::Message {
+                    from,
+                    may_dangerous,
+                } => lead::team_message(state, team, role, text, from, may_dangerous).await,
+            });
         }
     } else if slot.foreign {
         if crate::server::hooks::is_active(state, sid) {
@@ -535,8 +552,12 @@ pub const OPENING_MESSAGES_BYTES: usize = 60_000;
 /// Who writes a team message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Author {
-    /// A role's session (`team_send`).
-    Role(String),
+    /// A role's session (`team_send`): the role's id, and the paired
+    /// computer its session runs on (its name) when that is not this one.
+    Role {
+        id: String,
+        computer: Option<String>,
+    },
     /// The user, on the Teams page: how the thread names who wrote it
     /// ("desktop", a device's name).
     User(String),
@@ -605,6 +626,8 @@ pub struct Sent {
 enum NotNow {
     NotRunning,
     Paused,
+    /// The computer it runs on did not answer the last time.
+    Unreachable,
     NotTaken,
 }
 
@@ -773,21 +796,70 @@ fn addressees<'a>(
 }
 
 /// Whether a role's session runs without permission prompts: what it is
-/// launched with, or what its running session is in now.
+/// launched with, or what its running session is in now (on another
+/// computer: as that computer last said).
 async fn runs_unprompted(state: &AppState, team: &Team, role: &RoleDef) -> bool {
     if crate::claude::owned::is_dangerous_mode(Some(role.mode())) {
         return true;
     }
     let slot = team.slot(&role.id);
-    match slot.session_id.as_deref() {
-        Some(sid) if slot.remote.is_none() && super::teams::liveness(state, &slot).await.0 => {
-            crate::claude::owned::runs_unapproved(state, sid).await
-        }
-        _ => false,
+    let Some(sid) = slot.session_id.as_deref() else {
+        return false;
+    };
+    if !super::teams::liveness(state, &slot).await.0 {
+        return false;
+    }
+    match &slot.remote {
+        Some(r) => state
+            .teams
+            .remote_status(&r.binding)
+            .is_some_and(|s| s.unprompted),
+        None => crate::claude::owned::runs_unapproved(state, sid).await,
     }
 }
 
-/// Hand `text` to the running session of `role`, unless a pause holds it.
+/// Why `team_send` does not reach a role that runs on another computer:
+/// that computer's Mother Claude carries no team messages yet (it is older).
+/// `None` for a role here, and for one that has not started anywhere yet
+/// (what is written to it goes with its start).
+fn not_carried(state: &AppState, team: &Team, role: &RoleDef) -> Option<String> {
+    use crate::machines::work::roles;
+    let remote = team.slot(&role.id).remote?;
+    let known = state
+        .machines
+        .store_read(|f| f.peer(&remote.machine).is_some());
+    if !known || roles::carries_messages(state, &remote.machine) {
+        return None;
+    }
+    let name = crate::machines::peer_name(state, &remote.machine);
+    Some(format!(
+        "The {} role runs on {name}, whose Mother Claude does not carry team messages yet: write \
+         on its task with task_update. (Updating Mother Claude on {name} lets team_send reach it.)",
+        role.title
+    ))
+}
+
+/// A role on another computer whose session runs without permission
+/// prompts takes a message only when that computer gave this one its
+/// `dangerous` grant, whoever wrote it: why it does not, said to the sender
+/// (`None`: it does, or the role runs here).
+fn not_backed(state: &AppState, team: &Team, role: &RoleDef) -> Option<String> {
+    let remote = team.slot(&role.id).remote?;
+    if crate::machines::work::roles::lead::backs_dangerous(state, &remote.machine) {
+        return None;
+    }
+    let name = crate::machines::peer_name(state, &remote.machine);
+    let this = crate::machines::this_name(state);
+    Some(format!(
+        "The {} role's session runs without permission prompts on {name}, and {name} has not \
+         given {this} its Dangerous permission: on {name}, open Computers, press Change on \
+         {this}'s card and tick Dangerous.",
+        role.title
+    ))
+}
+
+/// Hand `text` to the running session of `role`, unless a pause holds it
+/// (or the computer it runs on does not answer).
 async fn reach(
     state: &AppState,
     team: &Team,
@@ -799,12 +871,23 @@ async fn reach(
     if !super::teams::liveness(state, &slot).await.0 {
         return Err(NotNow::NotRunning);
     }
-    // A paused session starts no turn: what is for it waits with it.
-    let paused = slot.remote.is_none()
-        && slot
+    // A paused session starts no turn: what is for it waits with it. On
+    // another computer: as that computer last said, and one that did not
+    // answer is not asked again until it does (its status is looked at
+    // every few seconds).
+    let paused = match &slot.remote {
+        Some(r) => {
+            let there = state.teams.remote_status(&r.binding).unwrap_or_default();
+            if there.unreachable {
+                return Err(NotNow::Unreachable);
+            }
+            there.paused
+        }
+        None => slot
             .session_id
             .as_deref()
-            .is_some_and(|sid| crate::claude::usage_guard::paused_summary(state, sid).is_some());
+            .is_some_and(|sid| crate::claude::usage_guard::paused_summary(state, sid).is_some()),
+    };
     if paused {
         return Err(NotNow::Paused);
     }
@@ -817,7 +900,8 @@ async fn reach(
 
 /// Write a message into a team's thread and hand it to the sessions that
 /// run. `may_dangerous`: the sender may write to a role that runs without
-/// permission prompts (a role session: whoever started the team could; the
+/// permission prompts (a role session: whoever started the team could, and
+/// from another computer this one's `dangerous` grant for it besides; the
 /// user: their own right).
 pub async fn message(
     state: &AppState,
@@ -832,10 +916,10 @@ pub async fn message(
         return Err(SendError::Stopped);
     }
     let (sender, by) = match from {
-        Author::Role(r) => (r.as_str(), None),
+        Author::Role { id, .. } => (id.as_str(), None),
         Author::User(label) => (thread::USER, Some(label.clone())),
     };
-    let from_role = matches!(from, Author::Role(_));
+    let from_role = matches!(from, Author::Role { .. });
     let text = message_text(text)?;
     let from_lead = team.lead().is_some_and(|l| l.id == sender);
     let (to, targets) = addressees(team, sender, to, from_lead || !from_role)?;
@@ -855,23 +939,32 @@ pub async fn message(
     let mut skipped: Vec<Later> = Vec::new();
     let mut ungated: Vec<String> = Vec::new();
     for role in targets {
-        let why = if role.machine_spec().is_some() {
-            // Across computers comes with the peer link's own checks.
-            Some(SendError::Invalid(format!(
-                "The {} role runs on another computer, which team_send does not reach: write \
-                 on its task with task_update.",
-                role.title
-            )))
+        let why = if let Some(older) = not_carried(state, team, role) {
+            Some(SendError::Invalid(older))
         } else if !runs_unprompted(state, team, role).await {
             None
+        } else if let Some(grant) = not_backed(state, team, role) {
+            Some(SendError::Dangerous(grant))
         } else if may_dangerous {
             ungated.push(role.id.clone());
             None
-        } else if from_role {
+        } else if let Author::Role { computer, .. } = from {
+            let lacks = match computer {
+                // The team has the right; this computer has not given it to
+                // the one the sender runs on.
+                Some(c) if team.starter.may_dangerous => {
+                    let this = crate::machines::this_name(state);
+                    format!(
+                        "{this} has not given {c} its Dangerous permission (your user changes \
+                         that on {this}: Computers, Change on {c}'s card)"
+                    )
+                }
+                _ => "this team was not started with the right to write to such a session"
+                    .to_string(),
+            };
             Some(SendError::Dangerous(format!(
-                "The {} role's session runs without permission prompts, and this team was not \
-                 started with the right to write to such a session: put it on the board \
-                 instead (task_update with a note).",
+                "The {} role's session runs without permission prompts, and {lacks}: put it on \
+                 the board instead (task_update with a note).",
                 role.title
             )))
         } else {
@@ -902,11 +995,11 @@ pub async fn message(
         ));
     }
     let now = now_ms();
-    if let Author::Role(role) = from {
+    if let Author::Role { id, .. } = from {
         state
             .teams
             .threads
-            .allow(&team.id, role, now)
+            .allow(&team.id, id, now)
             .map_err(SendError::TooMany)?;
     }
     let (mut kept_message, claims) = state.teams.threads.post(
@@ -955,6 +1048,10 @@ pub async fn message(
                          for it, or the lead's team_request_role, starts it)"
                     }
                     NotNow::Paused => "its session is paused: it reads this when it goes on",
+                    NotNow::Unreachable => {
+                        "the computer it runs on can't be reached right now: Mother Claude \
+                         hands it over when it is back"
+                    }
                     NotNow::NotTaken => {
                         "its session did not take it just now: Mother Claude hands it over \
                          again shortly"
@@ -995,12 +1092,18 @@ pub async fn flush_waiting(state: &AppState, team: &Team) {
             }
             continue;
         };
-        if !super::teams::liveness(state, &team.slot(&id)).await.0 {
+        let slot = team.slot(&id);
+        if !super::teams::liveness(state, &slot).await.0 {
             continue;
         }
         let mut claim = state.teams.threads.claim(&team.id, &id);
-        if claim.messages().iter().any(|m| m.restricted) && runs_unprompted(state, team, role).await
-        {
+        let weighed = slot.remote.is_some() || claim.messages().iter().any(|m| m.restricted);
+        if weighed && runs_unprompted(state, team, role).await {
+            if not_backed(state, team, role).is_some() {
+                // Its computer takes nothing for it now, whoever wrote it
+                // (the claim drops: they wait on).
+                continue;
+            }
             // Its session stopped asking for approvals: what a sender
             // without the right wrote waits until it asks again.
             claim.retain(|m| !m.restricted);

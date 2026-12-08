@@ -165,6 +165,12 @@ pub struct RemoteStatus {
     pub alive: bool,
     /// In a turn.
     pub busy: bool,
+    /// Its session runs without permission prompts now (what it was started
+    /// in, or switched to there), and a pause holds it there: what a team
+    /// message for it waits on. A computer that carries no team messages
+    /// says neither.
+    pub unprompted: bool,
+    pub paused: bool,
     pub session: Option<String>,
     /// Results made there.
     pub results: u32,

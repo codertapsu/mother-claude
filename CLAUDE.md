@@ -184,7 +184,22 @@ team tools reach the lead's board only through the binding the lead minted
 (`check_binding`: id, computer, team, role, secret, current session); it
 counts where it runs (`RunningWorker::for_machine`), never twice; its
 `task_done` brings its work back as `mother-claude/<computer>/<team>/
-<role>`, forward only, which the task records (`Task::remote`).
+<role>`, forward only, which the task records (`Task::remote`). **Team
+messages cross on the same link** (the capability `teamMessages`,
+`roles::MESSAGES`), the thread staying on the lead's computer: that role's
+`team_send` is one of its board calls (the binding), its right the team's
+starter's **and** the lead's computer's `dangerous` grant for the computer
+it runs on (`RemoteCall::may_dangerous`); what is written to it goes to its
+session there with the sender's right (`lead::team_message`, `X-MC-Acting`),
+and that computer weighs it against what the session runs in *now* (`403
+dangerous_blocked`) and holds it while a pause does (`409 role_paused`) —
+each hop its grant, so nobody writes into a session without permission
+prompts on a computer that has not given the lead's its `dangerous` grant.
+Its status tells the lead's computer both (`RemoteStatus::unprompted`,
+`paused`), so what waits for it is not sent in vain. A role on a computer
+that does not list the capability keeps the board-only charter
+(`FIRST_CHARTER_REV`: it hears of `team_send` at its first resume after
+that computer's update) and is not written to.
 
 ## Data sources (adapter contains all version drift)
 

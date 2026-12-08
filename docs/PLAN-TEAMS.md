@@ -841,7 +841,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 4. `refactor(teams): build a role's charter from parts`
 - [x] 5. `feat(teams): tell a resumed role what changed in its charter` (the block itself is shown with the fake CLI in commit 6, which makes the first change)
 - [x] 6. `feat(teams): team_send between roles on one computer`
-- [ ] 7. `feat(machines): team_send across computers`
+- [x] 7. `feat(machines): team_send across computers`
 - [ ] 8. `feat(machines): run a team role in place on another computer`
 - [ ] 9. `feat(teams): an owned session takes a role`
 - [ ] 10. `feat(teams): choose an account per role`
@@ -915,3 +915,8 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-08 | M1 commit 6: `team_send` to or from a role on another computer is refused, and that role's charter is unchanged, until commit 7. | One computer first, as the commit list has it. |
 | 2026-12-08 | M1 commit 6: the guard's denial says "ask the lead (team_send, to: "lead")". | It named `SendMessage`; the charters now name `team_send`. |
 | 2026-12-08 | Found while testing, to fix in M2 commit 1 (goals): the brief is sent again with every start of the lead, a resume after an idle stop included (so in v0.17.8 too). | Goal 1 takes the brief's place, which is where it is sent once. |
+| 2026-12-08 | M1 commit 7: across computers the dangerous rule needs a grant at each hop besides the sender's right. What a role on another computer writes into a session here that runs without permission prompts needs this computer's *Dangerous* permission for that one; what anybody writes into such a session there needs that computer's for this one. | The plan had only the starter's right and the host's `check_dangerous`. A computer that was not given *Dangerous* must not get text into a session nobody approves for, whoever started the team (the rule every proxied request follows). |
+| 2026-12-08 | M1 commit 7: the computer a role runs on checks a message against what its session runs in *now*, takes none while a pause holds the session, and its status tells the lead's computer both (`unprompted`, `paused`). What waits for the role is held here until it can go: a pause, a session that stopped asking, a missing permission, a computer that does not answer. | The rules of commit 6 for a role here, kept across the link; and a message that will be refused should not be sent every few seconds. |
+| 2026-12-08 | M1 commit 7: a role on a computer that does not list `teamMessages` is not written to with `team_send` (to one role an error, to every role left out), besides having no tool in its charter. Its conversation is recorded at the first charter revision, so it hears of `team_send` at its first resume after that computer is updated. | An older Mother Claude there does not check a message's sender against a session that stopped asking for approvals since it started. |
+| 2026-12-08 | M1 commit 7: `teamMessages` is named on Computers when another computer lacks it ("carry a team's messages", English and Vietnamese) in this commit, not with the screens. | Computers lists what an older computer lacks as soon as the capability exists; without its words the page would show the raw id. |
+| 2026-12-08 | M1 commit 7: the guard of a role on another computer points to the lead (`team_send`, to: "lead") when the lead's computer carries team messages; a lead's computer that is older answers the tool there with "update Mother Claude on …". | `team_send` reaches the lead from there now. |

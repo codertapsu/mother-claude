@@ -15,7 +15,8 @@
 //! sends each call to the lead's computer with the role's binding
 //! (`machines::work::roles::host::relay`); the lead's computer checks the
 //! binding and runs it here on its board, under the same rules as for a
-//! role session here ([`run_remote`]).
+//! role session here ([`run_remote`]) — `team_send` too: what that role
+//! writes goes into the team's thread here and on to the roles it is for.
 
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -51,6 +52,10 @@ pub struct RemoteCall {
     pub machine_name: String,
     /// `task_done`: what its work became here (the role's branch).
     pub work: Option<RemoteWork>,
+    /// This computer gave that one its `dangerous` grant on the path the
+    /// call came over: what its role writes may go into a session here
+    /// that runs without permission prompts (`team_send`).
+    pub may_dangerous: bool,
 }
 
 /// The calling session's team and place in it (a session on this
@@ -584,7 +589,9 @@ async fn session_summary(
 /// `team_send`: a message to another role, to the lead or (the lead's) to
 /// every role, through Mother Claude (`delegation::message`). No card: being
 /// in the team is the consent; a role that runs without permission prompts
-/// takes it only when whoever started the team may write to such a session.
+/// takes it only when whoever started the team may write to such a session
+/// — and, from a role on another computer, when this computer gave that one
+/// its `dangerous` grant.
 async fn team_send(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
     use super::delegation::{Author, SendError};
     #[derive(Deserialize)]
@@ -595,20 +602,18 @@ async fn team_send(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         task: Option<Value>,
     }
     let a: Args = parse(args)?;
-    if m.remote.is_some() {
-        return Err(ToolError::new(
-            "unavailable",
-            "team_send does not reach the lead's computer from this one: report on the board \
-             instead (task_update with a note, or blocked with your question).",
-        ));
-    }
     let task = match a.task {
         None | Some(Value::Null) => None,
         Some(v) => Some(task_id(&json!({ "id": v })).map_err(|_| {
             ToolError::invalid("`task` is the number of the task it is about (see task_list).")
         })?),
     };
-    let from = Author::Role(m.binding.role.clone());
+    let from = Author::Role {
+        id: m.binding.role.clone(),
+        computer: m.remote.as_ref().map(|r| r.machine_name.clone()),
+    };
+    let may_dangerous =
+        m.team.starter.may_dangerous && m.remote.as_ref().is_none_or(|r| r.may_dangerous);
     let sent = super::delegation::message(
         state,
         &m.team,
@@ -616,7 +621,7 @@ async fn team_send(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         &a.to,
         &a.message,
         task,
-        m.team.starter.may_dangerous,
+        may_dangerous,
     )
     .await
     .map_err(|e| match &e {
@@ -637,6 +642,7 @@ async fn team_send(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
                 "team": m.binding.team,
                 "role": m.binding.role,
                 "session": m.session,
+                "machine": m.remote.as_ref().map(|r| r.machine.clone()),
                 "to": sent.message.to,
                 "task": sent.message.task,
                 "message": sent.message.id,

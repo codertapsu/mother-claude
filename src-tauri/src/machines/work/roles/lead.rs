@@ -3,7 +3,8 @@
 //! ([`start`]: the computer resolved, a binding minted, the lead's code
 //! snapshotted and sent — part 2's transfer — and the computer asked to
 //! admit and start it), forwards stops, idle stops and resumes ([`stop`],
-//! [`start`] again), hands it messages ([`message`]), follows it
+//! [`start`] again), hands it messages ([`message`]; what somebody wrote in
+//! the team's thread with its sender's right, [`team_message`]), follows it
 //! ([`refresh_all`]: its session's state into the team's view), takes back
 //! what it did when it finishes a task ([`land`]: the branch
 //! `mother-claude/<computer>/<team>/<role>`, forward only) and answers its
@@ -237,6 +238,9 @@ pub struct Place {
     pub machine_name: String,
     pub folder: String,
     pub lead_machine: String,
+    /// That computer carries team messages ([`super::MESSAGES`]): the role
+    /// has `team_send` there. Without it the role reports on the board.
+    pub messages: bool,
 }
 
 /// Start (or resume) a role's session on the computer its `machine` names:
@@ -365,7 +369,7 @@ pub async fn start(
             &session,
             slot_remote(&there.folder),
             decision,
-            false,
+            None,
         );
         note_status(state, &binding, true, false, &session);
         return Ok(session);
@@ -412,6 +416,7 @@ pub async fn start(
         machine_name: name.clone(),
         folder: there.folder.clone(),
         lead_machine: m::this_name(state),
+        messages: peer.capabilities.iter().any(|c| c == super::MESSAGES),
     };
     let spec = RoleSpec {
         session_name: team.session_name(&role.id),
@@ -429,7 +434,7 @@ pub async fn start(
     };
     // Its first message, with what waited for it in the team's thread
     // (taken only now: a code transfer before this can take a while).
-    let opening = launcher::opening(state, team, role, task, resume.is_some());
+    let opening = launcher::opening(state, team, role, task, resume.is_some(), Some(&place));
     let started = call(
         state,
         &peer.id,
@@ -481,7 +486,22 @@ pub async fn start(
     {
         remote.base = Some(b.to_string());
     }
-    bind(state, team, role, &session, remote.clone(), decision, true);
+    // What its conversation knows of how the team works now. A computer
+    // that carries no team messages gave it a charter without team_send:
+    // it hears of the tool once that computer does (its next resume).
+    let told = match place.messages {
+        true => crate::orchestration::charter::CHARTER_REV,
+        false => crate::orchestration::charter::FIRST_CHARTER_REV,
+    };
+    bind(
+        state,
+        team,
+        role,
+        &session,
+        remote.clone(),
+        decision,
+        Some(told),
+    );
     for m in opening.carried.reached() {
         crate::orchestration::delegation::publish_message(state, &team.id, &m);
     }
@@ -527,7 +547,8 @@ pub async fn start(
 
 /// The role's slot, bound to its session there. `told`: its session just
 /// got its first message (a new conversation with today's charter, or a
-/// resumed one told what changed since).
+/// resumed one told what changed since), and the charter revision it knows
+/// now.
 fn bind(
     state: &AppState,
     team: &Team,
@@ -535,7 +556,7 @@ fn bind(
     session: &str,
     remote: RemoteSlot,
     decision: &router::Decision,
-    told: bool,
+    told: Option<u32>,
 ) {
     let now = now();
     state.teams.bind(&team.id, &role.id, session, false, now);
@@ -548,8 +569,8 @@ fn bind(
             s.wanted = false;
             s.worktree_path = Some(remote.folder.clone()).filter(|f| !f.is_empty());
             s.remote = Some(remote);
-            if told {
-                s.charter_rev = Some(crate::orchestration::charter::CHARTER_REV);
+            if told.is_some() {
+                s.charter_rev = told;
             }
         }
     });
@@ -732,6 +753,60 @@ pub async fn message(state: &AppState, team: &Team, role: &str, text: &str) -> b
         &path,
         Some(&json!({ "text": text })),
         &acting(state, team),
+        CALL,
+    )
+    .await
+    .is_ok()
+}
+
+/// Whether `machine` gave this computer its `dangerous` grant on the path
+/// in use, as it last said: what a message into a session there that runs
+/// without permission prompts needs besides its sender's right. A computer
+/// that has not said yet is asked (its answer tells).
+pub fn backs_dangerous(state: &AppState, machine: &str) -> bool {
+    let lan = state.machines.link(machine).path == Some(m::transport::PathKind::Lan);
+    state.machines.store_read(|f| {
+        f.peer(machine).is_none_or(|p| {
+            p.their_grants
+                .is_none_or(|g| g.allows(Grant::Dangerous, lan))
+        })
+    })
+}
+
+/// A message somebody wrote in the team's thread, to the role's session
+/// there: with its sender's right to write to a session that runs without
+/// permission prompts (`may_dangerous`), which that computer weighs against
+/// what the session runs in now and against its own `dangerous` grant for
+/// this computer. `from`: how its log names the sender. Whether the session
+/// took it: a refusal there (it runs without prompts now, a pause holds it,
+/// it stopped) leaves the message waiting here, and the role's next status
+/// says why.
+pub async fn team_message(
+    state: &AppState,
+    team: &Team,
+    role: &str,
+    text: &str,
+    from: &str,
+    may_dangerous: bool,
+) -> bool {
+    let slot = team.slot(role);
+    let Some(r) = slot.remote.clone() else {
+        return false;
+    };
+    if !may_dangerous && !super::carries_messages(state, &r.machine) {
+        // Only a computer that carries team messages checks what its
+        // session runs in now: an older one would take a message into a
+        // session that stopped asking for approvals since it started.
+        return false;
+    }
+    let path = format!("/peer/teams/roles/{}/message", r.binding);
+    call(
+        state,
+        &r.machine,
+        "POST",
+        &path,
+        Some(&json!({ "text": text, "from": from })),
+        &m::acting::machine_header(&m::this_name(state), may_dangerous),
         CALL,
     )
     .await
@@ -1030,6 +1105,11 @@ pub async fn refresh(state: &AppState, team_id: &str, role: &str) {
             state.teams.set_remote_status(&r.binding, |s| {
                 s.alive = v.get("alive").and_then(Value::as_bool).unwrap_or(false);
                 s.busy = v.get("busy").and_then(Value::as_bool).unwrap_or(false);
+                s.unprompted = v
+                    .get("unprompted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                s.paused = v.get("paused").and_then(Value::as_bool).unwrap_or(false);
                 s.session = v
                     .get("session")
                     .and_then(Value::as_str)
@@ -1070,12 +1150,19 @@ pub async fn refresh(state: &AppState, team_id: &str, role: &str) {
         }
     }
     let after = state.teams.remote_status(&r.binding);
-    let changed = before
-        .as_ref()
-        .map(|s| (s.alive, s.busy, s.unreachable, s.gone))
-        != after
-            .as_ref()
-            .map(|s| (s.alive, s.busy, s.unreachable, s.gone));
+    // What the team's view and the loop act on (a pause that ended, a
+    // session that asks for approvals again: what waited for it goes now).
+    let seen = |s: &crate::orchestration::teams::RemoteStatus| {
+        (
+            s.alive,
+            s.busy,
+            s.unreachable,
+            s.gone,
+            s.paused,
+            s.unprompted,
+        )
+    };
+    let changed = before.as_ref().map(seen) != after.as_ref().map(seen);
     if changed {
         state.teams.nudge();
         crate::orchestration::delegation::publish_team(state, team_id).await;
@@ -1391,7 +1478,10 @@ fn refused() -> ApiError {
 /// branch, which the task records. Answers `{result}` or `{error}` (the
 /// tool's own refusal).
 pub async fn board_call(state: &AppState, ctx: &ClientContext, b: BoardCall) -> ApiResult<Value> {
-    let Principal::Peer { machine: from, .. } = &ctx.principal else {
+    let Principal::Peer {
+        machine: from, lan, ..
+    } = &ctx.principal
+    else {
         return Err(ApiError::forbidden(
             "peer_only",
             "Only a paired computer can call this.",
@@ -1443,6 +1533,10 @@ pub async fn board_call(state: &AppState, ctx: &ClientContext, b: BoardCall) -> 
         machine: from.clone(),
         machine_name: m::peer_name(state, from),
         work,
+        // What its role writes into a session here that runs without
+        // permission prompts needs this computer's `dangerous` grant for
+        // that one, on the path the call came over (each hop its grant).
+        may_dangerous: state.machines.allows(from, Grant::Dangerous, *lan),
     };
     let out = crate::orchestration::mcp::run_remote(
         state,

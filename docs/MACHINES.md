@@ -1060,8 +1060,17 @@ work coming back to the Mac as a branch.
 - **It works on the lead's board.** Its `task_*` tools there act on the
   board on the lead's computer, which accepts them only from that computer,
   for that role (a binding the lead made for it). The lead's packets and the
-  board's notices reach it there. It cannot `SendMessage` the lead (that
-  stays on one computer): it writes on its task instead.
+  board's notices reach it there.
+- **It talks with the team.** Its `team_send` writes to the lead and the
+  other roles through the lead's computer, where the team's thread is, and
+  what they and you write to it reaches its session there (Claude Code's own
+  `SendMessage` stays on one computer). Both computers need a Mother Claude
+  that carries team messages — Computers says when one is older; until then
+  the role writes on its task instead. A session that runs **without
+  permission prompts** takes what came from the other computer only when its
+  own computer gave that one its **Dangerous** permission (Computers,
+  *Change* on that computer's card) — and the sender had that right to
+  begin with.
 - **Its work comes back as a branch.** When it finishes a task, what it
   committed and left uncommitted becomes the branch
   **`mother-claude/DESKTOP-PC/<team>/<role>`** in the lead's project —
