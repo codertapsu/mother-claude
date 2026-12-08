@@ -741,6 +741,9 @@ async fn launch(
                     if worktree_path.is_some() {
                         s.worktree_path = worktree_path;
                     }
+                    // A new conversation has today's charter; a resumed one
+                    // was just told what changed.
+                    s.charter_rev = Some(super::charter::CHARTER_REV);
                 }
             });
             if let Some(change) = assigned {
@@ -823,8 +826,32 @@ pub(crate) fn claim_for(
 
 /// A role session's first message: the lead's brief and the notices that
 /// waited for it, or the packet of the task it starts for — "you were
-/// working on this" when it resumes a task it held.
+/// working on this" when it resumes a task it held. A resumed conversation
+/// keeps the charter it started with: what changed in how the team works
+/// since then comes first, once ([`super::charter::update_for`]).
 pub(crate) fn opening(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    task: Option<&Task>,
+    resumed: bool,
+) -> String {
+    let body = opening_body(state, team, role, task, resumed);
+    let since = team
+        .slot(&role.id)
+        .charter_rev
+        .unwrap_or(super::charter::FIRST_CHARTER_REV);
+    match resumed
+        .then(|| super::charter::update_for(team, role, since))
+        .flatten()
+    {
+        Some(update) if body.is_empty() => update,
+        Some(update) => format!("{update}\n\n{body}"),
+        None => body,
+    }
+}
+
+fn opening_body(
     state: &AppState,
     team: &Team,
     role: &RoleDef,

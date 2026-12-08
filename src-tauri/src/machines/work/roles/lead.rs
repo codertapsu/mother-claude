@@ -537,6 +537,8 @@ fn bind(
             s.wanted = false;
             s.worktree_path = Some(remote.folder.clone()).filter(|f| !f.is_empty());
             s.remote = Some(remote);
+            // Started with today's charter, or told what changed since.
+            s.charter_rev = Some(crate::orchestration::charter::CHARTER_REV);
         }
     });
 }

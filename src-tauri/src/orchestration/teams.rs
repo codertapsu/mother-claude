@@ -117,6 +117,11 @@ pub struct RoleSlot {
     /// binding this computer minted for it there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteSlot>,
+    /// The charter revision its conversation started with, or was last
+    /// brought up to (`charter::CHARTER_REV`); absent: it started before
+    /// revisions were kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charter_rev: Option<u32>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }

@@ -689,6 +689,27 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
         !argv.iter().any(|a| a == "-w"),
         "a resume finds its worktree itself"
     );
+    // Its conversation started with today's charter (the slot says which
+    // revision), so the resume has nothing to tell it about the team.
+    use mother_claude_lib::orchestration::charter::CHARTER_REV;
+    for role in ["lead", "frontend", "backend"] {
+        assert_eq!(
+            f.st.teams.get(&team_id).unwrap().slot(role).charter_rev,
+            Some(CHARTER_REV),
+            "{role}"
+        );
+    }
+    wait_for("the resumed frontend's packet", || {
+        f.messages(&fe).iter().any(|m| m.contains("Logout"))
+    })
+    .await;
+    assert!(
+        !f.messages(&fe)
+            .iter()
+            .any(|m| m.contains("[Mother Claude · team update]")),
+        "{:?}",
+        f.messages(&fe)
+    );
 
     // ── stopping the team stops every role session ──
     let (s, view) = f

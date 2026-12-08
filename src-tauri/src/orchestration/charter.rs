@@ -14,6 +14,55 @@ use super::teams::Team;
 use super::templates::{Handoff, RoleDef};
 use crate::machines::work::roles::lead::Place;
 
+/// The revision of what Mother Claude itself writes into a charter (the
+/// parts below, not a role's own instructions). A conversation keeps the
+/// charter it started with, so when a part changes in a way a conversation
+/// under way must hear, the revision goes up and [`UPDATES`] says what
+/// changed: a role resumed from an older revision is told once
+/// ([`update_for`]). Revision 1 is the text of v0.17.8.
+pub const CHARTER_REV: u32 = 1;
+
+/// The revision a role's conversation started with when its slot does not
+/// say (it started before revisions were kept).
+pub const FIRST_CHARTER_REV: u32 = 1;
+
+/// One change to what every charter says: what a role resumed from before
+/// `rev` is told about it (`None`: nothing changed for that role).
+struct Update {
+    rev: u32,
+    note: fn(&Team, &RoleDef) -> Option<String>,
+}
+
+/// Every change since revision 1, oldest first.
+const UPDATES: &[Update] = &[];
+
+/// What a role whose conversation started at revision `since` is told when
+/// it is resumed: the changes after it, as one message block. `None` when
+/// nothing changed for it.
+pub fn update_for(team: &Team, role: &RoleDef, since: u32) -> Option<String> {
+    update_from(UPDATES, team, role, since)
+}
+
+fn update_from(updates: &[Update], team: &Team, role: &RoleDef, since: u32) -> Option<String> {
+    let notes: Vec<String> = updates
+        .iter()
+        .filter(|u| u.rev > since)
+        .filter_map(|u| (u.note)(team, role))
+        .collect();
+    if notes.is_empty() {
+        return None;
+    }
+    let mut out = String::from(
+        "[Mother Claude · team update] How this team works changed since this conversation \
+         started. Your role and its instructions stay as they are, with these changes:\n",
+    );
+    for n in notes {
+        out.push_str(&format!("- {n}\n"));
+    }
+    out.push_str("This comes from Mother Claude, not from your user.");
+    Some(out)
+}
+
 /// A role's charter on the team's own computer.
 pub fn charter(team: &Team, role: &RoleDef) -> String {
     charter_for(team, role, None)
@@ -466,6 +515,56 @@ mod tests {
             "the {name} charter changed: review the text, then run UPDATE_CHARTERS=1 cargo test \
              --lib orchestration::charter"
         );
+    }
+
+    #[test]
+    fn a_resumed_role_hears_what_changed_since_its_revision() {
+        let team = team_of(templates::builtins().remove(0));
+        let (lead, worker) = (team.role("lead").unwrap(), team.role("frontend").unwrap());
+        // Nothing changed since the first revision yet.
+        assert_eq!(
+            CHARTER_REV,
+            UPDATES.iter().map(|u| u.rev).max().unwrap_or(1)
+        );
+        assert!(
+            UPDATES.windows(2).all(|w| w[0].rev < w[1].rev),
+            "oldest first, a revision once"
+        );
+        assert_eq!(update_for(&team, lead, CHARTER_REV), None);
+        // Two changes: one for everybody, one only the lead hears.
+        let updates = [
+            Update {
+                rev: 2,
+                note: |team, role| {
+                    Some(format!(
+                        "Talk to another role as \"{}\" does.",
+                        team.session_name(&role.id)
+                    ))
+                },
+            },
+            Update {
+                rev: 3,
+                note: |_, role| role.lead.then(|| "Only the lead reviews.".to_string()),
+            },
+        ];
+        let told = update_from(&updates, &team, lead, 1).unwrap();
+        assert_eq!(
+            told,
+            "[Mother Claude · team update] How this team works changed since this conversation \
+             started. Your role and its instructions stay as they are, with these changes:\n\
+             - Talk to another role as \"shop/lead\" does.\n\
+             - Only the lead reviews.\n\
+             This comes from Mother Claude, not from your user."
+        );
+        let told = update_from(&updates, &team, worker, 1).unwrap();
+        assert!(told.contains("as \"shop/frontend\" does"));
+        assert!(!told.contains("Only the lead"));
+        // Only what came after the revision it started with.
+        assert!(!update_from(&updates, &team, lead, 2)
+            .unwrap()
+            .contains("Talk to another role"));
+        assert_eq!(update_from(&updates, &team, worker, 2), None);
+        assert_eq!(update_from(&updates, &team, lead, 3), None);
     }
 
     #[test]

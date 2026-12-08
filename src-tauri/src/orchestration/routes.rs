@@ -932,6 +932,12 @@ pub async fn take_role(
         ));
     }
     state.teams.bind(&id, &role, &sid, true, now_ms());
+    // It is told today's charter below.
+    state.teams.update(&id, |t| {
+        if let Some(s) = t.roles.get_mut(&role) {
+            s.charter_rev = Some(super::charter::CHARTER_REV);
+        }
+    });
     audit(
         &state,
         &ctx,

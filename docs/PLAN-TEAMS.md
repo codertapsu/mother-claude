@@ -839,7 +839,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 2. `refactor(teams): resolve each role's folder through one helper`
 - [x] 3. `feat(teams): start a team across several local folders`
 - [x] 4. `refactor(teams): build a role's charter from parts`
-- [ ] 5. `feat(teams): tell a resumed role what changed in its charter`
+- [x] 5. `feat(teams): tell a resumed role what changed in its charter` (the block itself is shown with the fake CLI in commit 6, which makes the first change)
 - [ ] 6. `feat(teams): team_send between roles on one computer`
 - [ ] 7. `feat(machines): team_send across computers`
 - [ ] 8. `feat(machines): run a team role in place on another computer`
@@ -906,3 +906,4 @@ that turned into several commits, or was done differently, says so here and unde
 | Date | What changed | Why |
 |---|---|---|
 | 2026-12-08 | Approved as written. | |
+| 2026-12-08 | M1 commit 5 lands the revisions, the block and where the revision is kept, proved on a table of its own; the fake-CLI proof that a resumed role's first message carries the block, once, moves to commit 6. | Nothing in a charter has changed yet, so there is nothing true to tell a resumed role until `team_send` arrives. |
