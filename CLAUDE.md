@@ -166,7 +166,11 @@ cannot be removed, `409 role_starting`), and the tasks the role's earlier
 session held go back to the board (`take::release_earlier`). Templates, teams and
 boards live in the app data dir (`workflows/`, `teams.json`, `boards/`, 0600,
 atomic), never in a project or a config directory; worktrees are Claude
-Code's own (`-w <role>`, `<project>/.claude/worktrees/<role>`). The
+Code's own (`-w <role>`, `<project>/.claude/worktrees/<role>`). The one
+folder our code makes for a team is a **new project's**, on the desktop's
+request only (`POST /api/teams/projects`, `orchestration::projects`):
+never inside a config directory or the data folder, an empty git
+repository with one empty commit (`machines::code::init_repository`). The
 **ownership guard** denies a role session's write outside its path globs
 (Mac and Windows paths alike) with the reason, and audits it: for owned
 sessions through the `PreToolUse` callback registered in `initialize`

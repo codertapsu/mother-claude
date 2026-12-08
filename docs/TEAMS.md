@@ -13,8 +13,8 @@ the scheduler's (`orchestration/{router,capacity,metrics}.rs`); the teams
 side calls `router::choose`, `capacity::admit` and `metrics::record_outcome`
 and nothing else of it.
 
-What comes next (the screens for a team's folders and a role's account, a
-team on a new project; then goals,
+What comes next (the screens for a team's folders, a role's account and a
+new project; then goals,
 review stages, the gate, managing a running team) is planned in
 [PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
 
@@ -34,6 +34,8 @@ Everything marked **verified** was checked against Claude Code 2.1.319 on
 
 Nothing is ever written in the project or in an account's config directory
 by Mother Claude's own code: the files above are all in the app data dir.
+The one exception is a new project's folder, made on the desktop's request
+(*A team on a new project*).
 The worktrees under `<project>/.claude/worktrees/` are made by Claude Code
 itself (`-w`).
 
@@ -224,6 +226,33 @@ starts a new conversation — the old one is the other account's, in its
 config directory — and what it held goes on as for any new session: its
 task packet, or what waits for it in the thread. A session that takes a
 role must run under the role's account (`409 other_account`).
+
+## A team on a new project
+
+`POST /api/teams/projects {parent, name}` — the desktop only — makes a
+new project folder for a team: `name` inside `parent`, which is a folder
+of this computer.
+
+* **Checked first, and nothing is made when it is refused**: the name is
+  one name every system keeps as it is — no `/ \ < > : " | ? *`, not `.`
+  or `..`, nothing Windows would change (a trailing dot or space, a
+  device's name such as `CON`), at most 100 characters (`422
+  invalid_name`); the parent is a full path with no `.` or `..` part that
+  exists (`422 invalid_cwd`); the new folder is never inside an account's
+  config directory or Mother Claude's data folder (`422
+  folder_not_allowed`) and does not exist yet (`409 folder_exists`).
+* **Made**: the folder, then `git init` in it — the branch your
+  `init.defaultBranch` names, else `main` — and one empty commit
+  (`Initial commit`, under your git identity, else *Mother Claude*'s), so
+  a role's worktree has a commit to start from
+  (`machines::code::init_repository`). Git runs as it does for a move:
+  argv only, the repository's hooks never run. When git fails, the folder
+  it just made is taken away again (`422 git_failed`).
+* **The answer** is `201 {path, name, commit}` (the folder's real path),
+  and the request is audited (`team.project.create`). The team is then
+  started on `path` as on any folder. Claude Code has not been trusted in
+  a new folder yet, which only matters to a team started from somewhere
+  else than the desktop (`403 untrusted_cwd`).
 
 ## How a team runs
 
@@ -801,6 +830,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right |
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts and cancels |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
+| `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
 | `GET /api/teams/events` | any authenticated caller |
 
 Every change is audited (`team.*`) and a device's is told to the desktop.

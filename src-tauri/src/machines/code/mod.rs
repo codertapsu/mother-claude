@@ -36,6 +36,7 @@
 mod apply;
 mod check;
 mod git;
+mod init;
 mod preflight;
 mod repo;
 mod snapshot;
@@ -53,6 +54,7 @@ pub use check::{
     is_lfs_oid, is_oid, safe_name, safe_rel_path, valid_branch, valid_remote_name, valid_session,
 };
 pub use git::{Git, GitOp, GitOutput, GitRunner};
+pub use init::{init_repository, FIRST_COMMIT};
 pub use preflight::{
     branch_relation, checkout_state, target_check, BranchRelation, CheckoutState, TargetCheck,
 };

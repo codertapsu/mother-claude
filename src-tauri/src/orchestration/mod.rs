@@ -25,6 +25,7 @@ pub mod events;
 pub mod guard;
 pub mod launcher;
 pub mod mcp;
+pub mod projects;
 pub mod routes;
 pub mod take;
 pub mod teams;

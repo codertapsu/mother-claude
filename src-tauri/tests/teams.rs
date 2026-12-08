@@ -3620,3 +3620,147 @@ async fn a_role_runs_under_the_account_chosen_for_it() {
         .await;
     assert_eq!(s, StatusCode::OK);
 }
+
+/// A team on a new project (docs/TEAMS.md "A team on a new project"): the
+/// desktop makes the folder, a git repository with one empty commit, and
+/// starts a team on it, worktree roles included. Only the desktop may; a
+/// name is one name; a folder that exists, one inside a config directory
+/// or Mother Claude's data folder, and a parent that is no folder of this
+/// computer are refused, and nothing is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_desktop_makes_a_new_project_for_a_team() {
+    use mother_claude_lib::machines::code::{GitRunner, FIRST_COMMIT};
+
+    let f = boot().await;
+    let desk = f.desktop();
+    let work = tempfile::tempdir().unwrap();
+    let parent = mother_claude_lib::claude::paths::canonical_or_given(work.path());
+    let parent_s = parent.to_string_lossy().into_owned();
+    let new = |parent: &str, name: &str| json!({ "parent": parent, "name": name });
+    let refused = |s: StatusCode, e: &Value, status: StatusCode, code: &str| {
+        assert_eq!(s, status, "{e}");
+        assert_eq!(e["error"]["code"], code, "{e}");
+    };
+
+    // ── only the desktop makes one ──
+    let (s, e) = f
+        .call(
+            "POST",
+            "/teams/projects",
+            &f.phone(),
+            Some(new(&parent_s, "garden")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    assert!(!parent.join("garden").exists());
+
+    // ── refused, and nothing is made ──
+    for (name, code) in [
+        ("", "invalid_name"),
+        ("a/b", "invalid_name"),
+        ("..", "invalid_name"),
+        ("NUL", "invalid_name"),
+    ] {
+        let (s, e) = f
+            .call("POST", "/teams/projects", &desk, Some(new(&parent_s, name)))
+            .await;
+        refused(s, &e, StatusCode::UNPROCESSABLE_ENTITY, code);
+    }
+    let missing = parent.join("missing").to_string_lossy().into_owned();
+    for bad in ["relative/dir", missing.as_str()] {
+        let (s, e) = f
+            .call("POST", "/teams/projects", &desk, Some(new(bad, "garden")))
+            .await;
+        refused(s, &e, StatusCode::UNPROCESSABLE_ENTITY, "invalid_cwd");
+    }
+    std::fs::create_dir_all(&f.data).unwrap();
+    for inside in [f.st.home.base().to_path_buf(), f.data.clone()] {
+        let (s, e) = f
+            .call(
+                "POST",
+                "/teams/projects",
+                &desk,
+                Some(new(&inside.to_string_lossy(), "garden")),
+            )
+            .await;
+        refused(
+            s,
+            &e,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "folder_not_allowed",
+        );
+        assert!(!inside.join("garden").exists());
+    }
+    assert_eq!(std::fs::read_dir(&parent).unwrap().count(), 0);
+
+    // ── made: a repository with one empty commit ──
+    let (s, made) = f
+        .call(
+            "POST",
+            "/teams/projects",
+            &desk,
+            Some(new(&format!("{parent_s}/"), " garden ")),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let path = made["path"].as_str().unwrap().to_string();
+    assert_eq!(made["name"], "garden");
+    assert_eq!(Path::new(&path), parent.join("garden"));
+    let op = GitRunner::new().isolated().begin().unwrap();
+    let git = |args: &[&str]| op.git(Path::new(&path), args).unwrap();
+    assert_eq!(git(&["rev-list", "--count", "HEAD"]), "1");
+    assert_eq!(
+        git(&["rev-parse", "HEAD"]),
+        made["commit"].as_str().unwrap()
+    );
+    assert_eq!(git(&["log", "-1", "--format=%s"]), FIRST_COMMIT);
+    assert_eq!(git(&["status", "--porcelain"]), "");
+    let entries: Vec<String> = std::fs::read_dir(&path)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(entries, [".git"], "nothing but the repository");
+    assert!(f
+        .st
+        .devices
+        .audit
+        .recent(50)
+        .iter()
+        .any(|e| e.action == "team.project.create"));
+    // Once.
+    let (s, e) = f
+        .call(
+            "POST",
+            "/teams/projects",
+            &desk,
+            Some(new(&parent_s, "garden")),
+        )
+        .await;
+    refused(s, &e, StatusCode::CONFLICT, "folder_exists");
+
+    // ── a team starts on it, its worktree roles included ──
+    let (s, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": path,
+                "template": "software-delivery",
+                "overrides": { "lead": { "autostart": false } }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    assert_eq!(team["label"], "garden");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let (s, _) = f
+        .call("POST", &format!("/teams/{team_id}/stop"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = f
+        .call("DELETE", &format!("/teams/{team_id}"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert!(Path::new(&path).join(".git").is_dir(), "the project stays");
+}

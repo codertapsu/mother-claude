@@ -67,6 +67,7 @@ pub fn router() -> axum::Router<AppState> {
                 .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
         )
         .route("/teams/events", get(observed))
+        .route("/teams/projects", post(super::projects::create))
         .route("/teams/{id}", get(get_team).delete(delete_team))
         .route("/teams/{id}/stop", post(stop_team))
         .route("/teams/{id}/resume", post(resume_team))
