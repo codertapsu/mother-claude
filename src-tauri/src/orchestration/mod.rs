@@ -18,6 +18,7 @@
 // teams and their role sessions, the ownership guard, delegation, the MCP
 // tools, the routes and the WebSocket frame.
 pub mod board;
+pub mod charter;
 pub mod delegation;
 pub mod events;
 pub mod guard;
