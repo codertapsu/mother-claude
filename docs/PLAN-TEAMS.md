@@ -1,0 +1,908 @@
+# Teams 2: agents that work together across folders and computers
+
+**Status: approved on 2026-12-08, grounded in v0.17.8. Work in progress: the
+[Progress](#progress) section says where it stands.** This is the plan the work follows.
+When the implementation has to depart from it, the departure and its reason are written
+under [Changes to this plan](#changes-to-this-plan) in the same commit; nothing departs from
+it silently. What ships is described in [TEAMS.md](TEAMS.md), which each milestone updates.
+
+## Context
+
+**The request.** Enhance Teams so Mother Claude can manage AI agents for work: for a new or an
+existing project, sessions collaborate on one computer or across paired computers, on one
+project folder or on several folders and projects.
+
+**Where Teams stands (v0.17.8).** A team is one workflow template applied to **one** project
+folder (one team per folder). A lead writes task packets on the board; one session per role
+does them, in the project or in its own worktree; a role may run on another computer at the
+lead's code. The scheduler side (model routing, admission, budgets, outcomes) is solid. The
+limits that matter for this request:
+
+| Limit today | Where |
+|---|---|
+| One folder per team; a role cannot work in another project | `Team.project`, `mcp::member` cwd check, `add_dirs` inside the project |
+| A role on another computer cannot talk to the lead (board notes only), and only works on a copy of the lead's project | `machines/work/roles`, `launcher::charter_for` |
+| One session per role; no two roles share a queue | `Team.roles`, `tick_team` |
+| Only the lead writes tasks; tasks have no dependencies, parents or goals | `board.rs` |
+| "Reviewed" means the lead said so; the gate is a sentence in the lead's charter | `Integration.review`, `Integration.gate` |
+| Charters are two sentences; nothing tells a role how to plan, verify or review | `templates.rs` built-ins, `charter_for` |
+| A running team's roles cannot be changed; no approvals for team-level steps; no recurring work | `orchestration/routes.rs` |
+| A team starts only on a known project | start sheet |
+
+**What was studied, and what this plan takes from each.**
+
+| Source | Ideas taken | Lands in |
+|---|---|---|
+| **Paperclip** (`~/development/projects/paperclip`) | Work is the unit, not the agent: every task traces to a goal. Blockers are first-class and their resolution *wakes* the assignee (no polling). Review stages are enforced by the runtime: the executor's "done" goes to a reviewer who is never the executor. Follow-up work is filed, not silently done. Approvals for hiring and strategy; a "what needs me" inbox; routines that file tasks on a schedule; budgets that stop work. Their warning: most of their code is recovery around a small core — keep the core small. | M2, M3, M4 |
+| **Superpowers** (`~/development/projects/superpowers`, v7.0.2) | A plan is small tasks with exact files, interfaces, a verify command and its expected output. Four result statuses (done / done with concerns / needs context / blocked), each with a fixed response. A reviewer that does not trust the report and reads a diff from a base recorded at dispatch; spec verdict, then quality; a bounded fix loop that ends in a stronger model, then a ruling. "Rulings, not stalls": decide, record *what — why — cost if wrong*, list them at the end. Evidence before completion claims. Prompts as recipes and checklists, never a cheap reviewer, model stated per role. | M2, M3 |
+| Claude Code docs: agent teams, cross-session messaging (fetched 2026-12-07) | Agent teams still do not run in `-p`/SDK sessions, so Mother Claude's own launcher stays the orchestrator. `SendMessage` across computers needs Remote Control and a claude.ai sign-in and goes through Anthropic's servers — Mother Claude's own link reaches every account and stays on your computers. Guidance: 3–5 teammates, 5–6 tasks each, one owner per file. | M1 |
+| Anthropic: multi-agent research system; long-running agent harnesses | A delegation needs objective, output format, tool guidance and boundaries. Results go to artifacts, not through a chain of messages. Durable progress notes survive context resets. Multi-agent costs about 15× a chat: use it where work is parallel and valuable. | M2, M3 |
+| OpenAI Symphony | "Manage work, not agents": the board is the control plane; blocked tasks are not dispatched; a run often ends at *human review*, not *done*; agents file follow-up tasks; approval or input requests must never hang a run. | M2, M3, M4 |
+
+**Outcome.** A team becomes a workspace: several folders, on this computer and on paired
+ones, with roles that can talk to each other wherever they run; a board with goals,
+dependencies and review stages the team cannot skip; prompts that make roles plan, verify and
+review; and the controls to manage it (change the roster, approve the steps that matter, see
+what needs you, recurring work).
+
+The design below was checked against the code by three independent passes (folders and
+computers; the board and reviews; prompts, management and screens). Where a first idea did not
+survive, the plan says what replaced it.
+
+## The plan at a glance
+
+Four releases. Each is useful alone; nothing later is needed for an earlier one to work.
+
+| Release | You get | Commits |
+|---|---|---|
+| **M1 · v0.18.0** Teams across folders and computers | several folders per team, here or on a paired computer; a role working in place on another computer; roles that talk through Mother Claude, in a thread you can read and write in; a session you run takes a role; an account per role; a team on any folder or a new project | 15 |
+| **M2 · v0.19.0** A board that manages the work | goals, whose plan you or the lead approve before work starts; tasks that wait for the tasks they depend on; workers that propose follow-up tasks; several roles of one kind; results with concerns and evidence; recorded rulings; charters written as recipes | 13 |
+| **M3 · v0.20.0** Review and evidence | review stages the team cannot skip, on the real diff; the gate run by Mother Claude; a final review and a finish step per goal; playbooks (a tool, and skills); new built-in templates | 14 |
+| **M4 · v0.21.0** Managing the team | change a running team's roles and settings; the lead asks for a role; one list of what needs you; pause; routines; activity and cost per goal; templates to and from a file | 10 |
+
+The work spans many sessions and both computers; they all read this document, and tick its
+[Progress](#progress) checklist in the commit that finishes an item.
+
+**How a goal runs once M3 is in:**
+
+1. You start a team: a template, its folders, a brief. The brief becomes goal 1, *planning*.
+2. The lead reads the folders, agrees the design with you, writes the plan into the repository
+   and as tasks on the board (a role or a kind, what each depends on, checks it must pass),
+   then asks for the plan's approval. Nothing is dispatched yet.
+3. You approve, or the team is set to go ahead. Mother Claude starts roles as capacity allows,
+   each task once what it depends on is accepted. The lead can sit idle meanwhile.
+4. A worker finishes with evidence. Mother Claude runs the gate: a failure goes straight back
+   with the output. A pass opens the review: a role that did not do the work reads the diff and
+   approves, or sends findings back. After three rounds a fresh session on a stronger model
+   takes it; after that the lead rules, and the ruling is recorded.
+5. Follow-up work is proposed on the board, never done silently. A blocked worker says what it
+   needs; what only you can answer shows under *Needs you*.
+6. When the goal's tasks are accepted, the whole change gets a final review. You approve; the
+   lead merges or opens the pull request; the goal closes with a report that lists the rulings.
+
+## Decisions
+
+Agreed with the plan. The last column records the alternative each one was chosen over.
+
+| # | Decision | Why | The alternative |
+|---|---|---|---|
+| 1 | Four releases, folders and computers first | it is what you asked for most directly, and the rest builds on it | start with M2 if the board matters more to you; cut M4 |
+| 2 | One team with several folders, not teams linked to each other; a folder is in one team at a time | one board, one lead, one thread; the capacity queue and worktree branches are per folder | linked teams, later |
+| 3 | Roles in a team talk with **no cards**; being in the team is the consent | your sessions run without prompts and you asked for unprompted session-to-session work; board notices already work this way | a card per message, covered by a permission |
+| 4 | A role in place on another computer needs that computer's `run` **and** `control` | `run` meant an isolated copy until now; in place edits the real folder, as a session started there does | a new grant of its own |
+| 5 | Approvals are **states on the board** (a goal's plan; the final review), given by the lead or by you per team; the built-in templates ask you | they survive restarts, show on the phone, and need no new permission kind; `crate::pending` is in memory and withdraws a stopped role's cards | approval cards with a `team` permission kind |
+| 6 | The **lead** merges, pushes and opens pull requests, as ordinary Bash calls under its own permission mode; Mother Claude orders the steps and verifies a merge | our git runner uses an empty hooks folder, so its merge would skip your hooks; conflicts need a session | Mother Claude runs git itself |
+| 7 | The gate run by Mother Claude is authorised **once, when the team starts** (the dangerous right, the command shown and confirmed) | a card per run would defeat it; it runs code a role just wrote | lead-run gate only (today) |
+| 8 | Plans and specs are files the **lead writes in the repository**; Mother Claude keeps only a path | they are reviewed, versioned and read by workers like any file | plans stored by Mother Claude |
+| 9 | The playbooks ship inside Mother Claude and work beside a Superpowers install; nothing depends on it | role sessions must behave the same on every computer and account | require the plugin |
+| 10 | A role whose task is in review gets no new task until the verdict | its next commits would land in the same worktree branch and blur the diff | faster, with overlapping diffs |
+| 11 | A newer board stays safe on an older build: no new task status, every wait is also written as `blocked` | an unknown status reads as `todo` and would be dispatched again | new statuses, no downgrade |
+| 12 | Team, lead, role stay the words; no roles managing roles | at most 12 roles; the lead is enough | an org chart |
+
+---
+
+## Milestone 1 — Teams across folders and computers (v0.18.0)
+
+### What you can do after it
+
+1. Start a team on **any folder** (type or pick it), or on a **new project**: Mother Claude
+   creates the folder with an empty git repository.
+2. Give a team **several folders**. A template names the folders it needs ("app", "api",
+   "docs"); when you start the team you say where each one is, on this computer or on a paired
+   one. Each role works in its folder and can be given others to read.
+3. A role whose folder is **on another computer works there, in the real folder** (in its own
+   worktree when the role uses one). Nothing is copied. Today's way stays for a role that only
+   *runs* elsewhere on this project: it works on the lead's code there and its work comes back
+   as a branch.
+4. Roles **talk through Mother Claude** (`team_send`) wherever they run. You see the team's
+   thread on the team page and can write in it; a message from the lead starts a stopped role.
+5. A session you already run can **take a role**.
+6. A role can run under **another account**.
+
+### Data (all additive: `#[serde(default)]`, skipped when empty, so today's files are written byte for byte)
+
+```rust
+// orchestration/templates.rs
+pub struct FolderSlot { id, title, description, optional: bool, extra }
+Template.folders: Vec<FolderSlot>     // at most 8; ids unique, never "home"
+RoleDef.folder: Option<String>        // a slot id; None = the home folder
+RoleDef.add_folders: Vec<String>      // "addFolders": slots it also gets (--add-dir, local slots)
+
+// orchestration/teams.rs
+pub struct TeamFolder { path: String, machine: Option<String>, extra }
+Team.folders: BTreeMap<String, TeamFolder>       // slot id → where it is
+RoleOverride.account: Option<String>;  RoleSlot.account: Option<String>
+impl Team { fn folder_of(&self, role) -> RoleFolder { path, machine }   // home when no slot
+            fn account_of(&self, role) -> &str }
+
+RoleSlot.charter_rev: Option<u32>     // which charter text its conversation started with
+
+// orchestration/thread.rs (new): <app data>/threads/<team id>.json, 0600, atomic
+pub struct Message { id, at, from, to, task: Option<u64>, text, delivered_at: Option<i64> }
+pub struct Thread { messages: Vec<Message> }     // 200 kept, 4,000 characters each
+```
+
+The thread is its own file, not part of the board: the launcher copies the board's tasks every
+3 seconds (`tick_team`), and a team's thread goes away with the team while the board stays
+with the project.
+
+`Team.project` stays the **home folder**: the lead works there, the board file, the team's
+label and outcome ids keep their keys, and nothing is migrated.
+
+### Behaviour
+
+**Folders.** `Team::folder_of` becomes the one answer to "where does this role work", read by
+the launch (`launcher::launch` cwd and `-w`, `role_options` `--add-dir`), the guard's base
+(`Team::base_of`, `Teams::guard_rule`), the member check (`mcp::member`), `take_role`, and
+the scheduler's `project` (`StartRequest`, `RunningWorker`, `TaskOutcome`, budgets: values
+change, no type does). Checks when a team starts (`routes::start_team`):
+
+| Refusal | When |
+|---|---|
+| `422 folder_unknown` / `folder_missing` | a binding names no slot / a required slot is unbound |
+| `422 invalid_cwd`, `403 untrusted_cwd` | as today, per local folder (`owned::launch_cwd`) |
+| `422 folder_overlap` | a slot equals, contains or sits inside home or another slot |
+| `409 folder_in_team` | another team uses that folder (the capacity queue and `worktree-<role>` branches are per folder) |
+| `422 not_a_git_repository` | a worktree role's folder is no repository (today's check, per folder) |
+
+**A role on another computer has two modes**, decided by where its folder is:
+
+| The role's folder | Runs | How |
+|---|---|---|
+| home or a local slot, no `machine` | here | as today |
+| home or a local slot, `machine: X` | on X, **on the lead's code** | as today: a snapshot in X's data folder, its work back as `mother-claude/<computer>/<team>/<role>` |
+| a slot bound to a folder on X | on X, **in place** | new: an owned session of X in that folder (`-w <role>` when the role uses a worktree); no code travels; its work stays there |
+
+In place is a new path beside the snapshot one, because the existing one cannot be bent to it
+(checked in `machines/work/roles/host.rs`: `start` needs the snapshot, launches as the
+desktop because the folder is in the data dir, and `remove_here` force-removes the worktree):
+
+- capability `teamRolesInPlace`; the lead requires the peer to list it (`409 update_needed`,
+  never `versions::may_have`, which is true for an empty list);
+- `PrepareBody`/`BeginBody` gain optional `inPlace { folder, worktree }`; begin carries the
+  binding's secret and no files; prepare echoes `inPlace: true` and the lead stops without it
+  (an older host would silently run the snapshot mode);
+- the host checks the folder as a session start there would: `owned::launch_cwd` with
+  `desktop: false` (the folder must be trusted on that computer), a repository when the role
+  uses a worktree, `409 folder_in_team` against its own teams and hosted roles, its own
+  `capacity::admit` with that folder as the project;
+- grants: `run` **and** `control` from that computer (today `run` means work in an isolated
+  copy; in place edits the real folder, which is what `control` already allows);
+- stop and remove only stop the session and delete the binding's own data: the folder and the
+  worktree are never touched; `task_done` reports the branch and head as text;
+- a warning at start when the folder is one that code sync keeps the same on the lead's
+  computer (`machines::sync` pairs, `sync::inside`): edits there travel back like anyone's.
+  For the same project on two computers the lead's-code mode is the right one; in place is
+  for a folder that lives on the other computer.
+
+**Team messages.** New tool `team_send { to: role | "lead" | "all", message, task? }`
+(`all` is the lead's). `delegation::message` resolves the target, appends to the thread, then
+delivers through the three paths `delegation::deliver` already has (owned: `owned::send`;
+foreign: hooks relay; another computer: `roles::lead::message`), the first line naming the
+sender. A role on another computer reaches the lead through the relay it already uses for the
+board (`POST /peer/teams/board`, binding and secret checked); capability `teamMessages`
+decides whether a role's charter names the tool.
+
+- With `task`, the message belongs to that task and shows on its sheet.
+- Undelivered thread entries replace `pending_notices` (memory only, lead only today): a role
+  that has some is wanted by `tick_team`, and its opening message carries them.
+- A resumed conversation may keep the charter it started with (the code's comment says so; the
+  live test will tell), so a role resumed after an update gets a short
+  `[Mother Claude · team update]` block once (`RoleSlot.charter_rev` against a `CHARTER_REV`
+  constant). Either way running teams learn `team_send`.
+- Who wakes whom: the lead's message starts a stopped worker and a worker's starts the lead;
+  worker to stopped worker waits (the tool says so). Every start still asks `capacity::admit`.
+- Limits: 4,000 characters, 30 messages per sender per 10 minutes.
+- No card inside a team (membership is the consent, as board notices already work). Sending
+  to a role without permission prompts needs `team.starter.may_dangerous`, and a host checks
+  again (`check_dangerous`). `session_send` keeps its cards. The audit line
+  (`team.message`) keeps the text's SHA-256 only.
+- You write in the thread too: `POST /api/teams/{id}/messages { to, text }` (`Authed`; the
+  dangerous right for a role without prompts), `GET …/messages`.
+
+**An owned session takes a role** (`routes::take_role`, replacing `409 session_owned`):
+between turns, in the role's folder, under the role's account, the role has no worktree, and
+the dangerous right when the role runs without permission prompts (a *prompt-less* role
+below). It is bound, stopped, and resumed by
+`launcher::launch` with the role's options (name, charter, tools, settings, guard). Hooking
+it live would not work: everything a role needs is fixed at spawn.
+
+**Account per role.** `RoleOverride.account` (`422 account_unknown`), read through
+`Team::account_of` by the launch's environment, admission and budget; `TaskFacts.account`
+(additive) for the router; a role whose account changed starts a new conversation.
+
+**New or any folder.** `start_team` already takes any existing folder from the desktop; only
+the start sheet limits it. Add a typed path with a folder picker (`pick_folder` invoke, an
+OS concern), and `POST /api/teams/projects { parent, name }` (`DesktopOnly`): one path
+component, `409 folder_exists`, never inside a config directory or the data folder, then
+`git init` and an empty first commit through the argv-only git runner.
+
+### Screens
+
+- **Start sheet** (`pages/teams/start-team-sheet`): folder field + picker + *New project…*;
+  one row per folder slot (*on this computer* / a paired computer, then the path, offered
+  from that computer's roots and projects); account per role under *Advanced*.
+- **Team page**: each role shows its folder and computer; a **Thread** panel with a composer.
+- Template editor: a *Folders* section, and a folder choice per role.
+
+### Commits (each green: fmt, clippy, tests, `check-windows.sh`; UI ones lint, tests, `i18n:check`)
+
+| # | Commit | Proof |
+|---|---|---|
+| 1 | `feat(teams): declare folder slots in templates and teams` | validation errors; a slot-less `teams.json` round-trips byte for byte |
+| 2 | `refactor(teams): resolve each role's folder through one helper` | `folder_of` unit tests; suites unchanged |
+| 3 | `feat(teams): start a team across several local folders` | `tests/teams.rs`: two repositories; the fake CLI's cwd, `-w`, `--add-dir`; the refusals above; Windows-style paths in unit tests |
+| 4 | `refactor(teams): build a role's charter from parts` | golden files pin today's text (`tests/fixtures/charters/`) |
+| 5 | `feat(teams): tell a resumed role what changed in its charter` | fake CLI: a resumed role's first message carries the block, once |
+| 6 | `feat(teams): team_send between roles on one computer` | eleven tools; worker → lead; lead → stopped worker starts it; queued worker → worker; dangerous gate; audit holds a hash; the thread survives a restart |
+| 7 | `feat(machines): team_send across computers` | `tests/teams_remote.rs`: both ways; wrong secret refused; no `teamMessages`, no tool in the charter |
+| 8 | `feat(machines): run a team role in place on another computer` | recorded spawn has the folder as cwd and `-w`; untrusted folder; missing grant; `update_needed`; removal leaves folder and worktree |
+| 9 | `feat(teams): an owned session takes a role` | `tests/teams.rs` |
+| 10 | `feat(teams): choose an account per role` | the fake CLI's config directory per role |
+| 11 | `feat(teams): create a new project folder for a team` | route test in a temp folder |
+| 12 | `feat(ui): folders, computers and a new project when starting a team` | component specs against the mock |
+| 13 | `refactor(ui): split the team page into roster and board` | `team.component.ts` is 574 lines and every milestone adds to it; specs unchanged |
+| 14 | `feat(ui): the team's thread` | component spec |
+| 15 | `docs(teams): several folders, in place on another computer, team messages` | TEAMS.md, MACHINES.md, MCP.md, help topics (en + vi) |
+
+---
+
+## Milestone 2 — A board that manages the work (v0.19.0)
+
+### What you can do after it
+
+1. **Goals.** Every task can belong to a goal; the board groups and counts by goal; the brief
+   you give a team becomes its first goal. A goal starts as a plan: its tasks wait until the
+   plan is approved, by the lead or by you (the team's choice).
+2. **Dependencies.** A task names the tasks it waits for. Mother Claude starts it when they are
+   accepted and tells the lead when it can never start. The lead writes a whole plan at once
+   and no longer has to stay awake to hand tasks out.
+3. **Proposals.** A worker that finds more work files it as a proposal; the lead or you accept
+   or decline it.
+4. **Roles of one kind.** Two implementers share one queue; a task names the kind and stays
+   with the role that took it.
+5. **Results you can act on.** *Done*, *done with concerns* or *failed*; the commands run and
+   what they printed; a blocked task says what it needs (context, a decision, access).
+6. **Rulings.** The lead decides instead of stalling and records what, why and the cost if
+   wrong; you see the list.
+7. **Charters as recipes** for the lead and the workers, and packets that carry the goal and
+   the results a task builds on.
+
+### Data
+
+```rust
+// orchestration/board.rs — on Task and Board, whose `extra` an older build writes back
+pub struct Goal { id, title, brief, status: GoalStatus, created_by, asked_at: Option<i64>,
+                  base: Option<String>, plan_ref: Option<String>, report: Option<String>, extra }
+pub enum GoalStatus { Active, Done, Cancelled, #[serde(other)] Planning }
+pub struct Wait { kind /* goal | deps | proposal | need */, on: Vec<u64>, need: Option<String>,
+                  ask_user: bool }
+pub struct Decision { at, by, task: Option<u64>, goal: Option<u64>, decided, why, cost_if_wrong }
+pub struct Evidence { cmd, exit: Option<i32>, tail }            // 5 kept, tail ≤ 2,000
+Task  += goal_id, depends_on /* ≤ 16 */, wait, parent, proposed_by, kind,
+         concerns /* ≤ 5 */, evidence, round_started_at
+Board += goals, next_goal_id, decisions /* 200 kept */
+
+// orchestration/templates.rs
+RoleDef.kind: Option<String>
+Template.approvals: Approvals { plan, finish, roles }   // each: lead (today's behaviour, the default) | user
+```
+
+`Task.goal` is already the packet's goal text, so the link is `goal_id` (`goalId`).
+
+### Behaviour
+
+**One dispatch gate.** There is no new task status. Every reason a task must not start is a
+`Wait`, and Mother Claude also writes it as the task's `blocked` text ("waits for task 3, 4"),
+which the launcher (`Board::next_for`, `tick_team`), the notices, the push and an older build
+already honour. `Board::settle(now) -> Vec<Change>` recomputes the waits after every change
+(`BoardStore::mutate_settled`); each change goes through `delegation::on_change`, which
+already wakes the launcher. The tick runs it once more for a board that has waits.
+
+| Wait | Set when | Cleared when |
+|---|---|---|
+| `goal` | the task's goal is still *planning* | the plan is approved |
+| `deps` | something it depends on is not done | all are done. One failed or cancelled: "waits on failed task 3", told to the lead once |
+| `proposal` | a worker created the task | the lead or you accept it (`task_update { blocked: "" }`), or cancel it |
+| `need` | its holder is blocked and says what it needs | the answer, as today |
+
+**Goals.** Tool `team_goal { id?, title?, brief?, status?, planRef?, report?, ruling? }` (the
+lead); `GET/POST /api/teams/{id}/goals`, `PATCH …/goals/{goal}` (`Authed`, as the task
+routes); frame `goal` on `{t:"teams"}`. With `approvals.plan = user` the lead's
+`status: active` is recorded as a request (`asked_at`) and you approve it, or send it back
+with a note, from the team page or the phone (a push); with `lead` it takes effect at once.
+Approval records `Goal.base` (the tip of the team's branch) for the final review. `done` is
+refused while a task of the goal is open or its report is empty. `plan_ref` is a path in the
+repository that Mother Claude shows and never reads.
+
+When you approve plans, the lead's `task_create` must name a goal (a task outside every goal
+would skip the approval); tasks you add yourself need none. The built-in templates ask you; a
+team started before this release has no `approvals` and keeps today's behaviour.
+
+**Dependencies.** Checked in `create` and `update`: not itself, a known id, no cycle. `prune`
+keeps a task an open one depends on. Nobody clears a `deps` wait by hand: a manager edits
+`dependsOn`.
+
+**Proposals.** A worker's `task_create` (denied today) makes a proposal: `proposed_by`, its
+parent the task the worker holds, a priority not above it, no model, five open per role.
+
+**Kinds.** `RoleDef.kind`; a task may name a kind instead of a role, and the first role of
+that kind to take it is pinned on the task, so later rounds return to the same worktree. Two
+races this needs fixed, both real today: `launcher::claim_for` overwrites `claimed_by` from
+a stale copy of the task (→ `Board::rehold(id, from, to)`, compare and swap), and
+`launcher::launch` writes the opening message from that copy even when the claim failed (→
+from the task the session really holds).
+
+**Results.** `task_done { outcome: done | doneWithConcerns | failed, concerns, evidence }`;
+*with concerns* needs one and always goes to review. `task_update { need: context | decision |
+access }` goes to the lead as today; the lead passes what only you can answer on to you
+(`askUser: true`), and `access` goes to you at once. A role's evidence is shown as its claim;
+only the gate's own run (M3) is shown as verified.
+
+**Rulings.** `ruling { decided, why, costIfWrong }` on `task_update` and `team_goal`, for the
+lead and for you; `GET …/decisions`; a goal's report lists them.
+
+**Two scheduler faults found while checking, fixed here.** A task's `started_at` is set at
+its first claim only, so each later round counts the earlier rounds' tokens again (→
+`Task.round_started_at`, set at every assignment). `router::escalation_for` has no caller, so
+repeated failures never reach the model choice (→ `TaskFacts.escalation = max(task.escalations,
+escalation_for(..))`).
+
+**Prompts.**
+
+- The lead's recipe: goal → design agreed with you → the plan committed in the repository,
+  at the place its paths allow → tasks with a role or kind, what they depend on and checks a
+  worker can run → ask for approval → rule instead of stalling. The worker's: the packet is
+  the approved plan → do it → run what covers the change → report with evidence → propose
+  follow-ups → when blocked, say what you need.
+- The generated part stays under 6,000 characters (a host rejects a charter over
+  `CHARTER_MAX + 10,000`), tested for every built-in × role and a 12-role template.
+- `launcher::packet` gains the goal, each dependency's result summary, and the line "This
+  packet is the approved plan for this task", which also keeps a user-installed Superpowers
+  from sending a worker back to brainstorming (its own rule: a dispatched task skips it).
+- A session that takes a role gets its charter through the 7,600-byte relay, cut today with
+  a misleading note (→ `charter_for_relay`).
+
+### Screens
+
+- **Board** grouped by goal, with progress. **Goal sheet**: brief, plan file, *Approve* /
+  *Send back*, report, rulings. **Task sheet**: depends on and waits for, a proposal's
+  *Accept* / *Decline*, concerns, evidence, what it needs.
+- Template editor: a kind per role; who approves. Start sheet: *Ask me* / *Go ahead*.
+
+### Commits
+
+| # | Commit | Proof |
+|---|---|---|
+| 1 | `feat(teams): goals on the board` | board units; frame test; `tests/teams.rs`: the brief becomes goal 1 |
+| 2 | `feat(teams): a goal's plan waits for approval` | a planning goal's tasks are not dispatched; the lead's and your approval; send back |
+| 3 | `feat(teams): task dependencies with automatic wake` | settle, cycle and prune units; a dependent is dispatched only after acceptance; a board without waits is repaired |
+| 4 | `feat(teams): workers propose tasks, the lead accepts` | the three assertions that a worker's create is denied change |
+| 5 | `fix(teams): a restarted role takes over only its own task` | `rehold` unit; opening unit |
+| 6 | `feat(teams): several roles of one kind` | validation; two roles, two tasks, never the same one |
+| 7 | `feat(teams): concerns, evidence and needs in results` | board and schema units |
+| 8 | `feat(teams): recorded rulings` | units; route |
+| 9 | `fix(scheduler): count each round once and climb the ladder` | delegation unit; launcher unit through `escalation_for` |
+| 10 | `fix(teams): a session taking a role gets a charter that fits the relay` | ≤ 7,600 bytes with a 20,000-character charter |
+| 11 | `feat(teams): charters as recipes, packets with the goal and what a task builds on` | size budget; golden files; every tool a charter names is one that role has; `CHARTER_REV` |
+| 12 | `feat(ui): goals, dependencies, proposals and results on the board` | specs against the mock |
+| 13 | `docs(teams): goals, dependencies, proposals, results` | TEAMS.md, MCP.md, ROUTING.md (the two faults), help (en + vi) |
+
+---
+
+## Milestone 3 — Review and evidence (v0.20.0)
+
+### What you can do after it
+
+1. **Review stages the team cannot skip.** A finished task goes through the stages its
+   template names: a reviewer role or kind, the lead, or you. The reviewer is never the role
+   that did the work.
+2. **The real diff.** Mother Claude records where each task's work starts and ends, and gives
+   that diff to the reviewer, the lead and you (`task_diff`, and on the task sheet).
+3. **A bounded fix loop.** Findings go back to the same role; after the template's rounds
+   (three) a fresh session on a stronger model takes over; after two more the lead rules.
+4. **The gate, run by Mother Claude.** After `task_done` the template's gate runs in the role's
+   worktree. A failure goes back with the output; a pass is attached as verified evidence and
+   opens the review.
+5. **Finishing a goal.** A final review of the whole change on the strongest model, your
+   approval when the team asks for it, then the finish step: keep the branch, merge it, or
+   push and open a pull request.
+6. **Playbooks.** Four checklists (planning, doing a task, reviewing, finishing), served by a
+   tool and as skills.
+7. **Templates.** Software delivery gets a reviewer; two new ones: *Spec-driven delivery* and
+   *Several projects*.
+
+### Data
+
+```rust
+// orchestration/templates.rs
+Template.review: Option<Review { stages: Vec<Stage { id, by, focus, classes }>, max_rounds /* 3 */ }>
+                                             // by: a role, a kind, "lead" or "user"
+Integration.gate_runner /* lead (today) | auto */, .finish /* keep | merge | pr */, .target
+
+// orchestration/board.rs
+pub struct Work { base: Option<String>, head: Option<String>, dirty: bool, shared: bool }
+pub struct ReviewState { stage, by, round, child: Option<u64>, fresh, needs_ruling, gate: Option<GateRun> }
+pub struct Verdict { at, by, stage, verdict, spec, findings, cannot_verify }
+Task += work, review, review_of, verdicts /* last 8 */;   Goal += review
+
+// orchestration/teams.rs
+RoleRuntime.gating: bool
+// the scheduler contract, additive
+TaskOutcome.review_round: Option<u8>
+```
+
+### Behaviour
+
+**A review is a task.** For a stage a role or kind reviews, `Board::open_review` (as `System`)
+creates a child task: class `review`, `review_of`, the stage's role or kind. The review then
+gets everything the launcher does for tasks (start, resume, keep alive, idle stop, release
+after a crash, the router's choice — the default policy sends class `review` to Opus at high
+effort — admission, an outcome of its own). A field on the work task would be invisible to the idle
+stop: the reviewer would be stopped mid-review and never restarted. The child is created by
+`tick_team` whenever a task in review has a role stage, no open child, no gate running and,
+for a role elsewhere, a landed tip, so it survives restarts and late landings.
+
+The rules live in `board.rs`:
+
+- `assign` and `claim` refuse a review to the role that did the work.
+- `Board::review` is for the holder of the open child; for the lead on a `lead` stage or when
+  a ruling is due (the ruling is then required); for you on a `user` stage
+  (`POST /api/teams/{id}/tasks/{task}/review`, `Authed`).
+- *Approve*: the next stage, or the work task is done. *Changes*: the verdict is kept and the
+  work task returns to `todo` with its role (today's transition, recorded as today: failed,
+  gate not passed).
+- Past `max_rounds`: `escalations += 1` and `fresh`, so the next start has no `--resume` (a
+  new session in the same worktree, on the router's stronger choice; `launch` already has
+  that branch). After two such rounds: `needs_ruling`, and the task waits for the lead.
+- With stages, the lead's own `review → done` is refused unless the stage is the lead's or a
+  ruling is due. A template without stages (`integration.review: true`) behaves as today.
+- A role whose task is in review gets no new task.
+
+`task_review { id | goal, verdict: approve | changes, spec: ok | missing | extra,
+findings[≤ 30] { severity: critical | important | minor, file?, line?, text }, cannotVerify?,
+ruling? }`. *Changes* needs a critical or important finding, or a spec that is not `ok`;
+*approve* with a critical finding is refused.
+
+**The diff.** New `machines/code/review.rs` (`head_state`, `range_diff`): git plumbing only
+(`rev-list`, `diff-tree --numstat -z`, `diff-tree -p -U10 --no-ext-diff --no-textconv
+--no-color`) through the runner the moves use (`state.machines.moves.git()`).
+
+- Base: recorded at the task's first assignment (HEAD of the role's worktree, else of its
+  folder) and kept across rounds. Head: at `task_done`.
+- A worktree role with uncommitted tracked changes is refused at `task_done` (commit first).
+  A role in a shared checkout is marked `shared`: its range may hold other roles' commits,
+  and the template editor warns when a staged template has such roles.
+- A role on the lead's code elsewhere: its landed branch. A role in place elsewhere: its
+  host records base and head and answers the diff
+  (`POST /peer/teams/roles/{binding}/diff`, the `run` grant).
+- Not a repository: `{ git: false, changedFiles }`.
+- `task_diff { id | goal, from?: base | lastReview, files[≤ 20], max? }` (read-only, any
+  member) and `GET …/tasks/{task}/diff`: a byte budget (60,000, at most 200,000), the rest
+  named in `omitted`.
+- No ref, object id or option ever comes from a model: ids are the ones we recorded
+  (`is_oid`), `files` pass `safe_rel_path` and follow `--`. `--no-ext-diff --no-textconv`
+  matter: a role could otherwise set `diff.external` and have Mother Claude run a program.
+
+**The gate.** New `orchestration/gate.rs`, on what `machines::work` already has
+(`shell::execute`, `Shell::here()`, `output::Output`: a scrubbed environment, the whole
+process tree ended on a cancel or timeout). `task_done` answers at once with the gate queued
+(a tool call ends at 120 seconds); a job runs it in the role's worktree, one at a time per
+computer, 30 minutes by default, the full log in `<app data>/gates/` (0600).
+`RoleRuntime.gating` keeps the role busy so its worktree does not move; a gate a restart cut
+is queued again. In this version: worktree roles on this computer; elsewhere the lead runs
+the gate as today, and the template editor says so. The built-in templates keep the gate with
+the lead: you turn *Mother Claude runs it* on for a team.
+
+Rights: `Template::runs_unasked()` beside `needs_dangerous()`. Starting or resuming such a
+team needs the dangerous right, and answers `409 confirm_command` with the command and its
+SHA-256 until confirmed. A gate text `pending::classify_dangerous` flags is refused.
+`POST …/tasks/{task}/gate` (run again) needs the dangerous right; `DELETE` (cancel) is
+`Authed`.
+
+**Finishing a goal.** When a goal's tasks have ended, `System` opens its final review
+(`work = { base: Goal.base, head: the tip of the team's branch }`). *Changes*: the lead
+writes fix tasks; a second time, the lead rules. With `approvals.finish = user` the last
+stage is you. Then the lead does what `integration.finish` says, as plain separate Bash calls
+(`git merge`, `git push`, `gh pr create`). They go through the one door like any command: a
+card in the gated modes, which *Allow for…* can remember for the lead's session (or for the
+project, with the dangerous right). Mother Claude verifies a merge (`code::contains`),
+records a pull request as claimed, and closes the goal on `team_goal { status: done, report }`
+with the goal's rulings appended.
+
+**Playbooks.** `orchestration/playbook.rs` holds four texts, behind two doors:
+
+- `team_playbook { step: planning | task | review | finish }` (read-only, any member). It
+  also reaches a session that took a role and a role on another computer.
+- Skills in Mother Claude's own copy of its plugin
+  (`assets/claude-plugin/mother-claude/skills/<name>/SKILL.md`, written by `mcp/plugin.rs`
+  for the owned copy only, never the installed one; `PLUGIN_VERSION` bumped). The Claude Code
+  docs say plugin skills load in `-p` sessions as in interactive ones, and that a plain skill
+  needs no permission; the live test confirms both for ours.
+
+Charters say: load the skill; if it is not listed, call the tool. The reviewer's recipe: do
+not trust the report; read the diff; the spec verdict first, then quality; findings with file
+and line; say what you could not verify.
+
+A role session whose `system/init` does not list our plugin is stopped, with the reason. The
+docs say `--bare` will become the default for `-p`, and bare mode runs neither plugin hooks
+nor the SDK hook callbacks our guard uses.
+
+**Templates.** Software delivery gains a reviewer (`default` mode, read-only, the strongest
+model: Superpowers measured cheap reviewers missing every planted defect) and the stages
+`[reviewer, lead]`. New: *Spec-driven delivery* (a lead, two implementers of one kind, a
+reviewer, plan approval by you) and *Several projects* (folder slots). A user's template
+whose id a new built-in takes is loaded as `<id>-2`, not dropped as today.
+
+### Screens
+
+- **Task sheet**: stage and round, verdicts with findings, the diff (the summary first,
+  patches on demand), the gate's result and log tail, *Run the gate again*, your verdict on a
+  `user` stage. Reviews nest under their task and stay out of the board's counts.
+- **Goal sheet**: final review, finish step, report.
+- Template editor: review stages (an edge on the canvas, a panel), who runs the gate, the
+  finish step.
+
+### Commits
+
+| # | Commit | Proof |
+|---|---|---|
+| 1 | `feat(code): a range diff from recorded commits` | real-git units: a configured external diff is not run; literal paths; the budget |
+| 2 | `feat(teams): record where a task's work starts and ends; task_diff` | the non-git answer; refusal on uncommitted work; `teams_remote`: a landed branch |
+| 3 | `feat(machines): the diff of a role that works in place on another computer` | `teams_remote` |
+| 4 | `feat(teams): review stages enforced by Mother Claude` | board units for every verdict path; a fake-CLI review loop; outcome assertions; the reviewer is never the executor |
+| 5 | `feat(teams): a fresh session on a stronger model after repeated send-backs` | the argv has no `--resume`; a ruling is due after two |
+| 6 | `feat(teams): Mother Claude runs the gate` | pass, fail, timeout, cancel, restart; `403` and `409 confirm_command` |
+| 7 | `feat(teams): final review and finishing a goal` | real-git merge detection; the `user` stage |
+| 8 | `feat(mcp): team_playbook returns a step's checklist` | tool tests |
+| 9 | `feat(teams): the reviewer's recipe; playbooks named in every charter` | golden files; the tool-name drift test; `CHARTER_REV` |
+| 10 | `feat(plugin): the playbooks as skills in Mother Claude's own copy` | both plugin tests (the installed folder gets no `skills/`); descriptions say when, never how |
+| 11 | `feat(teams): stop a role session whose team tools did not load` | the fake CLI without our plugin in `system/init` |
+| 12 | `feat(teams): a reviewer in Software delivery, and two new built-in templates` | the count assertions; every built-in role names a model; no reviewer below the roles it reviews |
+| 13 | `feat(ui): reviews, diffs, the gate and finishing` | specs against the mock |
+| 14 | `docs(teams): reviews, the gate, finishing, playbooks` | TEAMS.md, MCP.md, PERMISSIONS.md, help (en + vi) |
+
+---
+
+## Milestone 4 — Managing the team (v0.21.0)
+
+### What you can do after it
+
+1. **Change a running team**: add a role, change one (model, effort, mode, paths, charter,
+   budget, computer, account), remove one; change who approves, the review stages, the gate
+   and the finish step.
+2. **The lead asks for a role** it is missing; you approve it, or the team is set to go ahead.
+3. **One list of what needs you**, across teams: plans and final reviews that wait for you,
+   role requests, questions only you can answer, roles that cannot start, a gate to confirm,
+   budgets reached. On the menu and on the phone.
+4. **Pause a team** and resume it.
+5. **Routines**: a task filed on a schedule ("every Monday 09:00: update the dependencies").
+6. **See what happened**: a team's activity, and cost per goal.
+7. **Export a template** to a file and import one.
+
+### Data
+
+```rust
+// orchestration/teams.rs
+pub struct RoleRequest { id, by_role, role: RoleDef, why, created_at,
+                         decided: Option<Decided { allow, by, at, reason }> }
+pub struct Routine { id, title, repeat: schedule::Repeat, draft: TaskDraft, skip_if_open: bool,
+                     enabled: bool, next_at: Option<i64>, last: Option<RoutineRun>, created_by }
+Team.role_requests: Vec<RoleRequest>;  Team.routines: Vec<Routine>;  Team.paused: Option<Paused>
+```
+
+### Behaviour
+
+**Roster and settings.** `POST /api/teams/{id}/roles`, `PATCH` and `DELETE …/roles/{role}`,
+`PATCH /api/teams/{id}/settings` (approvals, review stages, gate, finish). All `ManageData`:
+they rewrite what sessions are told and may touch, so never the local-script token. The
+dangerous right when the result has a prompt-less mode, moves a role to another computer, or
+turns on a gate Mother Claude runs; `team.starter` then becomes the editor. They edit
+`Team.template`, validate it again and publish. A running role changes at its next start;
+`409 role_busy` for the lead, a live session, open tasks, or a role that review stages or the
+flow still name.
+
+**Role requests.** `team_propose_role { id, title, kind?, description, charter, paths, why }`
+(the lead): never a prompt-less mode, another computer or an account, which stay yours to set;
+three open requests at most, twelve roles as today. With `approvals.roles = user` it is a
+request you answer (`POST /api/teams/{id}/role-requests/{rid} { allow, reason? }`,
+`ManageData`); with `lead` the role is added at once. Both end in the roster route's function,
+and the lead is told the outcome on the board.
+
+**What needs you.** `GET /api/teams/needs` (`Authed`), computed and never stored: plans and
+`user` review stages that wait, role requests, tasks whose holder needs a decision or access
+the lead passed to you, roles that wait or failed to start, a gate command to confirm, budget
+stops. Nothing new is kept for it: these are the board's and the team's own states, which is
+why they survive a restart and need no approval cards. `TeamView.needs` rides the existing
+`{t:"teams"}` frame; the menu's Teams item gets a badge; each kind has its push.
+
+**Pause.** `Team.paused`: `tick_team` skips dispatch, autostart and the idle stop; every live
+owned role is paused through `usage_guard::manual::pause_session` (its safe moment, its
+confirmation when work would be cut) and resumed with `resume_session`; foreign roles and roles
+on other computers get a notice in this version. `POST …/pause { now?, confirmed? }`,
+`POST …/unpause` (`/resume` exists and restarts a stopped team).
+
+**Routines.** In `launcher::tick`: the next time is kept before the task is filed (a crash
+never files it twice), then `Board::create(draft, &Actor::System, …)` tagged `extra.routine`;
+`skip_if_open` leaves it out while the last one is open; a time missed while nothing ran is
+filed within 15 minutes or recorded as missed; a stopped or paused team files nothing. Times
+use `claude::schedule::Repeat` and its cron parser. `GET/POST …/routines`,
+`PATCH/DELETE …/{rid}`, `POST …/{rid}/run`, `POST …/routines/preview` (`Authed`; the dangerous
+right when the team has prompt-less roles).
+
+**Activity, cost, templates.** `GET /api/teams/{id}/activity` merges task history, the thread,
+goal and review decisions and the `team.*` audit lines (`GET /api/teams/events` is something
+else: agent teams seen through hooks). Cost per goal is a column in `reports::build` (shown,
+no hard stop). Export and import are done in the browser (the JSON already round-trips); an
+import shows every charter and the gate command for review, drops computers and accounts, and
+never autostarts.
+
+### Screens
+
+- New on the team page: `team-needs`, `team-routines`, `team-activity`, `role-edit-sheet` (a
+  `role-form` shared with the template editor's `role-panel`), a settings sheet,
+  `routine-sheet` (the repeat part of `session-detail/schedule-form`).
+- Teams page and menu: *Needs you* with a count; on the phone it comes first and the roster
+  is an indented list.
+- Templates page: *Export* and *Import*.
+
+### Commits
+
+| # | Commit | Proof |
+|---|---|---|
+| 1 | `feat(teams): edit a running team's roles and settings` | `tests/teams.rs`: add, change, remove; `role_busy`; the dangerous cases |
+| 2 | `feat(ui): add, change and remove a role; the team's settings` | component specs |
+| 3 | `feat(mcp): team_propose_role asks before a role is added` | tool tests; three open at most; refused modes |
+| 4 | `feat(teams): what needs you` | route test over every kind; pushes |
+| 5 | `feat(ui): what needs you, on the Teams page, the menu and the phone` | specs; the mock seeds a plan that waits |
+| 6 | `feat(teams): pause a team at a safe moment` + its screen | `tests/teams.rs` with `usage_guard` |
+| 7 | `feat(teams): routines file tasks on a schedule` + its screen | a fake clock: once, missed, skip-if-open |
+| 8 | `feat(teams): a team's activity, and cost per goal` + its screen | route test; report unit |
+| 9 | `feat(ui): export a template to a file and import one` | spec: an import drops computers and accounts |
+| 10 | `docs(teams): managing a team` | TEAMS.md, help topics (en + vi) |
+
+---
+
+## Rules that stay, and the lines of CLAUDE.md that change
+
+**Stay as they are**: only owned sessions are scheduled; the scheduler contract
+(`router::choose`, `capacity::admit`, `metrics::record_outcome`: only serde-default fields are
+added); role sessions never get `--agent`; their `--settings` carry `crossSessionInbound` and
+nothing else; `--allowedTools` names the team tools exactly; no `WorktreeCreate` or
+`WorktreeRemove` hook; nothing of ours is written under a config directory; "one door" for
+approvals (`pending::raise`, `Rules::covering`); the lead is never on another computer; a
+team's data lives in the app data dir.
+
+**Change, each in the commit that changes the behaviour:**
+
+| Line today | Becomes |
+|---|---|
+| "A team is a workflow template applied to a project…" | "…applied to a home project and the folders its template names, on this computer or a paired one" |
+| a role elsewhere runs "in a worktree of its own at the lead's snapshot (never `-w`)" | adds the in-place mode: a folder of that computer the team names, `-w <role>` when the role uses a worktree, `run` and `control`, never removed by us |
+| the team tools are ten | the list as it grows (the unit test in `orchestration/mcp.rs` pins it) |
+| the plugin's assets | skills, in Mother Claude's own copy only (never the installed one) |
+| (new) | who approves a goal's plan, a role request and the final review is the team's own setting and a state on the board, never an approval card |
+| (new) | a gate Mother Claude runs is code nobody approves per run: the dangerous right and the confirmed command when the team starts or resumes |
+| (new) | a project folder is created by our code only on the desktop's explicit action (`POST /api/teams/projects`), never inside a config directory or the data folder |
+
+## A paired computer on an older Mother Claude, and downgrades
+
+- Boards, teams and threads live on the lead's computer only: no file crosses versions.
+- New hello capabilities: `teamMessages`, `teamRolesInPlace` (M1), `teamBoard2` (M2),
+  `teamReview` (M3). What a computer merely lacks (`team_send`, the new arguments) is left out
+  of the charter of a role it runs, which then reports on the board as today. What a role
+  cannot do without (in place; a reviewer's tools) makes it wait, with "Update Mother Claude
+  on <computer>" as the reason (the *skew* line on Computers already names what is missing).
+- Downgrading this computer: waits stay as `blocked` text (the safe direction), reviews become
+  plain tasks the lead accepts, a thread is ignored. One thing is not safe and the docs will
+  say it: a team with folder slots must be stopped first, because an older build would run
+  every role in the home folder.
+
+## Critical files
+
+| Area | Files |
+|---|---|
+| Teams core | `src-tauri/src/orchestration/`: `teams.rs`, `templates.rs`, `board.rs`, `launcher.rs`, `delegation.rs`, `mcp.rs`, `routes.rs`, `guard.rs`, `events.rs`; new `thread.rs`, `gate.rs`, `playbook.rs` |
+| Other computers | `src-tauri/src/machines/work/roles/`: `mod.rs`, `host.rs`, `lead.rs`, `routes.rs`; `machines/protocol.rs`, `versions.rs`; new `machines/code/review.rs` |
+| Sessions and plugin | `claude/control.rs` (`SpawnOptions`, `system/init`), `mcp/plugin.rs`, `claude/hooks.rs` (`PLUGIN_VERSION`), `assets/claude-plugin/mother-claude/skills/` (new), `lib.rs` (`pick_folder`) |
+| Scheduler (additive only) | `orchestration/router.rs`, `capacity.rs`, `outcomes.rs`, `metrics.rs`, `reports.rs` |
+| Screens | `src/app/pages/teams/` (start sheet, team page, task sheets, template editor), `src/app/core/teams.ts`, `core/api.service.ts`, `core/mock/mock-teams.ts`, `i18n/vi/platform.json`, `pages/help/help-topics.ts` and `pages/help/vi/` |
+| Tests | `src-tauri/tests/teams.rs`, `teams_remote.rs`, `teams_live.rs`, `capacity.rs`, `mcp.rs`; `tests/fixtures/fake-claude.py`; new `tests/fixtures/charters/` |
+| Docs | `CLAUDE.md`, `docs/TEAMS.md`, `MCP.md`, `ROUTING.md`, `MACHINES.md`, `PERMISSIONS.md`; new `docs/PLAN-TEAMS.md`; `PLAN-BROWSER-AND-TEAMS.md` §16 (the "later" items this takes up) |
+
+## Existing code this reuses
+
+| Need | Already there |
+|---|---|
+| Text to a role wherever it runs | `delegation::deliver` (owned: `owned::send`; started elsewhere: `hooks::enqueue_relay`; another computer: `roles::lead::message`) |
+| A role elsewhere calling the lead's board | `roles::host::relay` → `POST /peer/teams/board` → `roles::lead::board_call` → `mcp::run_remote`, the binding checked by `roles::check_binding` |
+| Where a folder is on another computer | `machines::roots::map_here`, `work::target::locate`, `moves::folder::folder_there` |
+| May this folder be used | `owned::launch_cwd` (exists, trusted), `paths::is_within_recorded`, `paths::path_key` |
+| Starting and admitting a role | `launcher::start_role`, `launcher::launch`, `capacity::admit`, `router::choose` |
+| Git by argv, without hooks | `machines::code` (`top_of`, `tip_of`, `contains`, `safe_rel_path`, `is_oid`; the diff in `task.rs`), the runner `state.machines.moves.git()` |
+| Running a command safely | `machines::work::shell::execute`, `Shell::here()`, `output::Output` |
+| Pausing at a safe moment | `usage_guard::manual::pause_session`, `resume_session` |
+| Times and cron | `claude::schedule::Repeat`, `schedule/cron.rs` |
+| The owned sessions' plugin copy | `mcp::plugin` (`owned_plugin_dir`, `owned_paths`, `write_all`) |
+| What is dangerous | `Template::needs_dangerous`, `server::auth::require_dangerous`, `pending::classify_dangerous` |
+| Outcomes and reports | `delegation::record`, `metrics::record_outcome`, `reports::build` |
+| Screens | the new-session page's folder field, `session-detail/schedule-form`, `role-panel`, the template canvas |
+
+## Risks
+
+1. **`--bare` becoming the default for `-p`** (Claude Code's docs say it will): bare mode runs
+   no plugin hooks and no SDK hook callbacks, which would silence the team guard for every
+   role session, with or without this plan. M3 adds the check that stops such a session; the
+   real answer is the opt-out flag when the CLI ships the change.
+2. **Cost.** A reviewer per task and a final review per goal add sessions on the strongest
+   model (Anthropic measured multi-agent work at about 15× a chat). Stages take `classes`, so
+   a template reviews only the work that deserves it; admission and budgets are unchanged.
+3. **Strict review teaches the router to choose stronger models** for a class in a project
+   (two send-backs raise it). `review_round` is recorded so that can be told apart later.
+4. **What only a prompt enforces.** A lead that runs without permission prompts is held from
+   merging or pushing before approval by its charter alone; in the gated modes its own Bash
+   card is the stop.
+5. **`SendMessage` between sessions in different folders or accounts is unverified**, so the
+   charters name `team_send` as the way to talk, and the live test checks the rest.
+6. **Windows command line.** A full charter approaches the 32,767-character limit; the CLI has
+   `--append-system-prompt-file`. Switch to it only after a check on the Windows desktop.
+7. **Shared checkouts** give overlapping diffs; the template editor warns, and the built-in
+   templates use worktrees for every role that writes.
+8. **In place meets code sync.** A role editing, in place, a folder that code sync keeps the
+   same on both computers changes it like any session there, and sync carries it over. The
+   start warns; the two modes exist so the same project uses the lead's code instead.
+
+## Verification
+
+**Every commit** (the table rows above name the tests each adds):
+
+```bash
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test  --manifest-path src-tauri/Cargo.toml          # teams, teams_remote, capacity, mcp, permissions among them
+bash scripts/release/check-windows.sh
+npm run lint && npm test && npm run i18n:check && npm run build   # UI commits
+```
+
+- **Fake CLI, Mac only**: `tests/teams.rs` and `tests/teams_remote.rs` carry the behaviour
+  (two repositories, two "computers" in one process, recorded spawns; `claude` is never
+  started).
+- **Windows**: path handling gets unit tests with Windows paths, and the suite runs on the
+  Windows desktop in its checkout through Machines before each release;
+  `check-windows.sh` is only the quick gate.
+- **Live, ignored, a few cents each, asked before it runs**: `tests/teams_live.rs` gains:
+  the inline plugin is loaded (`system/init` lists it), a playbook skill loads without a
+  card, `team_send` between two real sessions, and which charter a resumed session keeps.
+- **Screens**: each new one is built and checked in the dev mock (`npm start`,
+  `core/mock/mock-teams.ts`), on a phone-sized window too.
+- **End to end, on your two computers**, in a test build you start with the installed app
+  quit, or after you install the release (a session never restarts or updates the running
+  app):
+  1. M1: a team whose home is a throwaway repository on the Mac, one role in place in a
+     folder on the Windows desktop, one on a snapshot there; a message each way; stop and
+     remove, the Windows folder untouched.
+  2. M2: one goal, its plan approved from the phone, three tasks in a chain and one proposal;
+     the lead idle while they run.
+  3. M3: a task with a planted defect goes back from the reviewer; a clean one passes with
+     the gate's output attached; the goal's final review, then a merge Mother Claude verifies.
+  4. M4: a role the lead asks for; the needs list; pause and resume; a routine.
+
+**The working agreement.** The commits this plan lists are made one at a time and each green
+(Conventional Commits, no attribution lines). Nothing is pushed and nothing is released until
+it is asked for; each milestone ends ready for the usual runbook on both computers
+(docs/RELEASING.md).
+
+## Not in this plan
+
+- **Ask and wait between roles** (`team_ask`): later, for roles on one computer; a blocked
+  task with a question already does this without holding a turn.
+- **A session started elsewhere on another computer taking a role**, and **creating a new
+  project on another computer**.
+- **The gate and the pause on another computer**: there the lead runs the gate as today, and a
+  paused team's roles elsewhere get a notice.
+- **Roles that manage roles.** With at most 12 roles the lead is enough.
+- **A folder in two teams**, or teams linked to each other: one team with several folders
+  covers it.
+- **Mother Claude merging or pushing for the lead**, and hard budget stops per goal.
+- **Claude Code's own agent teams** (experimental, not available in the `-p` sessions we
+  run), Managed Agents cloud workers, boards shared between users.
+
+## Progress
+
+One line per commit of the tables above, ticked in the commit that finishes it. A line
+that turned into several commits, or was done differently, says so here and under
+*Changes to this plan*.
+
+### Milestone 1 — Teams across folders and computers (v0.18.0)
+
+- [ ] 1. `feat(teams): declare folder slots in templates and teams`
+- [ ] 2. `refactor(teams): resolve each role's folder through one helper`
+- [ ] 3. `feat(teams): start a team across several local folders`
+- [ ] 4. `refactor(teams): build a role's charter from parts`
+- [ ] 5. `feat(teams): tell a resumed role what changed in its charter`
+- [ ] 6. `feat(teams): team_send between roles on one computer`
+- [ ] 7. `feat(machines): team_send across computers`
+- [ ] 8. `feat(machines): run a team role in place on another computer`
+- [ ] 9. `feat(teams): an owned session takes a role`
+- [ ] 10. `feat(teams): choose an account per role`
+- [ ] 11. `feat(teams): create a new project folder for a team`
+- [ ] 12. `feat(ui): folders, computers and a new project when starting a team`
+- [ ] 13. `refactor(ui): split the team page into roster and board`
+- [ ] 14. `feat(ui): the team's thread`
+- [ ] 15. `docs(teams): several folders, in place on another computer, team messages`
+- [ ] End to end on both computers; released
+
+### Milestone 2 — A board that manages the work (v0.19.0)
+
+- [ ] 1. `feat(teams): goals on the board`
+- [ ] 2. `feat(teams): a goal's plan waits for approval`
+- [ ] 3. `feat(teams): task dependencies with automatic wake`
+- [ ] 4. `feat(teams): workers propose tasks, the lead accepts`
+- [ ] 5. `fix(teams): a restarted role takes over only its own task`
+- [ ] 6. `feat(teams): several roles of one kind`
+- [ ] 7. `feat(teams): concerns, evidence and needs in results`
+- [ ] 8. `feat(teams): recorded rulings`
+- [ ] 9. `fix(scheduler): count each round once and climb the ladder`
+- [ ] 10. `fix(teams): a session taking a role gets a charter that fits the relay`
+- [ ] 11. `feat(teams): charters as recipes, packets with the goal and what a task builds on`
+- [ ] 12. `feat(ui): goals, dependencies, proposals and results on the board`
+- [ ] 13. `docs(teams): goals, dependencies, proposals, results`
+- [ ] End to end on both computers; released
+
+### Milestone 3 — Review and evidence (v0.20.0)
+
+- [ ] 1. `feat(code): a range diff from recorded commits`
+- [ ] 2. `feat(teams): record where a task's work starts and ends; task_diff`
+- [ ] 3. `feat(machines): the diff of a role that works in place on another computer`
+- [ ] 4. `feat(teams): review stages enforced by Mother Claude`
+- [ ] 5. `feat(teams): a fresh session on a stronger model after repeated send-backs`
+- [ ] 6. `feat(teams): Mother Claude runs the gate`
+- [ ] 7. `feat(teams): final review and finishing a goal`
+- [ ] 8. `feat(mcp): team_playbook returns a step's checklist`
+- [ ] 9. `feat(teams): the reviewer's recipe; playbooks named in every charter`
+- [ ] 10. `feat(plugin): the playbooks as skills in Mother Claude's own copy`
+- [ ] 11. `feat(teams): stop a role session whose team tools did not load`
+- [ ] 12. `feat(teams): a reviewer in Software delivery, and two new built-in templates`
+- [ ] 13. `feat(ui): reviews, diffs, the gate and finishing`
+- [ ] 14. `docs(teams): reviews, the gate, finishing, playbooks`
+- [ ] End to end on both computers; released
+
+### Milestone 4 — Managing the team (v0.21.0)
+
+- [ ] 1. `feat(teams): edit a running team's roles and settings`
+- [ ] 2. `feat(ui): add, change and remove a role; the team's settings`
+- [ ] 3. `feat(mcp): team_propose_role asks before a role is added`
+- [ ] 4. `feat(teams): what needs you`
+- [ ] 5. `feat(ui): what needs you, on the Teams page, the menu and the phone`
+- [ ] 6. `feat(teams): pause a team at a safe moment` + its screen
+- [ ] 7. `feat(teams): routines file tasks on a schedule` + its screen
+- [ ] 8. `feat(teams): a team's activity, and cost per goal` + its screen
+- [ ] 9. `feat(ui): export a template to a file and import one`
+- [ ] 10. `docs(teams): managing a team`
+- [ ] End to end on both computers; released
+
+## Changes to this plan
+
+| Date | What changed | Why |
+|---|---|---|
+| 2026-12-08 | Approved as written. | |

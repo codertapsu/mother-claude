@@ -13,6 +13,10 @@ the scheduler's (`orchestration/{router,capacity,metrics}.rs`); the teams
 side calls `router::choose`, `capacity::admit` and `metrics::record_outcome`
 and nothing else of it.
 
+What comes next (several folders per team, roles in place on another
+computer, team messages, goals, review stages, the gate, managing a running
+team) is planned in [PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
+
 Everything marked **verified** was checked against Claude Code 2.1.319 on
 2026-11-06 (the spike, at the end of this document).
 
