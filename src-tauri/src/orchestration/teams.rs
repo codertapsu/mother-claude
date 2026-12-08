@@ -25,6 +25,8 @@ use crate::state::AppState;
 
 /// Earlier sessions remembered per role.
 const PREVIOUS_KEPT: usize = 10;
+/// Goals a lead's conversation is remembered to know (the newest).
+const GOALS_TOLD_KEPT: usize = 1000;
 /// Observed agent-team hook events kept (interactive sessions' teams).
 const OBSERVED_KEPT: usize = 200;
 
@@ -133,8 +135,33 @@ pub struct RoleSlot {
     /// accounts of their own).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// The lead's: the goals its conversation heard of (in its first
+    /// message, in one once it ran, or set itself). A new conversation
+    /// hears of every open goal again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub goals_told: Vec<u64>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+impl RoleSlot {
+    /// Its conversation heard of goals `ids`; `fresh`: it is a new one,
+    /// which knows only these.
+    pub fn told_goals(&mut self, ids: &[u64], fresh: bool) {
+        if fresh {
+            self.goals_told.clear();
+        }
+        for id in ids {
+            if !self.goals_told.contains(id) {
+                self.goals_told.push(*id);
+            }
+        }
+        self.goals_told.sort_unstable();
+        if self.goals_told.len() > GOALS_TOLD_KEPT {
+            let excess = self.goals_told.len() - GOALS_TOLD_KEPT;
+            self.goals_told.drain(..excess);
+        }
+    }
 }
 
 /// A role that runs on another computer, as the lead's computer keeps it
@@ -254,9 +281,14 @@ pub struct Team {
     pub starter: Starter,
     #[serde(default)]
     pub roles: BTreeMap<String, RoleSlot>,
-    /// The user's brief: the lead's first message.
+    /// The user's brief, as the team was started with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// The goal the brief became on the board (its first; the lead hears of
+    /// it once). Absent with a brief: a team from before goals, whose brief
+    /// the launcher's loop puts there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief_goal: Option<u64>,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1016,6 +1048,9 @@ pub struct TeamView {
     pub counts: BTreeMap<&'static str, usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+    /// The goal the brief became.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brief_goal: Option<u64>,
 }
 
 /// A team's folders as the Teams page shows them: every slot of its
@@ -1221,6 +1256,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         folders: folder_views(state, team),
         counts,
         brief: team.brief.clone(),
+        brief_goal: team.brief_goal,
     }
 }
 
@@ -1244,8 +1280,27 @@ mod tests {
             starter: Starter::default(),
             roles: BTreeMap::new(),
             brief: None,
+            brief_goal: None,
             extra: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn the_lead_keeps_which_goals_its_conversation_heard_of() {
+        let mut s = RoleSlot::default();
+        s.told_goals(&[3, 1], false);
+        s.told_goals(&[1, 2], false);
+        assert_eq!(s.goals_told, [1, 2, 3]);
+        // A new conversation heard of these alone.
+        s.told_goals(&[5], true);
+        assert_eq!(s.goals_told, [5]);
+        // Written only once there is something to write.
+        let v = serde_json::to_value(RoleSlot::default()).unwrap();
+        assert!(v.get("goalsTold").is_none(), "{v}");
+        let many: Vec<u64> = (1..=2000).collect();
+        s.told_goals(&many, true);
+        assert_eq!(s.goals_told.len(), GOALS_TOLD_KEPT);
+        assert_eq!(s.goals_told.last(), Some(&2000), "the newest kept");
     }
 
     #[test]

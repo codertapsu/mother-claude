@@ -15,6 +15,14 @@
 //! failed or blocked. A lead that is not running keeps its notices for its
 //! next start (which the notice brings about).
 //!
+//! **Goals** ([`on_goal_change`], [`tell_goals`]): a goal the lead's
+//! conversation has not heard of — the brief at the team's start, one the
+//! user adds — reaches it whole, once: in its first message, or from the
+//! loop while it runs (never while it starts or a pause holds it), and the
+//! team keeps which goals it heard of (`RoleSlot::goals_told`). A new
+//! conversation of the lead hears of every open goal again. What the user
+//! does to a goal afterwards is a board notice.
+//!
 //! **Team messages** ([`message`]): one role, or the user from the Teams
 //! page, writes to another role, to the lead or to every role. The message
 //! goes into the team's thread ([`super::thread`]) and to each session that
@@ -46,7 +54,7 @@
 use serde::Serialize;
 use serde_json::json;
 
-use super::board::{Change, ChangeKind, TaskStatus};
+use super::board::{Change, ChangeKind, Goal, GoalChange, GoalChangeKind, GoalStatus, TaskStatus};
 use super::events::TeamsFrame;
 use super::metrics::{self, TaskOutcome, TaskResult};
 use super::router::ModelChoice;
@@ -82,6 +90,15 @@ pub fn publish_task(state: &AppState, team_id: &str, task: &super::board::Task) 
     state.broadcast(ServerEvent::Teams(Box::new(TeamsFrame {
         team_id: Some(team_id.to_string()),
         task: Some(task.clone()),
+        ..Default::default()
+    })));
+}
+
+/// Publish one goal of a team's board.
+pub fn publish_goal(state: &AppState, team_id: &str, goal: &Goal) {
+    state.broadcast(ServerEvent::Teams(Box::new(TeamsFrame {
+        team_id: Some(team_id.to_string()),
+        goal: Some(goal.clone()),
         ..Default::default()
     })));
 }
@@ -177,6 +194,9 @@ enum Carry<'a> {
     /// Mother Claude's own notice: cut to fit one relay (its task has the
     /// rest).
     Notice,
+    /// Mother Claude's own text that goes whole (a goal: in parts where one
+    /// relay is too small).
+    Whole,
     /// A message somebody wrote: whole (in parts where one relay is too
     /// small), and with its sender's right to write to a session that runs
     /// without permission prompts, as the composer's messages go — one
@@ -208,7 +228,7 @@ async fn deliver_live(
         if super::teams::liveness(state, &slot).await.0 {
             use crate::machines::work::roles::lead;
             return Some(match carry {
-                Carry::Notice => lead::message(state, team, role, text).await,
+                Carry::Notice | Carry::Whole => lead::message(state, team, role, text).await,
                 Carry::Message {
                     from,
                     may_dangerous,
@@ -218,6 +238,17 @@ async fn deliver_live(
     } else if slot.foreign {
         if crate::server::hooks::is_active(state, sid) {
             match carry {
+                Carry::Whole => {
+                    for part in parts(text, RELAY_FIT_BYTES) {
+                        if crate::server::hooks::enqueue_relay(state, sid, &part)
+                            .await
+                            .is_err()
+                        {
+                            return Some(false);
+                        }
+                    }
+                    return Some(true);
+                }
                 Carry::Notice => {
                     let text = fit(text, RELAY_FIT_BYTES);
                     return Some(
@@ -249,7 +280,7 @@ async fn deliver_live(
         }
     } else if state.control.controls(sid) {
         let sent = match carry {
-            Carry::Notice => crate::claude::owned::send(state, sid, text, &[]).await,
+            Carry::Notice | Carry::Whole => crate::claude::owned::send(state, sid, text, &[]).await,
             Carry::Message { may_dangerous, .. } => {
                 crate::claude::owned::send_as(state, may_dangerous, sid, text, &[]).await
             }
@@ -496,11 +527,20 @@ pub fn next_in_flow(team: &Team, role: &str) -> Option<String> {
 
 /// Everything a board change sets off. Call after every mutation.
 pub async fn on_change(state: &AppState, team_id: &str, change: Change) {
+    on_change_with(state, team_id, change, true).await;
+}
+
+/// [`on_change`]; `tell_lead: false` when the lead hears of the change in
+/// another notice (a cancelled goal's tasks).
+async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_lead: bool) {
     let Some(team) = state.teams.get(team_id) else {
         return;
     };
     publish_task(state, team_id, &change.task);
     let (mut to_lead, to_holder) = notices(&change);
+    if !tell_lead {
+        to_lead = None;
+    }
     // A finished task: the lead writes the next role's task from it.
     if change.is(ChangeKind::Review) || change.is(ChangeKind::Done) {
         let next = change
@@ -540,6 +580,123 @@ pub async fn on_change(state: &AppState, team_id: &str, change: Change) {
         on_team_event(state, team_id, kind, role, &t.title);
     }
     state.teams.nudge();
+}
+
+// ─────────────────────────────── goals ───────────────────────────────
+
+/// What the lead is told when someone else changed a goal; `None` for its
+/// own changes and for a new goal (the goal itself reaches it whole,
+/// [`tell_goals`]).
+pub fn goal_notice(change: &GoalChange) -> Option<String> {
+    use super::board::Actor;
+    if matches!(
+        change.actor,
+        Actor::Session { lead: true, .. } | Actor::System
+    ) || change.is(GoalChangeKind::Created)
+    {
+        return None;
+    }
+    let g = &change.goal;
+    let who = change.actor.label();
+    let head = format!("[Mother Claude · board] Goal {} ({})", g.id, g.title);
+    let status = change.is(GoalChangeKind::Status).then(|| match g.status {
+        _ if change.before.ended() => {
+            format!("was opened again by {who}: it is {} now", g.status.as_str())
+        }
+        GoalStatus::Active => format!("was set active by {who}"),
+        GoalStatus::Planning => format!("was put back to planning by {who}"),
+        GoalStatus::Done => format!("was closed as done by {who}"),
+        GoalStatus::Cancelled if change.tasks.is_empty() => format!("was cancelled by {who}"),
+        GoalStatus::Cancelled => {
+            let ids: Vec<String> = change.tasks.iter().map(|c| c.task.id.to_string()).collect();
+            format!(
+                "was cancelled by {who}, with its open tasks ({})",
+                ids.join(", ")
+            )
+        }
+    });
+    let changed = match (
+        change.is(GoalChangeKind::Edited),
+        change.is(GoalChangeKind::Reported),
+    ) {
+        (true, true) => Some("what it says and its report"),
+        (true, false) => Some("what it says"),
+        (false, true) => Some("its report"),
+        (false, false) => None,
+    };
+    let read = format!("team_goal {{\"id\": {}}} reads it", g.id);
+    match (status, changed) {
+        (Some(s), None) => Some(format!("{head} {s}.")),
+        (Some(s), Some(c)) => Some(format!("{head} {s}, who changed {c} too: {read}.")),
+        (None, Some(c)) => Some(format!("{head}: {who} changed {c}; {read}.")),
+        (None, None) => None,
+    }
+}
+
+/// Everything a goal's change sets off: the dashboard gets the goal (and
+/// what it did to tasks, whose holders are told), and the lead hears what
+/// someone else did to it.
+pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange) {
+    let Some(team) = state.teams.get(team_id) else {
+        return;
+    };
+    publish_goal(state, team_id, &change.goal);
+    // The lead hears of a change only to a goal it heard of: one it has not
+    // reaches it whole, as it is by then.
+    let lead = team
+        .lead()
+        .filter(|l| team.slot(&l.id).goals_told.contains(&change.goal.id));
+    let notice = lead.and_then(|_| goal_notice(&change));
+    // The tasks it cancelled: their holders are told, and the lead unless
+    // the goal's notice names them.
+    let named = notice.is_some();
+    for c in change.tasks {
+        on_change_with(state, team_id, c, !named).await;
+    }
+    if let (Some(text), Some(lead)) = (notice, lead) {
+        deliver(state, &team, &lead.id, &text).await;
+    }
+    // A new goal waits for the lead: the loop tells it, or starts it.
+    state.teams.nudge();
+}
+
+/// The open goals the lead's conversation has not heard of (`known`: what
+/// it did hear of), oldest first.
+pub fn untold_goals(state: &AppState, team: &Team, known: &[u64]) -> Vec<Goal> {
+    state.teams.boards.read(&team.project, |b| {
+        b.open_goals()
+            .filter(|g| !known.contains(&g.id))
+            .cloned()
+            .collect()
+    })
+}
+
+/// Tell the running lead of the goals its conversation has not heard of
+/// (one the user added since its start; `told`: how), unless it is starting
+/// or a pause holds it: they wait for it then. The loop, every pass that
+/// finds one, and a session started elsewhere that takes the role.
+pub async fn tell_goals(state: &AppState, team_id: &str, told: super::launcher::Told) {
+    // The team as it is now: a start that just told the lead is seen.
+    let Some(team) = state.teams.get(team_id) else {
+        return;
+    };
+    let Some(lead) = team.lead() else {
+        return;
+    };
+    let goals = untold_goals(state, &team, &team.slot(&lead.id).goals_told);
+    let text = super::launcher::goals_text(&team, &goals, told);
+    let Some(text) = text else {
+        return;
+    };
+    if reach(state, &team, lead, &text, Carry::Whole).await.is_ok() {
+        let ids: Vec<u64> = goals.iter().map(|g| g.id).collect();
+        state.teams.update(&team.id, |t| {
+            t.roles
+                .entry(lead.id.clone())
+                .or_default()
+                .told_goals(&ids, false);
+        });
+    }
 }
 
 // ─────────────────────────────── team messages ───────────────────────────────
@@ -1205,6 +1362,7 @@ mod tests {
             starter: Starter::default(),
             roles: BTreeMap::new(),
             brief: None,
+            brief_goal: None,
             extra: BTreeMap::new(),
         }
     }
@@ -1248,6 +1406,86 @@ mod tests {
             role: "lead".into(),
             lead: true,
         }
+    }
+
+    #[test]
+    fn the_lead_hears_what_somebody_else_did_to_a_goal() {
+        use crate::orchestration::board::{GoalDraft, GoalPatch};
+        let user = Actor::User("Pixel".into());
+        let mut b = Board::new("/w/app");
+        let draft = GoalDraft {
+            title: "Login".into(),
+            brief: "Sign in.".into(),
+            ..Default::default()
+        };
+        // A new goal reaches it whole, never as a notice.
+        let made = b.create_goal(draft, &user, 1).unwrap();
+        assert_eq!(goal_notice(&made), None);
+        let task = TaskDraft {
+            title: "Form".into(),
+            goal: "A form.".into(),
+            role: Some("frontend".into()),
+            goal_id: Some(1),
+            ..Default::default()
+        };
+        b.create(task, &lead(), &roles(), 2).unwrap();
+        let patch = |status: Option<GoalStatus>, brief: Option<&str>| GoalPatch {
+            status,
+            brief: brief.map(str::to_string),
+            ..Default::default()
+        };
+        // What it did itself, or what Mother Claude did: nothing.
+        let own = b
+            .update_goal(1, patch(Some(GoalStatus::Active), None), &lead(), 3)
+            .unwrap();
+        assert_eq!(goal_notice(&own), None);
+        let changed = b
+            .update_goal(
+                1,
+                patch(Some(GoalStatus::Planning), Some("Sign in, out.")),
+                &user,
+                4,
+            )
+            .unwrap();
+        assert_eq!(
+            goal_notice(&changed).as_deref(),
+            Some(
+                "[Mother Claude · board] Goal 1 (Login) was put back to planning by user \
+                 (Pixel), who changed what it says too: team_goal {\"id\": 1} reads it."
+            )
+        );
+        let cancelled = b
+            .update_goal(1, patch(Some(GoalStatus::Cancelled), None), &user, 5)
+            .unwrap();
+        assert_eq!(
+            goal_notice(&cancelled).as_deref(),
+            Some(
+                "[Mother Claude · board] Goal 1 (Login) was cancelled by user (Pixel), with its \
+                 open tasks (1)."
+            )
+        );
+        let reopened = b
+            .update_goal(1, patch(Some(GoalStatus::Active), None), &user, 6)
+            .unwrap();
+        assert_eq!(
+            goal_notice(&reopened).as_deref(),
+            Some(
+                "[Mother Claude · board] Goal 1 (Login) was opened again by user (Pixel): it is \
+                 active now."
+            )
+        );
+        let report = GoalPatch {
+            report: Some("Shipped.".into()),
+            ..Default::default()
+        };
+        let reported = b.update_goal(1, report, &user, 7).unwrap();
+        assert_eq!(
+            goal_notice(&reported).as_deref(),
+            Some(
+                "[Mother Claude · board] Goal 1 (Login): user (Pixel) changed its report; \
+                 team_goal {\"id\": 1} reads it."
+            )
+        );
     }
 
     fn worker() -> Actor {

@@ -1919,7 +1919,8 @@ async fn what_waits_for_a_role_comes_with_its_start_and_survives_a_restart() {
     let first = f.messages(&lead)[0].clone();
     assert!(
         first.starts_with(
-            "[Mother Claude · team started] The user's brief for this team:\n\nBuild the login page."
+            "[Mother Claude · team started] The user's brief for this team, goal 1 on the \
+             board:\n\nBuild the login page.\n\nPlan the work"
         ),
         "{first}"
     );
@@ -2695,7 +2696,8 @@ async fn a_session_mother_claude_runs_takes_a_role() {
         "{argv:?}"
     );
     // Its first message as the lead: that it holds the role, the whole
-    // charter (its conversation began without one), then the brief.
+    // charter (its conversation began without one), then the goals: the
+    // brief is one.
     wait_for("the lead's first message", || {
         f.messages(&one)
             .iter()
@@ -2715,9 +2717,13 @@ async fn a_session_mother_claude_runs_takes_a_role() {
     );
     assert!(
         told_lead.ends_with(
-            "[Mother Claude · team started] The user's brief for this team:\n\nWhat do our users \
-             ask for most?\n\nPlan the work, write the task packets with task_create, and follow \
-             them on the board."
+            "[Mother Claude · goals] This conversation is new to the team: the board has its \
+             work so far (task_list), and these are the goals it works toward.\n\nGoal 1 \
+             (planning), the user's brief for this team: What do our users ask for most?\n\nPlan \
+             the work, write its task packets with task_create (each with goalId 1), and follow \
+             them on the board. Once the packets are written, set the goal active (team_goal \
+             {\"id\": 1, \"status\": \"active\"}); once its tasks are done, close it with what \
+             came of it (team_goal {\"id\": 1, \"status\": \"done\", \"report\": \"…\"})."
         ),
         "{told_lead}"
     );
@@ -2975,16 +2981,15 @@ async fn a_session_mother_claude_runs_takes_a_role() {
     let argv = f.argv_of(&one);
     assert_eq!(flag(&argv, "--resume").as_deref(), Some(one.as_str()));
     assert_eq!(flag(&argv, "-n").as_deref(), Some("shop/lead"));
-    wait_for("the resumed lead's first message", || {
+    // Nothing is told twice — not the role, not the charter's changes, not
+    // the brief (goal 1, which it heard of): it starts quietly, and the
+    // next message it reads is the next one written to it.
+    owned::send(&f.st, &one, "ping", &[]).await.unwrap();
+    wait_for("the resumed lead's next message", || {
         f.messages(&one).len() > before
     })
     .await;
-    let again = f.messages(&one)[before].clone();
-    assert!(
-        !again.contains("[Mother Claude · role]")
-            && !again.contains("[Mother Claude · team update]"),
-        "told once: {again}"
-    );
+    assert_eq!(f.messages(&one)[before..].to_vec(), ["ping".to_string()]);
 
     // A stopped team gives no role away.
     let (s, _) = f
@@ -3763,4 +3768,363 @@ async fn the_desktop_makes_a_new_project_for_a_team() {
         .await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     assert!(Path::new(&path).join(".git").is_dir(), "the project stays");
+}
+
+/// Goals: the brief is goal 1, the lead hears of each open goal once — in
+/// its first message, or while it runs — and the board's work is for them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lead_hears_of_each_goal_once_and_the_board_works_for_them() {
+    let f = boot().await;
+    let desk = f.desktop();
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": f.project(),
+                "template": "software-delivery",
+                "brief": "Build the login page.\n\nWith a reset link."
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let slot = |role: &str| f.st.teams.get(&team_id).unwrap().slot(role);
+
+    // ── the brief is goal 1: planning, the user's ──
+    assert_eq!(team["briefGoal"], 1, "{team}");
+    let goals_url = format!("/teams/{team_id}/goals");
+    let (s, list) = f.call("GET", &goals_url, &desk, None).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    let g1 = &list["goals"][0];
+    assert_eq!(g1["id"], 1, "{list}");
+    assert_eq!(g1["title"], "Build the login page.");
+    assert_eq!(g1["brief"], "Build the login page.\n\nWith a reset link.");
+    assert_eq!(g1["status"], "planning");
+    assert_eq!(g1["createdBy"], "user (desktop)");
+
+    // ── the lead starts with it, whole ──
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's first message", || !f.messages(&lead).is_empty()).await;
+    let first = f.messages(&lead)[0].clone();
+    assert!(
+        first.starts_with(
+            "[Mother Claude · team started] The user's brief for this team, goal 1 on the \
+             board:\n\nBuild the login page.\n\nWith a reset link.\n\nPlan the work, write its \
+             task packets with task_create (each with goalId 1)"
+        ),
+        "{first}"
+    );
+    assert_eq!(slot("lead").goals_told, [1]);
+
+    // ── its task packets name the goal they are for ──
+    let packet = |goal: u64| {
+        json!({ "title": "Login form", "goal": "A form that signs in.", "role": "frontend",
+                "goalId": goal })
+    };
+    let out = f.tool(Some(&lead), "task_create", packet(9)).await;
+    assert!(
+        error_of(&out).contains("No goal 9 on this board (open goals: 1)."),
+        "{}",
+        error_of(&out)
+    );
+    let task = json_of(&f.tool(Some(&lead), "task_create", packet(1)).await)["task"].clone();
+    assert_eq!(task["goalId"], 1, "{task}");
+    let task_id = task["id"].as_u64().unwrap();
+
+    // ── a goal the user adds while it runs reaches it once, whole ──
+    let (s, g2) = f
+        .call(
+            "POST",
+            &goals_url,
+            &desk,
+            Some(json!({ "title": "Dark mode", "brief": "Dark mode for every page." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{g2}");
+    assert_eq!(g2["id"], 2);
+    assert_eq!(g2["status"], "planning");
+    launcher::tick(&f.st).await;
+    let added = "[Mother Claude · goal] The user added goal 2 to the board: Dark mode\n\nDark \
+                 mode for every page.\n\nPlan the work, write its task packets with task_create \
+                 (each with goalId 2)";
+    wait_for("goal 2, told", || {
+        f.messages(&lead).iter().any(|m| m.starts_with(added))
+    })
+    .await;
+    assert_eq!(slot("lead").goals_told, [1, 2]);
+    // The lead's own goal is never told back to it.
+    let out = f
+        .tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "title": "Speed up the build", "brief": "Under a minute." }),
+        )
+        .await;
+    let g3 = json_of(&out)["goal"].clone();
+    assert_eq!(g3["id"], 3, "{g3}");
+    assert_eq!(g3["createdBy"], "lead (lead)");
+    assert_eq!(slot("lead").goals_told, [1, 2, 3]);
+    launcher::tick(&f.st).await;
+    launcher::tick(&f.st).await;
+    mother_claude_lib::claude::owned::send(&f.st, &lead, "ping", &[])
+        .await
+        .unwrap();
+    wait_for("the ping", || f.messages(&lead).iter().any(|m| m == "ping")).await;
+    let all = f.messages(&lead);
+    assert_eq!(
+        all.iter().filter(|m| m.contains("goal 2")).count(),
+        1,
+        "{all:?}"
+    );
+    assert!(!all.iter().any(|m| m.contains("goal 3")), "{all:?}");
+
+    // ── the board lists the goals, and each goal's tasks ──
+    let now = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
+    let goals = now["goals"].as_array().unwrap();
+    let ids: Vec<u64> = goals.iter().map(|g| g["id"].as_u64().unwrap()).collect();
+    assert_eq!(ids, [1, 2, 3], "{now}");
+    assert_eq!(
+        (goals[0]["tasks"].as_u64(), goals[0]["open"].as_u64()),
+        (Some(1), Some(1))
+    );
+    let listed = json_of(&f.tool(Some(&lead), "task_list", json!({ "goal": 1 })).await);
+    assert_eq!(listed["total"], 1, "{listed}");
+    assert_eq!(listed["tasks"][0]["goalId"], 1, "{listed}");
+    let listed = json_of(&f.tool(Some(&lead), "task_list", json!({ "goal": 2 })).await);
+    assert_eq!(listed["total"], 0, "{listed}");
+    let read = json_of(&f.tool(Some(&lead), "team_goal", json!({ "id": 1 })).await);
+    assert_eq!(
+        read["goal"]["brief"],
+        "Build the login page.\n\nWith a reset link."
+    );
+    assert_eq!(read["tasks"][0]["id"], task_id, "{read}");
+
+    // ── a goal is done once its tasks are, with a report ──
+    let close = |id: u64, extra: Value| {
+        let mut args = json!({ "id": id, "status": "done" });
+        for (k, v) in extra.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        args
+    };
+    let out = f
+        .tool(
+            Some(&lead),
+            "team_goal",
+            close(1, json!({ "report": "Shipped." })),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains(&format!("Goal 1 has tasks that have not ended ({task_id})")),
+        "{}",
+        error_of(&out)
+    );
+    let out = f.tool(Some(&lead), "team_goal", close(3, json!({}))).await;
+    assert!(
+        error_of(&out).contains("A goal is done with its report"),
+        "{}",
+        error_of(&out)
+    );
+    let out = f
+        .tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 3, "status": "finished" }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains("\"finished\" is not a goal's status"),
+        "{}",
+        error_of(&out)
+    );
+    let done = json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            close(3, json!({ "report": "Builds in 40 s." })),
+        )
+        .await,
+    );
+    assert_eq!(done["goal"]["status"], "done", "{done}");
+    assert_eq!(done["goal"]["report"], "Builds in 40 s.");
+    // A worker sets no goal.
+    let fe = f
+        .role_session(&team_id, "frontend")
+        .expect("the frontend started");
+    let out = f
+        .tool(Some(&fe), "team_goal", json!({ "title": "Mine" }))
+        .await;
+    assert!(
+        error_of(&out).starts_with("Setting goals is the lead's"),
+        "{}",
+        error_of(&out)
+    );
+
+    // ── the user cancels a goal: its open tasks with it, and the lead hears ──
+    let (s, g1) = f
+        .call(
+            "PATCH",
+            &format!("{goals_url}/1"),
+            &desk,
+            Some(json!({ "status": "cancelled" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{g1}");
+    assert_eq!(g1["status"], "cancelled");
+    let (_, t) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/{task_id}"),
+            &desk,
+            None,
+        )
+        .await;
+    assert_eq!(t["status"], "cancelled", "{t}");
+    let notice = format!(
+        "[Mother Claude · board] Goal 1 (Build the login page.) was cancelled by user \
+         (desktop), with its open tasks ({task_id})."
+    );
+    wait_for("the lead, told", || {
+        f.messages(&lead).iter().any(|m| m == &notice)
+    })
+    .await;
+    // No task is for a goal that ended; no status reads as another.
+    let out = f.tool(Some(&lead), "task_create", packet(1)).await;
+    assert!(
+        error_of(&out).contains("Goal 1 is cancelled"),
+        "{}",
+        error_of(&out)
+    );
+    let (s, e) = f
+        .call(
+            "PATCH",
+            &format!("{goals_url}/2"),
+            &desk,
+            Some(json!({ "status": "finished" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["error"]["code"], "invalid_goal", "{e}");
+    let (s, e) = f
+        .call(
+            "PATCH",
+            &format!("{goals_url}/77"),
+            &desk,
+            Some(json!({ "title": "x" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{e}");
+    assert_eq!(e["error"]["code"], "goal_not_found", "{e}");
+
+    // ── a goal added while the lead is stopped starts it: that one alone ──
+    let (s, _) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/roles/lead/stop"),
+            &desk,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    wait_for("the lead stopped", || !f.st.control.controls(&lead)).await;
+    write_conversation(&f, &f.project(), &lead);
+    let before = f.messages(&lead).len();
+    let (s, g4) = f
+        .call(
+            "POST",
+            &goals_url,
+            &desk,
+            Some(json!({ "title": "Write the docs" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{g4}");
+    launcher::tick(&f.st).await;
+    wait_for("the lead resumed", || launches_of(&f, &lead).len() == 2).await;
+    assert_eq!(
+        flag(&f.argv_of(&lead), "--resume").as_deref(),
+        Some(lead.as_str())
+    );
+    wait_for("its first message", || f.messages(&lead).len() > before).await;
+    let first = f.messages(&lead)[before].clone();
+    assert!(
+        first.starts_with(
+            "[Mother Claude · goal] The user added goal 4 to the board: Write the docs\n\nPlan \
+             the work, write its task packets with task_create (each with goalId 4)"
+        ),
+        "{first}"
+    );
+    assert!(
+        !first.contains("Dark mode") && !first.contains("login page"),
+        "{first}"
+    );
+    assert_eq!(slot("lead").goals_told, [1, 2, 3, 4]);
+
+    // ── a new conversation of the lead hears of every open goal again ──
+    let (s, _) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/roles/lead/stop"),
+            &desk,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    wait_for("the lead stopped", || !f.st.control.controls(&lead)).await;
+    std::fs::remove_file(f.st.home.transcript_path(&f.project(), &lead)).unwrap();
+    let (s, started) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/roles/lead/start"),
+            &desk,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{started}");
+    let fresh = started["sessionId"].as_str().unwrap().to_string();
+    assert_ne!(fresh, lead);
+    wait_for("its first message", || !f.messages(&fresh).is_empty()).await;
+    let first = f.messages(&fresh)[0].clone();
+    assert!(
+        first.starts_with(
+            "[Mother Claude · goals] This conversation is new to the team: the board has its \
+             work so far (task_list), and these are the goals it works toward.\n\nGoal 2 \
+             (planning): Dark mode\n\nDark mode for every page.\n\nGoal 4 (planning): Write the \
+             docs\n\nPlan the work of each goal that is planning"
+        ),
+        "{first}"
+    );
+    assert!(
+        !first.contains("Goal 1") && !first.contains("Goal 3"),
+        "{first}"
+    );
+    assert_eq!(slot("lead").goals_told, [2, 4]);
+
+    // ── a team from before goals: its brief becomes one, active, told once ──
+    f.st.teams.update(&team_id, |t| t.brief_goal = None);
+    launcher::tick(&f.st).await;
+    assert_eq!(f.st.teams.get(&team_id).unwrap().brief_goal, Some(5));
+    let (_, list) = f.call("GET", &goals_url, &desk, None).await;
+    let g5 = list["goals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == 5)
+        .cloned()
+        .unwrap_or_else(|| panic!("{list}"));
+    assert_eq!(g5["status"], "active", "{g5}");
+    assert_eq!(g5["createdBy"], "Mother Claude");
+    let brief = "[Mother Claude · goal] The user's brief for this team is goal 5 on the board \
+                 (active): Build the login page.\n\nBuild the login page.\n\nWith a reset \
+                 link.\n\nWrite the task packets it still needs with task_create (each with \
+                 goalId 5)";
+    wait_for("the brief, told", || {
+        f.messages(&fresh).iter().any(|m| m.starts_with(brief))
+    })
+    .await;
+    launcher::tick(&f.st).await;
+    assert_eq!(f.st.teams.get(&team_id).unwrap().brief_goal, Some(5));
+    assert_eq!(slot("lead").goals_told, [2, 4, 5]);
 }

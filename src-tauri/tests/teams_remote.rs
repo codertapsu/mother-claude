@@ -690,7 +690,7 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     );
     let allowed = flag(&argv, "--allowedTools").unwrap();
     assert!(allowed.starts_with("mcp__plugin_mother-claude_mc__task_create,"));
-    assert_eq!(allowed.split(',').count(), 11);
+    assert_eq!(allowed.split(',').count(), 12);
     assert_eq!(
         flag(&argv, "--permission-mode").as_deref(),
         Some("acceptEdits")
@@ -1966,7 +1966,7 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
     );
     assert_eq!(
         flag(&argv, "--allowedTools").unwrap().split(',').count(),
-        11
+        12
     );
     assert!(!argv.iter().any(|a| a == "--agent"), "never --agent");
     assert_eq!(spawn["guardHooks"], true);

@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::board::{Task, TaskStatus};
+use super::board::{Goal, GoalStatus, Task, TaskStatus};
 use super::capacity::{self, Admission, RunningWorker, StartRequest};
 use super::router::{self, ModelChoice, TaskClass, TaskFacts};
 use super::teams::{liveness, RoleSlot, Team, Waiting};
@@ -103,23 +103,148 @@ pub fn packet(task: &Task) -> String {
     out
 }
 
-/// The lead's first message: the user's brief and what happened while it
-/// was not running; `None` when there is neither (it starts quietly).
-pub fn lead_opening(team: &Team, notices: &[String]) -> Option<String> {
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(brief) = team
-        .brief
-        .as_deref()
-        .map(str::trim)
-        .filter(|b| !b.is_empty())
-    {
-        parts.push(format!(
-            "[Mother Claude · team started] The user's brief for this team:\n\n{brief}\n\nPlan \
-             the work, write the task packets with task_create, and follow them on the board."
+/// The lead's first message: the goals its conversation has not heard of
+/// ([`goals_text`]) and what happened while it was not running; `None`
+/// when there is neither (it starts quietly).
+pub fn lead_opening(goals: Option<String>, notices: &[String]) -> Option<String> {
+    let parts: Vec<String> = goals.into_iter().chain(notices.iter().cloned()).collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+/// When the lead hears of goals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    /// In the first message of the team's first conversation: the brief
+    /// the team was started with.
+    TeamStart,
+    /// In the first message of a conversation new to the team (a new one,
+    /// or a session that took the role): every open goal.
+    NewConversation,
+    /// While it runs: the goals added since it last heard.
+    Since,
+}
+
+/// What a goals message carries in full: past it, goals are named by
+/// title (the first one always goes whole: the user's brief).
+const GOALS_TEXT_BYTES: usize = 40_000;
+
+/// What the lead is told of `goals` (open ones it has not heard of, oldest
+/// first): each with its brief, then what to do with them. `None` without
+/// any.
+pub fn goals_text(team: &Team, goals: &[Goal], told: Told) -> Option<String> {
+    if goals.is_empty() {
+        return None;
+    }
+    let mut blocks: Vec<String> = Vec::new();
+    if told == Told::NewConversation {
+        blocks.push(
+            "[Mother Claude · goals] This conversation is new to the team: the board has its \
+             work so far (task_list), and these are the goals it works toward."
+                .to_string(),
+        );
+    }
+    let mut used = 0;
+    let mut by_title: Vec<&Goal> = Vec::new();
+    for g in goals {
+        let brief_goal = team.brief_goal == Some(g.id);
+        let status = g.status.as_str();
+        let (id, title) = (g.id, &g.title);
+        let head = match (told, brief_goal) {
+            (Told::TeamStart, true) => format!(
+                "[Mother Claude · team started] The user's brief for this team, goal {id} on \
+                 the board:"
+            ),
+            (Told::NewConversation, true) => {
+                format!("Goal {id} ({status}), the user's brief for this team: {title}")
+            }
+            (Told::NewConversation, false) => format!("Goal {id} ({status}): {title}"),
+            (_, true) => format!(
+                "[Mother Claude · goal] The user's brief for this team is goal {id} on the \
+                 board ({status}): {title}"
+            ),
+            (_, false) if g.by_user() => {
+                format!("[Mother Claude · goal] The user added goal {id} to the board: {title}")
+            }
+            (_, false) => {
+                format!("[Mother Claude · goal] Goal {id} is on the board ({status}): {title}")
+            }
+        };
+        // The brief whole at the team's start (the head has no title
+        // then), else when it says more than the title.
+        let brief = g.brief.trim();
+        let body = if told == Told::TeamStart && brief_goal {
+            Some(if brief.is_empty() {
+                title.as_str()
+            } else {
+                brief
+            })
+        } else {
+            Some(brief).filter(|b| !b.is_empty() && *b != title.as_str())
+        };
+        let block = match body {
+            Some(b) => format!("{head}\n\n{b}"),
+            None => head,
+        };
+        if used > 0 && used + block.len() > GOALS_TEXT_BYTES {
+            by_title.push(g);
+            continue;
+        }
+        used += block.len();
+        blocks.push(block);
+    }
+    if !by_title.is_empty() {
+        let named: Vec<String> = by_title
+            .iter()
+            .map(|g| format!("goal {} ({}): {}", g.id, g.status.as_str(), g.title))
+            .collect();
+        blocks.push(format!(
+            "Also on the board, too long to give here (team_goal {{\"id\": …}} reads one): {}.",
+            named.join("; ")
         ));
     }
-    parts.extend(notices.iter().cloned());
-    (!parts.is_empty()).then(|| parts.join("\n\n"))
+    blocks.push(goals_how(goals));
+    Some(blocks.join("\n\n"))
+}
+
+/// What the lead does with the goals it is told of.
+fn goals_how(goals: &[Goal]) -> String {
+    let planning: Vec<u64> = goals
+        .iter()
+        .filter(|g| g.status == GoalStatus::Planning)
+        .map(|g| g.id)
+        .collect();
+    let done = |id: &str| {
+        format!(
+            "once its tasks are done, close it with what came of it (team_goal {{\"id\": {id}, \
+             \"status\": \"done\", \"report\": \"…\"}})"
+        )
+    };
+    match (goals, planning.as_slice()) {
+        ([_], [id]) => format!(
+            "Plan the work, write its task packets with task_create (each with goalId {id}), \
+             and follow them on the board. Once the packets are written, set the goal active \
+             (team_goal {{\"id\": {id}, \"status\": \"active\"}}); {}.",
+            done(&id.to_string())
+        ),
+        ([g], []) => format!(
+            "Write the task packets it still needs with task_create (each with goalId {}), and \
+             follow them on the board; {}.",
+            g.id,
+            done(&g.id.to_string())
+        ),
+        (_, []) => format!(
+            "Write the task packets they still need with task_create (each with its goal's \
+             goalId), and follow them on the board; for each goal, {}.",
+            done("…")
+        ),
+        _ => format!(
+            "Plan the work of each goal that is planning, write its task packets with \
+             task_create (each with its goal's goalId), and follow them on the board. Once a \
+             goal's packets are written, set it active (team_goal {{\"id\": …, \"status\": \
+             \"active\"}}); {}.",
+            done("…")
+        ),
+    }
 }
 
 /// The team's role definitions, as `--agents` takes them: each role usable
@@ -744,6 +869,7 @@ pub(super) async fn launch(
     let Opening {
         text: prompt,
         carried,
+        goals_told,
     } = opening(state, team, role, task, resume.is_some(), None);
     let budget = session_budget(state, team, role);
     let mut opts = role_options(
@@ -802,6 +928,10 @@ pub(super) async fn launch(
                     // A new conversation has today's charter; a resumed one
                     // was just told what changed.
                     s.charter_rev = Some(super::charter::CHARTER_REV);
+                    // And the lead heard of the goals.
+                    if let Some(ids) = &goals_told {
+                        s.told_goals(ids, true);
+                    }
                 }
             });
             if let Some(change) = assigned {
@@ -890,15 +1020,19 @@ pub(crate) struct Opening<'a> {
     /// reached it once its session took the message
     /// ([`super::thread::Claim::reached`]); dropped, they wait again.
     pub carried: super::thread::Claim<'a>,
+    /// The lead's: every goal its conversation has heard of once it took
+    /// the message (`RoleSlot::goals_told`).
+    pub goals_told: Option<Vec<u64>>,
 }
 
-/// A role session's first message: the lead's brief and the notices that
-/// waited for it, or the packet of the task it starts for — "you were
-/// working on this" when it resumes a task it held — then the messages of
-/// the team's thread that waited for it. A resumed conversation keeps the
-/// charter it started with: what changed in how the team works since then
-/// comes first, once ([`super::charter::update_for`]). `place`: where it
-/// runs, when that is another computer.
+/// A role session's first message: the goals the lead has not heard of
+/// and the notices that waited for it, or the packet of the task it starts
+/// for — "you were working on this" when it resumes a task it held — then
+/// the messages of the team's thread that waited for it. A resumed
+/// conversation keeps the charter it started with: what changed in how the
+/// team works since then comes first, once
+/// ([`super::charter::update_for`]). `place`: where it runs, when that is
+/// another computer.
 pub(crate) fn opening<'a>(
     state: &'a AppState,
     team: &Team,
@@ -914,7 +1048,13 @@ pub(crate) fn opening<'a>(
     let update = resumed
         .then(|| super::charter::update_for(team, role, since, place))
         .flatten();
-    let body = Some(opening_body(state, team, role, task, resumed)).filter(|b| !b.is_empty());
+    let lead = role.lead.then(|| lead_goals(state, team, role, resumed));
+    let (goals, goals_told) = match lead {
+        Some((text, told)) => (text, Some(told)),
+        None => (None, None),
+    };
+    let body =
+        Some(opening_body(state, team, role, task, resumed, goals)).filter(|b| !b.is_empty());
     let (messages, carried) = super::delegation::waiting_for_opening(state, team, role);
     let text = update
         .into_iter()
@@ -922,7 +1062,39 @@ pub(crate) fn opening<'a>(
         .chain(messages)
         .collect::<Vec<_>>()
         .join("\n\n");
-    Opening { text, carried }
+    Opening {
+        text,
+        carried,
+        goals_told,
+    }
+}
+
+/// What the lead's first message tells of the goals, and every goal its
+/// conversation will have heard of once it took it. A resumed conversation
+/// heard of the ones its slot names; a new one, or that of a session that
+/// takes the role, of none.
+fn lead_goals(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    resumed: bool,
+) -> (Option<String>, Vec<u64>) {
+    let slot = team.slot(&role.id);
+    let taken = slot.charter_rev == Some(super::charter::NO_CHARTER_REV);
+    let fresh = !resumed || taken;
+    let known = if fresh { Vec::new() } else { slot.goals_told };
+    let goals = super::delegation::untold_goals(state, team, &known);
+    let told = if !fresh {
+        Told::Since
+    } else if slot.started_at.is_none() && !taken {
+        Told::TeamStart
+    } else {
+        Told::NewConversation
+    };
+    let text = goals_text(team, &goals, told);
+    let mut all = known;
+    all.extend(goals.iter().map(|g| g.id));
+    (text, all)
 }
 
 fn opening_body(
@@ -931,6 +1103,7 @@ fn opening_body(
     role: &RoleDef,
     task: Option<&Task>,
     resumed: bool,
+    goals: Option<String>,
 ) -> String {
     let current = task.and_then(|t| {
         state
@@ -940,7 +1113,7 @@ fn opening_body(
     });
     if role.lead {
         let notices = state.teams.runtime(&team.id, &role.id).pending_notices;
-        lead_opening(team, &notices).unwrap_or_default()
+        lead_opening(goals, &notices).unwrap_or_default()
     } else if resumed && current.as_ref().is_some_and(|t| t.status.held()) {
         // Woken to go on with the task it held.
         current
@@ -1142,6 +1315,7 @@ pub async fn tick(state: &AppState) {
     crate::machines::work::roles::lead::refresh_all(state);
     let mut running = running_workers(state).await;
     for team in state.teams.all() {
+        brief_to_goal(state, &team).await;
         if team.stopped {
             continue;
         }
@@ -1149,6 +1323,42 @@ pub async fn tick(state: &AppState) {
     }
     crate::machines::work::tasks::stop_idle(state, now).await;
     crate::machines::work::roles::host::stop_unattended(state, now).await;
+}
+
+/// The brief of a team started before goals becomes a goal of its board,
+/// active (its work began without one), once: the lead hears of it as of
+/// any goal, and no longer with every start.
+async fn brief_to_goal(state: &AppState, team: &Team) {
+    if team.brief_goal.is_some() {
+        return;
+    }
+    let Some(brief) = team
+        .brief
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+    else {
+        return;
+    };
+    let draft = super::board::GoalDraft {
+        title: super::board::title_of(brief),
+        brief: brief.to_string(),
+        plan_ref: None,
+        status: Some(GoalStatus::Active),
+    };
+    let made = state.teams.boards.mutate(&team.project, |b| {
+        b.create_goal(draft, &super::board::Actor::System, now_ms())
+    });
+    let change = match made {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(team = %team.id, "the team's brief did not become a goal: {e}");
+            return;
+        }
+    };
+    let id = change.goal.id;
+    state.teams.update(&team.id, |t| t.brief_goal = Some(id));
+    super::delegation::on_goal_change(state, &team.id, change).await;
 }
 
 /// What a role would start for, and how urgent it is.
@@ -1184,6 +1394,9 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
         let rt = state.teams.runtime(&team.id, &role.id);
         let (alive, busy) = liveness(state, &slot).await;
         let sid = slot.session_id.clone();
+        // Goals the lead's conversation has not heard of.
+        let untold =
+            role.lead && !super::delegation::untold_goals(state, team, &slot.goals_told).is_empty();
         let held = sid.as_deref().and_then(|s| {
             tasks
                 .iter()
@@ -1231,6 +1444,7 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
                     || !rt.pending_notices.is_empty()
                     || slot.wanted
                     || woken
+                    || untold
                     || (slot.session_id.is_none() && open);
                 if wanted {
                     wants.push(Want {
@@ -1266,6 +1480,10 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
         // left alone until that is over, as the role may be as it was again.
         if rt.starting {
             continue;
+        }
+        if untold {
+            // Queued behind a turn that runs, as a notice is.
+            super::delegation::tell_goals(state, &team.id, Told::Since).await;
         }
         // Up: hand it the next task when it sits idle with nothing.
         if busy {
@@ -1421,6 +1639,7 @@ mod tests {
             },
             roles: BTreeMap::new(),
             brief: Some("Add a login page.".into()),
+            brief_goal: None,
             extra: BTreeMap::new(),
         }
     }
@@ -1664,7 +1883,7 @@ mod tests {
         // The team tools by exact name, one comma-joined value.
         let allowed = &a[pos("--allowedTools") + 1];
         assert!(allowed.starts_with("mcp__plugin_mother-claude_mc__task_create,"));
-        assert_eq!(allowed.split(',').count(), 11);
+        assert_eq!(allowed.split(',').count(), 12);
         assert!(!allowed
             .split(',')
             .any(|t| t == "mcp__plugin_mother-claude_mc"));
@@ -1739,19 +1958,128 @@ mod tests {
         assert!(p.starts_with("[Mother Claude · assignment] Task 12: Login form"));
         assert!(p.contains("- Shows errors"));
         assert!(p.contains("Priority P1, class implement"));
+        assert!(lead_opening(None, &[]).is_none());
         assert_eq!(
-            lead_opening(&t, &[]).unwrap().lines().next(),
-            Some("[Mother Claude · team started] The user's brief for this team:")
-        );
-        let quiet = Team {
-            brief: None,
-            ..t.clone()
-        };
-        assert!(lead_opening(&quiet, &[]).is_none());
-        assert_eq!(
-            lead_opening(&quiet, &["[Mother Claude · board] x".into()]).as_deref(),
+            lead_opening(None, &["[Mother Claude · board] x".into()]).as_deref(),
             Some("[Mother Claude · board] x")
         );
+        assert_eq!(
+            lead_opening(Some("goals".into()), &["notice".into()]).as_deref(),
+            Some("goals\n\nnotice")
+        );
+    }
+
+    fn goal(id: u64, title: &str, brief: &str, status: GoalStatus, by: &str) -> Goal {
+        Goal {
+            id,
+            title: title.into(),
+            brief: brief.into(),
+            status,
+            plan_ref: None,
+            report: None,
+            created_by: by.into(),
+            created_at: 1,
+            updated_at: 1,
+            ended_at: None,
+            history: Vec::new(),
+            extra: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn the_lead_hears_of_each_goal_whole_and_what_to_do_with_it() {
+        let mut t = team();
+        t.brief = Some("Add a login page.\n\nWith a reset link.".into());
+        t.brief_goal = Some(1);
+        let brief = goal(
+            1,
+            "Add a login page.",
+            "Add a login page.\n\nWith a reset link.",
+            GoalStatus::Planning,
+            "user (desktop)",
+        );
+        assert!(goals_text(&t, &[], Told::TeamStart).is_none());
+        // At the team's start: the brief whole, then what to do with it.
+        assert_eq!(
+            goals_text(&t, std::slice::from_ref(&brief), Told::TeamStart).unwrap(),
+            "[Mother Claude · team started] The user's brief for this team, goal 1 on the \
+             board:\n\nAdd a login page.\n\nWith a reset link.\n\nPlan the work, write its \
+             task packets with task_create (each with goalId 1), and follow them on the board. \
+             Once the packets are written, set the goal active (team_goal {\"id\": 1, \
+             \"status\": \"active\"}); once its tasks are done, close it with what came of it \
+             (team_goal {\"id\": 1, \"status\": \"done\", \"report\": \"…\"})."
+        );
+        // One the user added while it ran: its brief only when it says more
+        // than its title.
+        let added = goal(
+            2,
+            "Dark mode",
+            "Dark mode",
+            GoalStatus::Active,
+            "user (Pixel)",
+        );
+        let text = goals_text(&t, std::slice::from_ref(&added), Told::Since).unwrap();
+        assert!(text.starts_with(
+            "[Mother Claude · goal] The user added goal 2 to the board: Dark mode\n\nWrite the \
+             task packets it still needs with task_create (each with goalId 2)"
+        ));
+        // Every open goal, to a conversation new to the team.
+        let own = goal(
+            3,
+            "Speed up the build",
+            "Under a minute.",
+            GoalStatus::Planning,
+            "lead (lead)",
+        );
+        let all = [brief.clone(), added, own.clone()];
+        let text = goals_text(&t, &all, Told::NewConversation).unwrap();
+        assert!(text.starts_with(
+            "[Mother Claude · goals] This conversation is new to the team: the board has its \
+             work so far (task_list), and these are the goals it works toward.\n\n"
+        ));
+        assert!(text.contains(
+            "\n\nGoal 1 (planning), the user's brief for this team: Add a login page.\n\nAdd a \
+             login page.\n\nWith a reset link.\n\n"
+        ));
+        assert!(text.contains("\n\nGoal 2 (active): Dark mode\n\nGoal 3 (planning): Speed up"));
+        assert!(text.ends_with(
+            "Once a goal's packets are written, set it active (team_goal {\"id\": …, \
+             \"status\": \"active\"}); once its tasks are done, close it with what came of it \
+             (team_goal {\"id\": …, \"status\": \"done\", \"report\": \"…\"})."
+        ));
+        // While it runs: one nobody told it of is not the user's own.
+        assert!(goals_text(&t, &[own], Told::Since).unwrap().starts_with(
+            "[Mother Claude · goal] Goal 3 is on the board (planning): Speed up the build\n\n\
+             Under a minute."
+        ));
+        // The brief of a team from before goals, once it is one.
+        assert!(goals_text(&t, &[brief], Told::Since).unwrap().starts_with(
+            "[Mother Claude · goal] The user's brief for this team is goal 1 on the board \
+             (planning): Add a login page.\n\nAdd a login page.\n\nWith a reset link.\n\n"
+        ));
+        // Past the budget, goals are named: the first always goes whole.
+        let long = "x".repeat(GOALS_TEXT_BYTES);
+        let big: Vec<Goal> = (4..7)
+            .map(|i| {
+                goal(
+                    i,
+                    &format!("Big {i}"),
+                    &long,
+                    GoalStatus::Active,
+                    "user (desk)",
+                )
+            })
+            .collect();
+        let text = goals_text(&t, &big, Told::Since).unwrap();
+        assert_eq!(text.matches(&long).count(), 1);
+        assert!(text.contains(
+            "Also on the board, too long to give here (team_goal {\"id\": …} reads one): goal 5 \
+             (active): Big 5; goal 6 (active): Big 6."
+        ));
+        assert!(text.ends_with(
+            "for each goal, once its tasks are done, close it with what came of it (team_goal \
+             {\"id\": …, \"status\": \"done\", \"report\": \"…\"})."
+        ));
     }
 
     #[test]

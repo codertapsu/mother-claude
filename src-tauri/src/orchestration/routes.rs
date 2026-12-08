@@ -2,8 +2,8 @@
 //!
 //! Who may do what: anyone authenticated reads, starts and stops teams and
 //! roles, works the board (creating, assigning, reprioritising and
-//! cancelling tasks — a phone can follow and steer a team) and reads and
-//! writes in the team's thread; writing templates is the desktop's or a
+//! cancelling tasks, setting and closing goals — a phone can follow and
+//! steer a team) and reads and writes in the team's thread; writing templates is the desktop's or a
 //! paired device's (`ManageData`, never the local-script token); starting a
 //! team with a role that runs without permission prompts needs the
 //! dangerous right, and so do giving a role to a session that runs without
@@ -21,7 +21,7 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::board::{Actor, BoardError, TaskDraft, TaskPatch};
+use super::board::{Actor, BoardError, Goal, GoalDraft, GoalPatch, TaskDraft, TaskPatch};
 use super::teams::{self, RoleOverride, Starter, Team, TeamFolder};
 use super::templates::{self, Template, TemplateError};
 use crate::claude::owned::{self, Caller, EFFORT_LEVELS, PERMISSION_MODES};
@@ -34,8 +34,6 @@ use crate::state::AppState;
 
 /// Templates carry charters: larger bodies than the default limit.
 pub const TEMPLATE_BODY_MAX: usize = 1024 * 1024;
-/// The longest brief for a team's lead.
-const BRIEF_MAX: usize = 20_000;
 
 /// The teams' routes, merged into the protected `/api` router (every one
 /// passes `auth::require_api_principal`, then its own guard).
@@ -90,6 +88,18 @@ pub fn router() -> axum::Router<AppState> {
                 .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
         )
         .route(
+            "/teams/{id}/goals",
+            get(list_goals)
+                .post(create_goal)
+                .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
+        )
+        .route(
+            "/teams/{id}/goals/{goal}",
+            get(get_goal)
+                .patch(patch_goal)
+                .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
+        )
+        .route(
             "/teams/{id}/messages",
             get(list_messages).post(post_message),
         )
@@ -116,6 +126,16 @@ fn board_error(e: BoardError) -> ApiError {
         BoardError::Denied(_) => ApiError::forbidden("denied", e.to_string()),
         BoardError::Invalid(_) => ApiError::unprocessable("invalid_task", e.to_string()),
         BoardError::Conflict(_) => ApiError::conflict("task_conflict", e.to_string()),
+        BoardError::NoGoal(_) => ApiError::not_found("goal_not_found", e.to_string()),
+    }
+}
+
+/// [`board_error`] for the goal routes.
+fn goal_error(e: BoardError) -> ApiError {
+    match &e {
+        BoardError::Invalid(_) => ApiError::unprocessable("invalid_goal", e.to_string()),
+        BoardError::Conflict(_) => ApiError::conflict("goal_conflict", e.to_string()),
+        _ => board_error(e),
     }
 }
 
@@ -841,8 +861,28 @@ pub async fn start_team(
     let brief = body
         .brief
         .as_deref()
-        .map(|b| super::board::clean(b, BRIEF_MAX))
+        .map(|b| super::board::clean(b, super::board::BRIEF_MAX))
         .filter(|b| !b.is_empty());
+    let starter = who(&state, &ctx);
+    // The brief is a goal of the board: the lead hears of it once, as of
+    // every goal, and the board's work is for it.
+    let brief_goal = match &brief {
+        Some(b) => {
+            let draft = GoalDraft {
+                title: super::board::title_of(b),
+                brief: b.clone(),
+                plan_ref: None,
+                status: None,
+            };
+            let actor = Actor::User(starter.clone());
+            let made = state
+                .teams
+                .boards
+                .mutate(&project, |board| board.create_goal(draft, &actor, now_ms()));
+            Some(made.map_err(goal_error)?)
+        }
+        None => None,
+    };
     let label = state.teams.new_label(&project);
     let team = Team {
         id: teams::new_team_id(),
@@ -858,10 +898,11 @@ pub async fn start_team(
         starter: Starter {
             desktop: ctx.is_desktop(),
             may_dangerous: ctx.may_dangerous(),
-            label: who(&state, &ctx),
+            label: starter,
         },
         roles: BTreeMap::new(),
         brief,
+        brief_goal: brief_goal.as_ref().map(|c| c.goal.id),
         extra: BTreeMap::new(),
     };
     let id = team.id.clone();
@@ -875,6 +916,7 @@ pub async fn start_team(
             "project": project,
             "template": team.template_id,
             "folders": team.folders.len(),
+            "goal": team.brief_goal,
         }),
     );
     note_device_action(
@@ -882,6 +924,9 @@ pub async fn start_team(
         &ctx,
         &format!("started a {} team on {}", team.template.name, team.label),
     );
+    if let Some(change) = brief_goal {
+        super::delegation::on_goal_change(&state, &id, change).await;
+    }
     super::delegation::publish_team(&state, &id).await;
     state.teams.nudge();
     let view = teams::view(&state, &team).await;
@@ -1208,10 +1253,12 @@ pub async fn take_role(
             &format!("gave the {role} role of {} to a session", team.label),
         );
         super::take::release_earlier(&st, &team, &role, &sid).await;
-        // It is told today's charter below.
+        // It is told today's charter below, and the lead of every open
+        // goal: its conversation heard of none.
         st.teams.update(&team.id, |t| {
             if let Some(s) = t.roles.get_mut(&role) {
                 s.charter_rev = Some(super::charter::CHARTER_REV);
+                s.goals_told.clear();
             }
         });
         // Its charter (it has none of its own), then its next task.
@@ -1219,6 +1266,10 @@ pub async fn take_role(
             if let Some(r) = now.role(&role) {
                 let intro = super::charter::taken(&super::launcher::charter(&now, r));
                 super::delegation::deliver(&st, &now, &role, &intro).await;
+                if r.lead {
+                    use super::launcher::Told;
+                    super::delegation::tell_goals(&st, &team.id, Told::NewConversation).await;
+                }
             }
         }
         st.teams.nudge();
@@ -1380,6 +1431,115 @@ pub async fn patch_task(
     if !change.kinds.is_empty() {
         super::delegation::on_change(&state, &id, change).await;
     }
+    Ok(Json(out))
+}
+
+// ─────────────────────────────── goals ───────────────────────────────
+
+/// `GET /api/teams/{id}/goals` → `{goals: [Goal]}`: the board's goals, the
+/// open ones oldest first, then the ended ones newest first.
+pub async fn list_goals(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let team = team_of(&state, &id)?;
+    let goals: Vec<Goal> = state.teams.boards.read(&team.project, |b| {
+        b.goals_in_order().into_iter().cloned().collect()
+    });
+    Ok(Json(json!({ "goals": goals })))
+}
+
+/// `GET /api/teams/{id}/goals/{goal}` → the goal.
+pub async fn get_goal(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, goal)): Path<(String, u64)>,
+) -> ApiResult<Json<Goal>> {
+    let team = team_of(&state, &id)?;
+    state
+        .teams
+        .boards
+        .read(&team.project, |b| b.goal(goal).cloned())
+        .map(Json)
+        .ok_or_else(|| board_error(BoardError::NoGoal(goal)))
+}
+
+/// `POST /api/teams/{id}/goals {title, brief?, planRef?, status?}` → `201`
+/// the goal; the lead hears of it (and starts for it) as of the brief.
+pub async fn create_goal(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Body(body): Body<Value>,
+) -> ApiResult<Response> {
+    let team = team_of(&state, &id)?;
+    super::mcp::strict_goal_status(&body)
+        .map_err(|m| ApiError::unprocessable("invalid_goal", m))?;
+    let draft: GoalDraft = serde_json::from_value(body)
+        .map_err(|e| ApiError::unprocessable("invalid_goal", e.to_string()))?;
+    let actor = Actor::User(who(&state, &ctx));
+    let change = state
+        .teams
+        .boards
+        .mutate(&team.project, |b| b.create_goal(draft, &actor, now_ms()))
+        .map_err(goal_error)?;
+    let goal = change.goal.clone();
+    audit(
+        &state,
+        &ctx,
+        "team.goal.create",
+        json!({ "team": id, "goal": goal.id }),
+    );
+    note_device_action(
+        &state,
+        &ctx,
+        &format!("added goal {} to the team on {}", goal.id, team.label),
+    );
+    super::delegation::on_goal_change(&state, &id, change).await;
+    Ok((StatusCode::CREATED, Json(goal)).into_response())
+}
+
+/// `PATCH /api/teams/{id}/goals/{goal} {title?, brief?, status?, planRef?,
+/// report?}` → the goal: edit it, set it active, close it (done, with a
+/// report) or cancel it (its open tasks with it).
+pub async fn patch_goal(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, goal)): Path<(String, u64)>,
+    Body(body): Body<Value>,
+) -> ApiResult<Json<Goal>> {
+    let team = team_of(&state, &id)?;
+    super::mcp::strict_goal_status(&body)
+        .map_err(|m| ApiError::unprocessable("invalid_goal", m))?;
+    let patch: GoalPatch = serde_json::from_value(body)
+        .map_err(|e| ApiError::unprocessable("invalid_goal", e.to_string()))?;
+    let actor = Actor::User(who(&state, &ctx));
+    let change = state
+        .teams
+        .boards
+        .mutate(&team.project, |b| {
+            b.update_goal(goal, patch, &actor, now_ms())
+        })
+        .map_err(goal_error)?;
+    let out = change.goal.clone();
+    audit(
+        &state,
+        &ctx,
+        "team.goal.update",
+        json!({
+            "team": id,
+            "goal": goal,
+            "status": out.status.as_str(),
+            "tasks": change.tasks.iter().map(|c| c.task.id).collect::<Vec<_>>(),
+        }),
+    );
+    note_device_action(
+        &state,
+        &ctx,
+        &format!("changed goal {goal} of the team on {}", team.label),
+    );
+    super::delegation::on_goal_change(&state, &id, change).await;
     Ok(Json(out))
 }
 

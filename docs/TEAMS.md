@@ -27,7 +27,8 @@ Everything marked **verified** was checked against Claude Code 2.1.319 on
 | Team | A template applied to a project folder (its **home folder**), the other folders the template names (*Several folders*), an account (a role may have its own: *An account per role*) and per-role overrides; a folder is in one team at a time | `<app data dir>/teams.json` (0600) |
 | Role | A template's role: charter, model, effort, permission mode, worktree, path globs, read-only, budget, autostart | inside the team (a snapshot of the template as started) |
 | Role session | The role's Claude Code session: an **owned** one Mother Claude launched, or a **foreign** live session that took the role | the usual session store; named `<project>/<role>` |
-| Board | The project's tasks: packets, claims, progress, results, history | `<app data dir>/boards/<hash of the folder>.json` (0600) |
+| Board | The project's tasks (packets, claims, progress, results, history) and the goals they are for | `<app data dir>/boards/<hash of the folder>.json` (0600) |
+| Goal | What the board's work is for: your brief for the team is the first (*Goals*) | on the board |
 | Thread | What the team's roles and you wrote to each other (*Team messages*) | `<app data dir>/threads/<team id>.json` (0600); it goes away with the team |
 
 Nothing is ever written in the project or in an account's config directory
@@ -140,8 +141,9 @@ by the flow, lead first and Merge last. A built-in opens read-only, with
 
 From the Teams page: a project, a template, where each of the template's
 other folders is (*Several folders*), an account (the project's by
-default), an optional **brief** (the lead's first message; without one it
-starts quietly) and per-role overrides (model, effort, permission mode,
+default), an optional **brief** (the board's first goal, which the lead's
+first message carries: *Goals*; without one it starts quietly) and per-role
+overrides (model, effort, permission mode,
 autostart, with a computer paired the **computer** a role runs on — the
 template's, this one, a paired computer, or any of an OS — and, under
 *Advanced*, the **account** it runs under: *An account per role*).
@@ -285,7 +287,8 @@ board change) goes over every running team:
 
 1. **Reconcile**: a role session whose process ended is marked stopped.
 2. **The lead** starts when it never ran and autostarts, when a board notice
-   waits for it, or when someone asked for it.
+   or a goal it has not heard of waits for it, or when someone asked for it.
+   A running lead is told of a goal it has not heard of (*Goals*).
 3. **A role with work and no live session** starts for its highest-priority
    todo task (or resumes for the task its stopped session held). Its model
    and effort come from `router::choose` (the role's default, the task's
@@ -313,7 +316,7 @@ the team's block of `SpawnOptions` and argv:
 | `--max-budget-usd <n>` | only when the account pays per token (the scheduler decides, with your billing setting on Teams › Capacity): the role's `budgetUsd`, else the cap for role sessions on Teams › Capacity ($5 unless you changed or switched it off) |
 | `--fallback-model <a,b>` | the routing policy's fallbacks for the chosen model's family (by default Opus → Sonnet, Fable → Opus), tried when the model is overloaded or unavailable; never the model it runs on (Claude Code refuses that) |
 | `--disallowed-tools Edit,Write,MultiEdit,NotebookEdit` | a read-only role |
-| `--allowedTools mcp__plugin_mother-claude_mc__task_create,…` | the eleven team tools by exact name, one comma-joined value (as the Agent SDK passes it): Mother Claude decides each call itself, so none raises a permission card. Never the server's name, which would allow its other tools too (the browser's) |
+| `--allowedTools mcp__plugin_mother-claude_mc__task_create,…` | the twelve team tools by exact name, one comma-joined value (as the Agent SDK passes it): Mother Claude decides each call itself, so none raises a permission card. Never the server's name, which would allow its other tools too (the browser's) |
 | `--model`, `--effort`, `--permission-mode` | from the router and the role, as for every owned session |
 | `initialize.hooks` | the guard's `PreToolUse` callback (below) |
 
@@ -321,8 +324,8 @@ The account environment is the role's account's (its own, else the
 team's: *An account per role*), exactly as for any owned launch
 (`accounts::AccountEnv`). The first message is the role's
 **assignment**: its task packet (claimed for it before the process starts),
-or the lead's brief and pending notices; then the team messages that waited
-for it. A stopped role resumes with `--resume <id>` in its worktree — a fork
+or, the lead's, the goals its conversation has not heard of and its pending
+notices; then the team messages that waited for it. A stopped role resumes with `--resume <id>` in its worktree — a fork
 (`--fork-session --session-id <new>`) when another process holds the
 transcript, the existing rule — and a task its old session held moves to the
 new one. A resumed conversation keeps the charter it started with, so when
@@ -346,10 +349,50 @@ A task carries its packet (title, goal, acceptance criteria, files,
 constraints, priority 0–3, class, role), progress notes, a blocked question,
 its result (summary, branch, changed files, whether the gate passed), its
 history, the model and effort it ran with and why, and how often it was sent
-back for a stronger model. Workers never write tasks (they ask the lead);
-only the lead and the user change a packet, a priority, a role or a model.
-Every change goes to the dashboard as a `teams` WebSocket frame
-(`{t:"teams", teamId, task}`; a team's whole view as `{t:"teams", team}`).
+back for a stronger model, and the goal it is for (`goalId`). Workers never
+write tasks (they ask the lead); only the lead and the user change a packet,
+a priority, a role, a goal or a model. Every change goes to the dashboard as
+a `teams` WebSocket frame (`{t:"teams", teamId, task}`, `{t:"teams", teamId,
+goal}`; a team's whole view as `{t:"teams", team}`).
+
+### Goals
+
+What the board's work is for. A goal has a title, a brief (what it is for
+and what done looks like), a status, where its plan is written in the
+repository (`planRef`: a path Mother Claude shows and never reads), a report
+and a history. The lead sets and changes goals with `team_goal`; you do from
+the team page or a phone (`/api/teams/{id}/goals`).
+
+| Status | Means | Who moves it there |
+|---|---|---|
+| `planning` | set; its plan is being written (the default) | the lead or the user; back to it to rework the plan |
+| `active` | its task packets are written, the work is under way | the lead or the user |
+| `done` | finished, with a report of what came of it; only once none of its tasks is open | the lead or the user |
+| `cancelled` | dropped; its tasks that had not ended are cancelled with it (their holders are told) | the lead or the user |
+
+* **Your brief is a goal.** A team started with a brief puts it on the
+  board, its first line the title, and keeps which goal it became
+  (`briefGoal`). A team started before goals gets its brief as a goal,
+  *active*, the first time this version runs it.
+* **The lead hears of each goal once per conversation**: the brief in its
+  first message (*[Mother Claude · team started] The user's brief for this
+  team, goal 1 on the board:*), a goal you add while it runs from the loop
+  (*[Mother Claude · goal] The user added goal 2 to the board: …*, queued
+  behind a turn that runs, held while it starts or a pause holds it), and a
+  goal you add while it is stopped starts it. The team keeps which goals
+  the lead's conversation heard of (`goalsTold` on its slot); a new
+  conversation, or a session that takes the role, hears of every open goal
+  (*[Mother Claude · goals] This conversation is new to the team: …*). Each
+  goal goes with its whole brief, up to 40,000 bytes in one message (past
+  that, by title: `team_goal {"id": n}` reads one), then what to do with it.
+  A goal the lead set itself is never told back; what you change on a goal
+  it heard of comes as a board notice.
+* **A task is for an open goal** of its board (`goalId`); one whose goal
+  ended opens again only with its goal, or for another. `task_list {goal}`
+  lists a goal's tasks, `team_status` the goals (the open ones, then the
+  last five that ended) with their tasks counted.
+* At most 50 goals are open at once and 200 are kept: beyond, the oldest
+  ended ones that no task names go first.
 
 ## Tools
 
@@ -369,12 +412,13 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 
 | Tool | Who | What |
 |---|---|---|
-| `task_create` | lead | write a packet for one role |
+| `task_create` | lead | write a packet for one role, for a goal (`goalId`) |
 | `task_list`, `task_get` | everyone | the board, one task |
 | `task_claim` | a worker, its own role's task | rarely needed: handed tasks are claimed |
-| `task_update` | the holder (notes, `in_progress`, blocked, give back); the lead (also priority, role, packet, accept, send back with `escalate`, cancel) | |
+| `task_update` | the holder (notes, `in_progress`, blocked, give back); the lead (also priority, role, packet, goal, accept, send back with `escalate`, cancel) | |
 | `task_done` | the holder (or the lead) | summary, branch, changed files; outcome `failed` |
-| `team_roles`, `team_status` | everyone | who is on the team (session names), states, the queue |
+| `team_roles`, `team_status` | everyone | who is on the team (session names), states, the queue, the goals |
+| `team_goal` | lead | set a goal, read one with its tasks, or change one: active, done with a report, cancelled (*Goals*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
 | `team_send` | everyone (`to: "all"`: the lead) | write to another role, to the lead or to every role (*Team messages*) |
 | `session_summary` | lead, read-only | what a role's session is doing: activity, task, last prompt and message, cost |
@@ -393,7 +437,7 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 * **Mother Claude tells the sessions what changed on the board**, in short
   messages that start with `[Mother Claude · board]`: the lead hears about a
   task ready for review, done, failed or blocked, and about the user's own
-  changes; a worker hears when its task is cancelled, given to another role,
+  changes to tasks and goals; a worker hears when its task is cancelled, given to another role,
   unblocked or annotated. To an owned session through the owned-session
   message path (queued behind a running turn); to a foreign one through the
   hooks relay (at most 8,000 bytes). A lead that is not running keeps its
@@ -418,8 +462,9 @@ runs the session.
 Mother Claude never starts or stops it. It must work in the role's folder or
 inside it and have the Mother Claude plugin active (`409 hooks_inactive`
 says how to turn it on); one that runs without permission prompts needs the
-dangerous right. It gets the charter and its tasks through the relay, and
-the guard applies to it. *Release role* gives the role back (its tasks
+dangerous right. It gets the charter and its tasks through the relay (the
+lead, every open goal too: its conversation heard of none), and the guard
+applies to it. *Release role* gives the role back (its tasks
 return to the board).
 
 Either kind claims the role as a *Start* does, so a role is never given to
@@ -436,7 +481,8 @@ model and effort (the router's choice), its permission mode, its paths.
 Its first message says that it holds the role now and carries the whole
 charter (`[Mother Claude · role]`: a resumed conversation may keep the
 system prompt it began with), then what any start of the role brings (the
-lead's brief, the messages that waited for the role). From then on it is the
+lead, every open goal: its conversation heard of none; the messages that
+waited for the role). From then on it is the
 role's session: the team starts, stops and resumes it, and its card has
 *Stop*, not *Release role*. The team page asks before it sends this.
 
@@ -870,6 +916,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; starting or resuming a team with a role without permission prompts needs the dangerous right |
 | `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right |
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts and cancels |
+| `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`) | any authenticated caller, as the tasks: a phone sets, edits, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found` |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
 | `GET /api/teams/events` | any authenticated caller |

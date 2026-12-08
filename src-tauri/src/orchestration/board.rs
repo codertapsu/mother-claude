@@ -14,6 +14,13 @@
 //! * a **worker** (a role session) claims a task of its own role, reports
 //!   progress on the task it holds, marks it blocked, and finishes it —
 //!   into `review` when the template reviews, else `done` — or fails it.
+//!
+//! **Goals** (docs/TEAMS.md "Goals") are what a set of tasks is for: the
+//! team's brief is its first, the lead and the user set more, and a task
+//! names its goal (`goalId`). A goal is done once its tasks have ended and
+//! its report says what came of it; cancelled, its open tasks are cancelled
+//! with it; no task is written into, moved into or opened again in a goal
+//! that ended.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -37,6 +44,18 @@ const ITEMS_MAX: usize = 50;
 const FILES_MAX: usize = 500;
 const NOTE_MAX: usize = 2000;
 const SUMMARY_MAX: usize = 8000;
+/// The longest brief of a goal (the team's brief is its first).
+pub const BRIEF_MAX: usize = 20_000;
+/// Goals kept per board; beyond it the oldest ended ones that no task names
+/// go first.
+pub const MAX_GOALS: usize = 200;
+/// Goals open at once on a board: a lead that sets goals in a loop stops
+/// there.
+pub const MAX_OPEN_GOALS: usize = 50;
+/// The longest title a goal made from a brief gets (its first line).
+const GOAL_TITLE_FROM_BRIEF: usize = 120;
+const REPORT_MAX: usize = 8000;
+const PLAN_REF_MAX: usize = 500;
 
 /// Where a task is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -100,6 +119,47 @@ impl TaskStatus {
         Self::Failed,
         Self::Cancelled,
     ];
+}
+
+/// Where a goal is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalStatus {
+    /// Its tasks are written and under way.
+    Active,
+    /// Its tasks have ended, and its report says what came of it.
+    Done,
+    Cancelled,
+    /// Being planned: the lead writes its tasks. (An unknown status read
+    /// from a newer version's board reads as this.)
+    #[default]
+    #[serde(other)]
+    Planning,
+}
+
+impl GoalStatus {
+    pub fn ended(self) -> bool {
+        matches!(self, Self::Done | Self::Cancelled)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Planning => "planning",
+            Self::Active => "active",
+            Self::Done => "done",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "planning" => Self::Planning,
+            "active" => Self::Active,
+            "done" => Self::Done,
+            "cancelled" => Self::Cancelled,
+            _ => return None,
+        })
+    }
 }
 
 /// A progress note.
@@ -193,6 +253,10 @@ pub struct Task {
     /// A task class (`router::TaskClass`, camelCase).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
+    /// The goal it is for ([`Board::goals`]; `goal` above is its packet's
+    /// own text).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal_id: Option<u64>,
     /// 0 (highest) … 3.
     pub priority: u8,
     pub status: TaskStatus,
@@ -237,18 +301,29 @@ pub struct Task {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// Add a line to a history, keeping the newest [`MAX_HISTORY`].
+fn log_to(
+    history: &mut Vec<HistoryEntry>,
+    at: i64,
+    by: &str,
+    action: &str,
+    detail: Option<String>,
+) {
+    history.push(HistoryEntry {
+        at,
+        by: by.to_string(),
+        action: action.to_string(),
+        detail,
+    });
+    if history.len() > MAX_HISTORY {
+        let excess = history.len() - MAX_HISTORY;
+        history.drain(..excess);
+    }
+}
+
 impl Task {
     fn log(&mut self, at: i64, by: &str, action: &str, detail: Option<String>) {
-        self.history.push(HistoryEntry {
-            at,
-            by: by.to_string(),
-            action: action.to_string(),
-            detail,
-        });
-        if self.history.len() > MAX_HISTORY {
-            let excess = self.history.len() - MAX_HISTORY;
-            self.history.drain(..excess);
-        }
+        log_to(&mut self.history, at, by, action, detail);
         self.updated_at = at;
     }
 
@@ -261,6 +336,7 @@ impl Task {
             status: self.status,
             priority: self.priority,
             class: self.class.clone(),
+            goal_id: self.goal_id,
             claimed_by: self.claimed_by.clone(),
             blocked: self.blocked.clone(),
             escalations: self.escalations,
@@ -282,11 +358,100 @@ pub struct TaskRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub claimed_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
     pub escalations: u8,
     pub updated_at: i64,
+}
+
+/// A goal: what a set of tasks is for. The team's brief is its first; the
+/// lead and the user set more.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Goal {
+    pub id: u64,
+    pub title: String,
+    /// What it is for, and what done looks like.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub brief: String,
+    pub status: GoalStatus,
+    /// Where its plan is written: a path in the repository, which Mother
+    /// Claude shows and never reads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan_ref: Option<String>,
+    /// What came of it: a goal is done with one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub report: Option<String>,
+    pub created_by: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<HistoryEntry>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Goal {
+    /// A user set it (the dashboard, a phone, a team's start), not a
+    /// session or Mother Claude.
+    pub fn by_user(&self) -> bool {
+        self.created_by.starts_with("user (")
+    }
+
+    fn log(&mut self, at: i64, by: &str, action: &str, detail: Option<String>) {
+        log_to(&mut self.history, at, by, action, detail);
+        self.updated_at = at;
+    }
+}
+
+/// A goal in a list (`team_status`), its tasks counted.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalRow {
+    pub id: u64,
+    pub title: String,
+    pub status: GoalStatus,
+    /// Its tasks: all of them, the ones that have not ended, the done ones.
+    pub tasks: usize,
+    pub open: usize,
+    pub done: usize,
+}
+
+/// The title of a goal made from a brief: its first line that says
+/// something, cut short.
+pub fn title_of(brief: &str) -> String {
+    let line = brief
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or_default();
+    let title = clean(line, GOAL_TITLE_FROM_BRIEF);
+    if line.chars().count() > GOAL_TITLE_FROM_BRIEF {
+        format!("{}…", title.trim_end())
+    } else {
+        title
+    }
+}
+
+/// A plan's place as a goal keeps it: one line, at most [`PLAN_REF_MAX`]
+/// characters; empty: none.
+fn plan_ref(raw: &str) -> Result<Option<String>, BoardError> {
+    let p = clean(raw, PLAN_REF_MAX);
+    if p.contains(['\n', '\t']) {
+        return Err(BoardError::Invalid(
+            "planRef is where the plan is written in the repository: a path, on one line.".into(),
+        ));
+    }
+    Ok((!p.is_empty()).then_some(p))
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// A project's board.
@@ -296,6 +461,11 @@ pub struct Board {
     pub project: String,
     pub next_id: u64,
     pub tasks: Vec<Task>,
+    /// What the tasks are for ([`Task::goal_id`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub goals: Vec<Goal>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub next_goal_id: u64,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -343,6 +513,8 @@ impl Actor {
 pub enum BoardError {
     #[error("No task {0} on this board.")]
     NotFound(u64),
+    #[error("No goal {0} on this board.")]
+    NoGoal(u64),
     #[error("{0}")]
     Denied(String),
     #[error("{0}")]
@@ -354,7 +526,7 @@ pub enum BoardError {
 impl BoardError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::NotFound(_) => "not_found",
+            Self::NotFound(_) | Self::NoGoal(_) => "not_found",
             Self::Denied(_) => "denied",
             Self::Invalid(_) => "invalid_arguments",
             Self::Conflict(_) => "conflict",
@@ -406,6 +578,37 @@ impl Change {
     }
 }
 
+/// What happened to a goal (one operation can do several things).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GoalChangeKind {
+    Created,
+    /// Its title, brief or plan changed.
+    Edited,
+    /// Its report changed.
+    Reported,
+    /// Its status changed ([`GoalChange::before`] → its status now).
+    Status,
+}
+
+/// A goal after an operation, and what the operation did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GoalChange {
+    pub goal: Goal,
+    pub kinds: Vec<GoalChangeKind>,
+    pub actor: Actor,
+    /// Its status before.
+    pub before: GoalStatus,
+    /// What it did to tasks: a cancelled goal's open tasks are cancelled.
+    pub tasks: Vec<Change>,
+}
+
+impl GoalChange {
+    pub fn is(&self, k: GoalChangeKind) -> bool {
+        self.kinds.contains(&k)
+    }
+}
+
 /// Text as the board keeps it: control characters out (line breaks and
 /// tabs stay), trimmed, at most `max` characters.
 pub fn clean(s: &str, max: usize) -> String {
@@ -443,6 +646,8 @@ pub struct TaskDraft {
     pub constraints: Vec<String>,
     /// The user's model choice for it.
     pub model: Option<ModelChoice>,
+    /// The goal it is for (an open one of this board).
+    pub goal_id: Option<u64>,
 }
 
 /// A draft without a class gets one from the scheduler's classifier (its
@@ -484,6 +689,31 @@ pub struct TaskPatch {
     /// The user's model choice (`{"model": null}`-like clearing is not
     /// offered: set another).
     pub model: Option<ModelChoice>,
+    /// Another goal for it (an open one); 0 takes it out of its goal.
+    pub goal_id: Option<u64>,
+}
+
+/// A new goal.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GoalDraft {
+    pub title: String,
+    pub brief: String,
+    pub plan_ref: Option<String>,
+    /// `planning` (the default) or `active`.
+    pub status: Option<GoalStatus>,
+}
+
+/// A change to a goal. Absent fields are left alone; an empty `planRef` or
+/// `report` takes it away.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GoalPatch {
+    pub title: Option<String>,
+    pub brief: Option<String>,
+    pub status: Option<GoalStatus>,
+    pub plan_ref: Option<String>,
+    pub report: Option<String>,
 }
 
 /// How a worker finished.
@@ -585,6 +815,10 @@ impl Board {
         if priority > 3 {
             return Err(BoardError::Invalid("Priority is 0 (highest) to 3.".into()));
         }
+        let goal_id = draft.goal_id.filter(|g| *g > 0);
+        if let Some(g) = goal_id {
+            self.open_goal(g)?;
+        }
         let id = self.next_id.max(1);
         self.next_id = id + 1;
         let by = actor.label();
@@ -595,6 +829,7 @@ impl Board {
             acceptance: clean_list(&draft.acceptance, ITEMS_MAX, ITEM_MAX),
             role: role.map(str::to_string),
             class: draft.class,
+            goal_id,
             priority,
             status: TaskStatus::Todo,
             files: clean_list(&draft.files, FILES_MAX, ITEM_MAX),
@@ -756,6 +991,24 @@ impl Board {
         now: i64,
     ) -> Result<Change, BoardError> {
         let manages = actor.manages();
+        // Its goal after this, checked before anything changes: a task moves
+        // only into a goal that is open, and opens again only in one.
+        let goal_refused = match (patch.goal_id, self.get(id)) {
+            (Some(g), _) if g > 0 => self.open_goal(g).err(),
+            (None, Some(t)) if t.status.ended() && patch.status.is_some_and(|s| !s.ended()) => t
+                .goal_id
+                .and_then(|g| self.goal(g))
+                .filter(|g| g.status.ended())
+                .map(|g| {
+                    BoardError::Conflict(format!(
+                        "Task {id} is for goal {}, which is {}: open the goal again first, or \
+                         give the task another goal (goalId).",
+                        g.id,
+                        g.status.as_str()
+                    ))
+                }),
+            _ => None,
+        };
         let task = self.get_mut(id)?;
         let before = task.status;
         let held_by = task.claimed_by.clone();
@@ -777,12 +1030,17 @@ impl Board {
             || patch.constraints.is_some()
             || patch.class.is_some()
             || patch.model.is_some()
+            || patch.goal_id.is_some()
             || patch.escalate;
         if managed && !manages {
             return Err(BoardError::Denied(
-                "Only the lead or the user changes a task's packet, priority, role or model."
+                "Only the lead or the user changes a task's packet, priority, role, goal or \
+                 model."
                     .into(),
             ));
+        }
+        if let Some(e) = goal_refused {
+            return Err(e);
         }
         if let Some(p) = patch.priority {
             if p > 3 {
@@ -823,6 +1081,19 @@ impl Board {
             }
             task.class = Some(c.clone());
             kinds.push(ChangeKind::Edited);
+        }
+        if let Some(g) = patch.goal_id {
+            let g = (g > 0).then_some(g);
+            if g != task.goal_id {
+                task.log(
+                    now,
+                    &by,
+                    "goal",
+                    Some(g.map_or_else(|| "none".to_string(), |g| format!("goal {g}"))),
+                );
+                task.goal_id = g;
+                kinds.push(ChangeKind::Edited);
+            }
         }
         let mut edited = false;
         if let Some(t) = &patch.title {
@@ -1079,6 +1350,316 @@ impl Board {
             });
         }
         out
+    }
+
+    pub fn goal(&self, id: u64) -> Option<&Goal> {
+        self.goals.iter().find(|g| g.id == id)
+    }
+
+    fn goal_mut(&mut self, id: u64) -> Result<&mut Goal, BoardError> {
+        self.goals
+            .iter_mut()
+            .find(|g| g.id == id)
+            .ok_or(BoardError::NoGoal(id))
+    }
+
+    /// The goals that have not ended, oldest first.
+    pub fn open_goals(&self) -> impl Iterator<Item = &Goal> {
+        self.goals.iter().filter(|g| !g.status.ended())
+    }
+
+    /// Goal `id` when a task may be for it: on this board and open.
+    fn open_goal(&self, id: u64) -> Result<&Goal, BoardError> {
+        match self.goal(id) {
+            Some(g) if g.status.ended() => Err(BoardError::Conflict(format!(
+                "Goal {id} is {}: open it again first, or name another goal.",
+                g.status.as_str()
+            ))),
+            Some(g) => Ok(g),
+            None => {
+                let open: Vec<String> = self.open_goals().map(|g| g.id.to_string()).collect();
+                Err(BoardError::Invalid(if open.is_empty() {
+                    format!("No goal {id} on this board, and no goal is open (team_goal sets one).")
+                } else {
+                    format!(
+                        "No goal {id} on this board (open goals: {}).",
+                        open.join(", ")
+                    )
+                }))
+            }
+        }
+    }
+
+    /// Every goal: the open ones oldest first, then the ended ones newest
+    /// first.
+    pub fn goals_in_order(&self) -> Vec<&Goal> {
+        let mut goals: Vec<&Goal> = self.goals.iter().collect();
+        goals.sort_by_key(|g| {
+            let ended = g.status.ended();
+            (ended, if ended { u64::MAX - g.id } else { g.id })
+        });
+        goals
+    }
+
+    /// [`Self::goals_in_order`], each with its tasks counted.
+    pub fn goal_rows(&self) -> Vec<GoalRow> {
+        self.goals_in_order()
+            .into_iter()
+            .map(|g| {
+                let of = || self.tasks.iter().filter(|t| t.goal_id == Some(g.id));
+                GoalRow {
+                    id: g.id,
+                    title: g.title.clone(),
+                    status: g.status,
+                    tasks: of().count(),
+                    open: of().filter(|t| !t.status.ended()).count(),
+                    done: of().filter(|t| t.status == TaskStatus::Done).count(),
+                }
+            })
+            .collect()
+    }
+
+    /// Set a goal: the lead or the user (Mother Claude for a team's brief).
+    /// It starts in planning unless the draft says active.
+    pub fn create_goal(
+        &mut self,
+        draft: GoalDraft,
+        actor: &Actor,
+        now: i64,
+    ) -> Result<GoalChange, BoardError> {
+        if !actor.manages() && *actor != Actor::System {
+            return Err(BoardError::Denied(
+                "Only the lead (or the user) sets goals; write to the lead instead (team_send, \
+                 to: \"lead\")."
+                    .into(),
+            ));
+        }
+        let title = clean(&draft.title, TITLE_MAX);
+        if title.is_empty() {
+            return Err(BoardError::Invalid("A goal needs a title.".into()));
+        }
+        let status = match draft.status {
+            None | Some(GoalStatus::Planning) => GoalStatus::Planning,
+            Some(GoalStatus::Active) => GoalStatus::Active,
+            Some(_) => {
+                return Err(BoardError::Invalid(
+                    "A new goal is planning or active.".into(),
+                ))
+            }
+        };
+        let plan_ref = plan_ref(draft.plan_ref.as_deref().unwrap_or_default())?;
+        self.room_for_a_goal()?;
+        // Past every goal kept, should the counter have been lost.
+        let id = self
+            .goals
+            .iter()
+            .map(|g| g.id + 1)
+            .fold(self.next_goal_id.max(1), u64::max);
+        self.next_goal_id = id + 1;
+        let by = actor.label();
+        let mut goal = Goal {
+            id,
+            title,
+            brief: clean(&draft.brief, BRIEF_MAX),
+            status,
+            plan_ref,
+            created_by: by.clone(),
+            created_at: now,
+            updated_at: now,
+            ..Default::default()
+        };
+        goal.log(
+            now,
+            &by,
+            "created",
+            (status != GoalStatus::Planning).then(|| status.as_str().to_string()),
+        );
+        self.goals.push(goal.clone());
+        self.prune_goals();
+        Ok(GoalChange {
+            goal,
+            kinds: vec![GoalChangeKind::Created],
+            actor: actor.clone(),
+            before: GoalStatus::Planning,
+            tasks: Vec::new(),
+        })
+    }
+
+    /// Change a goal: the lead or the user (Mother Claude for a team's
+    /// brief). Done needs a report and no task of the goal that has not
+    /// ended; cancelled cancels those tasks; an ended goal opens again as
+    /// planning or active. Everything is checked before anything changes.
+    pub fn update_goal(
+        &mut self,
+        id: u64,
+        patch: GoalPatch,
+        actor: &Actor,
+        now: i64,
+    ) -> Result<GoalChange, BoardError> {
+        if !actor.manages() && *actor != Actor::System {
+            return Err(BoardError::Denied(
+                "Only the lead (or the user) changes a goal; write to the lead instead \
+                 (team_send, to: \"lead\")."
+                    .into(),
+            ));
+        }
+        let goal = self.goal(id).ok_or(BoardError::NoGoal(id))?;
+        let before = goal.status;
+        let title = match &patch.title {
+            Some(t) => {
+                let t = clean(t, TITLE_MAX);
+                if t.is_empty() {
+                    return Err(BoardError::Invalid("A goal needs a title.".into()));
+                }
+                Some(t)
+            }
+            None => None,
+        };
+        let plan = match &patch.plan_ref {
+            Some(p) => Some(plan_ref(p)?),
+            None => None,
+        };
+        let report = patch.report.as_deref().map(|r| clean(r, REPORT_MAX));
+        let to = patch.status.filter(|s| *s != before);
+        let open_tasks: Vec<u64> = self
+            .tasks
+            .iter()
+            .filter(|t| t.goal_id == Some(id) && !t.status.ended())
+            .map(|t| t.id)
+            .collect();
+        if let Some(to) = to {
+            if before.ended() && to.ended() {
+                return Err(BoardError::Conflict(format!(
+                    "Goal {id} is {}: open it again first (status planning or active).",
+                    before.as_str()
+                )));
+            }
+            if before.ended() {
+                self.room_for_a_goal()?;
+            }
+            if to == GoalStatus::Done {
+                if !open_tasks.is_empty() {
+                    let ids: Vec<String> = open_tasks.iter().map(u64::to_string).collect();
+                    return Err(BoardError::Conflict(format!(
+                        "Goal {id} has tasks that have not ended ({}): finish or cancel them \
+                         first.",
+                        ids.join(", ")
+                    )));
+                }
+                let reported = match &report {
+                    Some(r) => !r.is_empty(),
+                    None => goal.report.as_deref().is_some_and(|r| !r.is_empty()),
+                };
+                if !reported {
+                    return Err(BoardError::Invalid(
+                        "A goal is done with its report: say what came of it (report).".into(),
+                    ));
+                }
+            }
+        }
+        let by = actor.label();
+        let mut tasks = Vec::new();
+        if to == Some(GoalStatus::Cancelled) {
+            for tid in &open_tasks {
+                let task = self.get_mut(*tid)?;
+                let from = task.status;
+                let held_by = task.claimed_by.take();
+                task.status = TaskStatus::Cancelled;
+                task.ended_at = Some(now);
+                task.log(
+                    now,
+                    &by,
+                    "status",
+                    Some(format!(
+                        "{} → cancelled (goal {id} was cancelled)",
+                        from.as_str()
+                    )),
+                );
+                tasks.push(Change {
+                    task: task.clone(),
+                    kinds: vec![ChangeKind::Cancelled],
+                    actor: actor.clone(),
+                    before: from,
+                    held_by,
+                });
+            }
+        }
+        let goal = self.goal_mut(id)?;
+        let mut kinds = Vec::new();
+        let mut edited = false;
+        if let Some(t) = title.filter(|t| *t != goal.title) {
+            goal.title = t;
+            edited = true;
+        }
+        if let Some(b) = patch.brief.as_deref().map(|b| clean(b, BRIEF_MAX)) {
+            if b != goal.brief {
+                goal.brief = b;
+                edited = true;
+            }
+        }
+        if let Some(p) = plan.filter(|p| *p != goal.plan_ref) {
+            goal.plan_ref = p;
+            edited = true;
+        }
+        if edited {
+            goal.log(now, &by, "edited", None);
+            kinds.push(GoalChangeKind::Edited);
+        }
+        if let Some(r) = report.map(|r| (!r.is_empty()).then_some(r)) {
+            if r != goal.report {
+                goal.report = r;
+                goal.log(now, &by, "report", None);
+                kinds.push(GoalChangeKind::Reported);
+            }
+        }
+        if let Some(to) = to {
+            goal.status = to;
+            goal.ended_at = to.ended().then_some(now);
+            goal.log(
+                now,
+                &by,
+                "status",
+                Some(format!("{} → {}", before.as_str(), to.as_str())),
+            );
+            kinds.push(GoalChangeKind::Status);
+        }
+        Ok(GoalChange {
+            goal: goal.clone(),
+            kinds,
+            actor: actor.clone(),
+            before,
+            tasks,
+        })
+    }
+
+    /// Whether one more goal may be open.
+    fn room_for_a_goal(&self) -> Result<(), BoardError> {
+        if self.open_goals().count() >= MAX_OPEN_GOALS {
+            return Err(BoardError::Conflict(format!(
+                "This board has {MAX_OPEN_GOALS} goals open: close or cancel one first."
+            )));
+        }
+        Ok(())
+    }
+
+    /// Keep the goals bounded: beyond [`MAX_GOALS`], the oldest ended ones
+    /// that no task names go first.
+    fn prune_goals(&mut self) {
+        if self.goals.len() <= MAX_GOALS {
+            return;
+        }
+        let named: std::collections::HashSet<u64> =
+            self.tasks.iter().filter_map(|t| t.goal_id).collect();
+        let mut ended: Vec<(i64, u64)> = self
+            .goals
+            .iter()
+            .filter(|g| g.status.ended() && !named.contains(&g.id))
+            .map(|g| (g.ended_at.unwrap_or(g.updated_at), g.id))
+            .collect();
+        ended.sort();
+        let excess = self.goals.len() - MAX_GOALS;
+        let drop: Vec<u64> = ended.into_iter().take(excess).map(|(_, id)| id).collect();
+        self.goals.retain(|g| !drop.contains(&g.id));
     }
 
     /// Keep the board bounded: drop the oldest ended tasks beyond
@@ -1585,6 +2166,264 @@ mod tests {
             .code(),
             "invalid_arguments"
         );
+    }
+
+    fn user() -> Actor {
+        Actor::User("desktop".into())
+    }
+
+    fn set(title: &str) -> GoalDraft {
+        GoalDraft {
+            title: title.into(),
+            ..Default::default()
+        }
+    }
+
+    fn to(status: GoalStatus) -> GoalPatch {
+        GoalPatch {
+            status: Some(status),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn goals_are_set_closed_with_a_report_and_cancelled_with_their_tasks() {
+        let mut b = Board::new("/p");
+        // The lead, the user and Mother Claude set goals; a worker does not.
+        let w = worker("w1", "frontend");
+        assert_eq!(b.create_goal(set("x"), &w, 1).unwrap_err().code(), "denied");
+        assert_eq!(
+            b.create_goal(set("  "), &lead(), 1).unwrap_err().code(),
+            "invalid_arguments"
+        );
+        let ended = GoalDraft {
+            status: Some(GoalStatus::Done),
+            ..set("x")
+        };
+        assert_eq!(
+            b.create_goal(ended, &lead(), 1).unwrap_err().code(),
+            "invalid_arguments"
+        );
+        let two_lines = GoalDraft {
+            plan_ref: Some("docs/a.md\ndocs/b.md".into()),
+            ..set("x")
+        };
+        assert_eq!(
+            b.create_goal(two_lines, &lead(), 1).unwrap_err().code(),
+            "invalid_arguments"
+        );
+        let login = GoalDraft {
+            brief: "Sign in and out.".into(),
+            plan_ref: Some("docs/plans/login.md".into()),
+            ..set("Login")
+        };
+        let c = b.create_goal(login, &user(), 1).unwrap();
+        assert_eq!(c.goal.id, 1);
+        assert_eq!(c.goal.status, GoalStatus::Planning);
+        assert_eq!(c.goal.created_by, "user (desktop)");
+        assert_eq!(c.goal.plan_ref.as_deref(), Some("docs/plans/login.md"));
+        assert!(c.goal.by_user() && c.is(GoalChangeKind::Created));
+        let docs = GoalDraft {
+            status: Some(GoalStatus::Active),
+            ..set("Docs")
+        };
+        let c = b.create_goal(docs, &lead(), 2).unwrap();
+        assert_eq!((c.goal.id, c.goal.status), (2, GoalStatus::Active));
+        assert!(!c.goal.by_user());
+
+        // A task is for an open goal of the board.
+        let for_goal = |id: u64, title: &str| TaskDraft {
+            goal_id: Some(id),
+            ..draft(title, "frontend")
+        };
+        let t = b.create(for_goal(1, "Form"), &lead(), &roles(), 3).unwrap();
+        let tid = t.task.id;
+        assert_eq!(t.task.goal_id, Some(1));
+        assert_eq!(t.task.row().goal_id, Some(1));
+        let e = b
+            .create(for_goal(9, "x"), &lead(), &roles(), 3)
+            .unwrap_err();
+        assert_eq!(e.to_string(), "No goal 9 on this board (open goals: 1, 2).");
+        let rows = b.goal_rows();
+        assert_eq!((rows[0].id, rows[0].tasks, rows[0].open), (1, 1, 1));
+
+        // Done: once its tasks ended, and with a report.
+        let done = |report: Option<&str>| GoalPatch {
+            report: report.map(str::to_string),
+            ..to(GoalStatus::Done)
+        };
+        let e = b.update_goal(1, done(Some("ok")), &lead(), 4).unwrap_err();
+        assert_eq!(e.code(), "conflict");
+        assert!(
+            e.to_string().contains("tasks that have not ended (1)"),
+            "{e}"
+        );
+        let e = b.update_goal(2, done(None), &lead(), 4).unwrap_err();
+        assert_eq!(e.code(), "invalid_arguments");
+        let c = b
+            .update_goal(2, done(Some("Written.")), &lead(), 5)
+            .unwrap();
+        assert!(c.is(GoalChangeKind::Status) && c.is(GoalChangeKind::Reported));
+        assert_eq!((c.before, c.goal.ended_at), (GoalStatus::Active, Some(5)));
+        // An ended goal takes no task and ends no other way.
+        let e = b
+            .create(for_goal(2, "x"), &lead(), &roles(), 6)
+            .unwrap_err();
+        assert_eq!(e.code(), "conflict");
+        let e = b
+            .update_goal(2, to(GoalStatus::Cancelled), &lead(), 6)
+            .unwrap_err();
+        assert_eq!(e.code(), "conflict");
+        let rename = GoalPatch {
+            title: Some("y".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            b.update_goal(1, rename, &w, 6).unwrap_err().code(),
+            "denied"
+        );
+        assert_eq!(
+            b.update_goal(7, to(GoalStatus::Active), &lead(), 6)
+                .unwrap_err()
+                .code(),
+            "not_found"
+        );
+
+        // Cancelled: its open tasks with it, their holders named.
+        b.assign(tid, "w1", 6).unwrap();
+        let c = b
+            .update_goal(1, to(GoalStatus::Cancelled), &user(), 7)
+            .unwrap();
+        assert_eq!(c.tasks.len(), 1);
+        assert_eq!(c.tasks[0].task.status, TaskStatus::Cancelled);
+        assert_eq!(c.tasks[0].held_by.as_deref(), Some("w1"));
+        assert_eq!(b.get(tid).unwrap().claimed_by, None);
+        // Its task opens again only with its goal, or for another one.
+        let again = TaskPatch {
+            status: Some(TaskStatus::Todo),
+            ..Default::default()
+        };
+        let e = b
+            .update(tid, again.clone(), &lead(), &roles(), 8)
+            .unwrap_err();
+        assert!(e.to_string().contains("open the goal again first"), "{e}");
+        let c = b
+            .update_goal(1, to(GoalStatus::Active), &lead(), 9)
+            .unwrap();
+        assert_eq!((c.before, c.goal.ended_at), (GoalStatus::Cancelled, None));
+        b.update(tid, again, &lead(), &roles(), 10).unwrap();
+        // A manager moves a task to another open goal, or out of every one.
+        let moved = |g: u64| TaskPatch {
+            goal_id: Some(g),
+            ..Default::default()
+        };
+        assert_eq!(
+            b.update(tid, moved(2), &lead(), &roles(), 11)
+                .unwrap_err()
+                .code(),
+            "conflict"
+        );
+        assert_eq!(
+            b.update(tid, moved(1), &w, &roles(), 11)
+                .unwrap_err()
+                .code(),
+            "denied"
+        );
+        let c = b.update(tid, moved(0), &user(), &roles(), 11).unwrap();
+        assert_eq!(c.task.goal_id, None);
+    }
+
+    #[test]
+    fn a_board_without_goals_is_written_as_before_and_goals_stay_bounded() {
+        // A board from before goals is written back without their keys.
+        let mut b = Board::new("/p");
+        b.create(draft("A", "frontend"), &lead(), &roles(), 1)
+            .unwrap();
+        let v = serde_json::to_value(&b).unwrap();
+        assert!(
+            v.get("goals").is_none() && v.get("nextGoalId").is_none(),
+            "{v}"
+        );
+        assert!(v["tasks"][0].get("goalId").is_none(), "{v}");
+        // A newer version's status reads as planning, never as an end.
+        let read: Goal = serde_json::from_value(serde_json::json!({
+            "id": 4, "title": "x", "status": "parked", "createdBy": "lead (lead)",
+            "createdAt": 1, "updatedAt": 1, "sparkle": true
+        }))
+        .unwrap();
+        assert_eq!(read.status, GoalStatus::Planning);
+        assert_eq!(read.extra["sparkle"], true);
+        // A brief's title is its first line that says something.
+        assert_eq!(
+            title_of("\n  Build the login page.\n\nWith a link."),
+            "Build the login page."
+        );
+        let long = "word ".repeat(40);
+        let title = title_of(&long);
+        assert!(
+            title.ends_with('…') && title.chars().count() <= 121,
+            "{title}"
+        );
+        // At most so many goals open at once…
+        for i in 0..MAX_OPEN_GOALS {
+            b.create_goal(set(&format!("g{i}")), &lead(), 2).unwrap();
+        }
+        assert_eq!(
+            b.create_goal(set("one more"), &lead(), 3)
+                .unwrap_err()
+                .code(),
+            "conflict"
+        );
+        let report = GoalPatch {
+            report: Some("Done.".into()),
+            ..to(GoalStatus::Done)
+        };
+        b.update_goal(1, report.clone(), &lead(), 3).unwrap();
+        b.create_goal(set("in its place"), &lead(), 3).unwrap();
+        assert_eq!(
+            b.update_goal(1, to(GoalStatus::Planning), &lead(), 4)
+                .unwrap_err()
+                .code(),
+            "conflict",
+            "opened again past the limit"
+        );
+        // …and so many kept: the oldest ended ones go first, never one a
+        // task names.
+        b.create(
+            TaskDraft {
+                goal_id: Some(2),
+                ..draft("B", "frontend")
+            },
+            &lead(),
+            &roles(),
+            4,
+        )
+        .unwrap();
+        let cancel = |b: &mut Board, id: u64, at: i64| {
+            b.update_goal(id, to(GoalStatus::Cancelled), &lead(), at)
+                .unwrap();
+        };
+        cancel(&mut b, 2, 5);
+        for id in 3..=u64::try_from(MAX_OPEN_GOALS).unwrap() + 1 {
+            cancel(&mut b, id, 6);
+        }
+        let mut at = 7;
+        while b.goals.len() < MAX_GOALS + 3 {
+            let c = b.create_goal(set("later"), &lead(), at).unwrap();
+            b.update_goal(c.goal.id, report.clone(), &lead(), at)
+                .unwrap();
+            at += 1;
+            if b.goals.len() == MAX_GOALS {
+                break;
+            }
+        }
+        assert_eq!(b.goals.len(), MAX_GOALS);
+        let c = b.create_goal(set("one more"), &lead(), at).unwrap();
+        assert_eq!(b.goals.len(), MAX_GOALS);
+        assert!(b.goal(1).is_none(), "the oldest ended one went");
+        assert!(b.goal(2).is_some(), "a task names it");
+        assert!(b.goal(c.goal.id).is_some());
+        assert_eq!(b.next_goal_id, c.goal.id + 1);
     }
 
     #[test]

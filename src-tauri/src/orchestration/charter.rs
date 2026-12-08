@@ -20,8 +20,9 @@ use crate::machines::work::roles::lead::Place;
 /// under way must hear, the revision goes up and [`UPDATES`] says what
 /// changed: a role resumed from an older revision is told once
 /// ([`update_for`]). Revision 1 is the text of v0.17.8; 2 (v0.18.0): the
-/// roles write to each other with `team_send`.
-pub const CHARTER_REV: u32 = 2;
+/// roles write to each other with `team_send`; 3 (v0.19.0): the lead sets
+/// the board's goals with `team_goal`.
+pub const CHARTER_REV: u32 = 3;
 
 /// The revision a role's conversation started with when its slot does not
 /// say (it started before revisions were kept).
@@ -55,10 +56,31 @@ struct Update {
 }
 
 /// Every change since revision 1, oldest first.
-const UPDATES: &[Update] = &[Update {
-    rev: 2,
-    note: team_send_note,
-}];
+const UPDATES: &[Update] = &[
+    Update {
+        rev: 2,
+        note: team_send_note,
+    },
+    Update {
+        rev: 3,
+        note: team_goal_note,
+    },
+];
+
+/// Revision 3: the board's work is for goals, which the lead sets and
+/// closes with `team_goal` (the goals themselves reach it in their own
+/// message).
+fn team_goal_note(_team: &Team, role: &RoleDef, _place: Option<&Place>) -> Option<String> {
+    role.lead.then(|| {
+        "You have a new tool, team_goal, for the goals the board's work is for (the user's \
+         brief for this team is one, and your user may add more): set one (title, brief), read \
+         one with its tasks (only its id), or change one — active once its task packets are \
+         written, done once its tasks are done (with a report of what came of it), cancelled \
+         when it is dropped. Name a task's goal with goalId in task_create and task_update; \
+         team_status lists the goals, and task_list shows one goal's tasks (goal)."
+            .to_string()
+    })
+}
 
 /// Revision 2: the roles write to each other with `team_send`, which
 /// Mother Claude delivers and keeps in the team's thread. A role on a
@@ -572,6 +594,10 @@ impl Charter<'_> {
              priority (0 highest … 3) and a class. Mother Claude starts the role sessions as \
              capacity allows and hands each its packet; use team_request_role to have one \
              started without a task, team_status to see who runs and who waits.\n\
+             - The work is for the board's goals (team_status lists them): the user's brief is \
+             one, and your user may add more. Write each task packet for its goal (goalId), set \
+             the goal active with team_goal once they are written, and close it (status done, \
+             with a report of what came of it) once its tasks are done.\n\
              - Review finished tasks (status review): look at the work{gate}, merge it{into}, \
              then task_update {{\"id\": N, \"status\": \"done\"}} — or send it back with \
              task_update {{\"id\": N, \"status\": \"todo\", \"note\": \"what to fix\", \
@@ -596,6 +622,7 @@ fn tool_list(lead: bool, send: bool) -> String {
     ];
     if lead {
         tools.insert(0, "task_create");
+        tools.push("team_goal");
         tools.push("team_request_role");
     }
     if send {
@@ -653,6 +680,7 @@ mod tests {
             starter: Starter::default(),
             roles: BTreeMap::new(),
             brief: None,
+            brief_goal: None,
             extra: BTreeMap::new(),
         }
     }
@@ -829,6 +857,16 @@ mod tests {
             told.contains("(to: its id — frontend, backend, scout — or \"all\" for every role;"),
             "{told}"
         );
+        // Revision 3: only the lead hears of team_goal.
+        let told = update_for(&team, lead, 2, None).unwrap();
+        assert!(told.contains("- You have a new tool, team_goal,"), "{told}");
+        assert!(!told.contains("team_send"), "{told}");
+        assert_eq!(update_for(&team, worker, 2, None), None);
+        let told = update_for(&team, lead, FIRST_CHARTER_REV, None).unwrap();
+        assert!(
+            told.contains("team_send") && told.contains("team_goal"),
+            "{told}"
+        );
         // A role on another computer hears of it once that computer carries
         // team messages; until then it reports on the board, as before.
         let mut cross = team.clone();
@@ -925,7 +963,12 @@ mod tests {
         // A worker: all but the lead's own.
         let worker = tool_list(false, true);
         let named: Vec<&str> = worker.split(", ").flat_map(|p| p.split(" and ")).collect();
-        let lead_only = ["task_create", "team_request_role", "session_summary"];
+        let lead_only = [
+            "task_create",
+            "team_goal",
+            "team_request_role",
+            "session_summary",
+        ];
         let expected: Vec<&str> = all
             .iter()
             .map(String::as_str)

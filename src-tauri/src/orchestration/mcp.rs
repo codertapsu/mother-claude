@@ -1,14 +1,15 @@
 //! The team tools of Mother Claude's MCP server (docs/TEAMS.md "Tools"):
 //! `task_create`, `task_list`, `task_get`, `task_claim`, `task_update`,
-//! `task_done`, `team_roles`, `team_status`, `team_request_role`,
-//! `team_send` and `session_summary`.
+//! `task_done`, `team_roles`, `team_status`, `team_goal`,
+//! `team_request_role`, `team_send` and `session_summary`.
 //!
 //! Who may call them is decided by the calling session
 //! ([`crate::mcp::Caller`]): it must be the lead or one of the role
 //! sessions of a team, and its working folder (when known) inside that
 //! team's project; anything else gets a `denied` result that says why.
-//! Writing tasks, sending work back, `team_request_role`, writing to every
-//! role at once and `session_summary` (read-only) are the lead's.
+//! Writing tasks, setting goals, sending work back, `team_request_role`,
+//! writing to every role at once and `session_summary` (read-only) are the
+//! lead's.
 //!
 //! **A role on another computer** (docs/TEAMS.md "A role on another
 //! computer"): its session there calls the same tools, and that computer
@@ -22,7 +23,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::board::{
-    Actor, BoardError, Outcome, RemoteWork, TaskDraft, TaskPatch, TaskReport, TaskStatus,
+    Actor, BoardError, GoalDraft, GoalPatch, GoalStatus, Outcome, RemoteWork, TaskDraft, TaskPatch,
+    TaskReport, TaskStatus,
 };
 use super::teams::{Binding, Team};
 use super::templates::TASK_CLASSES;
@@ -146,6 +148,11 @@ pub(crate) fn task_id(v: &Value) -> Result<u64, ToolError> {
     .ok_or_else(|| ToolError::invalid("`id` is the task's number (see task_list)."))
 }
 
+/// A goal id given as a number or as digits.
+fn goal_id(v: &Value) -> Result<u64, ToolError> {
+    task_id(v).map_err(|_| ToolError::invalid("`id` is the goal's number (see team_status)."))
+}
+
 fn parse<T: for<'de> Deserialize<'de>>(args: Value) -> Result<T, ToolError> {
     serde_json::from_value(args).map_err(|e| ToolError::invalid(e.to_string()))
 }
@@ -161,6 +168,35 @@ pub fn strict_status(args: &Value) -> Result<(), String> {
              cancelled)."
         )),
     }
+}
+
+/// A goal's `status` argument must name a goal's status (a stored board
+/// reads an unknown one as `planning`; a request must never).
+pub fn strict_goal_status(args: &Value) -> Result<(), String> {
+    match args.get("status") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::String(s)) if GoalStatus::parse(s).is_some() => Ok(()),
+        Some(other) => Err(format!(
+            "{other} is not a goal's status (planning, active, done, cancelled)."
+        )),
+    }
+}
+
+fn audit_goal(state: &AppState, m: &Member, action: &str, goal: u64) {
+    state
+        .devices
+        .audit
+        .record(crate::server::devices::audit::AuditEntry {
+            action: format!("team.goal.{action}"),
+            principal: Some("session".into()),
+            detail: Some(json!({
+                "team": m.binding.team,
+                "role": m.binding.role,
+                "session": m.session,
+                "goal": goal,
+            })),
+            ..crate::server::devices::audit::AuditEntry::now()
+        });
 }
 
 fn audit(state: &AppState, m: &Member, action: &str, task: u64) {
@@ -202,6 +238,8 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         files: Vec<String>,
         #[serde(default)]
         constraints: Vec<String>,
+        #[serde(default)]
+        goal_id: Option<u64>,
     }
     let a: Args = parse(args)?;
     let mut draft = TaskDraft {
@@ -214,6 +252,7 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         files: a.files,
         constraints: a.constraints,
         model: None,
+        goal_id: a.goal_id,
     };
     super::board::classify_draft(state, &mut draft).await;
     let who = actor(&m);
@@ -238,6 +277,7 @@ async fn task_list(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         status: Vec<String>,
         role: Option<String>,
         mine: bool,
+        goal: Option<u64>,
     }
     let a: Args = parse(if args.is_null() { json!({}) } else { args })?;
     let mut statuses = Vec::new();
@@ -257,6 +297,7 @@ async fn task_list(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             .filter(|t| statuses.is_empty() || statuses.contains(&t.status))
             .filter(|t| a.role.as_ref().is_none_or(|r| t.role.as_ref() == Some(r)))
             .filter(|t| !a.mine || t.claimed_by.as_deref() == Some(me.as_str()))
+            .filter(|t| a.goal.is_none_or(|g| t.goal_id == Some(g)))
             .map(|t| t.row())
             .collect()
     });
@@ -495,10 +536,114 @@ async fn team_status(state: &AppState, m: Member, _args: Value) -> Result<ToolOu
             })
         })
         .collect();
-    Ok(ToolOutput::json(json!({
+    let mut out = json!({
         "board": view.counts,
         "roles": roles,
-    })))
+    });
+    // The open goals, then the last ones that ended.
+    let goals: Vec<_> = state.teams.boards.read(&m.team.project, |b| b.goal_rows());
+    let (mut shown, ended): (Vec<_>, Vec<_>) = goals.into_iter().partition(|g| !g.status.ended());
+    shown.extend(ended.into_iter().take(ENDED_GOALS_SHOWN));
+    if !shown.is_empty() {
+        out["goals"] = json!(shown);
+    }
+    Ok(ToolOutput::json(out))
+}
+
+/// How many ended goals `team_status` lists (newest first).
+const ENDED_GOALS_SHOWN: usize = 5;
+
+/// `team_goal`: the lead sets a goal (no id), reads one with its tasks
+/// (only an id) or changes one (an id and what changes). Whatever goal it
+/// names, the lead's conversation has heard of now.
+async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
+    lead_only(&m.binding, "Setting goals")?;
+    strict_goal_status(&args).map_err(ToolError::invalid)?;
+    #[derive(Deserialize, Default)]
+    #[serde(rename_all = "camelCase", default)]
+    struct Args {
+        id: Option<Value>,
+        title: Option<String>,
+        brief: Option<String>,
+        status: Option<GoalStatus>,
+        plan_ref: Option<String>,
+        report: Option<String>,
+    }
+    let id = match args.get("id") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(goal_id(&args)?),
+    };
+    let a: Args = parse(if args.is_null() { json!({}) } else { args })?;
+    let project = m.team.project.clone();
+    let who = actor(&m);
+    let heard = |id: u64| {
+        state.teams.update(&m.team.id, |t| {
+            t.roles
+                .entry(m.binding.role.clone())
+                .or_default()
+                .told_goals(&[id], false);
+        });
+    };
+    let Some(id) = id else {
+        if a.report.is_some() {
+            return Err(ToolError::invalid(
+                "A new goal has no report yet: give it when you close the goal (status done).",
+            ));
+        }
+        let draft = GoalDraft {
+            title: a.title.unwrap_or_default(),
+            brief: a.brief.unwrap_or_default(),
+            plan_ref: a.plan_ref,
+            status: a.status,
+        };
+        let change = state
+            .teams
+            .boards
+            .mutate(&project, |b| b.create_goal(draft, &who, now_ms()))
+            .map_err(board_error)?;
+        let goal = change.goal.clone();
+        heard(goal.id);
+        audit_goal(state, &m, "create", goal.id);
+        super::delegation::on_goal_change(state, &m.team.id, change).await;
+        return Ok(ToolOutput::json(json!({ "goal": goal })));
+    };
+    let patch = GoalPatch {
+        title: a.title,
+        brief: a.brief,
+        status: a.status,
+        plan_ref: a.plan_ref,
+        report: a.report,
+    };
+    if patch == GoalPatch::default() {
+        // Only an id: the goal and its tasks.
+        let (goal, tasks) = state.teams.boards.read(&project, |b| {
+            let tasks: Vec<_> = b
+                .tasks
+                .iter()
+                .filter(|t| t.goal_id == Some(id))
+                .map(|t| t.row())
+                .collect();
+            (b.goal(id).cloned(), tasks)
+        });
+        let goal = goal.ok_or_else(|| board_error(BoardError::NoGoal(id)))?;
+        heard(id);
+        return Ok(ToolOutput::json(json!({ "goal": goal, "tasks": tasks })));
+    }
+    let change = state
+        .teams
+        .boards
+        .mutate(&project, |b| b.update_goal(id, patch, &who, now_ms()))
+        .map_err(board_error)?;
+    let goal = change.goal.clone();
+    let cancelled: Vec<u64> = change.tasks.iter().map(|c| c.task.id).collect();
+    heard(id);
+    audit_goal(state, &m, "update", id);
+    super::delegation::on_goal_change(state, &m.team.id, change).await;
+    let mut out = json!({ "goal": goal });
+    if !cancelled.is_empty() {
+        out["cancelledTasks"] = json!(cancelled);
+    }
+    Ok(ToolOutput::json(out))
 }
 
 async fn team_request_role(
@@ -714,6 +859,7 @@ async fn dispatch(
         "task_done" => task_done(state, m, args).await,
         "team_roles" => team_roles(state, m, args).await,
         "team_status" => team_status(state, m, args).await,
+        "team_goal" => team_goal(state, m, args).await,
         "team_request_role" => team_request_role(state, m, args).await,
         "team_send" => team_send(state, m, args).await,
         "session_summary" => session_summary(state, m, args).await,
@@ -828,8 +974,9 @@ pub fn definitions() -> Vec<ToolDef> {
                 project, so make it self-contained: a one-line title, the goal (what and why, \
                 and what done looks like), acceptance criteria it can check, the files it \
                 should touch (inside its role's paths, see team_roles), constraints, a priority \
-                (0 highest … 3, default 2) and a class. One task per role and change; split \
-                work that spans roles. Returns the task with its number."
+                (0 highest … 3, default 2), a class, and the goal it is for (goalId: \
+                team_status lists the goals). One task per role and change; split work that \
+                spans roles. Returns the task with its number."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -841,7 +988,8 @@ pub fn definitions() -> Vec<ToolDef> {
                     "class": { "type": "string", "enum": classes, "description": "What kind of work it is (picks the model)." },
                     "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Files to read or change, relative to the project." },
-                    "constraints": { "type": "array", "items": { "type": "string" } }
+                    "constraints": { "type": "array", "items": { "type": "string" } },
+                    "goalId": { "type": "integer", "minimum": 1, "description": "The goal it is for: an open goal's number (team_status lists them)." }
                 },
                 "required": ["title", "goal", "role"],
                 "additionalProperties": false
@@ -853,16 +1001,17 @@ pub fn definitions() -> Vec<ToolDef> {
             title: Some("List the board's tasks".into()),
             description: "The tasks on the team's board, open ones first (by priority), with \
                 their status (todo, claimed, in_progress, review, done, failed, cancelled), \
-                role, priority and who holds them. Filter by status, role, or mine: true for \
-                the tasks this session holds. Use task_get for a task's whole packet and \
-                history."
+                role, priority, goal and who holds them. Filter by status, role, goal, or \
+                mine: true for the tasks this session holds. Use task_get for a task's whole \
+                packet and history."
                 .into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "status": { "type": "array", "items": { "type": "string", "enum": ["todo", "claimed", "in_progress", "review", "done", "failed", "cancelled"] } },
                     "role": { "type": "string" },
-                    "mine": { "type": "boolean" }
+                    "mine": { "type": "boolean" },
+                    "goal": { "type": "integer", "minimum": 1, "description": "Only the tasks of this goal." }
                 },
                 "additionalProperties": false
             }),
@@ -904,8 +1053,8 @@ pub fn definitions() -> Vec<ToolDef> {
                 in_progress, blocked with your question (blocked: \"…\"; an empty string \
                 clears it; Mother Claude tells the lead), or give it back (status todo). The \
                 lead also reprioritises (priority), reassigns (role), edits the packet (title, \
-                goal, acceptance, files, constraints, class), accepts a task in review (status \
-                done), sends one back (status todo with a note; escalate: true for a stronger \
+                goal, acceptance, files, constraints, class), moves it to another goal (goalId; \
+                0 for none), accepts a task in review (status done), sends one back (status todo with a note; escalate: true for a stronger \
                 model or more effort) and cancels (status cancelled). Finish your own task \
                 with task_done, not here."
                 .into(),
@@ -924,7 +1073,8 @@ pub fn definitions() -> Vec<ToolDef> {
                     "files": { "type": "array", "items": { "type": "string" } },
                     "constraints": { "type": "array", "items": { "type": "string" } },
                     "class": { "type": "string", "enum": classes },
-                    "escalate": { "type": "boolean" }
+                    "escalate": { "type": "boolean" },
+                    "goalId": { "type": "integer", "minimum": 0, "description": "The goal it is for (0: none)." }
                 },
                 "required": ["id"],
                 "additionalProperties": false
@@ -970,12 +1120,39 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "team_status".into(),
             title: Some("The team now".into()),
-            description: "The board's counts per status, and per role: its state, model, the \
-                task it holds, how many wait for it, and why it waits when capacity holds it \
-                back."
+            description: "The board's counts per status; per role: its state, model, the task \
+                it holds, how many wait for it, and why it waits when capacity holds it back; \
+                and the board's goals (the open ones, then the last that ended), each with its \
+                status and how many of its tasks are open and done."
                 .into(),
             input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             annotations: read_only(),
+        },
+        ToolDef {
+            name: "team_goal".into(),
+            title: Some("Set or change a goal".into()),
+            description: "Lead only. The goals the board's work is for (the user's brief for \
+                the team is one). Without id, set a new goal: title, brief (what it is for and \
+                what done looks like), planRef (where its plan is written in the repository). \
+                With only id, read a goal and its tasks. With id and what changes, change it: \
+                status active once its task packets are written (each names it with goalId), \
+                done once its tasks are done (report: what came of it, required), cancelled \
+                when it is dropped (its open tasks are cancelled with it), planning to rework \
+                its plan. team_status lists the goals."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": ["integer", "string"], "description": "The goal's number; leave it out to set a new goal." },
+                    "title": { "type": "string", "description": "One line: what the goal is." },
+                    "brief": { "type": "string", "description": "What it is for, and what done looks like." },
+                    "status": { "type": "string", "enum": ["planning", "active", "done", "cancelled"] },
+                    "planRef": { "type": "string", "description": "Where its plan is written: a path in the repository." },
+                    "report": { "type": "string", "description": "What came of it: a goal is closed as done with one." }
+                },
+                "additionalProperties": false
+            }),
+            annotations: writes(),
         },
         ToolDef {
             name: "team_request_role".into(),
@@ -1067,6 +1244,7 @@ pub fn register(r: &mut Registry) {
             "task_done" => "task_done",
             "team_roles" => "team_roles",
             "team_status" => "team_status",
+            "team_goal" => "team_goal",
             "team_request_role" => "team_request_role",
             "team_send" => "team_send",
             "session_summary" => "session_summary",
@@ -1098,6 +1276,7 @@ mod tests {
                 "task_done",
                 "team_roles",
                 "team_status",
+                "team_goal",
                 "team_request_role",
                 "team_send",
                 "session_summary"
@@ -1110,7 +1289,7 @@ mod tests {
         }
         let mut r = Registry::default();
         register(&mut r);
-        assert_eq!(r.len(), 11);
+        assert_eq!(r.len(), 12);
     }
 
     #[test]
