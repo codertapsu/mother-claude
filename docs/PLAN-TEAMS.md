@@ -835,9 +835,9 @@ that turned into several commits, or was done differently, says so here and unde
 
 ### Milestone 1 — Teams across folders and computers (v0.18.0)
 
-- [ ] 1. `feat(teams): declare folder slots in templates and teams`
-- [ ] 2. `refactor(teams): resolve each role's folder through one helper`
-- [ ] 3. `feat(teams): start a team across several local folders`
+- [x] 1. `feat(teams): declare folder slots in templates and teams`
+- [x] 2. `refactor(teams): resolve each role's folder through one helper`
+- [x] 3. `feat(teams): start a team across several local folders`
 - [ ] 4. `refactor(teams): build a role's charter from parts`
 - [ ] 5. `feat(teams): tell a resumed role what changed in its charter`
 - [ ] 6. `feat(teams): team_send between roles on one computer`

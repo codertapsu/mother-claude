@@ -126,9 +126,18 @@ a rotating key and an undocumented protocol).
 
 ## Teams of sessions
 
-([docs/TEAMS.md](docs/TEAMS.md); `src-tauri/src/orchestration/`.) A team is a
-workflow template applied to a project, an account and per-role overrides: a
-lead writes task packets on the project's board, role sessions do them.
+([docs/TEAMS.md](docs/TEAMS.md); `src-tauri/src/orchestration/`; what is
+being built next and where it stands: [docs/PLAN-TEAMS.md](docs/PLAN-TEAMS.md).)
+A team is a workflow template applied to a project (its **home folder**: the
+lead works there, and the board, the label and the outcome ids are keyed by
+it), the other folders the template names (`Template.folders`, bound to
+folders of this computer in `Team.folders`), an account and per-role
+overrides: a lead writes task packets on the home project's board, role
+sessions do them, each in its role's folder (`Team::folder_of`; the
+scheduler counts it there, `Team::project_of`). A folder is in one team at a
+time and a team's folders never overlap (`409 folder_in_team`, `422
+folder_overlap`); a role whose optional folder was left out never starts and
+gets no task.
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

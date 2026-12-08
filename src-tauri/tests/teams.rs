@@ -872,3 +872,463 @@ async fn a_start_whose_caller_gives_up_still_binds_the_role_once() {
         .count();
     assert_eq!(launches, 1, "{:?}", f.logged("argv"));
 }
+
+/// The fake CLI's log in the folder a session ran in.
+fn log_in(dir: &Path) -> Vec<Value> {
+    std::fs::read_to_string(dir.join("fake-claude.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+/// The argv of the session launched in `dir` (the fake logs where it runs).
+fn argv_in(dir: &Path, session: &str) -> Vec<String> {
+    log_in(dir)
+        .into_iter()
+        .filter_map(|l| l.get("argv").cloned())
+        .map(|a| serde_json::from_value::<Vec<String>>(a).unwrap())
+        .rfind(|a| a.iter().any(|x| x == session))
+        .unwrap_or_default()
+}
+
+/// Every value of a flag that may repeat (`--add-dir`).
+fn flags(argv: &[String], name: &str) -> Vec<String> {
+    argv.iter()
+        .enumerate()
+        .filter(|(_, a)| *a == name)
+        .filter_map(|(i, _)| argv.get(i + 1).cloned())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_team_works_in_several_folders() {
+    let f = boot().await;
+    let work = f.project.parent().unwrap().to_path_buf();
+    // A second repository, a plain folder and a folder inside the project.
+    let api = work.join("shop-api");
+    std::fs::create_dir_all(api.join(".git")).unwrap();
+    let plain = work.join("notes");
+    std::fs::create_dir_all(&plain).unwrap();
+    let inside = f.project.join("packages/api");
+    std::fs::create_dir_all(inside.join(".git")).unwrap();
+    let s = |p: &Path| p.to_string_lossy().into_owned();
+
+    // A template that names two folders besides the home folder: the
+    // backend works in "api" (in its own worktree), the writer in "docs",
+    // which a team may leave out.
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "two-repos",
+                "name": "Two repositories",
+                "folders": [
+                    {"id": "api", "title": "The API"},
+                    {"id": "docs", "title": "Docs", "optional": true}
+                ],
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus", "addFolders": ["api"]},
+                    {"id": "backend", "title": "Backend", "folder": "api", "worktree": true,
+                     "model": "sonnet", "permissionMode": "acceptEdits",
+                     "paths": ["src/**"], "addDirs": ["vendor"], "addFolders": ["home"]},
+                    {"id": "writer", "title": "Writer", "folder": "docs", "model": "sonnet"}
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    let start = |folders: Value| json!({ "project": f.project(), "template": "two-repos", "folders": folders });
+    let refused = |status: StatusCode, body: &Value, code: &str| {
+        assert_eq!(body["error"]["code"], code, "{status} {body}");
+    };
+
+    // ── what a start refuses ──
+    // A folder the template does not name; a folder it needs.
+    let (status, e) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(start(json!({ "web": { "path": s(&api) } }))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    refused(status, &e, "folder_unknown");
+    let (status, e) = f
+        .call("POST", "/teams", &f.desktop(), Some(start(json!({}))))
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    refused(status, &e, "folder_missing");
+    assert_eq!(e["error"]["folder"], "api");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("where the The API folder is"),
+        "{e}"
+    );
+    // An empty path is a folder left out.
+    let (status, e) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(start(json!({ "api": { "path": "  " } }))),
+        )
+        .await;
+    refused(status, &e, "folder_missing");
+    // Not a folder; a folder on another computer (not yet).
+    let (status, e) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(start(
+                json!({ "api": { "path": s(&work.join("nowhere")) } }),
+            )),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    refused(status, &e, "invalid_cwd");
+    assert_eq!(e["error"]["folder"], "api");
+    let (status, e) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(start(
+                json!({ "api": { "path": s(&api), "machine": "m_desktop" } }),
+            )),
+        )
+        .await;
+    refused(status, &e, "folder_elsewhere");
+    // The home folder itself, a folder inside it, the same folder twice.
+    for path in [f.project.clone(), inside.clone()] {
+        let (status, e) = f
+            .call(
+                "POST",
+                "/teams",
+                &f.desktop(),
+                Some(start(json!({ "api": { "path": s(&path) } }))),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+        refused(status, &e, "folder_overlap");
+    }
+    let (status, e) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(start(
+                json!({ "api": { "path": s(&api) }, "docs": { "path": format!("{}/", s(&api)) } }),
+            )),
+        )
+        .await;
+    refused(status, &e, "folder_overlap");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("The API and Docs folders"),
+        "{e}"
+    );
+    // A worktree role's folder is a git repository.
+    let (status, e) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(start(json!({ "api": { "path": s(&plain) } }))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    refused(status, &e, "not_a_git_repository");
+    assert_eq!(e["error"]["role"], "backend");
+    // A phone starts only in folders Claude Code was trusted in: each one.
+    std::fs::write(
+        f.st.home.claude_json(),
+        json!({ "projects": { f.project(): { "hasTrustDialogAccepted": true } } }).to_string(),
+    )
+    .unwrap();
+    let phone = f.phone();
+    let (status, e) = f
+        .call(
+            "POST",
+            "/teams",
+            &phone,
+            Some(start(json!({ "api": { "path": s(&api) } }))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{e}");
+    refused(status, &e, "untrusted_cwd");
+    assert_eq!(e["error"]["folder"], "api");
+    assert!(f.st.teams.all().is_empty(), "nothing was started");
+
+    // ── the team starts: the lead in the home folder, the API added ──
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({
+                "project": f.project(),
+                "template": "two-repos",
+                "folders": { "api": { "path": format!("{}/", s(&api)) } },
+                "brief": "Add the orders endpoint."
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    assert_eq!(team["project"], f.project());
+    assert_eq!(
+        team["folders"],
+        json!([
+            { "id": "api", "title": "The API", "optional": false, "path": s(&api) },
+            { "id": "docs", "title": "Docs", "optional": true }
+        ])
+    );
+    let role = |id: &str| {
+        team["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert!(role("lead").get("folder").is_none());
+    assert_eq!(role("backend")["folder"], "api");
+    assert_eq!(
+        role("backend")["worktreePath"],
+        s(&api.join(".claude/worktrees/backend"))
+    );
+    assert!(role("writer")["noFolder"]
+        .as_str()
+        .unwrap()
+        .contains("its folder (Docs) was not set"));
+
+    // A folder is in one team at a time: as another team's folder, or home.
+    let other = work.join("other");
+    std::fs::create_dir_all(other.join(".git")).unwrap();
+    let (status, e) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({
+                "project": s(&other),
+                "template": "two-repos",
+                "folders": { "api": { "path": s(&api) } }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    refused(status, &e, "folder_in_team");
+    assert_eq!(e["error"]["team"], team_id.as_str());
+    let (status, e) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({ "project": s(&api), "template": "research" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    refused(status, &e, "folder_in_team");
+
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's brief", || {
+        f.messages(&lead)
+            .iter()
+            .any(|m| m.contains("Add the orders endpoint."))
+    })
+    .await;
+    let argv = f.argv_of(&lead);
+    assert!(
+        !argv.is_empty(),
+        "the lead runs in the home folder (its log is there)"
+    );
+    assert_eq!(flags(&argv, "--add-dir"), [s(&api)]);
+    let charter = flag(&argv, "--append-system-prompt").unwrap();
+    assert!(
+        charter.contains(&format!(
+            "- This team works in several folders: the home folder {} (Lead); The API: {} \
+             (Backend); Docs: not set, so Writer never starts.",
+            f.project(),
+            s(&api)
+        )),
+        "{charter}"
+    );
+    assert!(charter.contains(&format!("- Your session may also use {}.", s(&api))));
+    assert!(!charter.contains("not in the home folder"));
+
+    // ── work goes to the roles that have a folder ──
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "Docs", "goal": "Write them.", "role": "writer" }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains("No role \"writer\" in this team (roles: lead, backend)"),
+        "{}",
+        error_of(&out)
+    );
+    let out = f
+        .tool(
+            Some(&lead),
+            "team_request_role",
+            json!({ "role": "writer" }),
+        )
+        .await;
+    assert!(error_of(&out).contains("its folder (Docs) was not set"));
+    let (status, e) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/roles/writer/start"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    refused(status, &e, "role_no_folder");
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "Orders endpoint", "goal": "GET /orders.", "role": "backend" }),
+        )
+        .await;
+    let task = json_of(&out)["task"]["id"].as_u64().unwrap();
+
+    // ── the backend starts in the API's repository, in its own worktree ──
+    launcher::tick(&f.st).await;
+    let be = f
+        .role_session(&team_id, "backend")
+        .expect("the backend started");
+    assert!(f.role_session(&team_id, "writer").is_none());
+    wait_for("the backend's launch in the API folder", || {
+        !argv_in(&api, &be).is_empty()
+    })
+    .await;
+    assert!(
+        f.argv_of(&be).is_empty(),
+        "it did not run in the home folder"
+    );
+    let argv = argv_in(&api, &be);
+    assert_eq!(flag(&argv, "-n").as_deref(), Some("shop/backend"));
+    assert_eq!(flag(&argv, "-w").as_deref(), Some("backend"));
+    assert_eq!(
+        flags(&argv, "--add-dir"),
+        [s(&api.join("vendor")), f.project()],
+        "its own extra folder, relative to its folder, then the home folder"
+    );
+    let charter = flag(&argv, "--append-system-prompt").unwrap();
+    assert!(
+        charter.contains(&format!(
+            "- You work in {}, not in the home folder.",
+            s(&api)
+        )),
+        "{charter}"
+    );
+    assert!(
+        charter.contains(&format!(
+            "- You may change only src/** (relative to {}).",
+            s(&api.join(".claude/worktrees/backend"))
+        )),
+        "{charter}"
+    );
+    // Its packet reached it there.
+    let packets: Vec<String> = log_in(&api)
+        .into_iter()
+        .filter(|l| l["session"] == be.as_str())
+        .filter_map(|l| {
+            l.pointer("/in/message/content/0/text")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .collect();
+    assert!(
+        packets.iter().any(|m| m.contains("Orders endpoint")),
+        "{packets:?}"
+    );
+
+    // ── the team tools know a session by its role's folder ──
+    let tool_in = |session: String, cwd: String, name: &'static str, args: Value| {
+        let st = f.st.clone();
+        async move {
+            let ctx = ToolCtx {
+                state: st,
+                caller: Caller {
+                    session_id: Some(session),
+                    pid: None,
+                    cwd: Some(cwd),
+                    owned: true,
+                },
+            };
+            mcp::registry().call(name, ctx, args).await.unwrap()
+        }
+    };
+    let wt = s(&api.join(".claude/worktrees/backend"));
+    let out = tool_in(be.clone(), wt, "task_get", json!({ "id": task })).await;
+    assert_eq!(json_of(&out)["task"]["claimedBy"], be.as_str());
+    let out = tool_in(be.clone(), f.project(), "task_get", json!({ "id": task })).await;
+    assert!(
+        error_of(&out).contains(&format!("outside the team's project {}", s(&api))),
+        "{}",
+        error_of(&out)
+    );
+    let out = tool_in(lead.clone(), s(&api), "task_list", json!({})).await;
+    assert!(error_of(&out).contains("outside the team's project"));
+    let roles = json_of(&tool_in(lead.clone(), f.project(), "team_roles", json!({})).await);
+    let row = |id: &str| {
+        roles["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["role"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(row("lead")["folder"], f.project());
+    assert_eq!(row("backend")["folder"], s(&api));
+    assert!(row("writer")["folder"].is_null());
+    assert!(row("writer")["notInTeam"].as_str().is_some());
+
+    // ── the scheduler counts each role in its own folder ──
+    let running = launcher::running_workers(&f.st).await;
+    let project_of = |sid: &str| {
+        running
+            .iter()
+            .find(|w| w.session_id == sid)
+            .map(|w| w.project.clone())
+            .unwrap()
+    };
+    assert_eq!(project_of(&lead), f.project());
+    assert_eq!(project_of(&be), s(&api));
+
+    // ── the team is saved with its folders and read back ──
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(f.data.join("teams.json")).unwrap()).unwrap();
+    assert_eq!(
+        saved["teams"][0]["folders"],
+        json!({ "api": { "path": s(&api) } })
+    );
+    let (status, _) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/stop"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+}

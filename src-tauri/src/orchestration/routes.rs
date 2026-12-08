@@ -19,7 +19,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::board::{Actor, BoardError, TaskDraft, TaskPatch};
-use super::teams::{self, RoleOverride, Starter, Team};
+use super::teams::{self, RoleOverride, Starter, Team, TeamFolder};
 use super::templates::{self, Template, TemplateError};
 use crate::claude::owned::{self, Caller, EFFORT_LEVELS, PERMISSION_MODES};
 use crate::server::auth::{note_device_action, require_dangerous, Authed, ManageData};
@@ -337,6 +337,122 @@ pub struct StartBody {
     pub account: Option<String>,
     pub overrides: BTreeMap<String, RoleOverride>,
     pub brief: Option<String>,
+    /// Where the template's folders are, by slot id.
+    pub folders: BTreeMap<String, FolderBody>,
+}
+
+/// Where one of a team's folders is, as a start names it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FolderBody {
+    pub path: String,
+    /// The paired computer it is on; absent or empty: this computer.
+    pub machine: Option<String>,
+}
+
+/// The folders a team is started with (docs/TEAMS.md "Several folders"):
+/// each one names a slot of the template and is a folder this caller may
+/// start a session in; every slot that is not optional has one; none equals,
+/// holds or sits inside the home folder or another one; none is another
+/// team's.
+fn check_folders(
+    state: &AppState,
+    template: &Template,
+    home: &crate::claude::ClaudeHome,
+    caller: Caller,
+    project: &str,
+    asked: &BTreeMap<String, FolderBody>,
+) -> ApiResult<BTreeMap<String, TeamFolder>> {
+    let mut out: BTreeMap<String, TeamFolder> = BTreeMap::new();
+    for (id, f) in asked {
+        let Some(slot) = template.folder(id) else {
+            return Err(ApiError::unprocessable(
+                "folder_unknown",
+                format!("The template names no folder {id:?}."),
+            )
+            .with("folder", id.clone()));
+        };
+        if f.path.trim().is_empty() {
+            // Left out: the same as not naming it.
+            continue;
+        }
+        if f.machine.as_deref().is_some_and(|m| !m.trim().is_empty()) {
+            return Err(ApiError::unprocessable(
+                "folder_elsewhere",
+                format!(
+                    "The {} folder: a team's folders are on this computer.",
+                    slot.title
+                ),
+            )
+            .with("folder", id.clone()));
+        }
+        let path =
+            owned::launch_cwd(home, &f.path, caller).map_err(|e| e.with("folder", id.clone()))?;
+        out.insert(
+            id.clone(),
+            TeamFolder {
+                path,
+                ..Default::default()
+            },
+        );
+    }
+    for slot in &template.folders {
+        if !slot.optional && !out.contains_key(&slot.id) {
+            return Err(ApiError::unprocessable(
+                "folder_missing",
+                format!("Say where the {} folder is.", slot.title),
+            )
+            .with("folder", slot.id.clone()));
+        }
+    }
+    let title = |id: &str| {
+        template
+            .folder(id)
+            .map_or(id, |f| f.title.as_str())
+            .to_string()
+    };
+    let bound: Vec<(&String, &TeamFolder)> = out.iter().collect();
+    for (i, (id, f)) in bound.iter().enumerate() {
+        if teams::folders_overlap_here(&f.path, project) {
+            return Err(ApiError::unprocessable(
+                "folder_overlap",
+                format!(
+                    "The {} folder is the team's home folder, or one is inside the other: give \
+                     each its own folder.",
+                    title(id)
+                ),
+            )
+            .with("folder", (*id).clone()));
+        }
+        if let Some((other, _)) = bound[..i]
+            .iter()
+            .find(|(_, o)| teams::folders_overlap_here(&f.path, &o.path))
+        {
+            return Err(ApiError::unprocessable(
+                "folder_overlap",
+                format!(
+                    "The {} and {} folders are the same folder, or one is inside the other: \
+                     give each its own folder.",
+                    title(other),
+                    title(id)
+                ),
+            )
+            .with("folder", (*id).clone()));
+        }
+        if let Some(t) = state.teams.using_folder(&f.path) {
+            return Err(ApiError::conflict(
+                "folder_in_team",
+                format!(
+                    "The {} folder is in the {} team already: a folder is in one team at a time.",
+                    title(id),
+                    t.label
+                ),
+            )
+            .with("folder", (*id).clone())
+            .with("team", t.id));
+        }
+    }
+    Ok(out)
 }
 
 fn check_override(role: &str, o: &RoleOverride) -> ApiResult<()> {
@@ -438,20 +554,54 @@ pub async fn start_team(
         )
         .with("team", existing.id));
     }
-    if template.roles.iter().any(|r| r.worktree)
-        && !std::path::Path::new(&project).join(".git").exists()
-    {
-        return Err(ApiError::unprocessable(
-            "not_a_git_repository",
-            "A role of this template works in a git worktree, and this folder is not a git \
-             repository (its top folder).",
-        ));
+    if let Some(existing) = state.teams.using_folder(&project) {
+        return Err(ApiError::conflict(
+            "folder_in_team",
+            format!(
+                "This folder is in the {} team already: a folder is in one team at a time.",
+                existing.label
+            ),
+        )
+        .with("team", existing.id));
+    }
+    let folders = check_folders(&state, &template, &home, caller, &project, &body.folders)?;
+    // Where each role works: its slot's folder, the project without one;
+    // nowhere when its folder was left out (it never starts).
+    let folder_of = |role: &templates::RoleDef| match role.folder_slot() {
+        None => Some(project.clone()),
+        Some(slot) => folders.get(slot).map(|f| f.path.clone()),
+    };
+    let is_repo = |folder: &str| std::path::Path::new(folder).join(".git").exists();
+    for role in &template.roles {
+        let Some(folder) = folder_of(role) else {
+            continue;
+        };
+        if role.worktree && !is_repo(&folder) {
+            return Err(ApiError::unprocessable(
+                "not_a_git_repository",
+                if role.folder_slot().is_some() {
+                    format!(
+                        "The {} role works in a git worktree, and {folder} is not a git \
+                         repository (its top folder).",
+                        role.title
+                    )
+                } else {
+                    "A role of this template works in a git worktree, and this folder is not a \
+                     git repository (its top folder)."
+                        .to_string()
+                },
+            )
+            .with("role", role.id.clone()));
+        }
     }
     // A role on another computer: a paired computer must match it (online
-    // and its permissions are its start's business), and it works at the
-    // project's code, which travels as git.
+    // and its permissions are its start's business), and it works at its
+    // folder's code, which travels as git.
     for role in template.roles.iter().filter(|r| !r.lead) {
         let Some(spec) = role.machine_spec() else {
+            continue;
+        };
+        let Some(folder) = folder_of(role) else {
             continue;
         };
         if let Some(why) = crate::machines::work::roles::spec_warning(&state, spec) {
@@ -461,15 +611,24 @@ pub async fn start_team(
             )
             .with("role", role.id.clone()));
         }
-        if !std::path::Path::new(&project).join(".git").exists() {
+        if !is_repo(&folder) {
             return Err(ApiError::unprocessable(
                 "not_a_git_repository",
-                format!(
-                    "The {} role runs on another computer, at the project's code: this folder \
-                     must be a git repository (its top folder).",
-                    role.title
-                ),
-            ));
+                if role.folder_slot().is_some() {
+                    format!(
+                        "The {} role runs on another computer, at its folder's code: {folder} \
+                         must be a git repository (its top folder).",
+                        role.title
+                    )
+                } else {
+                    format!(
+                        "The {} role runs on another computer, at the project's code: this \
+                         folder must be a git repository (its top folder).",
+                        role.title
+                    )
+                },
+            )
+            .with("role", role.id.clone()));
         }
     }
     let brief = body
@@ -486,7 +645,7 @@ pub async fn start_team(
         template,
         account,
         overrides: body.overrides,
-        folders: BTreeMap::new(),
+        folders,
         created_at: now_ms(),
         stopped: false,
         starter: Starter {
@@ -504,7 +663,12 @@ pub async fn start_team(
         &state,
         &ctx,
         "team.start",
-        json!({ "team": id, "project": project, "template": team.template_id }),
+        json!({
+            "team": id,
+            "project": project,
+            "template": team.template_id,
+            "folders": team.folders.len(),
+        }),
     );
     note_device_action(
         &state,
@@ -637,6 +801,9 @@ pub async fn start_role(
     if team.stopped {
         return Err(ApiError::conflict("team_stopped", "Resume the team first."));
     }
+    if let Some(why) = team.role(&role).and_then(|r| team.no_folder(r)) {
+        return Err(ApiError::conflict("role_no_folder", why));
+    }
     state.teams.update(&id, |t| {
         t.roles.entry(role.clone()).or_default().wanted = true;
     });
@@ -704,6 +871,9 @@ pub async fn take_role(
 ) -> ApiResult<Json<teams::TeamView>> {
     let team = team_of(&state, &id)?;
     role_of(&team, &role)?;
+    if let Some(why) = team.role(&role).and_then(|r| team.no_folder(r)) {
+        return Err(ApiError::conflict("role_no_folder", why));
+    }
     let sid = body.session_id.trim().to_string();
     if !owned::is_uuid(&sid) {
         return Err(ApiError::unprocessable(

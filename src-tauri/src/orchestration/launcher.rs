@@ -146,6 +146,58 @@ fn flow_lines(team: &Team, role: &RoleDef) -> String {
     out
 }
 
+/// What a role is told about the team's folders (docs/TEAMS.md "Several
+/// folders"): where each one is and who works there, where it works itself
+/// and which others its session may use. Nothing for a team whose template
+/// names no folder besides the home folder.
+fn folder_lines(team: &Team, role: &RoleDef) -> String {
+    let t = &team.template;
+    if t.folders.is_empty() {
+        return String::new();
+    }
+    let who = |slot: Option<&str>| -> String {
+        let titles: Vec<&str> = t
+            .roles
+            .iter()
+            .filter(|r| r.folder_slot() == slot)
+            .map(|r| r.title.as_str())
+            .collect();
+        match titles.len() {
+            0 => "no role".to_string(),
+            _ => titles.join(", "),
+        }
+    };
+    let mut places = vec![format!("the home folder {} ({})", team.project, who(None))];
+    for slot in &t.folders {
+        let roles = who(Some(&slot.id));
+        places.push(match team.folders.get(&slot.id) {
+            Some(f) if f.machine.is_some() => {
+                format!("{}, on another computer: {} ({roles})", slot.title, f.path)
+            }
+            Some(f) => format!("{}: {} ({roles})", slot.title, f.path),
+            None => format!("{}: not set, so {roles} never starts", slot.title),
+        });
+    }
+    let mut out = format!(
+        "- This team works in several folders: {}.\n",
+        places.join("; ")
+    );
+    if let Some(f) = team.folder_of(role).filter(|f| f.slot.is_some()) {
+        out.push_str(&format!(
+            "- You work in {}, not in the home folder.\n",
+            f.path
+        ));
+    }
+    let added = team.added_folders(role);
+    if !added.is_empty() {
+        out.push_str(&format!(
+            "- Your session may also use {}.\n",
+            added.join(", ")
+        ));
+    }
+    out
+}
+
 /// [`charter`], for a role that runs on another computer (`place`: where).
 /// It works in a worktree of that computer's copy of the project; the lead
 /// and the board are on the team's computer, which `SendMessage` does not
@@ -224,6 +276,9 @@ pub fn charter_for(
         }
     }
     out.push_str(&flow_lines(team, role));
+    if place.is_none() {
+        out.push_str(&folder_lines(team, role));
+    }
     let base = match place {
         Some(p) => p.folder.clone(),
         None => team.base_of(role),
@@ -554,6 +609,7 @@ pub fn role_options(
         charter: charter(team, role),
         mode: role.mode().to_string(),
         read_only: role.read_only,
+        // Its own extra folders, then the team's other folders it may use.
         add_dirs: role
             .add_dirs
             .iter()
@@ -563,6 +619,7 @@ pub fn role_options(
                     .to_string_lossy()
                     .into_owned()
             })
+            .chain(team.added_folders(role))
             .collect(),
         account: team.account.clone(),
         may_dangerous: team.starter.may_dangerous,
@@ -656,6 +713,9 @@ pub async fn start_role(
         .role(role_id)
         .cloned()
         .ok_or_else(|| StartError::Refused(format!("No role {role_id:?} in this team.")))?;
+    if let Some(why) = team.no_folder(&role) {
+        return Err(StartError::Refused(why));
+    }
     let slot = team.slot(role_id);
     if liveness(state, &slot).await.0 {
         return Err(StartError::Refused(format!(
@@ -1296,6 +1356,10 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
         n
     };
     for role in &team.template.roles {
+        if team.folder_of(role).is_none() {
+            // Its folder was left out: it never starts.
+            continue;
+        }
         let slot = team.slot(&role.id);
         let rt = state.teams.runtime(&team.id, &role.id);
         let (alive, busy) = liveness(state, &slot).await;

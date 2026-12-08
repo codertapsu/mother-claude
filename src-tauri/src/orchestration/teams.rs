@@ -237,8 +237,33 @@ impl Team {
         self.template.role(id)
     }
 
+    /// The roles work can go to: every role but one whose folder was left
+    /// out when the team was started.
     pub fn role_ids(&self) -> Vec<String> {
-        self.template.roles.iter().map(|r| r.id.clone()).collect()
+        self.template
+            .roles
+            .iter()
+            .filter(|r| self.folder_of(r).is_some())
+            .map(|r| r.id.clone())
+            .collect()
+    }
+
+    /// Why a role never starts in this team: its folder was left out when
+    /// the team was started. `None`: it has one.
+    pub fn no_folder(&self, role: &RoleDef) -> Option<String> {
+        if self.folder_of(role).is_some() {
+            return None;
+        }
+        let slot = role.folder_slot().unwrap_or_default();
+        let title = self
+            .template
+            .folder(slot)
+            .map_or(slot, |f| f.title.as_str());
+        Some(format!(
+            "The {} role is not part of this team: its folder ({title}) was not set when the \
+             team was started.",
+            role.title
+        ))
     }
 
     /// A role session's name (`-n`, what `SendMessage` and `ListAgents`
@@ -291,6 +316,25 @@ impl Team {
             .unwrap_or_else(|| self.project.clone())
     }
 
+    /// The team's other folders a role's sessions may use (`--add-dir`):
+    /// its `addFolders` that are on this computer, `home` being the home
+    /// folder. One that was left out, or is on another computer, is not
+    /// there to add.
+    pub fn added_folders(&self, role: &RoleDef) -> Vec<String> {
+        role.add_folders
+            .iter()
+            .filter_map(|id| {
+                if id == super::templates::HOME_FOLDER {
+                    return Some(self.project.clone());
+                }
+                self.folders
+                    .get(id)
+                    .filter(|f| f.machine.is_none())
+                    .map(|f| f.path.clone())
+            })
+            .collect()
+    }
+
     /// The folder a role's globs are relative to: its worktree, else its
     /// folder.
     pub fn base_of(&self, role: &RoleDef) -> String {
@@ -313,6 +357,28 @@ pub struct RoleFolder {
     pub machine: Option<String>,
     /// The template's slot it is; `None`: the home folder.
     pub slot: Option<String>,
+}
+
+/// Whether two folders of one team overlap: the same folder, or one inside
+/// the other. Each role's globs, its sessions' place in the team and its
+/// worktree are told apart by folder, so a team's folders never overlap.
+pub fn folders_overlap(a: &str, b: &str) -> bool {
+    use crate::claude::paths::is_within_recorded;
+    is_within_recorded(a, b) || is_within_recorded(b, a)
+}
+
+/// [`folders_overlap`] for two folders of this computer: as they are
+/// written, or as they resolve (one reached through a link into the other).
+pub fn folders_overlap_here(a: &str, b: &str) -> bool {
+    use crate::claude::paths::{canonical_or_given, is_within};
+    if folders_overlap(a, b) {
+        return true;
+    }
+    let (a, b) = (
+        canonical_or_given(Path::new(a)),
+        canonical_or_given(Path::new(b)),
+    );
+    is_within(&a, &b) || is_within(&b, &a)
 }
 
 /// Where Claude Code puts a role's worktree (`-w <role>`: verified,
@@ -478,6 +544,27 @@ impl Teams {
             .teams
             .values()
             .find(|t| crate::claude::paths::same_path(&t.project, project))
+            .cloned()
+    }
+
+    /// A team that works in `folder` already: its home folder, or one of
+    /// its folders on this computer. A folder is in one team at a time (the
+    /// capacity queue and the `worktree-<role>` branches are per folder).
+    pub fn using_folder(&self, folder: &str) -> Option<Team> {
+        // As recorded, or as the two resolve (one a link to the other).
+        let same = |other: &str| {
+            crate::claude::paths::same_path(other, folder)
+                || crate::claude::paths::same_dir(Path::new(other), Path::new(folder))
+        };
+        self.lock()
+            .teams
+            .values()
+            .find(|t| {
+                same(&t.project)
+                    || t.folders
+                        .values()
+                        .any(|f| f.machine.is_none() && same(&f.path))
+            })
             .cloned()
     }
 
@@ -755,6 +842,31 @@ pub struct RoleView {
     /// It runs on another computer (its role names one).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<RoleMachine>,
+    /// The folder slot it works in (absent: the home folder), and why it
+    /// never starts when that folder was left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_folder: Option<String>,
+}
+
+/// One of a team's folders besides its home folder, for the Teams page.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderView {
+    pub id: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    pub optional: bool,
+    /// Where it is; absent: left out when the team was started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The paired computer it is on (its id and name); absent: this one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
 }
 
 /// Where a role on another computer runs, for the Teams page.
@@ -802,9 +914,36 @@ pub struct TeamView {
     pub idle_stop_minutes: u32,
     pub reviews: bool,
     pub roles: Vec<RoleView>,
+    /// The folders its template names besides the home folder (`project`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<FolderView>,
     pub counts: BTreeMap<&'static str, usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brief: Option<String>,
+}
+
+/// A team's folders as the Teams page shows them: every slot of its
+/// template, with where it is.
+pub fn folder_views(state: &AppState, team: &Team) -> Vec<FolderView> {
+    team.template
+        .folders
+        .iter()
+        .map(|slot| {
+            let bound = team.folders.get(&slot.id);
+            let machine = bound.and_then(|f| f.machine.clone());
+            FolderView {
+                id: slot.id.clone(),
+                title: slot.title.clone(),
+                description: slot.description.clone(),
+                optional: slot.optional,
+                path: bound.map(|f| f.path.clone()),
+                machine_name: machine
+                    .as_deref()
+                    .map(|m| crate::machines::peer_name(state, m)),
+                machine,
+            }
+        })
+        .collect()
 }
 
 /// Whether a role session is alive, and whether it is in a turn. A role on
@@ -945,6 +1084,8 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             started_at: slot.started_at,
             stopped_at: slot.stopped_at,
             machine,
+            folder: role.folder_slot().map(str::to_string),
+            no_folder: team.no_folder(role),
         });
     }
     TeamView {
@@ -960,6 +1101,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         idle_stop_minutes: team.template.idle_stop_minutes(),
         reviews: team.template.reviews(),
         roles,
+        folders: folder_views(state, team),
         counts,
         brief: team.brief.clone(),
     }
@@ -1216,6 +1358,17 @@ mod tests {
         // An optional folder that was left out: the role has nowhere to work.
         assert_eq!(of("scout"), None);
 
+        // Work goes only to the roles that have a folder.
+        assert_eq!(t.role_ids(), ["lead", "frontend", "backend"]);
+        assert_eq!(t.no_folder(t.role("backend").unwrap()), None);
+        assert_eq!(
+            t.no_folder(t.role("scout").unwrap()).as_deref(),
+            Some(
+                "The Scout role is not part of this team: its folder (docs) was not set when \
+                 the team was started."
+            )
+        );
+
         // What the scheduler counts a role in, and its globs' base: its own
         // folder when that is here, else the home folder.
         assert_eq!(t.project_of("lead"), "/w/app");
@@ -1223,6 +1376,13 @@ mod tests {
         assert_eq!(t.project_of("frontend"), "/w/app");
         assert_eq!(t.project_of("scout"), "/w/app");
         assert_eq!(t.project_of("nobody"), "/w/app");
+        // The other folders a role may use: the ones on this computer.
+        let mut lead = t.role("lead").unwrap().clone();
+        lead.add_folders = vec!["api".into(), "win".into(), "docs".into()];
+        assert_eq!(t.added_folders(&lead), ["/w/api"]);
+        let mut backend = t.role("backend").unwrap().clone();
+        backend.add_folders = vec!["home".into()];
+        assert_eq!(t.added_folders(&backend), ["/w/app"]);
         let backend = t.role("backend").unwrap();
         assert!(backend.worktree);
         assert_eq!(t.base_of(backend), worktree_dir("/w/api", "backend"));
@@ -1238,6 +1398,55 @@ mod tests {
             t.base_of(t.role("backend").unwrap()),
             "/w/api/.claude/worktrees/backend-2"
         );
+    }
+
+    #[test]
+    fn a_teams_folders_never_overlap_and_a_folder_is_in_one_team() {
+        // The same folder, one inside the other; never two that only share
+        // the start of a name.
+        assert!(folders_overlap("/w/app", "/w/app"));
+        assert!(folders_overlap("/w/app", "/w/app/"));
+        assert!(folders_overlap("/w/app", "/w/app/docs"));
+        assert!(folders_overlap("/w/app/docs", "/w/app"));
+        assert!(!folders_overlap("/w/app", "/w/app-api"));
+        assert!(!folders_overlap("/w/app", "/w/api"));
+        // Windows paths: either separator, any case.
+        assert!(folders_overlap(r"D:\Work\App", "d:/work/app"));
+        assert!(folders_overlap(r"D:\work\app", r"D:\work\app\docs"));
+        assert!(!folders_overlap(r"D:\work\app", r"D:\work\app2"));
+        assert!(!folders_overlap(r"D:\work\app", r"E:\work\app"));
+        assert!(!folders_overlap(r"D:\work\app", "/work/app"));
+
+        let teams = Teams::load(None);
+        let mut t = team("/w/app");
+        t.folders.insert(
+            "api".into(),
+            TeamFolder {
+                path: "/w/api".into(),
+                ..Default::default()
+            },
+        );
+        t.folders.insert(
+            "win".into(),
+            TeamFolder {
+                path: "/w/elsewhere".into(),
+                machine: Some("m_desktop".into()),
+                ..Default::default()
+            },
+        );
+        let id = t.id.clone();
+        teams.insert(t);
+        assert_eq!(teams.using_folder("/w/app").map(|t| t.id), Some(id.clone()));
+        assert_eq!(teams.using_folder("/w/api/").map(|t| t.id), Some(id));
+        assert!(
+            teams.using_folder("/w/api/src").is_none(),
+            "only the folder itself"
+        );
+        assert!(
+            teams.using_folder("/w/elsewhere").is_none(),
+            "a path on another computer is not this computer's folder"
+        );
+        assert!(teams.using_folder("/w/other").is_none());
     }
 
     #[test]

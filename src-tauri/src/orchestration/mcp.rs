@@ -396,11 +396,13 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
 
 async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOutput, ToolError> {
     let view = super::teams::view(state, &m.team).await;
+    // A team with several folders: where each role works.
+    let several = !m.team.template.folders.is_empty();
     let roles: Vec<Value> = view
         .roles
         .iter()
         .map(|r| {
-            json!({
+            let mut row = json!({
                 "role": r.id,
                 "title": r.title,
                 "lead": r.lead,
@@ -412,7 +414,19 @@ async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOut
                 "worktree": r.worktree,
                 "classes": r.classes,
                 "computer": r.machine.as_ref().map(|x| x.name.clone().unwrap_or_else(|| x.spec.clone())),
-            })
+            });
+            if several {
+                let folder = m
+                    .team
+                    .role(&r.id)
+                    .and_then(|role| m.team.folder_of(role))
+                    .map(|f| f.path);
+                row["folder"] = json!(folder);
+                if let Some(why) = &r.no_folder {
+                    row["notInTeam"] = json!(why);
+                }
+            }
+            row
         })
         .collect();
     Ok(ToolOutput::json(json!({
@@ -472,6 +486,9 @@ async fn team_request_role(
             team.role_ids().join(", ")
         )));
     };
+    if let Some(why) = team.no_folder(&role) {
+        return Err(ToolError::new("unavailable", why));
+    }
     let slot = team.slot(&role.id);
     if super::teams::liveness(state, &slot).await.0 {
         return Ok(ToolOutput::json(json!({
