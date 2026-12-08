@@ -27,7 +27,7 @@ use super::board::{
     RemoteWork, Task, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind,
 };
 use super::teams::{Binding, Team};
-use super::templates::TASK_CLASSES;
+use super::templates::{RoleDef, TASK_CLASSES};
 use crate::mcp::{Registry, ToolAnnotations, ToolCtx, ToolDef, ToolError, ToolOutput};
 use crate::state::AppState;
 
@@ -230,7 +230,10 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         goal: String,
         #[serde(default)]
         acceptance: Vec<String>,
-        role: String,
+        #[serde(default)]
+        role: Option<String>,
+        #[serde(default)]
+        kind: Option<String>,
         #[serde(default)]
         class: Option<String>,
         #[serde(default)]
@@ -247,6 +250,13 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         parent: Option<u64>,
     }
     let a: Args = parse(args)?;
+    let named = |x: &Option<String>| x.as_deref().is_some_and(|s| !s.trim().is_empty());
+    if !named(&a.role) && !named(&a.kind) {
+        return Err(ToolError::invalid(
+            "Name the role that does it (role), or a kind for any role of that kind (kind): \
+             team_roles lists both.",
+        ));
+    }
     let by_user = m.team.template.plans_by_user();
     if m.binding.lead && by_user && a.goal_id.unwrap_or(0) == 0 {
         // A task outside every goal would start without the plan's approval.
@@ -259,7 +269,8 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         title: a.title,
         goal: a.goal,
         acceptance: a.acceptance,
-        role: Some(a.role),
+        role: a.role,
+        kind: a.kind,
         class: a.class,
         priority: a.priority,
         files: a.files,
@@ -271,7 +282,7 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     };
     super::board::classify_draft(state, &mut draft).await;
     let who = actor(&m);
-    let roles = m.team.role_ids();
+    let roles = m.team.roster();
     let change = state
         .teams
         .boards
@@ -329,6 +340,7 @@ async fn task_list(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     struct Args {
         status: Vec<String>,
         role: Option<String>,
+        kind: Option<String>,
         mine: bool,
         goal: Option<u64>,
     }
@@ -343,12 +355,20 @@ async fn task_list(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         })?);
     }
     let me = m.session.clone();
+    // A role's tasks: its own, and those for its kind that no role took.
+    let role = a.role.as_deref().map(|r| {
+        m.team
+            .role(r)
+            .map(RoleDef::role_ref)
+            .unwrap_or_else(|| super::board::RoleRef::new(r, None))
+    });
     let mut rows: Vec<_> = state.teams.boards.read(&m.team.project, |board| {
         board
             .tasks
             .iter()
             .filter(|t| statuses.is_empty() || statuses.contains(&t.status))
-            .filter(|t| a.role.as_ref().is_none_or(|r| t.role.as_ref() == Some(r)))
+            .filter(|t| role.as_ref().is_none_or(|r| t.is_for(r)))
+            .filter(|t| a.kind.as_ref().is_none_or(|k| t.kind.as_ref() == Some(k)))
             .filter(|t| !a.mine || t.claimed_by.as_deref() == Some(me.as_str()))
             .filter(|t| a.goal.is_none_or(|g| t.goal_id == Some(g)))
             .map(|t| t.row())
@@ -377,10 +397,13 @@ async fn task_get(state: &AppState, m: Member, args: Value) -> Result<ToolOutput
 async fn task_claim(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
     let id = task_id(&args)?;
     let who = actor(&m);
+    let roles = m.team.roster();
     let change = state
         .teams
         .boards
-        .mutate(&m.team.project, |board| board.claim(id, &who, now_ms()))
+        .mutate(&m.team.project, |board| {
+            board.claim(id, &who, &roles, now_ms())
+        })
         .map_err(board_error)?;
     audit(state, &m, "claim", id);
     let task = change.task.clone();
@@ -410,7 +433,7 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         ));
     }
     let who = actor(&m);
-    let roles = m.team.role_ids();
+    let roles = m.team.roster();
     // A task done, ended or opened again may let others start, or stop them.
     let (change, settled) = state
         .teams
@@ -558,6 +581,7 @@ async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOut
                 "role": r.id,
                 "title": r.title,
                 "lead": r.lead,
+                "kind": r.kind,
                 "sessionName": r.session_name,
                 "state": r.state,
                 "description": r.description,
@@ -802,7 +826,7 @@ async fn team_request_role(
     });
     let running = super::launcher::running_workers(state).await;
     let next = state.teams.boards.read(&team.project, |board| {
-        board.next_for(&role.id).map(|t| t.id)
+        board.next_for(&role.role_ref()).map(|t| t.id)
     });
     let out = match super::launcher::start_role(state, &team.id, &role.id, next, &running).await {
         Ok(_) => {
@@ -1089,9 +1113,10 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "task_create".into(),
             title: Some("Write a task packet".into()),
-            description: "Write a task packet on the team's board for ONE role. Mother \
-                Claude starts (or wakes) that role's session as capacity allows and hands it \
-                the packet, already claimed. The worker sees only the packet and the project, \
+            description: "Write a task packet on the team's board for ONE role, or for any \
+                role of a kind (kind: the first of them that is free takes it, and keeps it). \
+                Mother Claude starts (or wakes) that role's session as capacity allows and \
+                hands it the packet, already claimed. The worker sees only the packet and the project, \
                 so make it self-contained: a one-line title, the goal (what and why, and what \
                 done looks like), acceptance criteria it can check, the files it should touch \
                 (inside its role's paths, see team_roles), constraints, a priority (0 highest … \
@@ -1112,6 +1137,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     "goal": { "type": "string", "description": "What and why, and what done looks like." },
                     "acceptance": { "type": "array", "items": { "type": "string" }, "description": "Checks the result must pass." },
                     "role": { "type": "string", "description": "The role that does it (a role id from team_roles)." },
+                    "kind": { "type": "string", "description": "Instead of role: any role of this kind (team_roles lists each role's kind)." },
                     "class": { "type": "string", "enum": classes, "description": "What kind of work it is (picks the model)." },
                     "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Files to read or change, relative to the project." },
@@ -1120,7 +1146,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "The tasks it builds on (their numbers): it starts once each of them is done." },
                     "parent": { "type": "integer", "minimum": 1, "description": "A worker's proposal: the task you hold that it comes from (by default the one you hold)." }
                 },
-                "required": ["title", "goal", "role"],
+                "required": ["title", "goal"],
                 "additionalProperties": false
             }),
             annotations: writes(),
@@ -1130,9 +1156,10 @@ pub fn definitions() -> Vec<ToolDef> {
             title: Some("List the board's tasks".into()),
             description: "The tasks on the team's board, open ones first (by priority), with \
                 their status (todo, claimed, in_progress, review, done, failed, cancelled), \
-                role, priority, goal, what they depend on, what holds them back (blocked) and \
-                who holds them. Filter by status, role, goal, or \
-                mine: true for the tasks this session holds. Use task_get for a task's whole \
+                role (or kind), priority, goal, what they depend on, what holds them back \
+                (blocked) and who holds them. Filter by status, role (its own tasks and those \
+                for its kind that no role took), kind, goal, or mine: true for the tasks this \
+                session holds. Use task_get for a task's whole \
                 packet and history."
                 .into(),
             input_schema: json!({
@@ -1140,6 +1167,7 @@ pub fn definitions() -> Vec<ToolDef> {
                 "properties": {
                     "status": { "type": "array", "items": { "type": "string", "enum": ["todo", "claimed", "in_progress", "review", "done", "failed", "cancelled"] } },
                     "role": { "type": "string" },
+                    "kind": { "type": "string" },
                     "mine": { "type": "boolean" },
                     "goal": { "type": "integer", "minimum": 1, "description": "Only the tasks of this goal." }
                 },
@@ -1164,8 +1192,8 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "task_claim".into(),
             title: Some("Claim a task".into()),
-            description: "Take a todo task of your own role. Rarely needed: a task Mother \
-                Claude hands you is already claimed for you. Claiming the task you hold \
+            description: "Take a todo task of your own role, or of your kind that no role \
+                took. Rarely needed: a task Mother Claude hands you is already claimed for you. Claiming the task you hold \
                 changes nothing."
                 .into(),
             input_schema: json!({
@@ -1182,7 +1210,8 @@ pub fn definitions() -> Vec<ToolDef> {
             description: "Report on the task you hold: a progress note (note), status \
                 in_progress, blocked with your question (blocked: \"…\"; an empty string \
                 clears it; Mother Claude tells the lead), or give it back (status todo). The \
-                lead also reprioritises (priority), reassigns (role), edits the packet (title, \
+                lead also reprioritises (priority), reassigns (role; or kind, for any role of \
+                that kind), edits the packet (title, \
                 goal, acceptance, files, constraints, class), moves it to another goal (goalId; \
                 0 for none), changes what it builds on (dependsOn: the whole list, [] for \
                 nothing), accepts a worker's proposal (blocked: \"\", after changing what it \
@@ -1201,6 +1230,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     "blocked": { "type": "string" },
                     "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
                     "role": { "type": "string" },
+                    "kind": { "type": "string", "description": "For any role of this kind instead of one role (nobody holds it then)." },
                     "title": { "type": "string" },
                     "goal": { "type": "string" },
                     "acceptance": { "type": "array", "items": { "type": "string" } },
@@ -1247,7 +1277,8 @@ pub fn definitions() -> Vec<ToolDef> {
             description: "The team's roles: each one's id (the address for team_send), title, \
                 session name, state (notStarted, waiting, starting, running, idle, stopped), \
                 what it is for, the files it may change, whether it is read-only or works in \
-                a worktree, and which role you are."
+                a worktree, its kind (the roles of one kind share the tasks written for the \
+                kind), and which role you are."
                 .into(),
             input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             annotations: read_only(),

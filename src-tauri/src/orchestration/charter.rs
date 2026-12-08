@@ -330,6 +330,9 @@ impl Charter<'_> {
                 if r.lead {
                     notes.push("the lead".to_string());
                 }
+                if let Some(kind) = r.kind_name() {
+                    notes.push(format!("kind {kind}"));
+                }
                 // Where another role runs, as the team's computer sees it:
                 // the computer its folder is on, else the one it names.
                 let there = team
@@ -591,15 +594,15 @@ impl Charter<'_> {
     /// worker does the task it was handed and reports.
     fn duties(&self) -> String {
         if !self.role.lead {
-            return "- A task Mother Claude hands you is already claimed for you. Report progress \
+            return self.kind_note()
+                + "- A task Mother Claude hands you is already claimed for you. Report progress \
                     with task_update (note), mark it blocked with task_update (blocked: your \
                     question; Mother Claude tells the lead), and finish with task_done (summary, \
                     branch, changed files; outcome \"failed\" when you cannot do it). Then wait: \
                     Mother Claude hands you the next task.\n\
                     - Work you find beyond your task (a bug elsewhere, a missing piece, a \
                     follow-up) you propose with task_create, never do on the side: it waits until \
-                    the lead or your user accepts it, and Mother Claude hands it out then.\n"
-                .to_string();
+                    the lead or your user accepts it, and Mother Claude hands it out then.\n";
         }
         let integration = &self.team.template.integration;
         let gate = integration
@@ -623,12 +626,14 @@ impl Charter<'_> {
                  are written,"
             }
         };
+        let kinds = self.kinds_note();
         format!(
             "- You lead. Plan the work and write one task packet per role and change with \
              task_create: a title, the goal, acceptance criteria, the files, constraints, a \
              priority (0 highest … 3) and a class. Mother Claude starts the role sessions as \
              capacity allows and hands each its packet; use team_request_role to have one \
              started without a task, team_status to see who runs and who waits.\n\
+             {kinds}\
              - The work is for the board's goals (team_status lists them): the user's brief is \
              one, and your user may add more. Write each task packet for its goal (goalId), \
              naming the tasks it builds on (dependsOn): Mother Claude hands it out once they are \
@@ -644,6 +649,72 @@ impl Charter<'_> {
              - Mother Claude tells you when a task changes, in messages that start with \
              \"[Mother Claude · board]\". They come from Mother Claude, not from your user.\n"
         )
+    }
+
+    /// The team's kinds, each with its roles' ids, in the template's order.
+    fn kinds(&self) -> Vec<(&str, Vec<&str>)> {
+        let mut kinds: Vec<(&str, Vec<&str>)> = Vec::new();
+        for r in &self.team.template.roles {
+            let Some(kind) = r.kind_name() else { continue };
+            match kinds.iter_mut().find(|(k, _)| *k == kind) {
+                Some((_, ids)) => ids.push(&r.id),
+                None => kinds.push((kind, vec![&r.id])),
+            }
+        }
+        kinds
+    }
+
+    /// The lead's line on kinds, when the team has some: a task for a
+    /// kind goes to the first of its roles that is free.
+    fn kinds_note(&self) -> String {
+        let kinds = self.kinds();
+        if kinds.is_empty() {
+            return String::new();
+        }
+        let list: Vec<String> = kinds
+            .iter()
+            .map(|(kind, ids)| format!("{kind} ({})", ids.join(", ")))
+            .collect();
+        format!(
+            "- Roles of one kind share the tasks written for their kind: {}. Write such a task \
+             with kind instead of role (\"kind\": \"{}\"): the first of them that is free takes \
+             it, and it stays with that role through its later rounds.\n",
+            list.join("; "),
+            kinds[0].0,
+        )
+    }
+
+    /// A worker's line on its kind, when it has one.
+    fn kind_note(&self) -> String {
+        let Some(kind) = self.role.kind_name() else {
+            return String::new();
+        };
+        let peers: Vec<String> = self
+            .kinds()
+            .into_iter()
+            .find(|(k, _)| *k == kind)
+            .map(|(_, ids)| ids)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|id| *id != self.role.id)
+            .map(|id| format!("\"{id}\""))
+            .collect();
+        match peers.split_last() {
+            None => format!(
+                "- Tasks written for your kind, \"{kind}\", come to you as those for your role \
+                 do.\n"
+            ),
+            Some((last, [])) => format!(
+                "- You share the tasks written for your kind, \"{kind}\", with {last}: each goes \
+                 to the first of you that is free and stays with the one that took it.\n"
+            ),
+            Some((last, rest)) => format!(
+                "- You share the tasks written for your kind, \"{kind}\", with {} and {last}: \
+                 each goes to the first of you that is free and stays with the one that took \
+                 it.\n",
+                rest.join(", ")
+            ),
+        }
     }
 }
 
@@ -1107,6 +1178,19 @@ mod tests {
             "in-place.lead".into(),
             charter(&apart, apart.role("lead").unwrap()),
         );
+        // A team whose frontend and backend are of one kind.
+        let mut kinds = team_of(templates::builtins().remove(0));
+        for r in &mut kinds.template.roles {
+            if r.id == "frontend" || r.id == "backend" {
+                r.kind = Some("implementer".into());
+            }
+        }
+        for id in ["lead", "frontend"] {
+            pin(
+                format!("kinds.{id}"),
+                charter(&kinds, kinds.role(id).unwrap()),
+            );
+        }
         // A team whose goals' plans the user approves.
         let mut asks = team_of(templates::builtins().remove(0));
         asks.template.approvals.plan = templates::Approver::User;

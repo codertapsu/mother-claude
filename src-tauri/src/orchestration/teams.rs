@@ -305,11 +305,17 @@ impl Team {
     /// The roles work can go to: every role but one whose folder was left
     /// out when the team was started.
     pub fn role_ids(&self) -> Vec<String> {
+        self.roster().into_iter().map(|r| r.id).collect()
+    }
+
+    /// [`Self::role_ids`], each with its kind: what the board checks a task
+    /// against.
+    pub fn roster(&self) -> Vec<super::board::RoleRef> {
         self.template
             .roles
             .iter()
             .filter(|r| self.folder_of(r).is_some())
-            .map(|r| r.id.clone())
+            .map(RoleDef::role_ref)
             .collect()
     }
 
@@ -915,6 +921,8 @@ pub struct RoleView {
     pub id: String,
     pub title: String,
     pub lead: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub description: String,
     pub state: RoleState,
@@ -1145,9 +1153,11 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
                 .map(|t| t.id)
                 .min()
         });
+        // Its own, and those for its kind that no role took yet.
+        let me = role.role_ref();
         let queued = tasks
             .iter()
-            .filter(|t| t.status == TaskStatus::Todo && t.role.as_deref() == Some(role.id.as_str()))
+            .filter(|t| t.status == TaskStatus::Todo && t.is_for(&me))
             .count();
         // What it runs: the live session's model when it is up.
         let live_model = slot
@@ -1189,6 +1199,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             id: role.id.clone(),
             title: role.title.clone(),
             lead: role.lead,
+            kind: role.kind_name().map(str::to_string),
             description: role.description.clone(),
             state: role_state,
             session_id: slot.session_id.clone(),

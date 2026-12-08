@@ -4797,3 +4797,160 @@ async fn with_plans_the_user_approves_an_accepted_proposal_names_its_goal() {
         .await;
     assert_eq!(json_of(&out)["task"]["status"], "cancelled");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn roles_of_one_kind_share_its_tasks_never_the_same_one() {
+    let f = boot().await;
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "pair",
+                "name": "Pair",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "impl-a", "title": "Implementer A", "kind": "implementer",
+                     "worktree": true, "model": "sonnet"},
+                    {"id": "impl-b", "title": "Implementer B", "kind": "implementer",
+                     "worktree": true, "model": "sonnet"}
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({ "project": f.project(), "template": "pair" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    assert_eq!(team["roles"][1]["kind"], "implementer");
+    assert!(team["roles"][0].get("kind").is_none(), "{team}");
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's launch", || !f.argv_of(&lead).is_empty()).await;
+    let charter = flag(&f.argv_of(&lead), "--append-system-prompt").unwrap();
+    assert!(
+        charter.contains(
+            "Roles of one kind share the tasks written for their kind: implementer (impl-a, \
+             impl-b)."
+        ),
+        "{charter}"
+    );
+    let roles = json_of(&f.tool(Some(&lead), "team_roles", json!({})).await);
+    assert_eq!(roles["roles"][2]["kind"], "implementer", "{roles}");
+
+    // A task is for a role or for a kind.
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "x", "goal": "y" }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains("Name the role that does it (role), or a kind"),
+        "{out:?}"
+    );
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "x", "goal": "y", "kind": "tester" }),
+        )
+        .await;
+    assert!(error_of(&out).contains("(kinds: implementer)"));
+    let mut ids = Vec::new();
+    for title in ["Login form", "Login API"] {
+        let out = f
+            .tool(
+                Some(&lead),
+                "task_create",
+                json!({ "title": title, "goal": "Do it.", "kind": "implementer" }),
+            )
+            .await;
+        let task = json_of(&out)["task"].clone();
+        assert_eq!(task["kind"], "implementer", "{task}");
+        assert!(task["role"].is_null(), "{task}");
+        ids.push(task["id"].as_u64().unwrap());
+    }
+    let listed = json_of(
+        &f.tool(Some(&lead), "task_list", json!({ "kind": "implementer" }))
+            .await,
+    );
+    assert_eq!(listed["tasks"].as_array().unwrap().len(), 2, "{listed}");
+
+    // Both start, each with one of them: never the same one.
+    launcher::tick(&f.st).await;
+    let sessions = [
+        f.role_session(&team_id, "impl-a").expect("impl-a started"),
+        f.role_session(&team_id, "impl-b").expect("impl-b started"),
+    ];
+    for (s, role) in sessions.iter().zip(["impl-a", "impl-b"]) {
+        wait_for("its launch", || !f.argv_of(s).is_empty()).await;
+        assert_eq!(flag(&f.argv_of(s), "-w").as_deref(), Some(role));
+    }
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let board = || f.st.teams.boards.read(&project, |b| b.tasks.clone());
+    let holders: Vec<(String, String)> = ids
+        .iter()
+        .map(|id| {
+            let t = board().into_iter().find(|t| t.id == *id).unwrap();
+            (t.role.unwrap(), t.claimed_by.unwrap())
+        })
+        .collect();
+    assert_ne!(holders[0].0, holders[1].0, "{holders:?}");
+    for (id, (role, session)) in ids.iter().zip(&holders) {
+        let i = usize::from(role == "impl-b");
+        assert_eq!(
+            session, &sessions[i],
+            "task {id} is held by its role's session"
+        );
+        wait_for("the packet", || {
+            f.messages(session)
+                .iter()
+                .any(|m| m.starts_with(&format!("[Mother Claude · assignment] Task {id}:")))
+        })
+        .await;
+        let other = &sessions[1 - i];
+        assert!(
+            !f.messages(other)
+                .iter()
+                .any(|m| m.contains(&format!("Task {id}:"))),
+            "task {id} went to one role only"
+        );
+    }
+
+    // Both finish; sent back, the first returns to the role that did it,
+    // with the other one idle.
+    for (id, (_, session)) in ids.iter().zip(&holders) {
+        json_of(
+            &f.tool(
+                Some(session),
+                "task_done",
+                json!({ "id": id, "summary": "Done." }),
+            )
+            .await,
+        );
+    }
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": ids[0], "status": "todo", "note": "Handle an empty password." }),
+        )
+        .await,
+    );
+    launcher::tick(&f.st).await;
+    let back = board().into_iter().find(|t| t.id == ids[0]).unwrap();
+    assert_eq!(back.role.as_deref(), Some(holders[0].0.as_str()));
+    assert_eq!(back.claimed_by.as_deref(), Some(holders[0].1.as_str()));
+    assert!(back.status.held(), "{:?}", back.status);
+}

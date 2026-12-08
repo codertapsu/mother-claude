@@ -326,7 +326,7 @@ pub async fn deliver(state: &AppState, team: &Team, role: &str, text: &str) -> b
 /// change: `(to the lead, to the holder)`.
 pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
     let t = &change.task;
-    let role = t.role.as_deref().unwrap_or("no role");
+    let role = t.for_whom().unwrap_or_else(|| "no role".into());
     let by_lead = matches!(
         change.actor,
         super::board::Actor::Session { lead: true, .. }
@@ -1536,8 +1536,12 @@ mod tests {
         }
     }
 
-    fn roles() -> Vec<String> {
-        team().role_ids()
+    fn roles() -> Vec<super::super::board::RoleRef> {
+        team().roster()
+    }
+
+    fn role_ref(id: &str) -> super::super::board::RoleRef {
+        team().role(id).unwrap().role_ref()
     }
 
     #[test]
@@ -1734,7 +1738,7 @@ mod tests {
             lead_note.as_deref(),
             Some("[Mother Claude · board] The user added task 2 for frontend: Footer (P1).")
         );
-        b.assign(1, "s-fe", 2).unwrap();
+        b.assign(1, "s-fe", &role_ref("frontend"), 2).unwrap();
         let c = b
             .update(
                 1,
@@ -1791,7 +1795,7 @@ mod tests {
              worktree-frontend, 2 files changed): «Form done»."
         ));
         // A cancel by the user reaches the holder and the lead.
-        b.assign(2, "s-fe", 6).unwrap();
+        b.assign(2, "s-fe", &role_ref("frontend"), 6).unwrap();
         let c = b
             .update(
                 2,
@@ -1853,7 +1857,7 @@ mod tests {
             .unwrap();
         let settled = b.settle(3);
         assert_eq!(notices(&settled[0]), (None, None));
-        b.assign(1, "s-fe", 4).unwrap();
+        b.assign(1, "s-fe", &role_ref("frontend"), 4).unwrap();
         b.update(1, to(TaskStatus::Done), &lead(), &roles(), 5)
             .unwrap();
         let settled = b.settle(5);
@@ -1871,7 +1875,7 @@ mod tests {
         };
         b.create(draft("Form", "frontend"), &lead(), &roles(), 1)
             .unwrap();
-        b.assign(1, "s-fe", 2).unwrap();
+        b.assign(1, "s-fe", &role_ref("frontend"), 2).unwrap();
         let proposed = b
             .create(draft("Rate limits", "backend"), &worker(), &roles(), 3)
             .unwrap();

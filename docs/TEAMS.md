@@ -77,7 +77,9 @@ part of the session name), `title`, `lead` (exactly one), `description`,
 `readOnly`, `budgetUsd`, `autostart`, `addDirs` (folders relative to the
 project, `--add-dir`), `tools` (the role's agent definition's tools when
 another session runs it as a subagent), `classes` (task classes it usually
-takes), `machine` (the computer it runs on: a paired computer's name or id,
+takes), `kind` (the roles of one kind share the tasks written for the kind;
+see *Several roles of one kind*; never on the lead), `machine` (the computer
+it runs on: a paired computer's name or id,
 or `os:windows` / `os:macos` / `os:linux`; see *A role on another computer*;
 never the lead's), `folder` and `addFolders` (the folder of the team it
 works in, and the others its session may use; see *Several folders*; never
@@ -106,8 +108,11 @@ warnings do not): ids, one lead, model names, effort and mode values,
 relative path globs, budgets, `mergeBy` naming a role, a flow's steps
 (two different roles, each step once), `machine` (a name or
 id of at most 64 characters, or one of the three `os:`; an error on the
-lead). A `machine` no paired computer matches is a warning on the template
-and a refusal when a team starts with it (`422 machine_unknown`).
+lead), `kind` (written as an id, no role's id, never on the lead, and one
+folder for every role of a kind; a warning when two of them would change
+one checkout at once, neither with a worktree of its own). A `machine` no
+paired computer matches is a warning on the template and a refusal when a
+team starts with it (`422 machine_unknown`).
 
 Built-ins (fixed; duplicate one to change it): **Software delivery** (lead,
 frontend and backend in worktrees, read-only scout), **Content production**
@@ -355,7 +360,7 @@ team update]` block that says what changed — once.
 | `cancelled` | dropped | the lead or the user |
 
 A task carries its packet (title, goal, acceptance criteria, files,
-constraints, priority 0–3, class, role), progress notes, a blocked question,
+constraints, priority 0–3, class, its role or kind), progress notes, a blocked question,
 its result (summary, branch, changed files, whether the gate passed), its
 history, the model and effort it ran with and why, and how often it was sent
 back for a stronger model, the goal it is for (`goalId`), the tasks it
@@ -363,8 +368,8 @@ builds on (`dependsOn`) and what it waits for before it may start (`wait`:
 *Goals*, *Dependencies*, *Proposals*) — and, proposed by a worker, the task
 it came from (`parent`) and the role that proposed it (`proposedBy`). A
 worker's task is a proposal (*Proposals*); only the lead and the user
-change a packet, a priority, a role, a goal, what a task depends on or a
-model. Every change goes to the dashboard as
+change a packet, a priority, a role or kind, a goal, what a task depends on
+or a model. Every change goes to the dashboard as
 a `teams` WebSocket frame (`{t:"teams", teamId, task}`, `{t:"teams", teamId,
 goal}`; a team's whole view as `{t:"teams", team}`).
 
@@ -494,6 +499,37 @@ the side. A proposal is a task like the lead's, with these differences:
 A role on another computer proposes the same way: its board calls are done
 on the lead's computer, whichever version its own runs.
 
+### Several roles of one kind
+
+Two implementers can share one queue. The roles that name one `kind` in the
+template (`"kind": "implementer"`) take the tasks written for the kind:
+
+* **A task names a role or a kind**: `role`, or `kind` instead, never both
+  (`422 invalid_task`, which names the team's kinds when the kind is not
+  one of them). `task_create` needs one of the two; `task_list {kind}` lists
+  a kind's tasks, and `team_roles` and the team's view give each role's
+  kind (`kind`). A kind's task counts in the queue of each of its roles.
+* **The first of them that is free takes it, and keeps it.** Mother Claude
+  hands it to a role of the kind that runs with nothing to do first, else
+  starts one that is stopped, as capacity allows; one pass of the loop
+  never hands a task to two roles. The role that took it is written on the
+  task (`role`, its history *role*), so a task sent back returns to that
+  role and its worktree, even while another of the kind is free. A role of
+  the kind may claim it too (`task_claim`), a role of another kind may not,
+  and a task the lead gave another role meanwhile is not handed out.
+* **The lead or you give it back to the kind** (`task_update {"id": 4,
+  "kind": "implementer"}`; whoever held it lets go), or to one role
+  (`role`): to another of the kind, it stays a kind's task; to a role of
+  another kind, or of none, it is that role's alone.
+* **One folder for all of them**: a kind's task is done in the folder of
+  whichever role takes it, so the template gives them one folder, and each
+  a worktree of its own (*Templates*).
+* The lead's charter lists the kinds and their roles; a worker's names the
+  others of its kind.
+
+A Mother Claude from before this hands a kind's task to nobody (it knows
+roles only): give the task a role there.
+
 ## Tools
 
 The team's sessions reach the board through Mother Claude's MCP server
@@ -512,12 +548,12 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 
 | Tool | Who | What |
 |---|---|---|
-| `task_create` | lead; a worker proposes | write a packet for one role, for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`); a worker's is a proposal from the task it holds (`parent`) that waits for the lead or you (*Proposals*); the answer says when a task waits, and for what |
-| `task_list`, `task_get` | everyone | the board, one task |
-| `task_claim` | a worker, its own role's task | rarely needed: handed tasks are claimed |
-| `task_update` | the holder (notes, `in_progress`, blocked, give back); the lead (also priority, role, packet, goal, what it depends on, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
+| `task_create` | lead; a worker proposes | write a packet for one role (`role`), or for any role of a kind (`kind`), for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`); a worker's is a proposal from the task it holds (`parent`) that waits for the lead or you (*Proposals*); the answer says when a task waits, and for what |
+| `task_list`, `task_get` | everyone | the board (by status, role, kind or goal), one task |
+| `task_claim` | a worker, a task of its role or kind | rarely needed: handed tasks are claimed |
+| `task_update` | the holder (notes, `in_progress`, blocked, give back); the lead (also priority, role or kind, packet, goal, what it depends on, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
 | `task_done` | the holder (or the lead) | summary, branch, changed files; outcome `failed` |
-| `team_roles`, `team_status` | everyone | who is on the team (session names), states, the queue, the goals |
+| `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals |
 | `team_goal` | lead | set a goal, read one with its tasks, or change one: active (approving its plan, or asking you to), done with a report, cancelled (*Goals*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
 | `team_send` | everyone (`to: "all"`: the lead) | write to another role, to the lead or to every role (*Team messages*) |

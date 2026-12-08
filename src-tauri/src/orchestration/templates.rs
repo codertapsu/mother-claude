@@ -83,6 +83,11 @@ pub struct RoleDef {
     /// integrates. Exactly one role is the lead.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub lead: bool,
+    /// Its kind (docs/TEAMS.md "Several roles of one kind"): the roles of
+    /// one kind share the tasks written for the kind, each task staying
+    /// with the role that took it. Absent: a role of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// One line: what the role is for (its agent definition's description).
     #[serde(skip_serializing_if = "String::is_empty")]
     pub description: String,
@@ -171,6 +176,19 @@ impl RoleDef {
             .as_deref()
             .map(str::trim)
             .filter(|f| !f.is_empty())
+    }
+
+    /// Its kind (`kind`, not empty).
+    pub fn kind_name(&self) -> Option<&str> {
+        self.kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+    }
+
+    /// It, as the board checks a task against it.
+    pub fn role_ref(&self) -> super::board::RoleRef {
+        super::board::RoleRef::new(&self.id, self.kind_name())
     }
 }
 
@@ -599,6 +617,50 @@ pub fn validate(t: &Template) -> Report {
                 );
             } else if !slots.contains(&slot) {
                 r.error(at("folder"), format!("No folder is called {slot:?}."));
+            }
+        }
+        if let Some(k) = role.kind_name() {
+            let alike = |x: &RoleDef| !std::ptr::eq(x, role) && x.kind_name() == Some(k);
+            if role.lead {
+                r.error(
+                    at("kind"),
+                    "The lead is the only one of its kind: `kind` is for the other roles.",
+                );
+            } else if !is_id(k, ROLE_ID_MAX) {
+                r.error(
+                    at("kind"),
+                    format!("Use lower case letters, digits and - (at most {ROLE_ID_MAX})."),
+                );
+            } else if t.roles.iter().any(|x| x.id == k) {
+                r.error(
+                    at("kind"),
+                    format!("{k:?} is a role's id: give the kind another name."),
+                );
+            } else if let Some(other) = t.roles[..i]
+                .iter()
+                .find(|x| alike(x) && x.folder_slot() != role.folder_slot())
+            {
+                // A task for the kind is done wherever the role that takes
+                // it works.
+                r.error(
+                    at("kind"),
+                    format!(
+                        "Roles of one kind work in one folder: {} works in {}.",
+                        other.id,
+                        other.folder_slot().unwrap_or(HOME_FOLDER)
+                    ),
+                );
+            }
+            // Two of them would change one checkout at once: neither has a
+            // worktree, writes, and runs here.
+            let in_checkout =
+                |x: &RoleDef| !x.worktree && !x.read_only && x.machine_spec().is_none();
+            if in_checkout(role) && t.roles.iter().any(|x| alike(x) && in_checkout(x)) {
+                r.warn(
+                    at("worktree"),
+                    "Roles of one kind work side by side: give each a worktree, or they change \
+                     one checkout at once.",
+                );
             }
         }
         if role.add_folders.len() > MAX_FOLDERS {
@@ -1503,6 +1565,113 @@ mod tests {
         assert!(warned.contains(&"roles[1].classes[1]"));
         assert!(t.needs_dangerous());
         assert!(r.first_error().is_some());
+    }
+
+    #[test]
+    fn roles_of_one_kind_work_in_one_folder_each_in_its_own_checkout() {
+        let t = parse(
+            &json!({
+                "id": "pair",
+                "name": "Pair",
+                "folders": [{"id": "api", "title": "The API"}],
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true},
+                    {"id": "impl-a", "title": "Implementer A", "kind": "implementer",
+                     "worktree": true},
+                    {"id": "impl-b", "title": "Implementer B", "kind": " implementer ",
+                     "worktree": true},
+                    {"id": "docs", "title": "Docs", "kind": "writer"}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let r = validate(&t);
+        assert!(
+            r.ok() && r.warnings.is_empty(),
+            "{:?} {:?}",
+            r.errors,
+            r.warnings
+        );
+        assert_eq!(t.roles[2].kind_name(), Some("implementer"));
+        assert_eq!(
+            t.roles[1].role_ref(),
+            super::super::board::RoleRef::new("impl-a", Some("implementer"))
+        );
+        assert_eq!(t.roles[0].role_ref().kind, None);
+        let back = serde_json::to_value(&t).unwrap();
+        assert_eq!(back["roles"][1]["kind"], "implementer");
+        assert!(back["roles"][0].get("kind").is_none());
+
+        let check = |change: &dyn Fn(&mut Template)| {
+            let mut t = t.clone();
+            change(&mut t);
+            let r = validate(&t);
+            let said = |issues: &[Issue]| -> Vec<String> {
+                issues
+                    .iter()
+                    .map(|i| format!("{}: {}", i.path, i.message))
+                    .collect()
+            };
+            (said(&r.errors), said(&r.warnings))
+        };
+        // The lead is of no kind.
+        let (errors, _) = check(&|t| t.roles[0].kind = Some("boss".into()));
+        assert_eq!(
+            errors,
+            ["roles[0].kind: The lead is the only one of its kind: `kind` is for the other roles."]
+        );
+        // A kind is written as an id, and is not one.
+        let (errors, _) = check(&|t| {
+            t.roles[1].kind = Some("Impl!".into());
+            t.roles[3].kind = Some("impl-b".into());
+        });
+        assert_eq!(
+            errors,
+            [
+                format!(
+                    "roles[1].kind: Use lower case letters, digits and - (at most {ROLE_ID_MAX})."
+                ),
+                "roles[3].kind: \"impl-b\" is a role's id: give the kind another name.".into(),
+            ]
+        );
+        // A task for the kind is done in the folder of whichever takes it:
+        // one folder for all of them.
+        let (errors, _) = check(&|t| t.roles[2].folder = Some("api".into()));
+        assert_eq!(
+            errors,
+            ["roles[2].kind: Roles of one kind work in one folder: impl-a works in home."]
+        );
+        // Two of them in one checkout change it at once; one in a worktree
+        // of its own, one that only reads or one elsewhere does not.
+        let (_, warnings) = check(&|t| {
+            t.roles[1].worktree = false;
+            t.roles[2].worktree = false;
+        });
+        let side_by_side = "Roles of one kind work side by side: give each a worktree, or they \
+                            change one checkout at once.";
+        assert_eq!(
+            warnings,
+            [
+                format!("roles[1].worktree: {side_by_side}"),
+                format!("roles[2].worktree: {side_by_side}"),
+            ]
+        );
+        for other in [
+            |t: &mut Template| t.roles[2].worktree = true,
+            |t: &mut Template| t.roles[2].read_only = true,
+            |t: &mut Template| t.roles[2].machine = Some("os:windows".into()),
+        ] {
+            let (errors, warnings) = check(&|t| {
+                t.roles[1].worktree = false;
+                t.roles[2].worktree = false;
+                other(t);
+            });
+            assert!(
+                errors.is_empty() && warnings.is_empty(),
+                "{errors:?} {warnings:?}"
+            );
+        }
     }
 
     #[test]

@@ -189,7 +189,7 @@ pub struct Note {
 pub struct HistoryEntry {
     pub at: i64,
     pub by: String,
-    /// `created`, `claimed`, `status`, `priority`, `role`, `edited`,
+    /// `created`, `claimed`, `status`, `priority`, `role`, `kind`, `edited`,
     /// `goal`, `depends`, `blocked`, `unblocked`, `waits`, `ready`,
     /// `escalated`, `model`, `assigned`, `taken over` (a role's new session
     /// holds it), `released`, `branch` (the work of a role on another
@@ -521,6 +521,66 @@ struct Proposer {
     goal: Option<u64>,
 }
 
+/// A role of the team as the board checks a task against it: its id, and
+/// its kind when it has one (the roles of one kind share the tasks written
+/// for the kind).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RoleRef {
+    pub id: String,
+    pub kind: Option<String>,
+}
+
+impl RoleRef {
+    pub fn new(id: &str, kind: Option<&str>) -> Self {
+        Self {
+            id: id.to_string(),
+            kind: kind.map(str::to_string),
+        }
+    }
+}
+
+/// The ids of `roles`, for a refusal that lists them.
+fn role_names(roles: &[RoleRef]) -> String {
+    roles
+        .iter()
+        .map(|r| r.id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// A task is for one role or for a kind of role: refused when it names
+/// both, an unknown role or a kind no role of the team has.
+fn check_for_whom(
+    roles: &[RoleRef],
+    role: Option<&str>,
+    kind: Option<&str>,
+) -> Result<(), BoardError> {
+    if role.is_some() && kind.is_some() {
+        return Err(BoardError::Invalid(
+            "A task is for one role (role) or for any role of a kind (kind), not both.".into(),
+        ));
+    }
+    if let Some(r) = role.filter(|r| !roles.iter().any(|x| x.id == *r)) {
+        return Err(BoardError::Invalid(format!(
+            "No role {r:?} in this team (roles: {}).",
+            role_names(roles)
+        )));
+    }
+    if let Some(k) = kind.filter(|k| !roles.iter().any(|x| x.kind.as_deref() == Some(*k))) {
+        let mut kinds: Vec<&str> = roles.iter().filter_map(|x| x.kind.as_deref()).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        return Err(BoardError::Invalid(match kinds.is_empty() {
+            true => format!("No role of kind {k:?} in this team: none of its roles has a kind."),
+            false => format!(
+                "No role of kind {k:?} in this team (kinds: {}).",
+                kinds.join(", ")
+            ),
+        }));
+    }
+    Ok(())
+}
+
 /// Whether a task may go from `from` to `to` through an update: the holder
 /// works on it or gives it back (and finishes it through `finish`); the
 /// rest is the lead's or the user's (`manages`).
@@ -547,9 +607,15 @@ pub struct Task {
     pub goal: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub acceptance: Vec<String>,
-    /// The role it is for (a template's role id).
+    /// The role it is for (a template's role id): the one it names, or the
+    /// first role of its kind that took it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// The kind of role it is for (docs/TEAMS.md "Several roles of one
+    /// kind"): while it names no role, any role of that kind may take it,
+    /// and the one that does keeps it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// A task class (`router::TaskClass`, camelCase).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
@@ -656,12 +722,33 @@ impl Task {
             .is_some_and(|w| w.kind == WaitKind::Proposal)
     }
 
+    /// Whether Mother Claude may hand it to `role`: it is for that role, or
+    /// for that role's kind and no role took it yet.
+    pub fn is_for(&self, role: &RoleRef) -> bool {
+        match (&self.role, &self.kind) {
+            (Some(r), _) => *r == role.id,
+            (None, Some(k)) => role.kind.as_deref() == Some(k.as_str()),
+            (None, None) => false,
+        }
+    }
+
+    /// Who it is for, as a notice names it: its role, else any role of its
+    /// kind.
+    pub fn for_whom(&self) -> Option<String> {
+        match (&self.role, &self.kind) {
+            (Some(r), _) => Some(r.clone()),
+            (None, Some(k)) => Some(format!("any {k}")),
+            (None, None) => None,
+        }
+    }
+
     /// The row `task_list` and the board columns show.
     pub fn row(&self) -> TaskRow {
         TaskRow {
             id: self.id,
             title: self.title.clone(),
             role: self.role.clone(),
+            kind: self.kind.clone(),
             status: self.status,
             priority: self.priority,
             class: self.class.clone(),
@@ -684,6 +771,8 @@ pub struct TaskRow {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     pub status: TaskStatus,
     pub priority: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1010,6 +1099,9 @@ pub struct TaskDraft {
     pub goal: String,
     pub acceptance: Vec<String>,
     pub role: Option<String>,
+    /// A kind of role instead of a role: the first of that kind to take it
+    /// keeps it.
+    pub kind: Option<String>,
     pub class: Option<String>,
     pub priority: Option<u8>,
     pub files: Vec<String>,
@@ -1052,6 +1144,9 @@ pub struct TaskPatch {
     pub blocked: Option<String>,
     pub priority: Option<u8>,
     pub role: Option<String>,
+    /// For any role of this kind instead of the one it names (nobody holds
+    /// it then).
+    pub kind: Option<String>,
     pub title: Option<String>,
     pub goal: Option<String>,
     pub acceptance: Option<Vec<String>>,
@@ -1142,12 +1237,13 @@ impl Board {
         out
     }
 
-    /// The task a role should take next: `todo`, for that role, neither
-    /// blocked nor waiting, highest priority first, then oldest.
-    pub fn next_for(&self, role: &str) -> Option<&Task> {
+    /// The task a role should take next: `todo`, for that role or for its
+    /// kind ([`Task::is_for`]), neither blocked nor waiting, highest
+    /// priority first, then oldest.
+    pub fn next_for(&self, role: &RoleRef) -> Option<&Task> {
         self.tasks
             .iter()
-            .filter(|t| t.status == TaskStatus::Todo && t.role.as_deref() == Some(role))
+            .filter(|t| t.status == TaskStatus::Todo && t.is_for(role))
             .filter(|t| !t.waits())
             .min_by_key(|t| (t.priority, t.id))
     }
@@ -1229,7 +1325,7 @@ impl Board {
         &mut self,
         draft: TaskDraft,
         actor: &Actor,
-        roles: &[String],
+        roles: &[RoleRef],
         now: i64,
     ) -> Result<Change, BoardError> {
         let proposer = match actor {
@@ -1249,14 +1345,12 @@ impl Board {
             .as_deref()
             .map(str::trim)
             .filter(|r| !r.is_empty());
-        if let Some(r) = role {
-            if !roles.iter().any(|x| x == r) {
-                return Err(BoardError::Invalid(format!(
-                    "No role {r:?} in this team (roles: {}).",
-                    roles.join(", ")
-                )));
-            }
-        }
+        let kind = draft
+            .kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty());
+        check_for_whom(roles, role, kind)?;
         if let Some(c) = &draft.class {
             if !valid_class(c) {
                 return Err(BoardError::Invalid(format!(
@@ -1298,6 +1392,7 @@ impl Board {
             goal: clean(&draft.goal, GOAL_MAX),
             acceptance: clean_list(&draft.acceptance, ITEMS_MAX, ITEM_MAX),
             role: role.map(str::to_string),
+            kind: kind.map(str::to_string),
             class: draft.class,
             goal_id,
             depends_on,
@@ -1313,10 +1408,10 @@ impl Board {
             created_by: by.clone(),
             ..Default::default()
         };
-        let created = match (&proposer, &task.role) {
-            (Some(p), Some(r)) => ("proposed", Some(format!("for {r}, from task {}", p.parent))),
+        let created = match (&proposer, task.for_whom()) {
+            (Some(p), Some(w)) => ("proposed", Some(format!("for {w}, from task {}", p.parent))),
             (Some(p), None) => ("proposed", Some(format!("from task {}", p.parent))),
-            (None, r) => ("created", r.as_ref().map(|r| format!("for {r}"))),
+            (None, w) => ("created", w.map(|w| format!("for {w}"))),
         };
         task.log(now, &by, created.0, created.1);
         let want = match proposer {
@@ -1397,7 +1492,13 @@ impl Board {
 
     /// A session takes a task of its role. Claiming the task it already
     /// holds is a no-op.
-    pub fn claim(&mut self, id: u64, actor: &Actor, now: i64) -> Result<Change, BoardError> {
+    pub fn claim(
+        &mut self,
+        id: u64,
+        actor: &Actor,
+        roles: &[RoleRef],
+        now: i64,
+    ) -> Result<Change, BoardError> {
         let (session, role) = match actor {
             Actor::Session { session, role, .. } => (session.clone(), role.clone()),
             _ => {
@@ -1422,12 +1523,24 @@ impl Board {
                 task.status.as_str()
             )));
         }
-        if let Some(r) = &task.role {
-            if r != &role {
+        match (&task.role, &task.kind) {
+            (Some(r), _) if *r != role => {
                 return Err(BoardError::Denied(format!(
                     "Task {id} is for the {r} role, not {role}."
                 )));
             }
+            (None, Some(k))
+                if roles
+                    .iter()
+                    .find(|x| x.id == role)
+                    .and_then(|x| x.kind.as_deref())
+                    != Some(k.as_str()) =>
+            {
+                return Err(BoardError::Denied(format!(
+                    "Task {id} is for a role of kind {k}, which the {role} role is not."
+                )));
+            }
+            _ => {}
         }
         if task.waits() {
             return Err(BoardError::Conflict(format!(
@@ -1443,7 +1556,9 @@ impl Board {
         task.claimed_by = Some(session.clone());
         task.started_at.get_or_insert(now);
         if task.role.is_none() {
+            // As an assignment: its kind's role that took it keeps it.
             task.role = Some(role.clone());
+            task.log(now, SYSTEM, "role", Some(role.clone()));
         }
         let by = actor.label();
         task.log(now, &by, "claimed", None);
@@ -1456,14 +1571,30 @@ impl Board {
         })
     }
 
-    /// Mother Claude hands a task to the session it starts (or wakes) for
-    /// it: claimed for that session.
-    pub fn assign(&mut self, id: u64, session: &str, now: i64) -> Result<Change, BoardError> {
+    /// Mother Claude hands a task to the session of `role` it starts (or
+    /// wakes) for it: claimed for that session. A task for a kind keeps the
+    /// role that takes it. A task given to another role since it was read
+    /// is not handed out.
+    pub fn assign(
+        &mut self,
+        id: u64,
+        session: &str,
+        role: &RoleRef,
+        now: i64,
+    ) -> Result<Change, BoardError> {
         let task = self.get_mut(id)?;
         if task.status != TaskStatus::Todo {
             return Err(BoardError::Conflict(format!(
                 "Task {id} is {}, not todo.",
                 task.status.as_str()
+            )));
+        }
+        let anyone = task.role.is_none() && task.kind.is_none();
+        if !anyone && !task.is_for(role) {
+            return Err(BoardError::Conflict(format!(
+                "Task {id} is for {}, not the {} role.",
+                task.for_whom().unwrap_or_default(),
+                role.id
             )));
         }
         if task.waits() {
@@ -1479,6 +1610,11 @@ impl Board {
         task.status = TaskStatus::Claimed;
         task.claimed_by = Some(session.to_string());
         task.started_at.get_or_insert(now);
+        if task.role.is_none() {
+            // Its kind's role that took it keeps it, for every later round.
+            task.role = Some(role.id.clone());
+            task.log(now, SYSTEM, "role", Some(role.id.clone()));
+        }
         task.log(now, "Mother Claude", "assigned", Some(short_id(session)));
         Ok(Change {
             task: task.clone(),
@@ -1558,7 +1694,7 @@ impl Board {
         id: u64,
         patch: TaskPatch,
         actor: &Actor,
-        roles: &[String],
+        roles: &[RoleRef],
         now: i64,
     ) -> Result<Change, BoardError> {
         let manages = actor.manages();
@@ -1629,6 +1765,7 @@ impl Board {
         // What only the lead or the user may change.
         let managed = patch.priority.is_some()
             || patch.role.is_some()
+            || patch.kind.is_some()
             || patch.title.is_some()
             || patch.goal.is_some()
             || patch.acceptance.is_some()
@@ -1640,8 +1777,8 @@ impl Board {
             || patch.escalate;
         if managed && !manages {
             return Err(BoardError::Denied(
-                "Only the lead or the user changes a task's packet, priority, role, goal, what \
-                 it depends on or model."
+                "Only the lead or the user changes a task's packet, priority, role or kind, \
+                 goal, what it depends on or model."
                     .into(),
             ));
         }
@@ -1653,12 +1790,8 @@ impl Board {
             return Err(BoardError::Invalid("Priority is 0 (highest) to 3.".into()));
         }
         let role = patch.role.as_deref().map(str::trim);
-        if let Some(r) = role.filter(|r| !roles.iter().any(|x| x == r)) {
-            return Err(BoardError::Invalid(format!(
-                "No role {r:?} in this team (roles: {}).",
-                roles.join(", ")
-            )));
-        }
+        let kind = patch.kind.as_deref().map(str::trim);
+        check_for_whom(roles, role, kind)?;
         if let Some(c) = patch.class.as_ref().filter(|c| !valid_class(c)) {
             return Err(BoardError::Invalid(format!("{c:?} is not a task class.")));
         }
@@ -1667,9 +1800,10 @@ impl Board {
             return Err(BoardError::Invalid("A task needs a title.".into()));
         }
         // The move it makes: from todo when a new role takes it from whoever
-        // held it.
+        // held it, or it goes to any role of a kind.
         let reassigned = role.filter(|r| task.role.as_deref() != Some(*r));
-        let from = match reassigned {
+        let to_kind = kind.filter(|k| task.role.is_some() || task.kind.as_deref() != Some(*k));
+        let from = match reassigned.or(to_kind) {
             Some(_) if task.status.held() => TaskStatus::Todo,
             _ => task.status,
         };
@@ -1708,7 +1842,25 @@ impl Board {
         if let Some(r) = reassigned {
             task.log(now, &by, "role", Some(r.to_string()));
             task.role = Some(r.to_string());
+            // A role of another kind takes it for itself alone.
+            let of_kind = roles
+                .iter()
+                .find(|x| x.id == r)
+                .and_then(|x| x.kind.as_deref());
+            if task.kind.is_some() && task.kind.as_deref() != of_kind {
+                task.kind = None;
+            }
             // Whoever held it no longer does.
+            if task.status.held() {
+                task.status = TaskStatus::Todo;
+                task.claimed_by = None;
+            }
+            kinds.push(ChangeKind::Reassigned);
+        }
+        if let Some(k) = to_kind {
+            task.log(now, &by, "kind", Some(k.to_string()));
+            task.kind = Some(k.to_string());
+            task.role = None;
             if task.status.held() {
                 task.status = TaskStatus::Todo;
                 task.claimed_by = None;
@@ -2601,11 +2753,15 @@ mod tests {
         assert_eq!(vague.class, None);
     }
 
-    fn roles() -> Vec<String> {
+    fn roles() -> Vec<RoleRef> {
         ["lead", "frontend", "backend"]
             .iter()
-            .map(|s| s.to_string())
+            .map(|s| role_ref(s))
             .collect()
+    }
+
+    fn role_ref(id: &str) -> RoleRef {
+        RoleRef::new(id, None)
     }
 
     fn lead() -> Actor {
@@ -2634,6 +2790,193 @@ mod tests {
     }
 
     #[test]
+    fn a_task_for_a_kind_goes_to_the_first_of_its_roles_and_stays_with_it() {
+        let roster = [
+            RoleRef::new("lead", None),
+            RoleRef::new("impl-a", Some("implementer")),
+            RoleRef::new("impl-b", Some("implementer")),
+            RoleRef::new("docs", None),
+        ];
+        let (one, other, docs) = (&roster[1], &roster[2], &roster[3]);
+        let for_kind = |title: &str| TaskDraft {
+            title: title.into(),
+            goal: "Do it".into(),
+            kind: Some(" implementer ".into()),
+            ..Default::default()
+        };
+        let mut b = Board::new("/p");
+        // Written for the kind: for any role of it, and for no other.
+        let c = b.create(for_kind("A"), &lead(), &roster, 1).unwrap();
+        assert_eq!(c.task.role, None);
+        assert_eq!(c.task.kind.as_deref(), Some("implementer"));
+        assert_eq!(c.task.for_whom().as_deref(), Some("any implementer"));
+        assert_eq!(
+            c.task.history[0].detail.as_deref(),
+            Some("for any implementer")
+        );
+        b.create(for_kind("B"), &lead(), &roster, 2).unwrap();
+        assert_eq!(b.next_for(one).map(|t| t.id), Some(1));
+        assert_eq!(b.next_for(other).map(|t| t.id), Some(1));
+        assert_eq!(b.next_for(docs), None);
+        // The first that takes it keeps it; the other takes the next.
+        b.assign(1, "s-a", one, 3).unwrap();
+        let task = b.get(1).unwrap();
+        assert_eq!(task.role.as_deref(), Some("impl-a"));
+        assert!(task
+            .history
+            .iter()
+            .any(|h| h.action == "role" && h.detail.as_deref() == Some("impl-a")));
+        assert_eq!(b.next_for(other).map(|t| t.id), Some(2));
+        assert_eq!(b.assign(1, "s-b", other, 4).unwrap_err().code(), "conflict");
+        // Sent back, it returns to the role that took it, with its worktree.
+        b.update(
+            1,
+            TaskPatch {
+                status: Some(TaskStatus::Todo),
+                ..Default::default()
+            },
+            &lead(),
+            &roster,
+            5,
+        )
+        .unwrap();
+        assert_eq!(b.next_for(one).map(|t| t.id), Some(1));
+        assert_eq!(b.next_for(other).map(|t| t.id), Some(2));
+        let e = b.assign(1, "s-b", other, 6).unwrap_err();
+        assert_eq!(e.to_string(), "Task 1 is for impl-a, not the impl-b role.");
+        // A role of no kind, or of another, claims none of them; one of the
+        // kind claims a task for itself.
+        assert_eq!(
+            b.claim(2, &worker("s-d", "docs"), &roster, 7)
+                .unwrap_err()
+                .to_string(),
+            "Task 2 is for a role of kind implementer, which the docs role is not."
+        );
+        assert_eq!(
+            b.claim(1, &worker("s-b", "impl-b"), &roster, 7)
+                .unwrap_err()
+                .code(),
+            "denied"
+        );
+        b.claim(2, &worker("s-b", "impl-b"), &roster, 8).unwrap();
+        assert_eq!(b.get(2).unwrap().role.as_deref(), Some("impl-b"));
+        // The lead gives task 1 back to the kind: whichever is free takes
+        // it…
+        let c = b
+            .update(
+                1,
+                TaskPatch {
+                    kind: Some("implementer".into()),
+                    ..Default::default()
+                },
+                &lead(),
+                &roster,
+                9,
+            )
+            .unwrap();
+        assert!(c.is(ChangeKind::Reassigned));
+        assert_eq!(
+            (c.task.role, c.task.kind.as_deref()),
+            (None, Some("implementer"))
+        );
+        assert_eq!(b.next_for(other).map(|t| t.id), Some(1));
+        // …while the one it holds stays where it is: no change.
+        let c = b
+            .update(
+                2,
+                TaskPatch {
+                    role: Some("impl-b".into()),
+                    ..Default::default()
+                },
+                &lead(),
+                &roster,
+                10,
+            )
+            .unwrap();
+        assert!(c.kinds.is_empty());
+        assert_eq!(c.task.status, TaskStatus::Claimed);
+        // Given to the other one of its kind, it stays for the kind; to a
+        // role of none, it is that role's alone.
+        let c = b
+            .update(
+                2,
+                TaskPatch {
+                    role: Some("impl-a".into()),
+                    ..Default::default()
+                },
+                &lead(),
+                &roster,
+                11,
+            )
+            .unwrap();
+        assert_eq!(
+            (
+                c.task.role.as_deref(),
+                c.task.kind.as_deref(),
+                c.task.status
+            ),
+            (Some("impl-a"), Some("implementer"), TaskStatus::Todo)
+        );
+        assert_eq!(c.task.claimed_by, None);
+        let c = b
+            .update(
+                2,
+                TaskPatch {
+                    role: Some("docs".into()),
+                    ..Default::default()
+                },
+                &lead(),
+                &roster,
+                12,
+            )
+            .unwrap();
+        assert_eq!((c.task.role.as_deref(), c.task.kind), (Some("docs"), None));
+        // Neither both, nor a kind the team does not have, nor a worker's
+        // change of either.
+        let both = TaskDraft {
+            role: Some("docs".into()),
+            ..for_kind("C")
+        };
+        assert_eq!(
+            b.create(both, &lead(), &roster, 13)
+                .unwrap_err()
+                .to_string(),
+            "A task is for one role (role) or for any role of a kind (kind), not both."
+        );
+        let tester = TaskDraft {
+            kind: Some("tester".into()),
+            ..for_kind("C")
+        };
+        assert_eq!(
+            b.create(tester.clone(), &lead(), &roster, 13)
+                .unwrap_err()
+                .to_string(),
+            "No role of kind \"tester\" in this team (kinds: implementer)."
+        );
+        assert_eq!(
+            b.create(tester, &lead(), &roles(), 13)
+                .unwrap_err()
+                .to_string(),
+            "No role of kind \"tester\" in this team: none of its roles has a kind."
+        );
+        assert_eq!(
+            b.update(
+                1,
+                TaskPatch {
+                    kind: Some("implementer".into()),
+                    ..Default::default()
+                },
+                &worker("s-a", "impl-a"),
+                &roster,
+                14,
+            )
+            .unwrap_err()
+            .code(),
+            "denied"
+        );
+    }
+
+    #[test]
     fn a_task_goes_from_packet_to_done_through_review() {
         let mut b = Board::new("/p");
         let c = b
@@ -2657,21 +3000,25 @@ mod tests {
         );
         // Only the frontend role claims it.
         assert_eq!(
-            b.claim(1, &worker("w2", "backend"), 2).unwrap_err().code(),
+            b.claim(1, &worker("w2", "backend"), &roles(), 2)
+                .unwrap_err()
+                .code(),
             "denied"
         );
-        let c = b.claim(1, &worker("w1", "frontend"), 2).unwrap();
+        let c = b.claim(1, &worker("w1", "frontend"), &roles(), 2).unwrap();
         assert_eq!(c.task.status, TaskStatus::Claimed);
         assert_eq!(c.task.claimed_by.as_deref(), Some("w1"));
         assert_eq!(c.task.started_at, Some(2));
         // Claiming again is a no-op; another session cannot.
         assert!(b
-            .claim(1, &worker("w1", "frontend"), 3)
+            .claim(1, &worker("w1", "frontend"), &roles(), 3)
             .unwrap()
             .kinds
             .is_empty());
         assert_eq!(
-            b.claim(1, &worker("w9", "frontend"), 3).unwrap_err().code(),
+            b.claim(1, &worker("w9", "frontend"), &roles(), 3)
+                .unwrap_err()
+                .code(),
             "conflict"
         );
         // The holder reports progress and moves it along.
@@ -2779,7 +3126,7 @@ mod tests {
         let mut b = Board::new("/p");
         b.create(draft("A", "backend"), &lead(), &roles(), 1)
             .unwrap();
-        b.assign(1, "w1", 2).unwrap();
+        b.assign(1, "w1", &role_ref("backend"), 2).unwrap();
         let c = b
             .finish(
                 1,
@@ -2843,7 +3190,7 @@ mod tests {
             )
             .unwrap();
         assert!(c.is(ChangeKind::Reprioritised) && c.is(ChangeKind::Reassigned));
-        assert_eq!(b.next_for("frontend").map(|t| t.id), Some(1));
+        assert_eq!(b.next_for(&role_ref("frontend")).map(|t| t.id), Some(1));
         assert_eq!(
             b.update(
                 1,
@@ -2872,7 +3219,7 @@ mod tests {
             )
             .unwrap();
         assert!(c.is(ChangeKind::Cancelled) && c.ended());
-        assert!(b.next_for("frontend").is_none());
+        assert!(b.next_for(&role_ref("frontend")).is_none());
     }
 
     #[test]
@@ -2890,8 +3237,12 @@ mod tests {
             2,
         )
         .unwrap();
-        assert_eq!(b.next_for("frontend").map(|t| t.id), Some(2), "P0 first");
-        b.assign(2, "w1", 3).unwrap();
+        assert_eq!(
+            b.next_for(&role_ref("frontend")).map(|t| t.id),
+            Some(2),
+            "P0 first"
+        );
+        b.assign(2, "w1", &role_ref("frontend"), 3).unwrap();
         assert_eq!(b.held_by("w1").map(|t| t.id), Some(2));
         let c = b
             .update(
@@ -2930,7 +3281,7 @@ mod tests {
         let mut b = Board::new("/p");
         b.create(draft("A", "frontend"), &lead(), &roles(), 1)
             .unwrap();
-        b.assign(1, "w1", 2).unwrap();
+        b.assign(1, "w1", &role_ref("frontend"), 2).unwrap();
         // The role's new session (a fork, a new conversation) holds it now…
         b.rehold(1, "w1", "w2", 3).unwrap();
         let t = b.get(1).unwrap();
@@ -2961,13 +3312,13 @@ mod tests {
         .unwrap();
         assert_eq!(b.rehold(1, "w2", "w4", 6).unwrap_err().code(), "conflict");
         assert_eq!(b.get(1).unwrap().status, TaskStatus::Todo);
-        b.assign(1, "wb", 7).unwrap();
+        b.assign(1, "wb", &role_ref("backend"), 7).unwrap();
         assert_eq!(b.rehold(1, "w2", "w4", 8).unwrap_err().code(), "conflict");
         assert_eq!(b.get(1).unwrap().claimed_by.as_deref(), Some("wb"));
         // Back on the board, or ended: neither.
         b.release("wb", "its session ended", 9);
         assert_eq!(b.rehold(1, "wb", "w5", 10).unwrap_err().code(), "conflict");
-        b.assign(1, "wb", 11).unwrap();
+        b.assign(1, "wb", &role_ref("backend"), 11).unwrap();
         b.update(
             1,
             TaskPatch {
@@ -2983,7 +3334,7 @@ mod tests {
         // The session that holds it goes on with it: nothing to record.
         b.create(draft("B", "frontend"), &lead(), &roles(), 14)
             .unwrap();
-        b.assign(2, "w6", 15).unwrap();
+        b.assign(2, "w6", &role_ref("frontend"), 15).unwrap();
         let before = b.get(2).unwrap().history.len();
         b.rehold(2, "w6", "w6", 16).unwrap();
         assert_eq!(b.get(2).unwrap().history.len(), before);
@@ -3195,7 +3546,7 @@ mod tests {
         b.update_goal(1, to(GoalStatus::Active), &lead(), &PlanRule::default(), 6)
             .unwrap();
         assert_eq!(b.settle(6).len(), 1);
-        b.assign(tid, "w1", 6).unwrap();
+        b.assign(tid, "w1", &role_ref("frontend"), 6).unwrap();
         let c = b
             .update_goal(
                 1,
@@ -3271,7 +3622,10 @@ mod tests {
         // One of an active goal, or of none, does not.
         let d = b.create(in_goal("Guide", 2), &lead(), &roles(), 2).unwrap();
         assert!(!d.task.waits());
-        assert_eq!(b.next_for("frontend").map(|t| t.id), Some(d.task.id));
+        assert_eq!(
+            b.next_for(&role_ref("frontend")).map(|t| t.id),
+            Some(d.task.id)
+        );
         b.update(
             d.task.id,
             TaskPatch {
@@ -3284,12 +3638,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            b.next_for("frontend"),
+            b.next_for(&role_ref("frontend")),
             None,
             "the waiting one is never next"
         );
-        assert_eq!(b.claim(1, &w, 3).unwrap_err().code(), "conflict");
-        assert_eq!(b.assign(1, "w1", 3).unwrap_err().code(), "conflict");
+        assert_eq!(b.claim(1, &w, &roles(), 3).unwrap_err().code(), "conflict");
+        assert_eq!(
+            b.assign(1, "w1", &role_ref("frontend"), 3)
+                .unwrap_err()
+                .code(),
+            "conflict"
+        );
         // The wait is Mother Claude's: unblocking it by hand is refused…
         let unblock = TaskPatch {
             blocked: Some(String::new()),
@@ -3334,7 +3693,7 @@ mod tests {
         assert!(!settled[0].task.waits());
         assert_eq!(settled[0].task.history.last().unwrap().action, "ready");
         assert!(b.settle(4).is_empty(), "settled once");
-        assert_eq!(b.next_for("frontend").map(|t| t.id), Some(1));
+        assert_eq!(b.next_for(&role_ref("frontend")).map(|t| t.id), Some(1));
         // Put back to planning, it waits again.
         b.update_goal(1, to(GoalStatus::Planning), &user(), &rule, 5)
             .unwrap();
@@ -3411,7 +3770,7 @@ mod tests {
         );
         // A task held while its goal went back to planning keeps going; let
         // go, it waits.
-        b.claim(1, &w, 13).unwrap();
+        b.claim(1, &w, &roles(), 13).unwrap();
         b.update_goal(1, to(GoalStatus::Planning), &user(), &rule, 13)
             .unwrap();
         assert!(b.settle(13).is_empty(), "held: no wait");
@@ -3498,10 +3857,15 @@ mod tests {
             form.blocked.as_deref(),
             Some("Waits for task 1 to be done.")
         );
-        assert_eq!(b.next_for("frontend"), None);
-        assert_eq!(b.assign(form.id, "wf", 2).unwrap_err().code(), "conflict");
+        assert_eq!(b.next_for(&role_ref("frontend")), None);
+        assert_eq!(
+            b.assign(form.id, "wf", &role_ref("frontend"), 2)
+                .unwrap_err()
+                .code(),
+            "conflict"
+        );
         // Finished by its worker, the API is not done yet: in review.
-        b.assign(api, "wb", 2).unwrap();
+        b.assign(api, "wb", &role_ref("backend"), 2).unwrap();
         let done = TaskReport {
             summary: "In.".into(),
             ..Default::default()
@@ -3519,7 +3883,10 @@ mod tests {
         assert_eq!(settled[0].actor, Actor::System);
         assert_eq!(settled[0].task.blocked, None);
         assert_eq!(settled[0].task.history.last().unwrap().action, "ready");
-        assert_eq!(b.next_for("frontend").map(|t| t.id), Some(form.id));
+        assert_eq!(
+            b.next_for(&role_ref("frontend")).map(|t| t.id),
+            Some(form.id)
+        );
         // One that depends on a task done already never waits.
         let docs = b
             .create(after("Docs", "frontend", &[api]), &lead(), &roles(), 5)
@@ -3719,14 +4086,18 @@ mod tests {
             ]
         }))
         .unwrap();
-        assert_eq!(old.next_for("frontend").map(|t| t.id), Some(2), "unguarded");
+        assert_eq!(
+            old.next_for(&role_ref("frontend")).map(|t| t.id),
+            Some(2),
+            "unguarded"
+        );
         let settled = old.settle(5);
         assert_eq!(settled[0].kinds, vec![ChangeKind::Blocked]);
         assert_eq!(
             settled[0].task.blocked.as_deref(),
             Some("Waits for task 1 to be done.")
         );
-        assert_eq!(old.next_for("frontend"), None);
+        assert_eq!(old.next_for(&role_ref("frontend")), None);
         // A task no longer on the board counts as done.
         old.tasks.remove(0);
         assert_eq!(old.settle(6)[0].kinds, vec![ChangeKind::Unblocked]);
@@ -3764,7 +4135,7 @@ mod tests {
             b.create(draft(t, "frontend"), &lead(), &roles(), 1)
                 .unwrap();
         }
-        b.assign(2, "wf", 2).unwrap();
+        b.assign(2, "wf", &role_ref("frontend"), 2).unwrap();
         let was = serde_json::to_value(&b).unwrap();
         let (holder, lead) = (worker("wf", "frontend"), lead());
         // Each of these used to be refused after its first parts were
@@ -3896,7 +4267,7 @@ mod tests {
             ..draft("Form", "frontend")
         };
         b.create(form, &lead(), &roles(), 1).unwrap();
-        b.assign(1, "wf", 2).unwrap();
+        b.assign(1, "wf", &role_ref("frontend"), 2).unwrap();
         let wf = worker("wf", "frontend");
         // Its task_create proposes: from the task it holds, for that task's
         // goal, never more urgent than it.
@@ -3940,8 +4311,13 @@ mod tests {
             )
         );
         // Nobody takes it, and the board leaves it waiting.
-        assert_eq!(b.next_for("backend"), None);
-        assert_eq!(b.assign(2, "wb", 4).unwrap_err().code(), "conflict");
+        assert_eq!(b.next_for(&role_ref("backend")), None);
+        assert_eq!(
+            b.assign(2, "wb", &role_ref("backend"), 4)
+                .unwrap_err()
+                .code(),
+            "conflict"
+        );
         assert!(b.settle(4).is_empty());
         // Only the lead or the user decides on it.
         let unblock = TaskPatch {
@@ -3958,7 +4334,7 @@ mod tests {
         assert!(!c.task.waits(), "{:?}", c.task);
         assert_eq!(c.task.history.last().unwrap().action, "accepted");
         assert_eq!(c.task.proposed_by.as_deref(), Some("frontend"));
-        assert_eq!(b.next_for("backend").map(|t| t.id), Some(2));
+        assert_eq!(b.next_for(&role_ref("backend")).map(|t| t.id), Some(2));
 
         // ── accepted, it waits for what else holds it back ──
         b.create_goal(set("Later"), &lead(), &PlanRule::default(), 6)
@@ -4014,8 +4390,8 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.code(), "denied");
         assert!(e.to_string().contains("you hold none"), "{e}");
-        b.assign(1, "wf", 2).unwrap();
-        b.assign(2, "wf", 2).unwrap();
+        b.assign(1, "wf", &role_ref("frontend"), 2).unwrap();
+        b.assign(2, "wf", &role_ref("frontend"), 2).unwrap();
         // It holds two: it names the one this comes from.
         let e = b
             .create(draft("x", "backend"), &wf, &roles(), 3)
@@ -4058,7 +4434,7 @@ mod tests {
             .unwrap()
             .task
             .id;
-        b.assign(c, "wb", 5).unwrap();
+        b.assign(c, "wb", &role_ref("backend"), 5).unwrap();
         let theirs = b
             .create(
                 draft("y", "frontend"),

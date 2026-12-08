@@ -1090,10 +1090,10 @@ pub async fn start_role(
         json!({ "team": id, "role": role }),
     );
     let running = super::launcher::running_workers(&state).await;
-    let next = state
-        .teams
-        .boards
-        .read(&team.project, |b| b.next_for(&role).map(|t| t.id));
+    let me = team.role(&role).map(|r| r.role_ref());
+    let next = state.teams.boards.read(&team.project, |b| {
+        me.as_ref().and_then(|r| b.next_for(r)).map(|t| t.id)
+    });
     let out = match super::launcher::start_role(&state, &id, &role, next, &running).await {
         Ok(sid) => json!({ "state": "started", "sessionId": sid }),
         Err(super::launcher::StartError::Waiting(reasons)) => {
@@ -1379,7 +1379,7 @@ pub async fn create_task(
     }
     super::board::classify_draft(&state, &mut draft).await;
     let actor = Actor::User(who(&state, &ctx));
-    let roles = team.role_ids();
+    let roles = team.roster();
     let change = state
         .teams
         .boards
@@ -1417,7 +1417,7 @@ pub async fn patch_task(
         owned::validate_model(&m.model)?;
     }
     let actor = Actor::User(who(&state, &ctx));
-    let roles = team.role_ids();
+    let roles = team.roster();
     // A task done, ended or opened again may let others start, or stop them.
     let (change, settled) = state
         .teams

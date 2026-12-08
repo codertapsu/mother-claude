@@ -517,7 +517,7 @@ pub async fn start(
     let session = resume
         .clone()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let assigned = launcher::claim_for(state, team, task, &session, decision);
+    let assigned = launcher::claim_for(state, team, role, task, &session, decision);
     // A new binding is kept before that computer hears of it. A start that
     // fails or waits from here on, or whose answer never arrives, goes on
     // with the same one — the next `prepare` says whether it is known there,

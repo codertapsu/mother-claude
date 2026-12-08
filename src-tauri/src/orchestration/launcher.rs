@@ -28,6 +28,7 @@
 //! waits for a role is work too: the loop hands it to a session that runs
 //! and starts a role for one that wakes it (`delegation::wakes`).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -886,7 +887,7 @@ pub(super) async fn launch(
         .unwrap_or_default();
     let now = now_ms();
     // The task is its before it starts, so its first task_get sees it.
-    let assigned = claim_for(state, team, task, &id, decision);
+    let assigned = claim_for(state, team, role, task, &id, decision);
     let Opening {
         text: prompt,
         carried,
@@ -987,16 +988,17 @@ pub(super) async fn launch(
     }
 }
 
-/// The task a role session starts for, claimed for session `id` before it
-/// starts (so its first `task_get` sees it): a todo task assigned to it
-/// (`Some`: the change, for the notices), or one its previous session held
-/// moved to it (a fork, a new session on another computer) while that one
-/// still holds it. `task` is a copy read before the start: what changed
+/// The task a role session starts for, claimed for session `id` of `role`
+/// before it starts (so its first `task_get` sees it): a todo task assigned
+/// to it (`Some`: the change, for the notices), or one its previous session
+/// held moved to it (a fork, a new session on another computer) while that
+/// one still holds it. `task` is a copy read before the start: what changed
 /// since (the task given to another role or session, back on the board or
 /// ended) leaves it where it is, and the session starts without it.
 pub(crate) fn claim_for(
     state: &AppState,
     team: &Team,
+    role: &RoleDef,
     task: Option<&Task>,
     id: &str,
     decision: &router::Decision,
@@ -1005,13 +1007,14 @@ pub(crate) fn claim_for(
     match task {
         Some(t) if t.status == TaskStatus::Todo => {
             let tid = t.id;
+            let me = role.role_ref();
             let choice = decision.choice.clone();
             let reason = decision.reason.clone();
             state
                 .teams
                 .boards
                 .mutate(&team.project, |b| {
-                    let c = b.assign(tid, id, now)?;
+                    let c = b.assign(tid, id, &me, now)?;
                     b.set_model(tid, choice, &reason, now);
                     Ok::<_, super::board::BoardError>(c)
                 })
@@ -1307,10 +1310,11 @@ async fn dispatch(state: &AppState, team: &Team, role: &RoleDef, session: &str, 
     let now = now_ms();
     let sid = session.to_string();
     let tid = task.id;
+    let me = role.role_ref();
     let choice = decision.choice.clone();
     let reason = decision.reason.clone();
     let Ok(change) = state.teams.boards.mutate(&team.project, |b| {
-        let c = b.assign(tid, &sid, now)?;
+        let c = b.assign(tid, &sid, &me, now)?;
         b.set_model(tid, choice, &reason, now);
         Ok::<_, super::board::BoardError>(c)
     }) else {
@@ -1421,23 +1425,25 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
     let open = tasks.iter().any(|t| !t.status.ended());
     let mut wants: Vec<Want> = Vec::new();
     let mut changed = false;
-    let workers_up = {
-        let mut n = 0;
-        for role in team.template.roles.iter().filter(|r| !r.lead) {
-            if liveness(state, &team.slot(&role.id)).await.0 {
-                n += 1;
-            }
-        }
-        n
-    };
+    let mut live = Vec::new();
     for role in &team.template.roles {
+        live.push((role, liveness(state, &team.slot(&role.id)).await));
+    }
+    let workers_up = live.iter().filter(|(r, (up, _))| !r.lead && *up).count();
+    // A session that runs with nothing to do first: of the roles of one
+    // kind, the one that sits idle takes a task before a stopped one starts
+    // for it.
+    live.sort_by_key(|(_, (up, busy))| !(*up && !*busy));
+    // The tasks handed out (or wanted for a start) in this pass: a task for
+    // a kind goes to one role of it.
+    let mut handed: HashSet<u64> = HashSet::new();
+    for (role, (alive, busy)) in live {
         if team.folder_of(role).is_none() {
             // Its folder was left out: it never starts.
             continue;
         }
         let slot = team.slot(&role.id);
         let rt = state.teams.runtime(&team.id, &role.id);
-        let (alive, busy) = liveness(state, &slot).await;
         let sid = slot.session_id.clone();
         // Goals the lead's conversation has not heard of.
         let untold =
@@ -1449,12 +1455,14 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
                 .min_by_key(|t| (t.priority, t.id))
                 .cloned()
         });
+        let me = role.role_ref();
         let next = tasks
             .iter()
             .filter(|t| {
                 t.status == TaskStatus::Todo
-                    && t.role.as_deref() == Some(role.id.as_str())
+                    && t.is_for(&me)
                     && !t.waits()
+                    && !handed.contains(&t.id)
             })
             .min_by_key(|t| (t.priority, t.id))
             .cloned();
@@ -1500,6 +1508,7 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
                     });
                 }
             } else if let Some(t) = held.as_ref().or(next.as_ref()) {
+                handed.insert(t.id);
                 wants.push(Want {
                     role: role.id.clone(),
                     task: Some(t.id),
@@ -1541,6 +1550,7 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
         }
         if !role.lead && held.is_none() {
             if let (Some(t), Some(s)) = (next.as_ref(), sid.as_deref()) {
+                handed.insert(t.id);
                 dispatch(state, team, role, s, t).await;
                 changed = true;
                 continue;
@@ -1782,7 +1792,7 @@ mod tests {
             },
         );
         let fe = t.role("frontend").cloned().unwrap();
-        let roles: Vec<String> = t.template.roles.iter().map(|r| r.id.clone()).collect();
+        let roles = t.roster();
         let decision = router::Decision {
             choice: ModelChoice::new("sonnet", None),
             reason: "test".into(),
@@ -1831,16 +1841,16 @@ mod tests {
         // never worked on.
         let new = write("Login form");
         let copy = task(new);
-        assert!(claim_for(&st, &t, Some(&copy), "s-fe", &decision).is_some());
+        assert!(claim_for(&st, &t, &fe, Some(&copy), "s-fe", &decision).is_some());
         assert_eq!(first("s-fe", &copy), packet(&task(new)));
 
         // Its fork goes on with the task its last session held.
         let held = write("Logout");
         board(&mut |b| {
-            b.assign(held, "s-fe", 2).unwrap();
+            b.assign(held, "s-fe", &fe.role_ref(), 2).unwrap();
         });
         let copy = task(held);
-        assert!(claim_for(&st, &t, Some(&copy), "s-fork", &decision).is_none());
+        assert!(claim_for(&st, &t, &fe, Some(&copy), "s-fork", &decision).is_none());
         assert_eq!(task(held).claimed_by.as_deref(), Some("s-fork"));
         assert_eq!(
             first("s-fork", &copy),
@@ -1854,7 +1864,7 @@ mod tests {
         // it: it stays there, and the session starts without it.
         let moved = write("Sign-up");
         board(&mut |b| {
-            b.assign(moved, "s-old", 3).unwrap();
+            b.assign(moved, "s-old", &fe.role_ref(), 3).unwrap();
         });
         let copy = task(moved);
         board(&mut |b| {
@@ -1869,9 +1879,10 @@ mod tests {
                 4,
             )
             .unwrap();
-            b.assign(moved, "s-be", 5).unwrap();
+            let be = t.role("backend").unwrap().role_ref();
+            b.assign(moved, "s-be", &be, 5).unwrap();
         });
-        assert!(claim_for(&st, &t, Some(&copy), "s-new", &decision).is_none());
+        assert!(claim_for(&st, &t, &fe, Some(&copy), "s-new", &decision).is_none());
         assert_eq!(task(moved).claimed_by.as_deref(), Some("s-be"));
         assert_eq!(first("s-new", &copy), "");
 
@@ -1891,7 +1902,7 @@ mod tests {
             )
             .unwrap();
         });
-        assert!(claim_for(&st, &t, Some(&copy), "s-new", &decision).is_none());
+        assert!(claim_for(&st, &t, &fe, Some(&copy), "s-new", &decision).is_none());
         assert_eq!(first("s-new", &copy), "");
     }
 
