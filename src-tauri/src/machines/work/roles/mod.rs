@@ -97,6 +97,12 @@ pub const MESSAGES: &str = "teamMessages";
 /// lead's code. The lead's computer asks only a computer that lists it (an
 /// older one would run the role on a copy of the lead's project instead).
 pub const IN_PLACE: &str = "teamRolesInPlace";
+/// The capability a computer lists when the team tools it serves its roles
+/// take the board's newer arguments: a blocked task's need, a finished
+/// task's concerns and evidence. A role there is told of them in its
+/// charter; on a computer without it the role reports as before (its tools
+/// there would not take them).
+pub const BOARD2: &str = "teamBoard2";
 /// The folder under `machines/work/` holding the roles' folders.
 pub const DIR: &str = "roles";
 /// A role's record in its folder (on the computer that runs it).

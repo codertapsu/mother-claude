@@ -1916,6 +1916,123 @@ async fn a_computer_that_carries_no_team_messages_keeps_its_role_on_the_board() 
     launcher::stop_role(&w.a.st, &team, "windows", "done").await;
 }
 
+/// A role on a computer whose team tools take no need, concerns or evidence
+/// (no `teamBoard2`: an older Mother Claude there) gets the charter it had
+/// and reports as before. Once that computer has them, its conversation
+/// hears of them — once — and what it says it needs, its concerns and its
+/// evidence reach the lead's board.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_without_the_newer_board_keeps_its_role_s_reports_as_they_were() {
+    let w = world_with(true).await;
+    let team = w.team("WIN-BOX").await;
+    let task = w.task_for_windows(&team, "Windows build").await;
+    w.a.st.machines.store_write(|f| {
+        let b = f.peer_mut(&w.b.id()).expect("paired");
+        b.capabilities.retain(|c| c != roles::BOARD2);
+    });
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    let cwd = spawn["cwd"].as_str().unwrap().to_string();
+    let told = flag(spawn["argv"].as_array().unwrap(), "--append-system-prompt").unwrap();
+    assert!(
+        told.contains("team_send"),
+        "it carries team messages: {told}"
+    );
+    assert!(
+        told.contains("mark it blocked with task_update (blocked: your question;"),
+        "{told}"
+    );
+    for newer in ["doneWithConcerns", "need: context", "evidence"] {
+        assert!(!told.contains(newer), "{newer}: {told}");
+    }
+    let rev = |w: &World| w.a.st.teams.get(&team).unwrap().slot("windows").charter_rev;
+    assert_eq!(rev(&w), Some(3), "its conversation has yet to hear of them");
+
+    // ── B is updated: its hello lists the capability ──
+    greet(&w.a, &w.b).await;
+    leave_conversation(&w.b, &session, &cwd).await;
+    launcher::stop_role(&w.a.st, &team, "windows", "it sat idle").await;
+    let again = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("resumed on B");
+    assert_eq!(again, session);
+    let spawn = spawned(&w.b, 2).await;
+    let prompt = spawn["prompt"].as_str().unwrap();
+    let (update, rest) = prompt
+        .split_once("This comes from Mother Claude, not from your user.\n\n")
+        .expect("what changed, then what it was doing");
+    assert!(
+        update.contains("When you cannot go on, task_update now takes what you need"),
+        "{update}"
+    );
+    assert!(!update.contains("team_send"), "it knew of it: {update}");
+    assert!(
+        rest.starts_with("[Mother Claude · resumed] You were working on this."),
+        "{rest}"
+    );
+    assert_eq!(rev(&w), Some(charter::CHARTER_REV));
+
+    // ── what it needs, its concerns and its evidence reach A's board ──
+    w.b.st.mark_owned(&session, &cwd, 1).await;
+    let r =
+        w.b.tool(
+            &session,
+            "task_update",
+            json!({ "id": task, "blocked": "The signing certificate's password", "need": "access" }),
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let t = w.a.task(&team, task).await;
+    assert_eq!(t["blocked"], "The signing certificate's password", "{t:#}");
+    assert_eq!(
+        t["wait"],
+        json!({ "kind": "need", "need": "access", "askUser": true })
+    );
+    // The user answers at the lead's computer.
+    let (s, v) =
+        w.a.call(
+            "PATCH",
+            &format!("/teams/{team}/tasks/{task}"),
+            Some(json!({ "blocked": "", "note": "It is in the vault." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let t = w.a.task(&team, task).await;
+    assert!(
+        t.get("wait").is_none() && t.get("blocked").is_none(),
+        "{t:#}"
+    );
+    let said = w.b.st.machines.recorded_role_messages();
+    assert!(
+        said.iter()
+            .any(|m| m["text"].as_str().unwrap().contains("It is in the vault.")),
+        "the role hears the answer there: {said:?}"
+    );
+    let r =
+        w.b.tool(
+            &session,
+            "task_done",
+            json!({ "id": task, "summary": "Builds on Windows.", "outcome": "doneWithConcerns",
+                    "concerns": ["The installer is not signed yet."],
+                    "evidence": [{ "cmd": "pwsh build.ps1", "exit": 0, "tail": "Build succeeded." }] }),
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let t = w.a.task(&team, task).await;
+    assert_eq!(t["status"], "review", "{t:#}");
+    assert_eq!(
+        t["result"]["concerns"],
+        json!(["The installer is not signed yet."])
+    );
+    assert_eq!(
+        t["result"]["evidence"],
+        json!([{ "cmd": "pwsh build.ps1", "exit": 0, "tail": "Build succeeded." }])
+    );
+    launcher::stop_role(&w.a.st, &team, "windows", "done").await;
+}
+
 /// A role whose folder is on another computer works there **in place**: an
 /// owned session of that computer in the folder itself — Claude Code makes
 /// its worktree (`-w <role>`) — with the team's other folders there; no

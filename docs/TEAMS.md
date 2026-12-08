@@ -354,14 +354,16 @@ team update]` block that says what changed — once.
 | `todo` | written, nobody holds it | the lead or the user (also: sending back, reopening, giving back) |
 | `claimed` | a session holds it | Mother Claude when it hands it over; `task_claim` |
 | `in_progress` | the holder works on it | the holder |
-| `review` | finished by a worker, waits for the lead | the holder, through `task_done` (when the team reviews) |
-| `done` | finished | the lead or the user accepting it; the holder when the team does not review |
+| `review` | finished by a worker, waits for the lead | the holder, through `task_done` (when the team reviews, or it finished with concerns) |
+| `done` | finished | the lead or the user accepting it; the holder when the team does not review and it has no concerns |
 | `failed` | could not be done | the holder (`task_done` outcome `failed`), the lead or the user |
 | `cancelled` | dropped | the lead or the user |
 
 A task carries its packet (title, goal, acceptance criteria, files,
-constraints, priority 0–3, class, its role or kind), progress notes, a blocked question,
-its result (summary, branch, changed files, whether the gate passed), its
+constraints, priority 0–3, class, its role or kind), progress notes, a blocked question
+and what it needs (*Results and what a task needs*),
+its result (summary, branch, changed files, whether the gate passed, the
+holder's concerns and the evidence it gave), its
 history, the model and effort it ran with and why, and how often it was sent
 back for a stronger model, the goal it is for (`goalId`), the tasks it
 builds on (`dependsOn`) and what it waits for before it may start (`wait`:
@@ -530,6 +532,48 @@ template (`"kind": "implementer"`) take the tasks written for the kind:
 A Mother Claude from before this hands a kind's task to nobody (it knows
 roles only): give the task a role there.
 
+### Results and what a task needs
+
+A worker reports on the board as before, with three more things to say:
+
+* **Concerns.** `task_done` takes `outcome: "doneWithConcerns"` with its
+  `concerns` (at most 5, a sentence each): what is not right, or what it is
+  not sure of. Such a task goes to the lead's review with them, whether or
+  not the team reviews, and its history says *(with concerns)*. Concerns
+  given with `done` make it done with concerns; `doneWithConcerns` without
+  any is refused. The lead's own `task_done` with concerns is done.
+* **Evidence.** `task_done` takes `evidence`: the commands it ran to check
+  the work, each with its exit code and the end of what it printed (the
+  last 5 commands, each output's last 2,000 characters; nothing else a
+  caller sends is kept). It is the worker's claim, shown as such: Mother
+  Claude ran none of it. The lead hears how many commands came with the
+  task and reads them with `task_get`.
+* **What it needs.** A worker that cannot go on says what it needs with its
+  question: `task_update {"id": 4, "blocked": "Email or username?", "need":
+  "decision"}` — `context` (something it does not know), `decision` (a
+  choice that is not its own) or `access` (to a system, an account or a
+  secret). The task keeps the need while its question stands (`"wait":
+  {"kind": "need", "need": "decision"}`, its *blocked* text the question;
+  given back, it is handed to nobody meanwhile). The holder or the lead
+  says what a task needs.
+* **The lead answers it** (`task_update` with `blocked: ""` and a note, or
+  `team_send`) — **or passes it on to you** when only you can answer it
+  (`task_update {"id": 4, "askUser": true}`, the lead's alone, refused when
+  no question stands). A need for **access** comes to you at once. Either
+  way the task says so (`"askUser": true`, history *asked*), the dashboard
+  shows a notice, a paired phone gets *A task needs your answer* (the
+  *Questions* notification setting), and the worker is told to wait.
+* **You answer on the board**: unblock the task with a note (`PATCH
+  …/tasks/4 {"blocked": "", "note": "Email."}`). The worker hears the
+  answer, and the lead that you gave it (*[Mother Claude · board] Task 4
+  (frontend): user (desktop) answered what it needed: «Email.».*). The
+  answer ends the need, and so does the task's end.
+
+A role on another computer says these only once that computer's Mother
+Claude takes them (*A role on another computer*). A Mother Claude from
+before this keeps a task's need as its *blocked* question, and a task
+finished with concerns in review.
+
 ## Tools
 
 The team's sessions reach the board through Mother Claude's MCP server
@@ -551,8 +595,8 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 | `task_create` | lead; a worker proposes | write a packet for one role (`role`), or for any role of a kind (`kind`), for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`); a worker's is a proposal from the task it holds (`parent`) that waits for the lead or you (*Proposals*); the answer says when a task waits, and for what |
 | `task_list`, `task_get` | everyone | the board (by status, role, kind or goal), one task |
 | `task_claim` | a worker, a task of its role or kind | rarely needed: handed tasks are claimed |
-| `task_update` | the holder (notes, `in_progress`, blocked, give back); the lead (also priority, role or kind, packet, goal, what it depends on, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
-| `task_done` | the holder (or the lead) | summary, branch, changed files; outcome `failed` |
+| `task_update` | the holder (notes, `in_progress`, blocked with what it needs, give back); the lead (also priority, role or kind, packet, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
+| `task_done` | the holder (or the lead) | summary, branch, changed files, evidence; outcome `doneWithConcerns` with concerns, or `failed` |
 | `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals |
 | `team_goal` | lead | set a goal, read one with its tasks, or change one: active (approving its plan, or asking you to), done with a report, cancelled (*Goals*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
@@ -573,10 +617,11 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
   they have a question.
 * **Mother Claude tells the sessions what changed on the board**, in short
   messages that start with `[Mother Claude · board]`: the lead hears about a
-  task ready for review, done, failed or blocked, a worker's proposal, and
-  the user's own changes to tasks and goals; a worker hears when its task
-  is cancelled, given to another role, unblocked or annotated, and what
-  became of its proposals. To an owned session through the owned-session
+  task ready for review (with its concerns), done, failed, blocked or in
+  need of something, a worker's proposal, and the user's own changes to
+  tasks and goals and answers to what a task needs; a worker hears when its
+  task is cancelled, given to another role, unblocked or annotated, when
+  what it needs went to the user, and what became of its proposals. To an owned session through the owned-session
   message path (queued behind a running turn); to a foreign one through the
   hooks relay (at most 8,000 bytes). A lead that is not running keeps its
   notices for its next start, which they bring about.
@@ -585,7 +630,8 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
   (task id `<board key>#<number>`).
 * **The phone** hears about tasks done, ready for review, failed or blocked,
   and about a role waiting long for capacity (on the *finished* and *failed*
-  notification settings; details show the task's title only when turned on).
+  notification settings), and about a task that needs your answer (on
+  *Questions*); details show the task's title only when turned on.
   The notification opens the team.
 
 ## A session takes a role
@@ -918,6 +964,9 @@ launcher stay on the computer that started it.
   resumed conversation is told about the tool in its *team update* block,
   once. The other way — this computer older than the one the role runs on
   — the tool answers there that the board's computer does not know it yet.
+  In the same way a computer that does not list `teamBoard2` gets the
+  charter without what a task needs, concerns and evidence (its tools
+  there do not take them), and its role hears of them once it does.
 * **Its work.** When it finishes a task (`task_done`), that computer
   snapshots its worktree — its commits and what it left uncommitted — and
   this computer fetches it into the project as the branch

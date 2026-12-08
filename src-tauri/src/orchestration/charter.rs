@@ -21,8 +21,24 @@ use crate::machines::work::roles::lead::Place;
 /// changed: a role resumed from an older revision is told once
 /// ([`update_for`]). Revision 1 is the text of v0.17.8; 2 (v0.18.0): the
 /// roles write to each other with `team_send`; 3 (v0.19.0): the lead sets
-/// the board's goals with `team_goal`, and workers propose tasks.
-pub const CHARTER_REV: u32 = 3;
+/// the board's goals with `team_goal`, and workers propose tasks; 4
+/// (v0.19.0): a worker says what it needs and finishes with concerns and
+/// evidence, and the lead passes a question on to the user.
+pub const CHARTER_REV: u32 = 4;
+
+/// The revision a charter built for `place` carries whole: what a role's
+/// conversation knows once it starts with it (or is told what changed). A
+/// computer whose tools lack what a revision tells of — team messages; a
+/// task's need, concerns and evidence — gets the charter without it, and
+/// its role hears of it once that computer has it.
+pub fn rev_for(place: Option<&Place>) -> u32 {
+    match place {
+        Some(p) if !p.messages => FIRST_CHARTER_REV,
+        // Revision 3: before a task's need, concerns and evidence.
+        Some(p) if !p.board2 => 3,
+        _ => CHARTER_REV,
+    }
+}
 
 /// The revision a role's conversation started with when its slot does not
 /// say (it started before revisions were kept).
@@ -65,7 +81,40 @@ const UPDATES: &[Update] = &[
         rev: 3,
         note: board_note,
     },
+    Update {
+        rev: 4,
+        note: results_note,
+    },
 ];
+
+/// Revision 4: a worker says what it needs when it cannot go on (access
+/// goes to the user at once) and finishes with evidence, and with concerns
+/// when it has any; the lead passes a question only the user can answer
+/// on to them. A role on a computer whose tools do not take these hears of
+/// them once that computer does.
+fn results_note(_team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<String> {
+    if role.lead {
+        return Some(
+            "A worker that cannot go on now says what it needs on its task (context, a decision \
+             or access): answer it as before, or pass the question on to your user with \
+             task_update {\"id\": N, \"askUser\": true} when only they can answer it — a need \
+             for access goes to your user at once. A task finished with concerns comes to your \
+             review with them, and task_get shows the evidence a worker gives."
+                .to_string(),
+        );
+    }
+    if place.is_some_and(|p| !p.board2) {
+        return None;
+    }
+    Some(
+        "When you cannot go on, task_update now takes what you need (blocked: what you need; \
+         need: context, decision or access): access goes to your user at once. task_done takes \
+         evidence (the commands you ran to check the work, each with its exit code and the end \
+         of its output) and outcome \"doneWithConcerns\" with your concerns, when something is \
+         not right or you are not sure of it: the task then goes to review."
+            .to_string(),
+    )
+}
 
 /// Revision 3: the board's work is for goals, which the lead sets and
 /// closes with `team_goal`, and a goal's tasks wait until its plan is
@@ -594,15 +643,34 @@ impl Charter<'_> {
     /// worker does the task it was handed and reports.
     fn duties(&self) -> String {
         if !self.role.lead {
-            return self.kind_note()
-                + "- A task Mother Claude hands you is already claimed for you. Report progress \
-                    with task_update (note), mark it blocked with task_update (blocked: your \
-                    question; Mother Claude tells the lead), and finish with task_done (summary, \
-                    branch, changed files; outcome \"failed\" when you cannot do it). Then wait: \
-                    Mother Claude hands you the next task.\n\
-                    - Work you find beyond your task (a bug elsewhere, a missing piece, a \
-                    follow-up) you propose with task_create, never do on the side: it waits until \
-                    the lead or your user accepts it, and Mother Claude hands it out then.\n";
+            // On a computer whose tools take no need, concerns or evidence,
+            // as before.
+            let report = match self.place.is_none_or(|p| p.board2) {
+                true => {
+                    "Report progress with task_update (note). When you cannot go on, say what \
+                     you need with task_update (blocked: what you need; need: context, decision \
+                     or access): Mother Claude tells the lead, who answers or asks your user, and \
+                     asks your user at once for access. Finish with task_done (summary, branch, \
+                     changed files; evidence: the commands you ran to check the work, each with \
+                     its exit code and the end of its output; outcome \"doneWithConcerns\" with \
+                     your concerns when something is not right or you are not sure of it, \
+                     \"failed\" when you cannot do it)."
+                }
+                false => {
+                    "Report progress with task_update (note), mark it blocked with task_update \
+                     (blocked: your question; Mother Claude tells the lead), and finish with \
+                     task_done (summary, branch, changed files; outcome \"failed\" when you \
+                     cannot do it)."
+                }
+            };
+            return format!(
+                "{}- A task Mother Claude hands you is already claimed for you. {report} Then \
+                 wait: Mother Claude hands you the next task.\n\
+                 - Work you find beyond your task (a bug elsewhere, a missing piece, a \
+                 follow-up) you propose with task_create, never do on the side: it waits until \
+                 the lead or your user accepts it, and Mother Claude hands it out then.\n",
+                self.kind_note()
+            );
         }
         let integration = &self.team.template.integration;
         let gate = integration
@@ -639,10 +707,16 @@ impl Charter<'_> {
              naming the tasks it builds on (dependsOn): Mother Claude hands it out once they are \
              done, so write a goal's plan whole. {approve} and close the goal (status done, with \
              a report of what came of it) once its tasks are done.\n\
-             - Review finished tasks (status review): look at the work{gate}, merge it{into}, \
-             then task_update {{\"id\": N, \"status\": \"done\"}} — or send it back with \
-             task_update {{\"id\": N, \"status\": \"todo\", \"note\": \"what to fix\", \
-             \"escalate\": true}} when it needs a stronger model.\n\
+             - Review finished tasks (status review): read the worker's report with task_get \
+             (its summary, concerns, and the evidence of what it ran, as it says), look at the \
+             work{gate}, merge it{into}, then task_update {{\"id\": N, \"status\": \"done\"}} \
+             — or send it back with task_update {{\"id\": N, \"status\": \"todo\", \"note\": \
+             \"what to fix\", \"escalate\": true}} when it needs a stronger model.\n\
+             - A worker that cannot go on says what it needs on its task (context, a decision, \
+             access): answer with task_update (blocked: \"\" and a note), or pass the question \
+             on to your user with task_update {{\"id\": N, \"askUser\": true}} when only they \
+             can answer it; a need for access goes to your user at once. Their answer reaches \
+             the worker, and you hear it.\n\
              - Workers propose follow-up work as tasks that wait for you: accept one with \
              task_update {{\"id\": N, \"blocked\": \"\"}}, changing first what it needs, or \
              decline it with status cancelled and a note saying why.\n\
@@ -842,6 +916,7 @@ mod tests {
     /// carries team messages.
     fn place(messages: bool) -> Place {
         Place {
+            board2: messages,
             machine_name: "DESKTOP-PC".into(),
             folder: r"D:\mc\machines\work\roles\rb_0123\shop".into(),
             lead_machine: "MacBook".into(),
@@ -898,6 +973,7 @@ mod tests {
             folder: folder.into(),
             lead_machine: "MacBook".into(),
             messages: true,
+            board2: true,
             in_place: Some(crate::machines::work::roles::InPlace {
                 folder: team.folder_of(r).unwrap().path,
                 worktree: r.worktree,
@@ -1013,6 +1089,33 @@ mod tests {
             "{told}"
         );
         assert!(!told.contains("SendMessage"), "{told}");
+        // Revision 4: a worker hears it says what it needs and finishes with
+        // concerns and evidence; the lead, that it answers a need or passes
+        // it on to the user. A computer whose tools take none of these
+        // keeps its role's charter as it was: it hears of them once that
+        // computer has them.
+        let told = update_for(&team, worker, 3, None).unwrap();
+        assert!(
+            told.contains("task_update now takes what you need"),
+            "{told}"
+        );
+        assert!(told.contains("\"doneWithConcerns\""), "{told}");
+        let told = update_for(&team, lead, 3, None).unwrap();
+        assert!(told.contains("\"askUser\": true"), "{told}");
+        assert!(!told.contains("doneWithConcerns"), "{told}");
+        let board1 = Place {
+            board2: false,
+            ..place(true)
+        };
+        assert_eq!(update_for(&cross, backend, 3, Some(&board1)), None);
+        assert!(update_for(&cross, backend, 3, Some(&there))
+            .unwrap()
+            .contains("task_update now takes what you need"));
+        // What each computer's charter carries whole.
+        assert_eq!(rev_for(None), CHARTER_REV);
+        assert_eq!(rev_for(Some(&there)), CHARTER_REV);
+        assert_eq!(rev_for(Some(&board1)), 3);
+        assert_eq!(rev_for(Some(&older)), FIRST_CHARTER_REV);
         // Two changes: one for everybody, one only the lead hears.
         let updates = [
             Update {

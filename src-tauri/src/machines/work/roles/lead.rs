@@ -328,6 +328,9 @@ pub struct Place {
     /// That computer carries team messages ([`super::MESSAGES`]): the role
     /// has `team_send` there. Without it the role reports on the board.
     pub messages: bool,
+    /// That computer's team tools take the board's newer arguments
+    /// ([`super::BOARD2`]): a need, concerns, evidence.
+    pub board2: bool,
     /// It works in place: the folder of that computer the team names,
     /// whether it has a worktree of its own in it, and the team's other
     /// folders there its session may use. `folder` is then where its
@@ -563,6 +566,7 @@ pub async fn start(
         folder: there.folder.clone(),
         lead_machine: m::this_name(state),
         messages: peer.capabilities.iter().any(|c| c == super::MESSAGES),
+        board2: peer.capabilities.iter().any(|c| c == super::BOARD2),
         in_place: in_place.clone(),
     };
     let spec = RoleSpec {
@@ -646,12 +650,10 @@ pub async fn start(
         remote.base = Some(b.to_string());
     }
     // What its conversation knows of how the team works now. A computer
-    // that carries no team messages gave it a charter without team_send:
-    // it hears of the tool once that computer does (its next resume).
-    let told = match place.messages {
-        true => crate::orchestration::charter::CHARTER_REV,
-        false => crate::orchestration::charter::FIRST_CHARTER_REV,
-    };
+    // whose tools lack what a revision tells of (team_send; a need,
+    // concerns, evidence) gave it a charter without it: it hears of it once
+    // that computer has it (its next resume).
+    let told = crate::orchestration::charter::rev_for(Some(&place));
     bind(
         state,
         team,

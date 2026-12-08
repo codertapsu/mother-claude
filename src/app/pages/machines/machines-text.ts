@@ -597,6 +597,8 @@ export function capabilityText(cap: string): string {
       return tr('carry a team’s messages');
     case 'teamRolesInPlace':
       return tr('run a team’s role in a folder of its own');
+    case 'teamBoard2':
+      return tr('report what a team’s task needs, with concerns and evidence');
     case 'introductions':
       return tr('be introduced to your other computers');
     case 'revokeEverywhere':

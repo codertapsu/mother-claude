@@ -4954,3 +4954,176 @@ async fn roles_of_one_kind_share_its_tasks_never_the_same_one() {
     assert_eq!(back.claimed_by.as_deref(), Some(holders[0].1.as_str()));
     assert!(back.status.held(), "{:?}", back.status);
 }
+
+type Bus = tokio::sync::broadcast::Receiver<std::sync::Arc<mother_claude_lib::state::ServerEvent>>;
+
+/// The notices sent on the bus since `rx` subscribed.
+fn notices(rx: &mut Bus) -> Vec<String> {
+    use mother_claude_lib::state::ServerEvent;
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut out = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(ev) => {
+                if let ServerEvent::Notice { text, .. } = &*ev {
+                    out.push(text.clone());
+                }
+            }
+            Err(TryRecvError::Lagged(_)) => continue,
+            Err(_) => return out,
+        }
+    }
+}
+
+/// A worker that cannot go on says what it needs: the lead answers, or
+/// passes the question on to the user; access goes to the user at once.
+/// The user's answer reaches the worker, and the lead hears it. A task
+/// finished with concerns comes to the lead's review with them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_says_what_it_needs_and_the_user_answers_what_only_they_can() {
+    let f = boot().await;
+    let (team_id, lead) = delivery_team(&f).await;
+    let (t1, fe) = task_for(&f, &team_id, &lead, "frontend", "Login form").await;
+    let mut bus = f.st.bus.subscribe();
+
+    // ── a decision: the lead hears it, and passes it on ──
+    let out = json_of(
+        &f.tool(
+            Some(&fe),
+            "task_update",
+            json!({ "id": t1, "blocked": "Email or username?", "need": "decision" }),
+        )
+        .await,
+    );
+    assert_eq!(out["task"]["wait"]["need"], "decision", "{out}");
+    let heard = format!(
+        "[Mother Claude · board] Task {t1} (frontend) needs a decision: «Email or username?»."
+    );
+    wait_for("the lead hears what it needs", || {
+        f.messages(&lead).iter().any(|m| m.starts_with(&heard))
+    })
+    .await;
+    // Only the lead passes it on.
+    let out = f
+        .tool(
+            Some(&fe),
+            "task_update",
+            json!({ "id": t1, "askUser": true }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains("Only the lead"),
+        "{}",
+        error_of(&out)
+    );
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": t1, "askUser": true }),
+        )
+        .await,
+    );
+    let wait = format!(
+        "[Mother Claude · board] Task {t1}: what it needs went to your user, who answers it on \
+         the board. Wait for the answer."
+    );
+    wait_for("the worker waits for the user", || {
+        f.messages(&fe).contains(&wait)
+    })
+    .await;
+    let asked = notices(&mut bus);
+    assert!(
+        asked
+            .iter()
+            .any(|n| n.starts_with(&format!("Task {t1} of "))
+                && n.ends_with("(frontend) needs your answer: Email or username?")),
+        "{asked:?}"
+    );
+    // The user answers on the board.
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/tasks/{t1}"),
+            &f.desktop(),
+            Some(json!({ "blocked": "", "note": "Email." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(v.get("wait").is_none(), "{v}");
+    wait_for("the worker hears the answer", || {
+        f.messages(&fe).iter().any(|m| {
+            m.contains(&format!("Task {t1} is no longer blocked.")) && m.contains("«Email.»")
+        })
+    })
+    .await;
+    let answered = format!(
+        "[Mother Claude · board] Task {t1} (frontend): user (desktop) answered what it needed: \
+         «Email.»."
+    );
+    wait_for("the lead hears the answer", || {
+        f.messages(&lead).contains(&answered)
+    })
+    .await;
+
+    // ── access: the user is asked at once ──
+    json_of(
+        &f.tool(
+            Some(&fe),
+            "task_update",
+            json!({ "id": t1, "blocked": "The OAuth client secret", "need": "access" }),
+        )
+        .await,
+    );
+    wait_for("the lead hears the user was asked", || {
+        f.messages(&lead).iter().any(|m| {
+            m.contains(&format!(
+                "Task {t1} (frontend) needs access: «The OAuth client secret». Mother Claude \
+                 asked your user"
+            ))
+        })
+    })
+    .await;
+    let asked = notices(&mut bus);
+    assert!(
+        asked
+            .iter()
+            .any(|n| n.ends_with("needs your answer: The OAuth client secret")),
+        "{asked:?}"
+    );
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/tasks/{t1}"),
+            &f.desktop(),
+            Some(json!({ "blocked": "", "note": "It is in the vault." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // ── finished with concerns: the lead reviews them ──
+    let done = json_of(
+        &f.tool(
+            Some(&fe),
+            "task_done",
+            json!({ "id": t1, "summary": "Form with validation", "outcome": "doneWithConcerns",
+                    "concerns": ["No rate limit yet"],
+                    "evidence": [{ "cmd": "npm test", "exit": 0, "tail": "42 passed" }] }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["status"], "review", "{done}");
+    assert_eq!(
+        done["task"]["result"]["concerns"],
+        json!(["No rate limit yet"])
+    );
+    wait_for("the lead reviews it with its concerns", || {
+        f.messages(&lead).iter().any(|m| {
+            m.starts_with(&format!(
+                "[Mother Claude · board] Task {t1} (frontend) is ready for review (1 command run \
+                 as evidence): «Form with validation». With concerns: «No rate limit yet»."
+            ))
+        })
+    })
+    .await;
+}

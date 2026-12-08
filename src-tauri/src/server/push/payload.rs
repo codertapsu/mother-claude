@@ -188,13 +188,15 @@ fn short_line(e: &PushEvent) -> String {
         | PushKind::TaskFailed
         | PushKind::TaskBlocked
         | PushKind::RoleWaiting
-        | PushKind::GoalPlan => {
+        | PushKind::GoalPlan
+        | PushKind::TaskQuestion => {
             let what = match e.kind {
                 PushKind::TaskDone => "Task done",
                 PushKind::TaskReview => "Task ready for review",
                 PushKind::TaskFailed => "Task failed",
                 PushKind::TaskBlocked => "Task blocked",
                 PushKind::GoalPlan => "A plan waits for your approval",
+                PushKind::TaskQuestion => "A task needs your answer",
                 _ => "A role waits for capacity",
             };
             match safe_label(e.label.as_deref()) {
@@ -671,6 +673,19 @@ pub(crate) mod tests {
         assert_eq!(
             render(None, &e.session_id, &[plan], true).body,
             "A plan waits for your approval · Goal 3 · Checkout in one step"
+        );
+        // What only the user can answer: the role, the task's title only
+        // with details, and it asks for someone.
+        let mut question = e.clone();
+        question.kind = PushKind::TaskQuestion;
+        question.label = Some("backend".into());
+        question.detail = Some("Payments".into());
+        let n = render(None, &e.session_id, std::slice::from_ref(&question), false);
+        assert_eq!(n.body, "A task needs your answer · backend");
+        assert!(n.renotify);
+        assert_eq!(
+            render(None, &e.session_id, &[question], true).body,
+            "A task needs your answer · backend · Payments"
         );
     }
 }

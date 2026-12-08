@@ -62,7 +62,8 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::board::{
-    Change, ChangeKind, Goal, GoalChange, GoalChangeKind, GoalStatus, PlanRule, TaskStatus,
+    need_words, Change, ChangeKind, Goal, GoalChange, GoalChangeKind, GoalStatus, PlanRule,
+    TaskStatus, WaitKind,
 };
 use super::events::TeamsFrame;
 use super::metrics::{self, TaskOutcome, TaskResult};
@@ -380,12 +381,27 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
     }
     if change.is(ChangeKind::Review) {
         let mut extra = Vec::new();
+        let mut concerns = String::new();
         if let Some(r) = &t.result {
             if let Some(b) = &r.branch {
                 extra.push(format!("branch {b}"));
             }
             if !r.changed_files.is_empty() {
                 extra.push(format!("{} files changed", r.changed_files.len()));
+            }
+            // What it ran is its claim: task_get shows each command.
+            match r.evidence.len() {
+                0 => {}
+                1 => extra.push("1 command run as evidence".into()),
+                n => extra.push(format!("{n} commands run as evidence")),
+            }
+            if !r.concerns.is_empty() {
+                let list: Vec<String> = r
+                    .concerns
+                    .iter()
+                    .map(|c| format!("«{}»", quote(c)))
+                    .collect();
+                concerns = format!(" With concerns: {}.", list.join("; "));
             }
         }
         let extra = if extra.is_empty() {
@@ -394,9 +410,9 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             format!(" ({})", extra.join(", "))
         };
         to_lead = Some(format!(
-            "{head} is ready for review{extra}: «{summary}». Review it, then task_update \
-             {{\"id\": {}, \"status\": \"done\"}} — or send it back with status \"todo\" and a \
-             note.",
+            "{head} is ready for review{extra}: «{summary}».{concerns} Review it, then \
+             task_update {{\"id\": {}, \"status\": \"done\"}} — or send it back with status \
+             \"todo\" and a note.",
             t.id
         ));
     }
@@ -410,11 +426,35 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         to_lead = Some(format!("{head} failed: «{summary}»."));
     }
     if change.is(ChangeKind::Blocked) && by_worker {
-        to_lead = Some(format!(
-            "{head} is blocked: «{}». Answer with task_update (blocked: \"\" and a note), or \
-             write to its role with team_send.",
-            quote(t.blocked.as_deref().unwrap_or_default())
-        ));
+        let question = quote(t.blocked.as_deref().unwrap_or_default());
+        let need = t.wait.as_ref().filter(|w| w.kind == WaitKind::Need);
+        let what = match need {
+            Some(w) => format!("needs {}", need_words(w.need.as_deref())),
+            None => "is blocked".to_string(),
+        };
+        to_lead = Some(match need {
+            // Access only the user gives: asked at once.
+            Some(w) if w.ask_user => format!(
+                "{head} {what}: «{question}». Mother Claude asked your user, who answers it on \
+                 the board; you hear the answer."
+            ),
+            _ => format!(
+                "{head} {what}: «{question}». Answer with task_update (blocked: \"\" and a note) \
+                 or team_send — or, when only your user can answer, pass it on with task_update \
+                 {{\"id\": {}, \"askUser\": true}}.",
+                t.id
+            ),
+        });
+    }
+    // What it needed, answered by the user (the lead passed it on).
+    if change.is(ChangeKind::Answered) && by_user {
+        let answer = t
+            .progress
+            .last()
+            .filter(|_| change.is(ChangeKind::Note))
+            .map(|n| format!(": «{}»", quote(&n.text)))
+            .unwrap_or_default();
+        to_lead = Some(format!("{head}: {who} answered what it needed{answer}."));
     }
     // A task it depends on ended without being done: told once.
     if let Some(w) = t.wait.as_ref().filter(|_| change.is(ChangeKind::Stuck)) {
@@ -457,6 +497,12 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             to_holder = Some(format!(
                 "[Mother Claude · board] Task {} was given to the {role} role: stop working on \
                  it.",
+                t.id
+            ));
+        } else if change.is(ChangeKind::AskedUser) {
+            to_holder = Some(format!(
+                "[Mother Claude · board] Task {}: what it needs went to your user, who answers \
+                 it on the board. Wait for the answer.",
                 t.id
             ));
         } else if change.is(ChangeKind::Unblocked) || change.is(ChangeKind::Note) {
@@ -646,7 +692,23 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
     let t = &change.task;
     let role = t.role.as_deref().unwrap_or_default();
     use crate::server::push::{on_team_event, PushKind};
-    let kind = if change.is(ChangeKind::Review) {
+    if change.is(ChangeKind::AskedUser) {
+        // What only the user can answer: the desktop hears it too.
+        crate::server::ws::publish_notice(
+            state,
+            crate::claude::model::NoticeLevel::Info,
+            format!(
+                "Task {} of {} ({role}) needs your answer: {}",
+                t.id,
+                team.label,
+                quote(t.blocked.as_deref().unwrap_or(&t.title))
+            ),
+            None,
+        );
+    }
+    let kind = if change.is(ChangeKind::AskedUser) {
+        Some(PushKind::TaskQuestion)
+    } else if change.is(ChangeKind::Review) {
         Some(PushKind::TaskReview)
     } else if change.is(ChangeKind::Done) {
         Some(PushKind::TaskDone)
@@ -1780,7 +1842,7 @@ mod tests {
                     summary: "Form done".into(),
                     branch: Some("worktree-frontend".into()),
                     changed_files: vec!["a".into(), "b".into()],
-                    gate_passed: None,
+                    ..Default::default()
                 },
                 Outcome::Done,
                 true,
@@ -1813,6 +1875,186 @@ mod tests {
             .unwrap()
             .ends_with("was cancelled by user (phone)."));
         assert!(holder.unwrap().contains("stop working on it"));
+    }
+
+    #[test]
+    fn a_need_goes_to_the_lead_and_what_only_the_user_answers_to_the_user() {
+        let mut b = Board::new("/w/app");
+        for title in ["Login", "Deploy"] {
+            b.create(
+                TaskDraft {
+                    title: title.into(),
+                    role: Some("frontend".into()),
+                    ..Default::default()
+                },
+                &lead(),
+                &roles(),
+                1,
+            )
+            .unwrap();
+        }
+        b.assign(1, "s-fe", &role_ref("frontend"), 2).unwrap();
+        let needs = |need: &str, question: &str| TaskPatch {
+            need: Some(need.into()),
+            blocked: Some(question.into()),
+            ..Default::default()
+        };
+        // A decision: the lead answers it, or passes it on.
+        let c = b
+            .update(
+                1,
+                needs("decision", "REST or GraphQL?"),
+                &worker(),
+                &roles(),
+                3,
+            )
+            .unwrap();
+        let (lead_note, holder) = notices(&c);
+        assert_eq!(
+            lead_note.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend) needs a decision: «REST or GraphQL?». \
+                 Answer with task_update (blocked: \"\" and a note) or team_send — or, when only \
+                 your user can answer, pass it on with task_update {\"id\": 1, \"askUser\": \
+                 true}."
+            )
+        );
+        assert!(holder.is_none(), "it said so itself");
+        // The lead passes it on: the worker waits for the user's answer.
+        let c = b
+            .update(
+                1,
+                TaskPatch {
+                    ask_user: true,
+                    ..Default::default()
+                },
+                &lead(),
+                &roles(),
+                4,
+            )
+            .unwrap();
+        let (lead_note, holder) = notices(&c);
+        assert!(lead_note.is_none(), "the lead did it");
+        assert_eq!(
+            holder.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1: what it needs went to your user, who answers it \
+                 on the board. Wait for the answer."
+            )
+        );
+        // The user answers: the worker hears the answer, the lead that it
+        // was given.
+        let c = b
+            .update(
+                1,
+                TaskPatch {
+                    blocked: Some(String::new()),
+                    note: Some("REST".into()),
+                    ..Default::default()
+                },
+                &Actor::User("phone".into()),
+                &roles(),
+                5,
+            )
+            .unwrap();
+        let (lead_note, holder) = notices(&c);
+        assert_eq!(
+            lead_note.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend): user (phone) answered what it \
+                 needed: «REST»."
+            )
+        );
+        let holder = holder.unwrap();
+        assert!(holder.contains("Task 1 is no longer blocked."), "{holder}");
+        assert!(holder.contains("«REST»"), "{holder}");
+        // Access: the user is asked at once, and the lead told so.
+        let c = b
+            .update(
+                1,
+                needs("access", "The staging password"),
+                &worker(),
+                &roles(),
+                6,
+            )
+            .unwrap();
+        let (lead_note, _) = notices(&c);
+        assert_eq!(
+            lead_note.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend) needs access: «The staging \
+                 password». Mother Claude asked your user, who answers it on the board; you hear \
+                 the answer."
+            )
+        );
+        // A question without a need, as before.
+        b.assign(2, "s-fe2", &role_ref("frontend"), 7).unwrap();
+        let c = b
+            .update(
+                2,
+                TaskPatch {
+                    blocked: Some("Which region?".into()),
+                    ..Default::default()
+                },
+                &Actor::Session {
+                    session: "s-fe2".into(),
+                    role: "frontend".into(),
+                    lead: false,
+                },
+                &roles(),
+                8,
+            )
+            .unwrap();
+        let (lead_note, _) = notices(&c);
+        assert!(lead_note
+            .unwrap()
+            .starts_with("[Mother Claude · board] Task 2 (frontend) is blocked: «Which region?»."));
+    }
+
+    #[test]
+    fn the_lead_reviews_a_task_with_its_concerns_and_evidence() {
+        let mut b = Board::new("/w/app");
+        b.create(
+            TaskDraft {
+                title: "Login".into(),
+                role: Some("frontend".into()),
+                ..Default::default()
+            },
+            &lead(),
+            &roles(),
+            1,
+        )
+        .unwrap();
+        b.assign(1, "s-fe", &role_ref("frontend"), 2).unwrap();
+        let c = b
+            .finish(
+                1,
+                TaskReport {
+                    summary: "Form done".into(),
+                    concerns: vec!["The retry is untested".into(), "Slow on Windows".into()],
+                    evidence: vec![super::super::board::Evidence {
+                        cmd: "npm test".into(),
+                        exit: Some(0),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                Outcome::Done,
+                false,
+                &worker(),
+                3,
+            )
+            .unwrap();
+        let (lead_note, _) = notices(&c);
+        assert_eq!(
+            lead_note.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend) is ready for review (1 command run as \
+                 evidence): «Form done». With concerns: «The retry is untested»; «Slow on \
+                 Windows». Review it, then task_update {\"id\": 1, \"status\": \"done\"} — or send \
+                 it back with status \"todo\" and a note."
+            )
+        );
     }
 
     #[test]

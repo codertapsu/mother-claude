@@ -68,6 +68,19 @@ const REPORT_MAX: usize = 8000;
 const PLAN_REF_MAX: usize = 500;
 /// The most tasks one task may depend on.
 pub const MAX_DEPENDS: usize = 16;
+/// A finished task's concerns, at most.
+pub const MAX_CONCERNS: usize = 5;
+/// The commands a finished task's evidence keeps: the last ones given.
+pub const MAX_EVIDENCE: usize = 5;
+/// The end of a command's output its evidence keeps, at most (characters).
+pub const EVIDENCE_TAIL_MAX: usize = 2000;
+const CMD_MAX: usize = 500;
+/// What a task's holder may say it needs to go on ([`Wait::need`]): context
+/// it lacks, a decision that is not its own, or access (to a system, an
+/// account, a secret), which only the user can give.
+pub const NEEDS: [&str; 3] = ["context", "decision", ACCESS];
+/// The need that goes to the user at once.
+pub const ACCESS: &str = "access";
 
 /// Where a task is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -193,7 +206,8 @@ pub struct HistoryEntry {
     /// `goal`, `depends`, `blocked`, `unblocked`, `waits`, `ready`,
     /// `escalated`, `model`, `assigned`, `taken over` (a role's new session
     /// holds it), `released`, `branch` (the work of a role on another
-    /// computer arrived), `proposed`, `accepted`.
+    /// computer arrived), `proposed`, `accepted`, `needs` (what its holder
+    /// needs to go on), `asked` (its question went to the user).
     pub action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -211,6 +225,56 @@ pub struct TaskReport {
     /// Whether the integration gate passed, when one ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_passed: Option<bool>,
+    /// What its holder is not sure of, or found wrong
+    /// ([`Outcome::DoneWithConcerns`]): the task goes to review with them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub concerns: Vec<String>,
+    /// The commands its holder ran to check the work, as it reported them:
+    /// its claim, never a run of Mother Claude's.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<Evidence>,
+}
+
+/// A command a role ran to check its work, as it reported it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Evidence {
+    /// The command line.
+    pub cmd: String,
+    /// Its exit code, when the role gave one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+    /// The end of what it printed, at most [`EVIDENCE_TAIL_MAX`] characters.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tail: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Evidence {
+    /// As the board keeps it: the command, its exit code and the end of its
+    /// output, nothing else a caller sent. `None` without a command.
+    fn cleaned(&self) -> Option<Self> {
+        let cmd = clean(&self.cmd, CMD_MAX);
+        (!cmd.is_empty()).then(|| Self {
+            cmd,
+            exit: self.exit,
+            tail: tail_of(&self.tail, EVIDENCE_TAIL_MAX),
+            extra: BTreeMap::new(),
+        })
+    }
+}
+
+/// The last `max` characters of `s`, cleaned as the board keeps text
+/// ([`clean`] keeps the first ones).
+fn tail_of(s: &str, max: usize) -> String {
+    let kept: String = s
+        .chars()
+        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
+        .collect();
+    let kept = kept.trim();
+    let n = kept.chars().count();
+    kept.chars().skip(n.saturating_sub(max)).collect()
 }
 
 /// What a role on another computer brought back when it finished the task
@@ -252,9 +316,11 @@ pub struct RemoteWork {
     pub extra: BTreeMap<String, Value>,
 }
 
-/// Why a task that nobody holds must not start yet. Mother Claude sets and
+/// Why a task that nobody holds must not start yet, or why the session that
+/// holds it cannot go on ([`WaitKind::Need`]). Mother Claude sets and
 /// clears it ([`Board::settle`]) and writes it as the task's `blocked` text
-/// too, which an older version honours as well.
+/// too, which an older version honours as well — but for a need, whose
+/// text is the question its holder wrote.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Wait {
@@ -268,6 +334,13 @@ pub struct Wait {
     /// longer named.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ended: Vec<u64>,
+    /// What its holder needs to go on ([`NEEDS`]; [`WaitKind::Need`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub need: Option<String>,
+    /// The need is the user's to answer: the lead passed it on, or it is
+    /// for access.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ask_user: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -284,6 +357,12 @@ pub enum WaitKind {
     /// A worker proposed it: it starts once the lead or the user accepts it
     /// (unblocks it), and never when they decline it (cancel it).
     Proposal,
+    /// Its holder cannot go on without an answer: what it needs
+    /// ([`Wait::need`]) and its question (the task's `blocked` text), for
+    /// the lead or the user ([`Wait::ask_user`]). The one wait a task that
+    /// somebody holds may have: it lasts while its question stands, and the
+    /// answer (unblocking the task) ends it.
+    Need,
     /// A kind a newer version wrote: kept as it came, and the wait with it
     /// (that version clears it).
     #[serde(untagged)]
@@ -321,9 +400,22 @@ impl Wait {
         }
     }
 
+    fn need(need: Option<&str>, ask_user: bool) -> Self {
+        Self {
+            kind: WaitKind::Need,
+            need: need.map(str::to_string),
+            ask_user,
+            ..Default::default()
+        }
+    }
+
     /// The same wait, whatever else a newer version added to it.
     fn same(&self, other: &Self) -> bool {
-        self.kind == other.kind && self.on == other.on && self.ended == other.ended
+        self.kind == other.kind
+            && self.on == other.on
+            && self.ended == other.ended
+            && self.need == other.need
+            && self.ask_user == other.ask_user
     }
 
     /// The tasks it waits for that have not ended.
@@ -357,8 +449,23 @@ impl Wait {
             (WaitKind::Proposal, _) => {
                 "Proposed: waits for the lead or the user to accept it.".into()
             }
+            (WaitKind::Need, _) => format!(
+                "Needs {}{} to go on.",
+                need_words(self.need.as_deref()),
+                if self.ask_user { " from the user" } else { "" }
+            ),
             (WaitKind::Other(_), _) => "Waits.".into(),
         }
+    }
+}
+
+/// What a task's holder needs, in words ("a decision").
+pub fn need_words(need: Option<&str>) -> &'static str {
+    match need {
+        Some("context") => "context",
+        Some("decision") => "a decision",
+        Some(ACCESS) => "access",
+        _ => "an answer",
     }
 }
 
@@ -412,8 +519,15 @@ struct WaitFacts {
 }
 
 impl WaitFacts {
-    /// The wait task `t` should have.
+    /// The wait task `t` should have. A need lasts while its question
+    /// stands (the task's `blocked` text) and the task is open: the answer
+    /// ends it, also one an older version gave.
     fn wanted(&self, t: &Task) -> Option<Wait> {
+        if let Some(w) = t.wait.as_ref().filter(|w| w.kind == WaitKind::Need) {
+            if t.blocked.is_some() && !t.status.ended() {
+                return Some(w.clone());
+            }
+        }
         self.wanted_for(t.status, t.is_proposal(), t.goal_id, &t.depends_on)
     }
 
@@ -986,6 +1100,15 @@ pub enum ChangeKind {
     Accepted,
     /// A worker's proposal, declined (ended) before it was accepted.
     Declined,
+    /// Its holder (or the lead) said what it needs to go on
+    /// ([`WaitKind::Need`]).
+    Needs,
+    /// Its question went to the user: the lead passed it on, or it is for
+    /// access.
+    AskedUser,
+    /// What it needed was answered: its question unblocked by the lead,
+    /// the user or its holder.
+    Answered,
     Review,
     Done,
     Failed,
@@ -1163,6 +1286,11 @@ pub struct TaskPatch {
     pub goal_id: Option<u64>,
     /// What it builds on: the whole list (`[]` for nothing).
     pub depends_on: Option<Vec<u64>>,
+    /// With `blocked`: what its holder (or the lead) needs to go on
+    /// ([`NEEDS`]).
+    pub need: Option<String>,
+    /// The lead passes the task's question on to the user.
+    pub ask_user: bool,
 }
 
 impl TaskPatch {
@@ -1204,6 +1332,9 @@ pub struct GoalPatch {
 pub enum Outcome {
     #[default]
     Done,
+    /// Done, with what its holder is not sure of: reviewed, whether or not
+    /// the team reviews.
+    DoneWithConcerns,
     Failed,
 }
 
@@ -1786,6 +1917,52 @@ impl Board {
         if let Some(e) = goal_refused.or(wait_refused) {
             return Err(e);
         }
+        // What it needs to go on: said by its holder or the lead, with its
+        // question (blocked); passing a question on to the user is the
+        // lead's.
+        let lead = matches!(actor, Actor::Session { lead: true, .. });
+        let asks = |b: &str| !clean(b, NOTE_MAX).is_empty();
+        let need =
+            match patch.need.as_deref().map(str::trim) {
+                None => None,
+                Some(_) if !holder && !lead => return Err(BoardError::Denied(
+                    "Only the session that holds a task, or the lead, says what it needs (need)."
+                        .into(),
+                )),
+                Some(n) if !NEEDS.contains(&n) => {
+                    return Err(BoardError::Invalid(format!(
+                        "{n:?} is not a need: context, decision or access."
+                    )))
+                }
+                Some(_) if !patch.blocked.as_deref().is_some_and(asks) => {
+                    return Err(BoardError::Invalid(
+                        "Say what you need in blocked, with need.".into(),
+                    ))
+                }
+                Some(n) => Some(n.to_string()),
+            };
+        if patch.ask_user {
+            if !lead {
+                return Err(BoardError::Denied(
+                    "Only the lead passes a task's question on to the user (askUser).".into(),
+                ));
+            }
+            // A question stands after this change: its holder's or the
+            // lead's own, never a wait of Mother Claude's.
+            let question = match patch.blocked.as_deref() {
+                Some(b) => asks(b),
+                None => {
+                    task.blocked.is_some()
+                        && task.wait.as_ref().is_none_or(|w| w.kind == WaitKind::Need)
+                }
+            };
+            if !question {
+                return Err(BoardError::Conflict(format!(
+                    "Task {id} has no question to pass on to the user: a worker says what it \
+                     needs with task_update (blocked, need)."
+                )));
+            }
+        }
         if patch.priority.is_some_and(|p| p > 3) {
             return Err(BoardError::Invalid("Priority is 0 (highest) to 3.".into()));
         }
@@ -1941,12 +2118,40 @@ impl Board {
                 if task.blocked.take().is_some() {
                     task.log(now, &by, "unblocked", None);
                     kinds.push(ChangeKind::Unblocked);
+                    // The answer to what it needed ends the need.
+                    if task.wait.as_ref().is_some_and(|w| w.kind == WaitKind::Need) {
+                        task.wait = None;
+                        kinds.push(ChangeKind::Answered);
+                    }
                 }
             } else {
                 task.log(now, &by, "blocked", Some(b.clone()));
                 task.blocked = Some(b);
                 kinds.push(ChangeKind::Blocked);
             }
+        }
+        // What it needs, and whether the user answers it: a new need is a
+        // new question; access only the user gives.
+        if need.is_some() || patch.ask_user {
+            let mut w = match &need {
+                Some(n) => Wait::need(Some(n), n == ACCESS),
+                None => task
+                    .wait
+                    .clone()
+                    .filter(|w| w.kind == WaitKind::Need)
+                    .unwrap_or_else(|| Wait::need(None, false)),
+            };
+            let asked_before = need.is_none() && w.ask_user;
+            if let Some(n) = &need {
+                task.log(now, &by, "needs", Some(n.clone()));
+                kinds.push(ChangeKind::Needs);
+            }
+            w.ask_user |= patch.ask_user;
+            if w.ask_user && !asked_before {
+                task.log(now, &by, "asked", Some("the user".into()));
+                kinds.push(ChangeKind::AskedUser);
+            }
+            task.wait = Some(w);
         }
         if let Some(n) = &patch.note {
             let n = clean(n, NOTE_MAX);
@@ -2057,10 +2262,36 @@ impl Board {
                 "Say what was done (or why it failed) in the summary.".into(),
             ));
         }
+        let concerns = clean_list(&report.concerns, MAX_CONCERNS, ITEM_MAX);
+        // Concerns said are concerns reviewed.
+        let outcome = match outcome {
+            Outcome::Done if !concerns.is_empty() => Outcome::DoneWithConcerns,
+            o => o,
+        };
+        if outcome == Outcome::DoneWithConcerns && concerns.is_empty() {
+            return Err(BoardError::Invalid(
+                "Say what concerns you (concerns) when you finish with concerns.".into(),
+            ));
+        }
+        let mut evidence: Vec<Evidence> = report
+            .evidence
+            .iter()
+            .filter_map(Evidence::cleaned)
+            .collect();
+        if evidence.len() > MAX_EVIDENCE {
+            evidence.drain(..evidence.len() - MAX_EVIDENCE);
+        }
         let to = match outcome {
             Outcome::Failed => TaskStatus::Failed,
+            // A worker's concerns are reviewed, whether or not the team
+            // reviews.
+            Outcome::DoneWithConcerns if !lead => TaskStatus::Review,
             Outcome::Done if review && !lead => TaskStatus::Review,
-            Outcome::Done => TaskStatus::Done,
+            Outcome::Done | Outcome::DoneWithConcerns => TaskStatus::Done,
+        };
+        let with = match outcome {
+            Outcome::DoneWithConcerns => " (with concerns)",
+            _ => "",
         };
         task.result = Some(TaskReport {
             summary,
@@ -2070,13 +2301,15 @@ impl Board {
                 .filter(|b| !b.is_empty()),
             changed_files: clean_list(&report.changed_files, FILES_MAX, ITEM_MAX),
             gate_passed: report.gate_passed,
+            concerns,
+            evidence,
         });
         let by = actor.label();
         task.log(
             now,
             &by,
             "status",
-            Some(format!("{} → {}", task.status.as_str(), to.as_str())),
+            Some(format!("{} → {}{with}", task.status.as_str(), to.as_str())),
         );
         task.status = to;
         task.blocked = None;
@@ -3093,7 +3326,7 @@ mod tests {
                     summary: "Form and validation".into(),
                     branch: Some("worktree-frontend".into()),
                     changed_files: vec!["src/app/login.ts".into()],
-                    gate_passed: None,
+                    ..Default::default()
                 },
                 Outcome::Done,
                 true,
@@ -4480,6 +4713,300 @@ mod tests {
             )
             .unwrap_err();
         assert_eq!(e.code(), "invalid_arguments");
+    }
+
+    fn report(concerns: &[&str]) -> TaskReport {
+        TaskReport {
+            summary: "Built it".into(),
+            concerns: concerns.iter().map(|c| c.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn logged(t: &Task, action: &str, detail: &str) -> bool {
+        t.history
+            .iter()
+            .any(|h| h.action == action && h.detail.as_deref() == Some(detail))
+    }
+
+    #[test]
+    fn a_task_finishes_with_concerns_and_evidence() {
+        let mut b = Board::new("/p");
+        for t in ["A", "B", "C", "D", "E"] {
+            b.create(draft(t, "frontend"), &lead(), &roles(), 1)
+                .unwrap();
+        }
+        // A worker's concerns are reviewed, even in a team that does not
+        // review; said with done, they make it done with concerns.
+        let w1 = worker("w1", "frontend");
+        b.claim(1, &w1, &roles(), 2).unwrap();
+        let c = b
+            .finish(
+                1,
+                report(&["The retry is untested", " "]),
+                Outcome::Done,
+                false,
+                &w1,
+                3,
+            )
+            .unwrap();
+        assert_eq!(c.task.status, TaskStatus::Review);
+        assert!(c.is(ChangeKind::Review) && !c.ended());
+        assert_eq!(
+            c.task.result.as_ref().unwrap().concerns,
+            ["The retry is untested"]
+        );
+        assert!(logged(
+            &c.task,
+            "status",
+            "claimed → review (with concerns)"
+        ));
+        // Done with concerns names them: refused without, nothing changed.
+        let w2 = worker("w2", "frontend");
+        b.claim(2, &w2, &roles(), 4).unwrap();
+        for concerns in [&[][..], &["  "][..]] {
+            assert_eq!(
+                b.finish(2, report(concerns), Outcome::DoneWithConcerns, true, &w2, 5)
+                    .unwrap_err()
+                    .code(),
+                "invalid_arguments"
+            );
+        }
+        assert_eq!(b.get(2).unwrap().status, TaskStatus::Claimed);
+        assert!(b.get(2).unwrap().result.is_none());
+        // Evidence: the last five commands, each with the end of what it
+        // printed; one without a command is none, and nothing but the
+        // command, its exit code and the output is kept.
+        let mut evidence: Vec<Evidence> = (0..7)
+            .map(|i| Evidence {
+                cmd: format!("npm test -- part{i}"),
+                exit: Some(i),
+                tail: format!("{}end {i}\n", "x".repeat(3000)),
+                extra: [("pid".to_string(), serde_json::json!(42))].into(),
+            })
+            .collect();
+        evidence.push(Evidence {
+            cmd: "  ".into(),
+            ..Default::default()
+        });
+        let c = b
+            .finish(
+                2,
+                TaskReport {
+                    summary: "Built it".into(),
+                    evidence,
+                    ..Default::default()
+                },
+                Outcome::Done,
+                false,
+                &w2,
+                6,
+            )
+            .unwrap();
+        assert_eq!(c.task.status, TaskStatus::Done, "no review, no concerns");
+        let ev = &c.task.result.as_ref().unwrap().evidence;
+        assert_eq!(ev.len(), MAX_EVIDENCE);
+        assert_eq!(ev[0].cmd, "npm test -- part2");
+        assert_eq!(ev[4].exit, Some(6));
+        assert_eq!(ev[4].tail.chars().count(), EVIDENCE_TAIL_MAX);
+        assert!(ev[4].tail.ends_with("xend 6"), "{}", ev[4].tail);
+        assert!(ev.iter().all(|e| e.extra.is_empty()));
+        // With a team that reviews, done goes to review as before.
+        let w3 = worker("w3", "frontend");
+        b.claim(3, &w3, &roles(), 7).unwrap();
+        let c = b
+            .finish(3, report(&[]), Outcome::Done, true, &w3, 8)
+            .unwrap();
+        assert_eq!(c.task.status, TaskStatus::Review);
+        assert!(logged(&c.task, "status", "claimed → review"));
+        // The lead's own concerns: it finishes the task itself, done.
+        let c = b
+            .finish(4, report(&["Slow"]), Outcome::Done, true, &lead(), 9)
+            .unwrap();
+        assert_eq!(c.task.status, TaskStatus::Done);
+        assert!(logged(&c.task, "status", "todo → done (with concerns)"));
+        // Failed stays failed, with what it said; five concerns at most.
+        let w5 = worker("w5", "frontend");
+        b.claim(5, &w5, &roles(), 10).unwrap();
+        let many: Vec<String> = (0..8).map(|i| format!("concern {i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let c = b
+            .finish(5, report(&many), Outcome::Failed, true, &w5, 11)
+            .unwrap();
+        assert_eq!(c.task.status, TaskStatus::Failed);
+        let concerns = &c.task.result.as_ref().unwrap().concerns;
+        assert_eq!(concerns.len(), MAX_CONCERNS);
+        assert_eq!(concerns[0], "concern 0");
+        // A report without them is written as before.
+        let plain = serde_json::to_value(report(&[])).unwrap();
+        assert_eq!(plain, serde_json::json!({"summary": "Built it"}));
+        assert_eq!(
+            serde_json::from_value::<Outcome>(serde_json::json!("doneWithConcerns")).unwrap(),
+            Outcome::DoneWithConcerns
+        );
+    }
+
+    fn needs(need: &str, question: &str) -> TaskPatch {
+        TaskPatch {
+            need: Some(need.into()),
+            blocked: Some(question.into()),
+            ..Default::default()
+        }
+    }
+
+    fn ask_user() -> TaskPatch {
+        TaskPatch {
+            ask_user: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_worker_says_what_it_needs_and_the_lead_or_the_user_answers() {
+        let mut b = Board::new("/p");
+        for t in ["A", "B"] {
+            b.create(draft(t, "frontend"), &lead(), &roles(), 1)
+                .unwrap();
+        }
+        let w = worker("w1", "frontend");
+        b.claim(1, &w, &roles(), 2).unwrap();
+        // The holder or the lead says what a task needs: one of three, with
+        // its question.
+        let refused = |b: &mut Board, patch: TaskPatch, actor: &Actor| {
+            b.update(1, patch, actor, &roles(), 3).unwrap_err().code()
+        };
+        assert_eq!(
+            refused(
+                &mut b,
+                needs("decision", "Which?"),
+                &worker("w2", "frontend")
+            ),
+            "denied"
+        );
+        assert_eq!(
+            refused(&mut b, needs("decision", "Which?"), &user()),
+            "denied"
+        );
+        assert_eq!(
+            refused(&mut b, needs("money", "Which?"), &w),
+            "invalid_arguments"
+        );
+        assert_eq!(
+            refused(&mut b, needs("decision", " "), &w),
+            "invalid_arguments"
+        );
+        let bare = TaskPatch {
+            need: Some("decision".into()),
+            ..Default::default()
+        };
+        assert_eq!(refused(&mut b, bare, &w), "invalid_arguments");
+        assert!(b.get(1).unwrap().blocked.is_none());
+        // A decision: the lead hears of it, and the task waits while its
+        // question stands — settling the board keeps it.
+        let c = b
+            .update(1, needs("decision", "REST or GraphQL?"), &w, &roles(), 4)
+            .unwrap();
+        assert!(c.is(ChangeKind::Blocked) && c.is(ChangeKind::Needs));
+        assert!(!c.is(ChangeKind::AskedUser));
+        let wait = c.task.wait.clone().unwrap();
+        assert_eq!(wait.kind, WaitKind::Need);
+        assert_eq!(wait.need.as_deref(), Some("decision"));
+        assert!(!wait.ask_user);
+        assert_eq!(wait.text(), "Needs a decision to go on.");
+        assert_eq!(c.task.blocked.as_deref(), Some("REST or GraphQL?"));
+        assert_eq!(c.task.status, TaskStatus::Claimed);
+        assert!(logged(&c.task, "needs", "decision"));
+        assert!(b.settle(5).is_empty());
+        // Only the lead passes a question on to the user, and only one that
+        // stands.
+        assert_eq!(refused(&mut b, ask_user(), &w), "denied");
+        assert_eq!(refused(&mut b, ask_user(), &user()), "denied");
+        assert_eq!(
+            b.update(2, ask_user(), &lead(), &roles(), 6)
+                .unwrap_err()
+                .code(),
+            "conflict"
+        );
+        let unblock_and_ask = TaskPatch {
+            blocked: Some(String::new()),
+            ask_user: true,
+            ..Default::default()
+        };
+        assert_eq!(refused(&mut b, unblock_and_ask, &lead()), "conflict");
+        let c = b.update(1, ask_user(), &lead(), &roles(), 7).unwrap();
+        assert!(c.is(ChangeKind::AskedUser) && !c.is(ChangeKind::Needs));
+        let wait = c.task.wait.clone().unwrap();
+        assert!(wait.ask_user);
+        assert_eq!(wait.need.as_deref(), Some("decision"));
+        assert_eq!(c.task.blocked.as_deref(), Some("REST or GraphQL?"));
+        assert!(logged(&c.task, "asked", "the user"));
+        // Asked once: asking again changes nothing.
+        assert!(b
+            .update(1, ask_user(), &lead(), &roles(), 8)
+            .unwrap()
+            .kinds
+            .is_empty());
+        // The user answers: the need ends with its question.
+        let c = b
+            .update(
+                1,
+                TaskPatch {
+                    blocked: Some(String::new()),
+                    note: Some("REST".into()),
+                    ..Default::default()
+                },
+                &user(),
+                &roles(),
+                9,
+            )
+            .unwrap();
+        assert!(c.is(ChangeKind::Unblocked) && c.is(ChangeKind::Answered));
+        assert!(c.task.wait.is_none() && c.task.blocked.is_none());
+        // Access is the user's at once.
+        let c = b
+            .update(1, needs("access", "The staging password"), &w, &roles(), 10)
+            .unwrap();
+        assert!(c.is(ChangeKind::Needs) && c.is(ChangeKind::AskedUser));
+        let wait = c.task.wait.clone().unwrap();
+        assert!(wait.ask_user);
+        assert_eq!(wait.text(), "Needs access from the user to go on.");
+        assert_eq!(
+            serde_json::to_value(&wait).unwrap(),
+            serde_json::json!({"kind": "need", "need": "access", "askUser": true})
+        );
+        // Its session ends: the task goes back to the board still waiting
+        // for the answer, and nobody takes it meanwhile.
+        assert_eq!(b.release("w1", "its session ended", 11).len(), 1);
+        let t = b.get(1).unwrap();
+        assert_eq!(t.status, TaskStatus::Todo);
+        assert_eq!(t.wait.as_ref().map(|w| &w.kind), Some(&WaitKind::Need));
+        assert!(b.settle(12).is_empty());
+        assert_eq!(b.next_for(&role_ref("frontend")).unwrap().id, 2);
+        // An older version cleared the question: the need goes with it.
+        b.get_mut(1).unwrap().blocked = None;
+        assert_eq!(b.settle(13).len(), 1);
+        assert!(b.get(1).unwrap().wait.is_none());
+        assert_eq!(b.next_for(&role_ref("frontend")).unwrap().id, 1);
+        // The lead says what a task needs and asks the user at once; the
+        // need ends with the task.
+        let c = b
+            .update(
+                2,
+                TaskPatch {
+                    ask_user: true,
+                    ..needs("decision", "Which payment provider?")
+                },
+                &lead(),
+                &roles(),
+                14,
+            )
+            .unwrap();
+        assert!(c.is(ChangeKind::Needs) && c.is(ChangeKind::AskedUser));
+        let c = b
+            .update(2, status(TaskStatus::Cancelled), &lead(), &roles(), 15)
+            .unwrap();
+        assert!(c.task.wait.is_none());
+        assert!(b.settle(16).is_empty());
     }
 
     #[test]

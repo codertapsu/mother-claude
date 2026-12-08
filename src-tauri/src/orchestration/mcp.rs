@@ -23,8 +23,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::board::{
-    tasks_named, Actor, BoardError, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus, Outcome,
-    RemoteWork, Task, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind,
+    tasks_named, Actor, BoardError, Evidence, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus,
+    Outcome, RemoteWork, Task, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind,
+    MAX_CONCERNS, MAX_EVIDENCE, NEEDS,
 };
 use super::teams::{Binding, Team};
 use super::templates::{RoleDef, TASK_CLASSES};
@@ -479,6 +480,10 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         changed_files: Vec<String>,
         #[serde(default)]
         gate_passed: Option<bool>,
+        #[serde(default)]
+        concerns: Vec<String>,
+        #[serde(default)]
+        evidence: Vec<Evidence>,
     }
     let a: Args = parse({
         let mut a = args.clone();
@@ -505,6 +510,8 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         branch,
         changed_files: a.changed_files,
         gate_passed: a.gate_passed,
+        concerns: a.concerns,
+        evidence: a.evidence,
     };
     let (change, settled) = state
         .teams
@@ -1208,10 +1215,13 @@ pub fn definitions() -> Vec<ToolDef> {
             name: "task_update".into(),
             title: Some("Update a task".into()),
             description: "Report on the task you hold: a progress note (note), status \
-                in_progress, blocked with your question (blocked: \"…\"; an empty string \
-                clears it; Mother Claude tells the lead), or give it back (status todo). The \
-                lead also reprioritises (priority), reassigns (role; or kind, for any role of \
-                that kind), edits the packet (title, \
+                in_progress, blocked when you cannot go on (blocked: what you need; need: \
+                context, decision or access — Mother Claude tells the lead, and asks your user \
+                at once for access; an empty blocked clears it), or give it back (status todo). \
+                The lead also answers what a task needs (blocked: \"\" with a note) or passes \
+                the question on to your user when only they can answer it (askUser: true), \
+                reprioritises (priority), reassigns (role; or kind, for any role of that kind), \
+                edits the packet (title, \
                 goal, acceptance, files, constraints, class), moves it to another goal (goalId; \
                 0 for none), changes what it builds on (dependsOn: the whole list, [] for \
                 nothing), accepts a worker's proposal (blocked: \"\", after changing what it \
@@ -1239,7 +1249,9 @@ pub fn definitions() -> Vec<ToolDef> {
                     "class": { "type": "string", "enum": classes },
                     "escalate": { "type": "boolean" },
                     "goalId": { "type": "integer", "minimum": 0, "description": "The goal it is for (0: none)." },
-                    "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "What it builds on, the whole list ([] for nothing): it starts once each is done." }
+                    "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "What it builds on, the whole list ([] for nothing): it starts once each is done." },
+                    "need": { "type": "string", "enum": NEEDS, "description": "With blocked: what you need to go on — context (something you do not know), a decision (a choice that is not yours to make) or access (to a system, an account or a secret, which only your user gives)." },
+                    "askUser": { "type": "boolean", "description": "The lead: pass the task's question on to your user, who answers it on the board." }
                 },
                 "required": ["id"],
                 "additionalProperties": false
@@ -1251,17 +1263,36 @@ pub fn definitions() -> Vec<ToolDef> {
             title: Some("Finish a task".into()),
             description: "Finish the task you hold. Say what you did in summary (the lead \
                 reads it before your diff), the branch it is on (a worktree role's \
-                worktree-<role>) and the files you changed; gatePassed when you ran the \
-                integration gate. outcome \"failed\" when you could not do it — say why. A \
-                worker's finished task goes to the lead's review when the team reviews. Then \
-                wait for Mother Claude's next message."
+                worktree-<role>) and the files you changed; evidence: the commands you ran to \
+                check it, each with its exit code and the end of its output; gatePassed when \
+                you ran the integration gate. outcome \"doneWithConcerns\" with your concerns \
+                when something is not right or you are not sure of it (the task then goes to \
+                review), \"failed\" when you could not do it — say why. A worker's finished \
+                task goes to the lead's review when the team reviews. Then wait for Mother \
+                Claude's next message."
                 .into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "id": id_property(),
                     "summary": { "type": "string" },
-                    "outcome": { "type": "string", "enum": ["done", "failed"] },
+                    "outcome": { "type": "string", "enum": ["done", "doneWithConcerns", "failed"] },
+                    "concerns": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_CONCERNS, "description": "What is not right, or what you are not sure of: a sentence each." },
+                    "evidence": {
+                        "type": "array",
+                        "maxItems": MAX_EVIDENCE,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "cmd": { "type": "string" },
+                                "exit": { "type": "integer" },
+                                "tail": { "type": "string", "description": "The end of what it printed (at most 2,000 characters)." }
+                            },
+                            "required": ["cmd"],
+                            "additionalProperties": false
+                        },
+                        "description": "The commands you ran to check the work."
+                    },
                     "branch": { "type": "string" },
                     "changedFiles": { "type": "array", "items": { "type": "string" } },
                     "gatePassed": { "type": "boolean" }
@@ -1475,6 +1506,45 @@ mod tests {
             );
             assert!(!tool.starts_with("browser_") && !tool.starts_with("mc_"));
         }
+    }
+
+    #[test]
+    fn a_task_says_what_it_needs_and_finishes_with_concerns_and_evidence() {
+        let defs = definitions();
+        let schema = |n: &str| {
+            defs.iter()
+                .find(|d| d.name == n)
+                .unwrap()
+                .input_schema
+                .clone()
+        };
+        let update = schema("task_update");
+        assert_eq!(
+            update["properties"]["need"]["enum"],
+            json!(["context", "decision", "access"])
+        );
+        assert_eq!(update["properties"]["askUser"]["type"], "boolean");
+        let patch: TaskPatch = serde_json::from_value(
+            json!({ "blocked": "Which API?", "need": "decision", "askUser": true }),
+        )
+        .unwrap();
+        assert_eq!(patch.need.as_deref(), Some("decision"));
+        assert!(patch.ask_user);
+        let done = schema("task_done");
+        assert_eq!(
+            done["properties"]["outcome"]["enum"],
+            json!(["done", "doneWithConcerns", "failed"])
+        );
+        assert_eq!(done["properties"]["concerns"]["maxItems"], MAX_CONCERNS);
+        let evidence = &done["properties"]["evidence"];
+        assert_eq!(evidence["maxItems"], MAX_EVIDENCE);
+        assert_eq!(evidence["items"]["required"], json!(["cmd"]));
+        // The limit its description names.
+        assert_eq!(super::super::board::EVIDENCE_TAIL_MAX, 2000);
+        assert!(evidence["items"]["properties"]["tail"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("2,000 characters"));
     }
 
     #[test]
