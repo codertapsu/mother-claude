@@ -89,6 +89,9 @@ pub struct TaskFacts {
     /// 0 (highest) … 3.
     #[serde(default)]
     pub priority: u8,
+    /// The account its session runs under; absent: the project's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// The router's answer, with the reason the UI shows.
@@ -271,7 +274,10 @@ pub fn opus_weekly_of(state: &AppState, account: &str) -> Option<(f64, &'static 
 /// Gather what a decision about `facts` reads now.
 pub fn route_signals(state: &AppState, facts: &TaskFacts) -> RouteSignals {
     let limits = state.scheduler.limits();
-    let account = state.accounts.account_for_cwd(&facts.project);
+    let account = facts
+        .account
+        .clone()
+        .unwrap_or_else(|| state.accounts.account_for_cwd(&facts.project));
     RouteSignals {
         opus_weekly: opus_weekly_of(state, &account),
         budget: limits
@@ -336,6 +342,36 @@ mod tests {
 
     fn route(s: &RouteSignals, f: &TaskFacts) -> Decision {
         decide_route(&Policy::default(), &Limits::default(), s, f)
+    }
+
+    #[test]
+    fn the_signals_are_those_of_the_account_the_session_runs_under() {
+        let st = crate::state::Inner::new(
+            crate::claude::ClaudeHome::with_base(std::env::temp_dir().join("mc-router-no-home")),
+            crate::state::ServerConfig {
+                host: "127.0.0.1".into(),
+                port: 0,
+            },
+            crate::server::auth::Auth::ephemeral(),
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let work = st
+            .accounts
+            .add_directory("Work", &tmp.path().join("work"), None)
+            .unwrap();
+        crate::claude::usage::merge_stream_for(
+            &st,
+            &work.id,
+            crate::claude::usage::StreamUpdate {
+                windows: vec![("seven_day".into(), 97.0, None)],
+                rejected: false,
+            },
+        );
+        let mut f = facts(Some(TaskClass::Implement));
+        // Not named: the project folder's account (the Default here).
+        assert_eq!(route_signals(&st, &f).opus_weekly, None);
+        f.account = Some(work.id.clone());
+        assert_eq!(route_signals(&st, &f).opus_weekly, Some((97.0, "weekly")));
     }
 
     #[test]

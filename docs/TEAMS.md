@@ -13,8 +13,8 @@ the scheduler's (`orchestration/{router,capacity,metrics}.rs`); the teams
 side calls `router::choose`, `capacity::admit` and `metrics::record_outcome`
 and nothing else of it.
 
-What comes next (the screens for a team's folders, a session you run
-taking a role, an account per role, a team on a new project; then goals,
+What comes next (the screens for a team's folders and a role's account, a
+team on a new project; then goals,
 review stages, the gate, managing a running team) is planned in
 [PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
 
@@ -26,7 +26,7 @@ Everything marked **verified** was checked against Claude Code 2.1.319 on
 | | What it is | Where it lives |
 |---|---|---|
 | Template | Roles and how their work comes together; data, not code | `<app data dir>/workflows/<id>.json` (0600), plus five built-ins |
-| Team | A template applied to a project folder (its **home folder**), the other folders the template names (*Several folders*), an account and per-role overrides; a folder is in one team at a time | `<app data dir>/teams.json` (0600) |
+| Team | A template applied to a project folder (its **home folder**), the other folders the template names (*Several folders*), an account (a role may have its own: *An account per role*) and per-role overrides; a folder is in one team at a time | `<app data dir>/teams.json` (0600) |
 | Role | A template's role: charter, model, effort, permission mode, worktree, path globs, read-only, budget, autostart | inside the team (a snapshot of the template as started) |
 | Role session | The role's Claude Code session: an **owned** one Mother Claude launched, or a **foreign** live session that took the role | the usual session store; named `<project>/<role>` |
 | Board | The project's tasks: packets, claims, progress, results, history | `<app data dir>/boards/<hash of the folder>.json` (0600) |
@@ -134,8 +134,9 @@ From the Teams page: a project (one of the known projects: a folder with
 sessions or one an account trusts), a template, an account (the project's by
 default), an optional **brief** (the lead's first message; without one it
 starts quietly) and per-role overrides (model, effort, permission mode,
-autostart, and — with a computer paired — the **computer** a role runs on:
-the template's, this one, a paired computer, or any of an OS). The server checks the folder as for any owned launch (absolute,
+autostart, the **account** it runs under — *An account per role* — and,
+with a computer paired, the **computer** a role runs on: the template's,
+this one, a paired computer, or any of an OS). The server checks the folder as for any owned launch (absolute,
 existing; trusted for a caller other than the desktop), that it is a git
 repository when a role uses a worktree, that the account's environment is
 available (a token account's token on this machine), and the dangerous right
@@ -192,6 +193,38 @@ are keyed by it — and in the other folders its template names:
 The start sheet does not offer folders yet ([PLAN-TEAMS.md](PLAN-TEAMS.md),
 Milestone 1): until it does, such a team is started through the API.
 
+## An account per role
+
+A team runs under one account — the one chosen when it starts, else its
+home folder's — and **a role may run under another**:
+`"overrides": {"researcher": {"account": "<account id>"}}` on `POST
+/api/teams` (blank: the team's). `Team::account_of` is the one answer, read
+by everything that starts or counts the role's sessions:
+
+* **its environment** (`accounts::AccountEnv`: a directory account's
+  `CLAUDE_CONFIG_DIR`, a token account's token), so its conversations are
+  that account's and its usage is that account's plan;
+* **its admission and model** (`StartRequest.account`, and
+  `TaskFacts.account` for `router::choose`: the 5-hour window, the Opus
+  window and a pause near a limit are that account's), and **its budget**
+  (`--max-budget-usd` only when *that* account pays per token);
+* **a role on another computer** asks for its account there by name, as the
+  team's did.
+
+Checked when the team starts: each one is an account of this computer
+whose sign-in is here (`422 unknown_account`, `409 account_token_missing`,
+each with `role`), and for a caller other than the desktop the role's
+folder must be trusted by that account too (`403 untrusted_cwd`). The team
+page shows a role's account when it is not the team's (`RoleView.account`).
+
+**A conversation stays with its account.** The team keeps the account each
+role's last session ran under (`RoleSlot.account`): a role resumes its
+conversation only under the same one. One whose account is another now
+starts a new conversation — the old one is the other account's, in its
+config directory — and what it held goes on as for any new session: its
+task packet, or what waits for it in the thread. A session that takes a
+role must run under the role's account (`409 other_account`).
+
 ## How a team runs
 
 The launcher's loop (`orchestration::launcher::tick`, every 3 s and on every
@@ -231,8 +264,9 @@ the team's block of `SpawnOptions` and argv:
 | `--model`, `--effort`, `--permission-mode` | from the router and the role, as for every owned session |
 | `initialize.hooks` | the guard's `PreToolUse` callback (below) |
 
-The account environment is the team's account's, exactly as for any owned
-launch (`accounts::AccountEnv`). The first message is the role's
+The account environment is the role's account's (its own, else the
+team's: *An account per role*), exactly as for any owned launch
+(`accounts::AccountEnv`). The first message is the role's
 **assignment**: its task packet (claimed for it before the process starts),
 or the lead's brief and pending notices; then the team messages that waited
 for it. A stopped role resumes with `--resume <id>` in its worktree — a fork
@@ -363,7 +397,7 @@ Nothing is stopped before everything that can refuse was asked:
 | `409 role_taken` | the role's session runs, or the role is starting |
 | `409 role_has_worktree` | the role works in a worktree of its own: Claude Code makes it when the role's session starts in it (`-w`), which a conversation under way in the folder cannot do. Start the role instead |
 | `409 other_project` (`folder`) | the session does not run in the role's folder itself: it is resumed there, and Claude Code finds a conversation by the folder it was recorded in |
-| `409 other_account` (`account`) | the session runs under another account than the team's: switch its account first |
+| `409 other_account` (`account`) | the session runs under another account than the role's (its own, else the team's): switch its account first |
 | `409 session_paused`, `409 session_empty` | it is paused; it has no conversation yet (start the role instead) |
 | `409 session_lives_elsewhere`, `409 session_moving` | it lives on another computer, or is moving there |
 | `409 role_waits` (`reasons`) | the role may not start now (`capacity::admit`, the same question a *Start* asks): the session is left as it is |

@@ -46,6 +46,10 @@ pub struct RoleOverride {
     /// empty: this computer, whatever the template says.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    /// The account its sessions run under (an account's id); absent: the
+    /// team's ([`Team::account_of`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 impl RoleOverride {
@@ -123,6 +127,12 @@ pub struct RoleSlot {
     /// revisions were kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub charter_rev: Option<u32>,
+    /// The account its current (last) session ran under: a role whose
+    /// account is another now starts a new conversation, the last one
+    /// being that account's. Absent: the team's (it ran before roles had
+    /// accounts of their own).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -287,6 +297,17 @@ impl Team {
              team was started.",
             role.title
         ))
+    }
+
+    /// The account a role's sessions run under: the one chosen for it when
+    /// the team was started, else the team's.
+    pub fn account_of(&self, role: &str) -> &str {
+        self.overrides
+            .get(role)
+            .and_then(|o| o.account.as_deref())
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .unwrap_or(&self.account)
     }
 
     /// A role session's name (`-n`, what `SendMessage` and `ListAgents`
@@ -913,6 +934,9 @@ pub struct RoleView {
     pub folder: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub no_folder: Option<String>,
+    /// The account its sessions run under, when that is not the team's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 /// One of a team's folders besides its home folder, for the Teams page.
@@ -1176,6 +1200,9 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             machine,
             folder: role.folder_slot().map(str::to_string),
             no_folder: team.no_folder(role),
+            account: Some(team.account_of(&role.id))
+                .filter(|a| *a != team.account)
+                .map(str::to_string),
         });
     }
     TeamView {
@@ -1577,6 +1604,29 @@ mod tests {
             "a path on another computer is not this computer's folder"
         );
         assert!(teams.using_folder("/w/other").is_none());
+    }
+
+    #[test]
+    fn a_role_runs_under_the_account_chosen_for_it_else_the_teams() {
+        let mut t = team("/w/app");
+        let own = |a: &str| RoleOverride {
+            account: Some(a.into()),
+            ..Default::default()
+        };
+        t.overrides.insert("frontend".into(), own("acc_work"));
+        t.overrides.insert("backend".into(), own("  "));
+        assert_eq!(t.account_of("frontend"), "acc_work");
+        assert_eq!(t.account_of("backend"), "default");
+        assert_eq!(t.account_of("lead"), "default");
+        // Kept only when chosen, and a slot's only once a session ran.
+        assert_eq!(
+            serde_json::to_value(&t.overrides["frontend"]).unwrap(),
+            serde_json::json!({"account": "acc_work"})
+        );
+        assert_eq!(
+            serde_json::to_value(RoleSlot::default()).unwrap(),
+            serde_json::json!({})
+        );
     }
 
     #[test]

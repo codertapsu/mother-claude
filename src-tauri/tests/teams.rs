@@ -3445,3 +3445,178 @@ async fn a_session_started_elsewhere_takes_a_role() {
         .await;
     assert_eq!(s, StatusCode::OK);
 }
+
+/// A role may run under an account of its own (docs/TEAMS.md "An account
+/// per role"): its sessions get that account's environment while the rest
+/// of the team runs under the team's, the team page says which, an account
+/// this computer does not have is refused when the team starts, a session
+/// under another account cannot take the role, and a role whose account
+/// changed starts a new conversation instead of resuming the other
+/// account's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_runs_under_the_account_chosen_for_it() {
+    use mother_claude_lib::claude::owned;
+
+    let f = boot().await;
+    let desk = f.desktop();
+    let project = f.project();
+    let dirs = tempfile::tempdir().unwrap();
+    let work =
+        f.st.accounts
+            .add_directory("Work", &dirs.path().join("work-claude"), None)
+            .unwrap();
+    let work_dir = json!(work.dir.as_ref().unwrap().to_string_lossy());
+
+    // ── an account this computer does not have ──
+    let (s, e) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": project,
+                "template": "research",
+                "overrides": { "researcher": { "account": "acc_nobody" } }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["error"]["code"], "unknown_account", "{e}");
+    assert_eq!(e["error"]["role"], "researcher", "{e}");
+    assert!(f.st.teams.for_project(&project).is_none());
+
+    // ── the researcher and the synthesiser under Work, the lead not ──
+    let (s, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": project,
+                "template": "research",
+                "brief": "What do our users ask for most?",
+                "overrides": {
+                    "researcher": { "account": work.id },
+                    "synthesiser": { "account": work.id },
+                    "fact-checker": { "account": " " }
+                }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let account_shown = |view: &Value, role: &str| {
+        view["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == role)
+            .map(|r| r["account"].clone())
+            .unwrap()
+    };
+    assert_eq!(account_shown(&team, "researcher"), json!(work.id));
+    assert_eq!(account_shown(&team, "lead"), Value::Null);
+    // A blank one is the team's.
+    assert_eq!(account_shown(&team, "fact-checker"), Value::Null);
+    let slot = |role: &str| f.st.teams.get(&team_id).unwrap().slot(role);
+    let launched_as = |id: &str| -> Value {
+        launches_of(&f, id)
+            .last()
+            .map(|l| l["account"]["configDir"].clone())
+            .unwrap_or_else(|| panic!("no launch of {id}"))
+    };
+
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's launch", || !launches_of(&f, &lead).is_empty()).await;
+    assert_ne!(launched_as(&lead), work_dir, "the lead runs as the team");
+    assert_eq!(slot("lead").account.as_deref(), Some("default"));
+    let start = |role: &str| format!("/teams/{team_id}/roles/{role}/start");
+    let stop = |role: &str| format!("/teams/{team_id}/roles/{role}/stop");
+    let (s, out) = f.call("POST", &start("researcher"), &desk, None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert_eq!(out["state"], "started", "{out}");
+    let first = f
+        .role_session(&team_id, "researcher")
+        .expect("the researcher started");
+    wait_for("the researcher's launch", || {
+        !launches_of(&f, &first).is_empty()
+    })
+    .await;
+    assert_eq!(launched_as(&first), work_dir);
+    assert_eq!(slot("researcher").account, Some(work.id.clone()));
+
+    // ── a session under another account cannot take a Work role ──
+    let plain = owned::Caller {
+        may_dangerous: false,
+        desktop: true,
+    };
+    let other = own_session(&f, &project, plain, "acceptEdits").await;
+    write_conversation(&f, &project, &other);
+    let (s, e) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/roles/synthesiser/take"),
+            &desk,
+            Some(json!({ "sessionId": other })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "other_account", "{e}");
+    assert_eq!(e["error"]["account"], json!(work.id), "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("the Synthesiser role under Work"),
+        "{e}"
+    );
+    assert!(f.st.teams.binding(&other).is_none());
+    assert!(f.st.control.controls(&other), "nothing stopped");
+
+    // ── the same account resumes its conversation ──
+    let (s, _) = f.call("POST", &stop("researcher"), &desk, None).await;
+    assert_eq!(s, StatusCode::OK);
+    wait_for("the researcher stopped", || !f.st.control.controls(&first)).await;
+    write_conversation(&f, &project, &first);
+    let (s, out) = f.call("POST", &start("researcher"), &desk, None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    assert_eq!(out["sessionId"], json!(first), "{out}");
+    wait_for("the researcher's resume", || {
+        launches_of(&f, &first).len() == 2
+    })
+    .await;
+    let argv = f.argv_of(&first);
+    assert_eq!(flag(&argv, "--resume"), Some(first.clone()), "{argv:?}");
+    assert_eq!(launched_as(&first), work_dir);
+
+    // ── another account: a new conversation, not the other account's ──
+    let (s, _) = f.call("POST", &stop("researcher"), &desk, None).await;
+    assert_eq!(s, StatusCode::OK);
+    wait_for("the researcher stopped", || !f.st.control.controls(&first)).await;
+    f.st.teams.update(&team_id, |t| {
+        t.overrides.get_mut("researcher").unwrap().account = None;
+    });
+    let (s, out) = f.call("POST", &start("researcher"), &desk, None).await;
+    assert_eq!(s, StatusCode::OK, "{out}");
+    let second = out["sessionId"].as_str().unwrap().to_string();
+    assert_ne!(second, first, "{out}");
+    wait_for("the researcher's new launch", || {
+        !launches_of(&f, &second).is_empty()
+    })
+    .await;
+    let argv = f.argv_of(&second);
+    assert_eq!(flag(&argv, "--resume"), None, "{argv:?}");
+    assert_eq!(flag(&argv, "--session-id"), Some(second.clone()));
+    assert_ne!(launched_as(&second), work_dir);
+    assert_eq!(slot("researcher").account.as_deref(), Some("default"));
+    let (_, view) = f
+        .call("GET", &format!("/teams/{team_id}"), &desk, None)
+        .await;
+    assert_eq!(account_shown(&view, "researcher"), Value::Null, "{view}");
+
+    let (s, _) = f
+        .call("POST", &format!("/teams/{team_id}/stop"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}

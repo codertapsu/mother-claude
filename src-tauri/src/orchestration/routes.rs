@@ -622,12 +622,21 @@ fn check_override(role: &str, o: &RoleOverride) -> ApiResult<()> {
 }
 
 /// `POST /api/teams {project, template, account?, overrides?, brief?}` →
-/// `201` the team: a template applied to a project folder and an account.
+/// `201` the team: a template applied to a project folder and an account
+/// (a role may have its own: `overrides.<role>.account`).
 pub async fn start_team(
     Authed(ctx): Authed,
     State(state): State<AppState>,
-    Body(body): Body<StartBody>,
+    Body(mut body): Body<StartBody>,
 ) -> ApiResult<Response> {
+    // A role's own account, as given; an empty one is the team's.
+    for o in body.overrides.values_mut() {
+        o.account = o
+            .account
+            .take()
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty());
+    }
     let (mut template, _) = state
         .teams
         .templates
@@ -672,6 +681,16 @@ pub async fn start_team(
         None => state.accounts.account_for_cwd(body.project.trim()),
     };
     state.accounts.env(&account).map_err(owned::account_error)?;
+    // A role's own account: one of this computer's, with its sign-in here
+    // (`422 unknown_account`, `409 account_token_missing`).
+    for (role, o) in &body.overrides {
+        if let Some(a) = &o.account {
+            state
+                .accounts
+                .env(a)
+                .map_err(|e| owned::account_error(e).with("role", role.clone()))?;
+        }
+    }
     let home = state
         .accounts
         .home(&account)
@@ -716,6 +735,24 @@ pub async fn start_team(
             .filter(|f| f.machine.is_none())
             .map(|f| f.path.clone()),
     };
+    // A role under an account of its own works in its folder as that
+    // account: for a caller away from the desktop the folder must be
+    // trusted there too.
+    for role in &template.roles {
+        let own = body
+            .overrides
+            .get(&role.id)
+            .and_then(|o| o.account.as_deref())
+            .filter(|a| *a != account);
+        let (Some(own), Some(folder)) = (own, folder_of(role)) else {
+            continue;
+        };
+        let home = state
+            .accounts
+            .home(own)
+            .unwrap_or_else(|| state.home.clone());
+        owned::launch_cwd(&home, &folder, caller).map_err(|e| e.with("role", role.id.clone()))?;
+    }
     let is_repo = |folder: &str| std::path::Path::new(folder).join(".git").exists();
     for role in &template.roles {
         let Some(folder) = folder_of(role) else {

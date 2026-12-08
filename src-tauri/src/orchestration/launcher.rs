@@ -202,6 +202,7 @@ pub fn choose(
         priority: task
             .map(|t| t.priority)
             .unwrap_or(if role.lead { 0 } else { 2 }),
+        account: Some(team.account_of(&role.id).to_string()),
     };
     let mut d = router::choose(state, &facts);
     // Whatever the policy says, only a valid model and effort reach argv.
@@ -326,7 +327,7 @@ pub fn role_options(
             })
             .chain(team.added_folders(role))
             .collect(),
-        account: team.account.clone(),
+        account: team.account_of(&role.id).to_string(),
         may_dangerous: team.starter.may_dangerous,
     };
     launch_options(
@@ -413,7 +414,7 @@ pub(super) fn request(
         priority: task
             .map(|t| t.priority)
             .unwrap_or(if role.lead { 0 } else { 2 }),
-        account: Some(team.account.clone()),
+        account: Some(team.account_of(&role.id).to_string()),
         lead: role.lead,
     }
 }
@@ -655,26 +656,30 @@ pub(super) async fn launch(
     taken: bool,
 ) -> Result<String, StartError> {
     let fail = |e: crate::server::error::ApiError| StartError::Failed(e.message);
+    // Its own account's, else the team's.
+    let account = team.account_of(&role.id).to_string();
     let account_env = state
         .accounts
-        .env(&team.account)
+        .env(&account)
         .map_err(|e| StartError::Failed(e.to_string()))?;
     let home = state
         .accounts
-        .home(&team.account)
+        .home(&account)
         .unwrap_or_else(|| state.home.clone());
     let caller = caller_of(team);
     owned::launch_mode(Some(role.mode()), caller).map_err(fail)?;
-    // Resume its last session when that is an owned one with a transcript:
-    // in place, or as a fork when another process holds it.
+    // Resume its last session when that is an owned one with a transcript,
+    // under the same account: in place, or as a fork when another process
+    // holds it. Under another account it starts a new conversation.
     let previous = slot
         .session_id
         .clone()
         .filter(|_| !slot.foreign)
         .filter(|id| owned::is_uuid(id));
+    let same_account = slot.account.as_deref().unwrap_or(&team.account) == account;
     let resumable = match &previous {
         Some(_) if taken => true,
-        Some(id) => state.transcript_path(id).await.is_some_and(|p| p.is_file()),
+        Some(id) => same_account && state.transcript_path(id).await.is_some_and(|p| p.is_file()),
         None => false,
     };
     if taken && !resumable {
@@ -789,6 +794,7 @@ pub(super) async fn launch(
                 if let Some(s) = t.roles.get_mut(&role.id) {
                     s.model = Some(choice);
                     s.model_reason = Some(reason);
+                    s.account = Some(account);
                     s.wanted = false;
                     if worktree_path.is_some() {
                         s.worktree_path = worktree_path;
@@ -1056,7 +1062,7 @@ pub async fn release_role(state: &AppState, team_id: &str, role_id: &str) {
 /// unless you changed or switched it off on the Capacity page).
 pub fn session_budget(state: &AppState, team: &Team, role: &RoleDef) -> Option<f64> {
     let project = team.project_of(&role.id);
-    if !super::budget::pays_per_token(state, Some(&team.account), &project) {
+    if !super::budget::pays_per_token(state, Some(team.account_of(&role.id)), &project) {
         return None;
     }
     role.budget_usd
@@ -1563,6 +1569,59 @@ mod tests {
             fallback_models(&st, &choice).as_deref(),
             Some("claude-opus-5-5,sonnet")
         );
+    }
+
+    #[test]
+    fn a_role_runs_under_its_own_account_else_the_teams() {
+        use super::super::limits::Billing;
+        use super::super::teams::RoleOverride;
+        let st = test_state();
+        let tmp = tempfile::tempdir().unwrap();
+        let work = st
+            .accounts
+            .add_directory("Work", &tmp.path().join("work"), None)
+            .unwrap();
+        let mut t = team();
+        t.overrides.insert(
+            "frontend".into(),
+            RoleOverride {
+                account: Some(work.id.clone()),
+                ..Default::default()
+            },
+        );
+        let frontend = t.role("frontend").unwrap().clone();
+        let backend = t.role("backend").unwrap().clone();
+        // Admitted, launched and budgeted as its account.
+        let decision = router::Decision {
+            choice: ModelChoice::new("sonnet", None),
+            reason: String::new(),
+        };
+        let asked = |role: &RoleDef| request(&t, role, &decision, None).account;
+        assert_eq!(asked(&frontend), Some(work.id.clone()));
+        assert_eq!(asked(&backend).as_deref(), Some("default"));
+        let opts = |role: &RoleDef| {
+            role_options(
+                &t,
+                role,
+                &decision.choice,
+                "/w/app".into(),
+                None,
+                Some("11111111-2222-3333-4444-555555555555".into()),
+                None,
+                None,
+                String::new(),
+                None,
+            )
+            .account
+        };
+        assert_eq!(opts(&frontend), Some(work.id.clone()));
+        assert_eq!(opts(&backend).as_deref(), Some("default"));
+        let mut limits = st.scheduler.limits();
+        limits.billing.insert("default".into(), Billing::Plan);
+        limits.billing.insert(work.id.clone(), Billing::PerToken);
+        st.scheduler.set_limits(limits);
+        assert!(session_budget(&st, &t, &frontend).is_some());
+        assert_eq!(session_budget(&st, &t, &backend), None);
     }
 
     #[test]

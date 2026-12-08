@@ -157,13 +157,11 @@ async fn take_claimed(
     // account's environment, its folder for whoever started the team.
     let starter = launcher::caller_of(&team);
     owned::launch_mode(Some(role.mode()), starter)?;
-    state
-        .accounts
-        .env(&team.account)
-        .map_err(owned::account_error)?;
+    let account = team.account_of(&role.id);
+    state.accounts.env(account).map_err(owned::account_error)?;
     let home = state
         .accounts
-        .home(&team.account)
+        .home(account)
         .unwrap_or_else(|| state.home.clone());
     owned::launch_cwd(&home, &folder, starter)?;
     let decision = launcher::choose(state, &team, role, None);
@@ -271,17 +269,19 @@ async fn check(state: &AppState, team: &Team, role: &RoleDef, id: &str) -> ApiRe
         .control
         .account_of(id)
         .unwrap_or_else(|| DEFAULT_ID.to_string());
-    if account != team.account {
+    let wanted = team.account_of(&role.id);
+    if account != wanted {
         return Err(ApiError::conflict(
             "other_account",
             format!(
-                "That session runs under {}, and this team's roles under {}. Switch the \
-                 session's account first.",
+                "That session runs under {}, and the {} role under {}. Switch the session's \
+                 account first.",
                 switch::account_name(state, &account),
-                switch::account_name(state, &team.account)
+                role.title,
+                switch::account_name(state, wanted)
             ),
         )
-        .with("account", team.account.clone()));
+        .with("account", wanted.to_string()));
     }
     if crate::claude::usage_guard::paused_summary(state, id).is_some() {
         return Err(ApiError::conflict(
@@ -328,6 +328,8 @@ async fn restart(
     slot.session_id = Some(id.to_string());
     slot.foreign = false;
     slot.charter_rev = Some(super::charter::NO_CHARTER_REV);
+    // It runs under the role's account (asked before anything stopped).
+    slot.account = Some(closing.account.clone());
     let mut taken = team.clone();
     taken.roles.insert(role.id.clone(), slot.clone());
     // Ok only once Claude Code took the role's first message.

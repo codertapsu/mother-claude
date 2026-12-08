@@ -132,8 +132,10 @@ A team is a workflow template applied to a project (its **home folder**: the
 lead works there, and the board, the label and the outcome ids are keyed by
 it), the other folders the template names (`Template.folders`, bound in
 `Team.folders` to folders of this computer or — `TeamFolder::machine` — of a
-paired one), an account and per-role
-overrides: a lead writes task packets on the home project's board, role
+paired one), an account (a role may run
+under its own, `Team::account_of`: its environment, admission, model and
+budget; a role resumes a conversation only under the account that ran it,
+`RoleSlot.account`) and per-role overrides: a lead writes task packets on the home project's board, role
 sessions do them, each in its role's folder (`Team::folder_of`; the
 scheduler counts it there, `Team::project_of`). A folder is in one team at a
 time and a team's folders on one computer never overlap (`409

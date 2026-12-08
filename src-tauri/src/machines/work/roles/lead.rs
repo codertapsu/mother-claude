@@ -242,15 +242,17 @@ fn resolve_in_place(
     Ok(peer)
 }
 
-/// The team's account, as the other computer matches it (by name).
-fn account_ask(state: &AppState, team: &Team) -> AccountAsk {
+/// The account a role runs under (its own, else the team's), as the other
+/// computer matches it (by name).
+fn account_ask(state: &AppState, team: &Team, role: &str) -> AccountAsk {
+    let account = team.account_of(role);
     AccountAsk {
         name: state
             .accounts
-            .get(&team.account)
+            .get(account)
             .map(|a| a.name)
             .unwrap_or_default(),
-        is_default: team.account == crate::claude::accounts::DEFAULT_ID,
+        is_default: account == crate::claude::accounts::DEFAULT_ID,
     }
 }
 
@@ -420,7 +422,7 @@ pub async fn start(
             "role": role.id,
             "project": source,
             "projectName": crate::machines::setup::folders::name_of(&source),
-            "account": account_ask(state, team),
+            "account": account_ask(state, team, &role.id),
             "model": decision.choice.model,
             "priority": task.map(|t| t.priority).unwrap_or(2),
             "held": held,
@@ -587,7 +589,7 @@ pub async fn start(
         "code": code_sent,
         "spec": spec,
         "prompt": opening.text,
-        "account": account_ask(state, team),
+        "account": account_ask(state, team, &role.id),
     });
     if let Some(p) = &in_place {
         ask["inPlace"] = json!(p);
@@ -745,7 +747,7 @@ async fn begin_in_place(
             "project": project,
             "projectName": crate::machines::setup::folders::name_of(&project),
             "inPlace": place,
-            "account": account_ask(state, team),
+            "account": account_ask(state, team, &role.id),
         })),
         acting,
         CALL,
