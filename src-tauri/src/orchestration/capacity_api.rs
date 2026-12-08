@@ -227,7 +227,7 @@ pub fn remote_roles(state: &AppState) -> Vec<RemoteRoleView> {
             out.push(RemoteRoleView {
                 team: team.id.clone(),
                 team_label: team.label.clone(),
-                project: team.project.clone(),
+                project: team.project_of(&role.id),
                 role: role.id.clone(),
                 role_title: role.title.clone(),
                 machine,

@@ -299,7 +299,10 @@ pub fn record(state: &AppState, team: &Team, change: &Change) {
         state,
         &TaskOutcome {
             task_id: outcome_id(&team.project, t.id),
-            project: team.project.clone(),
+            project: t
+                .role
+                .as_deref()
+                .map_or_else(|| team.project.clone(), |r| team.project_of(r)),
             role: t.role.clone(),
             class,
             choice,

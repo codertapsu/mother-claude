@@ -430,7 +430,7 @@ pub fn choose(
         .and_then(|c| serde_json::from_value::<TaskClass>(json!(c)).ok())
         .or(role.lead.then_some(TaskClass::Plan));
     let facts = TaskFacts {
-        project: team.project.clone(),
+        project: team.project_of(&role.id),
         role: Some(role.id.clone()),
         class,
         role_default: role
@@ -548,6 +548,7 @@ pub fn role_options(
     prompt: String,
     budget: Option<f64>,
 ) -> SpawnOptions {
+    let folder = team.project_of(&role.id);
     let launch = RoleLaunch {
         name: team.session_name(&role.id),
         charter: charter(team, role),
@@ -557,7 +558,7 @@ pub fn role_options(
             .add_dirs
             .iter()
             .map(|d| {
-                std::path::Path::new(&team.project)
+                std::path::Path::new(&folder)
                     .join(d)
                     .to_string_lossy()
                     .into_owned()
@@ -623,7 +624,7 @@ pub async fn running_workers(state: &AppState) -> Vec<RunningWorker> {
                 .unwrap_or_default();
             out.push(RunningWorker {
                 session_id: sid,
-                project: team.project.clone(),
+                project: team.project_of(&role.id),
                 role: role.id.clone(),
                 model,
                 lead: role.lead,
@@ -681,7 +682,7 @@ pub async fn start_role(
         return start_remote(state, team, role, slot, task, decision).await;
     }
     let req = StartRequest {
-        project: team.project.clone(),
+        project: team.project_of(&role.id),
         role: role.id.clone(),
         model: decision.choice.model.clone(),
         priority: task
@@ -889,7 +890,24 @@ async fn launch(
         Some(id) => state.transcript_path(id).await.is_some_and(|p| p.is_file()),
         None => false,
     };
-    let worktree_dir = super::teams::worktree_dir(&team.project, &role.id);
+    // The folder it works in: its own, on this computer.
+    let folder = match team.folder_of(role) {
+        Some(f) if f.machine.is_none() => f.path,
+        Some(_) => {
+            return Err(StartError::Refused(format!(
+                "The {} role's folder is on another computer.",
+                role.title
+            )))
+        }
+        None => {
+            return Err(StartError::Refused(format!(
+                "The {} role has no folder in this team ({}).",
+                role.title,
+                role.folder_slot().unwrap_or_default()
+            )))
+        }
+    };
+    let worktree_dir = super::teams::worktree_dir(&folder, &role.id);
     let worktree_exists = role.worktree && std::path::Path::new(&worktree_dir).is_dir();
     let (cwd, resume, session_id, worktree) = if resumable {
         let id = previous.clone().unwrap_or_default();
@@ -897,7 +915,7 @@ async fn launch(
         let cwd = if worktree_exists {
             worktree_dir.clone()
         } else {
-            team.project.clone()
+            folder.clone()
         };
         let new_id = fork.then(|| uuid::Uuid::new_v4().to_string());
         (cwd, Some((id, fork)), new_id, None)
@@ -911,7 +929,7 @@ async fn launch(
         )
     } else {
         (
-            team.project.clone(),
+            folder.clone(),
             None,
             Some(uuid::Uuid::new_v4().to_string()),
             role.worktree.then(|| role.id.clone()),
@@ -1165,11 +1183,12 @@ pub async fn release_role(state: &AppState, team_id: &str, role_id: &str) {
 /// budget in its template, else the scheduler's cap for role sessions ($5
 /// unless you changed or switched it off on the Capacity page).
 pub fn session_budget(state: &AppState, team: &Team, role: &RoleDef) -> Option<f64> {
-    if !super::budget::pays_per_token(state, Some(&team.account), &team.project) {
+    let project = team.project_of(&role.id);
+    if !super::budget::pays_per_token(state, Some(&team.account), &project) {
         return None;
     }
     role.budget_usd
-        .or_else(|| super::budget::session_cap_usd(state, &team.project, &role.id))
+        .or_else(|| super::budget::session_cap_usd(state, &project, &role.id))
 }
 
 /// The routing policy's fallbacks for `choice`, without the chosen model
@@ -1190,7 +1209,7 @@ fn task_started(state: &AppState, team: &Team, role: &RoleDef, session: &str, ta
     super::metrics::task_started(
         state,
         &super::delegation::outcome_id(&team.project, task),
-        &team.project,
+        &team.project_of(&role.id),
         Some(&role.id),
         session,
     );
@@ -1427,7 +1446,7 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
                 if role.is_some_and(|r| r.machine_spec().is_none()) {
                     running.push(RunningWorker {
                         session_id: sid,
-                        project: team.project.clone(),
+                        project: team.project_of(&w.role),
                         role: w.role.clone(),
                         model: role.and_then(|r| r.model.clone()).unwrap_or_default(),
                         lead: w.lead,

@@ -259,16 +259,60 @@ impl Team {
             .map(|(r, _)| r.as_str())
     }
 
-    /// The folder a role's globs are relative to: its worktree, else the
-    /// project.
+    /// Where a role works: the folder its slot is bound to, the home folder
+    /// when it names none. `None`: its slot has no folder in this team (an
+    /// optional one that was left out), so the role never starts.
+    pub fn folder_of(&self, role: &RoleDef) -> Option<RoleFolder> {
+        let Some(slot) = role.folder_slot() else {
+            return Some(RoleFolder {
+                path: self.project.clone(),
+                machine: None,
+                slot: None,
+            });
+        };
+        let f = self.folders.get(slot)?;
+        Some(RoleFolder {
+            path: f.path.clone(),
+            machine: f.machine.clone().filter(|m| !m.trim().is_empty()),
+            slot: Some(slot.to_string()),
+        })
+    }
+
+    /// The folder on this computer a role's work belongs to: its own folder
+    /// when that is here, else the home folder. It is the project the
+    /// scheduler counts the role in (admission, budgets, outcomes) and the
+    /// code a role that runs elsewhere on the lead's code starts from. An
+    /// unknown role: the home folder.
+    pub fn project_of(&self, role: &str) -> String {
+        self.role(role)
+            .and_then(|r| self.folder_of(r))
+            .filter(|f| f.machine.is_none())
+            .map(|f| f.path)
+            .unwrap_or_else(|| self.project.clone())
+    }
+
+    /// The folder a role's globs are relative to: its worktree, else its
+    /// folder.
     pub fn base_of(&self, role: &RoleDef) -> String {
+        let folder = self.project_of(&role.id);
         if !role.worktree {
-            return self.project.clone();
+            return folder;
         }
         self.slot(&role.id)
             .worktree_path
-            .unwrap_or_else(|| worktree_dir(&self.project, &role.id))
+            .unwrap_or_else(|| worktree_dir(&folder, &role.id))
     }
+}
+
+/// Where a role works ([`Team::folder_of`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RoleFolder {
+    /// The folder, on the computer it is on.
+    pub path: String,
+    /// The paired computer it is on (its id); `None`: this computer.
+    pub machine: Option<String>,
+    /// The template's slot it is; `None`: the home folder.
+    pub slot: Option<String>,
 }
 
 /// Where Claude Code puts a role's worktree (`-w <role>`: verified,
@@ -1110,6 +1154,90 @@ mod tests {
         let again = Teams::load(Some(dir.path())).get(id).unwrap();
         assert_eq!(again.folders["win"].path, r"D:\work\app");
         assert_eq!(again.folders["api"].machine, None);
+    }
+
+    #[test]
+    fn a_role_works_in_its_folder_and_in_the_home_folder_without_one() {
+        let mut t = team("/w/app");
+        t.template.folders = ["api", "docs", "win"]
+            .iter()
+            .map(|id| super::super::templates::FolderSlot {
+                id: id.to_string(),
+                title: id.to_string(),
+                optional: *id == "docs",
+                ..Default::default()
+            })
+            .collect();
+        let role = |t: &mut Team, id: &str, folder: Option<&str>| {
+            let r = t.template.roles.iter_mut().find(|r| r.id == id).unwrap();
+            r.folder = folder.map(str::to_string);
+        };
+        role(&mut t, "backend", Some("api"));
+        role(&mut t, "frontend", Some("win"));
+        role(&mut t, "scout", Some("docs"));
+        t.folders.insert(
+            "api".into(),
+            TeamFolder {
+                path: "/w/api".into(),
+                ..Default::default()
+            },
+        );
+        t.folders.insert(
+            "win".into(),
+            TeamFolder {
+                path: r"D:\work\app".into(),
+                machine: Some("m_desktop".into()),
+                ..Default::default()
+            },
+        );
+        let of = |id: &str| t.folder_of(t.role(id).unwrap());
+        // The lead, and any role that names no folder: the home folder.
+        assert_eq!(
+            of("lead"),
+            Some(RoleFolder {
+                path: "/w/app".into(),
+                machine: None,
+                slot: None
+            })
+        );
+        // A folder here, and one on a paired computer.
+        let api = of("backend").unwrap();
+        assert_eq!(
+            (
+                api.path.as_str(),
+                api.machine.as_deref(),
+                api.slot.as_deref()
+            ),
+            ("/w/api", None, Some("api"))
+        );
+        let win = of("frontend").unwrap();
+        assert_eq!(win.machine.as_deref(), Some("m_desktop"));
+        assert_eq!(win.path, r"D:\work\app");
+        // An optional folder that was left out: the role has nowhere to work.
+        assert_eq!(of("scout"), None);
+
+        // What the scheduler counts a role in, and its globs' base: its own
+        // folder when that is here, else the home folder.
+        assert_eq!(t.project_of("lead"), "/w/app");
+        assert_eq!(t.project_of("backend"), "/w/api");
+        assert_eq!(t.project_of("frontend"), "/w/app");
+        assert_eq!(t.project_of("scout"), "/w/app");
+        assert_eq!(t.project_of("nobody"), "/w/app");
+        let backend = t.role("backend").unwrap();
+        assert!(backend.worktree);
+        assert_eq!(t.base_of(backend), worktree_dir("/w/api", "backend"));
+        assert_eq!(t.base_of(t.role("lead").unwrap()), "/w/app");
+        t.roles.insert(
+            "backend".into(),
+            RoleSlot {
+                worktree_path: Some("/w/api/.claude/worktrees/backend-2".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            t.base_of(t.role("backend").unwrap()),
+            "/w/api/.claude/worktrees/backend-2"
+        );
     }
 
     #[test]

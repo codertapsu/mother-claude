@@ -89,13 +89,13 @@ fn member(ctx: &ToolCtx) -> Result<Member, ToolError> {
         ));
     }
     if let Some(cwd) = ctx.caller.cwd.as_deref().filter(|c| !c.is_empty()) {
-        if !crate::claude::paths::is_within_recorded(cwd, &team.project) {
+        // Its role's folder: the team's project unless the role names
+        // another one.
+        let folder = team.project_of(&b.role);
+        if !crate::claude::paths::is_within_recorded(cwd, &folder) {
             return Err(ToolError::new(
                 "denied",
-                format!(
-                    "This session works in {cwd}, outside the team's project {}.",
-                    team.project
-                ),
+                format!("This session works in {cwd}, outside the team's project {folder}."),
             ));
         }
     }

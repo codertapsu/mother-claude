@@ -259,7 +259,9 @@ pub async fn start(
     let peer = resolve(state, role, slot).map_err(StartError::Refused)?;
     let name = peer.display_name().to_string();
     let git = state.machines.moves.git();
-    let project = PathBuf::from(&team.project);
+    // The code it works at: its folder on this computer.
+    let source = team.project_of(&role.id);
+    let project = PathBuf::from(&source);
     let top = {
         let g = git.clone();
         tokio::task::spawn_blocking(move || code::top_of(&g, &project))
@@ -267,9 +269,8 @@ pub async fn start(
             .map_err(|e| StartError::Failed(e.to_string()))?
             .map_err(|_| {
                 StartError::Refused(format!(
-                    "A role on another computer works at the project's code: {} must be in a git \
-                     repository.",
-                    team.project
+                    "A role on another computer works at the project's code: {source} must be in \
+                     a git repository."
                 ))
             })?
     };
@@ -304,8 +305,8 @@ pub async fn start(
                 "binding": binding,
                 "team": team.id,
                 "role": role.id,
-                "project": team.project,
-                "projectName": crate::machines::setup::folders::name_of(&team.project),
+                "project": source,
+                "projectName": crate::machines::setup::folders::name_of(&source),
                 "account": account_ask(state, team),
                 "model": decision.choice.model,
                 "priority": task.map(|t| t.priority).unwrap_or(2),
@@ -482,7 +483,7 @@ pub async fn start(
         crate::orchestration::metrics::task_started(
             state,
             &crate::orchestration::delegation::outcome_id(&team.project, tid),
-            &team.project,
+            &source,
             Some(&role.id),
             &session,
         );
@@ -616,8 +617,8 @@ async fn send_code(
             "teamLabel": team.label,
             "role": role.id,
             "roleTitle": role.title,
-            "project": team.project,
-            "projectName": crate::machines::setup::folders::name_of(&team.project),
+            "project": team.project_of(&role.id),
+            "projectName": crate::machines::setup::folders::name_of(&team.project_of(&role.id)),
             "haves": ours,
             "files": files,
         })),
@@ -934,7 +935,7 @@ pub async fn remove(state: &AppState, team: &Team, role: &str) {
     .await
     .is_ok();
     let git = state.machines.moves.git();
-    let (project, binding) = (PathBuf::from(&team.project), r.binding.clone());
+    let (project, binding) = (PathBuf::from(team.project_of(role)), r.binding.clone());
     let _ = tokio::task::spawn_blocking(move || {
         let top = code::top_of(&git, &project)?;
         code::drop_task_refs(&git, &top, &binding)
@@ -1249,8 +1250,10 @@ async fn land_inner(
         }
     }
     let git = state.machines.moves.git();
+    // Its branch lands in the repository its code came from: its folder
+    // here.
     let (project, code_dir, binding, b, tip, base2) = (
-        PathBuf::from(&team.project),
+        PathBuf::from(team.project_of(role)),
         in_dir.join("code"),
         r.binding.clone(),
         branch.clone(),
