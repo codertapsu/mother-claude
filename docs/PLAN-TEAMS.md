@@ -866,7 +866,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 7. `feat(teams): concerns, evidence and needs in results`
 - [x] 8. `feat(teams): recorded rulings`
 - [x] 9. `fix(scheduler): count each round once and climb the ladder`
-- [ ] 10. `fix(teams): a session taking a role gets a charter that fits the relay`
+- [x] 10. `fix(teams): a session taking a role gets a charter that fits the relay`
 - [ ] 11. `feat(teams): charters as recipes, packets with the goal and what a task builds on`
 - [ ] 12. `feat(ui): goals, dependencies, proposals and results on the board`
 - [ ] 13. `docs(teams): goals, dependencies, proposals, results`
@@ -998,3 +998,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-09 | M2 commit 8: the session that holds a task hears a ruling on it, the lead the user's; no push. `GET …/decisions` takes `goal` and `task`; a goal's rulings include those given on its tasks then. | A ruling is a record, not a question for anybody. |
 | 2026-12-09 | M2 commit 8: the lead's charter names `ruling` now (revision 4, still unreleased, grows: the lead is never on another computer), not with commit 11's recipes. | An argument no charter names goes unused; commit 11's recipe builds on it. |
 | 2026-12-09 | M2 commit 9: a round begins at every assignment and claim, after a release too (a session that ended mid-round), so what that session spent before the release is in no outcome; a task claimed before rounds were kept counts from its first claim. ROUTING.md and TEAMS.md say it with the fix, not in commit 13. | Counting from an earlier start would count twice, in a session that took another task in between, that task's work; a release records no outcome of its own. Docs say what the code does in the commit that changes it. |
+| 2026-12-09 | M2 commit 10: a charter too long for one relay goes whole in several (`charter_for_relay` gives the relays): the first carries all that Mother Claude writes — who the role is, how the team works, its duties — and says the role's own instructions follow; those come next, in order, each saying which part it is. Only if Mother Claude's own text outgrew a relay would the whole charter go in parts. | Cutting the charter to one relay would leave the session without instructions its user wrote (a template's may be 20,000 characters, three relays); with the duties first, the first relay alone is enough to work by, and the rest arrives before any task (the relay keeps its order). |

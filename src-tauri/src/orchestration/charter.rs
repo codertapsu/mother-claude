@@ -64,6 +64,82 @@ pub fn taken(charter: &str) -> String {
     )
 }
 
+/// [`taken`] for a session started elsewhere, which hears it through the
+/// hooks relay: in messages that each fit one relay
+/// ([`super::delegation::RELAY_FIT_BYTES`]), in order. The first carries all
+/// that Mother Claude writes — who it is, how the team works, its duties —
+/// and the role's own instructions when they fit beside it; else those
+/// follow in messages of their own, each saying which part it is. Nothing
+/// is left out.
+pub fn charter_for_relay(team: &Team, role: &RoleDef) -> Vec<String> {
+    relay_parts(team, role, super::delegation::RELAY_FIT_BYTES)
+}
+
+/// [`charter_for_relay`] in messages of at most `max` bytes.
+fn relay_parts(team: &Team, role: &RoleDef, max: usize) -> Vec<String> {
+    let c = Charter {
+        team,
+        role,
+        place: None,
+    };
+    let whole = taken(&c.text());
+    if whole.len() <= max {
+        return vec![whole];
+    }
+    let own = role.charter.trim();
+    let own_part = |i: usize, n: usize| {
+        format!("[Mother Claude · role] Your role's own instructions, part {i} of {n}:\n\n")
+    };
+    let pieces = super::delegation::pieces(own, max.saturating_sub(own_part(999, 999).len()));
+    let n = pieces.len();
+    let first = taken(&c.text_with(own_follows(n)));
+    if own.is_empty() || first.len() > max {
+        // What Mother Claude writes outgrows one message by itself: the
+        // whole charter, in parts.
+        let continued = |i: usize, n: usize| {
+            format!("[Mother Claude · role] Your charter, continued (part {i} of {n}):\n\n")
+        };
+        let all = super::delegation::pieces(&whole, max.saturating_sub(continued(999, 999).len()));
+        let n = all.len();
+        return all
+            .iter()
+            .enumerate()
+            .map(|(i, piece)| match i {
+                0 => piece.trim_end().to_string(),
+                _ => format!("{}{}", continued(i + 1, n), clean_piece(piece)),
+            })
+            .collect();
+    }
+    std::iter::once(first)
+        .chain(
+            pieces
+                .iter()
+                .enumerate()
+                .map(|(i, piece)| format!("{}{}", own_part(i + 1, n), clean_piece(piece))),
+        )
+        .collect()
+}
+
+/// A piece of a text cut at line breaks, without the breaks at its ends
+/// (the indentation of its first line kept).
+fn clean_piece(piece: &str) -> &str {
+    piece.trim_start_matches('\n').trim_end()
+}
+
+/// Where a role's own instructions stand in the first message to a session
+/// started elsewhere, when they follow in `n` messages of their own.
+fn own_follows(n: usize) -> String {
+    let next = match n {
+        1 => "the next message".to_string(),
+        n => format!("the next {n} messages"),
+    };
+    format!(
+        "\nYour role's own instructions are too long for this message: they follow in {next} \
+         from Mother Claude (\"Your role's own instructions, part 1 of {n}\" first), before any \
+         task Mother Claude hands you.\n"
+    )
+}
+
 /// One change to what every charter says: what a role resumed from before
 /// `rev` is told about it (`None`: nothing changed for that role). The
 /// place: where it runs, when that is another computer.
@@ -262,10 +338,15 @@ struct Charter<'a> {
 impl Charter<'_> {
     /// The whole text, the parts in the order a role reads them.
     fn text(&self) -> String {
+        self.text_with(self.own())
+    }
+
+    /// [`Self::text`] with `own` where the role's own instructions go.
+    fn text_with(&self, own: String) -> String {
         [
             self.head(),
             self.place(),
-            self.own(),
+            own,
             "\n## How this team works\n\n".to_string(),
             self.board(),
             self.others(),
@@ -1180,6 +1261,96 @@ mod tests {
         // No revision is this one (see the constants): a role's own
         // conversation never reads as one that has no charter.
         assert!(UPDATES.iter().all(|u| u.rev > FIRST_CHARTER_REV));
+    }
+
+    #[test]
+    fn a_session_started_elsewhere_hears_a_long_charter_whole_in_messages_that_fit() {
+        use super::super::delegation::RELAY_FIT_BYTES;
+        let mut team = team_of(templates::builtins().remove(0));
+        // The longest instructions a template takes, in lines, not all
+        // ASCII.
+        let line = "Prüfe jede Änderung — tests, types, the build — before you report it.\n";
+        let mut own = String::new();
+        while own.chars().count() + line.chars().count() <= templates::CHARTER_MAX {
+            own.push_str(line);
+        }
+        assert!(own.chars().count() > templates::CHARTER_MAX - line.len());
+        for r in team
+            .template
+            .roles
+            .iter_mut()
+            .filter(|r| r.id == "frontend")
+        {
+            r.charter = own.clone();
+        }
+        let role = team.role("frontend").unwrap().clone();
+        let parts = charter_for_relay(&team, &role);
+        let n = parts.len() - 1;
+        assert!(n >= 3, "{n}");
+        for p in &parts {
+            assert!(p.len() <= RELAY_FIT_BYTES, "{} bytes", p.len());
+        }
+        // The first: that it holds the role, who it is, how the team works
+        // and its duties, and that its own instructions follow.
+        let whole = charter(&team, &role);
+        let first = &parts[0];
+        assert!(
+            first.starts_with(
+                "[Mother Claude · role] You now hold this role in a team Mother Claude runs.\n\n\
+                 # Team role: Frontend\n"
+            ),
+            "{first}"
+        );
+        let how = &whole[whole.find("\n## How this team works\n").unwrap()..];
+        assert!(first.ends_with(how), "{first}");
+        assert!(
+            first.contains(&format!(
+                "Your role's own instructions are too long for this message: they follow in the \
+                 next {n} messages from Mother Claude (\"Your role's own instructions, part 1 of \
+                 {n}\" first), before any task Mother Claude hands you."
+            )),
+            "{first}"
+        );
+        assert!(!first.contains(line.trim()), "{first}");
+        // Then the instructions, in order: nothing left out, nothing cut.
+        let mut rest = String::new();
+        for (i, p) in parts[1..].iter().enumerate() {
+            let head = format!(
+                "[Mother Claude · role] Your role's own instructions, part {} of {n}:\n\n",
+                i + 1
+            );
+            rest.push_str(p.strip_prefix(&head).unwrap_or_else(|| panic!("{p}")));
+            rest.push('\n');
+        }
+        assert_eq!(rest, own);
+        assert!(!parts.iter().any(|p| p.contains("cut short")));
+        // What Mother Claude writes outgrowing a message by itself (it does
+        // not at today's sizes): the whole charter in parts, in order.
+        let small = relay_parts(&team, &role, 2_000);
+        assert!(small.iter().all(|p| p.len() <= 2_000));
+        assert!(small[0].starts_with("[Mother Claude · role] You now hold this role"));
+        let m = small.len();
+        let mut words: Vec<&str> = small[0].split_whitespace().collect();
+        for (i, p) in small[1..].iter().enumerate() {
+            let head = format!(
+                "[Mother Claude · role] Your charter, continued (part {} of {m}):\n\n",
+                i + 2
+            );
+            words.extend(
+                p.strip_prefix(&head)
+                    .unwrap_or_else(|| panic!("{p}"))
+                    .split_whitespace(),
+            );
+        }
+        let told = taken(&whole);
+        assert_eq!(words, told.split_whitespace().collect::<Vec<_>>());
+        // A charter that fits goes in one message, as before.
+        let built_in = team_of(templates::builtins().remove(0));
+        let worker = built_in.role("frontend").unwrap();
+        assert_eq!(
+            charter_for_relay(&built_in, worker),
+            vec![taken(&charter(&built_in, worker))]
+        );
     }
 
     #[test]

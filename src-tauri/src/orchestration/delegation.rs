@@ -130,7 +130,7 @@ pub fn publish_templates(state: &AppState) {
 }
 
 /// What a relayed message may take (the hooks relay takes 8,000 bytes).
-const RELAY_FIT_BYTES: usize = 7_600;
+pub(super) const RELAY_FIT_BYTES: usize = 7_600;
 
 /// `text` cut to `max` bytes at a character boundary, saying so.
 pub fn fit(text: &str, max: usize) -> String {
@@ -162,7 +162,27 @@ pub fn parts(text: &str, max: usize) -> Vec<String> {
         return vec![text.to_string()];
     }
     // Room for a later piece's own first line.
-    let room = max.saturating_sub(80).max(1);
+    let pieces = pieces(text, max.saturating_sub(80));
+    let n = pieces.len();
+    pieces
+        .iter()
+        .enumerate()
+        .map(|(i, piece)| match i {
+            0 => piece.trim_end().to_string(),
+            _ => format!(
+                "[Mother Claude · message] Part {} of {n} of the message before:\n\n{}",
+                i + 1,
+                piece.trim_end()
+            ),
+        })
+        .collect()
+}
+
+/// `text` cut into pieces of at most `room` bytes: at a line break in the
+/// second half of a piece where there is one, else at a character boundary
+/// (a character wider than the room goes whole).
+pub(super) fn pieces(text: &str, room: usize) -> Vec<&str> {
+    let room = room.max(1);
     let mut pieces: Vec<&str> = Vec::new();
     let mut rest = text;
     while rest.len() > room {
@@ -183,19 +203,7 @@ pub fn parts(text: &str, max: usize) -> Vec<String> {
     if !rest.is_empty() {
         pieces.push(rest);
     }
-    let n = pieces.len();
     pieces
-        .iter()
-        .enumerate()
-        .map(|(i, piece)| match i {
-            0 => piece.trim_end().to_string(),
-            _ => format!(
-                "[Mother Claude · message] Part {} of {n} of the message before:\n\n{}",
-                i + 1,
-                piece.trim_end()
-            ),
-        })
-        .collect()
 }
 
 /// What goes into a role's session.

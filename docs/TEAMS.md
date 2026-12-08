@@ -673,7 +673,9 @@ inside it and have the Mother Claude plugin active (`409 hooks_inactive`
 says how to turn it on); one that runs without permission prompts needs the
 dangerous right. It gets the charter and its tasks through the relay (the
 lead, every open goal too: its conversation heard of none), and the guard
-applies to it. *Release role* gives the role back (its tasks
+applies to it. A charter too long for one relay comes in several, each
+saying which part it is: all that Mother Claude writes first, then the
+role's own instructions, in order and whole. *Release role* gives the role back (its tasks
 return to the board).
 
 Either kind claims the role as a *Start* does, so a role is never given to

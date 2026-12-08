@@ -3456,6 +3456,99 @@ async fn a_session_started_elsewhere_takes_a_role() {
     assert_eq!(s, StatusCode::OK);
 }
 
+/// A session started elsewhere that takes a role with long instructions
+/// hears its whole charter through the relay, in relays that each fit: what
+/// Mother Claude writes first, then the role's own instructions in order —
+/// never cut short (docs/TEAMS.md "A session takes a role").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_started_elsewhere_hears_a_long_charter_in_relays_that_fit() {
+    use mother_claude_lib::server::hooks;
+
+    let f = boot().await;
+    let desk = f.desktop();
+    // As long as a template's instructions may be, not all ASCII.
+    let line = "Prüfe jede Änderung — tests, types, the build — before you report it.\n";
+    let mut own = String::new();
+    while own.chars().count() + line.chars().count() <= 20_000 {
+        own.push_str(line);
+    }
+    let (s, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &desk,
+            Some(json!({
+                "id": "long",
+                "name": "Long instructions",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "model": "opus"},
+                    {"id": "researcher", "title": "Researcher", "model": "sonnet",
+                     "charter": own}
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    let project = f.project();
+    let (s, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({ "project": project, "template": "long" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let terminal = "7e57ab1e-0000-4000-8000-00000000f0c1";
+    session_elsewhere(&f, terminal, &project).await;
+    let (s, view) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/roles/researcher/take"),
+            &desk,
+            Some(json!({ "sessionId": terminal })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    let relayed: Vec<String> = hooks::queued(&f.st, terminal)
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    let n = relayed.len() - 1;
+    assert!(n >= 3, "{relayed:?}");
+    assert!(
+        relayed.iter().all(|m| m.len() <= 7_600),
+        "{:?}",
+        relayed.iter().map(String::len).collect::<Vec<_>>()
+    );
+    // First all that Mother Claude writes: the role, how the team works,
+    // its duties, and that its own instructions follow.
+    assert!(
+        relayed[0].starts_with(
+            "[Mother Claude · role] You now hold this role in a team Mother Claude runs.\n\n\
+             # Team role: Researcher\n"
+        ),
+        "{}",
+        relayed[0]
+    );
+    assert!(relayed[0].contains("\n## How this team works\n"));
+    assert!(relayed[0].contains("task_done"));
+    assert!(relayed[0].contains(&format!("they follow in the next {n} messages")));
+    // Then the role's own instructions, in order and whole.
+    let mut rest = String::new();
+    for (i, m) in relayed[1..].iter().enumerate() {
+        let head = format!(
+            "[Mother Claude · role] Your role's own instructions, part {} of {n}:\n\n",
+            i + 1
+        );
+        rest.push_str(m.strip_prefix(&head).unwrap_or_else(|| panic!("{m}")));
+        rest.push('\n');
+    }
+    assert_eq!(rest, own);
+    assert!(!relayed.iter().any(|m| m.contains("cut short")));
+}
+
 /// A role may run under an account of its own (docs/TEAMS.md "An account
 /// per role"): its sessions get that account's environment while the rest
 /// of the team runs under the team's, the team page says which, an account

@@ -1272,11 +1272,15 @@ pub async fn take_role(
                 s.goals_told.clear();
             }
         });
-        // Its charter (it has none of its own), then its next task.
+        // Its charter (it has none of its own), in messages the relay takes
+        // whole, then its next task.
         if let Some(now) = st.teams.get(&team.id) {
             if let Some(r) = now.role(&role) {
-                let intro = super::charter::taken(&super::launcher::charter(&now, r));
-                super::delegation::deliver(&st, &now, &role, &intro).await;
+                for part in super::charter::charter_for_relay(&now, r) {
+                    if !super::delegation::deliver(&st, &now, &role, &part).await {
+                        break;
+                    }
+                }
                 if r.lead {
                     use super::launcher::Told;
                     super::delegation::tell_goals(&st, &team.id, Told::NewConversation).await;
