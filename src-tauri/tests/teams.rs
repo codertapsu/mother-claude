@@ -4948,8 +4948,17 @@ async fn roles_of_one_kind_share_its_tasks_never_the_same_one() {
         )
         .await,
     );
-    launcher::tick(&f.st).await;
-    let back = board().into_iter().find(|t| t.id == ids[0]).unwrap();
+    // It goes back once that role's session sits idle again: a turn may
+    // still run there.
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let back = loop {
+        launcher::tick(&f.st).await;
+        let t = board().into_iter().find(|t| t.id == ids[0]).unwrap();
+        if t.status.held() || std::time::Instant::now() > deadline {
+            break t;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
     assert_eq!(back.role.as_deref(), Some(holders[0].0.as_str()));
     assert_eq!(back.claimed_by.as_deref(), Some(holders[0].1.as_str()));
     assert!(back.status.held(), "{:?}", back.status);
