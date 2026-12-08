@@ -3525,9 +3525,9 @@ const TOPICS: HelpTopicSource[] = [
     title: 'Teams of sessions',
     icon: 'layers',
     group: 'teams',
-    summary: 'A lead and role sessions working through a task board in one project.',
+    summary: 'A lead and role sessions working through a task board, across folders and computers.',
     intro:
-      "A team applies a template to a project: a lead session writes tasks on the project's board, and role sessions do them, each in its own files. Mother Claude starts, wakes and stops the sessions it runs, as capacity allows. **Teams** has three tabs: your teams, the **Templates** they start from, and **Capacity**.",
+      "A team applies a template to a project and the other folders the template names, on this computer or your others: a lead session writes tasks on the project's board, role sessions do them, each in its folder and its own files, and they write to each other in the team's thread. Mother Claude starts, wakes and stops the sessions it runs, as capacity allows. **Teams** has three tabs: your teams, the **Templates** they start from, and **Capacity**.",
     keywords: [
       'team',
       'role',
@@ -3540,27 +3540,56 @@ const TOPICS: HelpTopicSource[] = [
       'flow',
       'handoff',
       'diagram',
+      'folder',
+      'thread',
+      'message',
+      'account',
+      'new project',
     ],
     sections: [
       {
         heading: 'Start a team',
         steps: [
           'Open **Teams** and press **Start a team** (on every tab of Teams).',
-          'Choose the **Project**.',
+          'Choose the **Project**. On the desktop you can instead type any folder of this computer, press **Choose…** to pick one, or make one with **New project…** (below).',
           'Choose a **Template**.',
+          'If the template names **Folders** besides the project, say where each one is: its **Computer** (this one or a paired one) and its **Folder**. An **optional** one may stay empty.',
           'With several accounts, choose the **Account**.',
           'Optional: write a **Brief for the lead (optional)**.',
-          "Under **Roles**, change a role's **Model**, **Effort**, **Permission mode**, **Computer** or **Start with the team** if you like.",
+          "Under **Roles**, change a role's **Model**, **Effort**, **Permission mode**, **Computer** or **Start with the team** if you like. With several accounts, **Advanced** gives a role an account of its own.",
           'Press **Start the team**.',
         ],
         points: [
           'Built-in templates: Software delivery, Content production, Research & analysis, Browser operations and Documentation.',
-          'One team per project. Roles with their own worktree need the project to be a git repository.',
+          'A folder is in one team at a time. Roles with their own worktree need their folder to be a git repository.',
+          "Another computer's folders are offered from the projects it knows. A typed folder, **Choose…** and **New project…** are on the desktop only; a phone offers the known projects.",
         ],
         tips: [
           "Claude Code's own agent teams, in your interactive sessions, are not Mother Claude's teams: what they report is under **Sessions › Agents › Teammates**.",
         ],
         links: [{ label: 'Open Teams', path: '/teams' }],
+      },
+      {
+        heading: 'Start on a new project',
+        steps: [
+          'In **Start a team**, press **New project…**.',
+          'Under **In the folder**, give the folder it goes in (or press **Choose…**), then its **Name**.',
+          'Press **Make the folder**. Mother Claude makes it, a git repository with a first, empty commit, and takes it as the project.',
+          'Choose the rest and press **Start the team**.',
+        ],
+        points: [
+          "A name is one folder's name that Mac and Windows both keep as it is. The folder is never made inside a Claude Code configuration folder or Mother Claude's data folder.",
+        ],
+      },
+      {
+        heading: 'A team across several folders',
+        intro:
+          'A template can name folders besides the project, such as an app, its API and its documentation, each with a folder of its own, maybe on another computer.',
+        points: [
+          "Each role works in one of them, or in the project when it names none: its session, its worktree and the files it may change are that folder's. It can be given others to use as well.",
+          'When you start the team you say where each folder is. A role whose optional folder you left out never starts and gets no task; its card says why.',
+          "The team page lists the folders under **Folders**, and each role's card the folder it works in.",
+        ],
       },
       {
         heading: 'The board',
@@ -3588,6 +3617,23 @@ const TOPICS: HelpTopicSource[] = [
           'Press **Unblock** on a blocked task.',
           'In Review, press **Accept** or **Send back**. Tick **Sending it back: give it a stronger model or more effort** first to escalate it.',
           '**Cancel task** stops it; **Reopen** brings an ended one back.',
+          "Under **Messages**, a task's sheet shows what the team wrote about it.",
+        ],
+      },
+      {
+        heading: "Write to the team's roles",
+        intro:
+          "Roles write to each other through Mother Claude (`team_send`), on this computer and on your others, without asking you. The team page's **Thread** shows what they wrote, newest first, and you write in it too.",
+        steps: [
+          'Under **Thread**, choose **To**: the lead, another role, or **Every role**.',
+          'Optional: choose **About a task**.',
+          'Write the message and press **Send**. With a keyboard Enter sends and Shift+Enter starts a new line.',
+        ],
+        points: [
+          "A role whose session runs gets it at once; one that is not running gets it when it starts. Your messages and the lead's start a stopped role, as capacity allows. The answer under the box says who got it and who gets it later.",
+          'A message to a paused session waits until it goes on; it never ends the pause.',
+          'A role that runs without permission prompts takes a message only from the desktop app or a device you allowed dangerous actions; the box says so before you send.',
+          "Tap a message's task number to open that task.",
         ],
       },
       {
@@ -3622,7 +3668,8 @@ const TOPICS: HelpTopicSource[] = [
           "It works there in a worktree of its own, at this project's code. Your copy there is not touched.",
           'Its tasks are on this board. When it finishes one, its work comes back here as the branch `mother-claude/<computer>/<team>/<role>`, which the task names; the lead reviews and merges it.',
           "Its card says **on DESKTOP-PC**, and why it waits or could not start. That computer's **Teams › Capacity** counts it, not this one's; this one's lists it apart, under **On your other computers**, with that computer's last decision.",
-          'It cannot message the lead with SendMessage: it writes on its task, and Mother Claude tells the lead.',
+          "It writes to the lead and the other roles in the team's thread, and reads what they write, when both computers run this version of Mother Claude; until then it writes on its task.",
+          'A role whose folder is on that computer works in that folder itself (in a worktree of its own there when it uses one): nothing is copied either way, and its work stays there. That computer needs to give this one **Run** and **Drive**, and Claude Code there must trust the folder. Mother Claude never resets or removes that folder.',
           "When its session is stopped, a message you send it from either computer starts it again with its role's settings, then reaches it. If that computer can't run it now, the message is refused with why.",
           'That computer lists it under **Computers › Activity › Team roles**, where **Stop** and **Remove** act on it there.',
         ],
@@ -3653,6 +3700,7 @@ const TOPICS: HelpTopicSource[] = [
           '**New template** writes your own; built-in ones are fixed, so press **View** and then **Duplicate to edit** to change one.',
           'Your own templates have **Edit**, **Duplicate** and delete. **Edit** opens the template as a diagram (**Visual**): drag a role to move it, and drag from the dot on its right edge to another role to send its finished work there next, or to **Merge** to choose who merges. **Add role** and **Auto-arrange** are above it.',
           'Select a role, an arrow or **Merge** to change it in the panel beside the diagram (below it on a phone), which also does all a drag does. **JSON** shows the same template as text; **Check** puts each problem on its role or arrow and lists it, and **Save** keeps the template.',
+          "With nothing selected, the panel's **Folders** names the folders besides the project (**Add a folder**); a role's **Works in** and **It also uses** choose its own.",
         ],
         links: [{ label: 'Open Templates', path: '/teams/templates' }],
       },

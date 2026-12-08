@@ -772,9 +772,10 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
     title: 'Nhóm phiên',
     icon: 'layers',
     group: 'teams',
-    summary: 'Một trưởng nhóm và các phiên vai trò cùng làm theo bảng tác vụ trong một dự án.',
+    summary:
+      'Một trưởng nhóm và các phiên vai trò cùng làm theo bảng tác vụ, trên nhiều thư mục và máy tính.',
     intro:
-      'Một nhóm áp dụng một mẫu cho một dự án: phiên trưởng nhóm viết tác vụ lên bảng của dự án, và các phiên vai trò thực hiện chúng, mỗi phiên trên các tệp của riêng mình. Mother Claude khởi chạy, đánh thức và dừng các phiên do nó chạy, tùy theo công suất cho phép. **Nhóm** có ba thẻ: các nhóm của bạn, các **Mẫu quy trình** để bắt đầu nhóm, và **Công suất**.',
+      'Một nhóm áp dụng một mẫu cho một dự án và các thư mục khác mà mẫu nêu tên, trên máy tính này hoặc các máy khác của bạn: phiên trưởng nhóm viết tác vụ lên bảng của dự án, các phiên vai trò thực hiện chúng, mỗi phiên trong thư mục và trên các tệp của riêng mình, và chúng nhắn cho nhau trong luồng trao đổi của nhóm. Mother Claude khởi chạy, đánh thức và dừng các phiên do nó chạy, tùy theo công suất cho phép. **Nhóm** có ba thẻ: các nhóm của bạn, các **Mẫu quy trình** để bắt đầu nhóm, và **Công suất**.',
     keywords: [
       'nhóm',
       'vai trò',
@@ -787,27 +788,56 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
       'luồng công việc',
       'chuyển giao',
       'sơ đồ',
+      'thư mục',
+      'luồng trao đổi',
+      'tin nhắn',
+      'tài khoản',
+      'dự án mới',
     ],
     sections: [
       {
         heading: 'Bắt đầu một nhóm',
         steps: [
           'Mở **Nhóm** và nhấn **Bắt đầu một nhóm** (có trên mọi thẻ của Nhóm).',
-          'Chọn **Dự án**.',
+          'Chọn **Dự án**. Trên ứng dụng máy tính, bạn cũng có thể nhập bất kỳ thư mục nào của máy này, nhấn **Chọn…** để chọn một thư mục, hoặc tạo thư mục mới bằng **Dự án mới…** (bên dưới).',
           'Chọn một **Mẫu**.',
+          'Nếu mẫu nêu thêm **Thư mục** ngoài dự án, hãy cho biết mỗi thư mục ở đâu: **Máy tính** của nó (máy này hoặc một máy đã ghép đôi) và **Thư mục**. Thư mục **không bắt buộc** có thể để trống.',
           'Nếu có nhiều tài khoản, chọn **Tài khoản**.',
           'Tùy chọn: viết **Yêu cầu cho trưởng nhóm (không bắt buộc)**.',
-          'Ở **Vai trò**, đổi **Mô hình**, **Mức nỗ lực**, **Chế độ quyền**, **Máy tính** hoặc **Bắt đầu cùng nhóm** của một vai trò nếu muốn.',
+          'Ở **Vai trò**, đổi **Mô hình**, **Mức nỗ lực**, **Chế độ quyền**, **Máy tính** hoặc **Bắt đầu cùng nhóm** của một vai trò nếu muốn. Nếu có nhiều tài khoản, **Nâng cao** cho một vai trò dùng tài khoản riêng.',
           'Nhấn **Bắt đầu nhóm**.',
         ],
         points: [
           'Các mẫu có sẵn: Software delivery (phát triển phần mềm), Content production (sản xuất nội dung), Research & analysis (nghiên cứu và phân tích), Browser operations (thao tác trình duyệt) và Documentation (tài liệu).',
-          'Mỗi dự án một nhóm. Vai trò có worktree riêng cần dự án là một kho git.',
+          'Mỗi thư mục chỉ thuộc một nhóm tại một thời điểm. Vai trò có worktree riêng cần thư mục của nó là một kho git.',
+          'Thư mục của máy tính khác được gợi ý từ các dự án mà máy đó biết. Nhập thư mục, **Chọn…** và **Dự án mới…** chỉ có trên ứng dụng máy tính; điện thoại chỉ gợi ý các dự án đã biết.',
         ],
         tips: [
           'Các nhóm tác tử của chính Claude Code, trong các phiên tương tác của bạn, không phải nhóm của Mother Claude: những gì chúng báo nằm ở **Phiên › Tác tử › Đồng đội**.',
         ],
         links: [{ label: 'Mở Nhóm', path: '/teams' }],
+      },
+      {
+        heading: 'Bắt đầu trên một dự án mới',
+        steps: [
+          'Trong **Bắt đầu một nhóm**, nhấn **Dự án mới…**.',
+          'Ở **Trong thư mục**, cho biết thư mục sẽ chứa nó (hoặc nhấn **Chọn…**), rồi điền **Tên**.',
+          'Nhấn **Tạo thư mục**. Mother Claude tạo thư mục đó, một kho git với một commit đầu tiên trống, và lấy nó làm dự án.',
+          'Chọn các mục còn lại và nhấn **Bắt đầu nhóm**.',
+        ],
+        points: [
+          'Tên là tên của một thư mục mà cả Mac lẫn Windows đều giữ nguyên. Thư mục không bao giờ được tạo bên trong thư mục cấu hình của Claude Code hay thư mục dữ liệu của Mother Claude.',
+        ],
+      },
+      {
+        heading: 'Một nhóm trên nhiều thư mục',
+        intro:
+          'Một mẫu có thể nêu thêm các thư mục ngoài dự án, chẳng hạn một ứng dụng, API của nó và tài liệu của nó, mỗi phần một thư mục riêng, có thể nằm trên máy tính khác.',
+        points: [
+          'Mỗi vai trò làm việc trong một thư mục trong số đó, hoặc trong dự án nếu nó không nêu thư mục nào: phiên, worktree và các tệp nó được sửa đều thuộc thư mục đó. Nó cũng có thể được dùng thêm các thư mục khác.',
+          'Khi bắt đầu nhóm, bạn cho biết mỗi thư mục ở đâu. Vai trò có thư mục không bắt buộc mà bạn bỏ trống sẽ không bao giờ khởi chạy và không nhận tác vụ nào; ô của nó cho biết lý do.',
+          'Trang của nhóm liệt kê các thư mục ở mục **Thư mục**, và ô của mỗi vai trò cho biết thư mục nó làm việc.',
+        ],
       },
       {
         heading: 'Bảng tác vụ',
@@ -835,6 +865,23 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Nhấn **Bỏ chặn** trên tác vụ bị chặn.',
           'Ở cột Xem xét, nhấn **Chấp nhận** hoặc **Trả lại**. Muốn nâng cấp tác vụ, hãy đánh dấu **Khi trả lại: dùng mô hình mạnh hơn hoặc nỗ lực cao hơn** trước.',
           '**Hủy tác vụ** để dừng nó; **Mở lại** đưa tác vụ đã kết thúc trở lại.',
+          'Ở **Tin nhắn**, trang của tác vụ hiện những gì nhóm đã viết về nó.',
+        ],
+      },
+      {
+        heading: 'Nhắn cho các vai trò của nhóm',
+        intro:
+          'Các vai trò nhắn cho nhau qua Mother Claude (`team_send`), trên máy tính này và các máy khác của bạn, mà không cần hỏi bạn. **Luồng trao đổi** trên trang của nhóm hiện những gì chúng đã viết, mới nhất ở trên, và bạn cũng viết vào đó.',
+        steps: [
+          'Ở **Luồng trao đổi**, chọn **Đến**: trưởng nhóm, một vai trò khác, hoặc **Mọi vai trò**.',
+          'Tùy chọn: chọn **Về tác vụ**.',
+          'Viết tin nhắn và nhấn **Gửi**. Với bàn phím, Enter để gửi và Shift+Enter để xuống dòng.',
+        ],
+        points: [
+          'Vai trò có phiên đang chạy nhận tin nhắn ngay; vai trò không chạy sẽ nhận khi nó khởi chạy. Tin nhắn của bạn và của trưởng nhóm sẽ khởi chạy một vai trò đã dừng, khi công suất cho phép. Câu trả lời dưới ô nhập cho biết ai đã nhận và ai sẽ nhận sau.',
+          'Tin nhắn gửi đến một phiên đang tạm dừng sẽ chờ đến khi phiên tiếp tục; nó không bao giờ kết thúc việc tạm dừng.',
+          'Vai trò chạy không hỏi quyền chỉ nhận tin nhắn từ ứng dụng máy tính hoặc từ thiết bị bạn đã cho phép thực hiện thao tác nguy hiểm; ô nhập sẽ báo trước khi bạn gửi.',
+          'Chạm vào số tác vụ của một tin nhắn để mở tác vụ đó.',
         ],
       },
       {
@@ -869,7 +916,8 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Ở đó nó làm việc trong một worktree riêng, với mã nguồn của dự án này. Bản sao của bạn ở đó không bị động đến.',
           'Các tác vụ của nó nằm trên bảng này. Khi xong một tác vụ, kết quả của nó quay về đây thành nhánh `mother-claude/<computer>/<team>/<role>`, được ghi trên tác vụ; trưởng nhóm xem xét rồi gộp nhánh đó.',
           'Ô của nó ghi **trên DESKTOP-PC**, kèm lý do nó phải chờ hoặc không khởi chạy được. **Nhóm › Công suất** của máy kia tính phiên này, không phải của máy này; máy này liệt kê nó riêng, trong mục **Trên các máy tính khác của bạn**, kèm quyết định gần nhất của máy kia.',
-          'Nó không nhắn được cho trưởng nhóm bằng SendMessage: nó ghi lên tác vụ của mình, và Mother Claude báo cho trưởng nhóm.',
+          'Nó nhắn cho trưởng nhóm và các vai trò khác trong luồng trao đổi của nhóm, và đọc những gì họ viết, khi cả hai máy đều chạy phiên bản Mother Claude này; cho đến lúc đó, nó ghi lên tác vụ của mình.',
+          'Vai trò có thư mục nằm trên máy đó làm việc ngay trong chính thư mục đó (trong một worktree riêng ở đó nếu vai trò dùng worktree): không có gì được sao chép theo chiều nào, và kết quả của nó ở lại đó. Máy đó cần cấp cho máy này quyền **Chạy** và **Điều khiển**, và Claude Code ở đó phải tin cậy thư mục này. Mother Claude không bao giờ đặt lại hay xóa thư mục đó.',
           'Khi phiên của nó đã dừng, tin nhắn bạn gửi cho nó từ máy nào cũng khởi chạy lại nó với các thiết lập của vai trò, rồi đến được với nó. Nếu máy kia chưa thể chạy nó lúc này, tin nhắn bị từ chối kèm lý do.',
           'Máy kia liệt kê nó trong **Máy tính › Hoạt động › Vai trò trong nhóm**, nơi **Dừng** và **Gỡ bỏ** tác động lên nó ở đó.',
         ],
@@ -900,6 +948,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           '**Mẫu mới** để tự viết mẫu; mẫu có sẵn thì cố định, nên muốn đổi một mẫu, hãy nhấn **Xem** rồi **Nhân bản để sửa**.',
           'Mẫu của bạn có **Sửa**, **Nhân bản** và xóa. **Sửa** mở mẫu dưới dạng sơ đồ (**Trực quan**): kéo một vai trò để di chuyển, và kéo từ chấm ở cạnh phải của nó sang một vai trò khác để chuyển kết quả cho vai trò đó, hoặc sang **Gộp** để chọn ai gộp kết quả. **Thêm vai trò** và **Tự sắp xếp** nằm phía trên sơ đồ.',
           'Chọn một vai trò, một mũi tên hoặc **Gộp** để sửa trong bảng bên cạnh sơ đồ (bên dưới trên điện thoại); bảng này làm được mọi việc mà thao tác kéo làm. **JSON** hiện cùng mẫu đó dưới dạng văn bản; **Kiểm tra** đặt từng vấn đề lên vai trò hoặc mũi tên của nó và liệt kê ra, còn **Lưu** giữ lại mẫu.',
+          'Khi không chọn gì, mục **Thư mục** của bảng bên cạnh nêu các thư mục ngoài dự án (**Thêm thư mục**); **Làm việc trong** và **Còn dùng** của một vai trò chọn thư mục của riêng nó.',
         ],
         links: [{ label: 'Mở Mẫu quy trình', path: '/teams/templates' }],
       },

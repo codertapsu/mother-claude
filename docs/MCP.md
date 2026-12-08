@@ -216,7 +216,7 @@ Each area registers its own tools and documents them:
 |---|---|---|
 | `mc_ping`, `mc_session` | Mother Claude itself | `mcp/mod.rs`, `mcp/session_tool.rs` |
 | `browser_*` | the user's browser, through the extension | [BROWSER.md](BROWSER.md), [BROWSER-PROTOCOL.md](BROWSER-PROTOCOL.md) |
-| `task_*`, `team_*`, `session_summary` | a team's board | [TEAMS.md](TEAMS.md) "Tools" |
+| `task_*`, `team_*`, `session_summary` | a team's board, and its thread (`team_send`) | [TEAMS.md](TEAMS.md) "Tools", "Team messages" |
 | `machine_*` | the user's other computers | below |
 | `session_*` | the user's other sessions, here and on paired computers | below, "Sessions working together" |
 
@@ -336,6 +336,13 @@ answer, or starts a new one in a project. Beside Claude Code's own
 as owned sessions), HTTP API conversations, sessions in other apps through
 the hooks plugin or tmux, and the paired computers — each with an
 approval and an audit line.
+
+Inside a team, roles write to each other with `team_send` instead
+([TEAMS.md](TEAMS.md) "Team messages"): no card, since being in the team is
+the consent; the team's thread keeps what they wrote, the user reads and
+writes in it on the team page, and a role on another computer reaches it
+through the lead's computer. `session_*` stays the way to a session outside
+the team, with its cards and permissions.
 
 | Tool | Input | Answer |
 |---|---|---|

@@ -850,7 +850,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 12a. `feat(ui): a template's folders in the editor` (an extra commit for the plan's M1 screens: *Changes to this plan*)
 - [x] 13. `refactor(ui): split the team page into roster and board`
 - [x] 14. `feat(ui): the team's thread`
-- [ ] 15. `docs(teams): several folders, in place on another computer, team messages`
+- [x] 15. `docs(teams): several folders, in place on another computer, team messages` (TEAMS.md and MACHINES.md grew with commits 3, 6–8 and 14: *Changes to this plan*)
 - [ ] End to end on both computers; released
 
 ### Milestone 2 — A board that manages the work (v0.19.0)

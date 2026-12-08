@@ -360,7 +360,8 @@ role sessions included, gets it from the plugin loaded inline
 as `mcp__plugin_mother-claude_mc__<tool>`; a foreign session that takes a
 role gets them from the installed plugin. A call is accepted only from the
 lead or a role session of a team (the caller's session id, which the server
-takes from the calling process, and its working folder inside the project)
+takes from the calling process, and its working folder inside its role's
+folder)
 — or, for a role on another computer, from its session there, relayed with
 the role's binding (*A role on another computer*); anything else gets a
 `denied` result that says why. The read-only tools are
