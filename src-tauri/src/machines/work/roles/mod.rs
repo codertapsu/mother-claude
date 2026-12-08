@@ -63,9 +63,12 @@
 //! that runs a role keeps its record in `<app data>/machines/work/roles/
 //! <binding>/role.json` (0600), next to its worktree; every change is a
 //! `{t:"machines", what:"roles"}` frame there and a team frame at the lead's.
+//! The lead's computer keeps the roles it removed while their computer could
+//! not be told ([`removals`], `roles/removals.json`), and asks again.
 
 pub mod host;
 pub mod lead;
+pub mod removals;
 pub mod routes;
 
 use std::collections::HashMap;
@@ -729,6 +732,9 @@ pub struct Roles {
     pub(crate) chunks: tokio::sync::Mutex<()>,
     /// Bindings whose result the lead is taking now.
     pub(crate) landing: Mutex<std::collections::HashSet<String>>,
+    /// At the lead's: the roles removed here that their computer has not
+    /// taken away yet.
+    pub removals: removals::Removals,
     /// While sessions are only recorded (tests): what was started, said
     /// and stopped.
     spawns: Mutex<Vec<Value>>,
@@ -752,11 +758,13 @@ impl Roles {
                 all.insert(r.binding.clone(), Hosted::new(r));
             }
         }
+        let removals = removals::Removals::load(dir.as_deref());
         Self {
             dir,
             all: Mutex::new(all),
             chunks: tokio::sync::Mutex::new(()),
             landing: Mutex::new(std::collections::HashSet::new()),
+            removals,
             spawns: Mutex::new(Vec::new()),
             messages: Mutex::new(Vec::new()),
             stops: Mutex::new(Vec::new()),

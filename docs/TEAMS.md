@@ -573,7 +573,14 @@ launcher stay on the computer that started it.
 That computer lists the roles it runs under **Computers › Activity › Team
 roles**: *Stop* (its lead starts it again when it has work) and *Remove*
 (its session, worktree and record; the lead's next start makes a new
-binding). Removing the team removes them there too.
+binding). Removing the team removes them there too. A computer that cannot
+be asked at that moment (asleep, off, Computers off there) is asked again
+until it can be, a try a minute for 30 days
+(`machines/work/roles/removals.json` on the team's computer, 0600;
+`lead::retry_removals`): the team is gone, so nobody else would, and the
+role that computer kept would hold its worktree — in place, its folder *in
+a team* — for good. Until then, what that computer refuses for the folder
+says where to remove the role by hand.
 
 ### A role in a folder of another computer
 

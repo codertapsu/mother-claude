@@ -395,6 +395,12 @@ fn folder_there(raw: &str, os: &str) -> Result<String, String> {
     })
 }
 
+/// What frees a folder that a team of another computer works in here when
+/// that team is gone: it was removed while this computer could not be told,
+/// and its computer has not asked again yet (it does, for 30 days).
+const HOSTED_TEAM_GONE: &str =
+    "If that team is gone, remove its role under Computers › Activity › Team roles.";
+
 /// A team of another computer that works in `folder` here already (one of
 /// its roles, in place): its label and that computer's name.
 fn hosted_team_in(state: &AppState, folder: &str) -> Option<(String, String)> {
@@ -569,7 +575,7 @@ fn check_folders(
                 "folder_in_team",
                 format!(
                     "The {} folder is in the {label} team of {lead} already: a folder is in one \
-                     team at a time.",
+                     team at a time. {HOSTED_TEAM_GONE}",
                     title(id)
                 ),
             )
@@ -693,7 +699,7 @@ pub async fn start_team(
             "folder_in_team",
             format!(
                 "This folder is in the {label} team of {lead} already: a folder is in one team \
-                 at a time."
+                 at a time. {HOSTED_TEAM_GONE}"
             ),
         ));
     }

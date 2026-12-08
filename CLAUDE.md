@@ -967,7 +967,11 @@ developed on `main`, as the rest of the app is. Invariants:
   only by its lead's launcher (or stopped there by hand, by Machines off,
   revocation, taking back `run`, or its lead not heard from for 30 min
   while idle); its board calls (`POST /peer/teams/board`) are accepted only
-  with the binding; the lead keeps the secret's hash, never the secret.
+  with the binding; the lead keeps the secret's hash, never the secret. The
+  lead keeps a new binding *before* that computer hears of it (a start
+  that fails there goes on with the same one), and a removal that could
+  not reach that computer is kept and asked again (`roles/removals.json`,
+  `lead::retry_removals`): never a role left there that nobody remembers.
   Task sessions and these sessions are only recorded until `lib.rs` calls
   `enable_task_sessions()`: tests never start `claude`.
 - **Code sync** (`machines::sync`, plan §5.15): a project's code is kept

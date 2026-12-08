@@ -303,15 +303,23 @@ fn check_place(
             ),
         ));
     }
-    let taken = |by: String| {
+    let taken = |by: String, hint: &str| {
         ApiError::conflict(
             "folder_in_team",
-            format!("{folder} on {this} is in {by} already: a folder is in one team at a time."),
+            format!(
+                "{folder} on {this} is in {by} already: a folder is in one team at a time.{hint}"
+            ),
         )
     };
     if let Some(t) = state.teams.using_folder(&folder) {
-        return Err(taken(format!("the {} team there", t.label)));
+        return Err(taken(format!("the {} team there", t.label), ""));
     }
+    // A role another computer's team runs here. Its team may be gone (it
+    // was removed while this computer could not be told, and has not been
+    // asked again yet): what frees the folder then is said with it.
+    let gone = format!(
+        " If that team is gone, remove its role on {this} under Computers › Activity › Team roles."
+    );
     let others = in_place_in(state, &folder);
     if let Some(r) = others.iter().find(|r| r.lead != from || r.team != team) {
         let whose = match r.lead == from {
@@ -322,7 +330,7 @@ fn check_place(
                 m::peer_name(state, &r.lead)
             ),
         };
-        return Err(taken(whose));
+        return Err(taken(whose, &gone));
     }
     let mut add_folders = Vec::new();
     for f in &p.add_folders {

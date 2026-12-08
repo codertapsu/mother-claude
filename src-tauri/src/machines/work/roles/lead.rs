@@ -8,7 +8,9 @@
 //! ([`refresh_all`]: its session's state into the team's view), takes back
 //! what it did when it finishes a task ([`land`]: the branch
 //! `mother-claude/<computer>/<team>/<role>`, forward only) and answers its
-//! board calls ([`board_call`]: only with the binding).
+//! board calls ([`board_call`]: only with the binding). A role removed with
+//! its team is taken away there ([`remove`]) — at once, or as soon as that
+//! computer can be asked ([`retry_removals`]).
 //!
 //! A role whose own folder is on another computer works there **in place**
 //! ([`super::InPlace`]): the same steps without the code — the computer is
@@ -1212,27 +1214,57 @@ pub async fn wake(state: &AppState, ctx: &ClientContext, b: WakeCall) -> ApiResu
     Ok(json!({ "receipt": receipt }))
 }
 
+/// Whether `machine` took the role under `binding` away, or knows none.
+async fn remove_there(state: &AppState, machine: &str, binding: &str, acting: &str) -> bool {
+    let path = format!("/peer/teams/roles/{binding}");
+    matches!(
+        moves::call(state, machine, "DELETE", &path, None, acting, CALL).await,
+        Ok((200..=299 | 404, _))
+    )
+}
+
 /// The team is removed: the other computer takes the role's worktree and
-/// record away (when it can be reached), and this computer the binding's
-/// folder and refs. A role that worked in place leaves its folder and its
-/// worktree there as they are (that computer only forgets the binding), and
-/// has no refs here.
+/// record away, and this computer the binding's folder and refs. A role
+/// that worked in place leaves its folder and its worktree there as they
+/// are (that computer only forgets the binding), and has no refs here.
+///
+/// A computer that cannot be asked now (asleep, off, Computers off there)
+/// is asked again until it can ([`retry_removals`]): the team is gone here,
+/// so nobody else would, and the role it kept would hold its worktree — in
+/// place, its folder *in a team* — for good.
 pub async fn remove(state: &AppState, team: &Team, role: &str) {
     let Some(r) = team.slot(role).remote else {
         return;
     };
-    let path = format!("/peer/teams/roles/{}", r.binding);
-    let ok = call(
-        state,
-        &r.machine,
-        "DELETE",
-        &path,
-        None,
-        &acting(state, team),
-        CALL,
-    )
-    .await
-    .is_ok();
+    let ok = remove_there(state, &r.machine, &r.binding, &acting(state, team)).await;
+    if !ok {
+        let at = now();
+        state
+            .machines
+            .work
+            .roles
+            .removals
+            .add(super::removals::Removal {
+                machine: r.machine.clone(),
+                binding: r.binding.clone(),
+                team: team.id.clone(),
+                role: role.to_string(),
+                at,
+                tried_at: at,
+            });
+        let title = team.role(role).map_or(role, |d| d.title.as_str());
+        let name = m::peer_name(state, &r.machine);
+        crate::server::ws::publish_notice(
+            state,
+            crate::claude::model::NoticeLevel::Info,
+            format!(
+                "{name} can't be reached right now, so it still knows the {title} role of {}: \
+                 Mother Claude takes it away there as soon as it can.",
+                team.label
+            ),
+            None,
+        );
+    }
     if !r.in_place {
         let git = state.machines.moves.git();
         let (project, binding) = (PathBuf::from(team.project_of(role)), r.binding.clone());
@@ -1256,6 +1288,47 @@ pub async fn remove(state: &AppState, team: &Team, role: &str) {
     );
 }
 
+/// Asks again for every role removed here that its computer has not taken
+/// away ([`super::removals`]; the launcher's loop, a try a minute each):
+/// only a computer that is paired and can be asked now. One that took the
+/// role away, or knows none, is done.
+pub fn retry_removals(state: &AppState, now: i64) {
+    if m::using(state).is_err() {
+        return;
+    }
+    for r in state.machines.work.roles.removals.due(now) {
+        let ready = state
+            .machines
+            .store_read(|f| f.peer(&r.machine).cloned())
+            .is_some_and(|p| why_not(state, &p).is_none());
+        if !ready {
+            continue;
+        }
+        let st = state.clone();
+        tokio::spawn(async move {
+            let acting = m::acting::machine_header(&m::this_name(&st), false);
+            if !remove_there(&st, &r.machine, &r.binding, &acting).await {
+                return;
+            }
+            st.machines.work.roles.removals.done(&r.binding);
+            st.devices.audit.record(AuditEntry {
+                action: "team.remote.remove".into(),
+                device_id: Some(r.machine.clone()),
+                device_name: Some(m::peer_name(&st, &r.machine)),
+                detail: Some(json!({
+                    "team": r.team,
+                    "role": r.role,
+                    "binding": r.binding,
+                    "machine": r.machine,
+                    "there": true,
+                    "later": true,
+                })),
+                ..AuditEntry::now()
+            });
+        });
+    }
+}
+
 // ─── following it ──────────────────────────────────────────────────────────────
 
 /// Looks at every role of every team that runs on another computer (the
@@ -1263,6 +1336,7 @@ pub async fn remove(state: &AppState, team: &Team, role: &str) {
 /// the team's view, and a result there not here yet taken.
 pub fn refresh_all(state: &AppState) {
     let at = now();
+    retry_removals(state, at);
     for team in state.teams.all() {
         for (role, slot) in &team.roles {
             let Some(r) = &slot.remote else {

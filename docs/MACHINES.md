@@ -1139,7 +1139,11 @@ another's lead — the team, whose lead, how its session stands, its
 results — with **Open its session**, **Stop** (the lead starts it again
 when it has work) and **Remove** (its session, worktree and record here; a
 role that works in a folder of this computer keeps that folder and its
-worktree, and its row says so).
+worktree, and its row says so). A team removed on its own computer takes
+its roles away here too — at once, or, when this computer could not be
+reached then, as soon as it can be (the other computer asks again for 30
+days). Until it has, a team that asks for that role's folder is told that
+the folder is in a team already, and that **Remove** here frees it.
 Turning Computers off here, revoking the lead's computer or taking back its
 **Run** stops them; so does a lead not heard from for 30 minutes while the
 session sits idle.

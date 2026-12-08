@@ -2445,7 +2445,8 @@ async fn a_role_in_place_needs_the_mode_the_grants_and_a_trusted_folder_of_its_o
     assert_eq!(v["error"]["code"], "folder_in_team", "{v}");
     assert_eq!(
         v["error"]["message"],
-        "This folder is in the app team of MAC-LEAD already: a folder is in one team at a time."
+        "This folder is in the app team of MAC-LEAD already: a folder is in one team at a time. \
+         If that team is gone, remove its role under Computers › Activity › Team roles."
     );
     // …nor another team of A's.
     let other = w.r.a_root.join("other");
@@ -2530,7 +2531,8 @@ async fn a_role_in_place_needs_the_mode_the_grants_and_a_trusted_folder_of_its_o
     assert_eq!(
         v["error"]["message"],
         format!(
-            "{} on WIN-BOX is in your app team already: a folder is in one team at a time.",
+            "{} on WIN-BOX is in your app team already: a folder is in one team at a time. If \
+             that team is gone, remove its role on WIN-BOX under Computers › Activity › Team roles.",
             s(&api)
         )
     );
@@ -2874,4 +2876,110 @@ async fn a_start_refused_there_goes_on_with_the_binding_it_made_known() {
         "B's folder is in no team"
     );
     assert!(there.api.join("README.md").is_file());
+}
+
+/// A team removed while the computer that runs one of its roles cannot be
+/// asked: the lead's computer keeps the removal and asks again, and that
+/// computer takes the role away once it can be — its folder, untouched, is
+/// free for a team again. (Nobody else would ask: the team is gone.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_removed_while_its_computer_is_away_is_taken_away_once_it_is_back() {
+    let w = world_with(true).await;
+    let there = folders_on_b(&w);
+    trust(&w.b, &[&there.api]);
+    w.save_template(in_place_template("cross-platform", false))
+        .await;
+    let folders = json!({ "api": { "path": s(&there.api), "machine": "WIN-BOX" } });
+    let (st, v) = w.start_team("cross-platform", folders.clone()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let team = v["id"].as_str().unwrap().to_string();
+    let task = w.task_for_windows(&team, "Windows build").await;
+    launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("started on B");
+    spawned(&w.b, 1).await;
+    let binding =
+        w.a.st
+            .teams
+            .get(&team)
+            .unwrap()
+            .slot("windows")
+            .remote
+            .unwrap()
+            .binding;
+    let kept = || w.a.st.machines.work.roles.removals.all();
+    let on_b = || w.b.st.machines.work.roles.all().len();
+
+    // ── B is away (Computers off there) when the team is removed ──
+    machines::set_enabled(&w.b.st, false);
+    let (st, v) = w.a.call("POST", &format!("/teams/{team}/stop"), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, _) = w.a.call("DELETE", &format!("/teams/{team}"), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while kept().is_empty() {
+        assert!(Instant::now() < deadline, "the removal was not kept");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let removal = kept();
+    assert_eq!(removal.len(), 1, "{removal:?}");
+    assert_eq!(removal[0].binding, binding);
+    assert_eq!(removal[0].machine, w.b.id());
+    assert_eq!(removal[0].team, team);
+    assert_eq!(removal[0].role, "windows");
+    // B still knows the role: its folder is in a team that is gone.
+    assert_eq!(on_b(), 1);
+    assert_eq!(roles::host::in_place_in(&w.b.st, &s(&there.api)).len(), 1);
+    assert!(w.a.st.devices.audit.recent(200).iter().any(|e| {
+        e.action == "team.remote.remove" && e.detail.as_ref().is_some_and(|d| d["there"] == false)
+    }));
+    // Asked again a minute later, while B is still away: kept on.
+    let minute = roles::removals::RETRY_MS;
+    let first = removal[0].at + minute;
+    roles::lead::retry_removals(&w.a.st, first - 1);
+    assert_eq!(kept()[0].tried_at, removal[0].at, "not before a minute");
+    roles::lead::retry_removals(&w.a.st, first);
+    assert_eq!(kept()[0].tried_at, first);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(on_b(), 1);
+
+    // ── B is back: the next try takes the role away there ──
+    machines::set_enabled(&w.b.st, true);
+    greet(&w.a, &w.b).await;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut at = first;
+    while on_b() > 0 || !kept().is_empty() {
+        assert!(Instant::now() < deadline, "B kept the role: {:?}", kept());
+        at += minute;
+        roles::lead::retry_removals(&w.a.st, at);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(w.a.st.devices.audit.recent(200).iter().any(|e| {
+        e.action == "team.remote.remove"
+            && e.detail
+                .as_ref()
+                .is_some_and(|d| d["later"] == true && d["binding"] == binding.as_str())
+    }));
+    assert!(w
+        .b
+        .st
+        .devices
+        .audit
+        .recent(200)
+        .iter()
+        .any(|e| e.action == "machine.role.remove"));
+    // Its folder was never touched, and is in no team: one starts in it.
+    assert_eq!(read(&there.api, "README.md"), "The API.\n");
+    assert!(roles::host::in_place_in(&w.b.st, &s(&there.api)).is_empty());
+    let (st, v) = w.start_team("cross-platform", folders).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let team = v["id"].as_str().unwrap().to_string();
+    let task = w.task_for_windows(&team, "Windows paths").await;
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("started on B again");
+    let spawn = spawned(&w.b, 2).await;
+    assert_eq!(spawn["session"], session.as_str());
+    assert_eq!(spawn["cwd"], s(&there.api));
+    assert_ne!(spawn["binding"], binding.as_str(), "a new team's binding");
 }
