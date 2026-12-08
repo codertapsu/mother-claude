@@ -193,7 +193,9 @@ export interface TaskResult {
 }
 
 /** What a role on another computer brought back for a task: the branch its
- * work became in the project here. */
+ * work became in the project here. A role that works in a folder of that
+ * computer (`inPlace`) brings nothing back: `folder`, `branch` and `tip` say
+ * where its work is there, as that computer read them. */
 export interface RemoteWork {
   machine: string;
   machineName: string;
@@ -202,9 +204,13 @@ export interface RemoteWork {
   commits: number;
   files: number;
   uncommitted: boolean;
-  /** Why the branch was not made or moved. */
+  /** Why the branch was not made or moved; in place, what to know of the
+   * folder there (nothing committed yet, no branch checked out, …). */
   note?: string;
   at: number;
+  /** Its work stays on that computer, in `folder`. */
+  inPlace?: boolean;
+  folder?: string;
 }
 
 export interface TeamTask {
@@ -238,14 +244,20 @@ export interface TeamTask {
 
 /** Where a role on another computer runs. */
 export interface RoleMachine {
-  /** What the role names (`DESKTOP-PC`, `os:windows`). */
+  /** What the role names (`DESKTOP-PC`, `os:windows`); empty for a role
+   * whose folder is on that computer. */
   spec: string;
-  /** The computer it runs on, once it started there. */
+  /** The computer it runs on, once it started there (a role in place: the
+   * computer its folder is on, from the start). */
   id?: string;
   name?: string;
   os?: string;
-  /** Its worktree there. */
+  /** Its worktree there; in place, the folder of that computer it works in
+   * (its own worktree in it once it started). */
   folder?: string;
+  /** It works in a folder of that computer itself, where its work stays:
+   * no copy of this computer's code, and no branch comes back. */
+  inPlace?: boolean;
   /** The branch its work became here, and why it did not move. */
   branch?: string;
   branchNote?: string;

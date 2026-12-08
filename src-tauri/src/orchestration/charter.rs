@@ -122,11 +122,12 @@ pub fn charter(team: &Team, role: &RoleDef) -> String {
 }
 
 /// [`charter`], for a role that runs on another computer (`place`: where).
-/// It works in a worktree of that computer's copy of the project; the lead,
-/// the board and the team's thread are on the team's computer, which
-/// `SendMessage` does not reach: it writes to the other roles with
-/// `team_send` when its computer carries team messages, and reports on the
-/// board otherwise.
+/// It works in a worktree of that computer's copy of the project — or, in
+/// place, in the folder of that computer the team names, where its work
+/// stays; the lead, the board and the team's thread are on the team's
+/// computer, which `SendMessage` does not reach: it writes to the other
+/// roles with `team_send` when its computer carries team messages, and
+/// reports on the board otherwise.
 pub fn charter_for(team: &Team, role: &RoleDef, place: Option<&Place>) -> String {
     Charter { team, role, place }.text()
 }
@@ -170,11 +171,32 @@ impl Charter<'_> {
         )
     }
 
-    /// Where it runs, on another computer.
+    /// Where it runs, on another computer: on the lead's code there, or in
+    /// place in a folder of that computer.
     fn place(&self) -> String {
         let Some(p) = self.place else {
             return String::new();
         };
+        if let Some(own) = &p.in_place {
+            let what = match own.worktree {
+                true => format!(
+                    "a git worktree of your own in {}, the folder of {} this team works in",
+                    own.folder, p.machine_name
+                ),
+                false => format!(
+                    "the folder of {} this team works in, as it is there",
+                    p.machine_name
+                ),
+            };
+            return format!(
+                "\nYou run on {machine}, in {folder}: {what}. Nothing is copied between the \
+                 computers: what you change, you change on {machine}. The lead and the task \
+                 board are on {lead}.\n",
+                machine = p.machine_name,
+                folder = p.folder,
+                lead = p.lead_machine,
+            );
+        }
         format!(
             "\nYou run on {machine}, in {folder}: a git worktree of {machine}'s copy of the \
              project, set to the lead's code. The lead, the other roles and the task board are \
@@ -242,9 +264,18 @@ impl Charter<'_> {
                 if r.lead {
                     notes.push("the lead".to_string());
                 }
-                // Where another role runs, as the team's computer sees it.
-                if let Some(spec) = r.machine_spec().filter(|_| self.place.is_none()) {
-                    notes.push(format!("on {}", computer_words(spec)));
+                // Where another role runs, as the team's computer sees it:
+                // the computer its folder is on, else the one it names.
+                let there = team
+                    .folder_of(r)
+                    .filter(|f| f.machine.is_some())
+                    .map(|f| f.machine_name.unwrap_or_else(|| "another computer".into()));
+                if self.place.is_none() {
+                    if let Some(name) = there {
+                        notes.push(format!("on {name}"));
+                    } else if let Some(spec) = r.machine_spec() {
+                        notes.push(format!("on {}", computer_words(spec)));
+                    }
                 }
                 format!("{} ({})", r.title, notes.join(", "))
             })
@@ -336,12 +367,24 @@ impl Charter<'_> {
     /// The team's folders (docs/TEAMS.md "Several folders"): where each one
     /// is and who works there, where the role works itself and which others
     /// its session may use. Nothing for a team whose template names no
-    /// folder besides the home folder, nor for a role on another computer
-    /// (these are this computer's paths).
+    /// folder besides the home folder. A role on another computer hears
+    /// only of the team's other folders there its session may use (the rest
+    /// are the lead's computer's paths); the lead, that a role whose folder
+    /// is on another computer keeps its work there.
     fn folders(&self) -> String {
         let (team, role) = (self.team, self.role);
         let t = &team.template;
-        if t.folders.is_empty() || self.place.is_some() {
+        if let Some(p) = self.place {
+            return match p.in_place.as_ref().map(|i| i.add_folders.as_slice()) {
+                Some(added) if !added.is_empty() => format!(
+                    "- Your session may also use {} (this team's other folders on {}).\n",
+                    added.join(", "),
+                    p.machine_name
+                ),
+                _ => String::new(),
+            };
+        }
+        if t.folders.is_empty() {
             return String::new();
         }
         let who = |slot: Option<&str>| -> String {
@@ -360,9 +403,12 @@ impl Charter<'_> {
         for slot in &t.folders {
             let roles = who(Some(&slot.id));
             places.push(match team.folders.get(&slot.id) {
-                Some(f) if f.machine.is_some() => {
-                    format!("{}, on another computer: {} ({roles})", slot.title, f.path)
-                }
+                Some(f) if f.machine.is_some() => format!(
+                    "{}, on {}: {} ({roles})",
+                    slot.title,
+                    f.machine_name.as_deref().unwrap_or("another computer"),
+                    f.path
+                ),
                 Some(f) => format!("{}: {} ({roles})", slot.title, f.path),
                 None => format!("{}: not set, so {roles} never starts", slot.title),
             });
@@ -371,6 +417,17 @@ impl Charter<'_> {
             "- This team works in several folders: {}.\n",
             places.join("; ")
         );
+        // What the lead must know of work it cannot look at here.
+        let elsewhere = t.roles.iter().any(|r| team.in_place_on(r).is_some());
+        if role.lead && elsewhere {
+            out.push_str(
+                "- A role whose folder is on another computer works in that folder itself: its \
+                 work stays on that computer, and no branch of it comes here. Its task_done \
+                 records the branch and the commit its folder was at (task_get shows them). To \
+                 have it merged or pushed there, write that role a task that says so, or ask \
+                 your user.\n",
+            );
+        }
         if let Some(f) = team.folder_of(role).filter(|f| f.slot.is_some()) {
             out.push_str(&format!(
                 "- You work in {}, not in the home folder.\n",
@@ -408,12 +465,35 @@ impl Charter<'_> {
     }
 
     /// Where its commits go: its worktree's branch here, the branch its work
-    /// becomes on the lead's computer when it runs on another one.
+    /// becomes on the lead's computer when it runs on another one — or, in
+    /// place there, nowhere: its work stays in its folder.
     fn code(&self) -> String {
         let (team, role) = (self.team, self.role);
         if let Some(p) = self.place {
             if role.read_only {
                 return String::new();
+            }
+            if let Some(own) = &p.in_place {
+                let commits = match own.worktree {
+                    true => format!(
+                        "You work in a git worktree of your own (branch worktree-{}). Commit \
+                         your work there",
+                        role.id
+                    ),
+                    false => format!(
+                        "You work in {} itself, on the branch that is checked out there. Commit \
+                         your work when your task says so",
+                        own.folder
+                    ),
+                };
+                return format!(
+                    "- {commits}; never push, and never merge, unless a task tells you to: the \
+                     lead decides how your work is integrated. It stays on {machine} — nothing \
+                     of it is brought to the lead's computer. When you finish a task with \
+                     task_done, Mother Claude tells the lead the branch and the commit your \
+                     folder is at, and whether something there is not committed.\n",
+                    machine = p.machine_name,
+                );
             }
             let branch = crate::machines::code::role_branch(&p.machine_name, &team.label, &role.id)
                 .map(|b| crate::machines::code::short_branch(&b).to_string())
@@ -605,6 +685,63 @@ mod tests {
             folder: r"D:\mc\machines\work\roles\rb_0123\shop".into(),
             lead_machine: "MacBook".into(),
             messages,
+            in_place: None,
+        }
+    }
+
+    /// Software delivery with the API's repository on another computer:
+    /// the backend works there in place, in a worktree of its own, and may
+    /// use the team's tools folder there; the scout works in the docs
+    /// folder there itself.
+    fn folders_elsewhere() -> Team {
+        let mut t = templates::builtins().remove(0);
+        let slot = |id: &str, title: &str| FolderSlot {
+            id: id.into(),
+            title: title.into(),
+            ..Default::default()
+        };
+        t.folders = vec![
+            slot("api", "The API"),
+            slot("tools", "Tools"),
+            slot("docs", "Docs"),
+        ];
+        for r in &mut t.roles {
+            match r.id.as_str() {
+                "backend" => {
+                    r.folder = Some("api".into());
+                    r.add_folders = vec!["tools".into(), "home".into()];
+                }
+                "scout" => r.folder = Some("docs".into()),
+                _ => {}
+            }
+        }
+        let mut team = team_of(t);
+        let there = |path: &str| TeamFolder {
+            path: path.into(),
+            machine: Some("m_desktop".into()),
+            machine_name: Some("DESKTOP-PC".into()),
+            ..Default::default()
+        };
+        team.folders
+            .insert("api".into(), there(r"D:\code\shop-api"));
+        team.folders.insert("tools".into(), there(r"D:\code\tools"));
+        team.folders.insert("docs".into(), there(r"D:\code\docs"));
+        team
+    }
+
+    /// Where a role of [`folders_elsewhere`] runs, as its computer said.
+    fn place_in(team: &Team, role: &str, folder: &str) -> Place {
+        let r = team.role(role).unwrap();
+        Place {
+            machine_name: "DESKTOP-PC".into(),
+            folder: folder.into(),
+            lead_machine: "MacBook".into(),
+            messages: true,
+            in_place: Some(crate::machines::work::roles::InPlace {
+                folder: team.folder_of(r).unwrap().path,
+                worktree: r.worktree,
+                add_folders: team.added_folders(r),
+            }),
         }
     }
 
@@ -809,6 +946,33 @@ mod tests {
                 charter(&several, several.role(id).unwrap()),
             );
         }
+        // A team with folders on another computer: the roles that work
+        // there in place, and what the lead is told about them.
+        let apart = folders_elsewhere();
+        pin(
+            "in-place.backend".into(),
+            charter_for(
+                &apart,
+                apart.role("backend").unwrap(),
+                Some(&place_in(
+                    &apart,
+                    "backend",
+                    r"D:\code\shop-api\.claude\worktrees\backend",
+                )),
+            ),
+        );
+        pin(
+            "in-place.scout".into(),
+            charter_for(
+                &apart,
+                apart.role("scout").unwrap(),
+                Some(&place_in(&apart, "scout", r"D:\code\docs")),
+            ),
+        );
+        pin(
+            "in-place.lead".into(),
+            charter(&apart, apart.role("lead").unwrap()),
+        );
         // No pinned file is left behind by a role that is gone.
         let mut on_disk: Vec<String> = std::fs::read_dir(fixtures())
             .unwrap()

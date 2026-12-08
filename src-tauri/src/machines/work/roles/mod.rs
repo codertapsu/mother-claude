@@ -9,6 +9,19 @@
 //! with its own `capacity::admit` and starts it as an owned session in a
 //! worktree of its own at the lead's code ([`host`]).
 //!
+//! **In place** ([`InPlace`], the capability [`IN_PLACE`]). A role whose
+//! folder is one the team names *on* a paired computer runs there in that
+//! folder itself, as a session started there would: nothing is copied, its
+//! work stays there (in its own worktree, Claude Code's `-w <role>`, when
+//! the role uses one), and neither its stop nor its removal touches the
+//! folder or the worktree. It edits a real folder of that computer, so it
+//! needs that computer's `control` grant besides `run` (saved grants are
+//! normalized — running needs driving, `Grants::normalized` — so whoever
+//! has `run` has it; the computer that runs the role checks both all the
+//! same), and the folder must be one Claude Code was trusted in there. That
+//! computer keeps such a role's record apart ([`RECORD_IN_PLACE`]), where a
+//! Mother Claude from before this mode never reads it.
+//!
 //! **The binding.** The lead mints one per role and computer when it first
 //! starts the role there: an opaque id (`rb_…`) and a secret. The computer
 //! that runs the role keeps both in its record of it; the lead keeps the id
@@ -19,7 +32,8 @@
 //! binding did not exist.
 //!
 //! **Who agrees.** The computer that runs it must have given the lead's its
-//! `run` grant (every route of [`host`] checks it, with Machines on there);
+//! `run` grant (every route of [`host`] checks it, with Machines on there),
+//! and its `control` grant for a role that works in place;
 //! a role that runs without permission prompts also needs its `dangerous`
 //! grant and the right of whoever started the team (`X-MC-Acting`). The
 //! board calls come the other way and need Machines on at the lead's and a
@@ -31,6 +45,9 @@
 //! `refs/heads/mother-claude/<computer>/<team>/<role>` — the task code's
 //! branch rules: never checked out, never merged, moved only forward — and
 //! the board's task records it ([`crate::orchestration::board::RemoteWork`]).
+//! A role that works in place brings nothing back: the task records where
+//! its work is there (the branch and its commit, as that computer read
+//! them).
 //!
 //! **Team messages** (docs/TEAMS.md "Team messages"). A computer that lists
 //! [`MESSAGES`] carries them for the roles it runs: what somebody wrote to
@@ -72,10 +89,23 @@ pub const CAPABILITY: &str = "teamRoles";
 /// sender against what the role's session runs in *now*, and its roles'
 /// `team_send` calls reach the lead's board.
 pub const MESSAGES: &str = "teamMessages";
+/// The capability a computer lists when it runs a team role *in place*: in
+/// a folder of its own the team names ([`InPlace`]), never a copy of the
+/// lead's code. The lead's computer asks only a computer that lists it (an
+/// older one would run the role on a copy of the lead's project instead).
+pub const IN_PLACE: &str = "teamRolesInPlace";
 /// The folder under `machines/work/` holding the roles' folders.
 pub const DIR: &str = "roles";
 /// A role's record in its folder (on the computer that runs it).
 pub const RECORD: &str = "role.json";
+/// The record of a role that works in place, under a name of its own on
+/// purpose. A Mother Claude from before such roles reads only [`RECORD`],
+/// and takes the `folder` a record names for a worktree it made: reset
+/// when the lead's code comes, deleted when the role is removed. Here that
+/// folder is a real one of this computer, so a build that would do that
+/// must never read the record (after a downgrade the role is simply not
+/// known, and its folder stays as it is).
+pub const RECORD_IN_PLACE: &str = "role-in-place.json";
 /// What arrives (the lead's code there; a result at the lead's). Its
 /// leading dot keeps it apart from the worktree, whose name never starts
 /// with one (`code::safe_name`).
@@ -309,6 +339,24 @@ pub fn unresolved_text(spec: &str, u: &Unresolved) -> String {
     }
 }
 
+/// Whether `spec` (a role's `machine`) names the paired computer `machine`:
+/// its name or id, or `os:` of the OS it runs. A role whose folder is on a
+/// computer runs there, so its `machine` may only say the same.
+pub fn spec_names(state: &AppState, spec: &str, machine: &str) -> bool {
+    let Some(parsed) = parse_spec(spec) else {
+        return true;
+    };
+    let all: Vec<Candidate> = candidates(state)
+        .into_iter()
+        .map(|c| Candidate {
+            online: true,
+            may_run: true,
+            ..c
+        })
+        .collect();
+    pick(&parsed, &all, Some(machine)).is_ok_and(|c| c.id == machine)
+}
+
 /// The paired computers, as [`pick`] reads them.
 pub fn candidates(state: &AppState) -> Vec<Candidate> {
     let peers = state.machines.store_read(|f| f.peers.clone());
@@ -337,6 +385,25 @@ pub fn carries_messages(state: &AppState, machine: &str) -> bool {
     state.machines.store_read(|f| {
         f.peer(machine)
             .is_some_and(|p| p.capabilities.iter().any(|c| c == MESSAGES))
+    })
+}
+
+/// What a team is told when the computer one of its folders is on does not
+/// run team roles in place yet.
+pub fn in_place_update(name: &str) -> String {
+    format!(
+        "Update Mother Claude on {name}: it does not run a team's role in a folder of its own yet."
+    )
+}
+
+/// Whether the paired computer `machine` runs team roles in place: its
+/// hello listed [`IN_PLACE`]. Never assumed (a computer that said nothing
+/// does not): an older Mother Claude would run the role on a copy of the
+/// lead's code instead.
+pub fn carries_in_place(state: &AppState, machine: &str) -> bool {
+    state.machines.store_read(|f| {
+        f.peer(machine)
+            .is_some_and(|p| p.capabilities.iter().any(|c| c == IN_PLACE))
     })
 }
 
@@ -388,6 +455,55 @@ pub enum HostState {
     Error,
 }
 
+/// A role that works in place (docs/TEAMS.md "A role on another
+/// computer"): in a folder of the computer that runs it, which the team
+/// names — never a copy of the lead's code.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct InPlace {
+    /// The folder there (absolute, as that computer writes it).
+    pub folder: String,
+    /// The role works in a worktree of its own there: Claude Code's
+    /// `-w <role>`, `<folder>/.claude/worktrees/<role>`.
+    pub worktree: bool,
+    /// The team's other folders on that computer its session may use
+    /// (`--add-dir`), absolute.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub add_folders: Vec<String>,
+}
+
+impl InPlace {
+    /// Where the role's files are there: its worktree when it uses one,
+    /// else the folder (what its globs are relative to).
+    pub fn base(&self, role: &str) -> String {
+        if self.worktree {
+            crate::orchestration::teams::worktree_dir(&self.folder, role)
+        } else {
+            self.folder.clone()
+        }
+    }
+}
+
+/// Where a role's work is on the computer that runs it in place, read
+/// there when it finishes a task (`task_done`): nothing travels, the task
+/// records it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorkThere {
+    /// The folder its work is in (its worktree, else the folder).
+    pub folder: String,
+    /// The branch checked out there (`refs/heads/…`), none when detached.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Its commit, none on an unborn branch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// Files it left uncommitted there.
+    pub changed: u32,
+    /// The folder is no git repository: nothing more can be said.
+    pub no_git: bool,
+}
+
 /// What the lead starts a role session with (everything but the account's
 /// environment and the folder, which this computer decides).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -417,7 +533,8 @@ pub struct RoleSpec {
     pub priority: u8,
 }
 
-/// A role this computer runs for another one, as it keeps it (`role.json`).
+/// A role this computer runs for another one, as it keeps it (`role.json`;
+/// one that works in place: `role-in-place.json`, [`RECORD_IN_PLACE`]).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostedRecord {
@@ -436,11 +553,17 @@ pub struct HostedRecord {
     pub project: String,
     #[serde(default)]
     pub project_name: String,
-    /// This computer's checkout of it, and the role's worktree of that.
+    /// This computer's checkout of it, and the role's worktree of that. In
+    /// place: the team's folder here, and where the role's files are in it
+    /// (its own worktree there, else the folder itself).
     #[serde(default)]
     pub checkout: String,
     #[serde(default)]
     pub folder: String,
+    /// It works in place: in a folder of this computer the team names,
+    /// never removed by Mother Claude.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_place: Option<InPlace>,
     /// Its session now, and the earlier ones.
     #[serde(default)]
     pub session: Option<String>,
@@ -706,7 +829,9 @@ impl Roles {
             return;
         }
         crate::claude::transfer::private_dir(&dir);
-        if let Err(e) = crate::persist::write_json_private(&dir.join(RECORD), &h.record()) {
+        let record = h.record();
+        if let Err(e) = crate::persist::write_json_private(&dir.join(record_file(&record)), &record)
+        {
             tracing::warn!(binding = %h.binding, error = %e, "a role's record could not be saved");
         }
     }
@@ -751,6 +876,29 @@ impl Roles {
     }
 }
 
+/// The file a role's record is kept in: [`RECORD_IN_PLACE`] for a role
+/// that works in place, which no older build reads.
+fn record_file(r: &HostedRecord) -> &'static str {
+    match r.in_place {
+        Some(_) => RECORD_IN_PLACE,
+        None => RECORD,
+    }
+}
+
+/// A binding's record as it is on disk: a role on the lead's code
+/// ([`RECORD`]; whatever says *in place* in that file is not believed, so
+/// such a record is never one whose folder is anybody's but ours), or one
+/// in place ([`RECORD_IN_PLACE`], which must say where).
+fn read_record(dir: &Path, binding: &str) -> Option<HostedRecord> {
+    let ours: Option<HostedRecord> = crate::persist::read_json(&dir.join(RECORD));
+    if let Some(mut r) = ours.filter(|r| r.binding == binding) {
+        r.in_place = None;
+        return Some(r);
+    }
+    let there: Option<HostedRecord> = crate::persist::read_json(&dir.join(RECORD_IN_PLACE));
+    there.filter(|r| r.binding == binding && r.in_place.is_some())
+}
+
 fn load_records(dir: &Path) -> Vec<HostedRecord> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -762,8 +910,7 @@ fn load_records(dir: &Path) -> Vec<HostedRecord> {
         if !is_binding_id(&name) {
             continue;
         }
-        let record: Option<HostedRecord> = crate::persist::read_json(&e.path().join(RECORD));
-        let Some(mut r) = record.filter(|r| r.binding == name) else {
+        let Some(mut r) = read_record(&e.path(), &name) else {
             // The lead's own transfers, or what is left of a removal.
             continue;
         };
@@ -774,7 +921,7 @@ fn load_records(dir: &Path) -> Vec<HostedRecord> {
             // Its session ended with the app: the lead starts it again.
             r.state = HostState::Stopped;
             r.stopped_at = Some(now);
-            let _ = crate::persist::write_json_private(&e.path().join(RECORD), &r);
+            let _ = crate::persist::write_json_private(&e.path().join(record_file(&r)), &r);
         }
         out.push(r);
     }
@@ -805,6 +952,7 @@ pub fn audit(state: &AppState, action: &str, r: &HostedRecord) {
             "permissionMode": r.permission_mode,
             "dangerous": r.dangerous,
             "results": r.results,
+            "inPlace": r.in_place.is_some(),
         })),
         ..AuditEntry::now()
     });
@@ -827,7 +975,8 @@ pub fn liveness(state: &AppState, r: &HostedRecord) -> (bool, bool) {
 }
 
 /// The guard's rule for a role session this computer runs for another one:
-/// the role's globs relative to its worktree here. The lead is on the other
+/// the role's globs relative to its worktree here (in place: to its own
+/// worktree in the team's folder, else to that folder). The lead is on the other
 /// computer: the reason points to it only when that computer carries team
 /// messages (`team_send` reaches it then).
 pub fn guard_rule(state: &AppState, session: &str) -> Option<Rule> {
@@ -925,6 +1074,74 @@ mod tests {
             online,
             may_run,
         }
+    }
+
+    /// A role's record as the store first keeps it.
+    fn record(binding: &str, in_place: Option<InPlace>) -> HostedRecord {
+        let mut r: HostedRecord = serde_json::from_value(serde_json::json!({
+            "binding": binding,
+            "lead": "a-machine",
+            "team": "tm_0123456789ab",
+            "role": "windows",
+            "project": "/Users/me/app",
+            "checkout": "/work/api",
+            "folder": "/work/api",
+            "state": "running",
+            "secret": "s",
+        }))
+        .expect("a record");
+        r.in_place = in_place;
+        r
+    }
+
+    #[test]
+    fn a_role_in_place_is_kept_where_no_older_build_reads_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roles = Roles::load(Some(tmp.path()));
+        let (here, there) = ("rb_00000000000000aa", "rb_00000000000000bb");
+        let place = InPlace {
+            folder: "/work/api".into(),
+            worktree: true,
+            add_folders: vec!["/work/tools".into()],
+        };
+        for r in [record(here, None), record(there, Some(place.clone()))] {
+            let h = roles.insert(r).expect("new");
+            roles.save(&h);
+        }
+        let dir = |b: &str| roles.dir_of(b).unwrap();
+        // A role on the lead's code: the record every build reads.
+        assert!(dir(here).join(RECORD).is_file());
+        assert!(!dir(here).join(RECORD_IN_PLACE).exists());
+        // One in place: only its own file. A build from before such roles
+        // reads `role.json` alone and so never learns of a folder it would
+        // take for a worktree of its own to reset or delete.
+        assert!(dir(there).join(RECORD_IN_PLACE).is_file());
+        assert!(
+            !dir(there).join(RECORD).exists(),
+            "nothing for an older build"
+        );
+        // Both come back, their sessions' end noted where they are kept.
+        let again = Roles::load(Some(tmp.path()));
+        let back = again.get(there).expect("kept").record();
+        assert_eq!(back.in_place, Some(place.clone()));
+        assert_eq!(back.state, HostState::Stopped);
+        assert!(!dir(there).join(RECORD).exists());
+        assert_eq!(again.get(here).expect("kept").record().in_place, None);
+        // `role.json` is never believed to be in place, and the other file
+        // only when it says where.
+        std::fs::write(
+            dir(here).join(RECORD),
+            serde_json::to_vec(&record(here, Some(place))).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            dir(there).join(RECORD_IN_PLACE),
+            serde_json::to_vec(&record(there, None)).unwrap(),
+        )
+        .unwrap();
+        let odd = Roles::load(Some(tmp.path()));
+        assert_eq!(odd.get(here).expect("kept").record().in_place, None);
+        assert!(odd.get(there).is_none());
     }
 
     #[test]

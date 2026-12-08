@@ -83,6 +83,21 @@ pub fn running_peer(state: &AppState, ctx: &ClientContext) -> ApiResult<String> 
     Ok(machine)
 }
 
+/// The asking computer also holds this one's `control` grant for the
+/// request's path: what a team role that works *in place* needs besides
+/// `run` — it edits a real folder of this computer, as a session started
+/// here does, where `run` alone means work in a copy of its own. Grants are
+/// saved normalized (running needs driving), so this holds for whoever has
+/// `run`; it is checked for itself all the same, in case a file says
+/// otherwise.
+pub(crate) fn check_control(state: &AppState, ctx: &ClientContext) -> ApiResult<()> {
+    let (machine, lan) = peer_of(ctx)?;
+    if !state.machines.allows(&machine, Grant::Control, lan) {
+        return Err(grant_missing(state, Grant::Control));
+    }
+    Ok(())
+}
+
 /// The run `id` `from` asked for (`404 run_unknown` otherwise, as if there
 /// were none).
 fn run_of(state: &AppState, id: &str, from: &str) -> ApiResult<Arc<Run>> {

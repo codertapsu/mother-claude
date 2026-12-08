@@ -141,19 +141,29 @@ pub struct TaskReport {
 
 /// What a role on another computer brought back when it finished the task
 /// (docs/TEAMS.md "A role on another computer"): the branch its work
-/// became in the project here.
+/// became in the project here. A role that works **in place** there brings
+/// nothing back: `in_place`, the `folder` its work is in, and the branch
+/// and commit that folder was at — on that computer, never names here.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RemoteWork {
     /// The computer the role ran on (its id) and its name.
     pub machine: String,
     pub machine_name: String,
-    /// `mother-claude/<computer>/<team>/<role>`, once its work is here.
+    /// `mother-claude/<computer>/<team>/<role>`, once its work is here. In
+    /// place: the branch checked out in its folder there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
-    /// The commit the branch got for this task.
+    /// The commit the branch got for this task. In place: the commit its
+    /// folder there was at.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tip: Option<String>,
+    /// Its work stays in a folder of that computer (`folder`): no branch
+    /// here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_place: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// What it changed since the code the role got: its commits, the files,
     /// and whether some of it was left uncommitted.
     pub commits: u32,
@@ -711,15 +721,22 @@ impl Board {
 
     /// Record what a role on another computer brought back for a task (its
     /// work as a branch here): the task's result names the branch once it
-    /// is here. The task as it is now, `None` when there is no such task.
+    /// is here. A role in place brought nothing: the task records where its
+    /// work stands there, and its result names no branch (a branch of that
+    /// computer is none here). The task as it is now, `None` when there is
+    /// no such task.
     pub fn set_remote(&mut self, id: u64, work: RemoteWork, now: i64) -> Option<Task> {
         let task = self.get_mut(id).ok()?;
         let detail = match (&work.branch, &work.note) {
+            (Some(b), _) if work.in_place => {
+                format!("{b} on {}, where it stays", work.machine_name)
+            }
             (Some(b), _) => format!("{b} from {}", work.machine_name),
             (None, Some(n)) => n.chars().take(200).collect(),
+            (None, None) if work.in_place => format!("on {}, where it stays", work.machine_name),
             (None, None) => format!("from {}", work.machine_name),
         };
-        if let (Some(b), Some(r)) = (&work.branch, task.result.as_mut()) {
+        if let (Some(b), Some(r), false) = (&work.branch, task.result.as_mut(), work.in_place) {
             r.branch = Some(b.clone());
         }
         if task.remote.as_ref() != Some(&work) {

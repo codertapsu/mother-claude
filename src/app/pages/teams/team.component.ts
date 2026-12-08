@@ -114,6 +114,11 @@ import { TaskSheetComponent } from './task-sheet.component';
                     <span class="badge warn">{{ 'can’t be reached' | t }}</span>
                   }
                 </div>
+                @if (r.machine.inPlace && r.machine.folder) {
+                  <div class="mono small faint wrap">
+                    {{ 'works in {folder} there' | t: { folder: r.machine.folder } }}
+                  </div>
+                }
                 @if (r.machine.branch) {
                   <div class="mono small faint wrap">
                     {{ 'its work: {branch}' | t: { branch: r.machine.branch } }}

@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | `GET /api/machines/roles` | Authed | `{roles: [...]}`: the team roles this computer runs for other computers' leads |
 //! | `POST /api/machines/roles/{binding}/stop` | Authed | stops one's session here (its lead starts it again when it has work) |
-//! | `DELETE /api/machines/roles/{binding}` | ManageData | removes one here: its session, its worktree, its record (its lead mints a new binding at its next start) |
+//! | `DELETE /api/machines/roles/{binding}` | ManageData | removes one here: its session, its worktree, its record (its lead mints a new binding at its next start); one that works in place keeps its folder and its worktree |
 //!
 //! The other computers (merged into the peer router):
 //!
@@ -17,7 +17,9 @@
 //!   {name}?offset=`, `POST …/{binding}/start`, `GET …/{binding}?landed=`,
 //!   `POST …/{binding}/message`, `POST …/{binding}/stop`, `DELETE
 //!   …/{binding}`, `GET …/{binding}/result`, `GET …/{binding}/result/files/
-//!   {name}?seq=&offset=`;
+//!   {name}?seq=&offset=`. A role that works in place (`inPlace` on
+//!   prepare, the code-less `POST /peer/teams/roles` and start) also needs
+//!   this computer's `control` grant on each of the three;
 //! * the computer that runs a role, on its lead's: `POST /peer/teams/board`
 //!   (a team tool its role session called) and `POST /peer/teams/roles/wake`
 //!   (a message for its stopped session there, which the lead's launcher
@@ -144,7 +146,7 @@ async fn peer_prepare(
     Body(b): Body<host::PrepareBody>,
 ) -> ApiResult<Json<Value>> {
     let from = running_peer(&state, &ctx)?;
-    host::prepare(&state, &from, b).await.map(Json)
+    host::prepare(&state, &ctx, &from, b).await.map(Json)
 }
 
 async fn peer_begin(

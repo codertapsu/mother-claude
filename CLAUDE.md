@@ -130,14 +130,15 @@ a rotating key and an undocumented protocol).
 being built next and where it stands: [docs/PLAN-TEAMS.md](docs/PLAN-TEAMS.md).)
 A team is a workflow template applied to a project (its **home folder**: the
 lead works there, and the board, the label and the outcome ids are keyed by
-it), the other folders the template names (`Template.folders`, bound to
-folders of this computer in `Team.folders`), an account and per-role
+it), the other folders the template names (`Template.folders`, bound in
+`Team.folders` to folders of this computer or — `TeamFolder::machine` — of a
+paired one), an account and per-role
 overrides: a lead writes task packets on the home project's board, role
 sessions do them, each in its role's folder (`Team::folder_of`; the
 scheduler counts it there, `Team::project_of`). A folder is in one team at a
-time and a team's folders never overlap (`409 folder_in_team`, `422
-folder_overlap`); a role whose optional folder was left out never starts and
-gets no task.
+time and a team's folders on one computer never overlap (`409
+folder_in_team`, `422 folder_overlap`); a role whose optional folder was
+left out never starts and gets no task.
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and
@@ -184,7 +185,27 @@ team tools reach the lead's board only through the binding the lead minted
 (`check_binding`: id, computer, team, role, secret, current session); it
 counts where it runs (`RunningWorker::for_machine`), never twice; its
 `task_done` brings its work back as `mother-claude/<computer>/<team>/
-<role>`, forward only, which the task records (`Task::remote`). **Team
+<role>`, forward only, which the task records (`Task::remote`). **A role
+whose folder is on a paired computer works there in place**
+(`roles::InPlace`; the capability `teamRolesInPlace`, listed — never
+`versions::may_have` — when the team starts and at each start, else `409
+update_needed`): an owned session of that computer in the folder itself,
+`-w <role>` when the role uses a worktree (Claude Code's own) and the
+team's other folders there as `--add-dir`; no code travels either way, and
+its `task_done` only tells the board where its work stands there
+(`RemoteWork::in_place`: folder, branch, commit, uncommitted — never
+`result.branch`, never a ref here). That computer decides at prepare, begin
+and start (`host::check_place`): its `run` **and** `control` grants for the
+lead's computer (saved grants are normalized — running needs driving — and
+it checks both all the same), the folder as a session start by somebody not
+at its desktop finds it (`owned::launch_cwd`: there, and trusted there), a
+repository's top for a worktree role, in no team of its own and no other
+team's role (`409 folder_in_team`, both ways: `host::in_place_in`).
+Stopping and removing such a role never touch the folder or the worktree,
+and no git of ours runs in it but the read at `task_done`. Its record there
+is `role-in-place.json` (`RECORD_IN_PLACE`), never `role.json`, the only one
+a Mother Claude from before this mode reads: that one would take the folder
+such a record names for a worktree of its own, to reset and to delete. **Team
 messages cross on the same link** (the capability `teamMessages`,
 `roles::MESSAGES`), the thread staying on the lead's computer: that role's
 `team_send` is one of its board calls (the binding), its right the team's
@@ -939,7 +960,10 @@ developed on `main`, as the rest of the app is. Invariants:
   and **team roles** (`work::roles`, decision 9) all need the target's
   `run` grant for the asking computer (`work::target::running_peer`, the
   request's path) and Machines on there. A role there is an owned session
-  in `machines/work/roles/<binding>/<project>`, started, stopped and resumed
+  in `machines/work/roles/<binding>/<project>` — or, in place, in a folder
+  of that computer its team names (`control` too; the folder, its worktree
+  and its git are never ours to reset or remove: "Teams of sessions") —
+  started, stopped and resumed
   only by its lead's launcher (or stopped there by hand, by Machines off,
   revocation, taking back `run`, or its lead not heard from for 30 min
   while idle); its board calls (`POST /peer/teams/board`) are accepted only

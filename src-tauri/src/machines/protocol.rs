@@ -35,6 +35,7 @@ pub const CAPABILITIES: &[&str] = &[
     super::work::tasks::CAPABILITY,
     super::work::roles::CAPABILITY,
     super::work::roles::MESSAGES,
+    super::work::roles::IN_PLACE,
     SYNC,
     INTRODUCTIONS,
     REVOKE_EVERYWHERE,

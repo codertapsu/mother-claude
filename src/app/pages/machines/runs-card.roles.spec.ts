@@ -118,4 +118,28 @@ describe('RunsCardComponent: team roles run for another computer', () => {
     expect(stopped).toBe(true);
     expect(backend.calls).toContain('POST /machines/roles/rb_0123456789abcdef/stop');
   });
+
+  it('says of a role that works in a folder of this computer that removing it leaves the folder', async () => {
+    asDesktop({ hostOs: 'windows' });
+    const folder = 'D:\\dev\\api\\.claude\\worktrees\\windows';
+    const el = await render([
+      hosted({ results: 0 }),
+      hosted({
+        binding: 'rb_fedcba9876543210',
+        checkout: 'D:\\dev\\api',
+        folder,
+        results: 0,
+        inPlace: { folder: 'D:\\dev\\api', worktree: true },
+      }),
+    ]);
+    const card = el.querySelector('mc-machines-roles')!;
+    expect(text(card)).toContain('or in a folder of this computer their team names');
+    const rows = [...card.querySelectorAll('li')];
+    // One on the lead's code: its worktree is Mother Claude's, removed with it.
+    expect(text(rows[0])).not.toContain('works in this folder itself');
+    expect(text(rows[1])).toContain(folder);
+    expect(text(rows[1])).toContain(
+      'works in this folder itself: removing the role leaves it as it is',
+    );
+  });
 });

@@ -350,10 +350,14 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     let who = actor(&m);
     let review = m.team.template.reviews();
     // A role on another computer: the branch is the one its work became
-    // here, never a name from there.
+    // here, never a name from there (in place none came: its work stays in
+    // its folder on that computer, which the task records).
     let work = m.remote.as_ref().and_then(|r| r.work.clone());
     let branch = match &m.remote {
-        Some(_) => work.as_ref().and_then(|w| w.branch.clone()),
+        Some(_) => work
+            .as_ref()
+            .filter(|w| !w.in_place)
+            .and_then(|w| w.branch.clone()),
         None => a.branch,
     };
     let report = TaskReport {
@@ -387,6 +391,7 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     let mut out = json!({ "task": task, "next": next });
     if let Some(w) = &task.remote {
         out["yourWork"] = json!(match (&w.branch, &w.note) {
+            _ if w.in_place => stays_there(w),
             (Some(b), _) => format!(
                 "Your work is the branch {b} on the lead's computer now (it is never checked \
                  out or merged there: the lead reviews it). Keep working in your worktree; a \
@@ -397,6 +402,30 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         });
     }
     Ok(ToolOutput::json(out))
+}
+
+/// What a role that works in place is told of its finished work: it stays
+/// where it is, and what the lead was told of it.
+fn stays_there(w: &super::board::RemoteWork) -> String {
+    let at = match (&w.branch, &w.tip) {
+        (Some(b), Some(c)) => format!(
+            " The lead was told it is on the branch {b}, at commit {}.",
+            &c[..12.min(c.len())]
+        ),
+        (None, Some(c)) => format!(
+            " The lead was told it is at commit {}, with no branch checked out.",
+            &c[..12.min(c.len())]
+        ),
+        (_, None) => " The lead was told there is no commit to name in it.".to_string(),
+    };
+    let loose = match w.uncommitted {
+        true => " Part of it is not committed, which the lead was told too.",
+        false => "",
+    };
+    format!(
+        "Your work stays in {} on this computer: nothing is copied to the lead's computer.{at}{loose}",
+        w.folder.as_deref().unwrap_or("your folder"),
+    )
 }
 
 async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOutput, ToolError> {

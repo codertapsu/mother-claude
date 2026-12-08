@@ -13,9 +13,10 @@ the scheduler's (`orchestration/{router,capacity,metrics}.rs`); the teams
 side calls `router::choose`, `capacity::admit` and `metrics::record_outcome`
 and nothing else of it.
 
-What comes next (several folders per team, roles in place on another
-computer, team messages, goals, review stages, the gate, managing a running
-team) is planned in [PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
+What comes next (the screens for a team's folders, a session you run
+taking a role, an account per role, a team on a new project; then goals,
+review stages, the gate, managing a running team) is planned in
+[PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
 
 Everything marked **verified** was checked against Claude Code 2.1.319 on
 2026-11-06 (the spike, at the end of this document).
@@ -25,7 +26,7 @@ Everything marked **verified** was checked against Claude Code 2.1.319 on
 | | What it is | Where it lives |
 |---|---|---|
 | Template | Roles and how their work comes together; data, not code | `<app data dir>/workflows/<id>.json` (0600), plus five built-ins |
-| Team | A template applied to a project folder, an account and per-role overrides; one per project | `<app data dir>/teams.json` (0600) |
+| Team | A template applied to a project folder (its **home folder**), the other folders the template names (*Several folders*), an account and per-role overrides; a folder is in one team at a time | `<app data dir>/teams.json` (0600) |
 | Role | A template's role: charter, model, effort, permission mode, worktree, path globs, read-only, budget, autostart | inside the team (a snapshot of the template as started) |
 | Role session | The role's Claude Code session: an **owned** one Mother Claude launched, or a **foreign** live session that took the role | the usual session store; named `<project>/<role>` |
 | Board | The project's tasks: packets, claims, progress, results, history | `<app data dir>/boards/<hash of the folder>.json` (0600) |
@@ -75,7 +76,10 @@ project, `--add-dir`), `tools` (the role's agent definition's tools when
 another session runs it as a subagent), `classes` (task classes it usually
 takes), `machine` (the computer it runs on: a paired computer's name or id,
 or `os:windows` / `os:macos` / `os:linux`; see *A role on another computer*;
-never the lead's). `integration`: `branch`, `mergeBy` (a role), `gate` (the
+never the lead's), `folder` and `addFolders` (the folder of the team it
+works in, and the others its session may use; see *Several folders*; never
+`folder` on the lead). `folders`: the folders the team works in besides the
+one it is started on. `integration`: `branch`, `mergeBy` (a role), `gate` (the
 command the lead runs before merging), `review` (a worker's finished task
 waits for the lead; default on). `idleStopMinutes`: 0 never stops an idle
 role.
@@ -137,6 +141,56 @@ available (a token account's token on this machine), and the dangerous right
 when a role would run without permission prompts. One team per project; a
 stopped team is resumed, not started again.
 
+## Several folders
+
+A team works in its **home folder** — the project it is started on: the
+lead works there, and the board, the team's label and the outcome records
+are keyed by it — and in the other folders its template names:
+
+```json
+"folders": [
+  {"id": "api", "title": "The API", "description": "The service the app talks to"},
+  {"id": "docs", "title": "Documentation", "optional": true}
+],
+"roles": [
+  {"id": "lead", "title": "Lead", "lead": true, "addFolders": ["api", "docs"]},
+  {"id": "backend", "title": "Backend", "folder": "api", "worktree": true,
+   "paths": ["src/**"], "addFolders": ["home"]}
+]
+```
+
+* **A template names at most 8 folders**: `id` (lower case, digits, `-`;
+  never `home`, which is the home folder), `title`, `description` (one
+  line: what belongs there) and `optional`. A role works in the folder its
+  `folder` names — in the home folder without one, as the lead always does
+  — and may be given others to use (`addFolders`, `home` among them: each
+  becomes an `--add-dir`). Its path globs, its worktree
+  (`<folder>/.claude/worktrees/<role>`) and its session's place are that
+  folder's (`Team::folder_of`), and the scheduler counts it there: caps and
+  budgets per project are per folder.
+* **Whoever starts the team says where each folder is**: `folders` on
+  `POST /api/teams`, `{"api": {"path": "/Users/me/api"}}` — on this
+  computer, or with `"machine"` (a paired computer's name or id) on that
+  one: *A role in a folder of another computer*. An optional folder may be
+  left out: the roles that work in it never start and get no task, and the
+  other roles' `addFolders` simply lack it.
+* **Checked when the team starts**: each binding names a folder of the
+  template (`422 folder_unknown`) and every folder that is not optional has
+  one (`422 folder_missing`); a folder on this computer is one a session
+  may start in (`422 invalid_cwd`; trusted for a caller other than the
+  desktop, `403 untrusted_cwd`) and a git repository when a role with a
+  worktree works in it (`422 not_a_git_repository`); no folder equals,
+  holds or sits inside the home folder or another one on its computer
+  (`422 folder_overlap`); and none is another team's (`409
+  folder_in_team`). **A folder is in one team at a time**: the capacity
+  queue and the `worktree-<role>` branches are per folder.
+* **The charters say it**: each role is told the folder it works in and
+  the ones it may use, the lead the whole list with who works where and on
+  which computer.
+
+The start sheet does not offer folders yet ([PLAN-TEAMS.md](PLAN-TEAMS.md),
+Milestone 1): until it does, such a team is started through the API.
+
 ## How a team runs
 
 The launcher's loop (`orchestration::launcher::tick`, every 3 s and on every
@@ -167,7 +221,7 @@ the team's block of `SpawnOptions` and argv:
 | `--agents <app data dir>/teams/<team>/agents.json` | the team's roles as agent definitions (0600), usable as subagents |
 | `--append-system-prompt <charter>` | the role's charter and how the team works. Not `--agent`: it **replaces** Claude Code's whole system prompt (verified) |
 | `--settings {"crossSessionInbound":"accept"}` | and nothing else: the session takes other sessions' messages unattended |
-| `--add-dir <project>/<dir>` | the role's `addDirs` |
+| `--add-dir <folder>/<dir>`, `--add-dir <another folder>` | the role's `addDirs` (in its own folder), and the team's other folders it may use (`addFolders`, *Several folders*) |
 | `-w <role>` | a worktree role, when its worktree does not exist yet (then it runs in it) |
 | `--max-budget-usd <n>` | only when the account pays per token (the scheduler decides, with your billing setting on Teams › Capacity): the role's `budgetUsd`, else the cap for role sessions on Teams › Capacity ($5 unless you changed or switched it off) |
 | `--fallback-model <a,b>` | the routing policy's fallbacks for the chosen model's family (by default Opus → Sonnet, Fable → Opus), tried when the model is overloaded or unavailable; never the model it runs on (Claude Code refuses that) |
@@ -407,7 +461,10 @@ launcher stay on the computer that started it.
   (`machines::work::roles::lead::start`): the computer resolved (Machines
   on here, that computer online, its **Run** permission for this one), a
   **binding** minted the first time — an id and a secret; that computer
-  keeps the secret, this one its SHA-256 — the project's code snapshotted
+  keeps the secret, this one its SHA-256, saved before that computer hears
+  of it (a start that fails or waits there, or whose answer never arrives,
+  goes on with the same binding: one role there however often it is tried)
+  — the project's code snapshotted
   (commits, staged, unstaged and untracked files; part 2's transfer) and
   sent when that computer will take it, then that computer **admits it with
   its own `capacity::admit`** (every role session it runs, its own memory,
@@ -518,6 +575,83 @@ roles**: *Stop* (its lead starts it again when it has work) and *Remove*
 (its session, worktree and record; the lead's next start makes a new
 binding). Removing the team removes them there too.
 
+### A role in a folder of another computer
+
+A team's folder may be **on a paired computer** (*Several folders*:
+`"api": {"path": "D:\\dev\\api", "machine": "DESKTOP-PC"}`). A role
+whose own folder is there works there **in place**: its session is an owned
+session of that computer *in that folder*, as one you start there yourself,
+instead of on a copy of this computer's code. It is for a folder that lives
+on the other computer (the Windows service only the desktop PC has checked
+out). For the same project on both computers, name the computer on the role
+instead (above), and its work comes back as a branch.
+
+| | On this computer's code (`machine` on the role) | In place (the role's folder is on that computer) |
+|---|---|---|
+| Where it works | a worktree in that computer's data folder, at a snapshot of this computer's code | the folder itself; with `worktree`, its own worktree in it (Claude Code's `-w <role>`: `<folder>/.claude/worktrees/<role>`) |
+| What travels | this computer's code there, its work back | nothing |
+| Its finished work | the branch `mother-claude/<computer>/<team>/<role>` here | stays there: the task records the folder, the branch and the commit |
+| That computer's permissions for this one | *Run* | *Run* and *Drive* |
+| Removing the role or the team | removes its worktree there | removes nothing there but what Mother Claude kept of it |
+
+* **The folder** is written as that computer writes paths (a full path,
+  no `.` or `..`: `422 invalid_cwd` otherwise) and is that computer's to
+  judge — this one never looks at it. That computer checks it at every
+  start of the role, as it checks a session somebody starts there from a
+  phone: the folder exists and **Claude Code was trusted in it there**
+  (open it once in Claude Code on that computer), it is a git repository —
+  its top folder — when the role uses a worktree, and no team of that
+  computer and no other team's role works in it (`409 folder_in_team`; the
+  other way too: a team there is not started on a folder another
+  computer's team works in). What it refuses is the role's last error on
+  the team page, in words that name the folder and the computer, tried
+  again a minute later.
+* **Which computer** is the folder's. The role's own `machine` is left out
+  or names that same computer (`422 machine_mismatch` otherwise). The lead
+  never works in a folder of another computer, and a session of this
+  computer cannot take such a role (`409 role_elsewhere`).
+* **That computer must know the mode** (`teamRolesInPlace` among what it
+  says it can do), and this is never assumed: an older Mother Claude there
+  would run the role on a copy of this computer's code instead. So the
+  team does not start (`409 update_needed`: *Update Mother Claude on
+  DESKTOP-PC: it does not run a team's role in a folder of its own yet*),
+  and a role does not start should that computer go back to an older one.
+* **Permissions.** It needs that computer's *Run* permission for this one
+  and its *Drive* permission: a session in a real folder of that computer
+  is what *Drive* allows, where *Run* alone meant work in a copy. (Computers
+  only ever gives *Run* together with *Drive*; that computer checks both
+  all the same.) A role without permission prompts needs *Dangerous* too,
+  as everywhere. Taking *Run* back there stops the role's session, as for
+  every role that computer runs.
+* **Its session** gets a local role's options: `-w <role>` the first time
+  when the role uses a worktree (afterwards it runs in that worktree), the
+  team's other folders *on that computer* it may use as `--add-dir` (its
+  `addFolders`; never this computer's home folder), a charter that says
+  where it runs and that nothing is copied between the computers, the
+  guard with its globs relative to its worktree or folder there. That
+  computer admits it with its own `capacity::admit`, the folder being the
+  project.
+* **Its work stays there.** No snapshot is taken and no branch comes here.
+  At `task_done` that computer reads the folder — the branch checked out,
+  its commit, how many paths are not committed — and the task records it
+  (`remote`: `inPlace`, the folder, the branch and the commit, with a note
+  when nothing is committed yet, no branch is checked out or the folder is
+  no git repository). The task's result names no branch: a branch of that
+  computer is none here. The lead's charter says so, and that merging or
+  pushing there is a task for that role, or yours.
+* **Nothing of the folder is ever reset or removed by Mother Claude.**
+  Stopping the role, removing it there, removing the team, taking a
+  permission back or unpairing only stop its session and, on a removal,
+  forget what Mother Claude kept of it. The worktree Claude Code made and
+  its branch (`worktree-<role>`) stay, as after any `claude -w`. That
+  computer keeps the role's record apart (`role-in-place.json`), where a
+  Mother Claude from before this mode never reads it: after going back to
+  one there, the role is simply not known and its folder is left alone.
+* **Code sync.** When the folder is one that code sync keeps the same as a
+  folder of this computer, what the role changes there arrives here like
+  any edit made there: you are told at the role's first start. For the
+  same project on both computers the other mode is the right one.
+
 ## Hooks
 
 The plugin's `hooks.json` adds six observe-only events: `TeammateIdle`,
@@ -574,6 +708,10 @@ Every change is audited (`team.*`) and a device's is told to the desktop.
   worktree. A role started there under a new binding (removed there, or on
   another computer) brings its work back as new commits that cannot move
   the old branch forward: the task names the newer commit instead.
+* A team with folders is stopped before this computer goes back to a
+  Mother Claude from before them (0.17): that one runs every role in the
+  home folder. The other computer of a role in place may go back safely
+  (*A role in a folder of another computer*).
 * The router and admission control are the scheduler's (docs/ROUTING.md):
   each task's model comes from its routing policy, and each start from its
   admission rules; a task handed to a session is reported to it

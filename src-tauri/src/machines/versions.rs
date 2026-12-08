@@ -15,7 +15,8 @@ use super::store::PeerRecord;
 
 /// The capabilities the Machines page names when another computer lacks
 /// them: what a user does with it (moves, code sync, runs, tasks, team
-/// roles and their messages, introductions, *Revoke everywhere*). The
+/// roles, their messages and their work in a folder of that computer,
+/// introductions, *Revoke everywhere*). The
 /// handshake's own (`hello`, `setup`, `settings`, `bulk`) came with
 /// protocol 1 and are left out.
 pub const NAMED: &[&str] = &[
@@ -28,6 +29,7 @@ pub const NAMED: &[&str] = &[
     super::work::tasks::CAPABILITY,
     super::work::roles::CAPABILITY,
     super::work::roles::MESSAGES,
+    super::work::roles::IN_PLACE,
     protocol::INTRODUCTIONS,
     protocol::REVOKE_EVERYWHERE,
 ];

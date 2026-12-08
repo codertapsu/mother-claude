@@ -207,7 +207,7 @@ pub fn remote_roles(state: &AppState) -> Vec<RemoteRoleView> {
     for team in state.teams.all() {
         for role in &team.template.roles {
             let slot = team.slot(&role.id);
-            if role.machine_spec().is_none() && slot.remote.is_none() {
+            if !team.runs_elsewhere(role) && slot.remote.is_none() {
                 continue;
             }
             let rt = state.teams.runtime(&team.id, &role.id);
@@ -216,9 +216,15 @@ pub fn remote_roles(state: &AppState) -> Vec<RemoteRoleView> {
                 .as_ref()
                 .and_then(|r| state.teams.remote_status(&r.binding));
             let alive = heard.as_ref().is_some_and(|s| s.alive);
-            let (machine, machine_name) = match &slot.remote {
-                Some(r) => (r.machine.clone(), r.machine_name.clone()),
-                None => (
+            // Before its first start: the computer its folder is on (in
+            // place), else what the role names.
+            let (machine, machine_name) = match (&slot.remote, team.in_place_on(role)) {
+                (Some(r), _) => (r.machine.clone(), r.machine_name.clone()),
+                (None, Some(id)) => {
+                    let name = crate::machines::peer_name(state, &id);
+                    (id, name)
+                }
+                (None, None) => (
                     String::new(),
                     role.machine_spec().unwrap_or_default().to_string(),
                 ),

@@ -89,7 +89,9 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
               @if (t.remote; as w) {
                 <div class="small muted">
                   {{ 'Done on {computer}' | t: { computer: w.machineName } }}
-                  @if (w.branch) {
+                  @if (w.inPlace) {
+                    · {{ 'its work stays there' | t }}
+                  } @else if (w.branch) {
                     ·
                     {{
                       w.uncommitted
@@ -100,6 +102,19 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
                     }}
                   }
                 </div>
+                @if (w.inPlace && w.folder) {
+                  <div class="mono small wrap">{{ w.folder }}</div>
+                }
+                @if (w.inPlace && w.branch) {
+                  <div class="mono small wrap">
+                    {{
+                      w.tip
+                        ? ('branch {name} at {commit}'
+                          | t: { name: w.branch, commit: w.tip.slice(0, 12) })
+                        : ('branch {name}' | t: { name: w.branch })
+                    }}
+                  </div>
+                }
                 @if (w.note) {
                   <div class="small warn-line wrap">{{ w.note }}</div>
                 }

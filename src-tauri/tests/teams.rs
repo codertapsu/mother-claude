@@ -1058,7 +1058,8 @@ async fn a_team_works_in_several_folders() {
         )
         .await;
     refused(status, &e, "folder_missing");
-    // Not a folder; a folder on another computer (not yet).
+    // Not a folder; a folder on a computer that is not paired with this one
+    // (one on a paired computer: tests/teams_remote.rs).
     let (status, e) = f
         .call(
             "POST",
@@ -1082,7 +1083,9 @@ async fn a_team_works_in_several_folders() {
             )),
         )
         .await;
-    refused(status, &e, "folder_elsewhere");
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    refused(status, &e, "machine_unknown");
+    assert_eq!(e["error"]["folder"], "api");
     // The home folder itself, a folder inside it, the same folder twice.
     for path in [f.project.clone(), inside.clone()] {
         let (status, e) = f

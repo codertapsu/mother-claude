@@ -1094,12 +1094,52 @@ work coming back to the Mac as a branch.
   Teams › Capacity lists it too, under *On your other computers*, with that
   computer's last decision — apart from its own counts.
 
+### In a folder of that computer
+
+The role above works on a copy of the lead's project. A team can also name
+**a folder of the other computer** as one of its folders
+([TEAMS.md](TEAMS.md), *A role in a folder of another computer*): the
+Windows service that only the desktop PC has checked out. A role whose
+folder that is works **in the folder itself**, as a session you start there
+does.
+
+- **Nothing is copied**, either way. Its session is an ordinary owned
+  Claude Code session there, in the folder — or in a worktree of its own in
+  it, made by Claude Code (`-w <role>`: `<folder>/.claude/worktrees/<role>`)
+  when the role uses one.
+- **That computer decides about its folder**, each time the role starts:
+  the folder is there, **Claude Code was trusted in it on that computer**
+  (open it once in Claude Code there), it is a git repository when the role
+  uses a worktree, and no other team works in it — a folder is in one team
+  at a time, on the computer it is on. What it refuses shows on the team
+  page, naming the folder and the computer.
+- **Permissions**: that computer's **Run** and **Drive** for the lead's
+  computer (Computers gives *Run* only together with *Drive*; both are
+  checked). A session in a real folder there is what *Drive* allows.
+- **Its work stays there.** No branch comes to the lead's computer: when it
+  finishes a task, the task says where its work is — the folder, the branch
+  and the commit there, and whether something is not committed. Merging or
+  pushing it there is a task for that role, or yours.
+- **Mother Claude never resets or removes that folder**, its worktree or
+  its branch: stopping or removing the role, removing the team, taking a
+  permission back and unpairing only stop its session.
+- Both computers need a Mother Claude that knows this (Computers says when
+  one is older: *run a team's role in a folder of its own*). With an older
+  one there the team does not start, rather than run the role on a copy.
+- When the folder is one that **code sync** keeps the same on both
+  computers, what the role changes there arrives on the lead's computer as
+  any edit made there does — you are told when the role first starts. For
+  one project on both computers, the role on the lead's code (above) is the
+  right choice.
+
 ### On the computer that runs it
 
 **Computers › Activity › Team roles** lists the roles this computer runs for
 another's lead — the team, whose lead, how its session stands, its
 results — with **Open its session**, **Stop** (the lead starts it again
-when it has work) and **Remove** (its session, worktree and record here).
+when it has work) and **Remove** (its session, worktree and record here; a
+role that works in a folder of this computer keeps that folder and its
+worktree, and its row says so).
 Turning Computers off here, revoking the lead's computer or taking back its
 **Run** stops them; so does a lead not heard from for 30 minutes while the
 session sits idle.

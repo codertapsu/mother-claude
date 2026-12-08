@@ -142,6 +142,11 @@ pub struct RemoteSlot {
     pub secret_sha256: String,
     /// Its worktree there.
     pub folder: String,
+    /// It works in place: in the folder of that computer the team names
+    /// (`folder` is it, or the role's own worktree in it), not on a copy of
+    /// the lead's code. Nothing of its work is taken back here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_place: bool,
     /// The code its worktree was last set to (this computer's snapshot).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
@@ -196,9 +201,15 @@ pub struct RemoteStatus {
 pub struct TeamFolder {
     /// The folder's absolute path on the computer it is on.
     pub path: String,
-    /// The paired computer it is on (its id); absent: this computer.
+    /// The paired computer it is on (its id); absent: this computer. A role
+    /// whose folder this is works there in place
+    /// (docs/TEAMS.md "A role in a folder of another computer").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    /// That computer's name when the team was started: what a charter
+    /// calls it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -304,13 +315,16 @@ impl Team {
             return Some(RoleFolder {
                 path: self.project.clone(),
                 machine: None,
+                machine_name: None,
                 slot: None,
             });
         };
         let f = self.folders.get(slot)?;
+        let machine = f.machine.clone().filter(|m| !m.trim().is_empty());
         Some(RoleFolder {
             path: f.path.clone(),
-            machine: f.machine.clone().filter(|m| !m.trim().is_empty()),
+            machine_name: machine.as_ref().and_then(|_| f.machine_name.clone()),
+            machine,
             slot: Some(slot.to_string()),
         })
     }
@@ -328,20 +342,38 @@ impl Team {
             .unwrap_or_else(|| self.project.clone())
     }
 
+    /// The paired computer a role works on **in place** (its id): the one
+    /// its own folder is on. Its session is an owned one of that computer
+    /// in that folder; no code travels. `None`: its folder is on this
+    /// computer, or it has none.
+    pub fn in_place_on(&self, role: &RoleDef) -> Option<String> {
+        self.folder_of(role).and_then(|f| f.machine)
+    }
+
+    /// Whether a role's sessions run on another computer: its folder is on
+    /// one ([`Team::in_place_on`]), or the role names one (`machine`: it
+    /// works there on the lead's code).
+    pub fn runs_elsewhere(&self, role: &RoleDef) -> bool {
+        role.machine_spec().is_some() || self.in_place_on(role).is_some()
+    }
+
     /// The team's other folders a role's sessions may use (`--add-dir`):
-    /// its `addFolders` that are on this computer, `home` being the home
-    /// folder. One that was left out, or is on another computer, is not
-    /// there to add.
+    /// its `addFolders` that are on the computer its own folder is on —
+    /// `home` being the home folder, on this one. One that was left out, or
+    /// is on another computer than the role's folder, is not there to add.
     pub fn added_folders(&self, role: &RoleDef) -> Vec<String> {
+        let on = self.in_place_on(role);
         role.add_folders
             .iter()
             .filter_map(|id| {
                 if id == super::templates::HOME_FOLDER {
-                    return Some(self.project.clone());
+                    return on.is_none().then(|| self.project.clone());
                 }
                 self.folders
                     .get(id)
-                    .filter(|f| f.machine.is_none())
+                    .filter(|f| {
+                        f.machine.as_deref().filter(|m| !m.trim().is_empty()) == on.as_deref()
+                    })
                     .map(|f| f.path.clone())
             })
             .collect()
@@ -367,6 +399,8 @@ pub struct RoleFolder {
     pub path: String,
     /// The paired computer it is on (its id); `None`: this computer.
     pub machine: Option<String>,
+    /// That computer's name when the team was started.
+    pub machine_name: Option<String>,
     /// The template's slot it is; `None`: the home folder.
     pub slot: Option<String>,
 }
@@ -579,6 +613,22 @@ impl Teams {
                     || t.folders
                         .values()
                         .any(|f| f.machine.is_none() && same(&f.path))
+            })
+            .cloned()
+    }
+
+    /// A team that works in `folder` on the paired computer `machine`
+    /// already (its id): one of its folders there. Recorded paths, compared
+    /// as that computer writes them.
+    pub fn using_folder_on(&self, machine: &str, folder: &str) -> Option<Team> {
+        self.lock()
+            .teams
+            .values()
+            .find(|t| {
+                t.folders.values().any(|f| {
+                    f.machine.as_deref() == Some(machine)
+                        && crate::claude::paths::same_path(&f.path, folder)
+                })
             })
             .cloned()
     }
@@ -888,18 +938,25 @@ pub struct FolderView {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoleMachine {
-    /// What the role names (`DESKTOP-PC`, `os:windows`).
+    /// What the role names (`DESKTOP-PC`, `os:windows`); empty for a role
+    /// that names none and works in place.
     pub spec: String,
     /// The computer it runs on, once it started there: its id, name and OS.
+    /// In place they are known from the start: its folder's computer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
-    /// Its worktree there.
+    /// Its worktree there. In place: the folder its session runs in (the
+    /// team's folder there, or the role's worktree in it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// It works in place, in a folder of that computer the team names: its
+    /// work stays there and no branch comes back.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub in_place: bool,
     /// The branch its work became here, and why the last one did not move
     /// it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1041,14 +1098,24 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             .remote
             .as_ref()
             .and_then(|r| state.teams.remote_status(&r.binding));
-        let machine = role.machine_spec().map(|spec| {
+        // In place: the computer is the one its folder is on, known before
+        // its first start.
+        let there = team.folder_of(role).filter(|f| f.machine.is_some());
+        let machine = team.runs_elsewhere(role).then(|| {
             let r = slot.remote.as_ref();
+            let id = r
+                .map(|r| r.machine.clone())
+                .or_else(|| there.as_ref().and_then(|f| f.machine.clone()));
             RoleMachine {
-                spec: spec.to_string(),
-                id: r.map(|r| r.machine.clone()),
-                name: r.map(|r| crate::machines::peer_name(state, &r.machine)),
+                spec: role.machine_spec().unwrap_or_default().to_string(),
+                name: id.as_deref().map(|m| crate::machines::peer_name(state, m)),
+                id,
                 os: r.map(|r| r.os.clone()).filter(|o| !o.is_empty()),
-                folder: r.map(|r| r.folder.clone()).filter(|f| !f.is_empty()),
+                folder: r
+                    .map(|r| r.folder.clone())
+                    .filter(|f| !f.is_empty())
+                    .or_else(|| there.as_ref().map(|f| f.path.clone())),
+                in_place: there.is_some(),
                 branch: r.and_then(|r| r.branch.clone()),
                 branch_note: r.and_then(|r| r.branch_note.clone()),
                 kept_note: heard.as_ref().and_then(|h| h.kept_note.clone()),
@@ -1075,8 +1142,16 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
                 .or_else(|| role.effort.clone()),
             model_reason: slot.model_reason.clone(),
             permission_mode: role.mode().to_string(),
-            worktree: role.worktree || machine.is_some(),
+            // On the lead's code elsewhere it always has a worktree of its
+            // own; in place only when the role asks for one (Claude Code
+            // makes it there at its first start).
+            worktree: role.worktree || machine.as_ref().is_some_and(|m| !m.in_place),
             worktree_path: match &machine {
+                Some(m) if m.in_place => slot
+                    .remote
+                    .as_ref()
+                    .filter(|r| role.worktree && !r.folder.is_empty())
+                    .map(|r| r.folder.clone()),
                 Some(m) => m.folder.clone(),
                 None => role.worktree.then(|| team.base_of(role)),
             },
@@ -1344,6 +1419,7 @@ mod tests {
             TeamFolder {
                 path: r"D:\work\app".into(),
                 machine: Some("m_desktop".into()),
+                machine_name: Some("DESKTOP-PC".into()),
                 ..Default::default()
             },
         );
@@ -1354,6 +1430,7 @@ mod tests {
             Some(RoleFolder {
                 path: "/w/app".into(),
                 machine: None,
+                machine_name: None,
                 slot: None
             })
         );
@@ -1369,7 +1446,23 @@ mod tests {
         );
         let win = of("frontend").unwrap();
         assert_eq!(win.machine.as_deref(), Some("m_desktop"));
+        assert_eq!(win.machine_name.as_deref(), Some("DESKTOP-PC"));
         assert_eq!(win.path, r"D:\work\app");
+        // A role whose folder is on another computer works there, in place;
+        // one that names a computer runs there on the lead's code.
+        let role_of = |id: &str| t.role(id).unwrap();
+        assert_eq!(
+            t.in_place_on(role_of("frontend")).as_deref(),
+            Some("m_desktop")
+        );
+        assert_eq!(t.in_place_on(role_of("backend")), None);
+        assert_eq!(t.in_place_on(role_of("scout")), None, "it has no folder");
+        assert!(t.runs_elsewhere(role_of("frontend")));
+        assert!(!t.runs_elsewhere(role_of("backend")));
+        let mut named = role_of("backend").clone();
+        named.machine = Some("os:windows".into());
+        assert_eq!(t.in_place_on(&named), None);
+        assert!(t.runs_elsewhere(&named));
         // An optional folder that was left out: the role has nowhere to work.
         assert_eq!(of("scout"), None);
 
@@ -1398,6 +1491,28 @@ mod tests {
         let mut backend = t.role("backend").unwrap().clone();
         backend.add_folders = vec!["home".into()];
         assert_eq!(t.added_folders(&backend), ["/w/app"]);
+        // A role on another computer: the team's folders on that computer,
+        // never one of this computer's (the home folder among them).
+        let mut far = t.clone();
+        far.folders.insert(
+            "docs".into(),
+            TeamFolder {
+                path: r"D:\work\docs".into(),
+                machine: Some("m_desktop".into()),
+                ..Default::default()
+            },
+        );
+        far.folders.insert(
+            "mac".into(),
+            TeamFolder {
+                path: "/Users/me/tools".into(),
+                machine: Some("m_laptop".into()),
+                ..Default::default()
+            },
+        );
+        let mut frontend = far.role("frontend").unwrap().clone();
+        frontend.add_folders = vec!["home".into(), "api".into(), "docs".into(), "mac".into()];
+        assert_eq!(far.added_folders(&frontend), [r"D:\work\docs"]);
         let backend = t.role("backend").unwrap();
         assert!(backend.worktree);
         assert_eq!(t.base_of(backend), worktree_dir("/w/api", "backend"));

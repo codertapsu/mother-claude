@@ -164,6 +164,71 @@ describe('TeamComponent', () => {
     expect(el.querySelector('.task')?.textContent).toContain('Task 2');
   });
 
+  it('shows a role that works in a folder of another computer, where its work stays', async () => {
+    const folder = 'C:\\work\\api\\.claude\\worktrees\\backend';
+    const there = {
+      ...team,
+      roles: [
+        team.roles[0],
+        role({
+          id: 'backend',
+          title: 'Backend',
+          sessionName: 'shop/backend',
+          worktreePath: folder,
+          machine: {
+            spec: '',
+            id: 'm-desktop',
+            name: 'DESKTOP-PC',
+            folder,
+            inPlace: true,
+            unreachable: false,
+          },
+        }),
+      ],
+    };
+    backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: there }));
+    tasks = [
+      task(4, 'review', {
+        role: 'backend',
+        result: { summary: 'Endpoint added' },
+        remote: {
+          machine: 'm-desktop',
+          machineName: 'DESKTOP-PC',
+          inPlace: true,
+          folder,
+          branch: 'worktree-backend',
+          tip: '0123456789abcdef0123456789abcdef01234567',
+          commits: 0,
+          files: 0,
+          uncommitted: true,
+          note: '1 path there is not committed.',
+          at: 1,
+        },
+      }),
+    ];
+    const el = await render(true);
+    const card = el.querySelectorAll('.role')[1].textContent ?? '';
+    expect(card).toContain('on DESKTOP-PC');
+    expect(card).toContain(`works in ${folder} there`);
+    expect(card).not.toContain('its work:');
+    const pick = el.querySelector('.status-pick select') as HTMLSelectElement;
+    pick.value = 'review';
+    pick.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    (el.querySelector('.task') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await flush();
+    fixture.detectChanges();
+    const sheet = (el.querySelector('mc-task-sheet') as HTMLElement).textContent ?? '';
+    expect(sheet).toContain('Done on DESKTOP-PC');
+    expect(sheet).toContain('its work stays there');
+    expect(sheet).toContain(folder);
+    expect(sheet).toContain('branch worktree-backend at 0123456789ab');
+    expect(sheet).toContain('1 path there is not committed.');
+    // Nothing came here: no commits or files to count.
+    expect(sheet).not.toContain('commits');
+  });
+
   it('reprioritises and accepts a task from its sheet', async () => {
     const el = await render(true);
     const pick = el.querySelector('.status-pick select') as HTMLSelectElement;

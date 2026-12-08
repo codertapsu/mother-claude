@@ -18,7 +18,9 @@ import { Tone } from '../../shared/util';
  * the team and role, whose lead, the project, how its session stands, its
  * session (opened here), the work it brought back; *Stop* while its session
  * runs (its lead starts it again when it has work), *Remove* (its session,
- * worktree and record here). Shown only when there is one.
+ * worktree and record here — a role that works in a folder of this computer
+ * keeps that folder and its worktree, and the row says so). Shown only when
+ * there is one.
  */
 @Component({
   selector: 'mc-machines-roles',
@@ -29,7 +31,7 @@ import { Tone } from '../../shared/util';
       <h3>{{ 'Team roles' | t }}</h3>
       <p class="muted small">
         {{
-          'Roles of teams whose lead is on another computer, run here in a worktree of their own at the lead’s code. The lead starts and stops them; their board is on its computer.'
+          'Roles of teams whose lead is on another computer, run here: in a worktree of their own at the lead’s code, or in a folder of this computer their team names. The lead starts and stops them; their board is on its computer.'
             | t
         }}
       </p>
@@ -53,6 +55,11 @@ import { Tone } from '../../shared/util';
                 <span>{{ r.projectName }}</span>
               }
               <span class="mono path">{{ r.folder }}</span>
+              @if (r.inPlace) {
+                <span>{{
+                  'works in this folder itself: removing the role leaves it as it is' | t
+                }}</span>
+              }
               @if (r.results) {
                 <span>{{
                   r.results === 1 ? ('1 result' | t) : ('{n} results' | t: { n: r.results })

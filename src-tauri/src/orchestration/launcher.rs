@@ -442,7 +442,7 @@ pub async fn start_role(
             .read(&team.project, |b| b.get(id).cloned())
     });
     let decision = choose(state, &team, &role, task.as_ref());
-    if role.machine_spec().is_some() {
+    if team.runs_elsewhere(&role) {
         // That computer admits it itself (with every role session it runs).
         return start_remote(state, team, role, slot, task, decision).await;
     }
@@ -522,7 +522,8 @@ pub async fn start_role(
     .unwrap_or_else(|| Err(StartError::Failed("Mother Claude is shutting down.".into())))
 }
 
-/// Start (or resume) a role whose template names another computer, there
+/// Start (or resume) a role that runs on another computer — its template
+/// names one, or its own folder is on one — there
 /// (`machines::work::roles::lead::start`): that computer's own admission
 /// decides, and a role it makes wait waits here with its reasons ("on
 /// DESKTOP-PC: …"); a refusal (offline, no Run permission, …) is the
@@ -1267,7 +1268,7 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
             Ok(sid) => {
                 let role = team.role(&w.role);
                 // A role that runs on another computer counts there.
-                if role.is_some_and(|r| r.machine_spec().is_none()) {
+                if role.is_some_and(|r| !team.runs_elsewhere(r)) {
                     running.push(RunningWorker {
                         session_id: sid,
                         project: team.project_of(&w.role),

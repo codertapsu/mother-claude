@@ -15,6 +15,16 @@
 //! started it; everything it sends is checked before git, the file system
 //! or a session sees it.
 //!
+//! **In place** ([`InPlace`]): the team names a folder of this computer and
+//! the role's session runs in it, as one started here would — no code comes
+//! in, nothing goes back. The lead's computer then also needs this
+//! computer's `control` grant; the folder is checked at every step as a
+//! session start by somebody who is not at this desktop is
+//! (`owned::launch_cwd`: it exists and Claude Code was trusted in it), must
+//! be a repository's top when the role uses a worktree of its own (Claude
+//! Code's `-w <role>`), and is in one team at a time here too. Stopping and
+//! removing such a role never touch its folder or its worktree.
+//!
 //! The other way, [`relay`]: the role session's team tools here act on the
 //! lead's board through the peer link, with the binding — `team_send` among
 //! them: what the role writes goes into the team's thread on the lead's
@@ -28,13 +38,13 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{
-    audit, is_binding_id, liveness, publish, HostState, Hosted, HostedRecord, RoleSpec,
-    AGENTS_FILE, IN_DIR, RESULTS_DIR,
+    audit, is_binding_id, liveness, publish, HostState, Hosted, HostedRecord, InPlace, RoleSpec,
+    WorkThere, AGENTS_FILE, IN_DIR, RESULTS_DIR,
 };
 use crate::claude::owned::{self, Caller};
 use crate::machines::chunks::{self, AppendError, Refusal};
 use crate::machines::code::{self, TaskResult, TaskResultRequest, TaskTip};
-use crate::machines::work::target::{check_dangerous, locate, FileSpec};
+use crate::machines::work::target::{check_control, check_dangerous, locate, FileSpec};
 use crate::machines::work::tasks::target::{task_account, AccountAsk};
 use crate::machines::{self as m, moves};
 use crate::mcp::{ToolError, ToolOutput};
@@ -151,6 +161,10 @@ pub struct PrepareBody {
     /// Its last session, resumed when its conversation is here.
     #[serde(default)]
     pub resume: Option<String>,
+    /// It works in place: in this folder of this computer (`project` is then
+    /// only the team's name for it), never a copy of the lead's code.
+    #[serde(default)]
+    pub in_place: Option<InPlace>,
 }
 
 fn check_ids(binding: &str, team: &str, role: &str) -> ApiResult<()> {
@@ -195,12 +209,247 @@ async fn resumable(state: &AppState, r: &HostedRecord, id: &str) -> bool {
         && !owned::live_elsewhere(state, id).await
 }
 
+// ─── a role in place ───────────────────────────────────────────────────────────
+
+/// A folder another computer names: a path's shape before anything looks
+/// at it. A plain one, with no `.` or `..` part: whether Claude Code was
+/// trusted in a folder and which team it is in are asked about the path as
+/// it is written, and `/trusted/../other` is `/other` under another name.
+fn path_shaped(f: &str) -> bool {
+    !f.trim().is_empty()
+        && f.len() <= 4096
+        && !f.chars().any(char::is_control)
+        && !crate::claude::paths::has_dot_segments(f)
+}
+
+/// One of a team's folders here, as a session start by somebody who is not
+/// at this desktop finds it: it exists and Claude Code was trusted in it,
+/// in the config directory of the account the role runs under. Said in
+/// words the lead's computer can show (they name the folder and this
+/// computer).
+fn folder_here(state: &AppState, account: &str, folder: &str) -> ApiResult<String> {
+    let home = state
+        .accounts
+        .home(account)
+        .unwrap_or_else(|| state.home.clone());
+    let caller = Caller {
+        may_dangerous: false,
+        desktop: false,
+    };
+    let this = m::this_name(state);
+    let shown = clean_label(folder, 300);
+    owned::launch_cwd(&home, folder, caller).map_err(|e| match e.code.as_str() {
+        "untrusted_cwd" => ApiError::forbidden(
+            "untrusted_cwd",
+            format!(
+                "Claude Code has not been trusted in {shown} on {this} yet: open that folder \
+                 once in Claude Code there, then start the role again."
+            ),
+        ),
+        _ => ApiError::unprocessable(
+            "invalid_cwd",
+            format!("{shown} is not a folder on {this}: say where the team's folder is there."),
+        ),
+    })
+}
+
+/// The roles other computers' teams run in place in `folder` here (as it
+/// is written, or as the two resolve): a folder is in one team at a time,
+/// so neither a team started here nor another team's role takes it too.
+pub fn in_place_in(state: &AppState, folder: &str) -> Vec<HostedRecord> {
+    let same = |other: &str| {
+        crate::claude::paths::same_path(other, folder)
+            || crate::claude::paths::same_dir(Path::new(other), Path::new(folder))
+    };
+    state
+        .machines
+        .work
+        .roles
+        .all()
+        .into_iter()
+        .map(|h| h.record())
+        .filter(|r| r.in_place.as_ref().is_some_and(|p| same(&p.folder)))
+        .collect()
+}
+
+/// Where a role works in place, checked as at every start of a session
+/// here: the folder (and the team's other folders its session may use)
+/// exists and Claude Code was trusted in it; a role with a worktree of its
+/// own needs a repository's top; no team here and no other team's role
+/// works in it (a folder is in one team at a time). The place as this
+/// computer writes it.
+fn check_place(
+    state: &AppState,
+    from: &str,
+    team: &str,
+    role: &str,
+    account: &str,
+    p: &InPlace,
+) -> ApiResult<InPlace> {
+    if !path_shaped(&p.folder)
+        || p.add_folders.len() > templates::MAX_FOLDERS
+        || !p.add_folders.iter().all(|f| path_shaped(f))
+    {
+        return Err(bad("The role's folder."));
+    }
+    let this = m::this_name(state);
+    let folder = folder_here(state, account, &p.folder)?;
+    if p.worktree && !Path::new(&folder).join(".git").exists() {
+        return Err(ApiError::unprocessable(
+            "not_a_git_repository",
+            format!(
+                "The {role} role works in a git worktree of its own, and {folder} on {this} is \
+                 not a git repository (its top folder)."
+            ),
+        ));
+    }
+    let taken = |by: String| {
+        ApiError::conflict(
+            "folder_in_team",
+            format!("{folder} on {this} is in {by} already: a folder is in one team at a time."),
+        )
+    };
+    if let Some(t) = state.teams.using_folder(&folder) {
+        return Err(taken(format!("the {} team there", t.label)));
+    }
+    let others = in_place_in(state, &folder);
+    if let Some(r) = others.iter().find(|r| r.lead != from || r.team != team) {
+        let whose = match r.lead == from {
+            true => format!("your {} team", r.team_label),
+            false => format!(
+                "the {} team of {}",
+                r.team_label,
+                m::peer_name(state, &r.lead)
+            ),
+        };
+        return Err(taken(whose));
+    }
+    let mut add_folders = Vec::new();
+    for f in &p.add_folders {
+        let f = folder_here(state, account, f)?;
+        if crate::claude::paths::same_path(&f, &folder) || add_folders.contains(&f) {
+            continue;
+        }
+        add_folders.push(f);
+    }
+    Ok(InPlace {
+        folder,
+        worktree: p.worktree,
+        add_folders,
+    })
+}
+
+/// Whether a role's record is of the place a request names: the same
+/// folder, with or without a worktree of its own.
+fn same_place(r: &HostedRecord, p: &InPlace) -> bool {
+    r.in_place.as_ref().is_some_and(|have| {
+        have.worktree == p.worktree && crate::claude::paths::same_path(&have.folder, &p.folder)
+    })
+}
+
+/// The folder on the lead's computer that code sync keeps the same as
+/// `folder` here (a pair both computers turned on, `folder` in it or it in
+/// `folder`): what the role changes here travels there like anyone's edits.
+fn synced_with(state: &AppState, from: &str, folder: &str) -> Option<String> {
+    use crate::machines::sync::inside;
+    state.machines.sync.read(|f| {
+        f.pairs
+            .iter()
+            .find(|p| {
+                p.machine == from
+                    && p.active()
+                    && (inside(folder, &p.folder) || inside(&p.folder, folder))
+            })
+            .map(|p| p.there.clone())
+    })
+}
+
+/// [`prepare`] for a role that works in place: this computer's `control`
+/// grant, the folder checked ([`check_place`]), then its own admission with
+/// that folder as the project. No code is asked for.
+async fn prepare_in_place(
+    state: &AppState,
+    ctx: &ClientContext,
+    from: &str,
+    b: &PrepareBody,
+    p: &InPlace,
+) -> ApiResult<Value> {
+    check_control(state, ctx)?;
+    let (account, account_name) = task_account(state, &b.account)?;
+    let place = check_place(state, from, &b.team, &b.role, &account, p)?;
+    let base = place.base(&b.role);
+    let synced = synced_with(state, from, &place.folder);
+    let known = state.machines.work.roles.get(&b.binding);
+    if let Some(h) = &known {
+        let r = h.record();
+        if r.lead != from || r.team != b.team || r.role != b.role || !same_place(&r, &place) {
+            return Err(mismatch());
+        }
+        if liveness(state, &r).0 {
+            return Ok(json!({
+                "admitted": true,
+                "alive": true,
+                "known": true,
+                "inPlace": true,
+                "session": r.session,
+                "folder": r.folder,
+                "checkout": r.checkout,
+                "os": crate::machines::protocol::this_os(),
+                "account": account_name,
+                "synced": synced,
+            }));
+        }
+    }
+    let running = launcher::running_workers(state).await;
+    let req = StartRequest {
+        project: place.folder.clone(),
+        role: b.role.clone(),
+        model: b.model.clone(),
+        priority: b.priority,
+        account: Some(account),
+        lead: false,
+    };
+    if let Admission::Wait { reasons } = capacity::admit(state, &req, &running) {
+        return Ok(json!({
+            "admitted": false,
+            "reasons": reasons,
+            "known": known.is_some(),
+            "inPlace": true,
+        }));
+    }
+    let record = known.as_ref().map(|h| h.record());
+    let can_resume = match (&b.resume, &record) {
+        (Some(id), Some(r)) => resumable(state, r, id).await,
+        _ => false,
+    };
+    Ok(json!({
+        "admitted": true,
+        "alive": false,
+        "known": record.is_some(),
+        "resumable": can_resume,
+        "wantsCode": false,
+        "inPlace": true,
+        "checkout": place.folder,
+        "folder": base,
+        "os": crate::machines::protocol::this_os(),
+        "account": account_name,
+        "synced": synced,
+    }))
+}
+
 /// `POST /peer/teams/roles/prepare`: may the role start here now (this
 /// computer's admission, with every role session it runs), where its
 /// worktree is, under which account, whether the lead's newer code would
 /// be taken, and what a snapshot may leave out. Nothing is written but the
-/// admission's own record.
-pub async fn prepare(state: &AppState, from: &str, b: PrepareBody) -> ApiResult<Value> {
+/// admission's own record. A role that works in place: [`prepare_in_place`]
+/// (its answer says `inPlace`, so the lead's computer knows this one read
+/// the request so).
+pub async fn prepare(
+    state: &AppState,
+    ctx: &ClientContext,
+    from: &str,
+    b: PrepareBody,
+) -> ApiResult<Value> {
     check_ids(&b.binding, &b.team, &b.role)?;
     if owned::validate_model(&b.model).ok().as_deref() != Some(b.model.as_str()) {
         return Err(bad("The model."));
@@ -209,12 +458,15 @@ pub async fn prepare(state: &AppState, from: &str, b: PrepareBody) -> ApiResult<
         return Err(bad("The priority or the session."));
     }
     tools_on(state)?;
+    if let Some(p) = &b.in_place {
+        return prepare_in_place(state, ctx, from, &b, p).await;
+    }
     let checkout = locate(state, from, &b.project).await?;
     let (account, account_name) = task_account(state, &b.account)?;
     let known = state.machines.work.roles.get(&b.binding);
     if let Some(h) = &known {
         let r = h.record();
-        if r.lead != from || r.team != b.team || r.role != b.role {
+        if r.lead != from || r.team != b.team || r.role != b.role || r.in_place.is_some() {
             return Err(mismatch());
         }
         if liveness(state, &r).0 {
@@ -308,7 +560,14 @@ pub struct BeginBody {
     /// Commits the lead has (results leave them out).
     #[serde(default)]
     pub haves: Vec<String>,
+    #[serde(default)]
     pub files: Vec<FileSpec>,
+    /// It works in place (no files come): where, and under which account
+    /// its folder is checked.
+    #[serde(default)]
+    pub in_place: Option<InPlace>,
+    #[serde(default)]
+    pub account: AccountAsk,
 }
 
 fn check_files(files: &[FileSpec], dir: &Path) -> ApiResult<()> {
@@ -358,9 +617,137 @@ fn have_of(dir: &Path, name: &str) -> u64 {
     moves::file_path(dir, name).map_or(0, |p| chunks::have(&p))
 }
 
+/// A role's record as it is first made here, for the lead's computer
+/// `from`.
+#[allow(clippy::too_many_arguments)]
+fn new_record(
+    state: &AppState,
+    from: &str,
+    b: &BeginBody,
+    secret: String,
+    checkout: String,
+    folder: String,
+    in_place: Option<InPlace>,
+    via_lan: bool,
+) -> HostedRecord {
+    let now = m::now();
+    HostedRecord {
+        binding: b.binding.clone(),
+        lead: from.to_string(),
+        lead_name: m::peer_name(state, from),
+        team: b.team.clone(),
+        team_label: clean_label(&b.team_label, 64),
+        role: b.role.clone(),
+        role_title: clean_label(&b.role_title, 60),
+        project: b.project.clone(),
+        project_name: if b.project_name.is_empty() {
+            crate::machines::setup::folders::name_of(&b.project)
+        } else {
+            clean_label(&b.project_name, 200)
+        },
+        checkout,
+        folder,
+        // In place nothing comes: its session starts next.
+        state: match in_place {
+            Some(_) => HostState::Starting,
+            None => HostState::Sending,
+        },
+        in_place,
+        session: None,
+        previous: Vec::new(),
+        error: None,
+        permission_mode: String::new(),
+        model: None,
+        effort: None,
+        account_name: None,
+        paths: Vec::new(),
+        read_only: false,
+        dangerous: false,
+        denials: 0,
+        results: 0,
+        result_task: None,
+        landed: 0,
+        kept_note: None,
+        created_at: now,
+        started_at: None,
+        stopped_at: None,
+        heard_at: now,
+        via_lan: Some(via_lan),
+        updated_at: now,
+        secret,
+        account: None,
+        base: None,
+        base_tree: None,
+        haves: b.haves.clone(),
+        last: None,
+        result_files: Vec::new(),
+        result_base: None,
+        spec: None,
+    }
+}
+
+/// [`begin`] for a role that works in place: no code comes, so this only
+/// makes the role here the first time, with its binding's secret — after
+/// this computer's `control` grant and the folder's checks.
+async fn begin_in_place(
+    state: &AppState,
+    ctx: &ClientContext,
+    from: &str,
+    b: &BeginBody,
+    p: &InPlace,
+) -> ApiResult<Value> {
+    check_control(state, ctx)?;
+    if !b.files.is_empty() {
+        return Err(bad("A role that works in place takes no code."));
+    }
+    let (account, _) = task_account(state, &b.account)?;
+    let place = check_place(state, from, &b.team, &b.role, &account, p)?;
+    let roles = &state.machines.work.roles;
+    let via_lan = matches!(ctx.principal, Principal::Peer { lan: true, .. });
+    match roles.get(&b.binding) {
+        Some(h) => {
+            let r = h.record();
+            if r.lead != from
+                || r.team != b.team
+                || r.role != b.role
+                || !same_place(&r, &place)
+                || b.secret
+                    .as_deref()
+                    .is_some_and(|s| !super::same_text(&r.secret, s))
+            {
+                return Err(mismatch());
+            }
+            h.update(|r| r.via_lan = Some(via_lan));
+            roles.save(&h);
+        }
+        None => {
+            let Some(secret) = b.secret.clone() else {
+                return Err(bad("A new role binding comes with its secret."));
+            };
+            let record = new_record(
+                state,
+                from,
+                b,
+                secret,
+                place.folder.clone(),
+                place.base(&b.role),
+                Some(place),
+                via_lan,
+            );
+            let h = roles
+                .insert(record)
+                .ok_or_else(|| ApiError::conflict("role_exists", "That role is known here."))?;
+            roles.save(&h);
+            audit(state, "machine.role.asked", &h.record());
+            publish(state);
+        }
+    }
+    Ok(json!({ "files": [], "inPlace": true }))
+}
+
 /// `POST /peer/teams/roles`: the lead's code is coming for a role (made
 /// here the first time, with its binding). Answers what arrived of each
-/// file.
+/// file. A role that works in place: [`begin_in_place`].
 pub async fn begin(
     state: &AppState,
     ctx: &ClientContext,
@@ -368,6 +755,9 @@ pub async fn begin(
     b: BeginBody,
 ) -> ApiResult<Value> {
     check_begin(&b)?;
+    if let Some(p) = &b.in_place {
+        return begin_in_place(state, ctx, from, &b, p).await;
+    }
     let roles = &state.machines.work.roles;
     let dir = roles
         .dir_of(&b.binding)
@@ -382,6 +772,7 @@ pub async fn begin(
             if r.lead != from
                 || r.team != b.team
                 || r.role != b.role
+                || r.in_place.is_some()
                 || b.secret
                     .as_deref()
                     .is_some_and(|s| !super::same_text(&r.secret, s))
@@ -405,56 +796,17 @@ pub async fn begin(
             let Some(secret) = b.secret.clone() else {
                 return Err(bad("A new role binding comes with its secret."));
             };
-            let now = m::now();
             let folder = dir.join(tree_name(&b.project_name, &b.project));
-            let record = HostedRecord {
-                binding: b.binding.clone(),
-                lead: from.to_string(),
-                lead_name: m::peer_name(state, from),
-                team: b.team.clone(),
-                team_label: clean_label(&b.team_label, 64),
-                role: b.role.clone(),
-                role_title: clean_label(&b.role_title, 60),
-                project: b.project.clone(),
-                project_name: if b.project_name.is_empty() {
-                    crate::machines::setup::folders::name_of(&b.project)
-                } else {
-                    clean_label(&b.project_name, 200)
-                },
-                checkout: checkout.display().to_string(),
-                folder: folder.display().to_string(),
-                session: None,
-                previous: Vec::new(),
-                state: HostState::Sending,
-                error: None,
-                permission_mode: String::new(),
-                model: None,
-                effort: None,
-                account_name: None,
-                paths: Vec::new(),
-                read_only: false,
-                dangerous: false,
-                denials: 0,
-                results: 0,
-                result_task: None,
-                landed: 0,
-                kept_note: None,
-                created_at: now,
-                started_at: None,
-                stopped_at: None,
-                heard_at: now,
-                via_lan: Some(via_lan),
-                updated_at: now,
+            let record = new_record(
+                state,
+                from,
+                &b,
                 secret,
-                account: None,
-                base: None,
-                base_tree: None,
-                haves: b.haves.clone(),
-                last: None,
-                result_files: Vec::new(),
-                result_base: None,
-                spec: None,
-            };
+                checkout.display().to_string(),
+                folder.display().to_string(),
+                None,
+                via_lan,
+            );
             let h = roles
                 .insert(record)
                 .ok_or_else(|| ApiError::conflict("role_exists", "That role is known here."))?;
@@ -532,6 +884,10 @@ pub async fn put_chunk(
 /// work, and says so).
 async fn take_code(state: &AppState, h: &Arc<Hosted>, held: bool) -> ApiResult<()> {
     let r = h.record();
+    // Never in a folder that is not a worktree of ours: this resets it.
+    if r.in_place.is_some() {
+        return Err(mismatch());
+    }
     let in_dir = state
         .machines
         .work
@@ -655,6 +1011,10 @@ pub struct StartBody {
     pub prompt: String,
     #[serde(default)]
     pub account: AccountAsk,
+    /// It works in place: where (the folder its record names) and the
+    /// team's other folders here its session may use now.
+    #[serde(default)]
+    pub in_place: Option<InPlace>,
 }
 
 fn check_relative(list: &[String], globs: bool) -> bool {
@@ -741,6 +1101,12 @@ fn write_agents(state: &AppState, binding: &str, agents: Option<&Value>) -> Opti
 /// gets (its name, charter, `{"crossSessionInbound":"accept"}`, the team
 /// tools by exact name, the guard's callback, the role definitions) — or
 /// resumed there. Records the spawn until the app turns task sessions on.
+///
+/// A role that works in place takes no code: its folder is checked again
+/// (`control`, trusted, a repository for a worktree role, in no other
+/// team) and its session starts in it as a local role's does — in its
+/// worktree when Claude Code made it before, else in the folder with
+/// `-w <role>` when the role uses one.
 pub async fn start(
     state: &AppState,
     ctx: &ClientContext,
@@ -763,6 +1129,19 @@ pub async fn start(
     tools_on(state)?;
     let _one = h.work.lock().await;
     let r = h.record();
+    // In place or on the lead's code: as its record was made, never the
+    // other way for the same binding.
+    let asked_same = match (&r.in_place, &b.in_place) {
+        (Some(_), Some(p)) => path_shaped(&p.folder) && same_place(&r, p),
+        (None, None) => true,
+        _ => false,
+    };
+    if !asked_same {
+        return Err(mismatch());
+    }
+    if r.in_place.is_some() {
+        check_control(state, ctx)?;
+    }
     if liveness(state, &r).0 {
         return Ok(json!({
             "state": "started",
@@ -771,19 +1150,27 @@ pub async fn start(
             "status": status_view(state, &h),
         }));
     }
-    if b.code {
-        h.update(|r| r.state = HostState::Starting);
-        publish(state);
-        take_code(state, &h, b.held).await?;
+    if r.in_place.is_none() {
+        if b.code {
+            h.update(|r| r.state = HostState::Starting);
+            publish(state);
+            take_code(state, &h, b.held).await?;
+        }
+        if h.peek(|r| r.base.is_none()) {
+            return Err(ApiError::conflict(
+                "role_no_code",
+                "The lead's code is not here yet: send it first.",
+            ));
+        }
     }
     let r = h.record();
-    if r.base.is_none() {
-        return Err(ApiError::conflict(
-            "role_no_code",
-            "The lead's code is not here yet: send it first.",
-        ));
-    }
     let (account, account_name) = task_account(state, &b.account)?;
+    // Its folder (and the others its session may use), as at every start
+    // of a session here.
+    let place = match &b.in_place {
+        Some(p) => Some(check_place(state, from, &r.team, &r.role, &account, p)?),
+        None => None,
+    };
     let running = launcher::running_workers(state).await;
     let req = StartRequest {
         project: r.checkout.clone(),
@@ -815,22 +1202,43 @@ pub async fn start(
         Some(&b.spec.permission_mode),
         Caller {
             may_dangerous,
-            // The folder is the role's own worktree, in our data folder.
+            // Only the mode is decided here. The folder is the role's own
+            // worktree in our data folder, or one `check_place` took as a
+            // caller away from this desktop's would be.
             desktop: true,
         },
     )?;
     let account_env = state.accounts.env(&account).map_err(owned::account_error)?;
-    let folder = PathBuf::from(&r.folder);
+    // Where it starts, with `-w` or not, and what its `addDirs` are
+    // relative to: its worktree in our data folder; in place, as a local
+    // role — its own worktree once Claude Code made it (a resumed
+    // conversation is there too), else the folder, with `-w <role>` when
+    // the role uses one.
+    let (cwd, worktree, dirs_in) = match &place {
+        None => (r.folder.clone(), None, PathBuf::from(&r.folder)),
+        Some(p) => {
+            let tree = p.base(&r.role);
+            let made = p.worktree && Path::new(&tree).is_dir();
+            let (cwd, worktree) = match (made, b.resume.is_some()) {
+                (true, _) => (tree, None),
+                (false, true) => (p.folder.clone(), None),
+                (false, false) => (p.folder.clone(), p.worktree.then(|| r.role.clone())),
+            };
+            (cwd, worktree, PathBuf::from(&p.folder))
+        }
+    };
     let launch = RoleLaunch {
         name: b.spec.session_name.clone(),
         charter: b.spec.charter.clone(),
         mode: mode.clone(),
         read_only: b.spec.read_only,
+        // Its own extra folders, then the team's other folders here.
         add_dirs: b
             .spec
             .add_dirs
             .iter()
-            .map(|d| folder.join(d).to_string_lossy().into_owned())
+            .map(|d| dirs_in.join(d).to_string_lossy().into_owned())
+            .chain(place.iter().flat_map(|p| p.add_folders.iter().cloned()))
             .collect(),
         account: account.clone(),
         may_dangerous,
@@ -841,10 +1249,10 @@ pub async fn start(
     let mut opts = launcher::launch_options(
         &launch,
         &choice,
-        r.folder.clone(),
+        cwd,
         resume.clone(),
         b.resume.is_none().then(|| b.session_id.clone()),
-        None,
+        worktree,
         agents.clone(),
         b.prompt.clone(),
         b.spec.budget_usd,
@@ -865,6 +1273,9 @@ pub async fn start(
             "resume": b.resume,
             "cwd": opts.cwd,
             "folder": r.folder,
+            "inPlace": place.is_some(),
+            "worktree": opts.worktree,
+            "addDirs": opts.add_dirs,
             "name": opts.name,
             "settings": opts.settings_json,
             "allowedTools": opts.allowed_tools,
@@ -915,6 +1326,10 @@ pub async fn start(
         r.account_name = Some(account_name.clone());
         r.via_lan = Some(matches!(ctx.principal, Principal::Peer { lan: true, .. }));
         r.spec = Some(spec);
+        if let Some(p) = place {
+            // The team's other folders it may use, as of this start.
+            r.in_place = Some(p);
+        }
     });
     state.machines.work.roles.save(&h);
     audit(state, "machine.role.start", &h.record());
@@ -968,6 +1383,7 @@ pub fn status_view(state: &AppState, h: &Hosted) -> Value {
         "keptNote": r.kept_note,
         "folder": r.folder,
         "checkout": r.checkout,
+        "inPlace": r.in_place.is_some(),
         "accountName": r.account_name,
         "startedAt": r.started_at,
         "stoppedAt": r.stopped_at,
@@ -1168,7 +1584,8 @@ pub struct StopBody {
 }
 
 /// Stops a role's session here (between turns or not); its worktree and
-/// record stay, so the lead can start it again.
+/// record stay, so the lead can start it again. (In place nothing but the
+/// session is touched, here or in [`remove_here`].)
 pub(crate) async fn stop_here(state: &AppState, h: &Arc<Hosted>, why: &str) {
     let r = h.record();
     if let Some(s) = r.session.as_deref() {
@@ -1208,24 +1625,29 @@ pub async fn stop(state: &AppState, from: &str, binding: &str, b: StopBody) -> A
 }
 
 /// Takes a role away here: its session stopped, its worktree and refs
-/// removed, its record and folder gone.
+/// removed, its record and folder gone. A role that worked in place leaves
+/// its folder and its worktree exactly as they are — they are the user's,
+/// and Claude Code's — and only what Mother Claude kept of it goes (its
+/// record and role definitions, in our data folder).
 pub(crate) async fn remove_here(state: &AppState, h: &Arc<Hosted>) {
     stop_here(state, h, "its team no longer runs it here").await;
     let r = h.record();
     audit(state, "machine.role.remove", &r);
     state.machines.work.roles.forget(&h.binding);
-    let git = state.machines.moves.git();
-    let (checkout, folder, binding) = (
-        PathBuf::from(&r.checkout),
-        PathBuf::from(&r.folder),
-        r.binding.clone(),
-    );
-    let done = tokio::task::spawn_blocking(move || {
-        code::remove_task_tree(&git, &checkout, &folder, &binding)
-    })
-    .await;
-    if let Ok(Err(e)) = done {
-        tracing::warn!(binding = %r.binding, error = %e, "a role's worktree could not be removed");
+    if r.in_place.is_none() {
+        let git = state.machines.moves.git();
+        let (checkout, folder, binding) = (
+            PathBuf::from(&r.checkout),
+            PathBuf::from(&r.folder),
+            r.binding.clone(),
+        );
+        let done = tokio::task::spawn_blocking(move || {
+            code::remove_task_tree(&git, &checkout, &folder, &binding)
+        })
+        .await;
+        if let Ok(Err(e)) = done {
+            tracing::warn!(binding = %r.binding, error = %e, "a role's worktree could not be removed");
+        }
     }
     if let Some(dir) = state.machines.work.roles.dir_of(&r.binding) {
         let _ = std::fs::remove_dir_all(dir);
@@ -1256,28 +1678,32 @@ pub fn stop_from(state: &AppState, machine: Option<&str>, why: &str) {
 }
 
 /// After `machine`'s grants changed here: each role it runs here stops when
-/// the `run` grant's column that let it in is gone.
+/// the `run` grant's column that let it in is gone — and one that works in
+/// place when the `control` grant's is.
 pub fn grants_changed(state: &AppState, machine: &str) {
     use crate::machines::grants::Grant;
     for h in state.machines.work.roles.all() {
-        let (hit, lan) = h.peek(|r| (r.lead == machine, r.via_lan));
+        let (hit, lan, in_place) = h.peek(|r| (r.lead == machine, r.via_lan, r.in_place.is_some()));
         if !hit || !liveness(state, &h.record()).0 {
             continue;
         }
-        let may = match lan {
-            Some(lan) => state.machines.allows(machine, Grant::Run, lan),
+        let may = |grant: Grant| match lan {
+            Some(lan) => state.machines.allows(machine, grant, lan),
             None => {
-                state.machines.allows(machine, Grant::Run, true)
-                    || state.machines.allows(machine, Grant::Run, false)
+                state.machines.allows(machine, grant, true)
+                    || state.machines.allows(machine, grant, false)
             }
         };
-        if !may {
-            let st = state.clone();
-            if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                rt.spawn(async move {
-                    stop_here(&st, &h, "This computer took back the Run permission.").await
-                });
-            }
+        let why = if !may(Grant::Run) {
+            "This computer took back the Run permission."
+        } else if in_place && !may(Grant::Control) {
+            "This computer took back the Drive permission."
+        } else {
+            continue;
+        };
+        let st = state.clone();
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move { stop_here(&st, &h, why).await });
         }
     }
 }
@@ -1332,6 +1758,10 @@ pub(crate) async fn collect(
 ) -> Result<Option<u32>, String> {
     let _one = h.work.lock().await;
     let r = h.record();
+    // In place nothing is taken: its work stays in its folder.
+    if r.in_place.is_some() {
+        return Ok(None);
+    }
     let (Some(base), Some(base_tree), Some(dir)) = (
         r.base.clone(),
         r.base_tree.clone(),
@@ -1483,11 +1913,50 @@ pub async fn result_bytes(
         .map_err(|e| ApiError::internal(e.to_string()))
 }
 
+/// Where a role that works in place stands in its folder, for the lead's
+/// board at `task_done`: the branch and the commit git names there and how
+/// many paths are not committed. Read only; nothing is taken or sent.
+async fn work_there(state: &AppState, r: &HostedRecord) -> Option<WorkThere> {
+    let place = r.in_place.as_ref()?;
+    // Its worktree once Claude Code made it, else the folder itself.
+    let dir = if Path::new(&r.folder).is_dir() {
+        r.folder.clone()
+    } else {
+        place.folder.clone()
+    };
+    let git = state.machines.moves.git();
+    let at = PathBuf::from(&dir);
+    let read = tokio::task::spawn_blocking(move || code::checkout_state(&git, &at)).await;
+    match read {
+        Ok(Ok(s)) => Some(WorkThere {
+            folder: dir,
+            branch: s.branch,
+            head: s.head,
+            changed: u32::try_from(s.changed).unwrap_or(u32::MAX),
+            no_git: false,
+        }),
+        Ok(Err(code::CodeError::NotARepository(_))) => Some(WorkThere {
+            folder: dir,
+            no_git: true,
+            ..WorkThere::default()
+        }),
+        Ok(Err(e)) => {
+            tracing::warn!(binding = %r.binding, error = %e, "a role's folder could not be read");
+            None
+        }
+        Err(e) => {
+            tracing::warn!(binding = %r.binding, error = %e, "a role's folder could not be read");
+            None
+        }
+    }
+}
+
 // ─── the role's board calls, through the lead ──────────────────────────────────
 
 /// A team tool the role session here called: done on the lead's board, on
 /// the lead's computer, with the binding — and for `task_done`, what it did
-/// taken first, so the lead can make it the role's branch.
+/// taken first, so the lead can make it the role's branch (in place: where
+/// its work stands in its folder, which is all that goes).
 pub async fn relay(
     state: &AppState,
     h: &Arc<Hosted>,
@@ -1511,7 +1980,11 @@ pub async fn relay(
         "tool": tool,
         "args": args,
     });
-    if tool == "task_done" {
+    if tool == "task_done" && r.in_place.is_some() {
+        if let Some(work) = work_there(state, &r).await {
+            body["work"] = json!(work);
+        }
+    } else if tool == "task_done" {
         let task = crate::orchestration::mcp::task_id(&args).ok();
         match collect(state, h, task).await {
             Ok(Some(seq)) => body["result"] = json!(seq),
@@ -1679,5 +2152,32 @@ mod tests {
         assert_eq!(tree_name("", "/Users/me/my app"), "my-app");
         assert_eq!(tree_name(".hidden", "/x"), "hidden");
         assert_eq!(clean_label("a\u{1b}b  ", 10), "ab");
+    }
+
+    /// A folder another computer names is a plain path: one that climbs
+    /// (`..`) would be asked about under the name of a folder it only
+    /// passes through, a trusted one for instance.
+    #[test]
+    fn a_folder_another_computer_names_is_a_plain_path() {
+        for ok in [
+            "/Users/me/app",
+            r"D:\code\shop-api",
+            "D:/code/shop.api",
+            "/a/b..c",
+        ] {
+            assert!(path_shaped(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "  ",
+            "/Users/me/app/../other",
+            "/Users/me/app/..",
+            "/Users/me/./app",
+            r"D:\code\app\..\other",
+            "/Users/me/a\u{7}pp",
+        ] {
+            assert!(!path_shaped(bad), "{bad:?}");
+        }
+        assert!(!path_shaped(&"a".repeat(4097)));
     }
 }

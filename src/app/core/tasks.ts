@@ -113,6 +113,10 @@ export interface HostedRole {
   projectName: string;
   checkout: string;
   folder: string;
+  /** It works in a folder of this computer its team names, never a copy of
+   * the lead's code: `folder` is then that folder (its own worktree in it,
+   * with `worktree`), which Mother Claude never removes. */
+  inPlace?: { folder: string; worktree: boolean; addFolders?: string[] };
   session: string | null;
   state: HostedRoleState;
   error: string | null;

@@ -9,6 +9,13 @@
 //! what it did when it finishes a task ([`land`]: the branch
 //! `mother-claude/<computer>/<team>/<role>`, forward only) and answers its
 //! board calls ([`board_call`]: only with the binding).
+//!
+//! A role whose own folder is on another computer works there **in place**
+//! ([`super::InPlace`]): the same steps without the code — the computer is
+//! the folder's (it must list [`super::IN_PLACE`] and have given this one
+//! `run` and `control`), nothing is snapshotted or sent, nothing comes
+//! back, and its `task_done` only tells the board where its work stands
+//! there ([`super::WorkThere`]).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -17,8 +24,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{
-    check_binding, is_binding_id, new_binding, secret_sha256, BindingClaim, BindingKey, RoleSpec,
-    IN_DIR, OUT_DIR,
+    check_binding, is_binding_id, new_binding, secret_sha256, BindingClaim, BindingKey, InPlace,
+    RoleSpec, WorkThere, IN_DIR, OUT_DIR,
 };
 use crate::claude::owned;
 use crate::machines::chunks::{self, PutError};
@@ -166,6 +173,73 @@ fn resolve(
     Ok(peer)
 }
 
+/// The paired computer a role's own folder is on, ready to run it there in
+/// place, or why not in the user's words: still paired, a Mother Claude
+/// that runs roles in place (listed, never assumed: an older one would run
+/// it on a copy of the lead's code instead), Machines on, online, its `run`
+/// **and** `control` grants for this computer — a session in a real folder
+/// of that computer is what `control` allows — and its `dangerous` grant
+/// for a role without permission prompts.
+fn resolve_in_place(
+    state: &AppState,
+    role: &RoleDef,
+    machine: &str,
+    folder: &str,
+) -> Result<crate::machines::store::PeerRecord, String> {
+    let Some(peer) = state.machines.store_read(|f| f.peer(machine).cloned()) else {
+        return Err(format!(
+            "The {} role's folder ({folder}) is on a computer that is no longer paired with \
+             this one: pair it again in Computers.",
+            role.title
+        ));
+    };
+    let name = peer.display_name().to_string();
+    if let Some(spec) = role
+        .machine_spec()
+        .filter(|s| !super::spec_names(state, s, machine))
+    {
+        return Err(format!(
+            "The {} role's folder is on {name}, and the role names another computer ({spec}): a \
+             role runs where its folder is.",
+            role.title
+        ));
+    }
+    if !peer.capabilities.iter().any(|c| c == super::IN_PLACE) {
+        return Err(super::in_place_update(&name));
+    }
+    if let Some(why) = why_not(state, &peer) {
+        return Err(why);
+    }
+    let lan = state.machines.link(&peer.id).path == Some(m::transport::PathKind::Lan);
+    let this = m::this_name(state);
+    let over = if lan { "" } else { " over the internet" };
+    if peer
+        .their_grants
+        .is_some_and(|g| !g.allows(Grant::Control, lan))
+    {
+        return Err(format!(
+            "The {} role works in {folder} on {name} itself, which needs {name}'s Drive \
+             permission for this computer{over}: on {name}, open Computers, press Change on \
+             {this}'s card and tick Drive.",
+            role.title
+        ));
+    }
+    if crate::claude::owned::is_dangerous_mode(Some(role.mode()))
+        && peer
+            .their_grants
+            .is_some_and(|g| !g.allows(Grant::Dangerous, lan))
+    {
+        return Err(format!(
+            "The {} role runs in {} on {name}, which needs {name}'s Dangerous permission for \
+             this computer: on {name}, open Computers, press Change on {this}'s card and tick \
+             Dangerous.",
+            role.title,
+            role.mode(),
+        ));
+    }
+    Ok(peer)
+}
+
 /// The team's account, as the other computer matches it (by name).
 fn account_ask(state: &AppState, team: &Team) -> AccountAsk {
     AccountAsk {
@@ -191,6 +265,11 @@ struct There {
     folder: String,
     os: String,
     haves: Vec<String>,
+    /// It took the role as one that works in place.
+    in_place: bool,
+    /// In place: the folder of this computer code sync keeps the same as
+    /// the role's folder there.
+    synced: Option<String>,
 }
 
 fn there_of(v: &Value) -> There {
@@ -218,6 +297,10 @@ fn there_of(v: &Value) -> There {
             .map(|f| f.chars().filter(|c| !c.is_control()).take(4096).collect())
             .unwrap_or_default(),
         os: s("os").unwrap_or_default(),
+        in_place: b("inPlace"),
+        synced: s("synced")
+            .map(|f| -> String { f.chars().filter(|c| !c.is_control()).take(4096).collect() })
+            .filter(|f| !f.is_empty()),
         haves: v
             .get("haves")
             .and_then(Value::as_array)
@@ -241,14 +324,22 @@ pub struct Place {
     /// That computer carries team messages ([`super::MESSAGES`]): the role
     /// has `team_send` there. Without it the role reports on the board.
     pub messages: bool,
+    /// It works in place: the folder of that computer the team names,
+    /// whether it has a worktree of its own in it, and the team's other
+    /// folders there its session may use. `folder` is then where its
+    /// session runs (that worktree, else the folder itself).
+    pub in_place: Option<InPlace>,
 }
 
-/// Start (or resume) a role's session on the computer its `machine` names:
-/// resolved (Machines on, online, its `run` grant for this computer), a
-/// binding minted the first time, the lead's code snapshotted and sent when
-/// that computer will take it, then that computer admits (its own
-/// `capacity::admit`) and starts it. The task is claimed for the session
-/// before it starts, as for a local role.
+/// Start (or resume) a role's session on another computer — the one its
+/// `machine` names, where it works on the lead's code, or the one its own
+/// folder is on, where it works in place: resolved (Machines on, online,
+/// its `run` grant for this computer; in place also its `control` grant and
+/// a Mother Claude that knows the mode), a binding minted the first time,
+/// the lead's code snapshotted and sent when that computer will take it (in
+/// place none: only the binding is made known), then that computer admits
+/// (its own `capacity::admit`) and starts it. The task is claimed for the
+/// session before it starts, as for a local role.
 pub async fn start(
     state: &AppState,
     team: &Team,
@@ -260,28 +351,49 @@ pub async fn start(
     if let Err(e) = m::using(state) {
         return Err(StartError::Refused(e.message));
     }
-    let peer = resolve(state, role, slot).map_err(StartError::Refused)?;
+    // In place: its own folder is on another computer, and it runs there.
+    let there_folder = team.folder_of(role).filter(|f| f.machine.is_some());
+    let in_place = there_folder.as_ref().map(|f| InPlace {
+        folder: f.path.clone(),
+        worktree: role.worktree,
+        add_folders: team.added_folders(role),
+    });
+    let peer = match there_folder.as_ref().and_then(|f| f.machine.as_deref()) {
+        Some(machine) => resolve_in_place(
+            state,
+            role,
+            machine,
+            there_folder.as_ref().map_or("", |f| f.path.as_str()),
+        ),
+        None => resolve(state, role, slot),
+    }
+    .map_err(StartError::Refused)?;
     let name = peer.display_name().to_string();
     let git = state.machines.moves.git();
-    // The code it works at: its folder on this computer.
+    // The code it works at: its folder on this computer (in place none
+    // travels). It is also the project this computer counts the role in.
     let source = team.project_of(&role.id);
-    let project = PathBuf::from(&source);
-    let top = {
-        let g = git.clone();
-        tokio::task::spawn_blocking(move || code::top_of(&g, &project))
-            .await
-            .map_err(|e| StartError::Failed(e.to_string()))?
-            .map_err(|_| {
-                StartError::Refused(format!(
-                    "A role on another computer works at the project's code: {source} must be in \
-                     a git repository."
-                ))
-            })?
+    let top = match &in_place {
+        Some(_) => None,
+        None => {
+            let (g, project, source) = (git.clone(), PathBuf::from(&source), source.clone());
+            let top = tokio::task::spawn_blocking(move || code::top_of(&g, &project))
+                .await
+                .map_err(|e| StartError::Failed(e.to_string()))?
+                .map_err(|_| {
+                    StartError::Refused(format!(
+                        "A role on another computer works at the project's code: {source} must \
+                         be in a git repository."
+                    ))
+                })?;
+            Some(top)
+        }
     };
-    let same = slot
-        .remote
-        .as_ref()
-        .filter(|r| r.machine == peer.id && is_binding_id(&r.binding));
+    // The binding it had there, in the same mode (a role that worked on the
+    // lead's code and now has a folder there starts over).
+    let same = slot.remote.as_ref().filter(|r| {
+        r.machine == peer.id && is_binding_id(&r.binding) && r.in_place == in_place.is_some()
+    });
     let (mut binding, mut secret) = match same {
         Some(r) => (r.binding.clone(), None),
         None => {
@@ -300,29 +412,38 @@ pub async fn start(
             .clone()
             .filter(|_| secret.is_none())
             .filter(|id| owned::is_uuid(id));
+        let mut ask = json!({
+            "binding": binding,
+            "team": team.id,
+            "role": role.id,
+            "project": source,
+            "projectName": crate::machines::setup::folders::name_of(&source),
+            "account": account_ask(state, team),
+            "model": decision.choice.model,
+            "priority": task.map(|t| t.priority).unwrap_or(2),
+            "held": held,
+            "resume": resume,
+        });
+        if let Some(p) = &in_place {
+            ask["inPlace"] = json!(p);
+        }
         let v = call(
             state,
             &peer.id,
             "POST",
             "/peer/teams/roles/prepare",
-            Some(&json!({
-                "binding": binding,
-                "team": team.id,
-                "role": role.id,
-                "project": source,
-                "projectName": crate::machines::setup::folders::name_of(&source),
-                "account": account_ask(state, team),
-                "model": decision.choice.model,
-                "priority": task.map(|t| t.priority).unwrap_or(2),
-                "held": held,
-                "resume": resume,
-            })),
+            Some(&ask),
             &acting,
             CALL,
         )
         .await
         .map_err(|e| StartError::Refused(e.message))?;
         there = there_of(&v);
+        if in_place.is_some() && !there.in_place {
+            // A Mother Claude that does not know the mode read the request
+            // as a role on the lead's code: never start that instead.
+            return Err(StartError::Refused(super::in_place_update(&name)));
+        }
         if there.known || secret.is_some() {
             break;
         }
@@ -351,6 +472,7 @@ pub async fn start(
             None => kept.secret_sha256.clone(),
         },
         folder: folder.to_string(),
+        in_place: in_place.is_some(),
         ..kept.clone()
     };
     if there.alive {
@@ -392,31 +514,52 @@ pub async fn start(
         .clone()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let assigned = launcher::claim_for(state, team, task, &session, decision);
+    // A new binding is kept before that computer hears of it. A start that
+    // fails or waits from here on, or whose answer never arrives, goes on
+    // with the same one — the next `prepare` says whether it is known there,
+    // and whether its session runs after all — so that computer never keeps
+    // a role under a binding nobody remembers (in place, its folder would
+    // stay in this team for good), and the team's removal takes it away.
+    if secret.is_some() {
+        let remote = slot_remote(&there.folder);
+        state.teams.update(&team.id, |t| {
+            t.roles.entry(role.id.clone()).or_default().remote = Some(remote);
+        });
+    }
     let mut code_sent = false;
-    if there.wants_code || secret.is_some() {
-        if let Err(e) = send_code(
-            state,
-            team,
-            role,
-            &peer.id,
-            &binding,
-            secret.as_deref(),
-            &top,
-            there.haves.clone(),
-            &acting,
-        )
-        .await
-        {
-            launcher::give_back(state, team, &session, "its session did not start");
-            return Err(e);
+    let sent = match (&in_place, &top) {
+        // In place no code travels: a new binding is only made known there.
+        (Some(p), _) => match &secret {
+            Some(s) => begin_in_place(state, team, role, &peer.id, &binding, s, p, &acting).await,
+            None => Ok(()),
+        },
+        (None, Some(top)) if there.wants_code || secret.is_some() => {
+            code_sent = true;
+            send_code(
+                state,
+                team,
+                role,
+                &peer.id,
+                &binding,
+                secret.as_deref(),
+                top,
+                there.haves.clone(),
+                &acting,
+            )
+            .await
         }
-        code_sent = true;
+        (None, _) => Ok(()),
+    };
+    if let Err(e) = sent {
+        launcher::give_back(state, team, &session, "its session did not start");
+        return Err(e);
     }
     let place = Place {
         machine_name: name.clone(),
         folder: there.folder.clone(),
         lead_machine: m::this_name(state),
         messages: peer.capabilities.iter().any(|c| c == super::MESSAGES),
+        in_place: in_place.clone(),
     };
     let spec = RoleSpec {
         session_name: team.session_name(&role.id),
@@ -435,20 +578,24 @@ pub async fn start(
     // Its first message, with what waited for it in the team's thread
     // (taken only now: a code transfer before this can take a while).
     let opening = launcher::opening(state, team, role, task, resume.is_some(), Some(&place));
+    let mut ask = json!({
+        "sessionId": session,
+        "resume": resume,
+        "held": held,
+        "code": code_sent,
+        "spec": spec,
+        "prompt": opening.text,
+        "account": account_ask(state, team),
+    });
+    if let Some(p) = &in_place {
+        ask["inPlace"] = json!(p);
+    }
     let started = call(
         state,
         &peer.id,
         "POST",
         &format!("/peer/teams/roles/{binding}/start"),
-        Some(&json!({
-            "sessionId": session,
-            "resume": resume,
-            "held": held,
-            "code": code_sent,
-            "spec": spec,
-            "prompt": opening.text,
-            "account": account_ask(state, team),
-        })),
+        Some(&ask),
         &acting,
         START,
     )
@@ -523,7 +670,11 @@ pub async fn start(
         team,
         &role.id,
         &remote,
-        json!({ "session": session, "resumed": resume.is_some() }),
+        json!({
+            "session": session,
+            "resumed": resume.is_some(),
+            "inPlace": in_place.is_some(),
+        }),
     );
     crate::server::ws::publish_notice(
         state,
@@ -542,7 +693,64 @@ pub async fn start(
         ),
         None,
     );
+    // Its folder there is one code sync keeps the same as a folder here:
+    // what it changes comes back like anyone's edits there. Said once, with
+    // the binding's first start.
+    if let (Some(p), Some(here), true) = (&in_place, &there.synced, secret.is_some()) {
+        crate::server::ws::publish_notice(
+            state,
+            crate::claude::model::NoticeLevel::Warning,
+            format!(
+                "The {} role of {} works in {} on {name} itself, and code sync keeps that folder \
+                 the same as {here} on this computer: what it changes there arrives here as any \
+                 edit made there does.",
+                role.title, team.label, p.folder
+            ),
+            None,
+        );
+    }
     Ok(session)
+}
+
+/// A new binding of a role that works in place, made known on its
+/// computer: the binding's secret and where it works, no code (`POST
+/// /peer/teams/roles` without files). That computer checks the folder as a
+/// session start there would.
+#[allow(clippy::too_many_arguments)]
+async fn begin_in_place(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    machine: &str,
+    binding: &str,
+    secret: &str,
+    place: &InPlace,
+    acting: &str,
+) -> Result<(), StartError> {
+    let project = team.project_of(&role.id);
+    call(
+        state,
+        machine,
+        "POST",
+        "/peer/teams/roles",
+        Some(&json!({
+            "binding": binding,
+            "secret": secret,
+            "team": team.id,
+            "teamLabel": team.label,
+            "role": role.id,
+            "roleTitle": role.title,
+            "project": project,
+            "projectName": crate::machines::setup::folders::name_of(&project),
+            "inPlace": place,
+            "account": account_ask(state, team),
+        })),
+        acting,
+        CALL,
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| StartError::Refused(e.message))
 }
 
 /// The role's slot, bound to its session there. `told`: its session just
@@ -1006,7 +1214,9 @@ pub async fn wake(state: &AppState, ctx: &ClientContext, b: WakeCall) -> ApiResu
 
 /// The team is removed: the other computer takes the role's worktree and
 /// record away (when it can be reached), and this computer the binding's
-/// folder and refs.
+/// folder and refs. A role that worked in place leaves its folder and its
+/// worktree there as they are (that computer only forgets the binding), and
+/// has no refs here.
 pub async fn remove(state: &AppState, team: &Team, role: &str) {
     let Some(r) = team.slot(role).remote else {
         return;
@@ -1023,13 +1233,15 @@ pub async fn remove(state: &AppState, team: &Team, role: &str) {
     )
     .await
     .is_ok();
-    let git = state.machines.moves.git();
-    let (project, binding) = (PathBuf::from(team.project_of(role)), r.binding.clone());
-    let _ = tokio::task::spawn_blocking(move || {
-        let top = code::top_of(&git, &project)?;
-        code::drop_task_refs(&git, &top, &binding)
-    })
-    .await;
+    if !r.in_place {
+        let git = state.machines.moves.git();
+        let (project, binding) = (PathBuf::from(team.project_of(role)), r.binding.clone());
+        let _ = tokio::task::spawn_blocking(move || {
+            let top = code::top_of(&git, &project)?;
+            code::drop_task_refs(&git, &top, &binding)
+        })
+        .await;
+    }
     if let Some(dir) = state.machines.work.roles.dir_of(&r.binding) {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1040,7 +1252,7 @@ pub async fn remove(state: &AppState, team: &Team, role: &str) {
         team,
         role,
         &r,
-        json!({ "there": ok }),
+        json!({ "there": ok, "inPlace": r.in_place }),
     );
 }
 
@@ -1101,7 +1313,8 @@ pub async fn refresh(state: &AppState, team_id: &str, role: &str) {
     match answer {
         Ok((200, v)) => {
             let results = v.get("results").and_then(Value::as_u64).unwrap_or(0) as u32;
-            land_now = results > r.landed;
+            // In place nothing comes back: its work stays in its folder.
+            land_now = !r.in_place && results > r.landed;
             state.teams.set_remote_status(&r.binding, |s| {
                 s.alive = v.get("alive").and_then(Value::as_bool).unwrap_or(false);
                 s.busy = v.get("busy").and_then(Value::as_bool).unwrap_or(false);
@@ -1251,6 +1464,9 @@ async fn fetch_file(
 pub async fn land(state: &AppState, team_id: &str, role: &str) -> Result<RemoteWork, String> {
     let team = state.teams.get(team_id).ok_or("The team is gone.")?;
     let r = team.slot(role).remote.ok_or("The role runs here.")?;
+    if r.in_place {
+        return Err("The role works in a folder of its computer: its work stays there.".into());
+    }
     {
         let mut busy = state
             .machines
@@ -1462,6 +1678,66 @@ pub struct BoardCall {
     /// `task_done`: the result its work became there (fetched first).
     #[serde(default)]
     pub result: Option<u32>,
+    /// `task_done` of a role that works in place: where its work stands in
+    /// its folder there (nothing is fetched).
+    #[serde(default)]
+    pub work: Option<WorkThere>,
+}
+
+/// What a role in place said of its folder at `task_done`, as the board
+/// keeps it: only a branch and a commit git could have named, and a path
+/// without control characters. Nothing of it names anything on this
+/// computer.
+fn work_in_place(state: &AppState, r: &RemoteSlot, w: &WorkThere) -> RemoteWork {
+    work_there_as_kept(&r.machine, m::peer_name(state, &r.machine), w, now())
+}
+
+/// [`work_in_place`], for the computer `machine` called `name`.
+fn work_there_as_kept(machine: &str, name: String, w: &WorkThere, at: i64) -> RemoteWork {
+    let branch = w
+        .branch
+        .as_deref()
+        .filter(|b| code::valid_branch(b))
+        .map(|b| code::short_branch(b).to_string());
+    let tip = w.head.clone().filter(|h| code::is_oid(h));
+    let folder: String = w
+        .folder
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(4096)
+        .collect();
+    let note = if w.no_git {
+        Some(format!(
+            "Its folder on {name} is not a git repository: there is no branch or commit to name."
+        ))
+    } else if tip.is_none() {
+        Some(format!("Its folder on {name} has no commit yet."))
+    } else if branch.is_none() {
+        Some(format!("No branch is checked out in its folder on {name}."))
+    } else if w.changed > 0 {
+        Some(format!(
+            "{} there {} not committed.",
+            match w.changed {
+                1 => "1 path".to_string(),
+                n => format!("{n} paths"),
+            },
+            if w.changed == 1 { "is" } else { "are" }
+        ))
+    } else {
+        None
+    };
+    RemoteWork {
+        machine: machine.to_string(),
+        machine_name: name,
+        branch,
+        tip,
+        uncommitted: w.changed > 0,
+        note,
+        at,
+        in_place: true,
+        folder: Some(folder).filter(|f| !f.is_empty()),
+        ..Default::default()
+    }
 }
 
 fn refused() -> ApiError {
@@ -1525,8 +1801,12 @@ pub async fn board_call(state: &AppState, ctx: &ClientContext, b: BoardCall) -> 
         return Err(ApiError::not_found("unknown_tool", "No such team tool."));
     }
     let session = slot.session_id.clone().unwrap_or_default();
-    let work = match (b.tool.as_str(), b.result) {
-        ("task_done", Some(_)) => Some(land_for_done(state, &team.id, &b.role, &r).await),
+    let work = match (b.tool.as_str(), b.result, &b.work) {
+        // In place: where its work stands there, as that computer read it.
+        ("task_done", _, Some(w)) if r.in_place => Some(work_in_place(state, &r, w)),
+        ("task_done", Some(_), _) if !r.in_place => {
+            Some(land_for_done(state, &team.id, &b.role, &r).await)
+        }
         _ => None,
     };
     let call = crate::orchestration::mcp::RemoteCall {
@@ -1619,5 +1899,96 @@ mod tests {
         assert_eq!(t.session, None, "never an id that is not a session's");
         assert_eq!(t.haves, vec!["a".repeat(40)]);
         assert_eq!(t.folder, "D:\\xy");
+        assert!(!t.in_place, "only a computer that says so took it in place");
+        assert_eq!(t.synced, None);
+        let t = there_of(&json!({ "inPlace": true, "synced": "/Users/me/api\u{1b}" }));
+        assert!(t.in_place);
+        assert_eq!(t.synced.as_deref(), Some("/Users/me/api"));
+    }
+
+    /// Where a role in place says its work is: kept only as git could have
+    /// named it, and never as anything of this computer.
+    #[test]
+    fn what_a_role_in_place_says_of_its_folder_is_kept_with_care() {
+        let kept = |w: WorkThere| work_there_as_kept("m-win", "WIN-BOX".into(), &w, 7);
+        let oid = "0123456789abcdef0123456789abcdef01234567";
+        let good = kept(WorkThere {
+            folder: "D:\\work\\api\\.claude\\worktrees\\windows".into(),
+            branch: Some("refs/heads/worktree-windows".into()),
+            head: Some(oid.into()),
+            changed: 0,
+            no_git: false,
+        });
+        assert!(good.in_place);
+        assert_eq!(
+            (good.machine.as_str(), good.machine_name.as_str()),
+            ("m-win", "WIN-BOX")
+        );
+        assert_eq!(good.branch.as_deref(), Some("worktree-windows"));
+        assert_eq!(good.tip.as_deref(), Some(oid));
+        assert_eq!(
+            good.folder.as_deref(),
+            Some("D:\\work\\api\\.claude\\worktrees\\windows")
+        );
+        assert!(!good.uncommitted);
+        assert_eq!(good.note, None);
+        assert_eq!((good.commits, good.files, good.at), (0, 0, 7));
+        // Nothing git would not name: no option, no other ref, no id that
+        // is none, no control character.
+        let odd = kept(WorkThere {
+            folder: "/work/api\u{1b}[31m\n".into(),
+            branch: Some("--upload-pack=x".into()),
+            head: Some("HEAD~1".into()),
+            changed: 3,
+            no_git: false,
+        });
+        assert_eq!(odd.branch, None);
+        assert_eq!(odd.tip, None);
+        assert_eq!(odd.folder.as_deref(), Some("/work/api[31m"));
+        assert!(odd.uncommitted);
+        assert_eq!(
+            odd.note.as_deref(),
+            Some("Its folder on WIN-BOX has no commit yet.")
+        );
+        for (branch, why) in [
+            ("refs/tags/v1", "a tag"),
+            ("refs/heads/a..b", "a range"),
+            ("worktree-windows", "not a full ref"),
+        ] {
+            let w = kept(WorkThere {
+                branch: Some(branch.into()),
+                head: Some(oid.into()),
+                ..WorkThere::default()
+            });
+            assert_eq!(w.branch, None, "{why}");
+            assert_eq!(
+                w.note.as_deref(),
+                Some("No branch is checked out in its folder on WIN-BOX."),
+                "{why}"
+            );
+        }
+        let many = kept(WorkThere {
+            branch: Some("refs/heads/main".into()),
+            head: Some(oid.into()),
+            changed: 2,
+            ..WorkThere::default()
+        });
+        assert_eq!(
+            many.note.as_deref(),
+            Some("2 paths there are not committed.")
+        );
+        let none = kept(WorkThere {
+            folder: "/work/notes".into(),
+            no_git: true,
+            ..WorkThere::default()
+        });
+        assert_eq!((none.branch, none.tip), (None, None));
+        assert_eq!(
+            none.note.as_deref(),
+            Some(
+                "Its folder on WIN-BOX is not a git repository: there is no branch or commit to \
+                 name."
+            )
+        );
     }
 }

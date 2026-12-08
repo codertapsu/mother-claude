@@ -18,6 +18,12 @@
 //! is written to the role reaches its session on B (B records it, with the
 //! sender's right as it arrived), and its own `team_send` goes into the
 //! thread on A.
+//!
+//! A role **in place** (docs/TEAMS.md "A role in a folder of another
+//! computer"): the team names a folder of B, and the role's session is
+//! recorded there in that folder itself — Claude Code would make its
+//! worktree (`-w`), which a test makes by hand. No code crosses, and
+//! nothing of B's folder is ever removed.
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -26,6 +32,7 @@ use std::time::{Duration, Instant};
 
 use iroh::address_lookup::MemoryLookup;
 use mother_claude_lib::claude::ClaudeHome;
+use mother_claude_lib::machines::grants::{Grant, GrantPair};
 use mother_claude_lib::machines::work::roles;
 use mother_claude_lib::machines::{self, code::GitRunner, transport};
 use mother_claude_lib::orchestration::delegation::{Author, SendError};
@@ -267,6 +274,16 @@ fn grants_with(run: bool, dangerous: bool) -> Value {
     })
 }
 
+/// `m` lets `peer` run and not drive: grants no screen saves (saved ones
+/// are normalized: running needs driving), as a `machines.json` written by
+/// hand could hold. A `greet` afterwards tells `peer`.
+fn run_without_control(m: &Machine, peer: &str) {
+    m.st.machines.store_write(|f| {
+        let p = f.peer_mut(peer).expect("paired");
+        p.grants.control = GrantPair::both(false);
+    });
+}
+
 // ─── repositories ──────────────────────────────────────────────────────────────
 
 fn git(cwd: &Path, args: &[&str]) -> String {
@@ -422,10 +439,117 @@ fn talking_template(machine: &str, docs_mode: &str, windows_mode: &str) -> Value
     })
 }
 
+/// A template with two folders besides the home folder — `api` and an
+/// optional `tools` — whose `windows` role works in `api` (in a worktree
+/// of its own when `worktree`) and may also use `tools` and the home folder.
+fn in_place_template(id: &str, worktree: bool) -> Value {
+    json!({
+        "id": id,
+        "name": "Cross-platform",
+        "folders": [
+            {"id": "api", "title": "The API"},
+            {"id": "tools", "title": "Tools", "optional": true}
+        ],
+        "roles": [
+            {"id": "lead", "title": "Lead", "lead": true, "model": "opus",
+             "paths": ["docs/**"]},
+            {"id": "windows", "title": "Windows", "model": "sonnet", "effort": "medium",
+             "permissionMode": "acceptEdits", "paths": ["src/**", "build.ps1"],
+             "folder": "api", "worktree": worktree, "addFolders": ["tools", "home"]}
+        ],
+        "integration": {"branch": "main", "mergeBy": "lead", "review": true},
+        "idleStopMinutes": 30
+    })
+}
+
+/// Folders of B's own for a team: a repository with one commit (`api`) and
+/// a plain folder (`tools`), both in B's projects folder.
+struct There {
+    api: PathBuf,
+    tools: PathBuf,
+}
+
+/// A repository with one commit in `dir`.
+fn repository(dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    put(dir, "README.md", "The API.\n");
+    put(dir, "src/main.rs", "fn main() {}\n");
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "the API"]);
+}
+
+fn folders_on_b(w: &World) -> There {
+    let there = There {
+        api: w.r.b_root.join("api"),
+        tools: w.r.b_root.join("tools"),
+    };
+    repository(&there.api);
+    put(&there.tools, "lint.ps1", "Write-Host ok\n");
+    there
+}
+
+/// Claude Code was trusted in `folders` on `m`: its `.claude.json` says so
+/// (the test home's own, never the user's).
+fn trust(m: &Machine, folders: &[&Path]) {
+    let file = m._dir.path().join("home").join(".claude.json");
+    let mut v: Value = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_else(|| json!({ "projects": {} }));
+    for f in folders {
+        v["projects"][f.to_string_lossy().as_ref()] = json!({ "hasTrustDialogAccepted": true });
+    }
+    std::fs::write(&file, v.to_string()).unwrap();
+}
+
+/// Every value `flag` has in `argv`.
+fn flags(argv: &[Value], name: &str) -> Vec<String> {
+    argv.windows(2)
+        .filter(|w| w[0] == name)
+        .filter_map(|w| w[1].as_str().map(str::to_string))
+        .collect()
+}
+
+fn s(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
 impl World {
     /// The template saved on A and a team started on A's project: its id.
     async fn team(&self, machine: &str) -> String {
         self.team_of(template(machine)).await
+    }
+
+    async fn save_template(&self, template: Value) {
+        let (s, v) = self.a.call("POST", "/team-templates", Some(template)).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+    }
+
+    /// A team of `template` asked for on A's project, with these folders.
+    async fn start_team(&self, template: &str, folders: Value) -> (StatusCode, Value) {
+        self.a
+            .call(
+                "POST",
+                "/teams",
+                Some(json!({
+                    "project": self.r.a.to_string_lossy(),
+                    "template": template,
+                    "folders": folders,
+                })),
+            )
+            .await
+    }
+
+    /// The `windows` role of `team`, as A's Teams page shows it.
+    async fn windows_role(&self, team: &str) -> Value {
+        self.a.team(team).await["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "windows")
+            .cloned()
+            .unwrap()
     }
 
     /// [`Self::team`], with this template.
@@ -1752,4 +1876,1002 @@ async fn a_computer_that_carries_no_team_messages_keeps_its_role_on_the_board() 
         spawn["prompt"]
     );
     launcher::stop_role(&w.a.st, &team, "windows", "done").await;
+}
+
+/// A role whose folder is on another computer works there **in place**: an
+/// owned session of that computer in the folder itself — Claude Code makes
+/// its worktree (`-w <role>`) — with the team's other folders there; no
+/// code crosses either way; its `task_done` tells the lead's board where
+/// its work stands; and stopping or removing it never touches the folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
+    let w = world_with(true).await;
+    let there = folders_on_b(&w);
+    trust(&w.b, &[&there.api, &there.tools]);
+    w.save_template(in_place_template("cross-platform", true))
+        .await;
+    // The computer by its name or its id; a path as that computer writes it.
+    let (st, v) = w
+        .start_team(
+            "cross-platform",
+            json!({
+                "api": { "path": format!("{}/", s(&there.api)), "machine": "win-box" },
+                "tools": { "path": s(&there.tools), "machine": w.b.id() },
+            }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let team = v["id"].as_str().unwrap().to_string();
+    let api = v["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == "api")
+        .cloned()
+        .unwrap();
+    assert_eq!(api["path"], s(&there.api), "{api}");
+    assert_eq!(api["machine"], w.b.id());
+    assert_eq!(api["machineName"], "WIN-BOX");
+    // Where the role will run is known before its first start.
+    let role = w.windows_role(&team).await;
+    assert_eq!(role["state"], "notStarted", "{role:#}");
+    assert_eq!(role["machine"]["inPlace"], true, "{role:#}");
+    assert_eq!(role["machine"]["name"], "WIN-BOX");
+    assert_eq!(role["machine"]["id"], w.b.id());
+    assert_eq!(role["machine"]["folder"], s(&there.api));
+    assert_eq!(role["worktree"], true);
+    assert!(role.get("worktreePath").is_none(), "none yet: {role:#}");
+    // No session of A's can take it: its folder is not on A.
+    let (st, v) =
+        w.a.call(
+            "POST",
+            &format!("/teams/{team}/roles/windows/take"),
+            Some(json!({ "sessionId": uuid::Uuid::new_v4().to_string() })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "role_elsewhere", "{v}");
+
+    let a_refs = git(&w.r.a, &["for-each-ref"]);
+    let a_status = git(&w.r.a, &["status", "--porcelain", "-uall"]);
+    let api_head = git(&there.api, &["rev-parse", "HEAD"]);
+    let first = w.task_for_windows(&team, "Windows build script").await;
+
+    // ── A's launcher starts the role on B, in the folder itself ──
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(first), &[])
+        .await
+        .expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    assert_eq!(spawn["session"], session.as_str());
+    assert_eq!(spawn["inPlace"], true, "{spawn:#}");
+    assert_eq!(
+        spawn["cwd"],
+        s(&there.api),
+        "the team's folder, as it is there"
+    );
+    let argv = spawn["argv"].as_array().unwrap().clone();
+    assert_eq!(
+        flag(&argv, "-w").as_deref(),
+        Some("windows"),
+        "Claude Code makes its worktree"
+    );
+    // The team's other folder on B; never the home folder, which is on A.
+    assert_eq!(flags(&argv, "--add-dir"), vec![s(&there.tools)]);
+    // As any role's session: its name, the one setting, the team tools, the
+    // guard — relative to its worktree there.
+    assert_eq!(flag(&argv, "-n").as_deref(), Some("app/windows"));
+    assert_eq!(
+        flag(&argv, "--settings").as_deref(),
+        Some(r#"{"crossSessionInbound":"accept"}"#)
+    );
+    assert_eq!(
+        flag(&argv, "--allowedTools").unwrap().split(',').count(),
+        11
+    );
+    assert!(!argv.iter().any(|a| a == "--agent"), "never --agent");
+    assert_eq!(spawn["guardHooks"], true);
+    assert_eq!(spawn["paths"], json!(["src/**", "build.ps1"]));
+    let tree = there.api.join(".claude").join("worktrees").join("windows");
+    assert_eq!(spawn["folder"], s(&tree));
+    let told = flag(&argv, "--append-system-prompt").unwrap();
+    assert!(
+        told.contains(&format!(
+            "You run on WIN-BOX, in {}: a git worktree of your own in {}, the folder of WIN-BOX \
+             this team works in. Nothing is copied between the computers",
+            s(&tree),
+            s(&there.api)
+        )),
+        "{told}"
+    );
+    assert!(told.contains("The lead and the task board are on MAC-LEAD."));
+    assert!(
+        told.contains(&format!(
+            "Your session may also use {} (this team's other folders on WIN-BOX).",
+            s(&there.tools)
+        )),
+        "{told}"
+    );
+    assert!(
+        told.contains("It stays on WIN-BOX — nothing of it is brought to the lead's computer."),
+        "{told}"
+    );
+    assert!(
+        !told.contains("mother-claude/WIN-BOX"),
+        "no branch comes back: {told}"
+    );
+    // No code came: B's folder is as it was, and A's as well.
+    assert_eq!(git(&there.api, &["rev-parse", "HEAD"]), api_head);
+    assert_eq!(git(&there.api, &["status", "--porcelain", "-uall"]), "");
+    assert_eq!(git(&w.r.a, &["status", "--porcelain", "-uall"]), a_status);
+    // The lead keeps the binding as one in place; the role counts on B, in
+    // that folder.
+    let remote =
+        w.a.st
+            .teams
+            .get(&team)
+            .unwrap()
+            .slot("windows")
+            .remote
+            .unwrap();
+    assert!(remote.in_place, "{remote:?}");
+    assert_eq!(remote.folder, s(&tree));
+    assert_eq!(remote.machine, w.b.id());
+    let binding = remote.binding.clone();
+    // B keeps the role in a file of its own: a Mother Claude from before
+    // such roles reads only `role.json`, and would take the folder for a
+    // worktree it made (to reset, and to delete with the role).
+    let kept =
+        w.b._dir
+            .path()
+            .join("data/machines/work/roles")
+            .join(&binding);
+    assert!(kept.join(roles::RECORD_IN_PLACE).is_file());
+    assert!(!kept.join(roles::RECORD).exists());
+    assert!(launcher::running_workers(&w.a.st).await.is_empty());
+    let workers = launcher::running_workers(&w.b.st).await;
+    assert_eq!(workers.len(), 1, "{workers:?}");
+    assert_eq!(workers[0].project, s(&there.api));
+    assert_eq!(workers[0].for_machine.as_deref(), Some("MAC-LEAD"));
+    let (st, v) = w.b.call("GET", "/machines/roles", None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["roles"][0]["state"], "running", "{v:#}");
+    assert_eq!(v["roles"][0]["inPlace"]["folder"], s(&there.api), "{v:#}");
+    assert_eq!(v["roles"][0]["inPlace"]["worktree"], true);
+    let role = w.windows_role(&team).await;
+    assert_eq!(role["state"], "idle", "{role:#}");
+    assert_eq!(role["worktreePath"], s(&tree));
+
+    // ── its board calls reach A's board, with the binding ──
+    // Claude Code made the worktree at its start.
+    git(
+        &there.api,
+        &["worktree", "add", "-q", "-b", "worktree-windows", &s(&tree)],
+    );
+    w.b.st.mark_owned(&session, &s(&tree), 1).await;
+    let r =
+        w.b.tool(
+            &session,
+            "task_update",
+            json!({ "id": first, "status": "in_progress", "note": "Writing build.ps1" }),
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    assert_eq!(w.a.task(&team, first).await["status"], "in_progress");
+
+    // ── task_done: its work stays in its folder; the board hears where ──
+    put(&tree, "build.ps1", "cargo build --release\n");
+    git(&tree, &["add", "build.ps1"]);
+    git(&tree, &["commit", "-q", "-m", "a Windows build script"]);
+    put(&tree, "src/paths.rs", "pub const SEP: char = '\\\\';\n");
+    let head = git(&tree, &["rev-parse", "HEAD"]);
+    let r =
+        w.b.tool(
+            &session,
+            "task_done",
+            json!({ "id": first, "summary": "Added build.ps1.", "branch": "worktree-windows" }),
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let said = text(&r);
+    assert!(
+        said.contains(&format!("Your work stays in {} on this computer", s(&tree))),
+        "{said}"
+    );
+    assert!(
+        said.contains(&format!(
+            "The lead was told it is on the branch worktree-windows, at commit {}.",
+            &head[..12]
+        )),
+        "{said}"
+    );
+    assert!(said.contains("Part of it is not committed"), "{said}");
+    let t = w.a.task(&team, first).await;
+    assert_eq!(t["status"], "review", "{t:#}");
+    assert_eq!(t["remote"]["inPlace"], true, "{t:#}");
+    assert_eq!(t["remote"]["machineName"], "WIN-BOX");
+    assert_eq!(t["remote"]["folder"], s(&tree));
+    assert_eq!(t["remote"]["branch"], "worktree-windows");
+    assert_eq!(t["remote"]["tip"], head.as_str());
+    assert_eq!(t["remote"]["uncommitted"], true);
+    assert_eq!(t["remote"]["note"], "1 path there is not committed.");
+    assert!(
+        t["result"]["branch"].is_null(),
+        "a branch of that computer is none here: {t:#}"
+    );
+    // Nothing came to A: no ref, no file.
+    assert_eq!(git(&w.r.a, &["for-each-ref"]), a_refs);
+    assert_eq!(git(&w.r.a, &["status", "--porcelain", "-uall"]), a_status);
+    let (_, v) = w.b.call("GET", "/machines/roles", None).await;
+    assert_eq!(v["roles"][0]["results"], 0, "nothing was taken: {v:#}");
+    assert!(w
+        .a
+        .st
+        .devices
+        .audit
+        .recent(200)
+        .iter()
+        .any(|e| e.action == "team.remote.start"
+            && e.detail.as_ref().is_some_and(|d| d["inPlace"] == true)));
+
+    // ── stopped, it starts again in the worktree it has now: no `-w` ──
+    launcher::stop_role(&w.a.st, &team, "windows", "the user stopped it").await;
+    assert_eq!(w.b.st.machines.recorded_role_stops(), vec![session.clone()]);
+    assert!(
+        tree.join("src/paths.rs").is_file(),
+        "a stop touches nothing"
+    );
+    let second = w.task_for_windows(&team, "Windows paths").await;
+    let again = launcher::start_role(&w.a.st, &team, "windows", Some(second), &[])
+        .await
+        .expect("started again");
+    let spawn2 = spawned(&w.b, 2).await;
+    assert_eq!(spawn2["session"], again.as_str());
+    assert_eq!(spawn2["cwd"], s(&tree));
+    let argv2 = spawn2["argv"].as_array().unwrap().clone();
+    assert!(!argv2.iter().any(|a| a == "-w"), "its worktree is there");
+    assert_eq!(flags(&argv2, "--add-dir"), vec![s(&there.tools)]);
+    assert_eq!(
+        w.a.st
+            .teams
+            .get(&team)
+            .unwrap()
+            .slot("windows")
+            .remote
+            .unwrap()
+            .binding,
+        binding,
+        "the same binding"
+    );
+
+    // ── the team is removed: B forgets the role, and keeps every file ──
+    let (st, v) = w.a.call("POST", &format!("/teams/{team}/stop"), None).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (st, _) = w.a.call("DELETE", &format!("/teams/{team}"), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let (_, v) = w.b.call("GET", "/machines/roles", None).await;
+        if v["roles"].as_array().is_some_and(Vec::is_empty) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "B kept the role: {v:#}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // What Mother Claude kept of it on B goes last: only then is the
+    // removal over, and the folder as it leaves it.
+    while kept.exists() {
+        assert!(Instant::now() < deadline, "{} stayed", kept.display());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(w
+        .b
+        .st
+        .devices
+        .audit
+        .recent(200)
+        .iter()
+        .any(|e| e.action == "machine.role.remove"));
+    assert_eq!(read(&tree, "build.ps1"), "cargo build --release\n");
+    assert_eq!(
+        read(&tree, "src/paths.rs"),
+        "pub const SEP: char = '\\\\';\n"
+    );
+    assert_eq!(git(&there.api, &["rev-parse", "worktree-windows"]), head);
+    assert!(
+        git(&there.api, &["worktree", "list"]).contains(".claude/worktrees/windows"),
+        "its worktree is Claude Code's and the user's, never removed by Mother Claude"
+    );
+    assert_eq!(git(&there.api, &["rev-parse", "HEAD"]), api_head);
+    assert_eq!(read(&there.tools, "lint.ps1"), "Write-Host ok\n");
+}
+
+/// What a role in place needs, each refused in words: a computer that
+/// knows the mode (`update_needed`, never assumed), that computer's `run`
+/// grant — and `control`, which a saved `run` always comes with and the
+/// host checks all the same, at every step and while the role runs — a
+/// folder Claude Code was trusted in there (the team's other folders there
+/// too, and never a path that climbs out of one), a repository for a
+/// worktree role, and a folder no other team works in, on either computer.
+/// A binding stays its folder's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_in_place_needs_the_mode_the_grants_and_a_trusted_folder_of_its_own() {
+    // B lets A see, drive and move: not run.
+    let w = world_with(false).await;
+    let api = w.r.b_root.join("api");
+    let folders = |path: &Path| json!({ "api": { "path": s(path), "machine": "WIN-BOX" } });
+    w.save_template(in_place_template("cross-platform", true))
+        .await;
+
+    // ── when the team is started ──
+    // A computer nobody paired; a path that is none on that computer.
+    let (st, v) = w
+        .start_team(
+            "cross-platform",
+            json!({ "api": { "path": s(&api), "machine": "NOBODY" } }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["error"]["code"], "machine_unknown", "{v}");
+    assert_eq!(v["error"]["folder"], "api");
+    for path in ["api", "../api", &format!("{}/../api", s(&w.r.b_root))] {
+        let (st, v) = w
+            .start_team(
+                "cross-platform",
+                json!({ "api": { "path": path, "machine": "WIN-BOX" } }),
+            )
+            .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{path}: {v}");
+        assert_eq!(v["error"]["code"], "invalid_cwd", "{path}: {v}");
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("The The API folder on WIN-BOX: "),
+            "{v}"
+        );
+    }
+    // Two of the team's folders there, one inside the other.
+    let (st, v) = w
+        .start_team(
+            "cross-platform",
+            json!({
+                "api": { "path": s(&api), "machine": "WIN-BOX" },
+                "tools": { "path": s(&api.join("tools")), "machine": "WIN-BOX" },
+            }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["error"]["code"], "folder_overlap", "{v}");
+    // A role that names another computer than the one its folder is on.
+    let mut elsewhere = in_place_template("mismatch", true);
+    elsewhere["roles"][1]["machine"] = json!("NOBODY");
+    w.save_template(elsewhere).await;
+    let (st, v) = w.start_team("mismatch", folders(&api)).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["error"]["code"], "machine_mismatch", "{v}");
+    assert_eq!(v["error"]["role"], "windows");
+    // An older Mother Claude on B (its hello listed no `teamRolesInPlace`):
+    // never on a guess, it would run the role on a copy of A's code.
+    let strip = |w: &World| {
+        w.a.st.machines.store_write(|f| {
+            let b = f.peer_mut(&w.b.id()).expect("paired");
+            b.capabilities.retain(|c| c != roles::IN_PLACE);
+        })
+    };
+    strip(&w);
+    assert!(!roles::carries_in_place(&w.a.st, &w.b.id()));
+    let (st, v) = w.start_team("cross-platform", folders(&api)).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "update_needed", "{v}");
+    assert_eq!(v["error"]["machine"], w.b.id());
+    assert_eq!(v["error"]["folder"], "api");
+    assert_eq!(
+        v["error"]["message"],
+        "Update Mother Claude on WIN-BOX: it does not run a team's role in a folder of its own yet."
+    );
+    assert!(w.a.st.teams.all().is_empty(), "no team was made");
+    // B is updated: the team starts. Nothing of the folder is asked yet —
+    // it is not even there.
+    greet(&w.a, &w.b).await;
+    assert!(roles::carries_in_place(&w.a.st, &w.b.id()));
+    let (st, v) = w.start_team("cross-platform", folders(&api)).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let team = v["id"].as_str().unwrap().to_string();
+    let task = w.task_for_windows(&team, "Windows build").await;
+    let start = || launcher::start_role(&w.a.st, &team, "windows", Some(task), &[]);
+    let nothing_started = || assert!(w.b.st.machines.recorded_role_spawns().is_empty());
+    let in_place = json!({ "folder": s(&api), "worktree": true });
+    let ask = |path: &str, body: Value| {
+        let (st, b, path) = (w.a.st.clone(), w.b.id(), path.to_string());
+        async move {
+            transport::request(&st, &b, "POST", &path, Some(body), Duration::from_secs(20))
+                .await
+                .unwrap()
+        }
+    };
+    let prepare = || {
+        ask(
+            "/peer/teams/roles/prepare",
+            json!({ "binding": "rb_0123456789abcdef", "team": team, "role": "windows",
+                     "project": s(&w.r.a), "model": "sonnet", "inPlace": in_place }),
+        )
+    };
+    let give = |g: Value| {
+        let (b, a) = (&w.b, w.a.id());
+        async move {
+            let (st, v) = b
+                .call(
+                    "PATCH",
+                    &format!("/machines/{a}"),
+                    Some(json!({ "grants": g })),
+                )
+                .await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+        }
+    };
+
+    // ── when the role starts: the grants ──
+    // B never gave A `run`: refused before anything is sent, in words.
+    let e = start().await.unwrap_err().to_string();
+    assert!(
+        e.starts_with("WIN-BOX has not given this computer the Run permission"),
+        "{e}"
+    );
+    let role = w.windows_role(&team).await;
+    assert!(
+        role["lastError"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Run permission"),
+        "{role:#}"
+    );
+    // And B refuses on its own, whatever A thinks.
+    let (st, v) = prepare().await;
+    assert_eq!(st, 403, "{v}");
+    assert_eq!(v["error"]["code"], "grant_missing", "{v}");
+    assert_eq!(v["error"]["grant"], "run", "{v}");
+    // B gives it. `run` without `control` is what no screen saves, and
+    // what B's file could still hold: A says which one is missing…
+    give(grants(true)).await;
+    run_without_control(&w.b, &w.a.id());
+    greet(&w.a, &w.b).await;
+    let e = start().await.unwrap_err().to_string();
+    assert!(
+        e.starts_with(&format!(
+            "The Windows role works in {} on WIN-BOX itself, which needs WIN-BOX's Drive \
+             permission for this computer",
+            s(&api)
+        )),
+        "{e}"
+    );
+    // …and B refuses each step: the folder is its own, not a copy.
+    let (st, v) = prepare().await;
+    assert_eq!(st, 403, "{v}");
+    assert_eq!(v["error"]["code"], "grant_missing", "{v}");
+    assert_eq!(v["error"]["grant"], "control", "{v}");
+    let (st, v) = ask(
+        "/peer/teams/roles",
+        json!({ "binding": "rb_0123456789abcdef", "secret": "a".repeat(64), "team": team,
+                 "role": "windows", "project": s(&w.r.a), "inPlace": in_place }),
+    )
+    .await;
+    assert_eq!(st, 403, "{v}");
+    assert_eq!(v["error"]["grant"], "control", "{v}");
+    assert!(
+        w.b.st.machines.work.roles.all().is_empty(),
+        "no role was made"
+    );
+    nothing_started();
+    give(grants(true)).await;
+    greet(&w.a, &w.b).await;
+
+    // ── when the role starts: the folder ──
+    // It is not there.
+    let e = start().await.unwrap_err().to_string();
+    assert_eq!(
+        e,
+        format!(
+            "{} is not a folder on WIN-BOX: say where the team's folder is there.",
+            s(&api)
+        )
+    );
+    // It is, and Claude Code was never trusted in it on B.
+    std::fs::create_dir_all(&api).unwrap();
+    let e = start().await.unwrap_err().to_string();
+    assert_eq!(
+        e,
+        format!(
+            "Claude Code has not been trusted in {} on WIN-BOX yet: open that folder once in \
+             Claude Code there, then start the role again.",
+            s(&api)
+        )
+    );
+    nothing_started();
+    // Trusted, and no repository: the role's worktree needs one.
+    trust(&w.b, &[&api]);
+    let e = start().await.unwrap_err().to_string();
+    assert!(
+        e.contains("works in a git worktree of its own")
+            && e.contains("on WIN-BOX is not a git repository"),
+        "{e}"
+    );
+    repository(&api);
+    // A team of B's own works in that folder: a folder is in one team at a
+    // time, on the computer it is on.
+    let own = json!({
+        "id": "own", "name": "B's own",
+        "roles": [{"id": "lead", "title": "Lead", "lead": true, "model": "opus"}],
+        "integration": {"mergeBy": "lead"},
+    });
+    let (st, v) = w.b.call("POST", "/team-templates", Some(own)).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let own_team = json!({ "project": s(&api), "template": "own" });
+    let (st, v) = w.b.call("POST", "/teams", Some(own_team.clone())).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let theirs = v["id"].as_str().unwrap().to_string();
+    let e = start().await.unwrap_err().to_string();
+    assert_eq!(
+        e,
+        format!(
+            "{} on WIN-BOX is in the api team there already: a folder is in one team at a time.",
+            s(&api)
+        )
+    );
+    nothing_started();
+    let (st, _) =
+        w.b.call("POST", &format!("/teams/{theirs}/stop"), None)
+            .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = w.b.call("DELETE", &format!("/teams/{theirs}"), None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    // B's Mother Claude went back to one that does not know the mode.
+    strip(&w);
+    let e = start().await.unwrap_err().to_string();
+    assert_eq!(
+        e,
+        "Update Mother Claude on WIN-BOX: it does not run a team's role in a folder of its own yet."
+    );
+    nothing_started();
+    greet(&w.a, &w.b).await;
+
+    // ── everything is there: it starts ──
+    let session = start().await.expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    assert_eq!(spawn["session"], session.as_str());
+    assert_eq!(spawn["cwd"], s(&api));
+    // The folder is in A's team now: B's own team may not take it…
+    let (st, v) = w.b.call("POST", "/teams", Some(own_team)).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "folder_in_team", "{v}");
+    assert_eq!(
+        v["error"]["message"],
+        "This folder is in the app team of MAC-LEAD already: a folder is in one team at a time."
+    );
+    // …nor another team of A's.
+    let other = w.r.a_root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let (st, v) =
+        w.a.call(
+            "POST",
+            "/teams",
+            Some(json!({ "project": s(&other), "template": "cross-platform",
+                         "folders": folders(&api) })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{v}");
+    assert_eq!(v["error"]["code"], "folder_in_team", "{v}");
+    assert_eq!(v["error"]["team"], team.as_str());
+    // ── B decides each of these on its own, whatever A's computer thinks ──
+    let binding =
+        w.a.st
+            .teams
+            .get(&team)
+            .unwrap()
+            .slot("windows")
+            .remote
+            .unwrap()
+            .binding;
+    let start_path = format!("/peer/teams/roles/{binding}/start");
+    // What A's computer asks with: whether the role may start (and its
+    // binding made known), and its start.
+    let asked = |place: Option<&Value>| {
+        let mut b = json!({ "binding": binding, "team": team, "role": "windows",
+                            "project": s(&w.r.a), "model": "sonnet" });
+        if let Some(p) = place {
+            b["inPlace"] = p.clone();
+        }
+        b
+    };
+    let start_of = |place: Option<&Value>| {
+        let mut b = json!({
+            "sessionId": uuid::Uuid::new_v4().to_string(),
+            "spec": { "sessionName": "app/windows", "permissionMode": "acceptEdits",
+                      "model": "sonnet" },
+        });
+        if let Some(p) = place {
+            b["inPlace"] = p.clone();
+        }
+        b
+    };
+    // A binding is its folder's, with or without a worktree of its own, as
+    // it was made: named on the lead's code instead, in another folder of
+    // B's or without its worktree, it is none of it.
+    let tools = w.r.b_root.join("tools");
+    repository(&tools);
+    trust(&w.b, &[&tools]);
+    let elsewhere = json!({ "folder": s(&tools), "worktree": true });
+    let flat = json!({ "folder": s(&api), "worktree": false });
+    for place in [None, Some(&elsewhere), Some(&flat)] {
+        let mut calls = vec![
+            ("/peer/teams/roles/prepare", asked(place)),
+            (start_path.as_str(), start_of(place)),
+        ];
+        if place.is_some() {
+            // (Without a place this one is the lead's code coming.)
+            calls.push(("/peer/teams/roles", asked(place)));
+        }
+        for (path, body) in calls {
+            let (st, v) = ask(path, body).await;
+            assert_eq!(st, 409, "{path} {place:?}: {v}");
+            assert_eq!(
+                v["error"]["code"], "binding_mismatch",
+                "{path} {place:?}: {v}"
+            );
+        }
+    }
+    // The folder is in one team at a time by B's own word too: another
+    // team of A's that asks for it hears so from B.
+    let mut theirs = json!({ "binding": "rb_fedcba9876543210", "team": "tm_0123456789ab",
+                             "role": "windows", "project": s(&other), "model": "sonnet",
+                             "inPlace": in_place });
+    let (st, v) = ask("/peer/teams/roles/prepare", theirs.clone()).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(v["error"]["code"], "folder_in_team", "{v}");
+    assert_eq!(
+        v["error"]["message"],
+        format!(
+            "{} on WIN-BOX is in your app team already: a folder is in one team at a time.",
+            s(&api)
+        )
+    );
+    theirs["secret"] = json!("b".repeat(64));
+    let (st, v) = ask("/peer/teams/roles", theirs).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(v["error"]["code"], "folder_in_team", "{v}");
+    // The team's other folders there are checked as the role's own is: one
+    // Claude Code was never trusted in.
+    let untrusted = w.r.b_root.join("untrusted");
+    std::fs::create_dir_all(&untrusted).unwrap();
+    let with_more = json!({ "folder": s(&api), "worktree": true,
+                            "addFolders": [s(&untrusted)] });
+    for path in ["/peer/teams/roles/prepare", "/peer/teams/roles"] {
+        let (st, v) = ask(path, asked(Some(&with_more))).await;
+        assert_eq!(st, 403, "{path}: {v}");
+        assert_eq!(v["error"]["code"], "untrusted_cwd", "{path}: {v}");
+        assert_eq!(
+            v["error"]["message"],
+            format!(
+                "Claude Code has not been trusted in {} on WIN-BOX yet: open that folder once \
+                 in Claude Code there, then start the role again.",
+                s(&untrusted)
+            )
+        );
+    }
+    // A path with a `..` part is no folder's name: through a trusted
+    // folder it would name another one (here, B's untrusted one).
+    let climbing = format!("{}/../untrusted", s(&api));
+    assert!(Path::new(&climbing).is_dir());
+    let climbs = json!({ "folder": climbing, "worktree": false });
+    let climbs_too = json!({ "folder": s(&api), "worktree": true, "addFolders": [climbing] });
+    for place in [&climbs, &climbs_too] {
+        for path in ["/peer/teams/roles/prepare", "/peer/teams/roles"] {
+            let (st, v) = ask(path, asked(Some(place))).await;
+            assert_eq!(st, 422, "{path} {place}: {v}");
+            assert_eq!(
+                v["error"]["code"], "role_bad_request",
+                "{path} {place}: {v}"
+            );
+        }
+    }
+    let (st, v) = ask(&start_path, start_of(Some(&climbs))).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(v["error"]["code"], "binding_mismatch", "{v}");
+    assert_eq!(
+        w.b.st.machines.work.roles.all().len(),
+        1,
+        "none of this made a role"
+    );
+    assert_eq!(w.b.st.machines.recorded_role_spawns().len(), 1);
+
+    // ── B's file loses `control` while the role runs there ──
+    // (`run` stays: what no screen saves.) B starts nothing in a folder of
+    // its own for a computer that may only run…
+    run_without_control(&w.b, &w.a.id());
+    assert!(w.b.st.machines.allows(&w.a.id(), Grant::Run, true));
+    let (st, v) = ask(&start_path, start_of(Some(&in_place))).await;
+    assert_eq!(st, 403, "{v}");
+    assert_eq!(v["error"]["code"], "grant_missing", "{v}");
+    assert_eq!(v["error"]["grant"], "control", "{v}");
+    // …and stops what runs there once it looks at what it gave: with `run`
+    // still given, it is the Drive permission the role lost.
+    assert!(w.b.st.machines.recorded_role_stops().is_empty());
+    machines::work::grants_changed(&w.b.st, &w.a.id());
+    let stopped = |n: usize| {
+        let b = &w.b;
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while b.st.machines.recorded_role_stops().len() < n {
+                assert!(Instant::now() < deadline, "the role kept running on B");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            b.st.machines.recorded_role_stops()
+        }
+    };
+    assert_eq!(stopped(1).await, vec![session.clone()]);
+    let (_, v) = w.b.call("GET", "/machines/roles", None).await;
+    assert_eq!(v["roles"][0]["state"], "stopped", "{v:#}");
+    // Given again (a screen saves `run` with `control`), A's launcher
+    // starts it there again, under the binding it has.
+    give(grants(true)).await;
+    greet(&w.a, &w.b).await;
+    roles::lead::refresh(&w.a.st, &team, "windows").await;
+    let again = start().await.expect("started on B again");
+    let spawn = spawned(&w.b, 2).await;
+    assert_eq!(spawn["session"], again.as_str());
+    assert_eq!(spawn["binding"], binding.as_str());
+
+    // ── B takes `run` back: its role stops there; its folder stays ──
+    give(grants(false)).await;
+    assert_eq!(stopped(2).await, vec![session, again]);
+    let (_, v) = w.b.call("GET", "/machines/roles", None).await;
+    assert_eq!(v["roles"][0]["state"], "stopped", "{v:#}");
+    assert_eq!(w.b.st.machines.recorded_role_spawns().len(), 2);
+    assert!(api.join("README.md").is_file());
+}
+
+/// A role that works in the folder itself, without a worktree of its own:
+/// its session starts there with no `-w`, and its `task_done` names the
+/// branch that is checked out there — which the lead's board keeps apart
+/// from its own branches.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_in_place_without_a_worktree_works_in_the_folder_as_it_is() {
+    let w = world_with(true).await;
+    let there = folders_on_b(&w);
+    trust(&w.b, &[&there.api]);
+    w.save_template(in_place_template("cross-platform", false))
+        .await;
+    let (st, v) = w
+        .start_team(
+            "cross-platform",
+            json!({ "api": { "path": s(&there.api), "machine": w.b.id() } }),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let team = v["id"].as_str().unwrap().to_string();
+    let role = w.windows_role(&team).await;
+    assert_eq!(role["worktree"], false, "{role:#}");
+    assert_eq!(role["machine"]["inPlace"], true);
+    let task = w.task_for_windows(&team, "Windows build").await;
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    assert_eq!(spawn["cwd"], s(&there.api));
+    assert_eq!(spawn["folder"], s(&there.api));
+    let argv = spawn["argv"].as_array().unwrap().clone();
+    assert!(!argv.iter().any(|a| a == "-w"), "the folder itself");
+    assert!(
+        flags(&argv, "--add-dir").is_empty(),
+        "its optional folder was left out, and the home folder is on A"
+    );
+    let told = flag(&argv, "--append-system-prompt").unwrap();
+    assert!(
+        told.contains(&format!(
+            "You run on WIN-BOX, in {}: the folder of WIN-BOX this team works in, as it is there.",
+            s(&there.api)
+        )),
+        "{told}"
+    );
+    assert!(
+        told.contains(&format!(
+            "You work in {} itself, on the branch that is checked out there.",
+            s(&there.api)
+        )),
+        "{told}"
+    );
+    let role = w.windows_role(&team).await;
+    assert!(role.get("worktreePath").is_none(), "{role:#}");
+    // Its work is on the folder's own branch: the task says so, and the
+    // result names no branch of A's (`main` is one there too).
+    w.b.st.mark_owned(&session, &s(&there.api), 1).await;
+    put(&there.api, "build.ps1", "cargo build --release\n");
+    git(&there.api, &["add", "build.ps1"]);
+    git(
+        &there.api,
+        &["commit", "-q", "-m", "a Windows build script"],
+    );
+    let head = git(&there.api, &["rev-parse", "HEAD"]);
+    let a_main = git(&w.r.a, &["rev-parse", "main"]);
+    let r =
+        w.b.tool(
+            &session,
+            "task_done",
+            json!({ "id": task, "summary": "Added build.ps1.", "branch": "main" }),
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let t = w.a.task(&team, task).await;
+    assert_eq!(t["remote"]["inPlace"], true, "{t:#}");
+    assert_eq!(t["remote"]["branch"], "main");
+    assert_eq!(t["remote"]["tip"], head.as_str());
+    assert_eq!(t["remote"]["uncommitted"], false);
+    assert!(t["remote"].get("note").is_none(), "{t:#}");
+    assert!(t["result"]["branch"].is_null(), "{t:#}");
+    assert_eq!(git(&w.r.a, &["rev-parse", "main"]), a_main);
+    // A detached HEAD there is said as it is.
+    git(&there.api, &["checkout", "-q", "--detach"]);
+    let second = w.task_for_windows(&team, "Windows paths").await;
+    let r =
+        w.b.tool(&session, "task_claim", json!({ "id": second }))
+            .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let r =
+        w.b.tool(
+            &session,
+            "task_done",
+            json!({ "id": second, "summary": "Nothing to fix." }),
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let t = w.a.task(&team, second).await;
+    assert!(t["remote"].get("branch").is_none(), "{t:#}");
+    assert_eq!(t["remote"]["tip"], head.as_str());
+    assert_eq!(
+        t["remote"]["note"],
+        "No branch is checked out in its folder on WIN-BOX."
+    );
+}
+
+/// A start the other computer refuses after the role's binding was made
+/// known there goes on with that binding: however often it is tried, that
+/// computer knows one role in its folder, the role starts under it once it
+/// may, and the team's removal takes it away — started or not. (A new
+/// binding with every try would leave a role there for each, none of them
+/// removed with the team, and the folder in that team for good.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_refused_there_goes_on_with_the_binding_it_made_known() {
+    // B lets A run roles there, without permission prompts too.
+    let w = world_with_grants(grants(false), grants_with(true, true)).await;
+    let there = folders_on_b(&w);
+    trust(&w.b, &[&there.api]);
+    let mut unprompted = in_place_template("cross-platform", false);
+    unprompted["roles"][1]["permissionMode"] = json!("bypassPermissions");
+    w.save_template(unprompted).await;
+    let folders = json!({ "api": { "path": s(&there.api), "machine": "WIN-BOX" } });
+    let (a, b) = (w.a.id(), w.b.id());
+    // B's Dangerous permission for A, as B keeps it…
+    let given = |on: bool| {
+        w.b.st.machines.store_write(|f| {
+            f.peer_mut(&a).expect("paired").grants.dangerous = GrantPair::both(on);
+        })
+    };
+    // …and A, which has not heard that B took it back (B's next hello tells
+    // it): A's computer asks, and B is the one that refuses.
+    let not_heard = || {
+        w.a.st.machines.store_write(|f| {
+            if let Some(g) = f.peer_mut(&b).expect("paired").their_grants.as_mut() {
+                g.dangerous = GrantPair::both(true);
+            }
+        })
+    };
+    let known = || -> Vec<String> {
+        w.b.st
+            .machines
+            .work
+            .roles
+            .all()
+            .iter()
+            .map(|h| h.record().binding)
+            .collect()
+    };
+    let binding_of = |team: &str| {
+        w.a.st
+            .teams
+            .get(team)
+            .unwrap()
+            .slot("windows")
+            .remote
+            .map(|r| r.binding)
+    };
+    // A start B refuses: the role's binding was made known there, its
+    // session not started.
+    let refused_there = |team: String, task: u64| {
+        let (w, not_heard) = (&w, &not_heard);
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                not_heard();
+                let e = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                if e.contains("running it on WIN-BOX needs its Dangerous permission") {
+                    return;
+                }
+                // B's hello crossed this try: A refused on its own, and
+                // nothing was asked of B.
+                assert!(e.contains("WIN-BOX's Dangerous permission"), "{e}");
+                assert!(Instant::now() < deadline, "{e}");
+            }
+        }
+    };
+    let removed = |team: String| {
+        let w = &w;
+        async move {
+            let (st, v) = w.a.call("POST", &format!("/teams/{team}/stop"), None).await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+            let (st, _) = w.a.call("DELETE", &format!("/teams/{team}"), None).await;
+            assert_eq!(st, StatusCode::NO_CONTENT);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !w.b.st.machines.work.roles.all().is_empty() {
+                assert!(Instant::now() < deadline, "B kept the role");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
+
+    // ── refused, tried again, then started: one binding throughout ──
+    let (st, v) = w.start_team("cross-platform", folders.clone()).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let team = v["id"].as_str().unwrap().to_string();
+    let task = w.task_for_windows(&team, "Windows build").await;
+    given(false);
+    refused_there(team.clone(), task).await;
+    let made = known();
+    assert_eq!(made.len(), 1, "B knows the role: {made:?}");
+    assert!(w.b.st.machines.recorded_role_spawns().is_empty());
+    assert_eq!(
+        binding_of(&team).as_ref(),
+        Some(&made[0]),
+        "A keeps the binding it made known"
+    );
+    let slot = w.a.st.teams.get(&team).unwrap().slot("windows");
+    assert!(slot.session_id.is_none(), "no session runs for it");
+    assert_eq!(slot.remote.as_ref().map(|r| r.in_place), Some(true));
+    let t = w.a.task(&team, task).await;
+    assert_eq!(t["status"], "todo", "the task went back: {t:#}");
+    refused_there(team.clone(), task).await;
+    assert_eq!(known(), made, "the same role there, never a second one");
+    assert_eq!(binding_of(&team).as_ref(), Some(&made[0]));
+    // B gives the permission again: the role starts, under that binding.
+    given(true);
+    not_heard();
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    assert_eq!(spawn["session"], session.as_str());
+    assert_eq!(spawn["binding"], made[0].as_str());
+    assert_eq!(spawn["cwd"], s(&there.api));
+    assert_eq!(known(), made);
+    assert_eq!(binding_of(&team).as_ref(), Some(&made[0]));
+    removed(team).await;
+
+    // ── refused and never started: it goes with its team all the same ──
+    let (st, v) = w.start_team("cross-platform", folders).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let team = v["id"].as_str().unwrap().to_string();
+    let task = w.task_for_windows(&team, "Windows paths").await;
+    given(false);
+    refused_there(team.clone(), task).await;
+    let made = known();
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(binding_of(&team).as_ref(), Some(&made[0]));
+    assert_eq!(w.b.st.machines.recorded_role_spawns().len(), 1);
+    removed(team).await;
+    assert!(
+        roles::host::in_place_in(&w.b.st, &s(&there.api)).is_empty(),
+        "B's folder is in no team"
+    );
+    assert!(there.api.join("README.md").is_file());
 }
