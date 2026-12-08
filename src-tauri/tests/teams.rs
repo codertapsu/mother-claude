@@ -244,6 +244,8 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
     let f = boot().await;
 
     // ── the team starts: its lead comes up with the brief ──
+    // Its lead goes ahead with its own plans (the built-ins ask the user:
+    // `a_goals_plan_waits_for_the_users_approval`).
     let (status, team) = f
         .call(
             "POST",
@@ -252,7 +254,8 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
             Some(json!({
                 "project": f.project(),
                 "template": "software-delivery",
-                "brief": "Build the login page."
+                "brief": "Build the login page.",
+                "approvals": { "plan": "lead" }
             })),
         )
         .await;
@@ -1422,6 +1425,9 @@ async fn a_team_works_in_several_folders() {
 /// Start the Software delivery team on the fixture's project from the
 /// desktop, and its lead: the team's id and the lead's session.
 async fn delivery_team(f: &Fixture) -> (String, String) {
+    // Its lead goes ahead with its own plans: what these tests follow comes
+    // after a plan (the built-ins ask the user,
+    // `a_goals_plan_waits_for_the_users_approval`).
     let (status, team) = f
         .call(
             "POST",
@@ -1430,7 +1436,8 @@ async fn delivery_team(f: &Fixture) -> (String, String) {
             Some(json!({
                 "project": f.project(),
                 "template": "software-delivery",
-                "brief": "Build the login page."
+                "brief": "Build the login page.",
+                "approvals": { "plan": "lead" }
             })),
         )
         .await;
@@ -2439,10 +2446,13 @@ async fn a_session_mother_claude_runs_takes_a_role() {
             "POST",
             "/teams",
             &desk,
+            // Its lead goes ahead with its own plans (a duplicate of a
+            // built-in asks the user, as the built-in does).
             Some(json!({
                 "project": project,
                 "template": template_id,
-                "brief": "What do our users ask for most?"
+                "brief": "What do our users ask for most?",
+                "approvals": { "plan": "lead" }
             })),
         )
         .await;
@@ -3281,7 +3291,13 @@ async fn a_session_started_elsewhere_takes_a_role() {
             "POST",
             "/teams",
             &desk,
-            Some(json!({ "project": project, "template": "research" })),
+            // Its lead goes ahead with its own plans (the built-ins ask
+            // the user).
+            Some(json!({
+                "project": project,
+                "template": "research",
+                "approvals": { "plan": "lead" }
+            })),
         )
         .await;
     assert_eq!(s, StatusCode::CREATED, "{team}");
@@ -3879,10 +3895,13 @@ async fn the_lead_hears_of_each_goal_once_and_the_board_works_for_them() {
             "POST",
             "/teams",
             &desk,
+            // The lead approves its own plans here (the built-ins ask the
+            // user: `a_goals_plan_waits_for_the_users_approval`).
             Some(json!({
                 "project": f.project(),
                 "template": "software-delivery",
-                "brief": "Build the login page.\n\nWith a reset link."
+                "brief": "Build the login page.\n\nWith a reset link.",
+                "approvals": { "plan": "lead" }
             })),
         )
         .await;
@@ -4280,6 +4299,7 @@ async fn a_goals_plan_waits_for_the_users_approval() {
     std::fs::remove_dir_all(project.join(".git")).unwrap();
     let op = GitRunner::new().isolated().begin().unwrap();
     let first = init_repository(&op, &project).unwrap();
+    // A built-in asks the user, with nothing said at the start.
     let (status, team) = f
         .call(
             "POST",
@@ -4288,8 +4308,7 @@ async fn a_goals_plan_waits_for_the_users_approval() {
             Some(json!({
                 "project": f.project(),
                 "template": "software-delivery",
-                "brief": "Build the login page.",
-                "approvals": { "plan": "user" }
+                "brief": "Build the login page."
             })),
         )
         .await;

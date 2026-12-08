@@ -59,7 +59,13 @@ const role = (r: Partial<RoleDef> & { id: string; title: string }): RoleDef => (
 /** The five built-ins, as the server lists them (charters shortened). */
 function builtins(): TemplateEntry[] {
   const ok = { errors: [], warnings: [] };
-  const t = (template: TeamTemplate): TemplateEntry => ({ ...template, builtin: true, report: ok });
+  // Each built-in asks you to approve a goal's plan, as the server's do.
+  const t = (template: TeamTemplate): TemplateEntry => ({
+    ...template,
+    approvals: { plan: 'user' },
+    builtin: true,
+    report: ok,
+  });
   return [
     t({
       id: 'software-delivery',

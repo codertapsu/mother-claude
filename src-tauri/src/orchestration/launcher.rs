@@ -2348,6 +2348,8 @@ mod tests {
     #[test]
     fn the_lead_hears_of_each_goal_whole_and_what_to_do_with_it() {
         let mut t = team();
+        // A team whose lead goes ahead (the built-ins ask the user).
+        t.template.approvals.plan = super::super::templates::Approver::Lead;
         t.brief = Some("Add a login page.\n\nWith a reset link.".into());
         t.brief_goal = Some(1);
         let brief = goal(

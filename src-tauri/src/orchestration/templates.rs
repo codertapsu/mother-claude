@@ -911,6 +911,7 @@ fn software_delivery() -> Template {
             ..Default::default()
         },
         idle_stop_minutes: Some(30),
+        approvals: asks_user(),
         ..Default::default()
     }
 }
@@ -1010,6 +1011,7 @@ fn content_production() -> Template {
             ..Default::default()
         },
         idle_stop_minutes: Some(20),
+        approvals: asks_user(),
         ..Default::default()
     }
 }
@@ -1081,6 +1083,7 @@ fn research() -> Template {
             ..Default::default()
         },
         idle_stop_minutes: Some(20),
+        approvals: asks_user(),
         ..Default::default()
     }
 }
@@ -1127,6 +1130,7 @@ fn browser_operations() -> Template {
             ..Default::default()
         },
         idle_stop_minutes: Some(15),
+        approvals: asks_user(),
         ..Default::default()
     }
 }
@@ -1185,6 +1189,17 @@ fn documentation() -> Template {
             ..Default::default()
         },
         idle_stop_minutes: Some(20),
+        approvals: asks_user(),
+        ..Default::default()
+    }
+}
+
+/// The built-in templates' approvals: each goal's plan waits for the user
+/// (docs/TEAMS.md "Goals"); a team's start may let its lead go ahead
+/// (`approvals` on `POST /api/teams`).
+fn asks_user() -> Approvals {
+    Approvals {
+        plan: Approver::User,
         ..Default::default()
     }
 }
@@ -1503,6 +1518,16 @@ mod tests {
         let t = parse(&newer.to_string()).unwrap();
         assert!(t.plans_by_user());
         assert_eq!(t.approvals.extra["finish"], "user");
+    }
+
+    #[test]
+    fn every_builtin_template_asks_the_user_to_approve_a_goals_plan() {
+        for t in builtins() {
+            assert!(t.plans_by_user(), "{}", t.id);
+            // Written as it is read, so a duplicate keeps asking.
+            let copy = parse(&serde_json::to_string(&t).unwrap()).unwrap();
+            assert!(copy.plans_by_user(), "{}", t.id);
+        }
     }
 
     #[test]

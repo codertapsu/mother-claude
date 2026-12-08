@@ -869,7 +869,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 10. `fix(teams): a session taking a role gets a charter that fits the relay`
 - [x] 11. `feat(teams): charters as recipes, packets with the goal and what a task builds on`
 - [x] 12. `feat(ui): goals, dependencies, proposals and results on the board`
-- [ ] 12a. `feat(teams): the built-in templates ask you to approve a goal's plan` (an extra commit: *Changes to this plan*)
+- [x] 12a. `feat(teams): the built-in templates ask you to approve a goal's plan` (an extra commit: *Changes to this plan*)
 - [ ] 13. `docs(teams): goals, dependencies, proposals, results`
 - [ ] End to end on both computers; released
 

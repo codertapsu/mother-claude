@@ -121,7 +121,9 @@ frontend and backend in worktrees, read-only scout), **Content production**
 analysis** (lead, researcher, synthesiser, fact-checker), **Browser
 operations** (operator, read-only verifier) and **Documentation** (editor,
 read-only librarian, writer in a worktree). Their path globs are guesses at a
-common layout: duplicate the template and set your project's.
+common layout: duplicate the template and set your project's. Each asks you
+to approve a goal's plan (`"approvals": {"plan": "user"}`, *Goals*); a
+team's start may let its lead go ahead instead.
 
 **Teams › Templates** edits a template in a visual editor
 (`pages/teams/template-*`), with its JSON on a second tab kept in step:
@@ -168,9 +170,11 @@ template's, this one, a paired computer, or any of an OS — and, under
   is available (a token account's token on this machine), and the
   dangerous right when a role would run without permission prompts. One
   team per project; a stopped team is resumed, not started again.
-* **Who approves a goal's plan** is the template's (`approvals`) unless the
-  start says otherwise (`"approvals": {"plan": "user"}` on `POST
-  /api/teams`; *Goals*). The team keeps it with its copy of the template.
+* **Who approves a goal's plan** is the template's (`approvals`; the
+  built-ins ask you) unless the start says otherwise (`"approvals":
+  {"plan": "lead"}` or `{"plan": "user"}` on `POST /api/teams`; *Goals*).
+  The team keeps it with its copy of the template, so a team started before
+  the built-ins asked goes on as it was.
 
 ## Several folders
 
@@ -444,10 +448,12 @@ the team page or a phone (`/api/teams/{id}/goals`).
   board an older version edited. A task without a goal never waits.
 * **Who approves a plan** is the team's choice (`approvals.plan`, *Starting
   a team*):
-  * `lead` (the default, and a team started before this): the lead sets
-    the goal *active* once its task packets are written (`team_goal {"id":
-    2, "status": "active"}`), and its tasks start.
-  * `user`: the lead's *active* asks you instead. The goal stays
+  * `lead` (the default for a template that does not say, and a team
+    started before this): the lead sets the goal *active* once its task
+    packets are written (`team_goal {"id": 2, "status": "active"}`), and
+    its tasks start.
+  * `user` (every built-in template): the lead's *active* asks you
+    instead. The goal stays
     *planning* and keeps when it asked (`askedAt`; the history says
     *asked*), and you get a notice on the desktop and a push (*A plan waits
     for your approval*, under the *Plans* notifications). You approve it
