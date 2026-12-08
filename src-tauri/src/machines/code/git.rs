@@ -6,7 +6,7 @@
 //! wherever `core.hooksPath` points, F9) and deleted after.
 
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -357,8 +357,8 @@ impl Git<'_> {
         }
     }
 
-    /// Runs it; never an error for a non-zero exit.
-    pub fn output(self) -> Result<GitOutput, CodeError> {
+    /// Starts it, its output piped.
+    fn spawn(&self) -> Result<std::process::Child, CodeError> {
         self.op.ensure_hooks_empty()?;
         let mut cmd = self.op.command(&self.cwd);
         cmd.args(&self.args);
@@ -371,13 +371,18 @@ impl Git<'_> {
         } else {
             Stdio::null()
         });
-        let mut child = cmd.spawn().map_err(|e| {
+        cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
                 CodeError::NoGit(e)
             } else {
                 io_err(format!("start git {}", self.describe()))(e)
             }
-        })?;
+        })
+    }
+
+    /// Runs it; never an error for a non-zero exit.
+    pub fn output(self) -> Result<GitOutput, CodeError> {
+        let mut child = self.spawn()?;
         let writer = match (self.input.clone(), child.stdin.take()) {
             (Some(input), Some(mut stdin)) => Some(std::thread::spawn(move || {
                 let _ = stdin.write_all(&input);
@@ -423,6 +428,67 @@ impl Git<'_> {
             });
         }
         Ok(out.stdout)
+    }
+
+    /// Its stdout, at most `max` bytes of it: past that git is stopped
+    /// and the rest never read (a diff can be far larger than what anybody
+    /// will read of it). Whether it was cut; an error when git failed
+    /// before then.
+    pub fn raw_capped(self, max: usize) -> Result<(Vec<u8>, bool), CodeError> {
+        let command = self.describe();
+        let mut child = self.spawn()?;
+        let read_err = io_err(format!("read what git {command} printed"));
+        let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take())
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(read_err(std::io::Error::other("no pipe")));
+        };
+        // Read beside stdout, so a full stderr pipe never stops git.
+        let errors = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            buf
+        });
+        let mut out = Vec::with_capacity(max.min(1 << 20));
+        let mut chunk = vec![0u8; 64 << 10];
+        let mut cut = false;
+        let read = loop {
+            match stdout.read(&mut chunk) {
+                Ok(0) => break Ok(()),
+                Ok(n) => {
+                    let room = max - out.len();
+                    if n > room {
+                        out.extend_from_slice(&chunk[..room]);
+                        cut = true;
+                        break Ok(());
+                    }
+                    out.extend_from_slice(&chunk[..n]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => break Err(e),
+            }
+        };
+        if cut || read.is_err() {
+            let _ = child.kill();
+        }
+        drop(stdout);
+        let status = child.wait();
+        let stderr = String::from_utf8_lossy(&errors.join().unwrap_or_default()).into_owned();
+        read.map_err(io_err(format!("read what git {command} printed")))?;
+        let status = status.map_err(io_err(format!("run git {command}")))?;
+        if !cut && !status.success() {
+            let mut stderr = stderr.trim().to_string();
+            if stderr.chars().count() > 1500 {
+                stderr = stderr.chars().take(1500).collect::<String>() + "…";
+            }
+            return Err(CodeError::Git {
+                command,
+                code: status.code().unwrap_or(-1),
+                stderr,
+            });
+        }
+        Ok((out, cut))
     }
 
     /// Its stdout as text, the last line break trimmed.

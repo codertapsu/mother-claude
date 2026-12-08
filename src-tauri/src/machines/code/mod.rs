@@ -39,6 +39,7 @@ mod git;
 mod init;
 mod preflight;
 mod repo;
+mod review;
 mod snapshot;
 mod sync;
 mod task;
@@ -57,6 +58,10 @@ pub use git::{Git, GitOp, GitOutput, GitRunner};
 pub use init::{init_repository, FIRST_COMMIT};
 pub use preflight::{
     branch_relation, checkout_state, target_check, BranchRelation, CheckoutState, TargetCheck,
+};
+pub use review::{
+    head_state, range_diff, DiffFile, DiffRequest, FileChange, HeadState, RangeDiff,
+    DEFAULT_BUDGET, DIRTY_LISTED, MAX_ASKED, MAX_BUDGET, MAX_FILES,
 };
 pub use snapshot::{drop_snapshot, haves, snapshot};
 pub use sync::{

@@ -875,7 +875,7 @@ that turned into several commits, or was done differently, says so here and unde
 
 ### Milestone 3 — Review and evidence (v0.20.0)
 
-- [ ] 1. `feat(code): a range diff from recorded commits`
+- [x] 1. `feat(code): a range diff from recorded commits`
 - [ ] 2. `feat(teams): record where a task's work starts and ends; task_diff`
 - [ ] 3. `feat(machines): the diff of a role that works in place on another computer`
 - [ ] 4. `feat(teams): review stages enforced by Mother Claude`
@@ -1008,3 +1008,5 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-09 | M2 commit 12: the goal sheet also records your ruling and cancels a goal (its open tasks with it); a goal is not set done from the dashboard. | A ruling is the lead's or yours (commit 8), and cancelling is how you stop work nobody wants any more; done needs the report of what came of it, which is the lead's to write. |
 | 2026-12-09 | M2 commit 12: the new task sheet's packet field is *What to do* (it was *Goal*), and the goal a task is for is chosen among the open goals. | A goal is now a thing of the board: two fields called goal on one sheet would read as one. |
 | 2026-12-09 | M2 commit 13: TEAMS.md grew with commits 1–12a, each saying what it changed; this commit adds the board's screens, the start sheet's *Each goal's plan* and the editor's *Kind* and approver to it, and the help (en + vi). MCP.md and ROUTING.md are unchanged here: MCP.md sends the team tools to TEAMS.md "Tools", which each commit kept current, and ROUTING.md got the two faults in commit 9. | Docs say what the code does in the commit that changes it, as in M1. |
+| 2026-12-09 | M3 commit 1: `head_state` reads a checkout's uncommitted tracked files with `git status` and every clean, smudge and process filter the configuration defines turned off (`-c filter.<name>.clean=` and the rest; a driver's name `-c` cannot carry fails the read). | `git status` runs a file's clean filter once its stat information changed (tested), and the repository's configuration is the role's to change, as for `diff.external`. A file a real filter keeps (Git LFS) may read as changed until git refreshes the index, which the worker's own `git status` does. |
+| 2026-12-09 | M3 commit 1: `range_diff` lists at most 1,000 changed files (`filesTotal` counts all) and reads at most 16 MiB of git's patches (`Git::raw_capped` stops git there). Patches that fit are given whole in git's order and the rest are named in `omitted`; only when none fits is the first one cut at a line's end. Asked files must be files the range changed, by either name of a rename, which then shows as the rename. | A generated file can make a patch hundreds of megabytes; a reviewer who asks for one large file gets its start rather than nothing. |
