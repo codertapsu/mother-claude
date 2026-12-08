@@ -13,10 +13,9 @@ the scheduler's (`orchestration/{router,capacity,metrics}.rs`); the teams
 side calls `router::choose`, `capacity::admit` and `metrics::record_outcome`
 and nothing else of it.
 
-What comes next (the screens for a team's folders, a role's account and a
-new project; then goals,
-review stages, the gate, managing a running team) is planned in
-[PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
+What comes next (a template's folders in the editor, the team's thread on
+the team page; then goals, review stages, the gate, managing a running
+team) is planned in [PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
 
 Everything marked **verified** was checked against Claude Code 2.1.319 on
 2026-11-06 (the spike, at the end of this document).
@@ -132,18 +131,26 @@ by the flow, lead first and Merge last. A built-in opens read-only, with
 
 ## Starting a team
 
-From the Teams page: a project (one of the known projects: a folder with
-sessions or one an account trusts), a template, an account (the project's by
+From the Teams page: a project, a template, where each of the template's
+other folders is (*Several folders*), an account (the project's by
 default), an optional **brief** (the lead's first message; without one it
 starts quietly) and per-role overrides (model, effort, permission mode,
-autostart, the **account** it runs under — *An account per role* — and,
-with a computer paired, the **computer** a role runs on: the template's,
-this one, a paired computer, or any of an OS). The server checks the folder as for any owned launch (absolute,
-existing; trusted for a caller other than the desktop), that it is a git
-repository when a role uses a worktree, that the account's environment is
-available (a token account's token on this machine), and the dangerous right
-when a role would run without permission prompts. One team per project; a
-stopped team is resumed, not started again.
+autostart, with a computer paired the **computer** a role runs on — the
+template's, this one, a paired computer, or any of an OS — and, under
+*Advanced*, the **account** it runs under: *An account per role*).
+
+* **The project** is one of the known projects (a folder with sessions or
+  one an account trusts), on every device. On the desktop it may be any
+  folder of this computer as well, typed or chosen with the system's
+  folder picker (*Choose…*: the `pick_folder` invoke, an OS concern of the
+  desktop window), or a new one (*New project…*: *A team on a new
+  project*).
+* **The server checks** the folder as for any owned launch (absolute,
+  existing; trusted for a caller other than the desktop), that it is a git
+  repository when a role uses a worktree, that the account's environment
+  is available (a token account's token on this machine), and the
+  dangerous right when a role would run without permission prompts. One
+  team per project; a stopped team is resumed, not started again.
 
 ## Several folders
 
@@ -192,8 +199,15 @@ are keyed by it — and in the other folders its template names:
   the ones it may use, the lead the whole list with who works where and on
   which computer.
 
-The start sheet does not offer folders yet ([PLAN-TEAMS.md](PLAN-TEAMS.md),
-Milestone 1): until it does, such a team is started through the API.
+**On the start sheet** each folder the template names has a row: what it
+is for, which roles work in it or use it, and where it is — on this
+computer or, with a computer paired, on that one — with that computer's
+known projects offered (another computer's through its proxy, its `view`
+grant) and, for a folder here on the desktop, the folder picker. The team
+starts once every folder that is not optional has a place. **The team
+page** lists the team's folders, the one each role works in, and why a
+role whose folder was left out never starts (it offers no *Start* or
+*Take role…* then: either would be `409 role_no_folder`).
 
 ## An account per role
 
@@ -231,7 +245,10 @@ role must run under the role's account (`409 other_account`).
 
 `POST /api/teams/projects {parent, name}` — the desktop only — makes a
 new project folder for a team: `name` inside `parent`, which is a folder
-of this computer.
+of this computer. On the start sheet it is *New project…*: the folder it
+goes in (the one the latest known project is in, offered; the picker
+chooses another) and its name, checked there as the server checks it,
+then *Make the folder*; the team is then started on it.
 
 * **Checked first, and nothing is made when it is refused**: the name is
   one name every system keeps as it is — no `/ \ < > : " | ? *`, not `.`

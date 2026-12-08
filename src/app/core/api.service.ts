@@ -113,6 +113,8 @@ import {
   normalizePreflight,
 } from './moves';
 import type {
+  NewProject,
+  NewProjectBody,
   ObservedEvent,
   RoleStartResult,
   StartTeamBody,
@@ -1566,6 +1568,12 @@ export class ApiService {
 
   startTeam(body: StartTeamBody): Promise<TeamView> {
     return this.post<TeamView>('/teams', body);
+  }
+
+  /** A new project folder for a team (the desktop only): a git repository
+   * with one empty commit, `name` inside `parent`. */
+  createTeamProject(body: NewProjectBody): Promise<NewProject> {
+    return this.post<NewProject>('/teams/projects', body);
   }
 
   stopTeam(id: string): Promise<TeamView> {

@@ -1,27 +1,46 @@
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
 import { AccountsService } from '../../core/accounts.service';
 import { ApiService, describeError } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
+import { FolderPickerService } from '../../core/folder-picker.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
+import { MachineScopes } from '../../core/machine-scope';
 import { PeerMachine } from '../../core/machines';
 import { ProjectInfo } from '../../core/models';
+import { folderAbove, folderExample, folderPathProblem, samePath } from '../../core/paths';
 import {
+  FolderBinding,
+  FolderSlot,
+  PROJECT_NAME_MAX,
   ROLE_EFFORTS,
   ROLE_MODES,
+  RoleDef,
   RoleOverride,
   TeamView,
   TemplateEntry,
   applyOverrides,
   machineWords,
   needsDangerous,
+  projectNameProblem,
 } from '../../core/teams';
 import { SheetComponent } from '../../shared/sheet.component';
 
-/** Start a team: a template on one of the known projects, an account, the
- * lead's brief and per-role changes. */
+/** Start a team: a template on a project — a known one, any folder of the
+ * desktop, or a new one made here — the template's other folders (on this
+ * computer or a paired one), an account, the lead's brief and per-role
+ * changes, an account per role among them. */
 @Component({
   selector: 'mc-start-team-sheet',
   imports: [FormsModule, SheetComponent, TPipe],
@@ -30,7 +49,7 @@ import { SheetComponent } from '../../shared/sheet.component';
       <form class="stack form" (ngSubmit)="start()">
         <label class="field">
           <span class="field-label">{{ 'Project' | t }}</span>
-          <select name="project" [ngModel]="project()" (ngModelChange)="project.set($event)">
+          <select name="project" [ngModel]="known()" (ngModelChange)="project.set($event)">
             <option value="" disabled>{{ 'Choose a project…' | t }}</option>
             @for (p of projects(); track p.path) {
               <option [value]="p.path">{{ p.name }} — {{ p.path }}</option>
@@ -40,19 +59,187 @@ import { SheetComponent } from '../../shared/sheet.component';
             'A folder Claude Code has worked in (or trusted).' | t
           }}</span>
         </label>
+        @if (auth.isDesktop()) {
+          <div class="field">
+            <label class="field-label" for="team-project-path">{{
+              'Or any folder on this {computer}' | t: { computer: computer() }
+            }}</label>
+            <div class="path-row">
+              <input
+                id="team-project-path"
+                name="projectPath"
+                [placeholder]="example()"
+                spellcheck="false"
+                autocapitalize="off"
+                [ngModel]="project()"
+                (ngModelChange)="project.set($event)"
+              />
+              @if (picker.available()) {
+                <button class="btn" type="button" (click)="chooseProject()">
+                  {{ 'Choose…' | t }}
+                </button>
+              }
+              <button
+                class="btn"
+                type="button"
+                [attr.aria-expanded]="newOpen()"
+                (click)="toggleNew()"
+              >
+                {{ 'New project…' | t }}
+              </button>
+            </div>
+            @if (made() && samePath(made(), project())) {
+              <span class="field-hint">{{
+                'Made {folder}: a git repository with a first, empty commit.'
+                  | t: { folder: made() }
+              }}</span>
+            }
+          </div>
+          @if (newOpen()) {
+            <fieldset class="box new-project">
+              <legend class="field-label">{{ 'New project' | t }}</legend>
+              <div class="field">
+                <label class="field-hint" for="team-new-parent">{{ 'In the folder' | t }}</label>
+                <div class="path-row">
+                  <input
+                    id="team-new-parent"
+                    name="newParent"
+                    [placeholder]="parentExample()"
+                    spellcheck="false"
+                    autocapitalize="off"
+                    [ngModel]="newParent()"
+                    (ngModelChange)="newParent.set($event)"
+                  />
+                  @if (picker.available()) {
+                    <button class="btn" type="button" (click)="chooseParent()">
+                      {{ 'Choose…' | t }}
+                    </button>
+                  }
+                </div>
+              </div>
+              <label class="field">
+                <span class="field-hint">{{ 'Name' | t }}</span>
+                <input
+                  name="newName"
+                  spellcheck="false"
+                  autocapitalize="off"
+                  [maxlength]="nameMax"
+                  [ngModel]="newName()"
+                  (ngModelChange)="newName.set($event)"
+                />
+              </label>
+              @if (newProblem(); as why) {
+                <p class="field-hint problem">{{ why }}</p>
+              }
+              @if (makeError()) {
+                <p class="notice error" role="alert">{{ makeError() }}</p>
+              }
+              <p class="field-hint">
+                {{
+                  'Mother Claude makes the folder there: a git repository with a first, empty commit, which a role’s worktree starts from.'
+                    | t
+                }}
+              </p>
+              <div class="row">
+                <span class="spacer"></span>
+                <button class="btn" type="button" [disabled]="!canMake()" (click)="makeProject()">
+                  {{ making() ? ('Making…' | t) : ('Make the folder' | t) }}
+                </button>
+              </div>
+            </fieldset>
+          }
+        }
 
         <label class="field">
           <span class="field-label">{{ 'Template' | t }}</span>
           <select
             name="template"
             [ngModel]="templateId()"
-            (ngModelChange)="templateId.set($event); overrides.set({})"
+            (ngModelChange)="templateId.set($event); overrides.set({}); folders.set({})"
           >
             @for (t of templates(); track t.id) {
               <option [value]="t.id">{{ t.name }}</option>
             }
           </select>
         </label>
+
+        @if (slots().length) {
+          <fieldset class="box">
+            <legend class="field-label">{{ 'Folders' | t }}</legend>
+            <p class="field-hint">
+              {{
+                'Besides the project, this template works in these folders: say where each one is.'
+                  | t
+              }}
+            </p>
+            @for (s of slots(); track s.id) {
+              <div class="slot">
+                <div class="row">
+                  <strong>{{ s.title }}</strong>
+                  @if (s.optional) {
+                    <span class="badge">{{ 'optional' | t }}</span>
+                  }
+                  @if (slotRoles(s); as who) {
+                    <span class="muted small">{{ who }}</span>
+                  }
+                </div>
+                @if (s.description) {
+                  <span class="field-hint">{{ s.description }}</span>
+                }
+                <div class="grid">
+                  @if (peers().length) {
+                    <label class="field">
+                      <span class="field-hint">{{ 'Computer' | t }}</span>
+                      <select
+                        [name]="'where-' + s.id"
+                        [attr.name]="'where-' + s.id"
+                        [ngModel]="folders()[s.id]?.machine ?? ''"
+                        (ngModelChange)="setFolderMachine(s.id, $event)"
+                      >
+                        <option value="">
+                          {{ 'This {computer}' | t: { computer: computer() } }}
+                        </option>
+                        @for (p of peers(); track p.id) {
+                          <option [value]="p.id">{{ p.name }}</option>
+                        }
+                      </select>
+                    </label>
+                  }
+                  <div class="field wide">
+                    <label class="field-hint" [for]="'team-folder-' + s.id">{{
+                      'Folder' | t
+                    }}</label>
+                    <div class="path-row">
+                      <input
+                        [id]="'team-folder-' + s.id"
+                        [name]="'folder-' + s.id"
+                        [attr.name]="'folder-' + s.id"
+                        [attr.list]="'team-folders-' + s.id"
+                        spellcheck="false"
+                        autocapitalize="off"
+                        [placeholder]="
+                          s.optional ? ('Leave it empty to go without it' | t) : example()
+                        "
+                        [ngModel]="folders()[s.id]?.path ?? ''"
+                        (ngModelChange)="setFolderPath(s.id, $event)"
+                      />
+                      @if (picker.available() && !folders()[s.id]?.machine) {
+                        <button class="btn" type="button" (click)="chooseFolder(s.id)">
+                          {{ 'Choose…' | t }}
+                        </button>
+                      }
+                    </div>
+                    <datalist [id]="'team-folders-' + s.id">
+                      @for (path of slotChoices(s.id); track path) {
+                        <option [value]="path"></option>
+                      }
+                    </datalist>
+                  </div>
+                </div>
+              </div>
+            }
+          </fieldset>
+        }
 
         @if (accounts.multi()) {
           <label class="field">
@@ -95,6 +282,9 @@ import { SheetComponent } from '../../shared/sheet.component';
                   }
                   @if (r.readOnly) {
                     <span class="badge">{{ 'read-only' | t }}</span>
+                  }
+                  @if (slotTitle(r); as folder) {
+                    <span class="muted small">{{ 'works in {folder}' | t: { folder } }}</span>
                   }
                 </div>
                 <div class="grid">
@@ -173,7 +363,50 @@ import { SheetComponent } from '../../shared/sheet.component';
                 </label>
               </div>
             }
+            @if (accounts.multi()) {
+              <details class="advanced" [open]="ownAccounts()">
+                <summary class="field-hint">{{ 'Advanced' | t }}</summary>
+                <p class="field-hint">
+                  {{
+                    "A role may run under another account than the team's: its conversations and its usage are that account's."
+                      | t
+                  }}
+                </p>
+                <div class="grid">
+                  @for (r of t.roles; track r.id) {
+                    <label class="field">
+                      <span class="field-hint">{{ '{role}: account' | t: { role: r.title } }}</span>
+                      <select
+                        [name]="'account-' + r.id"
+                        [attr.name]="'account-' + r.id"
+                        [ngModel]="overrides()[r.id]?.account ?? ''"
+                        (ngModelChange)="set(r.id, 'account', $event)"
+                      >
+                        <option value="">{{ "The team's account" | t }}</option>
+                        @for (a of accounts.list(); track a.id) {
+                          <option [value]="a.id">{{ a.name }}</option>
+                        }
+                      </select>
+                    </label>
+                  }
+                </div>
+              </details>
+            }
           </fieldset>
+        }
+
+        @if (inPlace().length) {
+          <p class="notice small">
+            {{
+              'A role whose folder is on another computer works there, in that folder, once that computer gave this one its Run permission. Its work stays there.'
+                | t
+            }}
+          </p>
+        }
+        @if (missing().length) {
+          <p class="field-hint">
+            {{ 'Say where {folders} is to start the team.' | t: { folders: missing().join(', ') } }}
+          </p>
         }
 
         @if (remote().length) {
@@ -213,7 +446,8 @@ import { SheetComponent } from '../../shared/sheet.component';
       .form {
         gap: 0.85rem;
       }
-      .roles {
+      .roles,
+      .box {
         border: 1px solid var(--border);
         border-radius: var(--radius);
         padding: 0.6rem 0.75rem;
@@ -223,10 +457,38 @@ import { SheetComponent } from '../../shared/sheet.component';
         gap: 0.75rem;
         min-width: 0;
       }
-      .role {
+      .role,
+      .slot {
         display: flex;
         flex-direction: column;
         gap: 0.35rem;
+      }
+      .box {
+        gap: 0.6rem;
+      }
+      .path-row {
+        display: flex;
+        gap: 0.4rem;
+        align-items: center;
+        min-width: 0;
+      }
+      .path-row input {
+        flex: 1;
+        min-width: 0;
+      }
+      .wide {
+        grid-column: 1 / -1;
+      }
+      .advanced summary {
+        cursor: pointer;
+      }
+      .advanced {
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+      }
+      .problem {
+        color: var(--danger, var(--error));
       }
       .grid {
         display: grid;
@@ -244,8 +506,12 @@ import { SheetComponent } from '../../shared/sheet.component';
 })
 export class StartTeamSheetComponent {
   private api = inject(ApiService);
+  private scopes = inject(MachineScopes);
   protected readonly auth = inject(AuthService);
   protected readonly accounts = inject(AccountsService);
+  protected readonly picker = inject(FolderPickerService);
+  protected readonly samePath = samePath;
+  protected readonly nameMax = PROJECT_NAME_MAX;
 
   readonly open = input(false);
   readonly templates = input<TemplateEntry[]>([]);
@@ -258,10 +524,28 @@ export class StartTeamSheetComponent {
   protected readonly computer = computerNoun;
   protected readonly projects = signal<ProjectInfo[]>([]);
   protected readonly project = signal('');
+  /** The known project the project is, if it is one; else the select
+   * shows its prompt rather than nothing. */
+  protected readonly known = computed(
+    () => this.projects().find((p) => samePath(p.path, this.project()))?.path ?? '',
+  );
   protected readonly templateId = signal('software-delivery');
   protected readonly account = signal('');
   protected readonly brief = signal('');
   protected readonly overrides = signal<Record<string, RoleOverride>>({});
+  /** Where each of the template's folders is, by its id. */
+  protected readonly folders = signal<Record<string, FolderBinding>>({});
+  /** The paths of each paired computer's projects, once read (by its id). */
+  protected readonly peerProjects = signal<Record<string, string[]>>({});
+  /** The New project box: open, its parent folder and the name. */
+  protected readonly newOpen = signal(false);
+  protected readonly newParent = signal('');
+  protected readonly newName = signal('');
+  protected readonly making = signal(false);
+  /** Why the folder was not made, shown in the box that asked for it. */
+  protected readonly makeError = signal('');
+  /** The project folder made here last. */
+  protected readonly made = signal('');
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   /** The paired computers a role may run on. */
@@ -279,6 +563,41 @@ export class StartTeamSheetComponent {
       .filter((os) => seen.has(os))
       .map((os) => ({ spec: `os:${os}`, label: machineWords(`os:${os}`) }));
   });
+  /** The template's folders besides the project. */
+  protected readonly slots = computed<FolderSlot[]>(() => this.template()?.folders ?? []);
+  /** The required folders nobody said where they are, by their titles. */
+  protected readonly missing = computed(() =>
+    this.slots()
+      .filter((s) => !s.optional && !this.folders()[s.id]?.path?.trim())
+      .map((s) => s.title),
+  );
+  /** The roles whose folder is on a paired computer: they work there. */
+  protected readonly inPlace = computed(() =>
+    (this.template()?.roles ?? []).filter(
+      (r) => !!r.folder && !!this.folders()[r.folder]?.machine && !!this.folders()[r.folder]?.path,
+    ),
+  );
+  /** A role has an account of its own. */
+  protected readonly ownAccounts = computed(() =>
+    Object.values(this.overrides()).some((o) => !!o.account),
+  );
+  /** An example folder in this computer's form. */
+  protected readonly example = computed(() => folderExample(this.auth.hostOs(), 'project'));
+  protected readonly parentExample = computed(() => folderExample(this.auth.hostOs(), 'projects'));
+  /** Why the New project box cannot make its folder yet ('' when it can). */
+  protected readonly newProblem = computed(() => {
+    const parent = this.newParent().trim();
+    const name = this.newName().trim();
+    if (parent) {
+      const why = folderPathProblem(parent, this.auth.hostOs(), { home: false });
+      if (why) return why;
+    }
+    return name ? projectNameProblem(name) : '';
+  });
+  protected readonly canMake = computed(
+    () =>
+      !this.making() && !!this.newParent().trim() && !!this.newName().trim() && !this.newProblem(),
+  );
   /** The roles that would run on another computer. */
   protected readonly remote = computed(() => {
     const t = this.template();
@@ -292,8 +611,9 @@ export class StartTeamSheetComponent {
   protected readonly canStart = computed(
     () =>
       !this.busy() &&
-      !!this.project() &&
+      !!this.project().trim() &&
       !!this.template() &&
+      !this.missing().length &&
       !(this.dangerous() && !this.auth.canDangerous()),
   );
 
@@ -303,7 +623,113 @@ export class StartTeamSheetComponent {
       this.error.set('');
       void this.loadProjects();
       void this.loadPeers();
+      // The per-role accounts need the list: with only the Default nothing
+      // sent it.
+      untracked(() => void this.accounts.ensureLoaded());
     });
+  }
+
+  /** Who works in folder `s`, and who uses it: "Backend works here · Lead
+   * uses it". */
+  protected slotRoles(s: FolderSlot): string {
+    const roles = this.template()?.roles ?? [];
+    const works = roles.filter((r) => r.folder === s.id).map((r) => r.title);
+    const uses = roles
+      .filter((r) => r.folder !== s.id && (r.addFolders ?? []).includes(s.id))
+      .map((r) => r.title);
+    const parts: string[] = [];
+    if (works.length) parts.push(tr('{roles} works here', { roles: works.join(', ') }));
+    if (uses.length) parts.push(tr('{roles} uses it', { roles: uses.join(', ') }));
+    return parts.join(' · ');
+  }
+
+  /** The title of the folder a role works in, when it is not the project. */
+  protected slotTitle(r: RoleDef): string {
+    if (!r.folder) return '';
+    return this.slots().find((s) => s.id === r.folder)?.title ?? r.folder;
+  }
+
+  /** The folders offered for slot `id`: the projects of the computer it is
+   * on. */
+  protected slotChoices(id: string): string[] {
+    const machine = this.folders()[id]?.machine;
+    if (machine) return this.peerProjects()[machine] ?? [];
+    return this.projects().map((p) => p.path);
+  }
+
+  protected setFolderPath(id: string, path: string): void {
+    this.folders.update((f) => ({ ...f, [id]: { ...(f[id] ?? { path: '' }), path } }));
+  }
+
+  /** Another computer for folder `id` (`''`: this one): its path starts
+   * over, and that computer's projects are read once. */
+  protected setFolderMachine(id: string, machine: string): void {
+    this.folders.update((f) => {
+      const next: FolderBinding = { path: '' };
+      if (machine) next.machine = machine;
+      return { ...f, [id]: next };
+    });
+    if (machine && !this.peerProjects()[machine]) void this.loadPeerProjects(machine);
+  }
+
+  private async loadPeerProjects(machine: string): Promise<void> {
+    try {
+      const { projects } = await this.scopes.api(machine).getProjects();
+      const paths = [...(projects ?? [])]
+        .sort((a, b) => (b.lastActivityAt ?? 0) - (a.lastActivityAt ?? 0))
+        .map((p) => p.path);
+      this.peerProjects.update((m) => ({ ...m, [machine]: paths }));
+    } catch {
+      // Not allowed to see its projects, or not reachable: the path is typed.
+      this.peerProjects.update((m) => ({ ...m, [machine]: [] }));
+    }
+  }
+
+  protected async chooseProject(): Promise<void> {
+    const picked = await this.picker.pick(this.project());
+    if (picked) this.project.set(picked);
+  }
+
+  protected async chooseFolder(id: string): Promise<void> {
+    const picked = await this.picker.pick(this.folders()[id]?.path);
+    if (picked) this.setFolderPath(id, picked);
+  }
+
+  protected async chooseParent(): Promise<void> {
+    const picked = await this.picker.pick(this.newParent());
+    if (picked) this.newParent.set(picked);
+  }
+
+  /** Open or close the New project box; opened, it offers the folder the
+   * project (or the latest one) is in. */
+  protected toggleNew(): void {
+    const open = !this.newOpen();
+    this.newOpen.set(open);
+    if (open && !this.newParent().trim()) {
+      const near = this.project().trim() || this.projects()[0]?.path || '';
+      if (near) this.newParent.set(folderAbove(near));
+    }
+  }
+
+  /** Make the new project's folder; the team then starts in it. */
+  protected async makeProject(): Promise<void> {
+    if (!this.canMake()) return;
+    this.making.set(true);
+    this.makeError.set('');
+    try {
+      const made = await this.api.createTeamProject({
+        parent: this.newParent().trim(),
+        name: this.newName().trim(),
+      });
+      this.made.set(made.path);
+      this.project.set(made.path);
+      this.newName.set('');
+      this.newOpen.set(false);
+    } catch (e) {
+      this.makeError.set(describeError(e).text);
+    } finally {
+      this.making.set(false);
+    }
   }
 
   private async loadPeers(): Promise<void> {
@@ -354,7 +780,11 @@ export class StartTeamSheetComponent {
     }
   }
 
-  protected set(role: string, key: 'model' | 'effort' | 'permissionMode', value: string): void {
+  protected set(
+    role: string,
+    key: 'model' | 'effort' | 'permissionMode' | 'account',
+    value: string,
+  ): void {
     this.overrides.update((o) => {
       const next: RoleOverride = { ...(o[role] ?? {}) };
       const v = value.trim();
@@ -387,16 +817,25 @@ export class StartTeamSheetComponent {
     const overrides = Object.fromEntries(
       Object.entries(this.overrides()).filter(([, o]) => Object.keys(o).length > 0),
     ) as Record<string, RoleOverride>;
+    const folders: Record<string, FolderBinding> = {};
+    for (const s of this.slots()) {
+      const f = this.folders()[s.id];
+      const path = f?.path?.trim();
+      if (!path) continue;
+      folders[s.id] = f?.machine ? { path, machine: f.machine } : { path };
+    }
     try {
       const team = await this.api.startTeam({
-        project: this.project(),
+        project: this.project().trim(),
         template: t.id,
         ...(this.account() ? { account: this.account() } : {}),
         ...(Object.keys(overrides).length ? { overrides } : {}),
+        ...(Object.keys(folders).length ? { folders } : {}),
         ...(this.brief().trim() ? { brief: this.brief().trim() } : {}),
       });
       this.brief.set('');
       this.overrides.set({});
+      this.folders.set({});
       this.started.emit(team);
     } catch (e) {
       this.error.set(describeError(e).text);

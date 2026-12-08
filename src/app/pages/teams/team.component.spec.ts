@@ -235,6 +235,55 @@ describe('TeamComponent', () => {
     expect(sheet).not.toContain('commits');
   });
 
+  it("lists the team's folders, and where each role works", async () => {
+    const across: TeamView = {
+      ...team,
+      folders: [
+        { id: 'api', title: 'The API', optional: false, path: '/w/api' },
+        {
+          id: 'site',
+          title: 'Website',
+          optional: false,
+          path: 'D:\\web\\site',
+          machine: 'm-desktop',
+          machineName: 'DESKTOP-PC',
+        },
+        { id: 'docs', title: 'Documentation', optional: true },
+      ],
+      roles: [
+        team.roles[0],
+        role({ id: 'backend', title: 'Backend', folder: 'api', state: 'notStarted' }),
+        role({
+          id: 'writer',
+          title: 'Writer',
+          folder: 'docs',
+          state: 'notStarted',
+          noFolder: 'The Writer role is not part of this team.',
+        }),
+      ],
+    };
+    backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: across }));
+    const el = await render();
+    const folders = [...el.querySelectorAll('.folders li')].map((li) =>
+      [...li.querySelectorAll('span')].map((span) => span.textContent?.trim()).join(' '),
+    );
+    expect(folders).toEqual([
+      'Home folder /w/shop',
+      'The API /w/api',
+      'Website D:\\web\\site on DESKTOP-PC',
+      'Documentation not set',
+    ]);
+    const cards = [...el.querySelectorAll('.role')];
+    expect(cards[1].textContent).toContain('works in The API');
+    expect(cards[1].textContent).toContain('/w/api');
+    expect(cards[1].textContent).toContain('Start');
+    // Its folder was left out: it says so, and can be neither started nor taken.
+    expect(cards[2].textContent).toContain(
+      'Not part of this team: Documentation was not set when it started.',
+    );
+    expect(cards[2].querySelector('.actions')).toBeNull();
+  });
+
   it('gives a role to a running session, asking first about one Mother Claude runs', async () => {
     // QA works in the project folder itself; Backend in a worktree of its own.
     const qa = role({

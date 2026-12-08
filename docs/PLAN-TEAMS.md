@@ -846,7 +846,8 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 9. `feat(teams): an owned session takes a role`
 - [x] 10. `feat(teams): choose an account per role`
 - [x] 11. `feat(teams): create a new project folder for a team`
-- [ ] 12. `feat(ui): folders, computers and a new project when starting a team`
+- [x] 12. `feat(ui): folders, computers and a new project when starting a team`
+- [ ] 12a. `feat(ui): a template's folders in the editor` (an extra commit for the plan's M1 screens: *Changes to this plan*)
 - [ ] 13. `refactor(ui): split the team page into roster and board`
 - [ ] 14. `feat(ui): the team's thread`
 - [ ] 15. `docs(teams): several folders, in place on another computer, team messages`
@@ -952,3 +953,7 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-08 | M1 commit 10: `router::choose` reads the account the role runs under (`TaskFacts.account`), where it read the project folder's default account. | Found while doing it, in v0.17.8 too: a team started under another account than its folder's default had its model chosen against the wrong account's Opus window, while its admission (`StartRequest.account`) already used the team's. |
 | 2026-12-08 | M1 commit 10: for a caller other than the desktop, a role under an account of its own needs its folder trusted by that account as well as by the team's. | A directory account has its own `.claude.json`, so trust is per account; the folder check for the team's account stays as it was. |
 | 2026-12-08 | M1 commit 11: a name Windows would change (a trailing dot or space, a device's name) is refused on every system, the answer carries the first commit's id, the branch is the one the user's `init.defaultBranch` names (else `main`), a folder git failed in is taken away again (`422 git_failed`), and a folder inside a config directory or the data folder is `422 folder_not_allowed`. | A project may be kept the same on a Mac and a Windows computer. The plan left the branch, the failure and the refusal's name open; a half-made folder would make the next try `409 folder_exists`. |
+| 2026-12-08 | M1 commit 12: a folder of another computer is offered from that computer's known projects (its `/api/projects` through the proxy), not from its roots. | A root is the folder projects live in (`~/dev`), not one a role should work in whole. |
+| 2026-12-08 | M1 commit 12: a typed folder, the folder picker and *New project…* are the desktop's; elsewhere the start sheet offers the known projects only. | `POST /api/teams/projects` is `DesktopOnly`, and a start by anybody else needs a folder Claude Code trusts, which the known projects are. |
+| 2026-12-08 | M1 commit 12: the team page shows the team's folders, the folder each role works in, the account a role runs under when it is not the team's, and why a role whose folder was left out never starts (with no *Start* or *Take role…* for it). | The plan's team page named a role's folder and computer only; the rest is what the start sheet sets, read back. |
+| 2026-12-08 | An extra commit after M1 commit 12, `feat(ui): a template's folders in the editor`. | The plan's M1 screens name the template editor's *Folders* section and a folder per role, which no row of the commit table carried. |

@@ -1,0 +1,295 @@
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+
+import { FolderPickerService } from '../../core/folder-picker.service';
+import {
+  FakeBackend,
+  asDesktop,
+  flush,
+  serveAccounts,
+  useFakeServer,
+} from '../../core/mock/fake-server.testing';
+import { MOCK_ACCOUNT_WORK, buildAccounts } from '../../core/mock/fixtures';
+import { setActiveMock } from '../../core/mock/mock-api';
+import { TeamView, TemplateEntry } from '../../core/teams';
+import { PEER_ID, machinesView, peer } from '../machines/machines.testing';
+import { StartTeamSheetComponent } from './start-team-sheet.component';
+
+const ok = { errors: [], warnings: [] };
+
+/** A template with a folder besides the project, and an optional one. */
+const appAndApi: TemplateEntry = {
+  id: 'app-and-api',
+  name: 'App and API',
+  builtin: false,
+  report: ok,
+  folders: [
+    { id: 'api', title: 'The API', description: 'The service the app talks to' },
+    { id: 'docs', title: 'Documentation', optional: true },
+  ],
+  roles: [
+    { id: 'lead', title: 'Lead', lead: true, addFolders: ['api', 'docs'] },
+    { id: 'frontend', title: 'Frontend' },
+    { id: 'backend', title: 'Backend', folder: 'api', worktree: true },
+  ],
+};
+
+const plain: TemplateEntry = {
+  id: 'research',
+  name: 'Research',
+  builtin: true,
+  report: ok,
+  roles: [{ id: 'lead', title: 'Lead', lead: true }],
+};
+
+const PROXY = `/machines/${PEER_ID}/proxy`;
+
+describe('StartTeamSheetComponent', () => {
+  let backend: FakeBackend;
+  let fixture: ComponentFixture<StartTeamSheetComponent>;
+  let picked: (string | undefined)[];
+
+  beforeEach(() => {
+    backend = new FakeBackend();
+    picked = [];
+    useFakeServer(backend, [
+      provideRouter([]),
+      {
+        provide: FolderPickerService,
+        useValue: {
+          available: () => true,
+          pick: async (start?: string) => {
+            picked.push(start);
+            return '/Users/me/dev/picked';
+          },
+        },
+      },
+    ]);
+    backend.routes.set('/projects', () => ({
+      status: 200,
+      body: {
+        projects: [
+          { name: 'shop', path: '/Users/me/dev/shop', lastActivityAt: 5 },
+          { name: 'old', path: '/Users/me/old/thing', lastActivityAt: 1 },
+        ],
+      },
+    }));
+    backend.routes.set('/machines', () => ({
+      status: 200,
+      body: machinesView({ enabled: true, peers: [peer()] }),
+    }));
+    backend.routes.set(`${PROXY}/projects`, () => ({
+      status: 200,
+      body: { projects: [{ name: 'api', path: 'D:\\dev\\api', lastActivityAt: 3 }] },
+    }));
+    backend.routes.set('/teams', () => ({
+      status: 201,
+      body: { id: 'tm_aaaaaaaaaaaa' } as TeamView,
+    }));
+  });
+
+  afterEach(() => {
+    fixture?.destroy();
+    setActiveMock(null);
+  });
+
+  const text = (e: Element | null | undefined) =>
+    (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const settle = async () => {
+    for (let i = 0; i < 3; i++) {
+      await flush();
+      fixture.detectChanges();
+    }
+  };
+  const render = async (templates: TemplateEntry[] = [appAndApi, plain]) => {
+    fixture = TestBed.createComponent(StartTeamSheetComponent);
+    fixture.componentRef.setInput('templates', templates);
+    fixture.componentRef.setInput('open', true);
+    fixture.detectChanges();
+    await settle();
+    return fixture.nativeElement as HTMLElement;
+  };
+  const el = () => fixture.nativeElement as HTMLElement;
+  const type = async (selector: string, value: string) => {
+    const input = el().querySelector(selector) as HTMLInputElement;
+    expect(input, selector).not.toBeNull();
+    input.value = value;
+    input.dispatchEvent(new Event('input'));
+    await settle();
+  };
+  /** Choose the option of a `<select name>` whose text starts with `label`. */
+  const choose = async (name: string, label: string) => {
+    const s = el().querySelector(`select[name="${name}"]`) as HTMLSelectElement;
+    expect(s, name).not.toBeNull();
+    const option = [...s.options].find((o) => text(o).startsWith(label));
+    expect(option, `${name}: ${label}`).toBeDefined();
+    s.value = option?.value ?? '';
+    s.dispatchEvent(new Event('change'));
+    await settle();
+  };
+  const button = (label: string) =>
+    [...el().querySelectorAll('button')].find((b) => text(b) === label) as HTMLButtonElement;
+  const submit = () => el().querySelector('button[type="submit"]') as HTMLButtonElement;
+
+  it("asks where each of the template's folders is, here or on a paired computer", async () => {
+    asDesktop();
+    await render();
+    await choose('project', 'shop');
+    const slots = [...el().querySelectorAll('.slot')].map((s) => text(s));
+    expect(slots[0]).toContain('The API');
+    expect(slots[0]).toContain('Backend works here · Lead uses it');
+    expect(slots[0]).toContain('The service the app talks to');
+    expect(slots[1]).toContain('Documentation');
+    expect(slots[1]).toContain('optional');
+    // The role says where it works.
+    expect(text(el().querySelector('.roles'))).toContain('works in The API');
+    // A folder the template needs is not optional.
+    expect(text(el())).toContain('Say where The API is to start the team.');
+    expect(submit().disabled).toBe(true);
+
+    // On this computer: its projects are offered, and the picker fills it.
+    const offered = [...el().querySelectorAll('#team-folders-api option')].map((o) =>
+      o.getAttribute('value'),
+    );
+    expect(offered).toEqual(['/Users/me/dev/shop', '/Users/me/old/thing']);
+    const slot = el().querySelectorAll('.slot')[0];
+    const pick = [...slot.querySelectorAll('button')].find((b) => text(b) === 'Choose…');
+    pick?.click();
+    await settle();
+    expect((el().querySelector('input[name="folder-api"]') as HTMLInputElement).value).toBe(
+      '/Users/me/dev/picked',
+    );
+    expect(submit().disabled).toBe(false);
+
+    // On the paired computer: that computer's projects, through its proxy,
+    // and no picker (it is not this computer's folder).
+    await choose('where-api', 'DESKTOP-PC');
+    expect(backend.calls).toContain(`GET ${PROXY}/projects`);
+    expect((el().querySelector('input[name="folder-api"]') as HTMLInputElement).value).toBe('');
+    expect(
+      [...el().querySelectorAll('#team-folders-api option')].map((o) => o.getAttribute('value')),
+    ).toEqual(['D:\\dev\\api']);
+    expect(
+      [...el().querySelectorAll('.slot')[0].querySelectorAll('button')].some(
+        (b) => text(b) === 'Choose…',
+      ),
+    ).toBe(false);
+    await type('input[name="folder-api"]', 'D:\\dev\\api');
+    expect(text(el())).toContain('A role whose folder is on another computer works there');
+
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toEqual({
+      project: '/Users/me/dev/shop',
+      template: 'app-and-api',
+      folders: { api: { path: 'D:\\dev\\api', machine: PEER_ID } },
+    });
+  });
+
+  it('makes a new project on the desktop and starts the team in it', async () => {
+    asDesktop();
+    backend.routes.set('/teams/projects', (_m, body) => {
+      const name = (body as { name: string }).name;
+      if (name === 'shop') {
+        return {
+          status: 409,
+          body: { error: { code: 'folder_exists', message: 'There is a folder by that name.' } },
+        };
+      }
+      return {
+        status: 201,
+        body: { path: `/Users/me/dev/${name}`, name, commit: 'a'.repeat(40) },
+      };
+    });
+    await render([plain]);
+    button('New project…').click();
+    await settle();
+    // It offers the folder the latest project is in.
+    const parent = el().querySelector('input[name="newParent"]') as HTMLInputElement;
+    expect(parent.value).toBe('/Users/me/dev');
+    const make = button('Make the folder');
+    expect(make.disabled).toBe(true);
+    await type('input[name="newName"]', 'a/b');
+    expect(text(el().querySelector('.new-project'))).toContain('it is not a path');
+    expect(make.disabled).toBe(true);
+    await type('input[name="newName"]', 'CON');
+    expect(text(el().querySelector('.new-project'))).toContain('Windows cannot keep the name CON');
+    // Refused: the reason shows in the box that asked.
+    await type('input[name="newName"]', 'shop');
+    make.click();
+    await settle();
+    expect(text(el().querySelector('.new-project .notice.error'))).toBe(
+      'There is a folder by that name.',
+    );
+    await type('input[name="newName"]', 'garden');
+    expect(make.disabled).toBe(false);
+    make.click();
+    await settle();
+    expect(backend.bodyOf('POST /teams/projects')).toEqual({
+      parent: '/Users/me/dev',
+      name: 'garden',
+    });
+    expect(el().querySelector('.new-project')).toBeNull();
+    expect((el().querySelector('input[name="projectPath"]') as HTMLInputElement).value).toBe(
+      '/Users/me/dev/garden',
+    );
+    // Not one of the known projects: the select shows its prompt.
+    const known = el().querySelector('select[name="project"]') as HTMLSelectElement;
+    expect(text(known.selectedOptions[0])).toBe('Choose a project…');
+    expect(text(el())).toContain(
+      'Made /Users/me/dev/garden: a git repository with a first, empty commit.',
+    );
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toEqual({
+      project: '/Users/me/dev/garden',
+      template: 'research',
+    });
+  });
+
+  it('takes any folder of the desktop, typed or picked', async () => {
+    asDesktop();
+    await render([plain]);
+    button('Choose…').click();
+    await settle();
+    expect(picked).toEqual(['']);
+    expect((el().querySelector('input[name="projectPath"]') as HTMLInputElement).value).toBe(
+      '/Users/me/dev/picked',
+    );
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toEqual({
+      project: '/Users/me/dev/picked',
+      template: 'research',
+    });
+  });
+
+  it('gives a phone the known projects only', async () => {
+    await render([plain]);
+    expect(el().querySelector('input[name="projectPath"]')).toBeNull();
+    expect(button('New project…')).toBeUndefined();
+    expect(el().querySelector('select[name="project"]')).not.toBeNull();
+  });
+
+  it('runs a role under an account of its own', async () => {
+    asDesktop();
+    serveAccounts(backend, buildAccounts(Date.now(), true));
+    await render([plain, appAndApi]);
+    await choose('project', 'shop');
+    await choose('template', 'App and API');
+    await type('input[name="folder-api"]', '/Users/me/dev/api');
+    const advanced = el().querySelector('details.advanced') as HTMLDetailsElement;
+    expect(advanced).not.toBeNull();
+    expect(advanced.open).toBe(false);
+    await choose('account-backend', 'Work');
+    expect(advanced.open).toBe(true);
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toEqual({
+      project: '/Users/me/dev/shop',
+      template: 'app-and-api',
+      overrides: { backend: { account: MOCK_ACCOUNT_WORK } },
+      folders: { api: { path: '/Users/me/dev/api' } },
+    });
+  });
+});

@@ -319,6 +319,53 @@ function newsletter(): TemplateEntry {
   };
 }
 
+/** A template of yours with folders besides the project: the app here,
+ * its API and, optionally, its documentation. */
+function appAndApi(): TemplateEntry {
+  return {
+    id: 'app-and-api',
+    name: 'App and API',
+    description: 'The app in the project, its API in a folder of its own.',
+    folders: [
+      { id: 'api', title: 'The API', description: 'The service the app talks to' },
+      { id: 'docs', title: 'Documentation', optional: true },
+    ],
+    roles: [
+      role({
+        id: 'lead',
+        title: 'Lead',
+        lead: true,
+        model: 'opus',
+        effort: 'high',
+        autostart: true,
+        addFolders: ['api', 'docs'],
+      }),
+      role({
+        id: 'frontend',
+        title: 'Frontend',
+        model: 'sonnet',
+        permissionMode: 'acceptEdits',
+        worktree: true,
+        paths: ['src/**'],
+      }),
+      role({
+        id: 'backend',
+        title: 'Backend',
+        model: 'sonnet',
+        permissionMode: 'acceptEdits',
+        worktree: true,
+        folder: 'api',
+        paths: ['src/**'],
+        addFolders: ['home'],
+      }),
+    ],
+    integration: { branch: 'main', mergeBy: 'lead', review: true },
+    idleStopMinutes: 30,
+    builtin: false,
+    report: { errors: [], warnings: [] },
+  };
+}
+
 /** The server's checks a mock can make. */
 export function validateTemplate(t: Partial<TeamTemplate>): TemplateIssue[] {
   const out: TemplateIssue[] = [];
@@ -384,11 +431,12 @@ export class MockTeams {
   private readonly tasks = new Map<string, TeamTask[]>();
   private readonly events: ObservedEvent[] = [];
   private nextTask = new Map<string, number>();
+  /** Project folders made here (`POST /teams/projects`). */
+  private readonly made = new Set<string>();
 
   constructor(private readonly host: TeamsHost) {
     this.seed(Date.now());
-    const own = newsletter();
-    this.user.set(own.id, own);
+    for (const own of [newsletter(), appAndApi()]) this.user.set(own.id, own);
   }
 
   /** The answer to a request this mock takes, or null. */
@@ -426,6 +474,7 @@ export class MockTeams {
       return json({ teams: [...this.teams.values()].sort((a, c) => c.createdAt - a.createdAt) });
     }
     if (path === '/teams' && method === 'POST') return this.start(b);
+    if (path === '/teams/projects' && method === 'POST') return this.newProject(b);
     if (path === '/teams/events' && method === 'GET')
       return json({ events: [...this.events].reverse() });
     const m = /^\/teams\/([^/]+)(?:\/(.+))?$/.exec(path);
@@ -517,9 +566,54 @@ export class MockTeams {
 
   // ───────────────────────────────────────────────────────────── teams
 
+  /** A folder a team may start in: a known project, one made here, or —
+   * from the desktop, which may start in any folder — one in the home
+   * folder the known projects are in (the mock's stand-in for "it exists"). */
+  private exists(path: string): boolean {
+    const homes = new Set(
+      this.host
+        .projects()
+        .map((p) => /^\/[^/]+\/[^/]+\//.exec(p.path)?.[0])
+        .filter((h): h is string => !!h),
+    );
+    return (
+      this.host.projects().some((p) => p.path === path) ||
+      this.made.has(path) ||
+      (this.host.desktop && [...homes].some((h) => path.startsWith(h)))
+    );
+  }
+
+  private newProject(b: Body): Response {
+    if (!this.host.desktop) {
+      return fail(403, 'desktop_only', 'Only the desktop app can do this.');
+    }
+    const parent = (typeof b['parent'] === 'string' ? b['parent'] : '').trim().replace(/\/+$/, '');
+    const name = (typeof b['name'] === 'string' ? b['name'] : '').trim();
+    if (!name || name === '.' || name === '..' || /[/\\<>:"|?*]/.test(name)) {
+      return fail(
+        422,
+        'invalid_name',
+        'A folder\'s name is one name, without / \\ < > : " | ? * (it is not a path).',
+      );
+    }
+    if (!parent.startsWith('/')) {
+      return fail(422, 'invalid_cwd', `${parent || 'That'} is not a full path on this computer.`);
+    }
+    const path = `${parent}/${name}`;
+    if (this.made.has(path) || this.host.projects().some((p) => p.path === path)) {
+      return fail(
+        409,
+        'folder_exists',
+        `${path} exists already: choose another name, or start the team on that folder.`,
+      );
+    }
+    this.made.add(path);
+    return json({ path, name, commit: '4b825dc642cb6eb9a060e54bf8d69288fbee4904' }, 201);
+  }
+
   private start(b: Body): Response {
-    const project = typeof b['project'] === 'string' ? b['project'] : '';
-    if (!this.host.projects().some((p) => p.path === project)) {
+    const project = typeof b['project'] === 'string' ? b['project'].trim() : '';
+    if (!this.exists(project)) {
       return fail(422, 'invalid_cwd', `${project || 'That'} is not a directory.`);
     }
     if ([...this.teams.values()].some((t) => t.project === project)) {
@@ -531,8 +625,26 @@ export class MockTeams {
     }
     const template = [...builtins(), ...this.user.values()].find((t) => t.id === b['template']);
     if (!template) return fail(404, 'template_not_found', 'No such template.');
-    const overrides = (b['overrides'] ?? {}) as Record<string, Partial<RoleDef>>;
+    const overrides = (b['overrides'] ?? {}) as Record<
+      string,
+      Partial<RoleDef> & { account?: string }
+    >;
     const roles = template.roles.map((r) => ({ ...r, ...(overrides[r.id] ?? {}) }));
+    const bound = (b['folders'] ?? {}) as Record<string, { path?: string; machine?: string }>;
+    const slots = template.folders ?? [];
+    for (const id of Object.keys(bound)) {
+      if (!slots.some((s) => s.id === id)) {
+        return fail(422, 'folder_unknown', `The template names no folder "${id}".`);
+      }
+    }
+    const left = slots.find((s) => !s.optional && !bound[s.id]?.path?.trim());
+    if (left) {
+      return fail(
+        422,
+        'folder_missing',
+        `Say where the ${left.title} folder is: the template needs it.`,
+      );
+    }
     if (
       roles.some((r) => ['bypassPermissions', 'dontAsk'].includes(r.permissionMode ?? '')) &&
       !this.host.desktop
@@ -557,7 +669,35 @@ export class MockTeams {
       integration: template.integration ?? {},
       idleStopMinutes: template.idleStopMinutes ?? 30,
       reviews: template.integration?.review ?? true,
-      roles: roles.map((r) => this.roleView(label, r, r.autostart ? 'starting' : 'notStarted')),
+      roles: roles.map((r) => {
+        const view = this.roleView(label, r, r.autostart ? 'starting' : 'notStarted');
+        const own = overrides[r.id]?.account;
+        if (own && own !== (typeof b['account'] === 'string' ? b['account'] : 'default')) {
+          view.account = own;
+        }
+        if (r.folder) {
+          view.folder = r.folder;
+          if (!bound[r.folder]?.path?.trim()) {
+            view.noFolder = `Its folder (${slots.find((s) => s.id === r.folder)?.title ?? r.folder}) was not set when the team started.`;
+            view.state = 'notStarted';
+          }
+        }
+        return view;
+      }),
+      ...(slots.length
+        ? {
+            folders: slots.map((s) => ({
+              id: s.id,
+              title: s.title,
+              description: s.description,
+              optional: !!s.optional,
+              ...(bound[s.id]?.path?.trim() ? { path: bound[s.id]?.path?.trim() } : {}),
+              ...(bound[s.id]?.machine
+                ? { machine: bound[s.id]?.machine, machineName: bound[s.id]?.machine }
+                : {}),
+            })),
+          }
+        : {}),
       counts: {},
       ...(typeof b['brief'] === 'string' && b['brief'] ? { brief: b['brief'] } : {}),
     };

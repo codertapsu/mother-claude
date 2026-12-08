@@ -31,7 +31,7 @@ describe('MockTeams', () => {
     return { status: res.status, body: res.status === 204 ? null : await res.json() };
   };
 
-  it('lists the built-in templates, one of yours, and a demo team in every state', async () => {
+  it('lists the built-in templates, two of yours, and a demo team in every state', async () => {
     const { body } = await call('/team-templates');
     const list = body.templates as TemplateEntry[];
     expect(list.map((t) => t.id)).toEqual([
@@ -41,6 +41,7 @@ describe('MockTeams', () => {
       'browser-operations',
       'documentation',
       'weekly-newsletter',
+      'app-and-api',
     ]);
     // Built-ins with the server's flows (arranged by the editor), yours
     // placed by it.
@@ -50,6 +51,9 @@ describe('MockTeams', () => {
     expect(list[5].builtin).toBe(false);
     expect(Object.keys(list[5].layout ?? {})).toContain('@merge');
     expect(validateTemplate(list[5])).toEqual([]);
+    // One with folders besides the project.
+    expect(list[6].folders?.map((f) => f.id)).toEqual(['api', 'docs']);
+    expect(list[6].roles.find((r) => r.id === 'backend')?.folder).toBe('api');
     const teams = (await call('/teams')).body.teams as TeamView[];
     expect(teams.length).toBe(1);
     const states = teams[0].roles.map((r) => r.state);
@@ -84,6 +88,42 @@ describe('MockTeams', () => {
     expect(ok.body.label).toBe('shop');
     expect(ok.body.roles[0].state).toBe('starting');
     expect(frames.some((f) => f.team?.id === ok.body.id)).toBe(true);
+  });
+
+  it('makes a new project on the desktop, and starts a team across its folders', async () => {
+    const make = (name: string) =>
+      call('/teams/projects', 'POST', { parent: '/Users/marcus/dev', name });
+    desktop = false;
+    expect((await make('garden')).status).toBe(403);
+    desktop = true;
+    expect((await make('a/b')).status).toBe(422);
+    const made = await make('garden');
+    expect(made.status).toBe(201);
+    expect(made.body.path).toBe('/Users/marcus/dev/garden');
+    expect((await make('garden')).status).toBe(409);
+    // The folder the template needs besides the project.
+    const missing = await call('/teams', 'POST', {
+      project: made.body.path,
+      template: 'app-and-api',
+    });
+    expect(missing.status).toBe(422);
+    expect(missing.body.error.code).toBe('folder_missing');
+    const started = await call('/teams', 'POST', {
+      project: made.body.path,
+      template: 'app-and-api',
+      folders: { api: { path: 'D:\\dev\\api', machine: 'DESKTOP-PC' } },
+      overrides: { backend: { account: 'acc_work' } },
+    });
+    expect(started.status).toBe(201);
+    const team = started.body as TeamView;
+    expect(team.folders?.map((f) => [f.id, f.path ?? null, f.machine ?? null])).toEqual([
+      ['api', 'D:\\dev\\api', 'DESKTOP-PC'],
+      ['docs', null, null],
+    ]);
+    const backend = team.roles.find((r) => r.id === 'backend');
+    expect(backend?.folder).toBe('api');
+    expect(backend?.account).toBe('acc_work');
+    expect(team.roles.find((r) => r.id === 'lead')?.account).toBeUndefined();
   });
 
   it('works the board and publishes each task', async () => {

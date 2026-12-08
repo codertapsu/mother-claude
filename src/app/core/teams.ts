@@ -90,6 +90,22 @@ export interface RoleDef {
   /** The computer it runs on: a paired computer's name or id, or
    * `os:windows` / `os:macos` / `os:linux`. Absent: the team's computer. */
   machine?: string;
+  /** The folder of the template it works in (a `FolderSlot` id); absent:
+   * the team's home folder. */
+  folder?: string;
+  /** The template's other folders it may use as well (`home` among them). */
+  addFolders?: string[];
+  [extra: string]: unknown;
+}
+
+/** A folder a template names besides the home folder (the project a team
+ * starts on); whoever starts the team says where it is. */
+export interface FolderSlot {
+  id: string;
+  title: string;
+  description?: string;
+  /** May be left out: the roles that work in it never start. */
+  optional?: boolean;
   [extra: string]: unknown;
 }
 
@@ -125,6 +141,8 @@ export interface TeamTemplate {
   roles: RoleDef[];
   integration?: Integration;
   idleStopMinutes?: number;
+  /** The folders it needs besides the home folder (at most 8). */
+  folders?: FolderSlot[];
   flow?: Handoff[];
   /** The editor's node positions: by role id, and `MERGE_NODE` for the
    * merge node (role ids never contain `@`). */
@@ -304,6 +322,8 @@ export interface RoleView {
   folder?: string;
   /** Why it never starts: its folder was left out when the team started. */
   noFolder?: string;
+  /** The account it runs under, when that is not the team's (an id). */
+  account?: string;
 }
 
 /** One of a team's folders besides its home folder (`TeamView.project`). */
@@ -347,6 +367,15 @@ export interface RoleOverride {
   autostart?: boolean;
   /** The computer it runs on; empty: this computer. */
   machine?: string;
+  /** The account it runs under (an id); absent: the team's. */
+  account?: string;
+}
+
+/** Where one of a template's folders is, when a team starts. */
+export interface FolderBinding {
+  path: string;
+  /** A paired computer's id or name; absent: this computer. */
+  machine?: string;
 }
 
 export interface StartTeamBody {
@@ -354,7 +383,50 @@ export interface StartTeamBody {
   template: string;
   account?: string;
   overrides?: Record<string, RoleOverride>;
+  /** By the template's folder ids; an optional one may be left out. */
+  folders?: Record<string, FolderBinding>;
   brief?: string;
+}
+
+/** `POST /api/teams/projects`: a new project folder (the desktop only). */
+export interface NewProjectBody {
+  /** The folder it goes in: a full path of this computer. */
+  parent: string;
+  /** The new folder's name: one name, not a path. */
+  name: string;
+}
+
+/** The new project folder: a git repository with one empty commit. */
+export interface NewProject {
+  path: string;
+  name: string;
+  commit: string;
+}
+
+/** The longest name of a new project folder (the server's `NAME_MAX`). */
+export const PROJECT_NAME_MAX = 100;
+
+/** Why `name` cannot name a new project folder, or '' when it can: one
+ * name every system keeps as it is (the server's `check_name`). */
+export function projectNameProblem(name: string): string {
+  const n = name.trim();
+  if (!n) return tr('Give the new folder a name.');
+  if ([...n].length > PROJECT_NAME_MAX) {
+    return tr("A folder's name has at most {max} characters.", { max: PROJECT_NAME_MAX });
+  }
+  // eslint-disable-next-line no-control-regex
+  if (n === '.' || n === '..' || /[/\\<>:"|?*\u0000-\u001f\u007f]/.test(n)) {
+    return tr('A folder\'s name is one name, without / \\ < > : " | ? * (it is not a path).');
+  }
+  const base = n.split('.')[0].replace(/ +$/, '').toUpperCase();
+  const device = ['CON', 'PRN', 'AUX', 'NUL'].includes(base) || /^(COM|LPT)[0-9¹²³]$/.test(base);
+  if (device || /[. ]$/.test(n)) {
+    return tr(
+      'Windows cannot keep the name {name}: it ends in a dot or a space, or is a device’s name (CON, PRN, AUX, NUL, COM1, LPT1, …).',
+      { name: n },
+    );
+  }
+  return '';
 }
 
 export interface TaskDraft {

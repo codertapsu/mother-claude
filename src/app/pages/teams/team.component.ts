@@ -4,6 +4,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 
+import { AccountsService } from '../../core/accounts.service';
 import { ApiService, describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
@@ -18,6 +19,7 @@ import {
   TASK_STATUSES,
   TakeCandidates,
   TaskStatus,
+  TeamFolder,
   TeamTask,
   TeamView,
   columns,
@@ -84,6 +86,31 @@ import { TaskSheetComponent } from './task-sheet.component';
           <p class="notice error" role="alert">{{ error() }}</p>
         }
 
+        @if (t.folders?.length) {
+          <h2>{{ 'Folders' | t }}</h2>
+          <ul class="folders small">
+            <li>
+              <span class="muted">{{ 'Home folder' | t }}</span>
+              <span class="mono wrap">{{ t.project }}</span>
+            </li>
+            @for (f of t.folders; track f.id) {
+              <li>
+                <span class="muted">{{ f.title }}</span>
+                @if (f.path) {
+                  <span class="mono wrap">{{ f.path }}</span>
+                  @if (f.machine) {
+                    <span class="faint">{{
+                      'on {computer}' | t: { computer: f.machineName || f.machine }
+                    }}</span>
+                  }
+                } @else {
+                  <span class="faint">{{ 'not set' | t }}</span>
+                }
+              </li>
+            }
+          </ul>
+        }
+
         <h2>{{ 'Roles' | t }}</h2>
         <div class="roles">
           @for (r of t.roles; track r.id) {
@@ -133,6 +160,21 @@ import { TaskSheetComponent } from './task-sheet.component';
                   <div class="small faint wrap">{{ r.machine.keptNote }}</div>
                 }
               }
+              @if (r.noFolder) {
+                <div class="small faint wrap">
+                  {{
+                    'Not part of this team: {folder} was not set when it started.'
+                      | t: { folder: folderOf(t, r.folder)?.title ?? r.folder }
+                  }}
+                </div>
+              } @else if (folderOf(t, r.folder); as f) {
+                @if (!r.machine?.inPlace) {
+                  <div class="small faint wrap">
+                    {{ 'works in {folder}' | t: { folder: f.title } }} ·
+                    <span class="mono">{{ f.path }}</span>
+                  </div>
+                }
+              }
               @if (r.state === 'waiting') {
                 <div class="small reasons">
                   @for (why of r.waitReasons ?? []; track $index) {
@@ -171,6 +213,11 @@ import { TaskSheetComponent } from './task-sheet.component';
                 @if (r.readOnly) {
                   <span>{{ 'read-only' | t }}</span>
                 }
+                @if (r.account) {
+                  <span [title]="'The account it runs under' | t">{{
+                    accountName(r.account)
+                  }}</span>
+                }
                 @if (r.foreign) {
                   <span>{{ 'foreign session' | t }}</span>
                 }
@@ -194,7 +241,7 @@ import { TaskSheetComponent } from './task-sheet.component';
                   · {{ '{n} guard denials' | t: { n: r.guardDenials } }}
                 }
               </div>
-              @if (!t.stopped) {
+              @if (!t.stopped && !r.noFolder) {
                 <div class="row actions">
                   @if (r.state === 'running' || r.state === 'idle') {
                     @if (r.foreign) {
@@ -338,6 +385,19 @@ import { TaskSheetComponent } from './task-sheet.component';
       .brief p {
         white-space: pre-wrap;
       }
+      .folders {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: grid;
+        gap: 0.2rem;
+      }
+      .folders li {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.1rem 0.5rem;
+        min-width: 0;
+      }
       .roles {
         display: grid;
         grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
@@ -435,6 +495,7 @@ import { TaskSheetComponent } from './task-sheet.component';
 })
 export class TeamComponent {
   private api = inject(ApiService);
+  private accounts = inject(AccountsService);
   private realtime = inject(RealtimeService);
   private router = inject(Router);
   protected readonly viewport = inject(ViewportService);
@@ -492,6 +553,16 @@ export class TeamComponent {
   protected readonly sessionLink = sessionLink;
 
   /** Where a role on another computer runs, in words. */
+  /** An account's name, by its id (the id while the list is not read). */
+  /** One of the team's folders, by its id. */
+  protected folderOf(t: TeamView, id: string | undefined): TeamFolder | undefined {
+    return id ? t.folders?.find((f) => f.id === id) : undefined;
+  }
+
+  protected accountName(id: string): string {
+    return this.accounts.byId(id)?.name ?? id;
+  }
+
   protected computerOf(r: RoleView): string {
     return roleComputer(r);
   }

@@ -61,6 +61,29 @@ fn app_location() -> String {
     permissions::app_location()
 }
 
+/// Desktop-only: the system's folder picker (an OS concern), for a team's
+/// project and its folders. Opens at `start` when that is a folder; the
+/// chosen folder, or `None` when the person cancels.
+#[tauri::command]
+async fn pick_folder(app: tauri::AppHandle, start: Option<String>) -> Option<String> {
+    use tauri::Manager;
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file();
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+    let start = start.map(std::path::PathBuf::from);
+    if let Some(dir) = start.filter(|p| p.is_absolute() && p.is_dir()) {
+        dialog = dialog.set_directory(dir);
+    }
+    dialog.pick_folder(move |picked| {
+        let path = picked.and_then(|p| p.into_path().ok());
+        let _ = tx.send(path.map(|p| p.to_string_lossy().into_owned()));
+    });
+    rx.await.ok().flatten()
+}
+
 /// Desktop-only: how the webview should reach the embedded dashboard server
 /// (host, port, scheme, and the API token). This is the one piece of bootstrap
 /// data the webview needs before it can talk to the server over HTTP/WS.
@@ -351,6 +374,7 @@ pub fn run() {
             reveal_app_in_finder,
             app_location,
             server_info,
+            pick_folder,
             // The tray menu's language (an OS concern: its labels).
             tray::tray_language
         ])
