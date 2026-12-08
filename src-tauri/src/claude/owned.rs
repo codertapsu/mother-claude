@@ -847,6 +847,7 @@ pub fn control_error(e: ControlError) -> ApiError {
         ),
         ControlError::NotSupported(msg) => ApiError::conflict("not_supported", msg),
         ControlError::Switching => switching_account(),
+        ControlError::Restarting => session_restarting(),
         ControlError::NotOwned(_) | ControlError::Closed | ControlError::Io(_) => {
             ApiError::conflict("owned_session_unavailable", e.to_string())
         }
@@ -860,6 +861,17 @@ pub fn switching_account() -> ApiError {
     ApiError::conflict(
         "switching_account",
         "This session is switching to another account. Try again in a moment.",
+    )
+}
+
+/// `409 session_restarting`: the session is being started again with other
+/// settings right now (`claude::switch::Restart`: a role taken, bypass
+/// permissions made available) — stopped, about to be resumed — so nothing
+/// reaches it until that is done.
+pub fn session_restarting() -> ApiError {
+    ApiError::conflict(
+        "session_restarting",
+        "This session is restarting with other settings. Try again in a moment.",
     )
 }
 
@@ -1014,10 +1026,11 @@ pub async fn continue_as(
             "Only Claude Code sessions (UUID ids) can be continued.",
         ));
     }
-    // Between its stop and its resume under another account nothing holds
-    // it, and continuing it then would make two writers.
-    if state.control.switches.is_underway(id) {
-        return Err(switching_account());
+    // Between its stop and its resume under another account, or with other
+    // settings, nothing holds it, and continuing it then would make two
+    // writers.
+    if let Some(e) = state.control.switches.holding(id) {
+        return Err(e);
     }
     // Nor while it lives on another computer, or is moving there — unless
     // it is forked (a copy writes only its new id).
@@ -2283,6 +2296,16 @@ mod tests {
         assert_eq!(
             control_error(ControlError::Closed).code,
             "owned_session_unavailable"
+        );
+        // Closed for a switch, or for a restart: each says which.
+        assert_eq!(
+            control_error(ControlError::Switching).code,
+            "switching_account"
+        );
+        let restarting = control_error(ControlError::Restarting);
+        assert_eq!(
+            (restarting.status, restarting.code.as_str()),
+            (axum::http::StatusCode::CONFLICT, "session_restarting")
         );
     }
 

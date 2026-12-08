@@ -171,7 +171,7 @@ fn write_agents_file(state: &AppState, team: &Team) -> Option<PathBuf> {
 }
 
 /// Who the team's launches run as.
-fn caller_of(team: &Team) -> Caller {
+pub(super) fn caller_of(team: &Team) -> Caller {
     Caller {
         may_dangerous: team.starter.may_dangerous,
         desktop: team.starter.desktop,
@@ -398,6 +398,26 @@ pub async fn running_workers(state: &AppState) -> Vec<RunningWorker> {
     out
 }
 
+/// What `capacity::admit` is asked before a role's session starts on this
+/// computer, for `task` when it starts for one.
+pub(super) fn request(
+    team: &Team,
+    role: &RoleDef,
+    decision: &router::Decision,
+    task: Option<&Task>,
+) -> StartRequest {
+    StartRequest {
+        project: team.project_of(&role.id),
+        role: role.id.clone(),
+        model: decision.choice.model.clone(),
+        priority: task
+            .map(|t| t.priority)
+            .unwrap_or(if role.lead { 0 } else { 2 }),
+        account: Some(team.account.clone()),
+        lead: role.lead,
+    }
+}
+
 /// Start (or resume) a role's session now, for `task` when given: admitted
 /// by `capacity::admit` against `running`, else the role waits.
 pub async fn start_role(
@@ -446,17 +466,7 @@ pub async fn start_role(
         // That computer admits it itself (with every role session it runs).
         return start_remote(state, team, role, slot, task, decision).await;
     }
-    let req = StartRequest {
-        project: team.project_of(&role.id),
-        role: role.id.clone(),
-        model: decision.choice.model.clone(),
-        priority: task
-            .as_ref()
-            .map(|t| t.priority)
-            .unwrap_or(if role.lead { 0 } else { 2 }),
-        account: Some(team.account.clone()),
-        lead: role.lead,
-    };
+    let req = request(&team, &role, &decision, task.as_ref());
     let now = now_ms();
     if let Admission::Wait { reasons } = capacity::admit(state, &req, running) {
         state.teams.with_runtime(team_id, role_id, |r| {
@@ -488,7 +498,7 @@ pub async fn start_role(
     let st = state.clone();
     let (team_id, role_id) = (team_id.to_string(), role_id.to_string());
     to_the_end(async move {
-        let out = launch(&st, &team, &role, &slot, task.as_ref(), &decision).await;
+        let out = launch(&st, &team, &role, &slot, task.as_ref(), &decision, false).await;
         st.teams.with_runtime(&team_id, &role_id, |r| {
             r.starting = false;
             r.idle_since = None;
@@ -625,14 +635,24 @@ pub async fn to_the_end<T: Send + 'static>(
 }
 
 /// Launch a role session: the account's environment, the trust and mode
-/// rules every owned launch follows, the task claimed for it first.
-async fn launch(
+/// rules every owned launch follows, the task claimed for it first. `slot`
+/// says which conversation it resumes: the role's last one, when it is
+/// found — or, `taken`, the one of a session that takes the role now
+/// (`take::owned`). That one is always resumed, in place: the take saw it
+/// on disk before it stopped the session (the index may not know a young
+/// conversation yet), stopped its process itself, and a new conversation —
+/// or a fork — would not be that session. And it holds the role only once
+/// Claude Code took its first message ([`owned::took_first_message`]):
+/// until then the launch has failed, with the role bound to it — the
+/// caller puts the slot back.
+pub(super) async fn launch(
     state: &AppState,
     team: &Team,
     role: &RoleDef,
     slot: &RoleSlot,
     task: Option<&Task>,
     decision: &router::Decision,
+    taken: bool,
 ) -> Result<String, StartError> {
     let fail = |e: crate::server::error::ApiError| StartError::Failed(e.message);
     let account_env = state
@@ -653,9 +673,15 @@ async fn launch(
         .filter(|_| !slot.foreign)
         .filter(|id| owned::is_uuid(id));
     let resumable = match &previous {
+        Some(_) if taken => true,
         Some(id) => state.transcript_path(id).await.is_some_and(|p| p.is_file()),
         None => false,
     };
+    if taken && !resumable {
+        return Err(StartError::Refused(
+            "The session that takes the role is not one Mother Claude can resume.".into(),
+        ));
+    }
     // The folder it works in: its own, on this computer.
     let folder = match team.folder_of(role) {
         Some(f) if f.machine.is_none() => f.path,
@@ -677,7 +703,7 @@ async fn launch(
     let worktree_exists = role.worktree && std::path::Path::new(&worktree_dir).is_dir();
     let (cwd, resume, session_id, worktree) = if resumable {
         let id = previous.clone().unwrap_or_default();
-        let fork = owned::live_elsewhere(state, &id).await;
+        let fork = !taken && owned::live_elsewhere(state, &id).await;
         let cwd = if worktree_exists {
             worktree_dir.clone()
         } else {
@@ -733,6 +759,22 @@ async fn launch(
     match state.control.spawn(state, opts).await {
         Ok(new_id) => {
             state.teams.bind(&team.id, &role.id, &new_id, false, now);
+            // Started is not running: a Claude Code that ends before it
+            // takes this message (a resume it refuses, a crash at startup)
+            // read nothing of it. The thread's messages in it wait again
+            // (`carried`, dropped here), and nothing below is recorded.
+            if taken {
+                let took = owned::took_first_message(state, &new_id, owned::FIRST_MESSAGE_WAIT);
+                if took.await.is_err() {
+                    if assigned.is_some() {
+                        give_back(state, team, &id, "its session did not start");
+                    }
+                    return Err(StartError::Failed(format!(
+                        "Claude Code ended before the session started as the {} role.",
+                        role.title
+                    )));
+                }
+            }
             // Its first message carried what waited for it in the thread.
             for m in carried.reached() {
                 super::delegation::publish_message(state, &team.id, &m);
@@ -916,13 +958,27 @@ pub(crate) fn give_back(state: &AppState, team: &Team, session: &str, why: &str)
     });
 }
 
+/// How long a stop waits for a role's start, or a session's take of it,
+/// to end: the session it stops is then the one that start left.
+const STARTING_WAIT: Duration = Duration::from_secs(90);
+
 /// Stop a role's owned session (between turns or not: the user asked). A
 /// foreign session is never stopped: it is released from the role instead.
-/// It runs to its end when the caller goes away ([`to_the_end`]).
+/// A start or a take under way ends first, so the session it brings up is
+/// the one stopped, never left running behind the stop. It runs to its end
+/// when the caller goes away ([`to_the_end`]).
 pub async fn stop_role(state: &AppState, team_id: &str, role_id: &str, why: &str) {
     let st = state.clone();
     let (team_id, role_id, why) = (team_id.to_string(), role_id.to_string(), why.to_string());
-    to_the_end(async move { stop_role_now(&st, &team_id, &role_id, &why).await }).await;
+    to_the_end(async move {
+        let deadline = std::time::Instant::now() + STARTING_WAIT;
+        while st.teams.runtime(&team_id, &role_id).starting && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        stop_role_now(&st, &team_id, &role_id, &why).await
+    })
+    .await;
 }
 
 async fn stop_role_now(state: &AppState, team_id: &str, role_id: &str, why: &str) {
@@ -1198,6 +1254,11 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
                     .with_runtime(&team.id, &role.id, |r| r.waiting = None);
                 changed = true;
             }
+            continue;
+        }
+        // Up, and being given to a session that runs already (`take`):
+        // left alone until that is over, as the role may be as it was again.
+        if rt.starting {
             continue;
         }
         // Up: hand it the next task when it sits idle with nothing.

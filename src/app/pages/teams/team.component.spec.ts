@@ -3,6 +3,8 @@ import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/route
 
 import { FakeBackend, flush, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
+import { goLive, remoteSession } from '../../core/mock/remote.testing';
+import { RealtimeService } from '../../core/realtime.service';
 import { RoleView, TeamTask, TeamView } from '../../core/teams';
 import { ViewportService } from '../../core/viewport.service';
 import { TeamComponent } from './team.component';
@@ -114,7 +116,11 @@ describe('TeamComponent', () => {
     }));
   });
 
-  afterEach(() => setActiveMock(null));
+  afterEach(() => {
+    vi.restoreAllMocks();
+    TestBed.inject(RealtimeService).stop();
+    setActiveMock(null);
+  });
 
   const render = async (phone = false) => {
     TestBed.inject(ViewportService).phone.set(phone);
@@ -227,6 +233,108 @@ describe('TeamComponent', () => {
     expect(sheet).toContain('1 path there is not committed.');
     // Nothing came here: no commits or files to count.
     expect(sheet).not.toContain('commits');
+  });
+
+  it('gives a role to a running session, asking first about one Mother Claude runs', async () => {
+    // QA works in the project folder itself; Backend in a worktree of its own.
+    const qa = role({
+      id: 'qa',
+      title: 'QA',
+      state: 'notStarted',
+      sessionName: 'shop/qa',
+      worktree: false,
+      worktreePath: undefined,
+    });
+    let current: TeamView = { ...team, roles: [...team.roles, qa] };
+    backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: current }));
+    const taking = (id: string) => (_method: string, body?: unknown) => {
+      const sessionId = (body as { sessionId: string }).sessionId;
+      current = {
+        ...current,
+        roles: current.roles.map((r) =>
+          r.id === id ? { ...r, state: 'idle', sessionId, waitReasons: undefined } : r,
+        ),
+      };
+      return { status: 200, body: current };
+    };
+    backend.routes.set(`/teams/${team.id}/roles/qa/take`, taking('qa'));
+    backend.routes.set(`/teams/${team.id}/roles/backend/take`, () => ({
+      status: 409,
+      body: {
+        error: {
+          code: 'hooks_inactive',
+          message: 'Sessions started elsewhere is not on in that session.',
+        },
+      },
+    }));
+    const socket = await goLive(backend);
+    socket.frame({
+      t: 'sessions',
+      full: true,
+      seq: 1,
+      sessions: [
+        remoteSession('term-1', { name: 'terminal', owned: false, cwd: '/w/shop/web' }),
+        remoteSession('ours-1', { name: 'spike', cwd: '/w/shop', status: 'idle' }),
+        remoteSession('else-1', { name: 'elsewhere', cwd: '/w/other', status: 'idle' }),
+      ],
+    });
+    const el = await render();
+    const picker = (i: number) =>
+      el.querySelectorAll('.role')[i].querySelector('select.take') as HTMLSelectElement | null;
+    const groups = (p: HTMLSelectElement | null) =>
+      [...(p?.querySelectorAll('optgroup') ?? [])].map((g) => g.label);
+    const names = (p: HTMLSelectElement | null) =>
+      [...(p?.querySelectorAll('option') ?? [])].map((o) => o.textContent?.trim());
+    const choose = async (p: HTMLSelectElement, id: string) => {
+      p.value = id;
+      p.dispatchEvent(new Event('change'));
+      await flush();
+      fixture.detectChanges();
+    };
+
+    // A role that runs has nobody to take it; one with a worktree of its
+    // own only a session started elsewhere; QA either kind.
+    expect(picker(0)).toBeNull();
+    expect(picker(1)).toBeNull();
+    expect(groups(picker(2))).toEqual(['Started elsewhere']);
+    expect(names(picker(2))).toEqual(['Take role…', 'terminal']);
+    expect(groups(picker(3))).toEqual(['Started elsewhere', 'Run by Mother Claude']);
+    expect(names(picker(3))).toEqual(['Take role…', 'terminal', 'spike']);
+    expect(picker(3)?.getAttribute('aria-label')).toBe('Give the QA role to a running session');
+
+    // One Mother Claude runs is restarted as the role's session: asked
+    // first, and a "no" sends nothing.
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    await choose(picker(3) as HTMLSelectElement, 'ours-1');
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(String(ask.mock.calls[0][0])).toContain('Give the QA role to spike?');
+    expect(String(ask.mock.calls[0][0])).toContain('restarts that session between turns');
+    expect(backend.calls).not.toContain(`POST /teams/${team.id}/roles/qa/take`);
+    expect(picker(3)?.value).toBe('');
+
+    // One started elsewhere goes on as it runs: no question, and the
+    // desktop's refusal is shown as it is.
+    ask.mockClear();
+    await choose(picker(2) as HTMLSelectElement, 'term-1');
+    expect(ask).not.toHaveBeenCalled();
+    expect(backend.bodyOf(`POST /teams/${team.id}/roles/backend/take`)).toEqual({
+      sessionId: 'term-1',
+    });
+    expect(el.querySelector('.notice.error')?.textContent).toContain(
+      'Sessions started elsewhere is not on in that session.',
+    );
+    expect(picker(2)?.value).toBe('');
+
+    ask.mockReturnValue(true);
+    await choose(picker(3) as HTMLSelectElement, 'ours-1');
+    expect(backend.bodyOf(`POST /teams/${team.id}/roles/qa/take`)).toEqual({
+      sessionId: 'ours-1',
+    });
+    // QA runs now, in that session; it can take no other role.
+    expect(el.querySelector('.notice.error')).toBeNull();
+    expect(picker(3)).toBeNull();
+    expect(el.querySelectorAll('.role')[3].textContent).toContain('Idle');
+    expect(names(picker(2))).toEqual(['Take role…', 'terminal']);
   });
 
   it('reprioritises and accepts a task from its sheet', async () => {

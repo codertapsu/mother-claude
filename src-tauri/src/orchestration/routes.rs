@@ -6,8 +6,9 @@
 //! writes in the team's thread; writing templates is the desktop's or a
 //! paired device's (`ManageData`, never the local-script token); starting a
 //! team with a role that runs without permission prompts needs the
-//! dangerous right, and so do giving a role to a foreign session that runs
-//! without them and writing to such a role. Every change is audited
+//! dangerous right, and so do giving a role to a session that runs without
+//! them, giving such a role to a session Mother Claude runs, and writing to
+//! such a role. Every change is audited
 //! (`team.*`; a message by its SHA-256, never its text) and a device's is
 //! told to the desktop.
 
@@ -133,7 +134,7 @@ fn who(state: &AppState, ctx: &ClientContext) -> String {
     }
 }
 
-fn audit(state: &AppState, ctx: &ClientContext, action: &str, detail: Value) {
+pub(super) fn audit(state: &AppState, ctx: &ClientContext, action: &str, detail: Value) {
     state.devices.audit.record(AuditEntry {
         detail: Some(detail),
         ..AuditEntry::from_ctx(ctx, action)
@@ -928,6 +929,19 @@ pub async fn delete_team(
             "Stop the team before removing it.",
         ));
     }
+    // A role whose start (or take) is under way would be bound into a team
+    // that is gone: its session would run as a role nobody manages.
+    if team
+        .template
+        .roles
+        .iter()
+        .any(|r| state.teams.runtime(&id, &r.id).starting)
+    {
+        return Err(ApiError::conflict(
+            "role_starting",
+            "A role of this team is starting. Try again in a moment.",
+        ));
+    }
     // Its roles on other computers: their worktrees and records go there
     // (when that computer can be reached), the bindings with them.
     let remote: Vec<String> = team
@@ -1029,10 +1043,13 @@ pub struct TakeBody {
     pub session_id: String,
 }
 
-/// `POST /api/teams/{id}/roles/{role}/take {sessionId}`: a foreign live
-/// session takes the role. It is never started or stopped by Mother
-/// Claude; its packet and the board's notices reach it through the hooks
-/// relay, and the guard holds it to the role's paths.
+/// `POST /api/teams/{id}/roles/{role}/take {sessionId}`: a live session
+/// takes the role. One started elsewhere is never started or stopped by
+/// Mother Claude; its packet and the board's notices reach it through the
+/// hooks relay, and the guard holds it to the role's paths. One Mother
+/// Claude runs is restarted between turns as the role's session
+/// ([`super::take`]), and is the launcher's from then on. Either way the
+/// tasks the role's earlier session still held go back to the board.
 pub async fn take_role(
     Authed(ctx): Authed,
     State(state): State<AppState>,
@@ -1062,20 +1079,18 @@ pub async fn take_role(
             "Name a session.",
         ));
     }
-    let s = state
-        .find_session(&sid)
-        .await
-        .ok_or_else(|| ApiError::no_such_session(&sid))?;
+    let s = state.find_session(&sid).await;
+    // One Mother Claude runs (the list may not show it yet): restarted as
+    // the role's session.
+    let ours = state.control.controls(&sid) || state.is_owned(&sid).await;
+    if ours || s.as_ref().is_some_and(|s| s.owned) {
+        return take_owned(&state, &ctx, &team, &role, &sid).await;
+    }
+    let s = s.ok_or_else(|| ApiError::no_such_session(&sid))?;
     if !s.live {
         return Err(ApiError::conflict(
             "session_not_live",
             "Only a running session can take a role.",
-        ));
-    }
-    if s.owned || state.is_owned(&sid).await {
-        return Err(ApiError::conflict(
-            "session_owned",
-            "Sessions Mother Claude runs are started for a role by the team itself.",
         ));
     }
     // The role's folder: the team's project unless the role names another.
@@ -1112,36 +1127,90 @@ pub async fn take_role(
             "The role's session runs: stop it first.",
         ));
     }
-    state.teams.bind(&id, &role, &sid, true, now_ms());
-    // It is told today's charter below.
-    state.teams.update(&id, |t| {
-        if let Some(s) = t.roles.get_mut(&role) {
-            s.charter_rev = Some(super::charter::CHARTER_REV);
+    // Claimed as a start claims it, and bound in the same breath: never
+    // while the role starts or is being given to another session, and
+    // never over a session that got it since the look above.
+    let bound = {
+        let claimed = state
+            .teams
+            .with_runtime(&id, &role, |r| !std::mem::replace(&mut r.starting, true));
+        let as_seen = claimed
+            && state
+                .teams
+                .get(&id)
+                .is_some_and(|t| t.slot(&role).session_id == slot.session_id);
+        if as_seen {
+            state.teams.bind(&id, &role, &sid, true, now_ms());
         }
-    });
-    audit(
-        &state,
-        &ctx,
-        "team.role.take",
-        json!({ "team": id, "role": role, "session": sid }),
-    );
-    note_device_action(
-        &state,
-        &ctx,
-        &format!("gave the {role} role of {} to a session", team.label),
-    );
-    // Its charter (it has none of its own), then its next task.
-    let team = team_of(&state, &id)?;
-    if let Some(r) = team.role(&role) {
-        let intro = format!(
-            "[Mother Claude · role] You now hold this role in a team Mother Claude runs.\n\n{}",
-            super::launcher::charter(&team, r)
-        );
-        super::delegation::deliver(&state, &team, &role, &intro).await;
+        if claimed {
+            state.teams.with_runtime(&id, &role, |r| r.starting = false);
+        }
+        as_seen
+    };
+    if !bound {
+        return Err(ApiError::conflict(
+            "role_taken",
+            "The role is starting, or was just given to another session.",
+        ));
     }
-    state.teams.nudge();
-    super::delegation::publish_team(&state, &id).await;
+    // The role is the session's now: what follows runs to its end even
+    // when the caller goes away (an audit line missing, a session never
+    // told its charter).
+    let st = state.clone();
+    super::launcher::to_the_end(async move {
+        audit(
+            &st,
+            &ctx,
+            "team.role.take",
+            json!({ "team": team.id, "role": role, "session": sid }),
+        );
+        note_device_action(
+            &st,
+            &ctx,
+            &format!("gave the {role} role of {} to a session", team.label),
+        );
+        super::take::release_earlier(&st, &team, &role, &sid).await;
+        // It is told today's charter below.
+        st.teams.update(&team.id, |t| {
+            if let Some(s) = t.roles.get_mut(&role) {
+                s.charter_rev = Some(super::charter::CHARTER_REV);
+            }
+        });
+        // Its charter (it has none of its own), then its next task.
+        if let Some(now) = st.teams.get(&team.id) {
+            if let Some(r) = now.role(&role) {
+                let intro = super::charter::taken(&super::launcher::charter(&now, r));
+                super::delegation::deliver(&st, &now, &role, &intro).await;
+            }
+        }
+        st.teams.nudge();
+        super::delegation::publish_team(&st, &team.id).await;
+    })
+    .await;
+    let team = team_of(&state, &id)?;
     Ok(Json(teams::view(&state, &team).await))
+}
+
+/// [`take_role`] for a session Mother Claude runs: the dangerous right when
+/// the role or the session runs without permission prompts, then the
+/// restart ([`super::take::owned`], which refuses before anything stops).
+async fn take_owned(
+    state: &AppState,
+    ctx: &ClientContext,
+    team: &Team,
+    role: &str,
+    sid: &str,
+) -> ApiResult<Json<teams::TeamView>> {
+    if let Some(what) = team
+        .role(role)
+        .and_then(|r| super::take::dangerous_part(state, r, sid))
+    {
+        require_dangerous(ctx, what)?;
+    }
+    // Audited, and the device's action noted, where it runs to its end.
+    super::take::owned(state, ctx, &team.id, role, sid).await?;
+    let team = team_of(state, &team.id)?;
+    Ok(Json(teams::view(state, &team).await))
 }
 
 /// `DELETE /api/teams/{id}/roles/{role}/take`: a foreign session gives the

@@ -40,7 +40,8 @@ itself (`-w`).
 **Only owned sessions are started, stopped or resumed** (the hard invariant,
 CLAUDE.md). A foreign session that takes a role from the dashboard is guarded
 and told about its tasks through the hooks plugin, but Mother Claude never
-starts or stops it.
+starts or stops it; an owned one that takes a role is restarted as the
+role's session (*A session takes a role*).
 
 ## Templates
 
@@ -317,11 +318,89 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
   notification settings; details show the task's title only when turned on).
   The notification opens the team.
 
-A foreign live session can **take a role** from the team page (it must work
-in the project, have the Mother Claude plugin active, and hold no other role;
-one that runs without permission prompts needs the dangerous right). It gets
-the charter and its tasks through the relay, and the guard applies to it.
-*Release role* gives the role back (its tasks return to the board).
+## A session takes a role
+
+A running session can **take a role** that has no session running: *Take
+role…* on the role's card, which lists the sessions that can (`POST
+/api/teams/{id}/roles/{role}/take {sessionId}`). The session holds no other
+role, and the role's folder is on this computer. What happens depends on who
+runs the session.
+
+**A session started elsewhere** (a terminal, an editor) goes on as it runs:
+Mother Claude never starts or stops it. It must work in the role's folder or
+inside it and have the Mother Claude plugin active (`409 hooks_inactive`
+says how to turn it on); one that runs without permission prompts needs the
+dangerous right. It gets the charter and its tasks through the relay, and
+the guard applies to it. *Release role* gives the role back (its tasks
+return to the board).
+
+Either kind claims the role as a *Start* does, so a role is never given to
+two sessions, nor to one while its own session starts (`409 role_taken`).
+
+**A session Mother Claude runs** is restarted as the role's session
+(`orchestration::take`). Everything a role session has is fixed when its
+process starts — its name, the charter in its system prompt, the team tools
+it calls without a card, its settings, the guard's callback — so it is not
+hooked up live. Between turns it is closed to new messages, its process is
+stopped, and the launcher resumes the same conversation (`--resume <id>`)
+with the role's options, exactly as it starts any role session: the role's
+model and effort (the router's choice), its permission mode, its paths.
+Its first message says that it holds the role now and carries the whole
+charter (`[Mother Claude · role]`: a resumed conversation may keep the
+system prompt it began with), then what any start of the role brings (the
+lead's brief, the messages that waited for the role). From then on it is the
+role's session: the team starts, stops and resumes it, and its card has
+*Stop*, not *Release role*. The team page asks before it sends this.
+
+Nothing is stopped before everything that can refuse was asked:
+
+| Refusal | When |
+|---|---|
+| `409 team_stopped` | the team is stopped: resume it first |
+| `409 role_no_folder`, `409 role_elsewhere` | the role's folder was left out, or the role runs on another computer |
+| `409 session_owned` | a conversation of the HTTP API (it belongs to its client), a session the Agent SDK sidecar drives, or one Mother Claude holds no process for |
+| `409 session_has_role` | the session holds a role already, or does work another computer handed to this one |
+| `409 role_taken` | the role's session runs, or the role is starting |
+| `409 role_has_worktree` | the role works in a worktree of its own: Claude Code makes it when the role's session starts in it (`-w`), which a conversation under way in the folder cannot do. Start the role instead |
+| `409 other_project` (`folder`) | the session does not run in the role's folder itself: it is resumed there, and Claude Code finds a conversation by the folder it was recorded in |
+| `409 other_account` (`account`) | the session runs under another account than the team's: switch its account first |
+| `409 session_paused`, `409 session_empty` | it is paused; it has no conversation yet (start the role instead) |
+| `409 session_lives_elsewhere`, `409 session_moving` | it lives on another computer, or is moving there |
+| `409 role_waits` (`reasons`) | the role may not start now (`capacity::admit`, the same question a *Start* asks): the session is left as it is |
+| `422 invalid_cwd`, `403 untrusted_cwd` | the role's folder, as the role's launch checks it for whoever started the team |
+| `409 turn_running`, `409 background_running`, `409 switch_underway`, `409 session_restarting` | a turn runs or messages wait, its background work runs, an account switch waits or runs, or another restart does: the restart would end them |
+| `403 dangerous_blocked` | the role runs without permission prompts, or the session does (put back, it runs as it ran), and the caller lacks the dangerous right |
+
+From its close to its resume the session is held as one that switches
+accounts is (`switch::Restarting`): a message, a continue, a stop, an
+account switch or a pause is refused with `409 session_restarting`
+(*Restarting with other settings — try again in a moment.*), even once its
+new process runs and has not begun its first turn. It is resumed in place under its own id, never as
+a fork: the take stopped its process itself. What the team's thread has for
+the role waits meanwhile (*its session is starting: it reads this as soon as
+it runs*), as it does while any start of a role is under way. *Stop* on the
+role, or on the team, waits for the take (at most 90 s) and then stops the
+session it brought up; a team with a role still starting cannot be removed
+(`409 role_starting`).
+
+A take counts only once Claude Code took the role's first message. When the
+launch fails, or Claude Code ends before that (`role_not_started`: `409`
+when the launch was refused, `422` otherwise), the role's slot is as it was,
+what that message carried of the team's thread waits for the role again,
+and the session is started again as it ran — its account and folder, model,
+effort, thinking and permission mode — and the answer says so (*The session
+runs again as before, without the role.*; if that start failed too: *The
+session is stopped: continue it to start it again.*).
+
+Whoever takes the role, the tasks its earlier session still held go back to
+the board (history: *released*, "another session took the role"): nobody
+would finish them, and the session that holds the role now gets each as a
+task of its own, with the whole packet.
+
+The audit line is `team.role.take` (`owned: true` for a session Mother
+Claude runs; a take that stopped the session and then put it back is
+audited too, with its `error`). It is written where the take runs to its
+end, so a caller that goes away meanwhile does not leave a take unrecorded.
 
 ## Team messages
 
@@ -568,7 +647,8 @@ launcher stay on the computer that started it.
   DESKTOP-PC: …*) or is stopped, and when it was last heard — never in
   this computer's counts.
 * **Only owned sessions** run a role elsewhere: a foreign session can take
-  a role only on the team's own computer.
+  a role only on the team's own computer, and a session Mother Claude runs
+  never takes a role that runs on another one (`409 role_elsewhere`).
 
 That computer lists the roles it runs under **Computers › Activity › Team
 roles**: *Stop* (its lead starts it again when it has work) and *Remove*
@@ -684,7 +764,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `GET /api/team-templates`, `POST …/validate` | any authenticated caller |
 | `POST/PUT/DELETE /api/team-templates…`, `…/{id}/duplicate` | `ManageData` (the desktop or a paired device; never the local-script token) |
 | `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; starting or resuming a team with a role without permission prompts needs the dangerous right |
-| `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts needs the dangerous right |
+| `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right |
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts and cancels |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `GET /api/teams/events` | any authenticated caller |

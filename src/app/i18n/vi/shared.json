@@ -329,6 +329,7 @@
   "Now on {name}: the conversation moved to its folder.": "Giờ đang ở {name}: cuộc trò chuyện đã được chuyển sang thư mục của tài khoản đó.",
   "Now on {name}.": "Giờ đang ở {name}.",
   "Switching accounts — try again in a moment.": "Đang chuyển tài khoản — hãy thử lại sau giây lát.",
+  "Restarting with other settings — try again in a moment.": "Đang khởi động lại với cài đặt khác — hãy thử lại sau giây lát.",
   "Another app runs this session, so its account can't change while it runs there: continue it on the other account instead.": "Một ứng dụng khác đang chạy phiên này, nên không đổi được tài khoản khi nó còn chạy ở đó: hãy tiếp tục nó trên tài khoản kia.",
   "This API conversation is in the middle of a turn: its account changes between turns. Try again once the turn is over.": "Cuộc trò chuyện API này đang giữa một lượt: tài khoản chỉ đổi giữa các lượt. Hãy thử lại khi lượt kết thúc.",
   "Its API server runs only as its own account.": "Máy chủ API của nó chỉ chạy bằng tài khoản riêng của nó.",

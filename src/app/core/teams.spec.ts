@@ -1,5 +1,7 @@
+import { SessionSummary } from './models';
 import {
   RoleView,
+  TakeCandidates,
   TeamTask,
   TeamView,
   applyOverrides,
@@ -10,7 +12,9 @@ import {
   openCount,
   parseTemplate,
   roleComputer,
+  roleFolderHere,
   roleStatusLine,
+  takeCandidates,
   templateJson,
   upsertTask,
   upsertTeam,
@@ -61,6 +65,24 @@ const team = (id: string, createdAt: number): TeamView => ({
   reviews: true,
   roles: [],
   counts: { todo: 2, claimed: 1, review: 1, done: 4, failed: 1 },
+});
+
+/** A running session, as far as the role picker reads one. */
+const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary =>
+  ({
+    id,
+    name: id,
+    cwd: '/w/shop',
+    owned: true,
+    live: true,
+    status: 'idle',
+    control: { limits: [] },
+    ...over,
+  }) as SessionSummary;
+
+const ids = (c: TakeCandidates) => ({
+  elsewhere: c.elsewhere.map((s) => s.id),
+  ours: c.ours.map((s) => s.id),
 });
 
 describe('teams helpers', () => {
@@ -157,5 +179,98 @@ describe('teams helpers', () => {
     expect(applyOverrides(roles, { win: { machine: 'os:windows' } })[1].machine).toBe('os:windows');
     expect(applyOverrides(roles, { win: { machine: '' } })[1].machine).toBeUndefined();
     expect(applyOverrides(roles, {})[1].machine).toBe('DESKTOP-PC');
+  });
+
+  it('knows the folder of this computer a role works in', () => {
+    const t: TeamView = {
+      ...team('tm_a', 1),
+      folders: [
+        { id: 'api', title: 'API', optional: false, path: '/w/api' },
+        {
+          id: 'win',
+          title: 'Windows app',
+          optional: false,
+          path: 'D:\\dev\\app',
+          machine: 'm-desktop',
+          machineName: 'DESKTOP-PC',
+        },
+        { id: 'docs', title: 'Docs', optional: true },
+      ],
+    };
+    expect(roleFolderHere(t, role())).toBe('/w/shop');
+    expect(roleFolderHere(t, role({ folder: 'api' }))).toBe('/w/api');
+    // On a paired computer, left out, or not one of the team's: no session
+    // of this computer works there.
+    const there = { spec: '', inPlace: true, unreachable: false };
+    expect(roleFolderHere(t, role({ folder: 'win', machine: there }))).toBeUndefined();
+    expect(roleFolderHere(t, role({ folder: 'win' }))).toBeUndefined();
+    expect(roleFolderHere(t, role({ folder: 'docs' }))).toBeUndefined();
+    expect(
+      roleFolderHere(t, role({ folder: 'docs', noFolder: 'Its folder was left out.' })),
+    ).toBeUndefined();
+    expect(roleFolderHere(t, role({ folder: 'gone' }))).toBeUndefined();
+  });
+
+  it('lists the running sessions that can take a role, by who runs them', () => {
+    const api = [{ code: 'bridge_thread', text: 'A conversation of the API.' }];
+    const sessions = [
+      session('term', { owned: false, cwd: '/w/shop/packages/web' }),
+      session('term-other', { owned: false, cwd: '/w/shopping' }),
+      session('ours', { cwd: '/w/shop/' }),
+      // Inside the folder: resumed in the folder itself, Claude Code would
+      // not find its conversation.
+      session('ours-inside', { cwd: '/w/shop/packages' }),
+      session('api-conversation', { control: { limits: api } } as Partial<SessionSummary>),
+      session('ended', { live: false }),
+      session('on-the-pc', { machine: 'm-desktop' }),
+      session('holds-the-lead'),
+      session('in-api', { cwd: '/w/api' }),
+      session('term-in-api', { owned: false, cwd: '/w/api/src' }),
+    ];
+    const t: TeamView = {
+      ...team('tm_a', 1),
+      roles: [role({ id: 'lead', lead: true, worktree: false, sessionId: 'holds-the-lead' })],
+      folders: [{ id: 'api', title: 'API', optional: false, path: '/w/api' }],
+    };
+    // Either kind for a role that works in the folder itself.
+    expect(ids(takeCandidates(t, role({ worktree: false }), sessions))).toEqual({
+      elsewhere: ['term'],
+      ours: ['ours'],
+    });
+    // Claude Code makes a role's worktree only for a session that starts in
+    // it: none Mother Claude runs already.
+    expect(ids(takeCandidates(t, role(), sessions))).toEqual({ elsewhere: ['term'], ours: [] });
+    // A role that runs on another computer: nothing here is restarted as it.
+    const elsewhere = { spec: 'DESKTOP-PC', unreachable: false };
+    expect(ids(takeCandidates(t, role({ worktree: false, machine: elsewhere }), sessions))).toEqual(
+      { elsewhere: ['term'], ours: [] },
+    );
+    // A role in another of the team's folders: the sessions there.
+    expect(ids(takeCandidates(t, role({ worktree: false, folder: 'api' }), sessions))).toEqual({
+      elsewhere: ['term-in-api'],
+      ours: ['in-api'],
+    });
+    // Its folder on another computer, or left out: nobody here.
+    const there = { spec: '', inPlace: true, unreachable: false };
+    expect(ids(takeCandidates(t, role({ worktree: false, machine: there }), sessions))).toEqual({
+      elsewhere: [],
+      ours: [],
+    });
+    expect(
+      ids(takeCandidates(t, role({ worktree: false, noFolder: 'Left out.' }), sessions)),
+    ).toEqual({ elsewhere: [], ours: [] });
+  });
+
+  it('compares a Windows folder as Windows does', () => {
+    const t: TeamView = { ...team('tm_w', 1), project: 'D:\\dev\\shop' };
+    const sessions = [
+      session('ours', { cwd: 'd:/dev/shop/' }),
+      session('term', { owned: false, cwd: 'D:\\DEV\\shop\\web' }),
+      session('other', { cwd: 'D:\\dev\\shop2' }),
+    ];
+    expect(ids(takeCandidates(t, role({ worktree: false }), sessions))).toEqual({
+      elsewhere: ['term'],
+      ours: ['ours'],
+    });
   });
 });

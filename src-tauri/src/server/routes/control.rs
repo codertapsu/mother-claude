@@ -66,12 +66,18 @@ pub async fn route_for(state: &AppState, id: &str) -> ApiResult<Route> {
     if state.bridge.thread(id).await.is_some() {
         return Ok(Route::Bridge);
     }
+    // Restarting with other settings: not even its new process takes
+    // anything before the restart is done (one that ends before it took its
+    // first message puts the session back as it ran).
+    if state.control.switches.is_restarting(id) {
+        return Err(owned::session_restarting());
+    }
     if owned::has_handle(state, id) {
         return Ok(Route::Owned);
     }
     // Between its stop and its resume under another account.
-    if state.control.switches.is_underway(id) {
-        return Err(owned::switching_account());
+    if let Some(e) = state.control.switches.holding(id) {
+        return Err(e);
     }
     // It lives on another computer now (or is moving there): driven there.
     crate::machines::lease::require_here(state, id)?;

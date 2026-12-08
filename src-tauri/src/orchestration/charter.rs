@@ -27,6 +27,25 @@ pub const CHARTER_REV: u32 = 2;
 /// say (it started before revisions were kept).
 pub const FIRST_CHARTER_REV: u32 = 1;
 
+/// The revision of a conversation that did not begin as the role's: a
+/// session that takes a role has no charter at all, so it is told the whole
+/// of it ([`taken`]), not what changed.
+pub const NO_CHARTER_REV: u32 = 0;
+
+// No revision a role's own conversation starts with is that one.
+const _: () = assert!(NO_CHARTER_REV < FIRST_CHARTER_REV && FIRST_CHARTER_REV <= CHARTER_REV);
+
+/// What a session that takes a role is told first: that it holds the role
+/// now, then the role's whole `charter`. Its conversation began without
+/// one — a session started elsewhere has no other way to hear it, and one
+/// resumed with the role's settings may keep the system prompt it began
+/// with.
+pub fn taken(charter: &str) -> String {
+    format!(
+        "[Mother Claude · role] You now hold this role in a team Mother Claude runs.\n\n{charter}"
+    )
+}
+
 /// One change to what every charter says: what a role resumed from before
 /// `rev` is told about it (`None`: nothing changed for that role). The
 /// place: where it runs, when that is another computer.
@@ -79,14 +98,18 @@ fn team_send_note(team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<
 
 /// What a role whose conversation started at revision `since` is told when
 /// it is resumed: the changes after it, as one message block. `None` when
-/// nothing changed for it. `place`: where it runs, when that is another
-/// computer.
+/// nothing changed for it. A conversation that began without a charter
+/// ([`NO_CHARTER_REV`]: a session that takes the role) is told all of it
+/// ([`taken`]). `place`: where it runs, when that is another computer.
 pub fn update_for(
     team: &Team,
     role: &RoleDef,
     since: u32,
     place: Option<&Place>,
 ) -> Option<String> {
+    if since == NO_CHARTER_REV {
+        return Some(taken(&charter_for(team, role, place)));
+    }
     update_from(UPDATES, team, role, since, place)
 }
 
@@ -865,6 +888,28 @@ mod tests {
             .contains("Talk to another role"));
         assert_eq!(update_from(&updates, &team, worker, 2, None), None);
         assert_eq!(update_from(&updates, &team, lead, 3, None), None);
+    }
+
+    #[test]
+    fn a_session_that_takes_a_role_is_told_the_whole_charter() {
+        let team = team_of(templates::builtins().remove(0));
+        let worker = team.role("frontend").unwrap();
+        // Its conversation began without a charter: all of it, not a list of
+        // what changed since some revision.
+        let told = update_for(&team, worker, NO_CHARTER_REV, None).unwrap();
+        assert_eq!(
+            told,
+            format!(
+                "[Mother Claude · role] You now hold this role in a team Mother Claude runs.\n\n{}",
+                charter(&team, worker)
+            )
+        );
+        assert_eq!(told, taken(&charter(&team, worker)));
+        assert!(told.contains("# Team role: Frontend"), "{told}");
+        assert!(!told.contains("[Mother Claude · team update]"), "{told}");
+        // No revision is this one (see the constants): a role's own
+        // conversation never reads as one that has no charter.
+        assert!(UPDATES.iter().all(|u| u.rev > FIRST_CHARTER_REV));
     }
 
     #[test]

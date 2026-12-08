@@ -136,11 +136,15 @@ struct Entry {
     from: String,
     to: String,
     phase: Phase,
+    /// A restart with other settings ([`close_for_restart`]), always under
+    /// way: no account changes, but nothing else reaches the session either.
+    restart: bool,
     signal: Arc<Signal>,
 }
 
-/// The account switches waiting for a turn to end or under way, by session
-/// id (`state.control.switches`). The summary's `switchingTo` and the gates
+/// The account switches waiting for a turn to end or under way, and the
+/// restarts with other settings under way, by session id
+/// (`state.control.switches`). The summary's `switchingTo` and the gates
 /// that keep a second writer away while a session is between its stop and
 /// its resume read it.
 #[derive(Debug, Default)]
@@ -155,9 +159,12 @@ impl Switches {
     }
 
     /// The account a session is switching to, while a switch waits or is
-    /// under way.
+    /// under way (a restart keeps the account it runs under).
     pub fn target(&self, id: &str) -> Option<String> {
-        self.lock().get(id).map(|e| e.to.clone())
+        self.lock()
+            .get(id)
+            .filter(|e| !e.restart)
+            .map(|e| e.to.clone())
     }
 
     /// Where a session's switch stands, if it has one.
@@ -165,9 +172,27 @@ impl Switches {
         self.lock().get(id).map(|e| e.phase)
     }
 
-    /// A switch is stopping, moving or resuming the session right now.
+    /// A switch is stopping, moving or resuming the session right now, or a
+    /// restart is.
     pub fn is_underway(&self, id: &str) -> bool {
         self.phase(id) == Some(Phase::Underway)
+    }
+
+    /// The session is being restarted with other settings right now.
+    pub fn is_restarting(&self, id: &str) -> bool {
+        self.lock().get(id).is_some_and(|e| e.restart)
+    }
+
+    /// What a gate answers while a switch or a restart is under way (`409
+    /// switching_account`, `409 session_restarting`): between its stop and
+    /// its resume nothing holds the session, and starting it then would make
+    /// two writers.
+    pub fn holding(&self, id: &str) -> Option<ApiError> {
+        match self.lock().get(id) {
+            Some(e) if e.restart => Some(owned::session_restarting()),
+            Some(e) if e.phase == Phase::Underway => Some(owned::switching_account()),
+            _ => None,
+        }
     }
 
     /// The bridge host ended the stream of a conversation closed for a
@@ -175,7 +200,10 @@ impl Switches {
     /// way for it (the conversation is gone, as usual).
     pub fn note_host_closed(&self, id: &str) -> bool {
         let map = self.lock();
-        match map.get(id).filter(|e| e.phase == Phase::Underway) {
+        match map
+            .get(id)
+            .filter(|e| e.phase == Phase::Underway && !e.restart)
+        {
             Some(e) => {
                 e.signal.host_closed.store(true, Ordering::SeqCst);
                 e.signal.closed.notify_one();
@@ -201,10 +229,32 @@ impl Switches {
             from: from.to_string(),
             to: to.to_string(),
             phase,
+            restart: false,
             signal: Arc::new(Signal::default()),
         };
         map.insert(id.to_string(), entry.clone());
         Ok(entry)
+    }
+
+    /// Register a restart, under way at once. Refused while a switch waits
+    /// or runs, or another restart does (`Err(true)`): a restart replaces
+    /// nothing.
+    fn begin_restart(&self, id: &str) -> Result<u64, bool> {
+        let mut map = self.lock();
+        if let Some(old) = map.get(id) {
+            return Err(old.restart);
+        }
+        let seq = self.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let entry = Entry {
+            seq,
+            from: String::new(),
+            to: String::new(),
+            phase: Phase::Underway,
+            restart: true,
+            signal: Arc::new(Signal::default()),
+        };
+        map.insert(id.to_string(), entry);
+        Ok(seq)
     }
 
     /// Whether the switch `seq` is still the session's and not cancelled.
@@ -272,6 +322,16 @@ fn switch_underway() -> ApiError {
     )
 }
 
+/// What a new switch or restart answers while one is under way: `409
+/// session_restarting` for a restart, else `409 switch_underway`.
+fn underway(state: &AppState, id: &str) -> ApiError {
+    if state.control.switches.is_restarting(id) {
+        owned::session_restarting()
+    } else {
+        switch_underway()
+    }
+}
+
 /// `409 copy_consent_required`, as "continue on" answers it.
 fn consent_required(from: &str, to: &str) -> ApiError {
     ApiError::conflict(
@@ -325,8 +385,8 @@ pub async fn switch(
     if owned::has_handle(state, id) {
         return switch_owned(state, ctx, caller, id, to, when).await;
     }
-    if state.control.switches.is_underway(id) {
-        return Err(owned::switching_account());
+    if let Some(e) = state.control.switches.holding(id) {
+        return Err(e);
     }
     // Its files here are a copy while it lives on another computer.
     crate::machines::lease::require_here(state, id)?;
@@ -344,8 +404,9 @@ pub async fn cancel(state: &AppState, id: &str) -> ApiResult<String> {
             publish_switching(state, id).await;
             Ok(entry.from)
         }
-        Err(Some(_)) => Err(switch_underway()),
-        Err(None) => Err(ApiError::conflict(
+        // A restart is no switch: there is none to cancel.
+        Err(Some(_)) if !state.control.switches.is_restarting(id) => Err(switch_underway()),
+        Err(_) => Err(ApiError::conflict(
             "switch_not_pending",
             "This session is not waiting to switch accounts.",
         )),
@@ -354,14 +415,18 @@ pub async fn cancel(state: &AppState, id: &str) -> ApiResult<String> {
 
 /// Forget a switch a session waits to make because the session is being
 /// stopped or removed: nothing should start it again later. `Err` while one
-/// is under way.
+/// is under way, or a restart is.
 pub async fn drop_waiting(state: &AppState, id: &str) -> ApiResult<()> {
     match state.control.switches.cancel_waiting(id) {
         Ok(_) => {
             publish_switching(state, id).await;
             Ok(())
         }
-        Err(Some(_)) => Err(owned::switching_account()),
+        Err(Some(_)) => Err(state
+            .control
+            .switches
+            .holding(id)
+            .unwrap_or_else(owned::switching_account)),
         Err(None) => Ok(()),
     }
 }
@@ -456,7 +521,7 @@ async fn switch_owned(
         .control
         .switches
         .begin(id, &from, to, Phase::Underway)
-        .map_err(|_| switch_underway())?;
+        .map_err(|_| underway(state, id))?;
     publish_switching(state, id).await;
     match state.control.close_for_switch(id, when == When::Idle) {
         Ok(closing) => {
@@ -694,8 +759,8 @@ async fn run_owned(
     }
 }
 
-/// The error of a switch that left the session stopped.
-fn nothing_runs(mut e: ApiError) -> ApiError {
+/// The error of a switch, or of a restart, that left the session stopped.
+pub(crate) fn nothing_runs(mut e: ApiError) -> ApiError {
     e.message = format!(
         "{} The session is stopped: continue it to start it again.",
         e.message.trim_end()
@@ -863,7 +928,7 @@ async fn switch_bridge(
         .control
         .switches
         .begin(&id, &from, to, Phase::Underway)
-        .map_err(|_| switch_underway())?;
+        .map_err(|_| underway(state, &id))?;
     // During a turn: refused. Registered first, so no turn starts from here
     // on (a turn's start looks for a switch after it registered itself).
     let turn_running = state
@@ -1060,6 +1125,142 @@ async fn switch_ended(state: &AppState, id: &str, to: &str) -> ApiResult<Outcome
     })
 }
 
+// ─────────────────── a restart with other settings ───────────────────
+
+/// What an owned session is restarted for, in the words of its refusals.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Restart {
+    /// What needs it: "Bypass permissions needs", "Taking a role needs".
+    pub needs: &'static str,
+    /// What to do again once nothing is in the way: "switch", "give it the
+    /// role".
+    pub again: &'static str,
+    /// Why its approvals are withdrawn as it stops.
+    pub withdrawn: &'static str,
+}
+
+/// A restart registered with the account switches, from the session's close
+/// to its resume: meanwhile nothing else starts, continues, switches or
+/// pauses the session (`409 session_restarting`) — between its stop and
+/// its resume nobody holds it, and a second process on its conversation
+/// would write over it. Dropped, however the restart ends, it lets the
+/// session go.
+#[must_use = "the session is held only while this lives"]
+pub(crate) struct Restarting {
+    state: AppState,
+    id: String,
+    seq: u64,
+}
+
+impl Drop for Restarting {
+    fn drop(&mut self) {
+        self.state.control.switches.finish(&self.id, self.seq);
+    }
+}
+
+/// Close an owned session to new messages ahead of a restart with other
+/// settings, and hold it until the restart is done ([`Restarting`]): only
+/// between turns with nothing queued (`409 turn_running`), never while its
+/// background work runs — a restart would end it — (`409
+/// background_running`), while an account switch waits or runs (`409
+/// switch_underway`) or another restart does (`409 session_restarting`). A
+/// refusal changes nothing. After `Ok` the caller stops it
+/// ([`stop_closed`]) or opens it again (`ControlRegistry::reopen`).
+pub(crate) fn close_for_restart(
+    state: &AppState,
+    id: &str,
+    r: &Restart,
+) -> ApiResult<(Closing, Restarting)> {
+    let seq = state
+        .control
+        .switches
+        .begin_restart(id)
+        .map_err(|restart| {
+            if restart {
+                owned::session_restarting()
+            } else {
+                switch_underway()
+            }
+        })?;
+    let held = Restarting {
+        state: state.clone(),
+        id: id.to_string(),
+        seq,
+    };
+    let background = owned::live_state(state, id).is_some_and(|l| {
+        l.tasks
+            .iter()
+            .any(|t| !t.ambient && matches!(t.status.as_str(), "running" | "pending"))
+    });
+    if background {
+        return Err(ApiError::conflict(
+            "background_running",
+            format!(
+                "This session's background work is running. {} the session restarted, which \
+                 would stop that work: {} when it ends, or stop it first.",
+                r.needs, r.again
+            ),
+        ));
+    }
+    match state.control.close_for_restart(id) {
+        Ok(c) => Ok((c, held)),
+        Err(CloseRefused::Busy) => Err(ApiError::conflict(
+            "turn_running",
+            format!(
+                "Claude is working. {} this session restarted, which would stop its turn: {} \
+                 when the turn ends, or interrupt it first.",
+                r.needs, r.again
+            ),
+        )),
+        Err(CloseRefused::Gone) => Err(ApiError::no_such_session(id)),
+    }
+}
+
+/// Stop the process of a session closed for a restart and wait until
+/// nothing of it is left (its pending approvals are withdrawn as it goes):
+/// only then may the same conversation run again.
+pub(crate) async fn stop_closed(state: &AppState, id: &str, r: &Restart) -> ApiResult<()> {
+    if !state.control.stop_and_wait(id, STOP_WAIT).await {
+        return Err(ApiError::new(
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            "restart_failed",
+            "The session's process did not stop in time, so it was not restarted: a second \
+             process on the same conversation would write over it.",
+        ));
+    }
+    crate::pending::withdraw_session(state, id, r.withdrawn).await;
+    // The roster without its process: nobody runs the conversation now.
+    crate::server::monitor::tick_once(state).await;
+    Ok(())
+}
+
+/// Whether session `id` has a conversation on disk under `account` (else it
+/// starts again under its id, with nothing to resume).
+pub(crate) fn has_conversation(state: &AppState, account: &str, id: &str) -> bool {
+    let home = state
+        .accounts
+        .home(account)
+        .unwrap_or_else(|| state.home.clone());
+    !super::transfer::transcripts_of(&home, id).is_empty()
+}
+
+/// Start a session stopped for a restart again as it ran when it was closed
+/// (`closing`): its account and folder, its model, effort and thinking, its
+/// permission mode — only one `caller` may launch — and ultracode. For a
+/// restart that could not go through, so that it never leaves the session
+/// stopped.
+pub(crate) async fn resume_as_it_ran(
+    state: &AppState,
+    caller: Caller,
+    id: &str,
+    closing: &Closing,
+) -> ApiResult<()> {
+    let resume = has_conversation(state, &closing.account, id);
+    spawn_resumed(state, caller, id, &closing.account, closing, resume).await?;
+    after_resume(state, id, closing, Vec::new()).await;
+    Ok(())
+}
+
 // ───────────────────────── bypass available ─────────────────────────
 
 /// Switch an owned session launched without bypass available to
@@ -1071,33 +1272,16 @@ async fn switch_ended(state: &AppState, id: &str, to: &str) -> ApiResult<Outcome
 /// the dangerous right (the mode route checks it). While a turn runs or
 /// messages wait: `409 turn_running`; while its background work runs (a
 /// restart would end it): `409 background_running`; while an account switch
-/// waits or runs: `409 switch_underway`.
+/// waits or runs: `409 switch_underway`; while another restart runs: `409
+/// session_restarting`.
 pub async fn restart_for_bypass(state: &AppState, id: &str) -> ApiResult<()> {
-    if state.control.switches.target(id).is_some() {
-        return Err(switch_underway());
-    }
-    let background = owned::live_state(state, id).is_some_and(|l| {
-        l.tasks
-            .iter()
-            .any(|t| !t.ambient && matches!(t.status.as_str(), "running" | "pending"))
-    });
-    if background {
-        return Err(ApiError::conflict(
-            "background_running",
-            "This session's background work is running. Bypass permissions needs the session \
-             restarted, which would stop that work: switch when it ends, or stop it first.",
-        ));
-    }
-    let closing =
-        match state.control.close_for_switch(id, true) {
-            Ok(c) => c,
-            Err(CloseRefused::Busy) => return Err(ApiError::conflict(
-                "turn_running",
-                "Claude is working. Bypass permissions needs this session restarted, which would \
-                 stop its turn: switch when the turn ends, or interrupt it first.",
-            )),
-            Err(CloseRefused::Gone) => return Err(ApiError::no_such_session(id)),
-        };
+    const BYPASS: Restart = Restart {
+        needs: "Bypass permissions needs",
+        again: "switch",
+        withdrawn: "restarting with bypass permissions",
+    };
+    // Held until it runs again, or runs as before.
+    let (closing, _held) = close_for_restart(state, id, &BYPASS)?;
     let account = closing.account.clone();
     let caller = Caller {
         may_dangerous: true,
@@ -1117,23 +1301,8 @@ pub async fn restart_for_bypass(state: &AppState, id: &str) -> ApiResult<()> {
             return Err(e);
         }
     };
-    // The process stops (its pending approvals are withdrawn as it goes):
-    // only then may the same conversation run again.
-    if !state.control.stop_and_wait(id, STOP_WAIT).await {
-        return Err(ApiError::new(
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "restart_failed",
-            "The session's process did not stop in time, so it was not restarted: a second \
-             process on the same conversation would write over it.",
-        ));
-    }
-    crate::pending::withdraw_session(state, id, "restarting with bypass permissions").await;
-    crate::server::monitor::tick_once(state).await;
-    let home = state
-        .accounts
-        .home(&account)
-        .unwrap_or_else(|| state.home.clone());
-    let resume = !super::transfer::transcripts_of(&home, id).is_empty();
+    stop_closed(state, id, &BYPASS).await?;
+    let resume = has_conversation(state, &account, id);
     let live = &closing.live;
     let opts = super::control::SpawnOptions {
         cwd: closing.cwd.clone(),
@@ -1163,13 +1332,9 @@ pub async fn restart_for_bypass(state: &AppState, id: &str) -> ApiResult<()> {
         .map_err(owned::spawn_error)
     {
         // Back as it ran, so a refused flag never leaves the session stopped.
-        if spawn_resumed(state, caller, id, &account, &closing, resume)
-            .await
-            .is_err()
-        {
+        if resume_as_it_ran(state, caller, id, &closing).await.is_err() {
             return Err(nothing_runs(e));
         }
-        after_resume(state, id, &closing, Vec::new()).await;
         e.message = format!(
             "{} It runs again as before, without bypass permissions.",
             e.message.trim_end()
@@ -1291,5 +1456,35 @@ mod tests {
         assert!(second.signal.cancelled.load(Ordering::SeqCst));
         assert_eq!(s.target("a"), None);
         assert_eq!(s.cancel_waiting("a").unwrap_err(), None);
+    }
+
+    #[test]
+    fn a_restart_holds_the_session_keeps_its_account_and_replaces_nothing() {
+        let s = Switches::default();
+        let seq = s.begin_restart("a").unwrap();
+        assert!(s.is_underway("a") && s.is_restarting("a"));
+        assert_eq!(s.target("a"), None, "its account does not change");
+        assert_eq!(s.holding("a").unwrap().code, "session_restarting");
+        assert!(!s.note_host_closed("a"), "no host closes a restart");
+        // Nothing else begins meanwhile: a switch, another restart.
+        assert_eq!(
+            s.begin("a", "default", "acc_1", Phase::Waiting)
+                .unwrap_err(),
+            Phase::Underway
+        );
+        assert!(s.begin_restart("a").unwrap_err(), "a restart runs");
+        assert_eq!(s.cancel_waiting("a").unwrap_err(), Some(Phase::Underway));
+        s.finish("a", seq);
+        assert!(s.holding("a").is_none() && !s.is_restarting("a"));
+
+        // Never over a switch, waiting or under way, and never cancelling it.
+        let w = s.begin("a", "default", "acc_1", Phase::Waiting).unwrap();
+        assert!(!s.begin_restart("a").unwrap_err(), "a switch waits");
+        assert!(s.holding("a").is_none(), "a waiting switch holds nothing");
+        assert!(s.set_phase("a", w.seq, Phase::Underway));
+        assert_eq!(s.holding("a").unwrap().code, "switching_account");
+        assert!(!s.begin_restart("a").unwrap_err());
+        assert!(!w.signal.cancelled.load(Ordering::SeqCst));
+        assert_eq!(s.target("a").as_deref(), Some("acc_1"));
     }
 }

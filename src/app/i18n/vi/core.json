@@ -51,6 +51,7 @@
   "That folder has never been opened with Claude Code on the {computer}. Open it there once, or start the session from the desktop.": "Thư mục đó chưa từng được mở bằng Claude Code trên {computer}. Hãy mở nó ở đó một lần, hoặc bắt đầu phiên từ ứng dụng máy tính.",
   "Open Mother Claude through the https:// address of your tunnel.": "Hãy mở Mother Claude qua địa chỉ https:// của đường hầm.",
   "Switching accounts — try again in a moment.": "Đang chuyển tài khoản — hãy thử lại sau giây lát.",
+  "Restarting with other settings — try again in a moment.": "Đang khởi động lại với cài đặt khác — hãy thử lại sau giây lát.",
   "Already answered elsewhere.": "Đã được trả lời ở nơi khác.",
   "This session can't take that from here.": "Phiên này không nhận được yêu cầu đó từ đây.",
   "Too many requests. Try again in {n}s.": "Quá nhiều yêu cầu. Hãy thử lại sau {n} giây.",

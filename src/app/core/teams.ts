@@ -4,6 +4,8 @@
 // are translated where they are read (docs/I18N.md).
 
 import { tr } from './i18n/i18n';
+import type { SessionSummary } from './models';
+import { pathWithin, samePath } from './paths';
 
 /** Where a task is on the board. */
 export type TaskStatus =
@@ -297,6 +299,24 @@ export interface RoleView {
   stoppedAt?: number;
   /** It runs on another computer. */
   machine?: RoleMachine;
+  /** The folder of the team it works in (one of `TeamView.folders`, by its
+   * id); absent: the home folder. */
+  folder?: string;
+  /** Why it never starts: its folder was left out when the team started. */
+  noFolder?: string;
+}
+
+/** One of a team's folders besides its home folder (`TeamView.project`). */
+export interface TeamFolder {
+  id: string;
+  title: string;
+  description?: string;
+  optional: boolean;
+  /** Where it is; absent: left out when the team was started. */
+  path?: string;
+  /** The paired computer it is on (its id and name); absent: this one. */
+  machine?: string;
+  machineName?: string;
 }
 
 export interface TeamView {
@@ -312,6 +332,8 @@ export interface TeamView {
   idleStopMinutes: number;
   reviews: boolean;
   roles: RoleView[];
+  /** The folders its template names besides the home folder (`project`). */
+  folders?: TeamFolder[];
   counts: Partial<Record<TaskStatus, number>>;
   brief?: string;
 }
@@ -463,6 +485,64 @@ export function machineWords(spec: string | undefined): string {
 export function roleComputer(r: RoleView): string {
   if (!r.machine) return '';
   return r.machine.name || machineWords(r.machine.spec);
+}
+
+/** The folder of this computer a role works in: the team's home folder
+ * unless the role names another of the team's. Undefined when no session of
+ * this computer works there: the folder was left out, or it is on a paired
+ * computer. */
+export function roleFolderHere(team: TeamView, role: RoleView): string | undefined {
+  if (role.noFolder || role.machine?.inPlace) return undefined;
+  if (!role.folder) return team.project;
+  const f = team.folders?.find((x) => x.id === role.folder);
+  return f && !f.machine ? f.path : undefined;
+}
+
+/** The running sessions of this computer that can take a role. */
+export interface TakeCandidates {
+  /** Started elsewhere (a terminal, an editor): one goes on as it runs, told
+   * its tasks and held to the role's paths through the plugin. */
+  elsewhere: SessionSummary[];
+  /** Run by Mother Claude: one is restarted between turns as the role's
+   * session, and is the team's to start and stop from then on. */
+  ours: SessionSummary[];
+}
+
+/** A conversation of the HTTP API (its summary's limit `bridge_thread`): it
+ * belongs to its client. */
+function apiConversation(s: SessionSummary): boolean {
+  return !!s.control?.limits?.some((l) => l?.code === 'bridge_thread');
+}
+
+/**
+ * Which running sessions can take `role`, by what can never change about a
+ * session or the role. A session started elsewhere works in the role's
+ * folder or inside it. One Mother Claude runs is restarted as the role's
+ * session, so it runs in that folder itself (Claude Code finds a
+ * conversation by its folder), and the role runs on this computer without a
+ * worktree of its own (Claude Code makes one only for a session that starts
+ * in it). What may change — a turn that runs, a pause, the account — the
+ * desktop refuses with the reason when it is asked.
+ */
+export function takeCandidates(
+  team: TeamView,
+  role: RoleView,
+  sessions: readonly SessionSummary[],
+): TakeCandidates {
+  const out: TakeCandidates = { elsewhere: [], ours: [] };
+  const folder = roleFolderHere(team, role);
+  if (!folder) return out;
+  const holds = new Set(team.roles.map((r) => r.sessionId).filter(Boolean));
+  const restartable = !role.worktree && !role.machine;
+  for (const s of sessions) {
+    if (!s.live || s.machine || holds.has(s.id)) continue;
+    if (!s.owned) {
+      if (pathWithin(s.cwd, folder)) out.elsewhere.push(s);
+    } else if (restartable && samePath(s.cwd, folder) && !apiConversation(s)) {
+      out.ours.push(s);
+    }
+  }
+  return out;
 }
 
 /** Whether starting these roles needs the dangerous right. */

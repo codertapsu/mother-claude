@@ -144,7 +144,24 @@ resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and
 `capacity::admit` (with every running role session) whether it may start; a
 foreign session that takes a role is guarded and told about its tasks
-through the hooks relay, never started or stopped. Templates, teams and
+through the hooks relay, never started or stopped. **An owned session that
+takes a role is restarted as the role's session, never hooked up live**
+(`orchestration::take`: a role session's name, charter, tools, settings and
+guard are fixed at spawn): refused before anything stops (the role's
+`capacity::admit` too, `409 role_waits`; a role with a worktree, another
+folder or account, a turn or background work running), then closed, stopped
+and resumed by `launcher::launch` (`--resume <id>`, the charter in its first
+message, `charter::taken`); it counts only once Claude Code took that
+message (`owned::took_first_message`), else the session runs again as it
+ran (`switch::resume_as_it_ran`), the role's slot is as it was and what the
+message carried of the thread waits again. From its close to its resume it
+is held as a switch holds a session (`switch::Restarting`, `409
+session_restarting`: no message, continue, switch or pause; the bypass
+restart too). Either kind of session claims the role as a start does
+(`RoleRuntime::starting`: never two sessions for one role; meanwhile the
+thread holds what is written to the role, a stop waits for it and the team
+cannot be removed, `409 role_starting`), and the tasks the role's earlier
+session held go back to the board (`take::release_earlier`). Templates, teams and
 boards live in the app data dir (`workflows/`, `teams.json`, `boards/`, 0600,
 atomic), never in a project or a config directory; worktrees are Claude
 Code's own (`-w <role>`, `<project>/.claude/worktrees/<role>`). The

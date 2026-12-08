@@ -473,6 +473,9 @@ pub struct OwnedLive {
     /// Closed to new messages: its account is being switched and the process
     /// stops next ([`ControlRegistry::close_for_switch`], `claude::switch`).
     pub closing: bool,
+    /// Closed for a restart with other settings rather than a switch
+    /// ([`ControlRegistry::close_for_restart`]).
+    pub restarting: bool,
     /// The plugins it loaded (`system/init`, a reload): `{name, source?,
     /// version?, path?}` (`owned::plugin_view`).
     pub plugins: Vec<Value>,
@@ -649,6 +652,10 @@ pub enum ControlError {
     /// is about to stop.
     #[error("the session is switching to another account; send it again in a moment")]
     Switching,
+    /// Closed for a restart with other settings (`claude::switch::Restart`):
+    /// the same, without an account change.
+    #[error("the session is restarting with other settings; send it again in a moment")]
+    Restarting,
 }
 
 /// The whole of a message queued behind a running turn, kept until the CLI
@@ -949,6 +956,16 @@ impl ControlRegistry {
     /// slips in between. Control requests (interrupt, taking back a queued
     /// message) still go through.
     pub fn close_for_switch(&self, id: &str, idle_only: bool) -> Result<Closing, CloseRefused> {
+        self.close(id, idle_only, false)
+    }
+
+    /// [`Self::close_for_switch`] between turns, ahead of a restart with
+    /// other settings: what is sent meanwhile is refused as restarting.
+    pub fn close_for_restart(&self, id: &str) -> Result<Closing, CloseRefused> {
+        self.close(id, true, true)
+    }
+
+    fn close(&self, id: &str, idle_only: bool, restart: bool) -> Result<Closing, CloseRefused> {
         let h = self.get(id).ok_or(CloseRefused::Gone)?;
         if !h.alive.load(Ordering::SeqCst) {
             return Err(CloseRefused::Gone);
@@ -958,6 +975,7 @@ impl ControlRegistry {
             return Err(CloseRefused::Busy);
         }
         live.closing = true;
+        live.restarting = restart;
         let content = lock(&h.queued_content);
         let queued = live
             .queued
@@ -973,9 +991,13 @@ impl ControlRegistry {
         })
     }
 
-    /// Open a session closed for a switch that did not go ahead.
+    /// Open a session closed for a switch or a restart that did not go
+    /// ahead.
     pub fn reopen(&self, id: &str) {
-        self.update(id, |l| l.closing = false);
+        self.update(id, |l| {
+            l.closing = false;
+            l.restarting = false;
+        });
     }
 
     /// Stop an owned session's process on purpose (an account switch) and
@@ -1475,7 +1497,11 @@ async fn write_user(
     let queued = {
         let mut live = h.live();
         if live.closing {
-            return Err(ControlError::Switching);
+            return Err(if live.restarting {
+                ControlError::Restarting
+            } else {
+                ControlError::Switching
+            });
         }
         let queued = live.turn_active || !live.queued.is_empty();
         if h.driver == Driver::Stream && queued {
@@ -3199,6 +3225,20 @@ mod tests {
         );
         assert_eq!(h.live().queued.len(), 1, "a failed write is not queued");
         assert!(!lock(&h.queued_content).contains_key("u2"));
+
+        // Closed for a restart: only between turns with nothing queued, and
+        // what is sent meanwhile is refused as a restart's.
+        assert_eq!(r.close_for_restart("s").unwrap_err(), CloseRefused::Busy);
+        h.live().queued.clear();
+        h.live().turn_active = false;
+        assert!(r.close_for_restart("s").is_ok());
+        assert!(h.live().closing && h.live().restarting);
+        assert!(matches!(
+            write_user(&h, "hello", &[], "u3").await,
+            Err(ControlError::Restarting)
+        ));
+        r.reopen("s");
+        assert!(!h.live().closing && !h.live().restarting);
 
         // A process that is gone cannot be closed.
         h.alive.store(false, Ordering::SeqCst);

@@ -2318,3 +2318,1130 @@ async fn what_a_phone_wrote_never_runs_in_a_session_that_stopped_asking() {
         .await;
     assert_eq!(s, StatusCode::OK);
 }
+
+/// The fake CLI's launches that name session `id` (argv and pid), in order.
+fn launches_of(f: &Fixture, id: &str) -> Vec<Value> {
+    f.log()
+        .into_iter()
+        .filter(|l| {
+            l["argv"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == id))
+        })
+        .collect()
+}
+
+/// A conversation on disk for session `id` (the fake CLI writes none).
+fn write_conversation(f: &Fixture, cwd: &str, id: &str) {
+    let path = f.st.home.transcript_path(cwd, id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let user = json!({"type": "user", "sessionId": id, "cwd": cwd, "uuid": "u-1",
+        "timestamp": "2026-12-08T09:00:00.000Z",
+        "message": {"role": "user", "content": "hello"}});
+    let assistant = json!({"type": "assistant", "sessionId": id, "cwd": cwd, "uuid": "a-1",
+        "parentUuid": "u-1", "timestamp": "2026-12-08T09:00:05.000Z",
+        "message": {"id": "msg_1", "role": "assistant", "model": "claude-sonnet-5",
+                    "content": [{"type": "text", "text": "hi"}],
+                    "usage": {"input_tokens": 1, "output_tokens": 2}}});
+    std::fs::write(path, format!("{user}\n{assistant}\n")).unwrap();
+}
+
+/// A session Mother Claude runs in `cwd`, started by `caller` in `mode`,
+/// between turns after its first one.
+async fn own_session(
+    f: &Fixture,
+    cwd: &str,
+    caller: mother_claude_lib::claude::owned::Caller,
+    mode: &str,
+) -> String {
+    use mother_claude_lib::claude::owned;
+    let id = owned::spawn_as(
+        &f.st,
+        caller,
+        owned::SpawnRequest {
+            cwd: cwd.to_string(),
+            prompt: Some("hello".into()),
+            model: Some("sonnet".into()),
+            effort: Some("high".into()),
+            permission_mode: Some(mode.into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{}: {}", e.code, e.message));
+    wait_for("the session to settle", || {
+        owned::live_state(&f.st, &id).is_some_and(|l| l.started && !l.turn_active)
+    })
+    .await;
+    id
+}
+
+/// A session Mother Claude runs takes a role (docs/TEAMS.md "A session
+/// takes a role"). Refused before anything stops: no conversation yet, a
+/// turn running, no capacity, a role with a worktree, another folder, the
+/// dangerous right. Then it is restarted between turns as the role's
+/// session: the same conversation (`--resume`), the role's name, mode,
+/// charter and tools, its first message the whole charter. What the role's
+/// earlier session still held goes back to the board and comes to it as a
+/// task of its own; a launch that fails puts the session back as it ran;
+/// and from then on the launcher stops and resumes it like any role
+/// session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_mother_claude_runs_takes_a_role() {
+    use mother_claude_lib::claude::live::pid_exists;
+    use mother_claude_lib::claude::owned;
+    use mother_claude_lib::orchestration::charter::CHARTER_REV;
+
+    let f = boot().await;
+    let desk = f.desktop();
+    let phone = f.phone();
+    let project = f.project();
+    // A research team: none of its roles has a worktree. Its lead does not
+    // start by itself, its synthesiser's model is one the fake CLI ends at
+    // startup for, and its fact-checker runs without permission prompts.
+    let (s, t) = f
+        .call(
+            "POST",
+            "/team-templates/research/duplicate",
+            &desk,
+            Some(json!({ "name": "Research, taken over" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    let mut template = t.clone();
+    let template_id = template["id"].as_str().unwrap().to_string();
+    for (i, id) in ["lead", "researcher", "synthesiser", "fact-checker"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(template["roles"][i]["id"], *id, "{template}");
+        assert!(template["roles"][i].get("worktree").is_none(), "{template}");
+    }
+    template["roles"][0]["autostart"] = json!(false);
+    template["roles"][2]["model"] = json!("fake-exit");
+    template["roles"][3]["permissionMode"] = json!("bypassPermissions");
+    let (s, saved) = f
+        .call(
+            "PUT",
+            &format!("/team-templates/{template_id}"),
+            &desk,
+            Some(template),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{saved}");
+    let (s, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": project,
+                "template": template_id,
+                "brief": "What do our users ask for most?"
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let take = |role: &str| format!("/teams/{team_id}/roles/{role}/take");
+    let slot = |role: &str| f.st.teams.get(&team_id).unwrap().slot(role);
+    let plain = owned::Caller {
+        may_dangerous: false,
+        desktop: true,
+    };
+
+    // ── refused, and nothing stops ──
+    let one = own_session(&f, &project, plain, "acceptEdits").await;
+    // No conversation yet: there is nothing of it to bring into the role.
+    let (s, e) = f
+        .call(
+            "POST",
+            &take("lead"),
+            &desk,
+            Some(json!({ "sessionId": one })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "session_empty", "{e}");
+    write_conversation(&f, &project, &one);
+    // Working: the turn goes on.
+    owned::send(&f.st, &one, "slow", &[]).await.unwrap();
+    wait_for("the turn to start", || {
+        f.st.control.is_idle(&one) == Some(false)
+    })
+    .await;
+    let (s, e) = f
+        .call(
+            "POST",
+            &take("lead"),
+            &desk,
+            Some(json!({ "sessionId": one })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "turn_running", "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Taking a role needs this session restarted"),
+        "{e}"
+    );
+    wait_for("the turn to end", || {
+        f.st.control.is_idle(&one) == Some(true)
+    })
+    .await;
+    // No room for another role session: it is left as it is, with the
+    // reasons.
+    let limits = f.st.scheduler.limits();
+    let mut none = limits.clone();
+    none.user_cap = 0;
+    f.st.scheduler.set_limits(none);
+    let (s, e) = f
+        .call(
+            "POST",
+            &take("researcher"),
+            &desk,
+            Some(json!({ "sessionId": one })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "role_waits", "{e}");
+    assert!(
+        e["error"]["reasons"]
+            .as_array()
+            .is_some_and(|r| !r.is_empty()),
+        "{e}"
+    );
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("so the session was left as it is."),
+        "{e}"
+    );
+    f.st.scheduler.set_limits(limits);
+    // A role with a worktree of its own (another team's, in another
+    // repository): Claude Code makes that when the role's session starts.
+    let site = f.project.parent().unwrap().join("site");
+    std::fs::create_dir_all(site.join(".git")).unwrap();
+    let site = site.to_string_lossy().into_owned();
+    let (s, other) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": site,
+                "template": "software-delivery",
+                "overrides": { "lead": { "autostart": false } }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{other}");
+    let other_id = other["id"].as_str().unwrap().to_string();
+    let (s, e) = f
+        .call(
+            "POST",
+            &format!("/teams/{other_id}/roles/frontend/take"),
+            &desk,
+            Some(json!({ "sessionId": one })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "role_has_worktree", "{e}");
+    // A role that works in another folder than the session.
+    let (s, e) = f
+        .call(
+            "POST",
+            &format!("/teams/{other_id}/roles/scout/take"),
+            &desk,
+            Some(json!({ "sessionId": one })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "other_project", "{e}");
+    assert_eq!(e["error"]["folder"], site.as_str(), "{e}");
+    // A role that runs without permission prompts, and a session that does:
+    // only with the dangerous right.
+    let (s, e) = f
+        .call(
+            "POST",
+            &take("fact-checker"),
+            &phone,
+            Some(json!({ "sessionId": one })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    assert_eq!(e["error"]["code"], "dangerous_blocked", "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Giving a session a role that runs without permission prompts is"),
+        "{e}"
+    );
+    let unprompted = own_session(
+        &f,
+        &project,
+        owned::Caller {
+            may_dangerous: true,
+            desktop: true,
+        },
+        "bypassPermissions",
+    )
+    .await;
+    write_conversation(&f, &project, &unprompted);
+    let (s, e) = f
+        .call(
+            "POST",
+            &take("researcher"),
+            &phone,
+            Some(json!({ "sessionId": unprompted })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    assert_eq!(e["error"]["code"], "dangerous_blocked", "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("Giving a role to a session without permission prompts is"),
+        "{e}"
+    );
+    // Nothing stopped, nothing was bound, and both still take messages.
+    for id in [&one, &unprompted] {
+        assert_eq!(launches_of(&f, id).len(), 1, "{id}");
+        assert!(f.st.control.controls(id));
+        assert!(f.st.teams.binding(id).is_none());
+        owned::send(&f.st, id, "hello", &[]).await.unwrap();
+    }
+    for id in [&one, &unprompted] {
+        wait_for("the sessions between turns again", || {
+            f.st.control.is_idle(id) == Some(true)
+        })
+        .await;
+    }
+    for role in ["lead", "researcher", "fact-checker"] {
+        assert_eq!(slot(role).session_id, None, "{role}");
+        assert!(!f.st.teams.runtime(&team_id, role).starting, "{role}");
+    }
+    owned::kill(&f.st, &unprompted).await.unwrap();
+
+    // ── the lead: the same conversation, restarted as the role's session ──
+    let first = launches_of(&f, &one)[0].clone();
+    let (s, view) = f
+        .call(
+            "POST",
+            &take("lead"),
+            &desk,
+            Some(json!({ "sessionId": one })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    let lead = view["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "lead")
+        .cloned()
+        .unwrap();
+    assert_eq!(lead["sessionId"], one.as_str(), "{lead}");
+    assert_eq!(lead["foreign"], false, "{lead}");
+    assert!(
+        lead["state"] == "running" || lead["state"] == "idle",
+        "{lead}"
+    );
+    wait_for("the role's launch in the log", || {
+        launches_of(&f, &one).len() == 2
+    })
+    .await;
+    assert!(
+        !pid_exists(first["pid"].as_u64().unwrap() as u32),
+        "its first process ended before the role's started"
+    );
+    let argv = f.argv_of(&one);
+    assert_eq!(
+        flag(&argv, "--resume").as_deref(),
+        Some(one.as_str()),
+        "{argv:?}"
+    );
+    assert!(
+        !argv
+            .iter()
+            .any(|a| a == "--fork-session" || a == "--session-id" || a == "-w"),
+        "{argv:?}"
+    );
+    assert_eq!(flag(&argv, "-n").as_deref(), Some("shop/lead"), "{argv:?}");
+    assert_eq!(
+        flag(&argv, "--permission-mode").as_deref(),
+        Some("default"),
+        "the role's mode, not the one it ran in: {argv:?}"
+    );
+    let charter = flag(&argv, "--append-system-prompt").unwrap();
+    assert!(
+        charter.starts_with("# Team role: Research lead"),
+        "{charter}"
+    );
+    assert!(
+        flag(&argv, "--allowedTools")
+            .unwrap()
+            .contains("mcp__plugin_mother-claude_mc__task_create"),
+        "{argv:?}"
+    );
+    assert_eq!(
+        flag(&argv, "--settings").as_deref(),
+        Some(r#"{"crossSessionInbound":"accept"}"#),
+        "{argv:?}"
+    );
+    // Its first message as the lead: that it holds the role, the whole
+    // charter (its conversation began without one), then the brief.
+    wait_for("the lead's first message", || {
+        f.messages(&one)
+            .iter()
+            .any(|m| m.starts_with("[Mother Claude · role]"))
+    })
+    .await;
+    let told_lead = f
+        .messages(&one)
+        .into_iter()
+        .find(|m| m.starts_with("[Mother Claude · role]"))
+        .unwrap();
+    assert!(
+        told_lead.starts_with(&format!(
+            "[Mother Claude · role] You now hold this role in a team Mother Claude runs.\n\n{charter}"
+        )),
+        "{told_lead}"
+    );
+    assert!(
+        told_lead.ends_with(
+            "[Mother Claude · team started] The user's brief for this team:\n\nWhat do our users \
+             ask for most?\n\nPlan the work, write the task packets with task_create, and follow \
+             them on the board."
+        ),
+        "{told_lead}"
+    );
+    assert!(!told_lead.contains("[Mother Claude · team update]"));
+    let lead_slot = slot("lead");
+    assert_eq!(lead_slot.session_id.as_deref(), Some(one.as_str()));
+    assert!(!lead_slot.foreign);
+    assert_eq!(
+        lead_slot.charter_rev,
+        Some(CHARTER_REV),
+        "told today's charter"
+    );
+    assert!(!f.st.teams.runtime(&team_id, "lead").starting);
+    let b = f.st.teams.binding(&one).expect("bound to the role");
+    assert!(b.lead && !b.foreign && b.role == "lead", "{b:?}");
+    let audit = f.st.devices.audit.recent(50);
+    let entry = audit
+        .iter()
+        .find(|e| e.action == "team.role.take")
+        .expect("audited");
+    let detail = entry.detail.clone().unwrap();
+    assert_eq!(detail["session"], one.as_str(), "{detail}");
+    assert_eq!(detail["owned"], true, "{detail}");
+    assert!(detail.get("from").is_none(), "no fork: {detail}");
+    // A session holds one role.
+    wait_for("the lead between turns", || {
+        f.st.control.is_idle(&one) == Some(true)
+    })
+    .await;
+    let (s, e) = f
+        .call(
+            "POST",
+            &take("researcher"),
+            &desk,
+            Some(json!({ "sessionId": one })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "session_has_role", "{e}");
+
+    // ── a worker: what the role's earlier session held comes to it ──
+    // The lead's tools are the session's now.
+    let (task, earlier) =
+        task_for(&f, &team_id, &one, "researcher", "Read the support tickets").await;
+    wait_for("the earlier researcher between turns", || {
+        f.st.control.is_idle(&earlier) == Some(true)
+    })
+    .await;
+    let (s, _) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/roles/researcher/stop"),
+            &desk,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    wait_for("the earlier researcher stopped", || {
+        !f.st.control.controls(&earlier)
+    })
+    .await;
+    let task_url = format!("/teams/{team_id}/tasks/{task}");
+    let (_, held) = f.call("GET", &task_url, &desk, None).await;
+    assert_eq!(held["claimedBy"], earlier.as_str(), "{held}");
+    // What the lead writes to the role meanwhile waits for its session.
+    let hint = "Start with last month's tickets.";
+    let sent = json_of(
+        &f.tool(
+            Some(&one),
+            "team_send",
+            json!({ "to": "researcher", "message": hint }),
+        )
+        .await,
+    );
+    assert_eq!(roles_in(&sent["waiting"]), ["researcher"], "{sent}");
+    let two = own_session(&f, &project, plain, "acceptEdits").await;
+    write_conversation(&f, &project, &two);
+    let (s, view) = f
+        .call(
+            "POST",
+            &take("researcher"),
+            &desk,
+            Some(json!({ "sessionId": two })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    let researcher = slot("researcher");
+    assert_eq!(researcher.session_id.as_deref(), Some(two.as_str()));
+    assert_eq!(researcher.previous, vec![earlier.clone()]);
+    // Nobody would finish what the earlier session held: back on the board.
+    let (_, released) = f.call("GET", &task_url, &desk, None).await;
+    assert_eq!(released["status"], "todo", "{released}");
+    assert!(released.get("claimedBy").is_none(), "{released}");
+    let last = released["history"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["action"], "released", "{released}");
+    assert_eq!(
+        last["detail"], "another session took the role",
+        "{released}"
+    );
+    wait_for("the researcher's first message", || {
+        f.messages(&two)
+            .iter()
+            .any(|m| m.starts_with("[Mother Claude · role]"))
+    })
+    .await;
+    let told_worker = f
+        .messages(&two)
+        .into_iter()
+        .find(|m| m.starts_with("[Mother Claude · role]"))
+        .unwrap();
+    assert!(
+        told_worker.contains("\n\n# Team role: Researcher\n"),
+        "{told_worker}"
+    );
+    assert!(
+        !told_worker.contains("Read the support tickets"),
+        "its task comes as a packet of its own: {told_worker}"
+    );
+    // What waited for the role came with it, and has reached it now.
+    assert!(
+        told_worker.ends_with(&told(
+            "From the Research lead role (\"lead\", the lead)",
+            hint
+        )),
+        "{told_worker}"
+    );
+    assert!(f.st.teams.threads.waiting_roles(&team_id).is_empty());
+    let argv = f.argv_of(&two);
+    assert_eq!(flag(&argv, "--resume").as_deref(), Some(two.as_str()));
+    assert_eq!(flag(&argv, "-n").as_deref(), Some("shop/researcher"));
+    assert_eq!(
+        flag(&argv, "--permission-mode").as_deref(),
+        Some("acceptEdits")
+    );
+    // The loop hands it the task, with the whole packet.
+    wait_for("the researcher between turns", || {
+        f.st.control.is_idle(&two) == Some(true)
+    })
+    .await;
+    launcher::tick(&f.st).await;
+    wait_for("the researcher's packet", || {
+        f.messages(&two).iter().any(|m| {
+            m.starts_with(&format!(
+                "[Mother Claude · assignment] Task {task}: Read the support tickets"
+            ))
+        })
+    })
+    .await;
+    let (_, mine) = f.call("GET", &task_url, &desk, None).await;
+    assert_eq!(mine["claimedBy"], two.as_str(), "{mine}");
+    // The role's session runs: no other session takes it.
+    let three = own_session(&f, &project, plain, "acceptEdits").await;
+    write_conversation(&f, &project, &three);
+    let (s, e) = f
+        .call(
+            "POST",
+            &take("researcher"),
+            &desk,
+            Some(json!({ "sessionId": three })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "role_taken", "{e}");
+    assert_eq!(launches_of(&f, &three).len(), 1);
+
+    // ── a launch that fails puts the session back as it ran ──
+    // A worker's message waits for the synthesiser, which is not running.
+    let sent = json_of(
+        &f.tool(
+            Some(&two),
+            "team_send",
+            json!({ "to": "synthesiser", "message": "Which themes need sources?" }),
+        )
+        .await,
+    );
+    assert_eq!(roles_in(&sent["waiting"]), ["synthesiser"], "{sent}");
+    let (s, e) = f
+        .call(
+            "POST",
+            &take("synthesiser"),
+            &desk,
+            Some(json!({ "sessionId": three })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["error"]["code"], "role_not_started", "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("The session runs again as before, without the role."),
+        "{e}"
+    );
+    wait_for("the session's launches in the log", || {
+        launches_of(&f, &three).len() == 3
+    })
+    .await;
+    let tries = launches_of(&f, &three);
+    let as_role: Vec<String> = serde_json::from_value(tries[1]["argv"].clone()).unwrap();
+    assert_eq!(flag(&as_role, "-n").as_deref(), Some("shop/synthesiser"));
+    assert_eq!(flag(&as_role, "--model").as_deref(), Some("fake-exit"));
+    let back: Vec<String> = serde_json::from_value(tries[2]["argv"].clone()).unwrap();
+    assert_eq!(
+        flag(&back, "--resume").as_deref(),
+        Some(three.as_str()),
+        "{back:?}"
+    );
+    assert_eq!(flag(&back, "-n"), None, "{back:?}");
+    assert_eq!(
+        flag(&back, "--permission-mode").as_deref(),
+        Some("acceptEdits")
+    );
+    assert_eq!(flag(&back, "--effort").as_deref(), Some("high"));
+    assert!(
+        flag(&back, "--model").is_some_and(|m| m.contains("sonnet")),
+        "{back:?}"
+    );
+    assert!(flag(&back, "--append-system-prompt").is_none(), "{back:?}");
+    assert!(f.st.control.controls(&three));
+    assert!(f.st.teams.binding(&three).is_none());
+    assert_eq!(slot("synthesiser").session_id, None);
+    assert!(!f.st.teams.runtime(&team_id, "synthesiser").starting);
+    // Claude Code never read that first message: what it carried of the
+    // team's thread waits for the role still.
+    assert_eq!(
+        f.st.teams.threads.waiting_roles(&team_id),
+        ["synthesiser"],
+        "nothing counts as read by a session that never ran"
+    );
+    owned::send(&f.st, &three, "hello", &[]).await.unwrap();
+
+    // ── from then on it is the launcher's: stopped and resumed as the role ──
+    let (s, _) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/roles/lead/stop"),
+            &desk,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    wait_for("the lead stopped", || !f.st.control.controls(&one)).await;
+    let before = f.messages(&one).len();
+    let (s, started) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/roles/lead/start"),
+            &desk,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{started}");
+    assert_eq!(started["sessionId"], one.as_str(), "{started}");
+    wait_for("the lead resumed", || launches_of(&f, &one).len() == 3).await;
+    let argv = f.argv_of(&one);
+    assert_eq!(flag(&argv, "--resume").as_deref(), Some(one.as_str()));
+    assert_eq!(flag(&argv, "-n").as_deref(), Some("shop/lead"));
+    wait_for("the resumed lead's first message", || {
+        f.messages(&one).len() > before
+    })
+    .await;
+    let again = f.messages(&one)[before].clone();
+    assert!(
+        !again.contains("[Mother Claude · role]")
+            && !again.contains("[Mother Claude · team update]"),
+        "told once: {again}"
+    );
+
+    // A stopped team gives no role away.
+    let (s, _) = f
+        .call("POST", &format!("/teams/{team_id}/stop"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, e) = f
+        .call(
+            "POST",
+            &take("synthesiser"),
+            &desk,
+            Some(json!({ "sessionId": three })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "team_stopped", "{e}");
+    assert_eq!(launches_of(&f, &three).len(), 3);
+    owned::kill(&f.st, &three).await.unwrap();
+    let (s, _) = f
+        .call("POST", &format!("/teams/{other_id}/stop"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+/// While a session Mother Claude runs is restarted as a role's session, it
+/// is held like one switching accounts: a message or a continue is refused
+/// as restarting, even once its new process runs and has not begun its
+/// first turn; what the team writes to the role waits until it runs, then
+/// reaches it. A stop meanwhile waits for the take, then stops the session
+/// it brought up, and the team cannot be removed before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_taking_a_role_is_held_until_it_runs_as_the_role() {
+    use mother_claude_lib::claude::owned;
+
+    let f = boot().await;
+    let desk = f.desktop();
+    let project = f.project();
+    // A research team whose researcher starts slowly: its Claude Code begins
+    // no turn until the test lets it (a file beside the fake CLI's log).
+    let (s, t) = f
+        .call(
+            "POST",
+            "/team-templates/research/duplicate",
+            &desk,
+            Some(json!({ "name": "Research, slowly" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    let mut template = t.clone();
+    let template_id = template["id"].as_str().unwrap().to_string();
+    assert_eq!(template["roles"][1]["id"], "researcher", "{template}");
+    template["roles"][0]["autostart"] = json!(false);
+    template["roles"][1]["model"] = json!("fake-slow-start");
+    let (s, saved) = f
+        .call(
+            "PUT",
+            &format!("/team-templates/{template_id}"),
+            &desk,
+            Some(template),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{saved}");
+    let (s, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({ "project": project, "template": template_id })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let take = format!("/teams/{team_id}/roles/researcher/take");
+    let gate = f.project.join("fake-slow-start.go");
+    let slow_starts = || f.logged("slowStart").len();
+    let starting = || f.st.teams.runtime(&team_id, "researcher").starting;
+    let plain = owned::Caller {
+        may_dangerous: false,
+        desktop: true,
+    };
+
+    // ── while it is taken ──
+    let one = own_session(&f, &project, plain, "acceptEdits").await;
+    write_conversation(&f, &project, &one);
+    let hint = "Begin with the oldest tickets.";
+    let (taken, ()) = tokio::join!(
+        f.call("POST", &take, &desk, Some(json!({ "sessionId": one }))),
+        async {
+            wait_for("the role's Claude Code before its first turn", || {
+                slow_starts() == 1
+            })
+            .await;
+            assert!(starting());
+            assert!(f.st.control.controls(&one), "its new process runs");
+            // Nothing else writes to it: a message, a continue.
+            let (s, e) = f
+                .call(
+                    "POST",
+                    &format!("/sessions/{one}/message"),
+                    &desk,
+                    Some(json!({ "text": "hello" })),
+                )
+                .await;
+            assert_eq!(s, StatusCode::CONFLICT, "{e}");
+            assert_eq!(e["error"]["code"], "session_restarting", "{e}");
+            let e = owned::continue_as(
+                &f.st,
+                plain,
+                &one,
+                &project,
+                owned::ContinueRequest {
+                    prompt: Some("hello".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(e.code, "session_restarting", "{}", e.message);
+            // What the team writes to the role waits until it runs.
+            let (s, sent) = f
+                .call(
+                    "POST",
+                    &format!("/teams/{team_id}/messages"),
+                    &desk,
+                    Some(json!({ "to": "researcher", "text": hint })),
+                )
+                .await;
+            assert_eq!(s, StatusCode::CREATED, "{sent}");
+            assert_eq!(roles_in(&sent["waiting"]), ["researcher"], "{sent}");
+            assert_eq!(
+                sent["waiting"][0]["why"],
+                "its session is starting: it reads this as soon as it runs",
+                "{sent}"
+            );
+            std::fs::write(&gate, "").unwrap();
+        }
+    );
+    let (s, view) = taken;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    assert!(!starting());
+    assert_eq!(
+        f.role_session(&team_id, "researcher").as_deref(),
+        Some(one.as_str())
+    );
+    let first = f
+        .messages(&one)
+        .into_iter()
+        .find(|m| m.starts_with("[Mother Claude · role]"))
+        .expect("its first message as the role");
+    assert!(!first.contains(hint), "written after it: {first}");
+    // It takes messages again, and what waited reaches it.
+    wait_for("the researcher between turns", || {
+        f.st.control.is_idle(&one) == Some(true)
+    })
+    .await;
+    launcher::tick(&f.st).await;
+    wait_for("what waited for the role", || {
+        f.messages(&one).iter().any(|m| m.contains(hint))
+    })
+    .await;
+    assert!(f.st.teams.threads.waiting_roles(&team_id).is_empty());
+    let (s, e) = f
+        .call(
+            "POST",
+            &format!("/sessions/{one}/message"),
+            &desk,
+            Some(json!({ "text": "hello" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{e}");
+
+    // ── a stop while another session takes the role ──
+    let (s, _) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/roles/researcher/stop"),
+            &desk,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    wait_for("the researcher stopped", || !f.st.control.controls(&one)).await;
+    std::fs::remove_file(&gate).unwrap();
+    let two = own_session(&f, &project, plain, "acceptEdits").await;
+    write_conversation(&f, &project, &two);
+    let (taken, stopped, ()) = tokio::join!(
+        f.call("POST", &take, &desk, Some(json!({ "sessionId": two }))),
+        async {
+            wait_for("the second take's slow start", || slow_starts() == 2).await;
+            f.call("POST", &format!("/teams/{team_id}/stop"), &desk, None)
+                .await
+        },
+        async {
+            wait_for("the second take's slow start", || slow_starts() == 2).await;
+            wait_for("the team stopped", || {
+                f.st.teams.get(&team_id).is_some_and(|t| t.stopped)
+            })
+            .await;
+            // Its role is still being given: removing the team now would
+            // leave that session running as a role nobody manages.
+            let (s, e) = f
+                .call("DELETE", &format!("/teams/{team_id}"), &desk, None)
+                .await;
+            assert_eq!(s, StatusCode::CONFLICT, "{e}");
+            assert_eq!(e["error"]["code"], "role_starting", "{e}");
+            assert!(starting());
+            assert!(f.st.control.controls(&two));
+            std::fs::write(&gate, "").unwrap();
+        }
+    );
+    let (s, view) = taken;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    let (s, view) = stopped;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    // The stop waited for the take, then stopped the session it brought up.
+    wait_for("the role's session stopped with its team", || {
+        !f.st.control.controls(&two)
+    })
+    .await;
+    let slot = f.st.teams.get(&team_id).unwrap().slot("researcher");
+    assert_eq!(slot.session_id.as_deref(), Some(two.as_str()));
+    assert!(slot.stopped_at.is_some());
+    let (s, _) = f
+        .call("DELETE", &format!("/teams/{team_id}"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let takes =
+        f.st.devices
+            .audit
+            .recent(100)
+            .into_iter()
+            .filter(|e| e.action == "team.role.take")
+            .count();
+    assert_eq!(takes, 2, "each take audited where it ran to its end");
+}
+
+/// A live session started elsewhere (a terminal) in `cwd`, with the Mother
+/// Claude plugin active in it: its `SessionStart` hook arrived.
+async fn session_elsewhere(f: &Fixture, id: &str, cwd: &str) {
+    use mother_claude_lib::claude::model::{SessionStatus, SessionSummary, Surface};
+    mother_claude_lib::server::ws::upsert_session(
+        &f.st,
+        SessionSummary {
+            id: id.into(),
+            name: "terminal".into(),
+            cwd: cwd.into(),
+            surface: Surface::Terminal,
+            entrypoint: Some("cli".into()),
+            live: true,
+            status: SessionStatus::Idle,
+            last_activity_at: Some(mother_claude_lib::claude::registry::now_ms()),
+            ..Default::default()
+        },
+    )
+    .await;
+    let r = reqwest::Client::new()
+        .post(format!("{}/hooks/event", f.base))
+        .bearer_auth(&f.st.auth.hook_token)
+        .header("x-mc-pid", std::process::id().to_string())
+        .json(&json!({
+            "hook_event_name": "SessionStart", "session_id": id, "source": "startup"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+}
+
+/// A session started elsewhere takes a role (docs/TEAMS.md "A session takes
+/// a role"): it goes on as it runs, told that it holds the role with the
+/// whole charter through the relay; the tasks the role's earlier session
+/// still held go back to the board and come to it as tasks of its own. A
+/// role that is starting, or being given to another session, is not given
+/// away; *Release role* gives it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_started_elsewhere_takes_a_role() {
+    use mother_claude_lib::server::hooks;
+
+    let f = boot().await;
+    let desk = f.desktop();
+    let project = f.project();
+    let (s, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({ "project": project, "template": "research" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let take = |role: &str| format!("/teams/{team_id}/roles/{role}/take");
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    // The researcher's own session takes a task, then stops with it.
+    let (task, earlier) = task_for(
+        &f,
+        &team_id,
+        &lead,
+        "researcher",
+        "Read the support tickets",
+    )
+    .await;
+    wait_for("the earlier researcher between turns", || {
+        f.st.control.is_idle(&earlier) == Some(true)
+    })
+    .await;
+    let (s, _) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/roles/researcher/stop"),
+            &desk,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    wait_for("the earlier researcher stopped", || {
+        !f.st.control.controls(&earlier)
+    })
+    .await;
+    let task_url = format!("/teams/{team_id}/tasks/{task}");
+    let (_, held) = f.call("GET", &task_url, &desk, None).await;
+    assert_eq!(held["claimedBy"], earlier.as_str(), "{held}");
+
+    // A terminal session inside the project takes the role.
+    let terminal = "7e57ab1e-0000-4000-8000-00000000f001";
+    let inside = f.project.join("notes").to_string_lossy().into_owned();
+    session_elsewhere(&f, terminal, &inside).await;
+    let (s, view) = f
+        .call(
+            "POST",
+            &take("researcher"),
+            &desk,
+            Some(json!({ "sessionId": terminal })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    let role = view["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "researcher")
+        .cloned()
+        .unwrap();
+    assert_eq!(role["sessionId"], terminal, "{role}");
+    assert_eq!(role["foreign"], true, "{role}");
+    let slot = f.st.teams.get(&team_id).unwrap().slot("researcher");
+    assert!(slot.foreign);
+    assert_eq!(slot.previous, vec![earlier.clone()]);
+    assert!(!f.st.teams.runtime(&team_id, "researcher").starting);
+    // Never started or stopped by Mother Claude: no launch names it.
+    assert!(launches_of(&f, terminal).is_empty());
+    // It is told that it holds the role, with the charter, through the
+    // relay.
+    let relayed = hooks::queued(&f.st, terminal);
+    assert!(
+        relayed.first().is_some_and(|m| m.text.starts_with(
+            "[Mother Claude · role] You now hold this role in a team Mother Claude runs.\n\n# \
+             Team role: Researcher\n"
+        )),
+        "{relayed:?}"
+    );
+    // Nobody would finish what the earlier session held: back on the board…
+    let (_, released) = f.call("GET", &task_url, &desk, None).await;
+    assert_eq!(released["status"], "todo", "{released}");
+    assert!(released.get("claimedBy").is_none(), "{released}");
+    let last = released["history"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["action"], "released", "{released}");
+    assert_eq!(
+        last["detail"], "another session took the role",
+        "{released}"
+    );
+    // …and its own with the loop's next round, the whole packet relayed.
+    launcher::tick(&f.st).await;
+    let (_, mine) = f.call("GET", &task_url, &desk, None).await;
+    assert_eq!(mine["claimedBy"], terminal, "{mine}");
+    assert!(
+        hooks::queued(&f.st, terminal)
+            .iter()
+            .any(|m| m.text.contains(&format!(
+                "[Mother Claude · assignment] Task {task}: Read the support tickets"
+            ))),
+        "{:?}",
+        hooks::queued(&f.st, terminal)
+    );
+    assert!(launches_of(&f, terminal).is_empty());
+
+    // A role that is starting, or being given to another session, is not
+    // given away under it.
+    let second = "7e57ab1e-0000-4000-8000-00000000f002";
+    session_elsewhere(&f, second, &project).await;
+    f.st.teams
+        .with_runtime(&team_id, "synthesiser", |r| r.starting = true);
+    let (s, e) = f
+        .call(
+            "POST",
+            &take("synthesiser"),
+            &desk,
+            Some(json!({ "sessionId": second })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "role_taken", "{e}");
+    assert!(f.st.teams.binding(second).is_none());
+    assert!(
+        f.st.teams.runtime(&team_id, "synthesiser").starting,
+        "the claim is whose it was"
+    );
+    f.st.teams
+        .with_runtime(&team_id, "synthesiser", |r| r.starting = false);
+    // The role its own session runs, and a session that holds a role.
+    let (s, e) = f
+        .call(
+            "POST",
+            &take("researcher"),
+            &desk,
+            Some(json!({ "sessionId": second })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "role_taken", "{e}");
+    let (s, e) = f
+        .call(
+            "POST",
+            &take("synthesiser"),
+            &desk,
+            Some(json!({ "sessionId": terminal })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "session_has_role", "{e}");
+    // Free again, the role is taken by the second one.
+    let (s, view) = f
+        .call(
+            "POST",
+            &take("synthesiser"),
+            &desk,
+            Some(json!({ "sessionId": second })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    assert!(!f.st.teams.runtime(&team_id, "synthesiser").starting);
+    assert_eq!(
+        f.st.teams.binding(second).map(|b| b.role),
+        Some("synthesiser".to_string())
+    );
+
+    // Release role: its task returns to the board, the session goes on.
+    let (s, view) = f.call("DELETE", &take("researcher"), &desk, None).await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    assert!(f.st.teams.binding(terminal).is_none());
+    let (_, back) = f.call("GET", &task_url, &desk, None).await;
+    assert_eq!(back["status"], "todo", "{back}");
+    assert!(back.get("claimedBy").is_none(), "{back}");
+
+    let (s, _) = f
+        .call("POST", &format!("/teams/{team_id}/stop"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+}

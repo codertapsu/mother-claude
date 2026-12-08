@@ -7,7 +7,7 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { ApiService, describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { pathWithin } from '../../core/paths';
+import { SessionSummary } from '../../core/models';
 import { RealtimeService } from '../../core/realtime.service';
 import { sessionLink } from '../../core/session-links';
 import {
@@ -16,12 +16,14 @@ import {
   RoleView,
   STATUS_LABELS,
   TASK_STATUSES,
+  TakeCandidates,
   TaskStatus,
   TeamTask,
   TeamView,
   columns,
   roleComputer,
   roleStatusLine,
+  takeCandidates,
   upsertTask,
 } from '../../core/teams';
 import { ViewportService } from '../../core/viewport.service';
@@ -209,18 +211,30 @@ import { TaskSheetComponent } from './task-sheet.component';
                       <mc-icon name="play" [size]="13" />
                       {{ r.sessionId ? ('Resume' | t) : ('Start' | t) }}
                     </button>
-                    @if (foreignCandidates().length) {
+                    @if (takers().get(r.id); as c) {
                       <select
+                        #pick
                         class="take"
                         [attr.aria-label]="
                           'Give the {role} role to a running session' | t: { role: r.title }
                         "
-                        [ngModel]="''"
-                        (ngModelChange)="take(r, $event)"
+                        [disabled]="busy()"
+                        (change)="take(r, pick)"
                       >
-                        <option value="" disabled>{{ 'Take role…' | t }}</option>
-                        @for (s of foreignCandidates(); track s.id) {
-                          <option [value]="s.id">{{ s.name || s.id.slice(0, 8) }}</option>
+                        <option value="" disabled selected>{{ 'Take role…' | t }}</option>
+                        @if (c.elsewhere.length) {
+                          <optgroup [label]="'Started elsewhere' | t">
+                            @for (s of c.elsewhere; track s.id) {
+                              <option [value]="s.id">{{ sessionLabel(s) }}</option>
+                            }
+                          </optgroup>
+                        }
+                        @if (c.ours.length) {
+                          <optgroup [label]="'Run by Mother Claude' | t">
+                            @for (s of c.ours; track s.id) {
+                              <option [value]="s.id">{{ sessionLabel(s) }}</option>
+                            }
+                          </optgroup>
                         }
                       </select>
                     }
@@ -441,14 +455,18 @@ export class TeamComponent {
   protected readonly statuses = TASK_STATUSES;
 
   protected readonly byStatus = computed(() => columns(this.tasks()));
-  /** Live sessions Mother Claude does not run, in this team's project. */
-  protected readonly foreignCandidates = computed(() => {
+  /** Per role, the running sessions that can take it (roles nobody can take
+   * are left out). */
+  protected readonly takers = computed(() => {
+    const out = new Map<string, TakeCandidates>();
     const t = this.team();
-    if (!t) return [];
-    const taken = new Set(t.roles.map((r) => r.sessionId).filter(Boolean));
-    return this.realtime
-      .sessions()
-      .filter((s) => s.live && !s.owned && !taken.has(s.id) && pathWithin(s.cwd, t.project));
+    if (!t) return out;
+    const sessions = this.realtime.sessions();
+    for (const r of t.roles) {
+      const c = takeCandidates(t, r, sessions);
+      if (c.elsewhere.length || c.ours.length) out.set(r.id, c);
+    }
+    return out;
   });
 
   constructor() {
@@ -562,8 +580,32 @@ export class TeamComponent {
     void this.act(() => this.api.releaseTeamRole(this.id, r.id));
   }
 
-  protected take(r: RoleView, sessionId: string): void {
+  /** A session in the list of those that can take a role. */
+  protected sessionLabel(s: Pick<SessionSummary, 'id' | 'name'>): string {
+    return s.name || s.id.slice(0, 8);
+  }
+
+  /** Give a role to the session picked. One Mother Claude runs is restarted
+   * as the role's session, so the person is asked first. */
+  protected take(r: RoleView, pick: HTMLSelectElement): void {
+    const sessionId = pick.value;
+    // Back to its prompt: the role's card says who holds it.
+    pick.value = '';
     if (!sessionId) return;
+    const ours = this.takers()
+      .get(r.id)
+      ?.ours.find((s) => s.id === sessionId);
+    if (
+      ours &&
+      !confirm(
+        tr(
+          "Give the {role} role to {session}? Mother Claude restarts that session between turns as the role's session: the same conversation, with the role's model, permission mode and instructions. From then on the team starts and stops it.",
+          { role: r.title, session: this.sessionLabel(ours) },
+        ),
+      )
+    ) {
+      return;
+    }
     void this.act(() => this.api.takeTeamRole(this.id, r.id, sessionId));
   }
 

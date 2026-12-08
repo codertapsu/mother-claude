@@ -663,6 +663,22 @@ export class MockTeams {
       const s = this.host.sessions().find((x) => x.id === sid);
       if (!s || !s.live)
         return fail(409, 'session_not_live', 'Only a running session can take a role.');
+      // One Mother Claude runs is restarted between turns as the role's
+      // session; one started elsewhere goes on as it runs.
+      if (s.owned && r.worktree) {
+        return fail(
+          409,
+          'role_has_worktree',
+          `The ${r.title} role works in a worktree of its own, which Claude Code makes when the role's session starts: a session that runs already cannot take it. Start the role instead.`,
+        );
+      }
+      if (s.owned && s.status === 'working') {
+        return fail(
+          409,
+          'turn_running',
+          'Claude is working. Taking a role needs this session restarted, which would stop its turn: give it the role when the turn ends, or interrupt it first.',
+        );
+      }
       return json(
         this.update(team, (t) => {
           const v = t.roles.find((x) => x.id === id);
@@ -670,7 +686,8 @@ export class MockTeams {
             Object.assign(v, {
               state: s.status === 'working' ? 'running' : 'idle',
               sessionId: sid,
-              foreign: true,
+              foreign: !s.owned,
+              ...(s.owned ? { startedAt: Date.now() } : {}),
             });
         }),
       );

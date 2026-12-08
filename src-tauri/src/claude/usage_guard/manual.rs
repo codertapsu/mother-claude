@@ -297,6 +297,9 @@ async fn refusal(state: &AppState, s: &SessionSummary, f: &Facts) -> Option<Stri
                 .into(),
         );
     }
+    if state.control.switches.is_restarting(&s.id) {
+        return Some("It is restarting with other settings: pause it once it runs again.".into());
+    }
     if state.control.switches.is_underway(&s.id) {
         return Some("It is changing accounts: pause it once it runs again.".into());
     }

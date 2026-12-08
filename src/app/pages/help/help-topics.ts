@@ -3629,11 +3629,13 @@ const TOPICS: HelpTopicSource[] = [
         links: [{ label: 'See Hand a task to another computer', path: '/help/machines-task' }],
       },
       {
-        heading: 'A session started elsewhere as a role',
+        heading: 'Give a role to a session that runs already',
         steps: ['On a role that is not running, open **Take role…**.', 'Pick the session.'],
         points: [
-          'It needs the Mother Claude plugin (**Sessions started elsewhere**) and must run in the project. Mother Claude tells it about its tasks but never starts or stops it.',
-          '**Release role** gives the role back; its tasks return to the board.',
+          "**Started elsewhere** lists sessions from a terminal or an editor that work in the role's folder. One needs the Mother Claude plugin (**Sessions started elsewhere**). Mother Claude tells it about its tasks but never starts or stops it. **Release role** gives the role back; its tasks return to the board.",
+          "**Run by Mother Claude** lists the sessions Mother Claude runs in the role's folder itself. Confirm, and the session restarts between turns as the role's session: the same conversation, with the role's model, permission mode and instructions. From then on the team starts and stops it, like any role session.",
+          "A role that works in a worktree of its own takes only a session started elsewhere: Claude Code makes the worktree when the role's own session starts, so press **Start** on that role instead.",
+          "If the session can't take the role now (Claude is working in it, it is paused, capacity is used up), nothing is stopped and you see why. If it could not start as the role, it runs again as before.",
         ],
       },
       {

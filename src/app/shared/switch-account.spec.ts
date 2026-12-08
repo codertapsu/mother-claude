@@ -1,6 +1,7 @@
 import { ApiError, describeError } from '../core/api.service';
 import { SessionSummary } from '../core/models';
 import {
+  RESTARTING_TEXT,
   SWITCHING_TEXT,
   elsewhereText,
   isBridgeThread,
@@ -110,6 +111,13 @@ describe('switch account helpers', () => {
     // Everything else the session is asked while it switches.
     expect(describeError(new ApiError('', 409, 'http', 'switching_account')).text).toBe(
       SWITCHING_TEXT,
+    );
+    // And while it starts again with other settings.
+    const restarting = describeError(new ApiError('', 409, 'http', 'session_restarting'));
+    expect(restarting.text).toBe(RESTARTING_TEXT);
+    expect(restarting.retry).toBe(true);
+    expect(switchErrorText(new ApiError('', 409, 'http', 'session_restarting'))).toBe(
+      RESTARTING_TEXT,
     );
     expect(switchedText('Work', false)).toBe('Now on Work.');
     expect(switchedText('Work', true)).toBe('Now on Work: the conversation moved to its folder.');

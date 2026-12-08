@@ -876,11 +876,13 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         links: [{ label: 'Xem “Giao tác vụ cho máy tính khác”', path: '/help/machines-task' }],
       },
       {
-        heading: 'Dùng phiên bắt đầu ở nơi khác làm một vai trò',
+        heading: 'Giao vai trò cho một phiên đang chạy sẵn',
         steps: ['Trên một vai trò đang không chạy, mở **Giao cho phiên…**.', 'Chọn phiên.'],
         points: [
-          'Việc này cần plugin Mother Claude (**Phiên bắt đầu ở nơi khác**), và phiên phải chạy trong dự án. Mother Claude báo cho phiên về các tác vụ của nó nhưng không bao giờ khởi chạy hay dừng nó.',
-          '**Nhả vai trò** để trả lại vai trò; các tác vụ của nó quay về bảng.',
+          '**Bắt đầu ở nơi khác** liệt kê các phiên mở từ terminal hoặc trình soạn thảo đang làm việc trong thư mục của vai trò. Phiên đó cần plugin Mother Claude (**Phiên bắt đầu ở nơi khác**). Mother Claude báo cho phiên về các tác vụ của nó nhưng không bao giờ khởi chạy hay dừng nó. **Nhả vai trò** để trả lại vai trò; các tác vụ của nó quay về bảng.',
+          '**Do Mother Claude chạy** liệt kê các phiên do Mother Claude chạy ngay trong chính thư mục của vai trò. Sau khi bạn xác nhận, phiên được khởi động lại giữa hai lượt để thành phiên của vai trò: vẫn cuộc trò chuyện đó, với mô hình, chế độ quyền và chỉ dẫn của vai trò. Từ đó trở đi, nhóm bắt đầu và dừng phiên này như mọi phiên vai trò khác.',
+          'Vai trò làm việc trong worktree riêng chỉ nhận phiên bắt đầu ở nơi khác: Claude Code tạo worktree khi phiên của chính vai trò bắt đầu, nên hãy nhấn **Bắt đầu** trên vai trò đó.',
+          'Nếu lúc này phiên chưa thể nhận vai trò (Claude đang làm việc trong phiên, phiên đang tạm dừng, đã hết công suất), không có gì bị dừng và bạn sẽ thấy lý do. Nếu phiên không khởi động được với vai trò, nó chạy lại như trước.',
         ],
       },
       {

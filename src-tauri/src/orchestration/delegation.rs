@@ -625,6 +625,9 @@ pub struct Sent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NotNow {
     NotRunning,
+    /// Its session starts, or is given to a session that runs (`take`),
+    /// right now.
+    Starting,
     Paused,
     /// The computer it runs on did not answer the last time.
     Unreachable,
@@ -859,7 +862,7 @@ fn not_backed(state: &AppState, team: &Team, role: &RoleDef) -> Option<String> {
 }
 
 /// Hand `text` to the running session of `role`, unless a pause holds it
-/// (or the computer it runs on does not answer).
+/// (or the computer it runs on does not answer) or it is starting.
 async fn reach(
     state: &AppState,
     team: &Team,
@@ -867,6 +870,13 @@ async fn reach(
     text: &str,
     carry: Carry<'_>,
 ) -> Result<(), NotNow> {
+    // Nothing reaches a role while its session starts: one whose Claude
+    // Code ends before it takes its first message would read nothing written
+    // to it meanwhile. Its first message, or the loop once it runs, takes
+    // what waits.
+    if state.teams.runtime(&team.id, &role.id).starting {
+        return Err(NotNow::Starting);
+    }
     let slot = team.slot(&role.id);
     if !super::teams::liveness(state, &slot).await.0 {
         return Err(NotNow::NotRunning);
@@ -1047,6 +1057,7 @@ pub async fn message(
                         "its session is not running: it reads this with its next start (a task \
                          for it, or the lead's team_request_role, starts it)"
                     }
+                    NotNow::Starting => "its session is starting: it reads this as soon as it runs",
                     NotNow::Paused => "its session is paused: it reads this when it goes on",
                     NotNow::Unreachable => {
                         "the computer it runs on can't be reached right now: Mother Claude \
@@ -1093,7 +1104,9 @@ pub async fn flush_waiting(state: &AppState, team: &Team) {
             continue;
         };
         let slot = team.slot(&id);
-        if !super::teams::liveness(state, &slot).await.0 {
+        if state.teams.runtime(&team.id, &id).starting
+            || !super::teams::liveness(state, &slot).await.0
+        {
             continue;
         }
         let mut claim = state.teams.threads.claim(&team.id, &id);

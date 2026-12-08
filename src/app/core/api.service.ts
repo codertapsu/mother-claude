@@ -1588,7 +1588,8 @@ export class ApiService {
     return this.post<TeamView>(`/teams/${enc(id)}/roles/${enc(role)}/stop`, {});
   }
 
-  /** A foreign live session takes the role. */
+  /** A running session takes the role: one started elsewhere goes on as it
+   * runs; one Mother Claude runs is restarted as the role's session. */
   takeTeamRole(id: string, role: string, sessionId: string): Promise<TeamView> {
     return this.post<TeamView>(`/teams/${enc(id)}/roles/${enc(role)}/take`, { sessionId });
   }
@@ -2362,6 +2363,11 @@ export function describeError(e: unknown): DescribedError {
   if (e.status === 409 && code === 'switching_account') {
     // Its account changes right now (docs/ACCOUNTS.md §15.1).
     return { text: tr('Switching accounts — try again in a moment.'), retry: true };
+  }
+  if (e.status === 409 && code === 'session_restarting') {
+    // It starts again with other settings right now (a role taken, Bypass
+    // permissions made available).
+    return { text: tr('Restarting with other settings — try again in a moment.'), retry: true };
   }
   if ((e.status === 409 || e.status === 410) && code === 'already_decided') {
     return { text: e.message || tr('Already answered elsewhere.'), alreadyDecided: true };

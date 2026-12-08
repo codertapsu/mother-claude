@@ -747,6 +747,14 @@ def run_turn(msg):
         # Ends after reading the message, before it starts on it.
         print("crashed before the first turn", file=sys.stderr, flush=True)
         sys.exit(1)
+    if not STATE["started"] and MODEL == "fake-slow-start":
+        # Starts slowly: no turn begins (no system/init) until the test lets
+        # it, with a file beside the log, or twenty seconds have passed.
+        log({"slowStart": "waiting"})
+        gate = os.path.join(os.getcwd(), "fake-slow-start.go")
+        deadline = time.time() + 20
+        while not os.path.exists(gate) and time.time() < deadline:
+            pump(time.time() + 0.05)
     if not STATE["started"]:
         STATE["started"] = True
         sys_msg("init", cwd=os.getcwd(), model=MODEL,

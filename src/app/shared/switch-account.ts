@@ -108,6 +108,10 @@ export function switchedText(name: string, moved: boolean): string {
  * (`tr(SWITCHING_TEXT)`). */
 export const SWITCHING_TEXT = 'Switching accounts — try again in a moment.';
 
+/** What it answers while it starts again with other settings (`409
+ * session_restarting`: a role taken, Bypass permissions made available). */
+export const RESTARTING_TEXT = 'Restarting with other settings — try again in a moment.';
+
 /** A refusal of a switch, in words. */
 export function switchErrorText(e: unknown, accountName?: string): string {
   if (e instanceof ApiError) {
@@ -129,6 +133,8 @@ export function switchErrorText(e: unknown, accountName?: string): string {
         return tr("The switch has started already: it can't be cancelled now.");
       case 'switching_account':
         return tr(SWITCHING_TEXT);
+      case 'session_restarting':
+        return tr(RESTARTING_TEXT);
       case 'already_exists':
         return tr(
           '{name} already has a copy of this conversation: continue that copy there instead.',
