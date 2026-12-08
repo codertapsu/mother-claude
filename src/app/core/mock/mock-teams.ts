@@ -1,14 +1,19 @@
 // Dev-only: teams of sessions (docs/TEAMS.md) for `?mock=1` — the built-in
 // templates and the user's own, a demo team on "storefront" with its roles
 // in every state (running, idle, waiting for capacity with the reasons, not
-// started), a board in every column and a thread, and every
+// started), a board in every column with two goals (one whose plan waits
+// for you), tasks that wait for others, a proposal, a question for you and
+// a result with concerns and evidence, a ruling and a thread, and every
 // `/api/team-templates*` and `/api/teams*` route with the server's refusals
 // and `teams` frames. Never bundled in production builds.
 
 import { ProjectInfo, SessionSummary } from '../models';
 import {
+  Decision,
+  GoalStatus,
   ObservedEvent,
   DANGEROUS_MODES,
+  MAX_DEPENDS,
   MessageLater,
   MessageSent,
   RoleDef,
@@ -17,8 +22,11 @@ import {
   THREAD_ALL,
   THREAD_KEPT,
   THREAD_USER,
+  Ruling,
   TaskPatch,
   TaskStatus,
+  TaskWait,
+  TeamGoal,
   TeamMessage,
   TeamTask,
   TeamTemplate,
@@ -27,6 +35,8 @@ import {
   TemplateEntry,
   TemplateIssue,
   TASK_STATUSES,
+  goalEnded,
+  goalsInOrder,
 } from '../teams';
 
 const M = 60_000;
@@ -397,6 +407,24 @@ export function validateTemplate(t: Partial<TeamTemplate>): TemplateIssue[] {
     if (!r.id || !id.test(r.id)) out.push({ path: `roles[${i}].id`, message: 'Not a role id.' });
     if (!r.title?.trim())
       out.push({ path: `roles[${i}].title`, message: 'Give the role a title.' });
+    // A kind (the server's words): an id, never the lead's, never a role's id.
+    const kind = typeof r.kind === 'string' ? r.kind.trim() : '';
+    if (kind && r.lead) {
+      out.push({
+        path: `roles[${i}].kind`,
+        message: 'The lead is the only one of its kind: `kind` is for the other roles.',
+      });
+    } else if (kind && !id.test(kind)) {
+      out.push({
+        path: `roles[${i}].kind`,
+        message: 'Use lower case letters, digits and - (at most 32).',
+      });
+    } else if (kind && roles.some((x) => x.id === kind)) {
+      out.push({
+        path: `roles[${i}].kind`,
+        message: `"${kind}" is a role's id: give the kind another name.`,
+      });
+    }
     (r.paths ?? []).forEach((p, j) => {
       if (p.startsWith('/') || p.startsWith('~') || p.split(/[\\/]/).includes('..')) {
         out.push({
@@ -439,6 +467,9 @@ export class MockTeams {
   private readonly tasks = new Map<string, TeamTask[]>();
   /** Each team's thread, oldest first. */
   private readonly threads = new Map<string, TeamMessage[]>();
+  /** Each team's goals, and the rulings on its board (oldest first). */
+  private readonly goals = new Map<string, TeamGoal[]>();
+  private readonly decisions = new Map<string, Decision[]>();
   private readonly events: ObservedEvent[] = [];
   private nextTask = new Map<string, number>();
   /** Project folders made here (`POST /teams/projects`). */
@@ -450,7 +481,7 @@ export class MockTeams {
   }
 
   /** The answer to a request this mock takes, or null. */
-  route(path: string, method: string, body: unknown): Response | null {
+  route(path: string, method: string, body: unknown, q?: URLSearchParams): Response | null {
     const b = (body && typeof body === 'object' ? body : {}) as Body;
     if (path === '/team-templates' && method === 'GET') {
       return json({ templates: [...builtins(), ...this.user.values()] });
@@ -530,6 +561,31 @@ export class MockTeams {
       if (!task) return fail(404, 'task_not_found', `No task ${km[1]} on this board.`);
       if (method === 'GET') return json(task);
       if (method === 'PATCH') return this.patchTask(team, task, b as TaskPatch);
+    }
+    if (rest === 'goals' && method === 'GET') {
+      return json({ goals: goalsInOrder(this.goals.get(team.id) ?? []) });
+    }
+    if (rest === 'goals' && method === 'POST') return this.createGoal(team, b);
+    const gm = /^goals\/(\d+)(?:\/(send-back))?$/.exec(rest);
+    if (gm) {
+      const goal = (this.goals.get(team.id) ?? []).find((g) => g.id === Number(gm[1]));
+      if (!goal) return fail(404, 'goal_not_found', `No goal ${gm[1]} on this board.`);
+      if (gm[2] && method === 'POST') return this.sendBack(team, goal, b);
+      if (!gm[2] && method === 'GET') return json(goal);
+      if (!gm[2] && method === 'PATCH') return this.patchGoal(team, goal, b);
+    }
+    if (rest === 'decisions' && method === 'GET') {
+      const goal = Number(q?.get('goal') ?? NaN);
+      const task = Number(q?.get('task') ?? NaN);
+      const tasks = this.tasks.get(team.id) ?? [];
+      const ofGoal = (d: Decision) =>
+        d.goal === goal ||
+        (d.task !== undefined && tasks.find((t) => t.id === d.task)?.goalId === goal);
+      return json({
+        decisions: (this.decisions.get(team.id) ?? []).filter(
+          (d) => (Number.isNaN(goal) || ofGoal(d)) && (Number.isNaN(task) || d.task === task),
+        ),
+      });
     }
     return null;
   }
@@ -684,6 +740,7 @@ export class MockTeams {
       integration: template.integration ?? {},
       idleStopMinutes: template.idleStopMinutes ?? 30,
       reviews: template.integration?.review ?? true,
+      approvals: (b['approvals'] as TeamView['approvals']) ?? template.approvals ?? {},
       roles: roles.map((r) => {
         const view = this.roleView(label, r, r.autostart ? 'starting' : 'notStarted');
         const own = overrides[r.id]?.account;
@@ -718,6 +775,13 @@ export class MockTeams {
     };
     this.teams.set(team.id, team);
     this.tasks.set(team.id, []);
+    // The brief is the board's first goal: the lead plans it.
+    const brief = typeof b['brief'] === 'string' ? b['brief'].trim() : '';
+    this.goals.set(
+      team.id,
+      brief ? [this.newGoal(1, brief.split('\n')[0].slice(0, 120), brief, 'planning', now)] : [],
+    );
+    if (brief) team.briefGoal = 1;
     this.host.broadcast({ t: 'teams', team });
     // The lead comes up a moment later.
     setTimeout(() => {
@@ -895,10 +959,21 @@ export class MockTeams {
   private createTask(team: TeamView, b: Body): Response {
     const title = typeof b['title'] === 'string' ? b['title'].trim() : '';
     if (!title) return fail(422, 'invalid_task', 'A task needs a title.');
-    const role = typeof b['role'] === 'string' ? b['role'] : undefined;
+    const role = typeof b['role'] === 'string' && b['role'] ? b['role'] : undefined;
+    const kind = typeof b['kind'] === 'string' && b['kind'] ? b['kind'] : undefined;
     if (role && !team.roles.some((r) => r.id === role)) {
       return fail(422, 'invalid_task', `No role "${role}" in this team.`);
     }
+    if (role && kind) {
+      return fail(422, 'invalid_task', 'A task is for a role or for a kind, not both.');
+    }
+    if (kind && !team.roles.some((r) => r.kind === kind)) {
+      return fail(422, 'invalid_task', `No role of the kind "${kind}" in this team.`);
+    }
+    const goalId = typeof b['goalId'] === 'number' && b['goalId'] > 0 ? b['goalId'] : undefined;
+    const deps = Array.isArray(b['dependsOn']) ? (b['dependsOn'] as number[]) : [];
+    const problem = this.goalProblem(team, goalId) ?? this.depsProblem(team, deps);
+    if (problem) return fail(422, 'invalid_task', problem);
     const now = Date.now();
     const id = this.nextTask.get(team.id) ?? 1;
     this.nextTask.set(team.id, id + 1);
@@ -908,6 +983,9 @@ export class MockTeams {
       goal: typeof b['goal'] === 'string' ? b['goal'] : '',
       acceptance: (b['acceptance'] as string[] | undefined) ?? [],
       role,
+      ...(kind ? { kind } : {}),
+      ...(goalId !== undefined ? { goalId } : {}),
+      ...(deps.length ? { dependsOn: [...deps] } : {}),
       class: typeof b['class'] === 'string' ? b['class'] : undefined,
       priority: typeof b['priority'] === 'number' ? b['priority'] : 2,
       status: 'todo',
@@ -918,9 +996,15 @@ export class MockTeams {
       updatedAt: now,
       createdBy: this.host.desktop ? 'user (desktop)' : 'user (phone)',
       history: [
-        { at: now, by: 'user', action: 'created', detail: role ? `for ${role}` : undefined },
+        {
+          at: now,
+          by: 'user',
+          action: 'created',
+          detail: role ? `for ${role}` : kind ? `for any ${kind}` : undefined,
+        },
       ],
     };
+    this.setWait(team, task, now);
     this.tasks.set(team.id, [task, ...(this.tasks.get(team.id) ?? [])]);
     this.host.broadcast({ t: 'teams', teamId: team.id, task });
     this.update(team, () => undefined);
@@ -930,38 +1014,98 @@ export class MockTeams {
   private patchTask(team: TeamView, task: TeamTask, p: TaskPatch): Response {
     const now = Date.now();
     const next: TeamTask = structuredClone(task);
-    const by = this.host.desktop ? 'user (desktop)' : 'user (phone)';
+    const by = this.by();
     const log = (action: string, detail?: string) =>
       (next.history = [...(next.history ?? []), { at: now, by, action, detail }]);
+    const held = () => next.status === 'claimed' || next.status === 'in_progress';
+    // Everything that may refuse the change is asked before anything changes.
     if (p.status && !(TASK_STATUSES as readonly string[]).includes(p.status)) {
       return fail(422, 'invalid_task', `"${p.status}" is not a status.`);
     }
+    if (p.priority !== undefined && (p.priority < 0 || p.priority > 3)) {
+      return fail(422, 'invalid_task', 'Priority is 0 to 3.');
+    }
+    if (p.kind && !team.roles.some((r) => r.kind === p.kind)) {
+      return fail(422, 'invalid_task', `No role of the kind "${p.kind}" in this team.`);
+    }
+    const goalId = p.goalId === 0 ? undefined : p.goalId;
+    const problem =
+      (p.goalId !== undefined ? this.goalProblem(team, goalId) : undefined) ??
+      (p.dependsOn ? this.depsProblem(team, p.dependsOn, next.id) : undefined) ??
+      (p.ruling && !fullRuling(p.ruling)
+        ? 'A ruling says what was decided (decided), why (why) and what it costs if it is wrong (costIfWrong).'
+        : undefined);
+    if (problem) return fail(422, 'invalid_task', problem);
+    if (p.blocked === '' && (next.wait?.kind === 'goal' || next.wait?.kind === 'deps')) {
+      return fail(409, 'task_conflict', stillWaits(next.id, next.wait));
+    }
+    // The status it has already is no change (the server's `filter`).
+    if (
+      p.status === 'cancelled' &&
+      p.status !== next.status &&
+      ['done', 'failed'].includes(next.status)
+    ) {
+      return fail(
+        409,
+        'task_conflict',
+        `Task ${next.id} cannot go from ${next.status} to cancelled.`,
+      );
+    }
     if (p.priority !== undefined) {
-      if (p.priority < 0 || p.priority > 3) return fail(422, 'invalid_task', 'Priority is 0 to 3.');
       log('priority', `P${next.priority} → P${p.priority}`);
       next.priority = p.priority;
     }
     if (p.role && p.role !== next.role) {
       next.role = p.role;
-      if (next.status === 'claimed' || next.status === 'in_progress') {
+      // A role of another kind takes the kind's task for itself alone.
+      if (next.kind && team.roles.find((r) => r.id === p.role)?.kind !== next.kind) {
+        next.kind = undefined;
+      }
+      if (held()) {
         next.status = 'todo';
         next.claimedBy = undefined;
       }
       log('role', p.role);
     }
+    if (p.kind) {
+      // Back to the kind: whoever held it lets go.
+      next.kind = p.kind;
+      next.role = undefined;
+      if (held()) {
+        next.status = 'todo';
+        next.claimedBy = undefined;
+      }
+      log('kind', p.kind);
+    }
+    if (p.goalId !== undefined && goalId !== next.goalId) {
+      next.goalId = goalId;
+      log('goal', goalId === undefined ? 'none' : `goal ${goalId}`);
+    }
+    if (p.dependsOn) {
+      next.dependsOn = p.dependsOn.length ? [...p.dependsOn] : undefined;
+      log('depends on', p.dependsOn.length ? p.dependsOn.join(', ') : 'nothing');
+    }
     if (p.blocked !== undefined) {
-      next.blocked = p.blocked || undefined;
-      log(p.blocked ? 'blocked' : 'unblocked', p.blocked || undefined);
+      const was = next.wait?.kind;
+      if (p.blocked) {
+        next.blocked = p.blocked;
+        log('blocked', p.blocked);
+      } else if (was === 'proposal') {
+        next.wait = undefined;
+        next.blocked = undefined;
+        log('accepted');
+      } else {
+        if (was === 'need') next.wait = undefined;
+        next.blocked = undefined;
+        log('unblocked');
+      }
     }
     if (p.note) next.progress = [...(next.progress ?? []), { at: now, by, text: p.note }];
     if (p.status && p.status !== next.status) {
-      const ended = ['done', 'failed', 'cancelled'].includes(next.status);
-      if (p.status === 'cancelled' && ended) {
-        return fail(
-          409,
-          'task_conflict',
-          `Task ${next.id} cannot go from ${next.status} to cancelled.`,
-        );
+      if (next.wait?.kind === 'proposal' && ['failed', 'cancelled'].includes(p.status)) {
+        next.wait = undefined;
+        next.blocked = undefined;
+        log('declined');
       }
       log('status', `${next.status} → ${p.status}`);
       next.status = p.status;
@@ -971,15 +1115,298 @@ export class MockTeams {
         if (p.escalate) next.escalations += 1;
       } else if (['done', 'failed', 'cancelled'].includes(p.status)) {
         next.endedAt = now;
+        next.claimedBy = undefined;
       }
     }
+    if (p.ruling)
+      this.rule(team, p.ruling, now, (line) => log('ruling', line), next.id, next.goalId);
     next.updatedAt = now;
+    this.setWait(team, next, now);
     this.tasks.set(
       team.id,
       (this.tasks.get(team.id) ?? []).map((t) => (t.id === next.id ? next : t)),
     );
     this.host.broadcast({ t: 'teams', teamId: team.id, task: next });
+    // A task done, ended or opened again may let others start, or stop them.
+    this.settle(team, now);
     this.update(team, () => undefined);
+    return json(next);
+  }
+
+  // ───────────────────────────────────────────────────────────── goals
+
+  /** Who a change of the dashboard's is by, as the board writes it. */
+  private by(): string {
+    return this.host.desktop ? 'user (desktop)' : 'user (phone)';
+  }
+
+  private goal(team: TeamView, id: number): TeamGoal | undefined {
+    return (this.goals.get(team.id) ?? []).find((g) => g.id === id);
+  }
+
+  /** Why a task may not be for goal `id` (none: no goal), else undefined. */
+  private goalProblem(team: TeamView, id: number | undefined): string | undefined {
+    if (id === undefined) return undefined;
+    const g = this.goal(team, id);
+    if (!g) return `No goal ${id} on this board.`;
+    if (goalEnded(g)) return `Goal ${id} is ${g.status}: a task is for an open goal.`;
+    return undefined;
+  }
+
+  /** Why task `self` may not build on `deps`, else undefined. */
+  private depsProblem(team: TeamView, deps: number[], self?: number): string | undefined {
+    const tasks = this.tasks.get(team.id) ?? [];
+    if (deps.length > MAX_DEPENDS) return `A task builds on at most ${MAX_DEPENDS} others.`;
+    for (const d of deps) {
+      if (d === self) return 'A task cannot build on itself.';
+      if (!tasks.some((t) => t.id === d)) return `No task ${d} on this board.`;
+    }
+    if (self === undefined) return undefined;
+    // Nothing it builds on may build on it, however far down.
+    const seen = new Set<number>();
+    const reaches = (id: number): boolean => {
+      if (id === self) return true;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return (tasks.find((t) => t.id === id)?.dependsOn ?? []).some(reaches);
+    };
+    return deps.some(reaches) ? `Task ${self} would end up waiting for itself.` : undefined;
+  }
+
+  /** The wait task `t` should have, as the server settles it. */
+  private wantedWait(team: TeamView, t: TeamTask): TaskWait | undefined {
+    const ended = (s: TaskStatus) => ['done', 'failed', 'cancelled'].includes(s);
+    if (t.wait?.kind === 'need') return t.blocked && !ended(t.status) ? t.wait : undefined;
+    if (t.status !== 'todo') return undefined;
+    if (t.wait?.kind === 'proposal') return t.wait;
+    const g = t.goalId !== undefined ? this.goal(team, t.goalId) : undefined;
+    if (g?.status === 'planning') return { kind: 'goal', on: [g.id] };
+    const tasks = this.tasks.get(team.id) ?? [];
+    const on: number[] = [];
+    const over: number[] = [];
+    for (const d of t.dependsOn ?? []) {
+      const s = tasks.find((x) => x.id === d)?.status;
+      if (!s || s === 'done') continue;
+      on.push(d);
+      if (ended(s)) over.push(d);
+    }
+    return on.length ? { kind: 'deps', on, ...(over.length ? { ended: over } : {}) } : undefined;
+  }
+
+  /** Give `t` the wait it should have, its blocked text with it (a text
+   * somebody wrote stays). Whether anything changed. */
+  private setWait(team: TeamView, t: TeamTask, now: number): boolean {
+    const want = this.wantedWait(team, t);
+    if (JSON.stringify(t.wait ?? null) === JSON.stringify(want ?? null)) return false;
+    if (t.wait && t.wait.kind !== 'need' && t.blocked === waitText(t.wait)) t.blocked = undefined;
+    t.wait = want;
+    if (want && want.kind !== 'need' && !t.blocked) t.blocked = waitText(want);
+    t.history = [
+      ...(t.history ?? []),
+      { at: now, by: 'Mother Claude', action: want ? 'waits' : 'may start', detail: t.blocked },
+    ];
+    t.updatedAt = now;
+    return true;
+  }
+
+  /** Settle every task's wait, publishing the ones that changed. */
+  private settle(team: TeamView, now: number): void {
+    const tasks = (this.tasks.get(team.id) ?? []).map((t) => structuredClone(t));
+    const changed = tasks.filter((t) => this.setWait(team, t, now));
+    if (!changed.length) return;
+    this.tasks.set(team.id, tasks);
+    for (const task of changed) this.host.broadcast({ t: 'teams', teamId: team.id, task });
+  }
+
+  /** Record a ruling on the board; `log` writes it into the history. */
+  private rule(
+    team: TeamView,
+    r: Ruling,
+    now: number,
+    log: (line: string) => void,
+    task?: number,
+    goal?: number,
+  ): void {
+    const d: Decision = {
+      at: now,
+      by: this.by(),
+      ...(task !== undefined ? { task } : {}),
+      ...(goal !== undefined ? { goal } : {}),
+      decided: r.decided.trim(),
+      why: r.why.trim(),
+      costIfWrong: r.costIfWrong.trim(),
+    };
+    this.decisions.set(team.id, [...(this.decisions.get(team.id) ?? []), d].slice(-200));
+    log(`${d.decided} (why: ${d.why}; if it is wrong: ${d.costIfWrong})`);
+  }
+
+  private newGoal(
+    id: number,
+    title: string,
+    brief: string,
+    status: GoalStatus,
+    now: number,
+  ): TeamGoal {
+    return {
+      id,
+      title,
+      ...(brief ? { brief } : {}),
+      status,
+      ...(status === 'active' ? { base: '9fceb02d0ae598e95dc970b74767f19372d61af8' } : {}),
+      createdBy: this.by(),
+      createdAt: now,
+      updatedAt: now,
+      history: [{ at: now, by: this.by(), action: 'created' }],
+    };
+  }
+
+  private createGoal(team: TeamView, b: Body): Response {
+    const title = typeof b['title'] === 'string' ? b['title'].trim() : '';
+    if (!title) return fail(422, 'invalid_goal', 'A goal needs a title.');
+    if (b['status'] !== undefined && !['planning', 'active'].includes(b['status'] as string)) {
+      return fail(422, 'invalid_goal', 'A new goal is planning or active.');
+    }
+    const goals = this.goals.get(team.id) ?? [];
+    const brief = typeof b['brief'] === 'string' ? b['brief'].trim() : '';
+    const now = Date.now();
+    const id = Math.max(0, ...goals.map((g) => g.id)) + 1;
+    const goal = this.newGoal(
+      id,
+      title,
+      brief,
+      b['status'] === 'active' ? 'active' : 'planning',
+      now,
+    );
+    if (typeof b['planRef'] === 'string' && b['planRef'].trim()) goal.planRef = b['planRef'].trim();
+    this.goals.set(team.id, [...goals, goal]);
+    this.host.broadcast({ t: 'teams', teamId: team.id, goal });
+    return json(goal, 201);
+  }
+
+  private saveGoal(team: TeamView, goal: TeamGoal): void {
+    this.goals.set(
+      team.id,
+      (this.goals.get(team.id) ?? []).map((g) => (g.id === goal.id ? goal : g)),
+    );
+    this.host.broadcast({ t: 'teams', teamId: team.id, goal });
+  }
+
+  private patchGoal(team: TeamView, goal: TeamGoal, b: Body): Response {
+    const now = Date.now();
+    const by = this.by();
+    const next: TeamGoal = structuredClone(goal);
+    const log = (action: string, detail?: string) => {
+      next.history = [...(next.history ?? []), { at: now, by, action, detail }];
+      next.updatedAt = now;
+    };
+    const to = b['status'] as GoalStatus | undefined;
+    if (to !== undefined && !['planning', 'active', 'done', 'cancelled'].includes(to)) {
+      return fail(422, 'invalid_goal', `"${String(to)}" is not a goal's status.`);
+    }
+    const title = typeof b['title'] === 'string' ? b['title'].trim() : undefined;
+    if (title === '') return fail(422, 'invalid_goal', 'A goal needs a title.');
+    const ruling = b['ruling'] as Ruling | undefined;
+    if (ruling && !fullRuling(ruling)) {
+      return fail(
+        422,
+        'invalid_goal',
+        'A ruling says what was decided (decided), why (why) and what it costs if it is wrong (costIfWrong).',
+      );
+    }
+    const report = typeof b['report'] === 'string' ? b['report'].trim() : undefined;
+    const tasks = this.tasks.get(team.id) ?? [];
+    const open = tasks.filter(
+      (t) => t.goalId === goal.id && !['done', 'failed', 'cancelled'].includes(t.status),
+    );
+    if (to && to !== goal.status) {
+      if (goalEnded(goal) && (to === 'done' || to === 'cancelled')) {
+        return fail(
+          409,
+          'goal_conflict',
+          `Goal ${goal.id} is ${goal.status}: open it again first (status planning or active).`,
+        );
+      }
+      if (to === 'done' && open.length) {
+        return fail(
+          409,
+          'goal_conflict',
+          `Goal ${goal.id} has tasks that have not ended (${open.map((t) => t.id).join(', ')}): finish or cancel them first.`,
+        );
+      }
+      if (to === 'done' && !(report ?? next.report)) {
+        return fail(
+          422,
+          'invalid_goal',
+          'A goal is done with its report: say what came of it (report).',
+        );
+      }
+    }
+    if (title && title !== next.title) {
+      next.title = title;
+      log('edited');
+    }
+    if (typeof b['brief'] === 'string' && b['brief'].trim() !== (next.brief ?? '')) {
+      next.brief = b['brief'].trim() || undefined;
+      log('edited');
+    }
+    if (typeof b['planRef'] === 'string' && b['planRef'].trim() !== (next.planRef ?? '')) {
+      next.planRef = b['planRef'].trim() || undefined;
+      log('edited');
+    }
+    if (report !== undefined && report !== (next.report ?? '')) {
+      next.report = report || undefined;
+      log('report');
+    }
+    if (to && to !== goal.status) {
+      log('status', `${goal.status} → ${to}`);
+      next.status = to;
+      next.endedAt = to === 'done' || to === 'cancelled' ? now : undefined;
+      if (to !== 'planning') next.askedAt = undefined;
+      if (to === 'active' && !next.base) next.base = '9fceb02d0ae598e95dc970b74767f19372d61af8';
+      if (to === 'cancelled') {
+        const cancelled = tasks.map((t) => {
+          if (!open.includes(t)) return t;
+          const c: TeamTask = structuredClone(t);
+          c.history = [
+            ...(c.history ?? []),
+            {
+              at: now,
+              by,
+              action: 'status',
+              detail: `${c.status} → cancelled (goal ${goal.id} was cancelled)`,
+            },
+          ];
+          Object.assign(c, { status: 'cancelled', endedAt: now, claimedBy: undefined });
+          this.host.broadcast({ t: 'teams', teamId: team.id, task: c });
+          return c;
+        });
+        this.tasks.set(team.id, cancelled);
+      }
+    }
+    if (ruling) this.rule(team, ruling, now, (line) => log('ruling', line), undefined, goal.id);
+    this.saveGoal(team, next);
+    // Its plan approved: the tasks that waited for it may start.
+    this.settle(team, now);
+    this.update(team, () => undefined);
+    return json(next);
+  }
+
+  /** The plan the lead asked you to approve goes back to it with a note. */
+  private sendBack(team: TeamView, goal: TeamGoal, b: Body): Response {
+    const note = typeof b['note'] === 'string' ? b['note'].trim() : '';
+    if (goal.status !== 'planning' || !goal.askedAt) {
+      return fail(409, 'goal_conflict', `No plan of goal ${goal.id} waits for your approval.`);
+    }
+    if (!note) return fail(422, 'invalid_goal', 'Say what to change in the plan (note).');
+    const now = Date.now();
+    const next: TeamGoal = structuredClone(goal);
+    next.askedAt = undefined;
+    next.history = [
+      ...(next.history ?? []),
+      { at: now, by: this.by(), action: 'sent back', detail: note },
+    ];
+    next.updatedAt = now;
+    this.saveGoal(team, next);
     return json(next);
   }
 
@@ -1116,10 +1543,58 @@ export class MockTeams {
       integration: sd.integration ?? {},
       idleStopMinutes: 30,
       reviews: true,
+      approvals: { plan: 'user' },
       roles,
       counts: {},
       brief: 'Add sign-in with a password and a remember-me option.',
+      briefGoal: 1,
     };
+    const lead = 'lead (lead)';
+    this.goals.set(team.id, [
+      {
+        id: 1,
+        title: 'Sign-in with a password',
+        brief: 'Add sign-in with a password and a remember-me option.',
+        status: 'active',
+        planRef: 'docs/plans/sign-in.md',
+        base: '9fceb02d0ae598e95dc970b74767f19372d61af8',
+        createdBy: 'user (desktop)',
+        createdAt: now - 45 * M,
+        updatedAt: now - 38 * M,
+        history: [
+          { at: now - 45 * M, by: 'user (desktop)', action: 'created' },
+          { at: now - 40 * M, by: lead, action: 'asked' },
+          { at: now - 38 * M, by: 'user (desktop)', action: 'status', detail: 'planning → active' },
+        ],
+      },
+      {
+        id: 2,
+        title: 'Password reset by email',
+        brief:
+          'Someone who forgot their password gets a link by email (Postmark) that lets them set a new one within an hour.',
+        status: 'planning',
+        planRef: 'docs/plans/password-reset.md',
+        askedAt: now - 5 * M,
+        createdBy: lead,
+        createdAt: now - 14 * M,
+        updatedAt: now - 5 * M,
+        history: [
+          { at: now - 14 * M, by: lead, action: 'created' },
+          { at: now - 5 * M, by: lead, action: 'asked' },
+        ],
+      },
+    ]);
+    this.decisions.set(team.id, [
+      {
+        at: now - 22 * M,
+        by: lead,
+        task: 2,
+        goal: 1,
+        decided: 'bcrypt with a cost of 10 for the password hashes',
+        why: 'The newsletter service uses it already; argon2 needs a native module.',
+        costIfWrong: 'Every password is hashed again at its next sign-in.',
+      },
+    ]);
     const task = (
       id: number,
       title: string,
@@ -1145,6 +1620,7 @@ export class MockTeams {
     const tasks: TeamTask[] = [
       task(1, 'Map the auth code', 'scout', 'done', {
         class: 'search',
+        goalId: 1,
         result: { summary: 'Auth lives in src/server/auth; sessions in a cookie.' },
         model: { model: 'haiku', effort: 'low' },
         modelReason: "the role's default",
@@ -1152,38 +1628,72 @@ export class MockTeams {
       task(2, 'Login API', 'backend', 'review', {
         class: 'implement',
         priority: 1,
+        goalId: 1,
+        dependsOn: [1],
         goal: 'POST /api/login checks the password and sets the session cookie.',
         acceptance: ['Wrong password answers 401', 'Tests cover both cases'],
         result: {
           summary: 'Endpoint and tests; bcrypt for the hash.',
           branch: 'worktree-backend',
           changedFiles: ['src/server/auth/login.ts', 'src/server/auth/login.test.ts'],
+          concerns: ['The session cookie is not marked Secure on http://localhost.'],
+          evidence: [
+            {
+              cmd: 'npm test -- src/server/auth',
+              exit: 0,
+              tail: ' ✓ login.test.ts (6 tests) 41ms\n Test Files  1 passed (1)\n      Tests  6 passed (6)',
+            },
+            { cmd: 'npm run lint', exit: 0, tail: 'All files pass linting.' },
+          ],
         },
         model: { model: 'sonnet', effort: 'medium' },
       }),
       task(3, 'Login form', 'frontend', 'in_progress', {
         class: 'implement',
         priority: 1,
+        goalId: 1,
+        dependsOn: [1],
         goal: 'A form on /login that posts to /api/login and shows errors.',
         files: ['src/app/login/login.component.ts'],
         claimedBy: ids.frontend,
         startedAt: now - 20 * M,
         progress: [{ at: now - 8 * M, by: 'frontend', text: 'Form and validation drafted.' }],
+        blocked: 'Should "remember me" keep the email address in the form too?',
+        wait: { kind: 'need', need: 'decision', askUser: true },
         model: { model: 'sonnet', effort: 'medium' },
       }),
-      task(4, 'Remember me', 'backend', 'todo', { priority: 2, class: 'implement' }),
+      task(4, 'Remember me', 'backend', 'todo', {
+        priority: 2,
+        class: 'implement',
+        goalId: 1,
+        dependsOn: [2],
+        blocked: 'Waits for task 2 to be done.',
+        wait: { kind: 'deps', on: [2] },
+      }),
       task(5, 'Password reset email', 'backend', 'todo', {
         priority: 3,
-        blocked: 'Which email provider do we use?',
+        goalId: 2,
+        blocked: 'Waits for the plan of goal 2 to be approved.',
+        wait: { kind: 'goal', on: [2] },
       }),
       task(6, 'Rate-limit login attempts', 'backend', 'failed', {
+        goalId: 1,
         result: { summary: 'The rate limiter needs Redis, which is not in this project.' },
         escalations: 1,
+      }),
+      task(7, 'Show how strong the password is', 'frontend', 'todo', {
+        goalId: 1,
+        parent: 3,
+        proposedBy: 'frontend',
+        createdBy: 'frontend (frontend)',
+        goal: 'A bar under the password field: weak, fair or strong.',
+        blocked: 'Proposed: waits for the lead or the user to accept it.',
+        wait: { kind: 'proposal' },
       }),
     ];
     this.teams.set(team.id, team);
     this.tasks.set(team.id, tasks);
-    this.nextTask.set(team.id, 7);
+    this.nextTask.set(team.id, 8);
     this.recount(team);
     const said = (
       id: number,
@@ -1230,7 +1740,7 @@ export class MockTeams {
         12,
         'lead',
         'backend',
-        'Task 5 is unblocked: Postmark, the key is in the vault. Do it after Remember me.',
+        'Task 5 uses Postmark, the key is in the vault. It starts once the plan of goal 2 is approved; do it after Remember me.',
         { task: 5, waiting: ['backend'] },
       ),
     ]);
@@ -1250,6 +1760,43 @@ export class MockTeams {
       },
     );
   }
+}
+
+/** How the board's `blocked` text says a wait of Mother Claude's. */
+function waitText(w: TaskWait): string {
+  const named = (ids: number[]) =>
+    ids.length === 1 ? `task ${ids[0]}` : `tasks ${ids.join(', ')}`;
+  switch (w.kind) {
+    case 'goal':
+      return `Waits for the plan of goal ${w.on?.[0] ?? ''} to be approved.`;
+    case 'deps':
+      return w.ended?.length
+        ? `Cannot start: ${named(w.ended)} ended without being done (reopen ${w.ended.length === 1 ? 'it' : 'them'}, or change dependsOn).`
+        : `Waits for ${named(w.on ?? [])} to be done.`;
+    case 'proposal':
+      return 'Proposed: waits for the lead or the user to accept it.';
+    default:
+      return 'Waits.';
+  }
+}
+
+/** Why a task that waits for Mother Claude cannot be unblocked by hand. */
+function stillWaits(id: number, w: TaskWait): string {
+  const named = (ids: number[]) =>
+    ids.length === 1 ? `task ${ids[0]}` : `tasks ${ids.join(', ')}`;
+  if (w.kind === 'goal') {
+    return `Task ${id} waits for the plan of goal ${w.on?.[0] ?? ''} to be approved, and starts once it is; or give it another goal (goalId).`;
+  }
+  if (w.ended?.length) {
+    return `Task ${id} cannot start: ${named(w.ended)} ended without being done. Reopen ${w.ended.length === 1 ? 'it' : 'them'}, or change what it depends on (dependsOn).`;
+  }
+  const on = w.on ?? [];
+  return `Task ${id} waits for ${named(on)} to be done, and starts once ${on.length === 1 ? 'it is' : 'they are'}; or change what it depends on (dependsOn).`;
+}
+
+/** A ruling with each of its parts. */
+function fullRuling(r: Ruling): boolean {
+  return !!(r?.decided?.trim() && r.why?.trim() && r.costIfWrong?.trim());
 }
 
 function json(body: unknown, status = 200): Response {

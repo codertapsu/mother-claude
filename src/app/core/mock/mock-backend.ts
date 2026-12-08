@@ -423,7 +423,7 @@ class FixtureBackend implements MockBackend {
     );
     if (scheduled) return scheduled;
     // Teams of sessions (docs/TEAMS.md)
-    const teams = this.teams.route(path, method, body);
+    const teams = this.teams.route(path, method, body, q);
     if (teams) return teams;
     // Machines (docs/PLAN-MACHINES.md): moves of sessions first (they own
     // the other computers' proxies)

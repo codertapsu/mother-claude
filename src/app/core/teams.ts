@@ -48,6 +48,31 @@ export const TASK_CLASSES = [
 
 export const PRIORITY_LABELS = ['P0 · urgent', 'P1 · high', 'P2 · normal', 'P3 · low'] as const;
 
+/** Where a goal of the board is (docs/TEAMS.md "Goals"). */
+export type GoalStatus = 'planning' | 'active' | 'done' | 'cancelled';
+
+export const GOAL_STATUS_LABELS: Readonly<Record<GoalStatus, string>> = {
+  planning: 'Planning',
+  active: 'Active',
+  done: 'Done',
+  cancelled: 'Cancelled',
+};
+
+/** Who approves a goal's plan: the lead by itself, or the user. */
+export type Approver = 'lead' | 'user';
+
+/** What in a team's work waits for an approval, and whose
+ * (`Template.approvals`; the lead's when absent). */
+export interface Approvals {
+  plan?: Approver;
+}
+
+/** What a holder needs to go on (`board::NEEDS`). */
+export const TASK_NEEDS = ['context', 'decision', 'access'] as const;
+
+/** Tasks a task may build on (`board::MAX_DEPENDS`). */
+export const MAX_DEPENDS = 16;
+
 /** A role's state on the Teams page. */
 export type RoleState = 'notStarted' | 'waiting' | 'starting' | 'running' | 'idle' | 'stopped';
 
@@ -74,6 +99,9 @@ export interface RoleDef {
   id: string;
   title: string;
   lead?: boolean;
+  /** Its kind: the roles of one kind share the tasks written for the kind,
+   * each task staying with the role that took it. */
+  kind?: string;
   description?: string;
   charter?: string;
   model?: string;
@@ -144,6 +172,8 @@ export interface TeamTemplate {
   /** The folders it needs besides the home folder (at most 8). */
   folders?: FolderSlot[];
   flow?: Handoff[];
+  /** What waits for whose approval (the lead's when absent). */
+  approvals?: Approvals;
   /** The editor's node positions: by role id, and `MERGE_NODE` for the
    * merge node (role ids never contain `@`). */
   layout?: Record<string, NodePosition>;
@@ -215,11 +245,96 @@ export interface TaskHistoryEntry {
   detail?: string;
 }
 
+/** A command a role ran to check its work, as it reported it: its claim,
+ * never a run of Mother Claude's. */
+export interface Evidence {
+  cmd: string;
+  exit?: number;
+  /** The end of what it printed. */
+  tail?: string;
+}
+
 export interface TaskResult {
   summary: string;
   branch?: string;
   changedFiles?: string[];
   gatePassed?: boolean;
+  /** What its holder is not sure of, or found wrong: done with concerns. */
+  concerns?: string[];
+  evidence?: Evidence[];
+}
+
+/** Why a task nobody holds must not start yet, or what its holder needs to
+ * go on (`board::Wait`): Mother Claude's own, also written as the task's
+ * `blocked` text — but for a need, whose text is the holder's question. */
+export interface TaskWait {
+  /** `goal` (its goal's plan is not approved yet), `deps` (tasks it builds
+   * on are not done), `proposal` (a worker proposed it), `need`; another
+   * kind a newer version wrote. */
+  kind: string;
+  /** The goal, or the tasks, it waits for. */
+  on?: number[];
+  /** Of those tasks, the ones that ended without being done. */
+  ended?: number[];
+  /** What the holder needs (`TASK_NEEDS`). */
+  need?: string;
+  /** The user is to answer it. */
+  askUser?: boolean;
+}
+
+/** What the lead or the user decided, rather than let the work stall. */
+export interface Ruling {
+  decided: string;
+  why: string;
+  costIfWrong: string;
+}
+
+/** A ruling as the board keeps it: who gave it, when, on what. */
+export interface Decision extends Ruling {
+  at: number;
+  by: string;
+  task?: number;
+  goal?: number;
+}
+
+/** A goal of a team's board: what its tasks are for. */
+export interface TeamGoal {
+  id: number;
+  title: string;
+  /** What it is for, and what done looks like. */
+  brief?: string;
+  status: GoalStatus;
+  /** Where its plan is written: a path in the repository. */
+  planRef?: string;
+  /** What came of it. */
+  report?: string;
+  /** Its plan waits for the user's approval since then. */
+  askedAt?: number;
+  /** The commit its work started from. */
+  base?: string;
+  createdBy: string;
+  createdAt: number;
+  updatedAt: number;
+  endedAt?: number;
+  history?: TaskHistoryEntry[];
+}
+
+/** `POST /api/teams/{id}/goals`. */
+export interface GoalDraft {
+  title: string;
+  brief?: string;
+  planRef?: string;
+  status?: GoalStatus;
+}
+
+/** `PATCH /api/teams/{id}/goals/{goal}`: what changes. */
+export interface GoalPatch {
+  title?: string;
+  brief?: string;
+  status?: GoalStatus;
+  planRef?: string;
+  report?: string;
+  ruling?: Ruling;
 }
 
 /** What a role on another computer brought back for a task: the branch its
@@ -246,10 +361,23 @@ export interface RemoteWork {
 export interface TeamTask {
   id: number;
   title: string;
+  /** Its packet's own text: what and why. */
   goal: string;
   acceptance?: string[];
   role?: string;
+  /** The kind of role it is for while it names no role. */
+  kind?: string;
   class?: string;
+  /** The goal of the board it is for. */
+  goalId?: number;
+  /** The tasks it builds on: it starts once each is done. */
+  dependsOn?: number[];
+  /** The task a worker proposed it from. */
+  parent?: number;
+  /** The role that proposed it. */
+  proposedBy?: string;
+  /** What it waits for. */
+  wait?: TaskWait;
   priority: number;
   status: TaskStatus;
   files?: string[];
@@ -267,6 +395,7 @@ export interface TeamTask {
   updatedAt: number;
   createdBy: string;
   startedAt?: number;
+  roundStartedAt?: number;
   endedAt?: number;
   /** A role on another computer finished it: its work as a branch here. */
   remote?: RemoteWork;
@@ -300,6 +429,7 @@ export interface RoleView {
   id: string;
   title: string;
   lead: boolean;
+  kind?: string;
   description?: string;
   state: RoleState;
   sessionId?: string;
@@ -361,11 +491,16 @@ export interface TeamView {
   integration: Integration;
   idleStopMinutes: number;
   reviews: boolean;
+  /** What waits for whose approval: a goal's plan, the lead's or the
+   * user's. */
+  approvals?: Approvals;
   roles: RoleView[];
   /** The folders its template names besides the home folder (`project`). */
   folders?: TeamFolder[];
   counts: Partial<Record<TaskStatus, number>>;
   brief?: string;
+  /** The goal the brief became. */
+  briefGoal?: number;
 }
 
 /** Per-role changes a team starts with. */
@@ -396,6 +531,9 @@ export interface StartTeamBody {
   /** By the template's folder ids; an optional one may be left out. */
   folders?: Record<string, FolderBinding>;
   brief?: string;
+  /** What waits for whose approval in this team, in place of what the
+   * template says. */
+  approvals?: Approvals;
 }
 
 /** `POST /api/teams/projects`: a new project folder (the desktop only). */
@@ -444,21 +582,33 @@ export interface TaskDraft {
   goal: string;
   acceptance?: string[];
   role?: string;
+  /** For any role of this kind instead of one role. */
+  kind?: string;
   class?: string;
   priority?: number;
   files?: string[];
   constraints?: string[];
+  goalId?: number;
+  dependsOn?: number[];
 }
 
 export interface TaskPatch {
   status?: TaskStatus;
   note?: string;
+  /** Non-empty: blocked, with the reason; empty: no longer blocked (a
+   * proposal accepted, a need answered). */
   blocked?: string;
   priority?: number;
   role?: string;
+  kind?: string;
   title?: string;
   goal?: string;
   escalate?: boolean;
+  /** Another goal (0: none). */
+  goalId?: number;
+  /** What it builds on: the whole list. */
+  dependsOn?: number[];
+  ruling?: Ruling;
 }
 
 /** `POST /api/teams/{id}/roles/{role}/start`. */
@@ -537,15 +687,17 @@ export interface MessageSent {
   skipped?: MessageLater[];
 }
 
-/** `{t:"teams"}`: a team's view, a task of a board, a message of a team's
- * thread (new, or it reached another role), a removed team, or "the
- * templates changed". */
+/** `{t:"teams"}`: a team's view, a task or a goal of a board, a message of
+ * a team's thread (new, or it reached another role), a removed team, or
+ * "the templates changed". */
 export interface TeamsFrame {
   t: 'teams';
   team?: TeamView;
   /** The team whose board `task` is on, or whose thread `message` is in. */
   teamId?: string;
   task?: TeamTask;
+  /** A goal of the board of `teamId`. */
+  goal?: TeamGoal;
   message?: TeamMessage;
   removed?: string;
   templates?: boolean;
@@ -579,6 +731,156 @@ export function upsertTask(tasks: readonly TeamTask[], task: TeamTask): TeamTask
   const next = tasks.slice();
   next[i] = task;
   return next;
+}
+
+/** Whether a goal has ended (done or cancelled). */
+export function goalEnded(g: TeamGoal): boolean {
+  return g.status === 'done' || g.status === 'cancelled';
+}
+
+/** The board's goals as the server lists them: the open ones oldest first,
+ * then the ended ones newest first. */
+export function goalsInOrder(goals: readonly TeamGoal[]): TeamGoal[] {
+  return [...goals].sort((a, b) => {
+    const ea = goalEnded(a);
+    if (ea !== goalEnded(b)) return ea ? 1 : -1;
+    return ea ? b.id - a.id : a.id - b.id;
+  });
+}
+
+/** A goal list with `goal` added or replaced, in the board's order. */
+export function upsertGoal(goals: readonly TeamGoal[], goal: TeamGoal): TeamGoal[] {
+  return goalsInOrder([...goals.filter((g) => g.id !== goal.id), goal]);
+}
+
+/** How far a goal's tasks are: the ones that count (every one but the
+ * cancelled ones), the done ones and the ones that have not ended. */
+export interface GoalProgress {
+  total: number;
+  done: number;
+  open: number;
+}
+
+export function goalProgress(goal: number, tasks: readonly TeamTask[]): GoalProgress {
+  const of = tasks.filter((t) => t.goalId === goal);
+  return {
+    total: of.filter((t) => t.status !== 'cancelled').length,
+    done: of.filter((t) => t.status === 'done').length,
+    open: of.filter((t) => !['done', 'failed', 'cancelled'].includes(t.status)).length,
+  };
+}
+
+/** One lane of the board: a goal and its tasks, or (`goal` null) the tasks
+ * of no goal the page knows. */
+export interface GoalLane {
+  goal: TeamGoal | null;
+  tasks: TeamTask[];
+}
+
+/** The board by goal: a lane per goal in the board's order, one without
+ * tasks too, then the tasks of no goal when there are some. */
+export function goalLanes(goals: readonly TeamGoal[], tasks: readonly TeamTask[]): GoalLane[] {
+  const known = new Set(goals.map((g) => g.id));
+  const lanes: GoalLane[] = goalsInOrder(goals).map((goal) => ({
+    goal,
+    tasks: tasks.filter((t) => t.goalId === goal.id),
+  }));
+  const rest = tasks.filter((t) => t.goalId === undefined || !known.has(t.goalId));
+  if (rest.length) lanes.push({ goal: null, tasks: rest });
+  return lanes;
+}
+
+/** The kinds of a team's roles, in the roster's order. */
+export function teamKinds(team: TeamView): string[] {
+  return [...new Set(team.roles.map((r) => r.kind).filter((k): k is string => !!k))];
+}
+
+/** "task 3", "tasks 3 and 4", "tasks 3, 4 and 5". */
+export function tasksNamed(ids: readonly number[]): string {
+  if (ids.length === 1) return tr('task {id}', { id: ids[0] });
+  const list = ids.slice(0, -1).join(', ');
+  return tr('tasks {list} and {last}', { list, last: ids[ids.length - 1] });
+}
+
+/** The task numbers typed ("3, 4" or "#3 #4"): the numbers, or why not. */
+export function parseDepends(text: string): { ids: number[]; problem: string } {
+  const parts = text
+    .split(/[\s,]+/)
+    .map((p) => p.replace(/^#/, ''))
+    .filter(Boolean);
+  const ids: number[] = [];
+  for (const p of parts) {
+    const n = Number(p);
+    if (!/^\d+$/.test(p) || n < 1) {
+      return { ids: [], problem: tr('"{text}" is not a task number.', { text: p }) };
+    }
+    if (!ids.includes(n)) ids.push(n);
+  }
+  if (ids.length > MAX_DEPENDS) {
+    return { ids: [], problem: tr('A task builds on at most {n} others.', { n: MAX_DEPENDS }) };
+  }
+  return { ids, problem: '' };
+}
+
+/** What a holder needs, as a phrase ("a decision"). */
+export function needWords(need: string | undefined): string {
+  switch (need) {
+    case 'context':
+      return tr('more context');
+    case 'decision':
+      return tr('a decision');
+    case 'access':
+      return tr('access');
+    default:
+      return tr('an answer');
+  }
+}
+
+/** A worker proposed the task, and nobody accepted or declined it yet. */
+export function isProposal(t: TeamTask): boolean {
+  return t.wait?.kind === 'proposal';
+}
+
+/** The task waits for Mother Claude (its goal's plan, the tasks it builds
+ * on): nobody unblocks it by hand. */
+export function waitsForBoard(t: TeamTask): boolean {
+  return t.wait?.kind === 'goal' || t.wait?.kind === 'deps';
+}
+
+/** Why a task does not start or go on, in the user's words: its wait, else
+ * its blocked text. Empty when nothing holds it. */
+export function waitLine(t: TeamTask, team?: TeamView): string {
+  const w = t.wait;
+  switch (w?.kind) {
+    case 'goal':
+      return w.on?.length
+        ? tr('Waits for the plan of goal {goal} to be approved.', { goal: w.on[0] })
+        : tr("Waits for its goal's plan to be approved.");
+    case 'deps': {
+      const ended = w.ended ?? [];
+      if (ended.length) {
+        return tr(
+          'Cannot start: {tasks} ended without being done. Reopen it, or change what it builds on.',
+          { tasks: tasksNamed(ended) },
+        );
+      }
+      return tr('Waits for {tasks} to be done.', { tasks: tasksNamed(w.on ?? []) });
+    }
+    case 'proposal':
+      return t.proposedBy
+        ? tr('Proposed by {role}: it starts once you or the lead accept it.', {
+            role: team ? roleTitles(team, [t.proposedBy]) : t.proposedBy,
+          })
+        : tr('Proposed: it starts once you or the lead accept it.');
+    case 'need': {
+      const question = t.blocked ?? '';
+      return w.askUser
+        ? tr('Needs {need} from you: {question}', { need: needWords(w.need), question })
+        : tr('Needs {need}: {question}', { need: needWords(w.need), question });
+    }
+    default:
+      return t.blocked ? tr('Blocked: {reason}', { reason: t.blocked }) : '';
+  }
 }
 
 /** A thread with `message` added or replaced, oldest first, the last

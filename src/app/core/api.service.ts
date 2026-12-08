@@ -113,6 +113,9 @@ import {
   normalizePreflight,
 } from './moves';
 import type {
+  Decision,
+  GoalDraft,
+  GoalPatch,
   MessageSent,
   NewProject,
   NewProjectBody,
@@ -122,6 +125,7 @@ import type {
   TaskDraft,
   TaskPatch,
   TeamMessage,
+  TeamGoal,
   TeamMessageBody,
   TeamTask,
   TeamTemplate,
@@ -1622,6 +1626,47 @@ export class ApiService {
       method: 'PATCH',
       body: JSON.stringify(patch),
     });
+  }
+
+  /** The goals of a team's board: the open ones oldest first, then the
+   * ended ones newest first. */
+  getTeamGoals(id: string): Promise<{ goals: TeamGoal[] }> {
+    return this.req<{ goals: TeamGoal[] }>(`/teams/${enc(id)}/goals`);
+  }
+
+  /** Add a goal to a team's board: the lead plans it. */
+  createTeamGoal(id: string, draft: GoalDraft): Promise<TeamGoal> {
+    return this.post<TeamGoal>(`/teams/${enc(id)}/goals`, draft);
+  }
+
+  /** Change a goal: approve its plan (`status: active`), cancel it, record
+   * a ruling on it. */
+  updateTeamGoal(id: string, goal: number, patch: GoalPatch): Promise<TeamGoal> {
+    return this.req<TeamGoal>(`/teams/${enc(id)}/goals/${goal}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+  }
+
+  /** Send a plan the lead asked you to approve back to it, saying what to
+   * change. */
+  sendBackTeamGoal(id: string, goal: number, note: string): Promise<TeamGoal> {
+    return this.post<TeamGoal>(`/teams/${enc(id)}/goals/${goal}/send-back`, { note });
+  }
+
+  /** The rulings recorded on a team's board, oldest first: those on a goal
+   * (or on its tasks), or on a task, when named. */
+  getTeamDecisions(
+    id: string,
+    of: { goal?: number; task?: number } = {},
+  ): Promise<{ decisions: Decision[] }> {
+    const q = new URLSearchParams();
+    if (of.goal !== undefined) q.set('goal', String(of.goal));
+    if (of.task !== undefined) q.set('task', String(of.task));
+    const query = q.toString();
+    return this.req<{ decisions: Decision[] }>(
+      `/teams/${enc(id)}/decisions${query ? `?${query}` : ''}`,
+    );
   }
 
   /** The team's thread: what its roles and the user wrote to each other,

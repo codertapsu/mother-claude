@@ -5,7 +5,15 @@ import { FakeBackend, asDesktop, flush, useFakeServer } from '../../core/mock/fa
 import { setActiveMock } from '../../core/mock/mock-api';
 import { goLive, remoteSession } from '../../core/mock/remote.testing';
 import { RealtimeService } from '../../core/realtime.service';
-import { RoleView, TeamMessage, TeamTask, TeamView } from '../../core/teams';
+import {
+  Decision,
+  RoleView,
+  Ruling,
+  TeamGoal,
+  TeamMessage,
+  TeamTask,
+  TeamView,
+} from '../../core/teams';
 import { ViewportService } from '../../core/viewport.service';
 import { TeamComponent } from './team.component';
 
@@ -86,6 +94,16 @@ const task = (id: number, status: TeamTask['status'], over: Partial<TeamTask> = 
   ...over,
 });
 
+const goal = (id: number, over: Partial<TeamGoal> = {}): TeamGoal => ({
+  id,
+  title: `Goal ${id}`,
+  status: 'active',
+  createdBy: 'lead',
+  createdAt: id,
+  updatedAt: id,
+  ...over,
+});
+
 const said = (
   id: number,
   from: string,
@@ -98,9 +116,13 @@ describe('TeamComponent', () => {
   let backend: FakeBackend;
   let fixture: ComponentFixture<TeamComponent>;
   let tasks: TeamTask[];
+  let goals: TeamGoal[];
+  let decisions: Decision[];
 
   beforeEach(() => {
     backend = new FakeBackend();
+    goals = [];
+    decisions = [];
     tasks = [
       task(1, 'todo', { role: 'backend', priority: 1 }),
       task(2, 'review', { result: { summary: 'Form done', branch: 'worktree-frontend' } }),
@@ -121,6 +143,11 @@ describe('TeamComponent', () => {
     backend.routes.set(`/teams/${team.id}/messages`, () => ({
       status: 200,
       body: { messages: [] },
+    }));
+    backend.routes.set(`/teams/${team.id}/goals`, () => ({ status: 200, body: { goals } }));
+    backend.routes.set(`/teams/${team.id}/decisions`, () => ({
+      status: 200,
+      body: { decisions },
     }));
     backend.routes.set(`/teams/${team.id}/tasks/2`, (method, body) => ({
       status: 200,
@@ -659,5 +686,560 @@ describe('TeamComponent', () => {
     accept?.click();
     await flush();
     expect(backend.bodyOf(`PATCH /teams/${team.id}/tasks/2`)).toEqual({ status: 'done' });
+  });
+
+  describe('goals, and what holds a task', () => {
+    const text = (e: Element | null | undefined) =>
+      (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const settle = async () => {
+      for (let i = 0; i < 3; i++) {
+        await flush();
+        fixture.detectChanges();
+      }
+    };
+    const button = (root: Element, label: string) =>
+      [...root.querySelectorAll('button')].find((b) => text(b) === label) as
+        HTMLButtonElement | undefined;
+    const card = (el: HTMLElement, id: number) =>
+      [...el.querySelectorAll('button.task')].find((c) =>
+        text(c).startsWith(`#${id} `),
+      ) as HTMLButtonElement;
+    const badge = (root: Element, label: string) =>
+      [...root.querySelectorAll('.badge')].find((b) => text(b) === label) as
+        HTMLElement | undefined;
+    const lanes = (el: HTMLElement) => [...el.querySelectorAll('section.lane')];
+    const laneHead = (lane: Element) => text(lane.querySelector('.lane-head'));
+    const goalSheet = (el: HTMLElement) => el.querySelector('mc-goal-sheet') as HTMLElement;
+    const taskSheet = (el: HTMLElement) => el.querySelector('mc-task-sheet') as HTMLElement;
+    const type = (field: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+      field.value = value;
+      field.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+    };
+    /** The route of one task: what a PATCH sends is applied, its wait gone. */
+    const patching = (id: number, over: Partial<TeamTask> = {}) =>
+      backend.routes.set(`/teams/${team.id}/tasks/${id}`, (_method, body) => {
+        const i = tasks.findIndex((t) => t.id === id);
+        // A note goes into its progress, which these specs do not read.
+        const sent = { ...(body as Partial<TeamTask> & { note?: string }) };
+        delete sent.note;
+        tasks[i] = {
+          ...tasks[i],
+          ...sent,
+          wait: undefined,
+          blocked: undefined,
+          updatedAt: 99,
+          ...over,
+        };
+        return { status: 200, body: tasks[i] };
+      });
+
+    it('lays the board out in a lane per goal, with how far each one is', async () => {
+      goals = [
+        goal(1, { title: 'Sign-in' }),
+        goal(2, { title: 'Password reset', status: 'planning', askedAt: 5 }),
+        goal(3, { title: 'Onboarding', status: 'done', endedAt: 6 }),
+      ];
+      tasks = [
+        task(1, 'done', { goalId: 1 }),
+        task(2, 'review', { goalId: 1 }),
+        task(3, 'cancelled', { goalId: 1 }),
+        task(4, 'todo', {
+          goalId: 2,
+          wait: { kind: 'goal', on: [2] },
+          blocked: 'Waits for the plan of goal 2 to be approved.',
+        }),
+        task(5, 'done', { goalId: 3 }),
+        task(6, 'todo', { role: 'backend' }),
+      ];
+      const socket = await goLive(backend);
+      const el = await render();
+      expect(lanes(el).map((l) => l.getAttribute('data-goal'))).toEqual(['1', '2', '3', 'none']);
+      const [signIn, reset, onboarding, rest] = lanes(el);
+      expect(laneHead(signIn)).toContain('#1 Sign-in');
+      expect(laneHead(signIn)).toContain('Active');
+      // The cancelled task does not count.
+      expect(laneHead(signIn)).toContain('1 of 2 done');
+      const bar = signIn.querySelector('[role="progressbar"]') as HTMLElement;
+      expect(bar.getAttribute('aria-valuenow')).toBe('1');
+      expect(bar.getAttribute('aria-valuemax')).toBe('2');
+      expect(bar.getAttribute('aria-label')).toBe('Sign-in: progress');
+      expect(signIn.querySelectorAll('.column').length).toBe(7);
+      // A plan the lead asked about; its task waits for it, quietly.
+      expect(laneHead(reset)).toContain('Waits for your approval');
+      expect(laneHead(reset)).toContain('0 of 1 done');
+      const waits = badge(card(el, 4), 'waits for the plan') as HTMLElement;
+      expect([...waits.classList]).toEqual(['badge']);
+      expect(waits.title).toBe('Waits for the plan of goal 2 to be approved.');
+      // An ended goal's lane starts folded, and opens on a click.
+      expect(laneHead(onboarding)).toContain('Done');
+      expect(onboarding.querySelector('.task')).toBeNull();
+      const fold = onboarding.querySelector('button.fold') as HTMLButtonElement;
+      expect(fold.getAttribute('aria-expanded')).toBe('false');
+      expect(fold.getAttribute('aria-label')).toBe('Show its tasks');
+      fold.click();
+      fixture.detectChanges();
+      expect(text(onboarding.querySelector('.task'))).toContain('Task 5');
+      expect(fold.getAttribute('aria-label')).toBe('Hide its tasks');
+      // The tasks of no goal come last.
+      expect(text(rest.querySelector('h3'))).toBe('Tasks of no goal');
+      expect(text(rest.querySelector('.lane-head .faint'))).toBe('1');
+      expect(text(rest.querySelector('.task'))).toContain('Task 6');
+
+      // The plan approved elsewhere: the frame moves the lane on; another
+      // team's goal is not this board's.
+      socket.frame({
+        t: 'teams',
+        teamId: team.id,
+        goal: { ...goals[1], status: 'active', askedAt: undefined, updatedAt: 7 },
+      });
+      socket.frame({ t: 'teams', teamId: 'tm_other', goal: goal(9, { title: 'Elsewhere' }) });
+      await settle();
+      expect(lanes(el).map((l) => l.getAttribute('data-goal'))).toEqual(['1', '2', '3', 'none']);
+      expect(laneHead(lanes(el)[1])).toContain('Active');
+      expect(el.textContent).not.toContain('Elsewhere');
+    });
+
+    it('approves a plan the lead asked about, or sends it back with what to change', async () => {
+      backend.routes.set(`/teams/${team.id}`, () => ({
+        status: 200,
+        body: { ...team, approvals: { plan: 'user' } },
+      }));
+      goals = [
+        goal(2, {
+          title: 'Password reset',
+          status: 'planning',
+          askedAt: 5,
+          brief: 'Reset a forgotten password by email.',
+          planRef: 'docs/plans/password-reset.md',
+        }),
+      ];
+      tasks = [
+        task(4, 'todo', { goalId: 2, wait: { kind: 'goal', on: [2] } }),
+        task(5, 'todo', { goalId: 2, wait: { kind: 'goal', on: [2] } }),
+      ];
+      backend.routes.set(`/teams/${team.id}/goals/2/send-back`, () => {
+        goals[0] = { ...goals[0], askedAt: undefined, updatedAt: 7 };
+        return { status: 200, body: goals[0] };
+      });
+      backend.routes.set(`/teams/${team.id}/goals/2`, (_method, body) => {
+        goals[0] = { ...goals[0], ...(body as object), askedAt: undefined, updatedAt: 8 };
+        return { status: 200, body: goals[0] };
+      });
+      // On a phone, as on the desktop.
+      const el = await render(true);
+      (el.querySelector('section.lane .goal-title') as HTMLButtonElement).click();
+      await settle();
+      const sheet = goalSheet(el);
+      expect(text(sheet.querySelector('.title'))).toBe('#2 Password reset');
+      expect(text(sheet)).toContain('Waits for your approval');
+      expect(text(sheet)).toContain('The lead asks you to approve this plan');
+      expect(text(sheet)).toContain('Reset a forgotten password by email.');
+      expect(text(sheet.querySelector('.plan'))).toBe('docs/plans/password-reset.md');
+      expect(text(sheet)).toContain('Done: 0 of 2');
+      expect([...sheet.querySelectorAll('.tasks li')].map(text)).toEqual([
+        '#4 Task 4 · To do',
+        '#5 Task 5 · To do',
+      ]);
+
+      // Sending it back says what to change.
+      const sendBack = button(sheet, 'Send back') as HTMLButtonElement;
+      expect(sendBack.disabled).toBe(true);
+      type(
+        sheet.querySelector('textarea[name="send-back-note"]') as HTMLTextAreaElement,
+        '  Split the email part into its own task. ',
+      );
+      expect(sendBack.disabled).toBe(false);
+      sendBack.click();
+      await settle();
+      expect(backend.bodyOf(`POST /teams/${team.id}/goals/2/send-back`)).toEqual({
+        note: 'Split the email part into its own task.',
+      });
+      // The lead plans again: nothing to send back until it asks again.
+      expect(text(sheet)).toContain(
+        'The lead plans it: once its tasks are written, it asks you to approve the plan.',
+      );
+      expect(button(sheet, 'Send back')).toBeUndefined();
+      expect(
+        (sheet.querySelector('textarea[name="send-back-note"]') as HTMLTextAreaElement).disabled,
+      ).toBe(true);
+      expect(laneHead(lanes(el)[0])).toContain('Planning');
+
+      // Approved all the same: its tasks may start.
+      (button(sheet, 'Approve the plan') as HTMLButtonElement).click();
+      await settle();
+      expect(backend.bodyOf(`PATCH /teams/${team.id}/goals/2`)).toEqual({ status: 'active' });
+      expect(laneHead(lanes(el)[0])).toContain('Active');
+      expect(button(sheet, 'Approve the plan')).toBeUndefined();
+      expect(sheet.querySelector('textarea[name="send-back-note"]')).toBeNull();
+    });
+
+    it("says who approves a planning goal's plan", async () => {
+      goals = [goal(1, { title: 'Sign-in', status: 'planning' })];
+      const el = await render();
+      (el.querySelector('section.lane .goal-title') as HTMLButtonElement).click();
+      await settle();
+      expect(text(goalSheet(el))).toContain(
+        'The lead plans it, and sets it going once its tasks are written.',
+      );
+      expect(text(goalSheet(el))).toContain('No tasks yet: the lead writes them.');
+      expect(laneHead(lanes(el)[0])).toContain('No tasks yet');
+    });
+
+    it('shows the rulings given on a goal, and records one', async () => {
+      goals = [goal(1, { title: 'Sign-in', report: 'Sign-in works with a password.' })];
+      tasks = [
+        task(1, 'done', { goalId: 1 }),
+        task(2, 'review', { goalId: 1, result: { summary: 'Form done' } }),
+      ];
+      decisions = [
+        {
+          at: 3,
+          by: 'lead',
+          goal: 1,
+          task: 2,
+          decided: 'Keep the session cookie',
+          why: 'The API reads it',
+          costIfWrong: 'A day to move to tokens',
+        },
+      ];
+      backend.routes.set(`/teams/${team.id}/goals/1`, (_method, body) => {
+        const ruling = (body as { ruling: Ruling }).ruling;
+        decisions = [...decisions, { at: 9, by: 'desktop', goal: 1, ...ruling }];
+        goals[0] = { ...goals[0], updatedAt: 9 };
+        return { status: 200, body: goals[0] };
+      });
+      const el = await render();
+      (el.querySelector('section.lane .goal-title') as HTMLButtonElement).click();
+      await settle();
+      expect(backend.urls).toContain(`/teams/${team.id}/decisions?goal=1`);
+      const sheet = goalSheet(el);
+      expect(text(sheet.querySelector('.report'))).toContain('Sign-in works with a password.');
+      const rulings = () => [...sheet.querySelectorAll('.ruling')].map(text);
+      expect(rulings().length).toBe(1);
+      expect(rulings()[0]).toContain('Keep the session cookie #2');
+      expect(rulings()[0]).toContain('Why: The API reads it');
+      expect(rulings()[0]).toContain('If it is wrong: A day to move to tokens');
+
+      // A ruling says all three.
+      const record = button(sheet, 'Record the ruling') as HTMLButtonElement;
+      expect(record.disabled).toBe(true);
+      const field = (name: string) =>
+        sheet.querySelector(`input[name="${name}"]`) as HTMLInputElement;
+      type(field('decided'), 'Ship without SMS');
+      type(field('why'), 'Nobody asked for it');
+      expect(record.disabled).toBe(true);
+      type(field('cost'), 'A day to add it later');
+      expect(record.disabled).toBe(false);
+      record.click();
+      await settle();
+      expect(backend.bodyOf(`PATCH /teams/${team.id}/goals/1`)).toEqual({
+        ruling: {
+          decided: 'Ship without SMS',
+          why: 'Nobody asked for it',
+          costIfWrong: 'A day to add it later',
+        },
+      });
+      // Read again: both, and the form is empty.
+      expect(rulings().length).toBe(2);
+      expect(rulings()[1]).toContain('Ship without SMS');
+      expect(field('decided').value).toBe('');
+
+      // A ruling's task opens in its sheet.
+      (sheet.querySelector('.ruling button.link') as HTMLButtonElement).click();
+      await settle();
+      expect(text(taskSheet(el).querySelector('.title'))).toBe('#2 Task 2');
+      expect(text(taskSheet(el))).toContain('Form done');
+    });
+
+    it('shows what a task builds on, and changes it for one that cannot start', async () => {
+      tasks = [
+        task(1, 'done'),
+        task(2, 'in_progress'),
+        task(3, 'failed'),
+        task(4, 'todo', {
+          dependsOn: [1, 2],
+          wait: { kind: 'deps', on: [2] },
+          blocked: 'waits for task 2',
+        }),
+        task(5, 'todo', {
+          dependsOn: [3],
+          wait: { kind: 'deps', on: [3], ended: [3] },
+          blocked: 'waits on failed task 3',
+        }),
+      ];
+      patching(5);
+      const el = await render();
+      expect(badge(card(el, 4), 'waits for #2')).toBeDefined();
+      const stuck = badge(card(el, 5), 'cannot start') as HTMLElement;
+      expect(stuck.classList).toContain('danger');
+      expect(stuck.title).toBe('waits on failed task 3');
+
+      card(el, 4).click();
+      await settle();
+      const sheet = taskSheet(el);
+      expect([...sheet.querySelectorAll('.deps li')].map(text)).toEqual([
+        '#1 Task 1 · Done',
+        '#2 Task 2 · In progress',
+      ]);
+      const notice = sheet.querySelector('p.notice') as HTMLElement;
+      expect(text(notice)).toBe('Waits for task 2 to be done.');
+      expect(notice.classList).not.toContain('warn');
+      // Mother Claude starts it: nobody unblocks it by hand.
+      expect(button(sheet, 'Unblock')).toBeUndefined();
+      // What it builds on opens in its sheet.
+      (sheet.querySelector('.deps button') as HTMLButtonElement).click();
+      await settle();
+      expect(text(sheet.querySelector('.title'))).toBe('#1 Task 1');
+      expect(sheet.querySelector('.deps')).toBeNull();
+
+      card(el, 5).click();
+      await settle();
+      const stuckLine = sheet.querySelector('p.notice') as HTMLElement;
+      expect(text(stuckLine)).toBe(
+        'Cannot start: task 3 ended without being done. Reopen it, or change what it builds on.',
+      );
+      expect(stuckLine.classList).toContain('warn');
+      expect(button(sheet, 'Unblock')).toBeUndefined();
+      // So it builds on something else: a number, or nothing is sent.
+      const deps = sheet.querySelector('input[name="depends-on"]') as HTMLInputElement;
+      expect(deps.value).toBe('3');
+      type(deps, '1, x');
+      deps.dispatchEvent(new Event('change'));
+      await settle();
+      expect(text(sheet.querySelector('.problem'))).toBe('"x" is not a task number.');
+      expect(backend.calls).not.toContain(`PATCH /teams/${team.id}/tasks/5`);
+      type(deps, '#1');
+      deps.dispatchEvent(new Event('change'));
+      await settle();
+      expect(backend.bodyOf(`PATCH /teams/${team.id}/tasks/5`)).toEqual({ dependsOn: [1] });
+      expect(sheet.querySelector('p.notice')).toBeNull();
+      expect(badge(card(el, 5), 'cannot start')).toBeUndefined();
+      // Left as it is: nothing is sent again.
+      deps.dispatchEvent(new Event('change'));
+      await settle();
+      expect(backend.calls.filter((c) => c === `PATCH /teams/${team.id}/tasks/5`).length).toBe(1);
+    });
+
+    it("accepts a worker's proposal, or declines one with why", async () => {
+      tasks = [
+        task(3, 'in_progress', { claimedBy: 'b2c3d4e5-0000-4000-8000-00000000a002' }),
+        task(7, 'todo', {
+          proposedBy: 'frontend',
+          createdBy: 'frontend',
+          parent: 3,
+          wait: { kind: 'proposal' },
+          blocked: 'Proposed: waits to be accepted.',
+        }),
+        task(8, 'todo', {
+          role: 'backend',
+          proposedBy: 'backend',
+          createdBy: 'backend',
+          parent: 3,
+          wait: { kind: 'proposal' },
+          blocked: 'Proposed: waits to be accepted.',
+        }),
+      ];
+      patching(7);
+      patching(8);
+      const el = await render();
+      expect(badge(card(el, 7), 'proposed')?.classList).toContain('warn');
+      card(el, 7).click();
+      await settle();
+      const sheet = taskSheet(el);
+      expect(text(sheet)).toContain('Proposed by Frontend · from #3');
+      expect(text(sheet.querySelector('p.notice'))).toBe(
+        'Proposed by Frontend: it starts once you or the lead accept it.',
+      );
+      // A proposal is accepted or declined: not unblocked, not cancelled.
+      expect(button(sheet, 'Unblock')).toBeUndefined();
+      expect(button(sheet, 'Cancel task')).toBeUndefined();
+      (button(sheet, 'Accept the proposal') as HTMLButtonElement).click();
+      await settle();
+      expect(backend.bodyOf(`PATCH /teams/${team.id}/tasks/7`)).toEqual({ blocked: '' });
+      expect(button(sheet, 'Accept the proposal')).toBeUndefined();
+      expect(button(sheet, 'Cancel task')).toBeDefined();
+      expect(badge(card(el, 7), 'proposed')).toBeUndefined();
+
+      card(el, 8).click();
+      await settle();
+      type(sheet.querySelector('textarea') as HTMLTextAreaElement, 'Not part of this goal.');
+      (button(sheet, 'Decline') as HTMLButtonElement).click();
+      await settle();
+      expect(backend.bodyOf(`PATCH /teams/${team.id}/tasks/8`)).toEqual({
+        status: 'cancelled',
+        note: 'Not part of this goal.',
+      });
+      expect((sheet.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
+
+      // The task it came from opens in its sheet.
+      (button(sheet, 'from #3') as HTMLButtonElement).click();
+      await settle();
+      expect(text(sheet.querySelector('.title'))).toBe('#3 Task 3');
+    });
+
+    it('answers what the holder of a task needs from you', async () => {
+      tasks = [
+        task(3, 'in_progress', {
+          claimedBy: 'b2c3d4e5-0000-4000-8000-00000000a002',
+          blocked: 'Which email provider?',
+          wait: { kind: 'need', need: 'decision', askUser: true },
+        }),
+        task(4, 'in_progress', {
+          role: 'backend',
+          blocked: 'Where is the schema?',
+          wait: { kind: 'need', need: 'context' },
+        }),
+      ];
+      patching(3);
+      const el = await render();
+      const needsYou = badge(card(el, 3), 'needs you') as HTMLElement;
+      expect(needsYou.classList).toContain('warn');
+      expect(needsYou.title).toBe('Which email provider?');
+      expect(badge(card(el, 4), 'needs more context')).toBeDefined();
+
+      card(el, 3).click();
+      await settle();
+      const sheet = taskSheet(el);
+      expect(text(sheet.querySelector('p.notice'))).toBe(
+        'Needs a decision from you: Which email provider?',
+      );
+      expect(text(sheet)).toContain('Your answer');
+      expect(button(sheet, 'Unblock')).toBeUndefined();
+      const answer = button(sheet, 'Answer') as HTMLButtonElement;
+      expect(answer.disabled).toBe(true);
+      type(sheet.querySelector('textarea') as HTMLTextAreaElement, ' Postmark. ');
+      expect(answer.disabled).toBe(false);
+      answer.click();
+      await settle();
+      expect(backend.bodyOf(`PATCH /teams/${team.id}/tasks/3`)).toEqual({
+        blocked: '',
+        note: 'Postmark.',
+      });
+      expect(button(sheet, 'Answer')).toBeUndefined();
+      expect(text(sheet)).toContain('Note to the session');
+      expect(badge(card(el, 3), 'needs you')).toBeUndefined();
+    });
+
+    it('shows the concerns and the evidence a result reported', async () => {
+      tasks = [
+        task(2, 'review', {
+          result: {
+            summary: 'Form done',
+            concerns: ['The error text is not translated.'],
+            evidence: [
+              { cmd: 'npm test -- login', exit: 0, tail: '42 passed' },
+              { cmd: 'npm run lint', exit: 1 },
+            ],
+          },
+        }),
+      ];
+      const el = await render();
+      expect(badge(card(el, 2), 'concerns')?.classList).toContain('warn');
+      card(el, 2).click();
+      await settle();
+      const sheet = taskSheet(el);
+      expect([...sheet.querySelectorAll('.concerns li')].map(text)).toEqual([
+        'The error text is not translated.',
+      ]);
+      expect(text(sheet.querySelector('.evidence .field-label'))).toBe(
+        'Evidence, as the role reported it',
+      );
+      const runs = [...sheet.querySelectorAll('.evidence details.run')];
+      expect(
+        runs.map((r) => [...r.querySelectorAll('summary > span')].map(text).join(' ')),
+      ).toEqual(['npm test -- login exit 0', 'npm run lint exit 1']);
+      expect(runs[0].querySelector('.badge')?.classList).toContain('ok');
+      expect(runs[1].querySelector('.badge')?.classList).toContain('danger');
+      expect(text(runs[0].querySelector('pre.tail'))).toBe('42 passed');
+      expect(text(runs[1])).toContain('It reported no output.');
+    });
+
+    it('gives a task to any role of a kind', async () => {
+      const kinds: TeamView = {
+        ...team,
+        roles: team.roles.map((r) => (r.lead ? r : { ...r, kind: 'implementer' })),
+      };
+      backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: kinds }));
+      tasks = [task(1, 'todo', { role: 'backend' })];
+      patching(1, { role: undefined });
+      const el = await render();
+      card(el, 1).click();
+      await settle();
+      const sheet = taskSheet(el);
+      const role = sheet.querySelectorAll('.grid select')[1] as HTMLSelectElement;
+      expect([...role.options].map((o) => text(o))).toEqual([
+        'Lead',
+        'Frontend',
+        'Backend',
+        'Any implementer',
+      ]);
+      expect(role.value).toBe('backend');
+      role.value = 'kind:implementer';
+      role.dispatchEvent(new Event('change'));
+      await settle();
+      expect(backend.bodyOf(`PATCH /teams/${team.id}/tasks/1`)).toEqual({ kind: 'implementer' });
+      expect(badge(card(el, 1), 'any implementer')).toBeDefined();
+      expect(role.value).toBe('kind:implementer');
+    });
+
+    it('writes a task for a goal, for any role of a kind, building on others', async () => {
+      const kinds: TeamView = {
+        ...team,
+        roles: team.roles.map((r) => (r.lead ? r : { ...r, kind: 'implementer' })),
+      };
+      backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: kinds }));
+      goals = [goal(1, { title: 'Sign-in' }), goal(2, { title: 'Onboarding', status: 'done' })];
+      backend.routes.set(`/teams/${team.id}/tasks`, (method, body) =>
+        method === 'GET'
+          ? { status: 200, body: { tasks } }
+          : { status: 201, body: { ...task(9, 'todo'), ...(body as object), role: undefined } },
+      );
+      const el = await render();
+      (button(el, 'New task') as HTMLButtonElement).click();
+      await settle();
+      const sheet = el.querySelector('mc-new-task-sheet') as HTMLElement;
+      const pick = (name: string, value: string) => {
+        const s = sheet.querySelector(`select[name="${name}"]`) as HTMLSelectElement;
+        s.value = value;
+        s.dispatchEvent(new Event('change'));
+        fixture.detectChanges();
+      };
+      // Only an open goal takes new tasks.
+      const goalPick = sheet.querySelector('select[name="goal-id"]') as HTMLSelectElement;
+      expect([...goalPick.options].map((o) => text(o))).toEqual(['No goal', '#1 Sign-in']);
+      expect(
+        [...(sheet.querySelector('select[name="role"]') as HTMLSelectElement).options].map((o) =>
+          text(o),
+        ),
+      ).toContain('Any implementer');
+      type(sheet.querySelector('input[name="title"]') as HTMLInputElement, 'Error page');
+      pick('goal-id', '1');
+      pick('role', 'kind:implementer');
+      const deps = sheet.querySelector('input[name="depends-on"]') as HTMLInputElement;
+      const submit = sheet.querySelector('button[type="submit"]') as HTMLButtonElement;
+      type(deps, '2, three');
+      await settle();
+      expect(text(sheet.querySelector('.problem'))).toBe('"three" is not a task number.');
+      expect(submit.disabled).toBe(true);
+      type(deps, '2, #3, 3');
+      await settle();
+      expect(sheet.querySelector('.problem')).toBeNull();
+      expect(submit.disabled).toBe(false);
+      submit.click();
+      await settle();
+      expect(backend.bodyOf(`POST /teams/${team.id}/tasks`)).toEqual({
+        title: 'Error page',
+        goal: '',
+        acceptance: [],
+        kind: 'implementer',
+        priority: 2,
+        files: [],
+        constraints: [],
+        goalId: 1,
+        dependsOn: [2, 3],
+      });
+      expect(badge(card(el, 9), 'any implementer')).toBeDefined();
+    });
   });
 });

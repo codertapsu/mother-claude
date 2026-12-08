@@ -2,10 +2,15 @@ import { SessionSummary } from './models';
 import {
   RoleView,
   TakeCandidates,
+  TeamGoal,
   TeamTask,
   TeamView,
   applyOverrides,
   columns,
+  goalLanes,
+  goalProgress,
+  goalsInOrder,
+  isProposal,
   lines,
   machineWords,
   needsDangerous,
@@ -15,9 +20,14 @@ import {
   roleFolderHere,
   roleStatusLine,
   takeCandidates,
+  tasksNamed,
+  teamKinds,
   templateJson,
+  upsertGoal,
   upsertTask,
   upsertTeam,
+  waitLine,
+  waitsForBoard,
 } from './teams';
 
 const task = (id: number, status: TeamTask['status'], priority = 2): TeamTask => ({
@@ -79,6 +89,15 @@ const session = (id: string, over: Partial<SessionSummary> = {}): SessionSummary
     control: { limits: [] },
     ...over,
   }) as SessionSummary;
+
+const goal = (id: number, status: TeamGoal['status'] = 'active'): TeamGoal => ({
+  id,
+  title: `Goal ${id}`,
+  status,
+  createdBy: 'lead',
+  createdAt: id,
+  updatedAt: id,
+});
 
 const ids = (c: TakeCandidates) => ({
   elsewhere: c.elsewhere.map((s) => s.id),
@@ -272,5 +291,100 @@ describe('teams helpers', () => {
       elsewhere: ['term'],
       ours: ['ours'],
     });
+  });
+
+  it('keeps open goals first, oldest first, then ended ones, newest first', () => {
+    const order = (gs: TeamGoal[]) => gs.map((g) => g.id);
+    const goals = [goal(1, 'done'), goal(4, 'planning'), goal(2), goal(3, 'cancelled')];
+    expect(order(goalsInOrder(goals))).toEqual([2, 4, 3, 1]);
+    // A goal that ends moves among the ended ones; a new one joins the open.
+    let list = upsertGoal(goalsInOrder(goals), { ...goal(2), status: 'done' });
+    expect(order(list)).toEqual([4, 3, 2, 1]);
+    list = upsertGoal(list, goal(5, 'planning'));
+    expect(order(list)).toEqual([4, 5, 3, 2, 1]);
+    expect(list.find((g) => g.id === 2)?.status).toBe('done');
+  });
+
+  it("lays the board out by goal and counts each goal's tasks", () => {
+    const tasks = [
+      { ...task(1, 'done'), goalId: 1 },
+      { ...task(2, 'review'), goalId: 1 },
+      { ...task(3, 'cancelled'), goalId: 1 },
+      { ...task(4, 'failed'), goalId: 1 },
+      task(5, 'todo'),
+      // A goal the page does not know: with the tasks of no goal.
+      { ...task(6, 'todo'), goalId: 9 },
+    ];
+    // The cancelled one does not count; the failed one counts and has ended.
+    expect(goalProgress(1, tasks)).toEqual({ total: 3, done: 1, open: 1 });
+    expect(goalProgress(2, tasks)).toEqual({ total: 0, done: 0, open: 0 });
+    const lanes = goalLanes([goal(2, 'planning'), goal(1)], tasks);
+    expect(lanes.map((l) => [l.goal?.id ?? null, l.tasks.map((t) => t.id)])).toEqual([
+      [1, [1, 2, 3, 4]],
+      [2, []],
+      [null, [5, 6]],
+    ]);
+    // Every task in a goal: no lane for the rest.
+    expect(goalLanes([goal(1)], tasks.slice(0, 4)).length).toBe(1);
+  });
+
+  it("names the kinds of a team's roles once each, in the roster's order", () => {
+    const t: TeamView = {
+      ...team('tm_k', 1),
+      roles: [
+        role({ id: 'lead', lead: true }),
+        role({ id: 'impl-a', kind: 'implementer' }),
+        role({ id: 'reviewer', kind: 'reviewer' }),
+        role({ id: 'impl-b', kind: 'implementer' }),
+      ],
+    };
+    expect(teamKinds(t)).toEqual(['implementer', 'reviewer']);
+    expect(teamKinds(team('tm_none', 1))).toEqual([]);
+  });
+
+  it('says what a task waits for, in words', () => {
+    const t: TeamView = {
+      ...team('tm_w', 1),
+      roles: [role({ id: 'frontend', title: 'Frontend' })],
+    };
+    expect(tasksNamed([3])).toBe('task 3');
+    expect(tasksNamed([3, 4])).toBe('tasks 3 and 4');
+    expect(tasksNamed([3, 4, 5])).toBe('tasks 3, 4 and 5');
+    const waiting = (wait: TeamTask['wait'], over: Partial<TeamTask> = {}): TeamTask => ({
+      ...task(7, 'todo'),
+      wait,
+      ...over,
+    });
+    expect(waitLine(waiting({ kind: 'goal', on: [2] }))).toBe(
+      'Waits for the plan of goal 2 to be approved.',
+    );
+    expect(waitLine(waiting({ kind: 'deps', on: [3, 4] }))).toBe(
+      'Waits for tasks 3 and 4 to be done.',
+    );
+    expect(waitLine(waiting({ kind: 'deps', on: [3, 4], ended: [4] }))).toBe(
+      'Cannot start: task 4 ended without being done. Reopen it, or change what it builds on.',
+    );
+    expect(waitLine(waiting({ kind: 'proposal' }, { proposedBy: 'frontend' }), t)).toBe(
+      'Proposed by Frontend: it starts once you or the lead accept it.',
+    );
+    expect(waitLine(waiting({ kind: 'need', need: 'decision' }, { blocked: 'Which API?' }))).toBe(
+      'Needs a decision: Which API?',
+    );
+    expect(
+      waitLine(
+        waiting({ kind: 'need', need: 'access', askUser: true }, { blocked: 'The staging key?' }),
+      ),
+    ).toBe('Needs access from you: The staging key?');
+    // An older board's text, or nothing at all.
+    expect(waitLine(waiting(undefined, { blocked: 'Waits on the API.' }))).toBe(
+      'Blocked: Waits on the API.',
+    );
+    expect(waitLine(task(8, 'todo'))).toBe('');
+    // Only Mother Claude ends a wait for the plan or for other tasks.
+    expect(waitsForBoard(waiting({ kind: 'goal' }))).toBe(true);
+    expect(waitsForBoard(waiting({ kind: 'deps', on: [1] }))).toBe(true);
+    expect(waitsForBoard(waiting({ kind: 'need' }))).toBe(false);
+    expect(isProposal(waiting({ kind: 'proposal' }))).toBe(true);
+    expect(isProposal(task(8, 'todo'))).toBe(false);
   });
 });

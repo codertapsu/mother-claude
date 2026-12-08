@@ -1,5 +1,14 @@
 import { ProjectInfo, SessionSummary } from '../models';
-import { MessageSent, TeamMessage, TeamTask, TeamView, TeamsFrame, TemplateEntry } from '../teams';
+import {
+  Decision,
+  MessageSent,
+  TeamGoal,
+  TeamMessage,
+  TeamTask,
+  TeamView,
+  TeamsFrame,
+  TemplateEntry,
+} from '../teams';
 import { MockTeams, validateTemplate } from './mock-teams';
 
 describe('MockTeams', () => {
@@ -190,6 +199,76 @@ describe('MockTeams', () => {
     expect((await post({ to: 'lead', text: 'x'.repeat(4001) })).status).toBe(422);
     await call(`/teams/${team.id}/stop`, 'POST');
     expect((await post({ to: 'lead', text: 'x' })).body.error.code).toBe('team_stopped');
+  });
+
+  it('keeps goals, waits and rulings as the server does', async () => {
+    const team = (await call('/teams')).body.teams[0] as TeamView;
+    expect(team.approvals).toEqual({ plan: 'user' });
+    expect(team.briefGoal).toBe(1);
+    const goals = (await call(`/teams/${team.id}/goals`)).body.goals as TeamGoal[];
+    expect(goals.map((g) => [g.id, g.status, !!g.askedAt])).toEqual([
+      [1, 'active', false],
+      [2, 'planning', true],
+    ]);
+    const task = async (id: number) =>
+      ((await call(`/teams/${team.id}/tasks`)).body.tasks as TeamTask[]).find(
+        (t) => t.id === id,
+      ) as TeamTask;
+    // Every kind of wait is on the board.
+    expect((await task(3)).wait?.kind).toBe('need');
+    expect((await task(4)).wait).toEqual({ kind: 'deps', on: [2] });
+    expect((await task(5)).wait).toEqual({ kind: 'goal', on: [2] });
+    expect((await task(7)).wait).toEqual({ kind: 'proposal' });
+
+    // Only a plan the lead asked about goes back, with what to change.
+    const goal = (n: number) => `/teams/${team.id}/goals/${n}`;
+    expect((await call(`${goal(1)}/send-back`, 'POST', { note: 'x' })).status).toBe(409);
+    expect((await call(`${goal(2)}/send-back`, 'POST', { note: ' ' })).status).toBe(422);
+    // Approved: the task that waited for it may start.
+    frames.length = 0;
+    const approved = await call(goal(2), 'PATCH', { status: 'active' });
+    expect(approved.body.status).toBe('active');
+    expect(approved.body.askedAt).toBeUndefined();
+    expect(approved.body.base).toBeTruthy();
+    expect(frames.some((f) => f.goal?.id === 2 && f.teamId === team.id)).toBe(true);
+    const five = frames.find((f) => f.task?.id === 5)?.task;
+    expect(five?.wait).toBeUndefined();
+    expect(five?.blocked).toBeUndefined();
+    expect((await task(5)).history?.at(-1)?.action).toBe('may start');
+
+    // A wait for the plan or for other tasks is nobody's to lift by hand;
+    // a proposal is accepted; a cycle is refused.
+    const patch = (id: number, body: unknown) =>
+      call(`/teams/${team.id}/tasks/${id}`, 'PATCH', body);
+    expect((await patch(4, { blocked: '' })).status).toBe(409);
+    expect((await patch(7, { blocked: '' })).body.wait).toBeUndefined();
+    const cycle = await patch(2, { dependsOn: [4] });
+    expect(cycle.status).toBe(422);
+    expect(cycle.body.error.message).toBe('Task 2 would end up waiting for itself.');
+    // Its tasks not ended, a goal is not done.
+    expect((await call(goal(1), 'PATCH', { status: 'done', report: 'x' })).status).toBe(409);
+
+    // Rulings, on a goal and on its tasks; one that says less is refused.
+    const ruled = await call(goal(1), 'PATCH', {
+      ruling: { decided: 'Ship it', why: 'It works', costIfWrong: 'A patch release' },
+    });
+    expect(ruled.body.history.at(-1).action).toBe('ruling');
+    expect((await call(goal(1), 'PATCH', { ruling: { decided: 'x', why: 'y' } })).status).toBe(422);
+    const decisions = async (query: string) => {
+      const r = mock.route(
+        `/teams/${team.id}/decisions`,
+        'GET',
+        undefined,
+        new URLSearchParams(query),
+      ) as Response;
+      return ((await r.json()).decisions as Decision[]).map((d) => d.decided);
+    };
+    expect(await decisions('goal=1')).toEqual([
+      'bcrypt with a cost of 10 for the password hashes',
+      'Ship it',
+    ]);
+    expect(await decisions('task=2')).toEqual(['bcrypt with a cost of 10 for the password hashes']);
+    expect(await decisions('goal=2')).toEqual([]);
   });
 
   it("keeps built-ins fixed and validates the user's templates", async () => {

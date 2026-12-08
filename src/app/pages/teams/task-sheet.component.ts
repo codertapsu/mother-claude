@@ -1,4 +1,13 @@
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  linkedSignal,
+  output,
+  signal,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
@@ -9,18 +18,31 @@ import {
   PRIORITY_LABELS,
   STATUS_LABELS,
   TaskPatch,
+  TeamGoal,
   TeamMessage,
   TeamTask,
   TeamView,
+  isProposal,
   messageAuthor,
   messageRecipient,
+  parseDepends,
+  roleTitles,
+  teamKinds,
+  waitLine,
+  waitsForBoard,
 } from '../../core/teams';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 
-/** One task: its packet, progress, the team's messages about it, result and
- * history, and what the user can do with it (reprioritise, reassign, note,
- * accept, send back, cancel, reopen). */
+/** The role select's value for "any role of this kind". */
+const KIND = 'kind:';
+
+/** One task: its goal, what it builds on and waits for, its packet,
+ * progress, the team's messages about it, its result (with the concerns and
+ * the evidence its holder reported) and history, and what the user can do
+ * with it (reprioritise, reassign, change what it builds on, note, answer
+ * what its holder needs, accept or decline a proposal, accept, send back,
+ * cancel, reopen). */
 @Component({
   selector: 'mc-task-sheet',
   imports: [FormsModule, RouterLink, SheetComponent, TimeAgoComponent, TPipe],
@@ -32,6 +54,8 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
             <span [class]="'badge ' + tone(t)">{{ statusLabel(t) }}</span>
             @if (t.role) {
               <span class="badge">{{ t.role }}</span>
+            } @else if (t.kind) {
+              <span class="badge">{{ 'any {kind}' | t: { kind: t.kind } }}</span>
             }
             @if (t.class) {
               <span class="badge">{{ t.class }}</span>
@@ -45,8 +69,50 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
               }}</a>
             }
           </div>
-          @if (t.blocked) {
-            <p class="notice warn">{{ 'Blocked: {reason}' | t: { reason: t.blocked } }}</p>
+          @if (goalOf(t); as g) {
+            <div class="small">
+              {{ 'For the goal' | t }}
+              <button class="link" type="button" (click)="openGoal.emit(g.id)">
+                <span class="faint">#{{ g.id }}</span> {{ g.title }}
+              </button>
+            </div>
+          }
+          @if (t.proposedBy) {
+            <div class="small muted">
+              {{ 'Proposed by {role}' | t: { role: roleName(t.proposedBy) } }}
+              @if (t.parent !== undefined) {
+                ·
+                <button class="link" type="button" (click)="openTask.emit(t.parent)">
+                  {{ 'from #{id}' | t: { id: t.parent } }}
+                </button>
+              }
+            </div>
+          }
+          @if (deps().length) {
+            <div>
+              <div class="field-label">{{ 'Builds on' | t }}</div>
+              <ul class="deps">
+                @for (d of deps(); track d.id) {
+                  <li class="small">
+                    @if (d.task; as dt) {
+                      <button class="link" type="button" (click)="openTask.emit(dt.id)">
+                        <span class="faint">#{{ dt.id }}</span> {{ dt.title }}</button
+                      >{{ ' '
+                      }}<span
+                        [class.muted]="dt.status === 'done'"
+                        [class.warn-line]="dt.status !== 'done'"
+                        >· {{ statusOf(dt) }}</span
+                      >
+                    } @else {
+                      <span class="faint">#{{ d.id }}</span>
+                    }
+                  </li>
+                }
+              </ul>
+            </div>
+          }
+          @if (wait(); as line) {
+            <p class="notice" [class.warn]="!waitsQuietly()">{{ line }}</p>
           }
           @if (t.goal) {
             <p class="goal">{{ t.goal }}</p>
@@ -94,6 +160,41 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
               }
               @if (t.result.changedFiles?.length) {
                 <div class="mono small wrap">{{ t.result.changedFiles.join(', ') }}</div>
+              }
+              @if (t.result.concerns?.length) {
+                <div class="concerns">
+                  <div class="field-label">{{ 'Concerns' | t }}</div>
+                  <ul>
+                    @for (c of t.result.concerns; track $index) {
+                      <li class="small">{{ c }}</li>
+                    }
+                  </ul>
+                </div>
+              }
+              @if (t.result.evidence?.length) {
+                <div class="evidence">
+                  <div class="field-label">{{ 'Evidence, as the role reported it' | t }}</div>
+                  @for (e of t.result.evidence; track $index) {
+                    <details class="run">
+                      <summary class="small">
+                        <span class="mono">{{ e.cmd }}</span>
+                        @if (e.exit !== undefined) {
+                          <span
+                            class="badge"
+                            [class.ok]="e.exit === 0"
+                            [class.danger]="e.exit !== 0"
+                            >{{ 'exit {code}' | t: { code: e.exit } }}</span
+                          >
+                        }
+                      </summary>
+                      @if (e.tail) {
+                        <pre class="tail">{{ e.tail }}</pre>
+                      } @else {
+                        <p class="small muted">{{ 'It reported no output.' | t }}</p>
+                      }
+                    </details>
+                  }
+                </div>
               }
               @if (t.remote; as w) {
                 <div class="small muted">
@@ -174,17 +275,37 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
               <span class="field-label">{{ 'Role' | t }}</span>
               <select
                 [disabled]="busy() || ended()"
-                [ngModel]="t.role ?? ''"
-                (ngModelChange)="patch({ role: $event })"
+                [ngModel]="roleValue(t)"
+                (ngModelChange)="reassign($event)"
               >
                 @for (r of team().roles; track r.id) {
                   <option [value]="r.id">{{ r.title }}</option>
                 }
+                @for (k of kinds(); track k) {
+                  <option [value]="kindValue(k)">{{ 'Any {kind}' | t: { kind: k } }}</option>
+                }
               </select>
+            </label>
+            <label class="field">
+              <span class="field-label">{{ 'Builds on (task numbers)' | t }}</span>
+              <input
+                name="depends-on"
+                inputmode="numeric"
+                [disabled]="busy() || ended()"
+                [attr.aria-invalid]="!!depends().problem"
+                [ngModel]="dependsText()"
+                (ngModelChange)="dependsText.set($event)"
+                (change)="saveDepends()"
+              />
+              @if (depends().problem) {
+                <span class="problem" role="alert">{{ depends().problem }}</span>
+              }
             </label>
           </div>
           <label class="field">
-            <span class="field-label">{{ 'Note to the session' | t }}</span>
+            <span class="field-label">{{
+              needsAnswer() ? ('Your answer' | t) : ('Note to the session' | t)
+            }}</span>
             <textarea rows="2" [ngModel]="note()" (ngModelChange)="note.set($event)"></textarea>
           </label>
           @if (t.status === 'review') {
@@ -209,7 +330,16 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
             >
               {{ 'Add note' | t }}
             </button>
-            @if (t.blocked) {
+            @if (needsAnswer()) {
+              <button
+                class="btn small primary"
+                type="button"
+                [disabled]="busy() || !note().trim()"
+                (click)="answer()"
+              >
+                {{ 'Answer' | t }}
+              </button>
+            } @else if (t.blocked && !proposal() && !boardWait()) {
               <button
                 class="btn small"
                 type="button"
@@ -220,6 +350,19 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
               </button>
             }
             <span class="spacer"></span>
+            @if (proposal()) {
+              <button class="btn small" type="button" [disabled]="busy()" (click)="decline()">
+                {{ 'Decline' | t }}
+              </button>
+              <button
+                class="btn small ok"
+                type="button"
+                [disabled]="busy()"
+                (click)="patch({ blocked: '' })"
+              >
+                {{ 'Accept the proposal' | t }}
+              </button>
+            }
             @if (t.status === 'review') {
               <button class="btn small" type="button" [disabled]="busy()" (click)="sendBack()">
                 {{ 'Send back' | t }}
@@ -242,7 +385,7 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
               >
                 {{ 'Reopen' | t }}
               </button>
-            } @else {
+            } @else if (!proposal()) {
               <button class="btn small danger" type="button" [disabled]="busy()" (click)="cancel()">
                 {{ 'Cancel task' | t }}
               </button>
@@ -286,6 +429,8 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
         gap: 0.5rem;
+        /* A label that wraps keeps its field in line with the others. */
+        align-items: end;
       }
       .check {
         display: inline-flex;
@@ -301,11 +446,57 @@ import { TimeAgoComponent } from '../../shared/time-ago.component';
       .warn-line {
         color: var(--amber);
       }
+      .problem {
+        font-size: 0.8rem;
+        color: var(--red);
+      }
       .message + .message {
         margin-top: 0.4rem;
       }
       .message .text {
         white-space: pre-wrap;
+      }
+      .link {
+        background: none;
+        border: 0;
+        padding: 0;
+        color: inherit;
+        font: inherit;
+        cursor: pointer;
+        text-align: left;
+      }
+      .link:hover {
+        text-decoration: underline;
+      }
+      .deps {
+        list-style: none;
+        padding: 0;
+      }
+      .concerns ul {
+        color: var(--amber);
+      }
+      .evidence,
+      .concerns {
+        margin-top: 0.4rem;
+      }
+      .run summary {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.35rem;
+        cursor: pointer;
+        overflow-wrap: anywhere;
+      }
+      .tail {
+        margin: 0.3rem 0 0;
+        padding: 0.4rem 0.5rem;
+        max-height: 14rem;
+        overflow: auto;
+        font-size: 0.78rem;
+        background: var(--panel-2);
+        border-radius: var(--radius);
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
       }
     `,
   ],
@@ -316,10 +507,18 @@ export class TaskSheetComponent {
   readonly open = input(false);
   readonly team = input.required<TeamView>();
   readonly task = input<TeamTask | null>(null);
+  /** The board's tasks: what this one builds on. */
+  readonly tasks = input<TeamTask[]>([]);
+  /** The board's goals: the one it is for. */
+  readonly goals = input<TeamGoal[]>([]);
   /** The team's thread: the messages about this task show here. */
   readonly messages = input<TeamMessage[]>([]);
   readonly closed = output<void>();
   readonly changed = output<TeamTask>();
+  /** A task it builds on, or the one it was proposed from, was clicked. */
+  readonly openTask = output<number>();
+  /** Its goal was clicked. */
+  readonly openGoal = output<number>();
 
   protected readonly priorities = PRIORITY_LABELS;
   protected readonly note = signal('');
@@ -334,6 +533,48 @@ export class TaskSheetComponent {
   protected readonly ended = computed(() =>
     ['done', 'failed', 'cancelled'].includes(this.task()?.status ?? ''),
   );
+  /** What it builds on, each with the task when the board has it. */
+  protected readonly deps = computed(() =>
+    (this.task()?.dependsOn ?? []).map((id) => ({
+      id,
+      task: this.tasks().find((t) => t.id === id),
+    })),
+  );
+  protected readonly wait = computed(() => {
+    const t = this.task();
+    return t ? waitLine(t, this.team()) : '';
+  });
+  /** Only Mother Claude ends its wait (its goal's plan, what it builds
+   * on): nobody unblocks it by hand. */
+  protected readonly boardWait = computed(() => {
+    const t = this.task();
+    return !!t && waitsForBoard(t);
+  });
+  /** …and nothing it builds on ended without being done: it just waits. */
+  protected readonly waitsQuietly = computed(
+    () => this.boardWait() && !this.task()?.wait?.ended?.length,
+  );
+  /** The task and what it builds on: the field starts again from them. */
+  private readonly dependsKey = computed(() => {
+    const t = this.task();
+    return t ? `${t.id}|${(t.dependsOn ?? []).join(', ')}` : '|';
+  });
+  /** What it builds on, as typed. */
+  protected readonly dependsText = linkedSignal({
+    source: this.dependsKey,
+    computation: (key: string) => key.slice(key.indexOf('|') + 1),
+  });
+  protected readonly depends = computed(() => parseDepends(this.dependsText()));
+  protected readonly proposal = computed(() => {
+    const t = this.task();
+    return !!t && isProposal(t) && t.status === 'todo';
+  });
+  /** Its holder asked a question: the user may answer it. */
+  protected readonly needsAnswer = computed(() => {
+    const t = this.task();
+    return !!t && t.wait?.kind === 'need' && !!t.blocked;
+  });
+  protected readonly kinds = computed(() => teamKinds(this.team()));
   /** The thread's messages about this task, oldest first. */
   protected readonly about = computed(() => {
     const id = this.task()?.id;
@@ -351,6 +592,33 @@ export class TaskSheetComponent {
 
   protected statusLabel(t: TeamTask): string {
     return tr(STATUS_LABELS[t.status] ?? t.status);
+  }
+
+  protected statusOf(t: TeamTask): string {
+    return this.statusLabel(t);
+  }
+
+  protected goalOf(t: TeamTask): TeamGoal | undefined {
+    return t.goalId === undefined ? undefined : this.goals().find((g) => g.id === t.goalId);
+  }
+
+  protected roleName(id: string): string {
+    return roleTitles(this.team(), [id]);
+  }
+
+  /** The role select's value: its role, else its kind. */
+  protected roleValue(t: TeamTask): string {
+    if (t.role) return t.role;
+    return t.kind ? this.kindValue(t.kind) : '';
+  }
+
+  protected kindValue(kind: string): string {
+    return KIND + kind;
+  }
+
+  /** Give it to a role, or back to any role of a kind. */
+  protected reassign(value: string): void {
+    void this.patch(value.startsWith(KIND) ? { kind: value.slice(KIND.length) } : { role: value });
   }
 
   protected tone(t: TeamTask): string {
@@ -407,6 +675,33 @@ export class TaskSheetComponent {
       status: 'todo',
       ...(this.note().trim() ? { note: this.note().trim() } : {}),
       ...(this.escalate() ? { escalate: true } : {}),
+    });
+    if (!this.error()) this.note.set('');
+  }
+
+  /** What it builds on, as typed, once the field is left (or Enter). */
+  protected async saveDepends(): Promise<void> {
+    const t = this.task();
+    const { ids, problem } = this.depends();
+    if (!t || problem) return;
+    const now = t.dependsOn ?? [];
+    if (ids.length === now.length && ids.every((d, i) => d === now[i])) return;
+    await this.patch({ dependsOn: ids });
+  }
+
+  /** Answer what its holder needs: the answer goes to it as a note. */
+  protected async answer(): Promise<void> {
+    const text = this.note().trim();
+    if (!text) return;
+    await this.patch({ blocked: '', note: text });
+    if (!this.error()) this.note.set('');
+  }
+
+  /** Decline a worker's proposal (the note, if any, says why). */
+  protected async decline(): Promise<void> {
+    await this.patch({
+      status: 'cancelled',
+      ...(this.note().trim() ? { note: this.note().trim() } : {}),
     });
     if (!this.error()) this.note.set('');
   }

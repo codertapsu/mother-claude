@@ -1,12 +1,27 @@
-import { Component, effect, inject, input, output, signal } from '@angular/core';
+import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
 import { ApiService, describeError } from '../../core/api.service';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { PRIORITY_LABELS, TASK_CLASSES, TeamTask, TeamView, lines } from '../../core/teams';
+import {
+  PRIORITY_LABELS,
+  TASK_CLASSES,
+  TeamGoal,
+  TeamTask,
+  TeamView,
+  goalEnded,
+  goalsInOrder,
+  lines,
+  parseDepends,
+  teamKinds,
+} from '../../core/teams';
 import { SheetComponent } from '../../shared/sheet.component';
 
-/** Write a task packet from the dashboard (the lead hears about it). */
+/** The role select's value for "any role of this kind". */
+const KIND = 'kind:';
+
+/** Write a task packet from the dashboard (the lead hears about it): for a
+ * role or any role of a kind, for a goal, building on other tasks. */
 @Component({
   selector: 'mc-new-task-sheet',
   imports: [FormsModule, SheetComponent, TPipe],
@@ -24,7 +39,7 @@ import { SheetComponent } from '../../shared/sheet.component';
           />
         </label>
         <label class="field">
-          <span class="field-label">{{ 'Goal' | t }}</span>
+          <span class="field-label">{{ 'What to do' | t }}</span>
           <textarea
             name="goal"
             rows="3"
@@ -32,6 +47,35 @@ import { SheetComponent } from '../../shared/sheet.component';
             [ngModel]="goal()"
             (ngModelChange)="goal.set($event)"
           ></textarea>
+        </label>
+        @if (openGoals().length) {
+          <label class="field">
+            <span class="field-label">{{ 'For the goal' | t }}</span>
+            <select name="goal-id" [ngModel]="goalId()" (ngModelChange)="goalId.set($event)">
+              <option value="">{{ 'No goal' | t }}</option>
+              @for (g of openGoals(); track g.id) {
+                <option [value]="'' + g.id">#{{ g.id }} {{ g.title }}</option>
+              }
+            </select>
+          </label>
+        }
+        <label class="field">
+          <span class="field-label">{{ 'Builds on (task numbers)' | t }}</span>
+          <input
+            name="depends-on"
+            inputmode="numeric"
+            placeholder="3, 4"
+            [attr.aria-invalid]="!!depends().problem"
+            [ngModel]="dependsText()"
+            (ngModelChange)="dependsText.set($event)"
+          />
+          @if (depends().problem) {
+            <span class="problem" role="alert">{{ depends().problem }}</span>
+          } @else {
+            <span class="field-hint">{{
+              'It starts once each of them is done (accepted).' | t
+            }}</span>
+          }
         </label>
         <label class="field">
           <span class="field-label">{{ 'Acceptance criteria (one per line)' | t }}</span>
@@ -48,6 +92,9 @@ import { SheetComponent } from '../../shared/sheet.component';
             <select name="role" [ngModel]="role()" (ngModelChange)="role.set($event)">
               @for (r of team().roles; track r.id) {
                 <option [value]="r.id">{{ r.title }}</option>
+              }
+              @for (k of kinds(); track k) {
+                <option [value]="kindValue(k)">{{ 'Any {kind}' | t: { kind: k } }}</option>
               }
             </select>
           </label>
@@ -94,7 +141,11 @@ import { SheetComponent } from '../../shared/sheet.component';
         <div class="row">
           <span class="spacer"></span>
           <button class="btn" type="button" (click)="closed.emit()">{{ 'Cancel' | t }}</button>
-          <button class="btn primary" type="submit" [disabled]="busy() || !title().trim()">
+          <button
+            class="btn primary"
+            type="submit"
+            [disabled]="busy() || !title().trim() || !!depends().problem"
+          >
             {{ busy() ? ('Adding…' | t) : ('Add the task' | t) }}
           </button>
         </div>
@@ -108,6 +159,10 @@ import { SheetComponent } from '../../shared/sheet.component';
         grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
         gap: 0.5rem;
       }
+      .problem {
+        font-size: 0.8rem;
+        color: var(--red);
+      }
     `,
   ],
 })
@@ -116,6 +171,10 @@ export class NewTaskSheetComponent {
 
   readonly open = input(false);
   readonly team = input.required<TeamView>();
+  /** The board's goals: a task may be for an open one. */
+  readonly goals = input<TeamGoal[]>([]);
+  /** The board's tasks. */
+  readonly tasks = input<TeamTask[]>([]);
   readonly closed = output<void>();
   readonly created = output<TeamTask>();
 
@@ -129,6 +188,14 @@ export class NewTaskSheetComponent {
   protected readonly klass = signal('');
   protected readonly files = signal('');
   protected readonly constraints = signal('');
+  /** The goal it is for, as the select has it ('' for none). */
+  protected readonly goalId = signal('');
+  protected readonly dependsText = signal('');
+  protected readonly depends = computed(() => parseDepends(this.dependsText()));
+  protected readonly openGoals = computed(() =>
+    goalsInOrder(this.goals()).filter((g) => !goalEnded(g)),
+  );
+  protected readonly kinds = computed(() => teamKinds(this.team()));
   protected readonly busy = signal(false);
   protected readonly error = signal('');
 
@@ -136,29 +203,52 @@ export class NewTaskSheetComponent {
     effect(() => {
       if (!this.open()) return;
       const roles = this.team().roles;
-      if (!roles.some((r) => r.id === this.role())) {
+      const kinds = teamKinds(this.team());
+      const role = this.role();
+      if (!roles.some((r) => r.id === role) && !kinds.some((k) => this.kindValue(k) === role)) {
         this.role.set((roles.find((r) => !r.lead) ?? roles[0])?.id ?? '');
+      }
+      // A goal that ended (or went) is no choice any more.
+      if (this.goalId() && !this.openGoals().some((g) => `${g.id}` === this.goalId())) {
+        this.goalId.set('');
       }
       this.error.set('');
     });
   }
 
+  protected kindValue(kind: string): string {
+    return KIND + kind;
+  }
+
   protected async create(): Promise<void> {
-    if (!this.title().trim() || this.busy()) return;
+    if (!this.title().trim() || this.busy() || this.depends().problem) return;
     this.busy.set(true);
     this.error.set('');
     try {
+      const role = this.role();
+      const deps = this.depends().ids;
       const task = await this.api.createTeamTask(this.team().id, {
         title: this.title().trim(),
         goal: this.goal().trim(),
         acceptance: lines(this.acceptance()),
-        role: this.role() || undefined,
+        ...(role.startsWith(KIND)
+          ? { kind: role.slice(KIND.length) }
+          : { role: role || undefined }),
         class: this.klass() || undefined,
         priority: this.priority(),
         files: lines(this.files()),
         constraints: lines(this.constraints()),
+        ...(this.goalId() ? { goalId: Number(this.goalId()) } : {}),
+        ...(deps.length ? { dependsOn: deps } : {}),
       });
-      for (const s of [this.title, this.goal, this.acceptance, this.files, this.constraints]) {
+      for (const s of [
+        this.title,
+        this.goal,
+        this.acceptance,
+        this.files,
+        this.constraints,
+        this.dependsText,
+      ]) {
         s.set('');
       }
       this.created.emit(task);

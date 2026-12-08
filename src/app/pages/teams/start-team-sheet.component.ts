@@ -4,6 +4,7 @@ import {
   effect,
   inject,
   input,
+  linkedSignal,
   output,
   signal,
   untracked,
@@ -21,6 +22,7 @@ import { PeerMachine } from '../../core/machines';
 import { ProjectInfo } from '../../core/models';
 import { folderAbove, folderExample, folderPathProblem, samePath } from '../../core/paths';
 import {
+  Approver,
   FolderBinding,
   FolderSlot,
   PROJECT_NAME_MAX,
@@ -267,6 +269,38 @@ import { SheetComponent } from '../../shared/sheet.component';
           }}</span>
         </label>
 
+        <fieldset class="approver">
+          <legend class="field-label">{{ "Each goal's plan" | t }}</legend>
+          <div class="row">
+            <label class="check">
+              <input
+                type="radio"
+                name="plan-approver"
+                value="user"
+                [checked]="approver() === 'user'"
+                (change)="approver.set('user')"
+              />
+              <span>{{ 'Ask me' | t }}</span>
+            </label>
+            <label class="check">
+              <input
+                type="radio"
+                name="plan-approver"
+                value="lead"
+                [checked]="approver() === 'lead'"
+                (change)="approver.set('lead')"
+              />
+              <span>{{ 'Go ahead' | t }}</span>
+            </label>
+          </div>
+          <span class="field-hint">{{
+            approver() === 'user'
+              ? ('The lead writes each goal’s plan and its tasks, which wait until you approve the plan here or on your phone.'
+                | t)
+              : ('The lead writes each goal’s plan and its tasks, and sets them going itself.' | t)
+          }}</span>
+        </fieldset>
+
         @if (template(); as t) {
           <fieldset class="roles">
             <legend class="field-label">{{ 'Roles' | t }}</legend>
@@ -501,6 +535,18 @@ import { SheetComponent } from '../../shared/sheet.component';
         align-items: center;
         font-size: 0.85rem;
       }
+      .approver {
+        display: flex;
+        flex-direction: column;
+        gap: 0.3rem;
+        margin: 0;
+        padding: 0;
+        border: 0;
+        min-width: 0;
+      }
+      .approver .row {
+        gap: 1rem;
+      }
     `,
   ],
 })
@@ -532,6 +578,11 @@ export class StartTeamSheetComponent {
   protected readonly templateId = signal('software-delivery');
   protected readonly account = signal('');
   protected readonly brief = signal('');
+  /** Who approves a goal's plan in this team: the template's choice until
+   * the person picks. */
+  protected readonly approver = linkedSignal<Approver>(
+    () => this.template()?.approvals?.plan ?? 'lead',
+  );
   protected readonly overrides = signal<Record<string, RoleOverride>>({});
   /** Where each of the template's folders is, by its id. */
   protected readonly folders = signal<Record<string, FolderBinding>>({});
@@ -832,6 +883,10 @@ export class StartTeamSheetComponent {
         ...(Object.keys(overrides).length ? { overrides } : {}),
         ...(Object.keys(folders).length ? { folders } : {}),
         ...(this.brief().trim() ? { brief: this.brief().trim() } : {}),
+        // Only a choice other than the template's own.
+        ...(this.approver() !== (t.approvals?.plan ?? 'lead')
+          ? { approvals: { ...t.approvals, plan: this.approver() } }
+          : {}),
       });
       this.brief.set('');
       this.overrides.set({});

@@ -256,6 +256,23 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             (input)="ed.apply(patch({ description: value($event) || undefined }))"
           ></textarea>
         </label>
+        <label class="field">
+          <span class="lbl">{{ 'Who approves a goal’s plan' | t }}</span>
+          <select
+            name="plan-approver"
+            [disabled]="!ed.editable()"
+            (change)="setApprover(value($event))"
+          >
+            <option value="lead" [selected]="approver() !== 'user'">{{ 'The lead' | t }}</option>
+            <option value="user" [selected]="approver() === 'user'">
+              {{ 'You (the team asks you)' | t }}
+            </option>
+          </select>
+          <span class="field-hint">{{
+            'A goal’s tasks wait until its plan is approved. Whoever starts a team may choose otherwise.'
+              | t
+          }}</span>
+        </label>
         <section class="folders">
           <div class="head">
             <h4 class="lbl">{{ 'Folders' | t }}</h4>
@@ -453,6 +470,12 @@ export class TemplatePanelComponent {
     const lead = leadOf(this.t());
     return lead ? titleOf(this.t(), lead.id) : '';
   });
+  /** Who approves a goal's plan (the lead's when the template says
+   * nothing). */
+  protected readonly approver = computed(() => {
+    const a = this.t().approvals;
+    return a && typeof a === 'object' ? a.plan : undefined;
+  });
   protected readonly idle = computed(() => {
     const m = this.t().idleStopMinutes;
     return typeof m === 'number' ? String(m) : '';
@@ -570,6 +593,20 @@ export class TemplatePanelComponent {
 
   protected integrate(p: Partial<Integration>): void {
     this.ed.apply(updateIntegration(this.t(), p));
+  }
+
+  /** The approver of a goal's plan: `user`, or the lead's (the default,
+   * left out unless the template keeps other approvals). */
+  protected setApprover(v: string): void {
+    const a = this.t().approvals;
+    const rest: Record<string, unknown> = a && typeof a === 'object' ? { ...a } : {};
+    delete rest['plan'];
+    const approvals = v === 'user' ? { ...rest, plan: 'user' as const } : rest;
+    this.ed.apply(
+      updateTemplate(this.t(), {
+        approvals: Object.keys(approvals).length ? approvals : undefined,
+      }),
+    );
   }
 
   protected setIdle(v: string): void {

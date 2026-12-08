@@ -138,6 +138,26 @@ let nextId = 0;
             }}</span>
           }
         </label>
+        @if (r.lead !== true) {
+          <label class="field">
+            <span class="lbl">{{ 'Kind' | t }}</span>
+            <input
+              class="mono"
+              name="role-kind"
+              spellcheck="false"
+              autocapitalize="off"
+              [attr.maxlength]="idMax"
+              [placeholder]="'none' | t"
+              [value]="str(r.kind)"
+              [readOnly]="!ed.editable()"
+              (input)="update({ kind: value($event).trim() || undefined })"
+            />
+            <span class="field-hint">{{
+              'Roles of one kind share the tasks written for the kind: the first that takes one keeps it. Give each its own worktree.'
+                | t
+            }}</span>
+          </label>
+        }
         <label class="field">
           <span class="lbl">{{ 'Description' | t }}</span>
           <input

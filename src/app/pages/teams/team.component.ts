@@ -8,9 +8,12 @@ import { TPipe } from '../../core/i18n/t.pipe';
 import { RealtimeService } from '../../core/realtime.service';
 import {
   RoleView,
+  TeamGoal,
   TeamMessage,
   TeamTask,
   TeamView,
+  goalsInOrder,
+  upsertGoal,
   upsertMessage,
   upsertTask,
 } from '../../core/teams';
@@ -22,9 +25,10 @@ import { TeamThreadComponent } from './team-thread.component';
 
 /** One team: its head (stop, resume, remove), its brief, its roster
  * (`TeamRosterComponent`), its thread (`TeamThreadComponent`) and its board
- * (`TeamBoardComponent`). It loads the team, its tasks and its thread, keeps
- * them current from the live frames, and does what the roster asks. A phone
- * follows it, writes to the roles, adds tasks, reprioritises and cancels. */
+ * (`TeamBoardComponent`). It loads the team, its tasks, its goals and its
+ * thread, keeps them current from the live frames, and does what the roster
+ * asks. A phone follows it, writes to the roles, adds goals and tasks,
+ * approves a plan, answers a question, reprioritises and cancels. */
 @Component({
   selector: 'mc-team',
   imports: [
@@ -92,8 +96,10 @@ import { TeamThreadComponent } from './team-thread.component';
           #board
           [team]="t"
           [tasks]="tasks()"
+          [goals]="goals()"
           [messages]="messages()"
           (changed)="changed($event)"
+          (goalChanged)="goalChanged($event)"
         />
       } @else if (loading()) {
         <p class="muted">{{ 'Loading…' | t }}</p>
@@ -125,6 +131,8 @@ export class TeamComponent {
   private readonly id = inject(ActivatedRoute).snapshot.paramMap.get('id') ?? '';
   protected readonly team = signal<TeamView | null>(null);
   protected readonly tasks = signal<TeamTask[]>([]);
+  /** The board's goals, in its order. */
+  protected readonly goals = signal<TeamGoal[]>([]);
   /** The team's thread, oldest first. */
   protected readonly messages = signal<TeamMessage[]>([]);
   /** Why the thread could not be read. */
@@ -146,6 +154,7 @@ export class TeamComponent {
         const task = f.task;
         this.tasks.update((list) => upsertTask(list, task));
       }
+      if (f.goal && f.teamId === this.id) this.goalChanged(f.goal);
       if (f.message && f.teamId === this.id) this.messageIn(f.message);
       if (f.removed === this.id) void this.router.navigate(['/teams']);
     });
@@ -155,9 +164,10 @@ export class TeamComponent {
   protected async load(): Promise<void> {
     this.loading.set(true);
     try {
-      const [team, tasks, thread] = await Promise.all([
+      const [team, tasks, goals, thread] = await Promise.all([
         this.api.getTeam(this.id),
         this.api.getTeamTasks(this.id),
+        this.api.getTeamGoals(this.id),
         // A thread that cannot be read says so in its place, and leaves the
         // team and its board.
         this.api.getTeamMessages(this.id).then(
@@ -167,6 +177,7 @@ export class TeamComponent {
       ]);
       this.team.set(team);
       this.tasks.set(tasks.tasks);
+      this.goals.set(goalsInOrder(goals.goals));
       this.messages.set(thread.messages);
       this.threadError.set(thread.error);
       this.error.set('');
@@ -245,5 +256,10 @@ export class TeamComponent {
   /** A task a sheet created or changed. */
   protected changed(task: TeamTask): void {
     this.tasks.update((list) => upsertTask(list, task));
+  }
+
+  /** A goal a sheet created or changed, or a frame brought. */
+  protected goalChanged(goal: TeamGoal): void {
+    this.goals.update((list) => upsertGoal(list, goal));
   }
 }

@@ -292,4 +292,61 @@ describe('StartTeamSheetComponent', () => {
       folders: { api: { path: '/Users/me/dev/api' } },
     });
   });
+
+  it("asks for each goal's plan as the template does, unless the person chooses", async () => {
+    const careful: TemplateEntry = {
+      ...plain,
+      id: 'careful',
+      name: 'Careful',
+      builtin: false,
+      approvals: { plan: 'user' },
+    };
+    asDesktop();
+    await render([plain, careful]);
+    await choose('project', 'shop');
+    const radio = (who: string) =>
+      el().querySelector(`input[name="plan-approver"][value="${who}"]`) as HTMLInputElement;
+    const hint = () => text(el().querySelector('.approver .field-hint'));
+    // Research goes ahead by itself.
+    expect(radio('lead').checked).toBe(true);
+    expect(hint()).toBe(
+      'The lead writes each goal’s plan and its tasks, and sets them going itself.',
+    );
+    // A template that asks: the choice follows it, and a start as it is
+    // sends none.
+    await choose('template', 'Careful');
+    expect(radio('user').checked).toBe(true);
+    expect(hint()).toBe(
+      'The lead writes each goal’s plan and its tasks, which wait until you approve the plan here or on your phone.',
+    );
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toEqual({
+      project: '/Users/me/dev/shop',
+      template: 'careful',
+    });
+    // Go ahead instead: this team only.
+    radio('lead').click();
+    await settle();
+    expect(radio('lead').checked).toBe(true);
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toEqual({
+      project: '/Users/me/dev/shop',
+      template: 'careful',
+      approvals: { plan: 'lead' },
+    });
+    // And the other way round.
+    await choose('template', 'Research');
+    expect(radio('lead').checked).toBe(true);
+    radio('user').click();
+    await settle();
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toEqual({
+      project: '/Users/me/dev/shop',
+      template: 'research',
+      approvals: { plan: 'user' },
+    });
+  });
 });

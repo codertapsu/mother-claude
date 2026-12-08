@@ -513,6 +513,38 @@ describe('TemplateSheetComponent', () => {
     expect(text(node('writer'))).not.toContain('The API');
   });
 
+  it("gives a role a kind, and says who approves a goal's plan", async () => {
+    // Fields this version does not know stay with the approvals.
+    await render(entry({ approvals: { plan: 'user', later: 1 } as TemplateEntry['approvals'] }));
+    const approver = el().querySelector('select[name="plan-approver"]') as HTMLSelectElement;
+    expect(approver.value).toBe('user');
+    const pick = async (value: string) => {
+      approver.value = value;
+      approver.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+    };
+    // The lead's is the default: left out.
+    await pick('lead');
+    expect(ed().template().approvals).toEqual({ later: 1 });
+    await pick('user');
+    expect(ed().template().approvals).toEqual({ later: 1, plan: 'user' });
+    expect(JSON.parse(ed().text()).approvals).toEqual({ later: 1, plan: 'user' });
+
+    // A role's kind, trimmed; emptied, it goes.
+    ed().select({ kind: 'role', id: 'writer' });
+    await settle();
+    const kind = el().querySelector('input[name="role-kind"]') as HTMLInputElement;
+    expect(kind.value).toBe('');
+    await type(kind, ' implementer ');
+    expect(ed().template().roles[1].kind).toBe('implementer');
+    await type(kind, '');
+    expect('kind' in ed().template().roles[1]).toBe(false);
+    // The lead has none.
+    ed().select({ kind: 'role', id: 'planner' });
+    await settle();
+    expect(el().querySelector('input[name="role-kind"]')).toBeNull();
+  });
+
   it('starts a new template from a skeleton whose id follows its name', async () => {
     backend.routes.set('/team-templates/validate', () => ({
       status: 200,
