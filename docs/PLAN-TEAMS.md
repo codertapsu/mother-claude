@@ -857,7 +857,7 @@ that turned into several commits, or was done differently, says so here and unde
 
 - [x] 1. `feat(teams): goals on the board`
 - [x] 2. `feat(teams): a goal's plan waits for approval`
-- [ ] 3. `feat(teams): task dependencies with automatic wake`
+- [x] 3. `feat(teams): task dependencies with automatic wake`
 - [ ] 4. `feat(teams): workers propose tasks, the lead accepts`
 - [ ] 5. `fix(teams): a restarted role takes over only its own task`
 - [ ] 6. `feat(teams): several roles of one kind`
@@ -968,3 +968,7 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-08 | M2 commit 2: the base is kept from a plan's first approval, by the lead or by you (also for a goal you add *active*): the tip of `integration.branch` in the home folder, else the commit that folder has checked out; none outside a git repository. | The final review (M3) needs the commit the work began from even when the lead approves; a plan approved again after it went back to planning must not move it past work already done. |
 | 2026-12-08 | M2 commit 2: Mother Claude settles the waits after every change (the task a call changes at once, the rest in the same write) and every team's board once on each pass of the loop, which writes only a board that changed; its own wait changes are never a push. An ask is a push (*Plans*, `GoalPlan`) and a desktop notice. | A board an older version edited (its *blocked* text cleared, a task handed out) is repaired on the next pass. A wait is Mother Claude's own bookkeeping, not something blocked that you must look at. |
 | 2026-12-08 | M2 commit 2: charter revision 3 (not released yet) grows rather than a revision 4: the lead's duties say who approves a goal's plan, and how to ask. | No conversation has heard of revision 3 yet; a second block for one unreleased change would only repeat it. |
+| 2026-12-08 | M2 commit 3: a `deps` wait also keeps which of the tasks it waits for ended without being done (`Wait.ended`, not in the plan's struct): its text names them, and the lead hears of it once each time one ends (`ChangeKind::Stuck`, from `Board::settle`), not at every pass. | "Told to the lead once" needs the board to remember what it said; a failed task opened again and failed again is news again. |
+| 2026-12-08 | M2 commit 3: a dependency counts as done only once accepted (`done`, never `review`); one no longer on the board counts as done; a task has one wait at a time, its goal's plan before its dependencies. | Work built on a task the lead has not accepted may have to be redone. Pruning keeps every task an open one depends on, so a missing one was ended by an older version's pruning, most likely done long ago. |
+| 2026-12-08 | M2 commit 3: `task_update`, `task_done` and `PATCH …/tasks/{n}` settle the board in the same write (`mutate_settled`), so a dependent starts at once; the loop still settles every board on each pass. | The plan relied on the change waking the launcher, but the wake comes from the dependent's own change, which only a settle makes. |
+| 2026-12-08 | M2 commit 3: the lead's charter names `dependsOn` now (revision 3, still unreleased, grows again), not with commit 11's recipes; `task_list` rows carry `dependsOn`. | A field the lead is not told of is one it does not use; commit 11 writes the recipe around it. |

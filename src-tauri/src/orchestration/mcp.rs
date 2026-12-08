@@ -23,8 +23,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::board::{
-    Actor, BoardError, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus, Outcome, RemoteWork,
-    TaskDraft, TaskPatch, TaskReport, TaskStatus,
+    tasks_named, Actor, BoardError, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus, Outcome,
+    RemoteWork, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind,
 };
 use super::teams::{Binding, Team};
 use super::templates::TASK_CLASSES;
@@ -240,6 +240,8 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         constraints: Vec<String>,
         #[serde(default)]
         goal_id: Option<u64>,
+        #[serde(default)]
+        depends_on: Vec<u64>,
     }
     let a: Args = parse(args)?;
     let by_user = m.team.template.plans_by_user();
@@ -261,6 +263,7 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         constraints: a.constraints,
         model: None,
         goal_id: a.goal_id,
+        depends_on: a.depends_on,
     };
     super::board::classify_draft(state, &mut draft).await;
     let who = actor(&m);
@@ -276,10 +279,24 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     let task = change.task.clone();
     super::delegation::on_change(state, &m.team.id, change).await;
     let mut out = json!({ "task": task });
-    if let Some(g) = task.wait.as_ref().and_then(|w| w.on.first()) {
-        out["waits"] = json!(waits_for_plan(*g, by_user));
+    if let Some(w) = &task.wait {
+        out["waits"] = json!(waits_note(w, by_user));
     }
     Ok(ToolOutput::json(out))
+}
+
+/// What the lead is told of a task it wrote that waits: for its goal's plan,
+/// or for the tasks it depends on.
+fn waits_note(w: &Wait, by_user: bool) -> String {
+    match (&w.kind, w.on.first()) {
+        (WaitKind::Goal, Some(g)) => waits_for_plan(*g, by_user),
+        (WaitKind::Deps, _) if w.ended.is_empty() => format!(
+            "It starts by itself once {} {} done (accepted): Mother Claude hands it out then.",
+            tasks_named(&w.on),
+            if w.on.len() == 1 { "is" } else { "are" }
+        ),
+        _ => w.text(),
+    }
 }
 
 /// What the lead is told of a task that waits for its goal's plan.
@@ -384,10 +401,11 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     }
     let who = actor(&m);
     let roles = m.team.role_ids();
-    let change = state
+    // A task done, ended or opened again may let others start, or stop them.
+    let (change, settled) = state
         .teams
         .boards
-        .mutate(&m.team.project, |board| {
+        .mutate_settled(&m.team.project, |board| {
             board.update(id, patch, &who, &roles, now_ms())
         })
         .map_err(board_error)?;
@@ -396,6 +414,7 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     if !change.kinds.is_empty() {
         super::delegation::on_change(state, &m.team.id, change).await;
     }
+    super::delegation::on_changes(state, &m.team.id, settled).await;
     Ok(ToolOutput::json(json!({ "task": task })))
 }
 
@@ -440,10 +459,10 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         changed_files: a.changed_files,
         gate_passed: a.gate_passed,
     };
-    let change = state
+    let (change, settled) = state
         .teams
         .boards
-        .mutate(&m.team.project, |board| {
+        .mutate_settled(&m.team.project, |board| {
             let mut c = board.finish(id, report, a.outcome, review, &who, now_ms())?;
             if let Some(w) = work {
                 if let Some(t) = board.set_remote(id, w, now_ms()) {
@@ -456,6 +475,7 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     audit(state, &m, "done", id);
     let task = change.task.clone();
     super::delegation::on_change(state, &m.team.id, change).await;
+    super::delegation::on_changes(state, &m.team.id, settled).await;
     let next = if task.status == TaskStatus::Review {
         "It waits for the lead's review. Wait for Mother Claude's next message; do not start \
          other work on your own."
@@ -1051,10 +1071,12 @@ pub fn definitions() -> Vec<ToolDef> {
                 project, so make it self-contained: a one-line title, the goal (what and why, \
                 and what done looks like), acceptance criteria it can check, the files it \
                 should touch (inside its role's paths, see team_roles), constraints, a priority \
-                (0 highest … 3, default 2), a class, and the goal it is for (goalId: \
-                team_status lists the goals; a goal still planning keeps its tasks waiting until \
-                its plan is approved). One task per role and change; split work that spans \
-                roles. Returns the task with its number."
+                (0 highest … 3, default 2), a class, the goal it is for (goalId: team_status \
+                lists the goals; a goal still planning keeps its tasks waiting until its plan is \
+                approved) and the tasks it builds on (dependsOn: Mother Claude hands it out once \
+                each of them is done, so a goal's whole plan can be written at once). One task \
+                per role and change; split work that spans roles. Returns the task with its \
+                number."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -1067,7 +1089,8 @@ pub fn definitions() -> Vec<ToolDef> {
                     "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Files to read or change, relative to the project." },
                     "constraints": { "type": "array", "items": { "type": "string" } },
-                    "goalId": { "type": "integer", "minimum": 1, "description": "The goal it is for: an open goal's number (team_status lists them)." }
+                    "goalId": { "type": "integer", "minimum": 1, "description": "The goal it is for: an open goal's number (team_status lists them)." },
+                    "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "The tasks it builds on (their numbers): it starts once each of them is done." }
                 },
                 "required": ["title", "goal", "role"],
                 "additionalProperties": false
@@ -1079,7 +1102,8 @@ pub fn definitions() -> Vec<ToolDef> {
             title: Some("List the board's tasks".into()),
             description: "The tasks on the team's board, open ones first (by priority), with \
                 their status (todo, claimed, in_progress, review, done, failed, cancelled), \
-                role, priority, goal and who holds them. Filter by status, role, goal, or \
+                role, priority, goal, what they depend on, what holds them back (blocked) and \
+                who holds them. Filter by status, role, goal, or \
                 mine: true for the tasks this session holds. Use task_get for a task's whole \
                 packet and history."
                 .into(),
@@ -1132,7 +1156,9 @@ pub fn definitions() -> Vec<ToolDef> {
                 clears it; Mother Claude tells the lead), or give it back (status todo). The \
                 lead also reprioritises (priority), reassigns (role), edits the packet (title, \
                 goal, acceptance, files, constraints, class), moves it to another goal (goalId; \
-                0 for none), accepts a task in review (status done), sends one back (status todo with a note; escalate: true for a stronger \
+                0 for none), changes what it builds on (dependsOn: the whole list, [] for \
+                nothing), accepts a task in review (status done: the tasks that depend on it may \
+                start then), sends one back (status todo with a note; escalate: true for a stronger \
                 model or more effort) and cancels (status cancelled). Finish your own task \
                 with task_done, not here."
                 .into(),
@@ -1152,7 +1178,8 @@ pub fn definitions() -> Vec<ToolDef> {
                     "constraints": { "type": "array", "items": { "type": "string" } },
                     "class": { "type": "string", "enum": classes },
                     "escalate": { "type": "boolean" },
-                    "goalId": { "type": "integer", "minimum": 0, "description": "The goal it is for (0: none)." }
+                    "goalId": { "type": "integer", "minimum": 0, "description": "The goal it is for (0: none)." },
+                    "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "What it builds on, the whole list ([] for nothing): it starts once each is done." }
                 },
                 "required": ["id"],
                 "additionalProperties": false

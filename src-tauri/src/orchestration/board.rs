@@ -23,11 +23,14 @@
 //! that ended.
 //!
 //! A task that nobody holds **waits** while its goal's plan is not approved
-//! (the goal still planning): Mother Claude keeps that [`Wait`] in line with
-//! the board ([`Board::settle`]) and writes it as the task's `blocked` text
-//! too, which keeps it from being handed out here and in an older version
-//! alike. Who approves a plan is the team's setting: the lead, by setting
-//! the goal active, or the user, whom the lead's `active` then asks.
+//! (the goal still planning) or while a task it depends on (`dependsOn`)
+//! is not done: Mother Claude keeps that [`Wait`] in line with the board
+//! ([`Board::settle`]) and writes it as the task's `blocked` text too, which
+//! keeps it from being handed out here and in an older version alike. Who
+//! approves a plan is the team's setting: the lead, by setting the goal
+//! active, or the user, whom the lead's `active` then asks. A task starts by
+//! itself once what it depends on is done; one of those that ends otherwise
+//! leaves it waiting, and the lead is told.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -63,6 +66,8 @@ pub const MAX_OPEN_GOALS: usize = 50;
 const GOAL_TITLE_FROM_BRIEF: usize = 120;
 const REPORT_MAX: usize = 8000;
 const PLAN_REF_MAX: usize = 500;
+/// The most tasks one task may depend on.
+pub const MAX_DEPENDS: usize = 16;
 
 /// Where a task is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -185,8 +190,9 @@ pub struct HistoryEntry {
     pub at: i64,
     pub by: String,
     /// `created`, `claimed`, `status`, `priority`, `role`, `edited`,
-    /// `blocked`, `unblocked`, `escalated`, `model`, `assigned`, `branch`
-    /// (the work of a role on another computer arrived).
+    /// `goal`, `depends`, `blocked`, `unblocked`, `waits`, `ready`,
+    /// `escalated`, `model`, `assigned`, `branch` (the work of a role on
+    /// another computer arrived).
     pub action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -252,9 +258,15 @@ pub struct RemoteWork {
 #[serde(rename_all = "camelCase", default)]
 pub struct Wait {
     pub kind: WaitKind,
-    /// What it waits for: the goal whose plan is not approved yet.
+    /// What it waits for: the goal whose plan is not approved yet, or the
+    /// tasks it depends on that are not done.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub on: Vec<u64>,
+    /// Of those tasks, the ones that ended without being done (failed or
+    /// cancelled): it starts only once they are done after all, or no
+    /// longer named.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ended: Vec<u64>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -266,6 +278,8 @@ pub enum WaitKind {
     /// Its goal is still planning: it starts once the goal's plan is
     /// approved.
     Goal,
+    /// Tasks it depends on are not done: it starts once they are.
+    Deps,
     /// A kind a newer version wrote: kept as it came, and the wait with it
     /// (that version clears it).
     #[serde(untagged)]
@@ -283,13 +297,31 @@ impl Wait {
         Self {
             kind: WaitKind::Goal,
             on: vec![id],
-            extra: BTreeMap::new(),
+            ..Default::default()
+        }
+    }
+
+    fn deps(on: Vec<u64>, ended: Vec<u64>) -> Self {
+        Self {
+            kind: WaitKind::Deps,
+            on,
+            ended,
+            ..Default::default()
         }
     }
 
     /// The same wait, whatever else a newer version added to it.
     fn same(&self, other: &Self) -> bool {
-        self.kind == other.kind && self.on == other.on
+        self.kind == other.kind && self.on == other.on && self.ended == other.ended
+    }
+
+    /// The tasks it waits for that have not ended.
+    fn open(&self) -> Vec<u64> {
+        self.on
+            .iter()
+            .filter(|d| !self.ended.contains(d))
+            .copied()
+            .collect()
     }
 
     /// How the task's `blocked` text says it.
@@ -297,18 +329,106 @@ impl Wait {
         match (&self.kind, self.on.first()) {
             (WaitKind::Goal, Some(g)) => format!("Waits for the plan of goal {g} to be approved."),
             (WaitKind::Goal, None) => "Waits for its goal's plan to be approved.".into(),
+            (WaitKind::Deps, _) if !self.ended.is_empty() => {
+                let open = self.open();
+                let also = match open.is_empty() {
+                    true => String::new(),
+                    false => format!(" It waits for {} too.", tasks_named(&open)),
+                };
+                format!(
+                    "Cannot start: {} ended without being done (reopen {}, or change \
+                     dependsOn).{also}",
+                    tasks_named(&self.ended),
+                    it_them(self.ended.len())
+                )
+            }
+            (WaitKind::Deps, _) => format!("Waits for {} to be done.", tasks_named(&self.on)),
             (WaitKind::Other(_), _) => "Waits.".into(),
         }
     }
 }
 
-/// The wait a task should have, given which goals are still planning: one
-/// that nobody holds waits for its goal's plan.
-fn wanted_wait(t: &Task, planning: impl Fn(u64) -> bool) -> Option<Wait> {
-    if t.status != TaskStatus::Todo {
-        return None;
+/// Tasks as the board's texts name them: "task 3", "tasks 3, 4".
+pub fn tasks_named(ids: &[u64]) -> String {
+    let list: Vec<String> = ids.iter().map(u64::to_string).collect();
+    match list.as_slice() {
+        [one] => format!("task {one}"),
+        _ => format!("tasks {}", list.join(", ")),
     }
-    t.goal_id.filter(|g| planning(*g)).map(Wait::goal)
+}
+
+/// "it" for one, "them" for more.
+pub fn it_them(n: usize) -> &'static str {
+    if n == 1 {
+        "it"
+    } else {
+        "them"
+    }
+}
+
+/// Why task `id` cannot be unblocked by hand while it waits (`w`), and what
+/// lets it start.
+fn still_waits(id: u64, w: &Wait) -> String {
+    match &w.kind {
+        WaitKind::Goal => format!(
+            "Task {id} waits for the plan of goal {} to be approved, and starts once it is; or \
+             give it another goal (goalId).",
+            w.on.first().copied().unwrap_or_default()
+        ),
+        _ if !w.ended.is_empty() => format!(
+            "Task {id} cannot start: {} ended without being done. Reopen {}, or change what it \
+             depends on (dependsOn).",
+            tasks_named(&w.ended),
+            it_them(w.ended.len())
+        ),
+        _ => format!(
+            "Task {id} waits for {} to be done, and starts once {}; or change what it depends \
+             on (dependsOn).",
+            tasks_named(&w.on),
+            if w.on.len() == 1 { "it is" } else { "they are" }
+        ),
+    }
+}
+
+/// What a task's wait depends on: the goals still planning, and where every
+/// task of the board is.
+struct WaitFacts {
+    planning: HashSet<u64>,
+    status: HashMap<u64, TaskStatus>,
+}
+
+impl WaitFacts {
+    /// The wait task `t` should have.
+    fn wanted(&self, t: &Task) -> Option<Wait> {
+        self.wanted_for(t.status, t.goal_id, &t.depends_on)
+    }
+
+    /// The wait a task in `status`, for `goal`, depending on `deps` should
+    /// have: one that nobody holds waits for its goal's plan, then for what
+    /// it depends on. A task done lets it start — and so does one no longer
+    /// on the board, which keeps every task an open one depends on.
+    fn wanted_for(&self, status: TaskStatus, goal: Option<u64>, deps: &[u64]) -> Option<Wait> {
+        if status != TaskStatus::Todo {
+            return None;
+        }
+        if let Some(g) = goal.filter(|g| self.planning.contains(g)) {
+            return Some(Wait::goal(g));
+        }
+        let mut on = Vec::new();
+        let mut ended = Vec::new();
+        for d in deps {
+            match self.status.get(d) {
+                None | Some(TaskStatus::Done) => {}
+                Some(s) => {
+                    on.push(*d);
+                    if s.ended() {
+                        ended.push(*d);
+                    }
+                }
+            }
+        }
+        (!on.is_empty()).then(|| Wait::deps(on, ended))
+    }
 }
 
 /// Give a task the wait it should have, its `blocked` text with it — unless
@@ -382,6 +502,10 @@ pub struct Task {
     /// own text).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub goal_id: Option<u64>,
+    /// The tasks it builds on: it starts once each of them is done
+    /// (accepted), at most [`MAX_DEPENDS`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<u64>,
     /// 0 (highest) … 3.
     pub priority: u8,
     pub status: TaskStatus,
@@ -471,6 +595,7 @@ impl Task {
             priority: self.priority,
             class: self.class.clone(),
             goal_id: self.goal_id,
+            depends_on: self.depends_on.clone(),
             claimed_by: self.claimed_by.clone(),
             blocked: self.blocked.clone(),
             escalations: self.escalations,
@@ -493,6 +618,8 @@ pub struct TaskRow {
     pub class: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub goal_id: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub depends_on: Vec<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claimed_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -689,6 +816,9 @@ pub enum ChangeKind {
     Note,
     Blocked,
     Unblocked,
+    /// A task it depends on ended without being done: it cannot start
+    /// (Mother Claude's; the lead hears of it, once).
+    Stuck,
     Review,
     Done,
     Failed,
@@ -810,6 +940,8 @@ pub struct TaskDraft {
     pub model: Option<ModelChoice>,
     /// The goal it is for (an open one of this board).
     pub goal_id: Option<u64>,
+    /// The tasks it builds on: it starts once each of them is done.
+    pub depends_on: Vec<u64>,
 }
 
 /// A draft without a class gets one from the scheduler's classifier (its
@@ -853,6 +985,8 @@ pub struct TaskPatch {
     pub model: Option<ModelChoice>,
     /// Another goal for it (an open one); 0 takes it out of its goal.
     pub goal_id: Option<u64>,
+    /// What it builds on: the whole list (`[]` for nothing).
+    pub depends_on: Option<Vec<u64>>,
 }
 
 /// A new goal.
@@ -927,10 +1061,12 @@ impl Board {
             .min_by_key(|t| (t.priority, t.id))
     }
 
-    /// Whether goal `id` is on the board and still planning.
-    fn planning(&self, id: u64) -> bool {
-        self.goal(id)
-            .is_some_and(|g| g.status == GoalStatus::Planning)
+    /// What the tasks' waits depend on now.
+    fn wait_facts(&self) -> WaitFacts {
+        WaitFacts {
+            planning: self.planning_goals(),
+            status: self.tasks.iter().map(|t| (t.id, t.status)).collect(),
+        }
     }
 
     /// The goals still planning.
@@ -943,25 +1079,38 @@ impl Board {
     }
 
     /// Bring every task's wait in line with the board, after a change that
-    /// may have set or cleared others' (a goal's plan approved, or put back
-    /// to planning): the tasks that changed, as Mother Claude's changes —
-    /// `blocked` when one waits now, `unblocked` when one nobody holds may
-    /// start.
+    /// may have set or cleared others' (a goal's plan approved or put back
+    /// to planning, a task done, failed, cancelled or opened again): the
+    /// tasks that changed, as Mother Claude's changes — `blocked` when one
+    /// waits now (and `stuck` when a task it depends on ended without being
+    /// done since), `unblocked` when one nobody holds may start.
     pub fn settle(&mut self, now: i64) -> Vec<Change> {
-        let planning = self.planning_goals();
+        let facts = self.wait_facts();
         let mut out = Vec::new();
         for task in &mut self.tasks {
-            let want = wanted_wait(task, |g| planning.contains(&g));
+            let had: Vec<u64> = task
+                .wait
+                .as_ref()
+                .map(|w| w.ended.clone())
+                .unwrap_or_default();
+            let want = facts.wanted(task);
             if !set_wait(task, want, now) {
                 continue;
             }
-            let kinds = if task.wait.is_some() {
+            let mut kinds = if task.wait.is_some() {
                 vec![ChangeKind::Blocked]
             } else if task.status == TaskStatus::Todo {
                 vec![ChangeKind::Unblocked]
             } else {
                 Vec::new()
             };
+            if task
+                .wait
+                .as_ref()
+                .is_some_and(|w| w.ended.iter().any(|d| !had.contains(d)))
+            {
+                kinds.push(ChangeKind::Stuck);
+            }
             out.push(Change {
                 task: task.clone(),
                 kinds,
@@ -1028,6 +1177,7 @@ impl Board {
             self.open_goal(g)?;
         }
         let id = self.next_id.max(1);
+        let depends_on = self.check_depends(id, &draft.depends_on)?;
         self.next_id = id + 1;
         let by = actor.label();
         let mut task = Task {
@@ -1038,6 +1188,7 @@ impl Board {
             role: role.map(str::to_string),
             class: draft.class,
             goal_id,
+            depends_on,
             priority,
             status: TaskStatus::Todo,
             files: clean_list(&draft.files, FILES_MAX, ITEM_MAX),
@@ -1054,7 +1205,7 @@ impl Board {
             "created",
             task.role.clone().map(|r| format!("for {r}")),
         );
-        let want = wanted_wait(&task, |g| self.planning(g));
+        let want = self.wait_facts().wanted(&task);
         set_wait(&mut task, want, now);
         self.tasks.push(task.clone());
         self.prune();
@@ -1231,31 +1382,39 @@ impl Board {
                 }),
             _ => None,
         };
+        // What it depends on after this, checked before anything changes.
+        let depends = patch
+            .depends_on
+            .as_deref()
+            .map(|d| self.check_depends(id, d));
+        let facts = self.wait_facts();
         // A wait is Mother Claude's: unblocking clears only a reason somebody
-        // gave, never the wait itself (approving the goal's plan does, or
-        // another goal).
+        // gave, never the wait itself (approving the goal's plan does, the
+        // tasks it depends on being done, or a change to either).
         let wait_refused = self.get(id).and_then(|t| {
             let unblock = patch
                 .blocked
                 .as_deref()
                 .is_some_and(|b| clean(b, NOTE_MAX).is_empty());
-            let w = t.wait.as_ref().filter(|w| w.kind == WaitKind::Goal)?;
-            let only_ours = t.blocked.as_deref() == Some(w.text().as_str());
+            let w = t
+                .wait
+                .as_ref()
+                .filter(|w| !matches!(w.kind, WaitKind::Other(_)))?;
+            if !unblock || t.blocked.as_deref() != Some(w.text().as_str()) {
+                return None;
+            }
             let goal = match patch.goal_id {
                 Some(0) => None,
                 Some(g) => Some(g),
                 None => t.goal_id,
             };
-            let todo = patch.status.unwrap_or(t.status) == TaskStatus::Todo;
-            let g = goal.filter(|g| todo && self.planning(*g))?;
-            (unblock && only_ours).then(|| {
-                BoardError::Conflict(format!(
-                    "Task {id} waits for the plan of goal {g} to be approved, and starts once it \
-                     is; or give it another goal (goalId)."
-                ))
-            })
+            let deps = match &depends {
+                Some(Ok(d)) => d.as_slice(),
+                _ => t.depends_on.as_slice(),
+            };
+            let after = facts.wanted_for(patch.status.unwrap_or(t.status), goal, deps)?;
+            Some(BoardError::Conflict(still_waits(id, &after)))
         });
-        let planning = self.planning_goals();
         let task = self.get_mut(id)?;
         let before = task.status;
         let held_by = task.claimed_by.clone();
@@ -1278,14 +1437,16 @@ impl Board {
             || patch.class.is_some()
             || patch.model.is_some()
             || patch.goal_id.is_some()
+            || patch.depends_on.is_some()
             || patch.escalate;
         if managed && !manages {
             return Err(BoardError::Denied(
-                "Only the lead or the user changes a task's packet, priority, role, goal or \
-                 model."
+                "Only the lead or the user changes a task's packet, priority, role, goal, what \
+                 it depends on or model."
                     .into(),
             ));
         }
+        let depends = depends.transpose()?;
         if let Some(e) = goal_refused.or(wait_refused) {
             return Err(e);
         }
@@ -1341,6 +1502,15 @@ impl Board {
                 task.goal_id = g;
                 kinds.push(ChangeKind::Edited);
             }
+        }
+        if let Some(d) = depends.filter(|d| *d != task.depends_on) {
+            let what = match d.is_empty() {
+                true => "nothing".to_string(),
+                false => format!("on {}", tasks_named(&d)),
+            };
+            task.log(now, &by, "depends", Some(what));
+            task.depends_on = d;
+            kinds.push(ChangeKind::Edited);
         }
         let mut edited = false;
         if let Some(t) = &patch.title {
@@ -1490,9 +1660,9 @@ impl Board {
                 "Escalate goes with sending the task back (status todo).".into(),
             ));
         }
-        // What it waits for now: its goal, its status, its blocked text may
-        // have changed.
-        let want = wanted_wait(task, |g| planning.contains(&g));
+        // What it waits for now: its goal, what it depends on, its status,
+        // its blocked text may have changed.
+        let want = facts.wanted(task);
         set_wait(task, want, now);
         Ok(Change {
             task: task.clone(),
@@ -1583,7 +1753,7 @@ impl Board {
     /// Tasks a session held go back to `todo` (its process ended without
     /// finishing them, or its role was taken away).
     pub fn release(&mut self, session: &str, why: &str, now: i64) -> Vec<Change> {
-        let planning = self.planning_goals();
+        let facts = self.wait_facts();
         let mut out = Vec::new();
         for task in self
             .tasks
@@ -1594,8 +1764,9 @@ impl Board {
             task.status = TaskStatus::Todo;
             task.claimed_by = None;
             task.log(now, "Mother Claude", "released", Some(why.to_string()));
-            // Its goal went back to planning while it was held.
-            let want = wanted_wait(task, |g| planning.contains(&g));
+            // Its goal went back to planning while it was held, or what it
+            // depends on was opened again.
+            let want = facts.wanted(task);
             set_wait(task, want, now);
             out.push(Change {
                 task: task.clone(),
@@ -1644,6 +1815,73 @@ impl Board {
                 }))
             }
         }
+    }
+
+    /// What task `id` may depend on, from what was asked: each task once, at
+    /// most [`MAX_DEPENDS`], every one on this board and not itself, and
+    /// none that already depends on it, through others or not (a cycle
+    /// would never start).
+    fn check_depends(&self, id: u64, asked: &[u64]) -> Result<Vec<u64>, BoardError> {
+        let mut deps: Vec<u64> = Vec::new();
+        for d in asked {
+            if !deps.contains(d) {
+                deps.push(*d);
+            }
+        }
+        if deps.len() > MAX_DEPENDS {
+            return Err(BoardError::Invalid(format!(
+                "A task depends on at most {MAX_DEPENDS} others."
+            )));
+        }
+        for d in &deps {
+            if *d == id {
+                return Err(BoardError::Invalid(format!(
+                    "Task {id} cannot depend on itself."
+                )));
+            }
+            if self.get(*d).is_none() {
+                return Err(BoardError::Invalid(format!(
+                    "No task {d} on this board: a task depends on tasks already written."
+                )));
+            }
+        }
+        if let Some(cycle) = self.cycle_through(id, &deps) {
+            let path: Vec<String> = cycle.iter().map(|t| format!("task {t}")).collect();
+            return Err(BoardError::Invalid(format!(
+                "That would be a cycle, which never starts: {} (each waits for the next).",
+                path.join(" → ")
+            )));
+        }
+        Ok(deps)
+    }
+
+    /// How one of `deps` already depends on task `id`, if one does: the
+    /// tasks from `id` back to itself.
+    fn cycle_through(&self, id: u64, deps: &[u64]) -> Option<Vec<u64>> {
+        let by_id: HashMap<u64, &Task> = self.tasks.iter().map(|t| (t.id, t)).collect();
+        let mut seen = HashSet::new();
+        let mut stack: Vec<Vec<u64>> = deps.iter().rev().map(|d| vec![id, *d]).collect();
+        while let Some(path) = stack.pop() {
+            let at = *path.last()?;
+            if at == id {
+                return Some(path);
+            }
+            if !seen.insert(at) {
+                continue;
+            }
+            for next in by_id
+                .get(&at)
+                .map(|t| t.depends_on.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .rev()
+            {
+                let mut p = path.clone();
+                p.push(*next);
+                stack.push(p);
+            }
+        }
+        None
     }
 
     /// Every goal: the open ones oldest first, then the ended ones newest
@@ -1998,10 +2236,18 @@ impl Board {
         if self.tasks.len() <= MAX_TASKS {
             return;
         }
+        // What an open task depends on stays: it decides when that one
+        // starts.
+        let needed: HashSet<u64> = self
+            .tasks
+            .iter()
+            .filter(|t| !t.status.ended())
+            .flat_map(|t| t.depends_on.iter().copied())
+            .collect();
         let mut ended: Vec<(i64, u64)> = self
             .tasks
             .iter()
-            .filter(|t| t.status.ended())
+            .filter(|t| t.status.ended() && !needed.contains(&t.id))
             .map(|t| (t.ended_at.unwrap_or(t.updated_at), t.id))
             .collect();
         ended.sort();
@@ -2914,21 +3160,21 @@ mod tests {
         // A wait a newer version set stays as it is.
         let read: Task = serde_json::from_value(serde_json::json!({
             "id": 9, "title": "x", "status": "todo", "goalId": 1,
-            "blocked": "Waits for task 3.", "wait": { "kind": "deps", "on": [3], "why": 1 }
+            "blocked": "Waits for a vote.", "wait": { "kind": "vote", "on": [3], "why": 1 }
         }))
         .unwrap();
         assert_eq!(
             read.wait.as_ref().unwrap().kind,
-            WaitKind::Other("deps".into())
+            WaitKind::Other("vote".into())
         );
         b.tasks.push(read);
         assert!(b.settle(16).is_empty());
         let v = serde_json::to_value(b.get(9).unwrap()).unwrap();
         assert_eq!(
             v["wait"],
-            serde_json::json!({ "kind": "deps", "on": [3], "why": 1 })
+            serde_json::json!({ "kind": "vote", "on": [3], "why": 1 })
         );
-        assert_eq!(v["blocked"], "Waits for task 3.");
+        assert_eq!(v["blocked"], "Waits for a vote.");
         // The lead finishes a waiting task itself: no wait is left on it.
         let c = b
             .finish(
@@ -2950,6 +3196,299 @@ mod tests {
                 c.task.blocked.is_none()
             ),
             (TaskStatus::Done, true, true)
+        );
+    }
+
+    fn after(title: &str, role: &str, on: &[u64]) -> TaskDraft {
+        TaskDraft {
+            depends_on: on.to_vec(),
+            ..draft(title, role)
+        }
+    }
+
+    fn status(s: TaskStatus) -> TaskPatch {
+        TaskPatch {
+            status: Some(s),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_task_starts_once_what_it_depends_on_is_done() {
+        let mut b = Board::new("/p");
+        let api = b
+            .create(draft("API", "backend"), &lead(), &roles(), 1)
+            .unwrap()
+            .task
+            .id;
+        // A task waits for what it builds on, its blocked text saying so.
+        let form = b
+            .create(after("Form", "frontend", &[api]), &lead(), &roles(), 1)
+            .unwrap()
+            .task;
+        assert_eq!(form.depends_on, vec![api]);
+        let w = form.wait.clone().unwrap();
+        assert_eq!((w.kind, w.on, w.ended), (WaitKind::Deps, vec![api], vec![]));
+        assert_eq!(
+            form.blocked.as_deref(),
+            Some("Waits for task 1 to be done.")
+        );
+        assert_eq!(b.next_for("frontend"), None);
+        assert_eq!(b.assign(form.id, "wf", 2).unwrap_err().code(), "conflict");
+        // Finished by its worker, the API is not done yet: in review.
+        b.assign(api, "wb", 2).unwrap();
+        let done = TaskReport {
+            summary: "In.".into(),
+            ..Default::default()
+        };
+        b.finish(api, done, Outcome::Done, true, &worker("wb", "backend"), 3)
+            .unwrap();
+        assert!(b.settle(3).is_empty(), "in review is not done");
+        // Accepted: the form may start, by itself.
+        b.update(api, status(TaskStatus::Done), &lead(), &roles(), 4)
+            .unwrap();
+        let settled = b.settle(4);
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].task.id, form.id);
+        assert_eq!(settled[0].kinds, vec![ChangeKind::Unblocked]);
+        assert_eq!(settled[0].actor, Actor::System);
+        assert_eq!(settled[0].task.blocked, None);
+        assert_eq!(settled[0].task.history.last().unwrap().action, "ready");
+        assert_eq!(b.next_for("frontend").map(|t| t.id), Some(form.id));
+        // One that depends on a task done already never waits.
+        let docs = b
+            .create(after("Docs", "frontend", &[api]), &lead(), &roles(), 5)
+            .unwrap()
+            .task;
+        assert!(!docs.waits());
+
+        // ── one it depends on ends without being done ──
+        let schema = b
+            .create(draft("Schema", "backend"), &lead(), &roles(), 6)
+            .unwrap()
+            .task
+            .id;
+        let table = b
+            .create(
+                after("Table", "frontend", &[schema, api]),
+                &lead(),
+                &roles(),
+                6,
+            )
+            .unwrap()
+            .task;
+        assert_eq!(
+            table.wait.as_ref().unwrap().on,
+            vec![schema],
+            "the API is done"
+        );
+        b.update(schema, status(TaskStatus::Failed), &user(), &roles(), 7)
+            .unwrap();
+        let settled = b.settle(7);
+        assert_eq!(settled.len(), 1);
+        assert_eq!(
+            settled[0].kinds,
+            vec![ChangeKind::Blocked, ChangeKind::Stuck]
+        );
+        let stuck = "Cannot start: task 4 ended without being done (reopen it, or change \
+                     dependsOn).";
+        assert_eq!(settled[0].task.blocked.as_deref(), Some(stuck));
+        assert_eq!(settled[0].task.wait.as_ref().unwrap().ended, vec![schema]);
+        assert!(b.settle(8).is_empty(), "said once");
+        // Nobody clears that by hand…
+        let unblock = TaskPatch {
+            blocked: Some(String::new()),
+            ..Default::default()
+        };
+        let e = b
+            .update(table.id, unblock.clone(), &lead(), &roles(), 8)
+            .unwrap_err();
+        assert_eq!(e.code(), "conflict");
+        assert_eq!(
+            e.to_string(),
+            "Task 5 cannot start: task 4 ended without being done. Reopen it, or change what it \
+             depends on (dependsOn)."
+        );
+        // …the task it depends on opened again, it waits as before, and is
+        // not said to be stuck.
+        b.update(schema, status(TaskStatus::Todo), &lead(), &roles(), 9)
+            .unwrap();
+        let settled = b.settle(9);
+        assert_eq!(settled[0].kinds, vec![ChangeKind::Blocked]);
+        assert_eq!(
+            settled[0].task.blocked.as_deref(),
+            Some("Waits for task 4 to be done.")
+        );
+        let e = b
+            .update(table.id, unblock.clone(), &user(), &roles(), 9)
+            .unwrap_err();
+        assert!(
+            e.to_string()
+                .starts_with("Task 5 waits for task 4 to be done, and starts once it is"),
+            "{e}"
+        );
+        // Cancelled, it is stuck again — and the lead hears of it again.
+        b.update(schema, status(TaskStatus::Cancelled), &lead(), &roles(), 10)
+            .unwrap();
+        assert_eq!(
+            b.settle(10)[0].kinds,
+            vec![ChangeKind::Blocked, ChangeKind::Stuck]
+        );
+        // What it depends on is the lead's or the user's to change: without
+        // the cancelled one, it may start.
+        let mine = TaskPatch {
+            depends_on: Some(vec![]),
+            ..Default::default()
+        };
+        assert_eq!(
+            b.update(
+                table.id,
+                mine.clone(),
+                &worker("wf", "frontend"),
+                &roles(),
+                11
+            )
+            .unwrap_err()
+            .code(),
+            "denied"
+        );
+        let c = b.update(table.id, mine, &lead(), &roles(), 11).unwrap();
+        assert!(c.kinds.contains(&ChangeKind::Edited));
+        assert!(
+            c.task.depends_on.is_empty() && !c.task.waits(),
+            "{:?}",
+            c.task
+        );
+        let actions: Vec<&str> = c.task.history.iter().map(|h| h.action.as_str()).collect();
+        assert!(actions.ends_with(&["depends", "ready"]), "{actions:?}");
+        // A goal's plan comes first: approved, the task waits for its
+        // dependencies, then starts.
+        b.create_goal(set("Later"), &lead(), &PlanRule::default(), 12)
+            .unwrap();
+        let in_goal = TaskDraft {
+            goal_id: Some(1),
+            ..after("Polish", "frontend", &[schema])
+        };
+        let polish = b.create(in_goal, &lead(), &roles(), 12).unwrap().task;
+        assert_eq!(polish.wait.as_ref().unwrap().kind, WaitKind::Goal);
+        b.update_goal(1, to(GoalStatus::Active), &lead(), &PlanRule::default(), 13)
+            .unwrap();
+        let settled = b.settle(13);
+        let w = settled[0].task.wait.as_ref().unwrap();
+        assert_eq!(
+            (w.kind.clone(), w.ended.clone()),
+            (WaitKind::Deps, vec![schema])
+        );
+    }
+
+    #[test]
+    fn what_a_task_depends_on_is_checked_and_kept() {
+        let mut b = Board::new("/p");
+        for t in ["A", "B", "C"] {
+            b.create(draft(t, "frontend"), &lead(), &roles(), 1)
+                .unwrap();
+        }
+        let refused = |b: &mut Board, id: u64, on: Vec<u64>| {
+            let patch = TaskPatch {
+                depends_on: Some(on),
+                ..Default::default()
+            };
+            let e = b.update(id, patch, &lead(), &roles(), 2).unwrap_err();
+            assert_eq!(e.code(), "invalid_arguments", "{e}");
+            e.to_string()
+        };
+        assert_eq!(
+            refused(&mut b, 1, vec![1]),
+            "Task 1 cannot depend on itself."
+        );
+        assert!(refused(&mut b, 1, vec![9]).starts_with("No task 9 on this board"));
+        assert_eq!(
+            refused(&mut b, 1, (2..=18).collect()),
+            "A task depends on at most 16 others."
+        );
+        // Each one once.
+        let d = b
+            .create(after("D", "frontend", &[1, 1, 2]), &lead(), &roles(), 3)
+            .unwrap()
+            .task;
+        assert_eq!(d.depends_on, vec![1, 2]);
+        assert_eq!(
+            d.blocked.as_deref(),
+            Some("Waits for tasks 1, 2 to be done.")
+        );
+        // A cycle never starts: refused, named.
+        let on = |b: &mut Board, id: u64, deps: Vec<u64>| {
+            let patch = TaskPatch {
+                depends_on: Some(deps),
+                ..Default::default()
+            };
+            b.update(id, patch, &user(), &roles(), 4).unwrap();
+        };
+        on(&mut b, 2, vec![3]);
+        on(&mut b, 3, vec![1]);
+        assert_eq!(
+            refused(&mut b, 1, vec![2]),
+            "That would be a cycle, which never starts: task 1 → task 2 → task 3 → task 1 (each \
+             waits for the next)."
+        );
+        assert!(refused(&mut b, 1, vec![4]).contains("task 1 → task 4 → task 1"));
+        assert!(b.get(1).unwrap().depends_on.is_empty(), "nothing changed");
+        // A dependency is in the task's row and in its JSON.
+        let row = serde_json::to_value(b.get(4).unwrap().row()).unwrap();
+        assert_eq!(row["dependsOn"], serde_json::json!([1, 2]));
+        let v = serde_json::to_value(b.get(4).unwrap()).unwrap();
+        assert_eq!(v["dependsOn"], serde_json::json!([1, 2]));
+        assert_eq!(
+            v["wait"],
+            serde_json::json!({ "kind": "deps", "on": [1, 2] }),
+            "nothing ended"
+        );
+
+        // ── a board that lost its waits is repaired ──
+        let mut old: Board = serde_json::from_value(serde_json::json!({
+            "project": "/p", "nextId": 3,
+            "tasks": [
+                { "id": 1, "title": "API", "status": "in_progress", "role": "backend" },
+                { "id": 2, "title": "Form", "status": "todo", "role": "frontend",
+                  "dependsOn": [1] }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(old.next_for("frontend").map(|t| t.id), Some(2), "unguarded");
+        let settled = old.settle(5);
+        assert_eq!(settled[0].kinds, vec![ChangeKind::Blocked]);
+        assert_eq!(
+            settled[0].task.blocked.as_deref(),
+            Some("Waits for task 1 to be done.")
+        );
+        assert_eq!(old.next_for("frontend"), None);
+        // A task no longer on the board counts as done.
+        old.tasks.remove(0);
+        assert_eq!(old.settle(6)[0].kinds, vec![ChangeKind::Unblocked]);
+
+        // ── what an open task depends on outlives the board's bound ──
+        let mut big = Board::new("/p");
+        for id in 1..=MAX_TASKS as u64 + 1 {
+            big.tasks.push(Task {
+                id,
+                title: "x".into(),
+                status: TaskStatus::Done,
+                ended_at: Some(id as i64),
+                ..Default::default()
+            });
+        }
+        big.tasks.push(Task {
+            id: 9999,
+            title: "open".into(),
+            depends_on: vec![1],
+            ..Default::default()
+        });
+        big.prune();
+        assert_eq!(big.tasks.len(), MAX_TASKS);
+        assert!(big.get(1).is_some(), "an open task depends on it");
+        assert!(
+            big.get(2).is_none() && big.get(3).is_none(),
+            "the oldest others went"
         );
     }
 

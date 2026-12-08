@@ -85,8 +85,9 @@ fn team_goal_note(team: &Team, role: &RoleDef, _place: Option<&Place>) -> Option
              brief for this team is one, and your user may add more): set one (title, brief), \
              read one with its tasks (only its id), or change one — {active}, done once its \
              tasks are done (with a report of what came of it), cancelled when it is dropped. \
-             Name a task's goal with goalId in task_create and task_update; team_status lists \
-             the goals, and task_list shows one goal's tasks (goal)."
+             Name a task's goal with goalId in task_create and task_update, and the tasks it \
+             builds on with dependsOn (it starts by itself once they are done); team_status \
+             lists the goals, and task_list shows one goal's tasks (goal)."
         )
     })
 }
@@ -615,9 +616,10 @@ impl Charter<'_> {
              capacity allows and hands each its packet; use team_request_role to have one \
              started without a task, team_status to see who runs and who waits.\n\
              - The work is for the board's goals (team_status lists them): the user's brief is \
-             one, and your user may add more. Write each task packet for its goal (goalId). \
-             {approve} and close the goal (status done, with a report of what came of it) once \
-             its tasks are done.\n\
+             one, and your user may add more. Write each task packet for its goal (goalId), \
+             naming the tasks it builds on (dependsOn): Mother Claude hands it out once they are \
+             done, so write a goal's plan whole. {approve} and close the goal (status done, with \
+             a report of what came of it) once its tasks are done.\n\
              - Review finished tasks (status review): look at the work{gate}, merge it{into}, \
              then task_update {{\"id\": N, \"status\": \"done\"}} — or send it back with \
              task_update {{\"id\": N, \"status\": \"todo\", \"note\": \"what to fix\", \

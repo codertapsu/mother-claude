@@ -1418,10 +1418,11 @@ pub async fn patch_task(
     }
     let actor = Actor::User(who(&state, &ctx));
     let roles = team.role_ids();
-    let change = state
+    // A task done, ended or opened again may let others start, or stop them.
+    let (change, settled) = state
         .teams
         .boards
-        .mutate(&team.project, |b| {
+        .mutate_settled(&team.project, |b| {
             b.update(task, patch, &actor, &roles, now_ms())
         })
         .map_err(board_error)?;
@@ -1440,6 +1441,7 @@ pub async fn patch_task(
     if !change.kinds.is_empty() {
         super::delegation::on_change(&state, &id, change).await;
     }
+    super::delegation::on_changes(&state, &id, settled).await;
     Ok(Json(out))
 }
 

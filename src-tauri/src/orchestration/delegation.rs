@@ -389,6 +389,18 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             quote(t.blocked.as_deref().unwrap_or_default())
         ));
     }
+    // A task it depends on ended without being done: told once.
+    if let Some(w) = t.wait.as_ref().filter(|_| change.is(ChangeKind::Stuck)) {
+        let n = w.ended.len();
+        to_lead = Some(format!(
+            "{head} cannot start: {}, which it depends on, ended without being done. Reopen {} \
+             (task_update status todo), or change what task {} depends on (task_update \
+             dependsOn).",
+            super::board::tasks_named(&w.ended),
+            super::board::it_them(n),
+            t.id
+        ));
+    }
     if (change.is(ChangeKind::Cancelled)
         || change.is(ChangeKind::Reprioritised)
         || change.is(ChangeKind::Reassigned)
@@ -1737,6 +1749,56 @@ mod tests {
             .unwrap()
             .ends_with("was cancelled by user (phone)."));
         assert!(holder.unwrap().contains("stop working on it"));
+    }
+
+    #[test]
+    fn the_lead_hears_once_that_a_task_cannot_start() {
+        let mut b = Board::new("/w/app");
+        let task = |title: &str, on: Vec<u64>| TaskDraft {
+            title: title.into(),
+            role: Some("frontend".into()),
+            depends_on: on,
+            ..Default::default()
+        };
+        b.create(task("API", vec![]), &lead(), &roles(), 1).unwrap();
+        b.create(task("Form", vec![1]), &lead(), &roles(), 1)
+            .unwrap();
+        let to = |s: TaskStatus| TaskPatch {
+            status: Some(s),
+            ..Default::default()
+        };
+        b.update(
+            1,
+            to(TaskStatus::Failed),
+            &Actor::User("phone".into()),
+            &roles(),
+            2,
+        )
+        .unwrap();
+        let settled = b.settle(2);
+        assert_eq!(
+            notices(&settled[0]),
+            (
+                Some(
+                    "[Mother Claude · board] Task 2 (frontend) cannot start: task 1, which it \
+                     depends on, ended without being done. Reopen it (task_update status todo), \
+                     or change what task 2 depends on (task_update dependsOn)."
+                        .to_string()
+                ),
+                None
+            )
+        );
+        // Waiting again, or starting, is Mother Claude's own: no news.
+        b.update(1, to(TaskStatus::Todo), &lead(), &roles(), 3)
+            .unwrap();
+        let settled = b.settle(3);
+        assert_eq!(notices(&settled[0]), (None, None));
+        b.assign(1, "s-fe", 4).unwrap();
+        b.update(1, to(TaskStatus::Done), &lead(), &roles(), 5)
+            .unwrap();
+        let settled = b.settle(5);
+        assert_eq!(settled[0].kinds, vec![ChangeKind::Unblocked]);
+        assert_eq!(notices(&settled[0]), (None, None));
     }
 
     #[test]

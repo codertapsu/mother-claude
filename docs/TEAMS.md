@@ -354,10 +354,11 @@ A task carries its packet (title, goal, acceptance criteria, files,
 constraints, priority 0–3, class, role), progress notes, a blocked question,
 its result (summary, branch, changed files, whether the gate passed), its
 history, the model and effort it ran with and why, and how often it was sent
-back for a stronger model, the goal it is for (`goalId`) and what it waits
-for before it may start (`wait`: *Goals*). Workers never write tasks (they
-ask the lead); only the lead and the user change a packet, a priority, a
-role, a goal or a model. Every change goes to the dashboard as
+back for a stronger model, the goal it is for (`goalId`), the tasks it
+builds on (`dependsOn`) and what it waits for before it may start (`wait`:
+*Goals*, *Dependencies*). Workers never write tasks (they ask the lead);
+only the lead and the user change a packet, a priority, a role, a goal,
+what a task depends on or a model. Every change goes to the dashboard as
 a `teams` WebSocket frame (`{t:"teams", teamId, task}`, `{t:"teams", teamId,
 goal}`; a team's whole view as `{t:"teams", team}`).
 
@@ -432,6 +433,30 @@ the team page or a phone (`/api/teams/{id}/goals`).
 * At most 50 goals are open at once and 200 are kept: beyond, the oldest
   ended ones that no task names go first.
 
+### Dependencies
+
+A task may name the tasks it builds on (`dependsOn`, at most 16 of the
+board's tasks): Mother Claude hands it out only once each of them is
+**done** — accepted, not merely finished and in review — so the lead writes
+a goal's whole plan at once and has nothing to do while it runs.
+
+* Until then it waits (`"wait": {"kind": "deps", "on": [3, 4]}`, its
+  *blocked* text *Waits for tasks 3, 4 to be done.*), and starts by itself
+  once the last of them is accepted. A task waits for its goal's plan
+  first, then for what it depends on.
+* One of them that fails or is cancelled leaves it waiting (`ended`:
+  *Cannot start: task 3 ended without being done (reopen it, or change
+  dependsOn).*), and the lead is told, once each time that happens: it
+  reopens that task, or changes what the waiting one depends on.
+* Only the lead and you change `dependsOn` (`task_update`, `PATCH
+  …/tasks/{n}`: the whole list, `[]` for none), and nobody clears the wait
+  by hand (`409 task_conflict`). A task depends neither on itself nor on
+  one the board does not have, nor on one that already depends on it,
+  through others or not: that cycle would never start (`422 invalid_task`,
+  the cycle named).
+* A task an open one depends on stays on the board however many end; one
+  no longer on the board (pruned by an older version) counts as done.
+
 ## Tools
 
 The team's sessions reach the board through Mother Claude's MCP server
@@ -450,10 +475,10 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 
 | Tool | Who | What |
 |---|---|---|
-| `task_create` | lead | write a packet for one role, for a goal (`goalId`; required when you approve the plans); the answer says when a task waits for its goal's plan |
+| `task_create` | lead | write a packet for one role, for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`); the answer says when a task waits, and for what |
 | `task_list`, `task_get` | everyone | the board, one task |
 | `task_claim` | a worker, its own role's task | rarely needed: handed tasks are claimed |
-| `task_update` | the holder (notes, `in_progress`, blocked, give back); the lead (also priority, role, packet, goal, accept, send back with `escalate`, cancel) | |
+| `task_update` | the holder (notes, `in_progress`, blocked, give back); the lead (also priority, role, packet, goal, what it depends on, accept, send back with `escalate`, cancel) | |
 | `task_done` | the holder (or the lead) | summary, branch, changed files; outcome `failed` |
 | `team_roles`, `team_status` | everyone | who is on the team (session names), states, the queue, the goals |
 | `team_goal` | lead | set a goal, read one with its tasks, or change one: active (approving its plan, or asking you to), done with a report, cancelled (*Goals*) |
@@ -953,7 +978,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `POST/PUT/DELETE /api/team-templates…`, `…/{id}/duplicate` | `ManageData` (the desktop or a paired device; never the local-script token) |
 | `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; starting or resuming a team with a role without permission prompts needs the dangerous right |
 | `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right |
-| `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts and cancels |
+| `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts and cancels; what a task depends on is checked (`422 invalid_task`), and a wait ends by what it waits for, never by hand (`409 task_conflict`) |
 | `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`), `…/goals/{n}/send-back` (`POST`) | any authenticated caller, as the tasks: a phone sets, edits, approves (`status: active`), sends back, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found`, a send-back with no plan waiting `409 goal_conflict` |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |

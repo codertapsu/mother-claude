@@ -4393,3 +4393,192 @@ async fn a_goals_plan_waits_for_the_users_approval() {
             .any(|e| e.action == "team.goal.approve");
     assert!(audited);
 }
+
+/// A plan written at once: a task waits for the tasks it depends on and
+/// starts by itself once they are accepted; one that can never start is
+/// told to the lead, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_starts_once_what_it_depends_on_is_done() {
+    let f = boot().await;
+    let desk = f.desktop();
+    let (team_id, lead) = delivery_team(&f).await;
+    let create = |title: &str, role: &str, on: Value| {
+        json!({ "title": title, "goal": format!("{title}, done."), "role": role,
+                "dependsOn": on })
+    };
+
+    // ── the lead writes the plan at once: the API, then the form on it ──
+    let api = json_of(
+        &f.tool(
+            Some(&lead),
+            "task_create",
+            create("The API", "backend", json!([])),
+        )
+        .await,
+    );
+    let api_id = api["task"]["id"].as_u64().unwrap();
+    let form = json_of(
+        &f.tool(
+            Some(&lead),
+            "task_create",
+            create("The form", "frontend", json!([api_id])),
+        )
+        .await,
+    );
+    let form_id = form["task"]["id"].as_u64().unwrap();
+    assert_eq!(form["task"]["dependsOn"], json!([api_id]), "{form}");
+    assert_eq!(
+        form["task"]["blocked"],
+        format!("Waits for task {api_id} to be done.")
+    );
+    assert_eq!(
+        form["waits"],
+        format!(
+            "It starts by itself once task {api_id} is done (accepted): Mother Claude hands it \
+             out then."
+        )
+    );
+    // A cycle never starts: refused, and named.
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": api_id, "dependsOn": [form_id] }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains(&format!(
+            "That would be a cycle, which never starts: task {api_id} → task {form_id} → task \
+             {api_id}"
+        )),
+        "{}",
+        error_of(&out)
+    );
+
+    // ── the API goes first; the form waits, while the API is in review too ──
+    launcher::tick(&f.st).await;
+    let be = f
+        .role_session(&team_id, "backend")
+        .expect("the backend started");
+    wait_for("the API's packet", || {
+        f.messages(&be).iter().any(|m| m.contains("The API"))
+    })
+    .await;
+    assert!(
+        f.role_session(&team_id, "frontend").is_none(),
+        "the form waits"
+    );
+    let done = json_of(
+        &f.tool(
+            Some(&be),
+            "task_done",
+            json!({ "id": api_id, "summary": "The API is in." }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["status"], "review");
+    launcher::tick(&f.st).await;
+    assert!(
+        f.role_session(&team_id, "frontend").is_none(),
+        "in review is not done"
+    );
+
+    // ── accepted, the form starts by itself ──
+    let accepted = json_of(
+        &f.tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": api_id, "status": "done" }),
+        )
+        .await,
+    );
+    assert_eq!(accepted["task"]["status"], "done");
+    let (_, t) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/{form_id}"),
+            &desk,
+            None,
+        )
+        .await;
+    assert!(t.get("blocked").is_none() && t.get("wait").is_none(), "{t}");
+    launcher::tick(&f.st).await;
+    wait_for("the frontend, for the form", || {
+        f.role_session(&team_id, "frontend").is_some()
+    })
+    .await;
+    let fe = f.role_session(&team_id, "frontend").unwrap();
+    wait_for("its packet", || {
+        f.messages(&fe)
+            .iter()
+            .any(|m| m.starts_with(&format!("[Mother Claude · assignment] Task {form_id}")))
+    })
+    .await;
+
+    // ── one it depends on is cancelled: the lead hears, once ──
+    let schema = json_of(
+        &f.tool(
+            Some(&lead),
+            "task_create",
+            create("The schema", "backend", json!([])),
+        )
+        .await,
+    )["task"]["id"]
+        .as_u64()
+        .unwrap();
+    let table = json_of(
+        &f.tool(
+            Some(&lead),
+            "task_create",
+            create("The table", "frontend", json!([schema])),
+        )
+        .await,
+    )["task"]["id"]
+        .as_u64()
+        .unwrap();
+    let (s, cancelled) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/tasks/{schema}"),
+            &desk,
+            Some(json!({ "status": "cancelled" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{cancelled}");
+    let stuck = format!(
+        "[Mother Claude · board] Task {table} (frontend) cannot start: task {schema}, which it \
+         depends on, ended without being done. Reopen it (task_update status todo), or change \
+         what task {table} depends on (task_update dependsOn)."
+    );
+    wait_for("the lead, told", || {
+        f.messages(&lead).iter().any(|m| m == &stuck)
+    })
+    .await;
+    launcher::tick(&f.st).await;
+    launcher::tick(&f.st).await;
+    // Nobody unblocks it by hand; the lead changes what it depends on.
+    let (s, e) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/tasks/{table}"),
+            &desk,
+            Some(json!({ "blocked": "" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    let freed = json_of(
+        &f.tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": table, "dependsOn": [] }),
+        )
+        .await,
+    );
+    assert!(freed["task"].get("blocked").is_none(), "{freed}");
+    mother_claude_lib::claude::owned::send(&f.st, &lead, "ping", &[])
+        .await
+        .unwrap();
+    wait_for("the ping", || f.messages(&lead).iter().any(|m| m == "ping")).await;
+    let told = f.messages(&lead).iter().filter(|m| **m == stuck).count();
+    assert_eq!(told, 1, "once");
+}
