@@ -19,7 +19,7 @@ use serde_json::Value;
 use super::board::{BoardStore, Task, TaskStatus};
 use super::guard::Rule;
 use super::router::ModelChoice;
-use super::templates::{Integration, RoleDef, Template, TemplateStore};
+use super::templates::{Approvals, Integration, RoleDef, Template, TemplateStore};
 use super::thread::ThreadStore;
 use crate::state::AppState;
 
@@ -1041,6 +1041,9 @@ pub struct TeamView {
     pub integration: Integration,
     pub idle_stop_minutes: u32,
     pub reviews: bool,
+    /// What waits for whose approval: a goal's plan, the lead's or the
+    /// user's.
+    pub approvals: Approvals,
     pub roles: Vec<RoleView>,
     /// The folders its template names besides the home folder (`project`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1252,6 +1255,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         integration: team.template.integration.clone(),
         idle_stop_minutes: team.template.idle_stop_minutes(),
         reviews: team.template.reviews(),
+        approvals: team.template.approvals.clone(),
         roles,
         folders: folder_views(state, team),
         counts,

@@ -182,9 +182,14 @@ prompt); their `--settings` carry `crossSessionInbound: accept` and nothing
 else, and their `--allowedTools` names the team tools exactly
 (`mcp__plugin_mother-claude_mc__task_create,…`), never the server (that
 would allow the browser tools too). Every end of a task goes to
-`metrics::record_outcome`. **Roles write to each other through Mother
-Claude** (`team_send`, `delegation::message`; the user through `POST
-/api/teams/{id}/messages`): a message goes into the team's thread
+`metrics::record_outcome`. **Who approves a goal's plan**
+(`Template.approvals`: the lead, or the user) is the team's own setting
+and a state on the board (`Goal.asked_at`), never an approval card; until
+then the goal's tasks wait (`Task.wait`, written as `blocked` too, which an
+older build honours: never a new task status). **Roles write to each
+other through Mother Claude** (`team_send`, `delegation::message`; the
+user through `POST /api/teams/{id}/messages`): a message goes into the
+team's thread
 (`orchestration::thread`: `<app data dir>/threads/<team id>.json`, 0600,
 atomic, gone with the team) and to each role's session by the paths the
 board's notices take, its first line `[Mother Claude · message]` saying who

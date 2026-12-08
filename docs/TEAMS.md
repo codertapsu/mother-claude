@@ -28,7 +28,7 @@ Everything marked **verified** was checked against Claude Code 2.1.319 on
 | Role | A template's role: charter, model, effort, permission mode, worktree, path globs, read-only, budget, autostart | inside the team (a snapshot of the template as started) |
 | Role session | The role's Claude Code session: an **owned** one Mother Claude launched, or a **foreign** live session that took the role | the usual session store; named `<project>/<role>` |
 | Board | The project's tasks (packets, claims, progress, results, history) and the goals they are for | `<app data dir>/boards/<hash of the folder>.json` (0600) |
-| Goal | What the board's work is for: your brief for the team is the first (*Goals*) | on the board |
+| Goal | What the board's work is for: your brief for the team is the first; its tasks wait until its plan is approved, by the lead or by you (*Goals*) | on the board |
 | Thread | What the team's roles and you wrote to each other (*Team messages*) | `<app data dir>/threads/<team id>.json` (0600); it goes away with the team |
 
 Nothing is ever written in the project or in an account's config directory
@@ -64,6 +64,7 @@ role's session (*A session takes a role*).
   "flow": [
     {"from": "scout", "to": "frontend", "note": "what the code already does"}
   ],
+  "approvals": {"plan": "user"},
   "idleStopMinutes": 30
 }
 ```
@@ -83,8 +84,9 @@ works in, and the others its session may use; see *Several folders*; never
 `folder` on the lead). `folders`: the folders the team works in besides the
 one it is started on. `integration`: `branch`, `mergeBy` (a role), `gate` (the
 command the lead runs before merging), `review` (a worker's finished task
-waits for the lead; default on). `idleStopMinutes`: 0 never stops an idle
-role.
+waits for the lead; default on). `approvals`: who approves a goal's plan
+before its tasks start (`plan`: `lead`, the default, or `user`; *Goals*).
+`idleStopMinutes`: 0 never stops an idle role.
 
 `flow` says how work usually moves on between the roles: each step names
 two different roles (`from`, `to`; the lead too) and, at most 200
@@ -160,6 +162,9 @@ template's, this one, a paired computer, or any of an OS — and, under
   is available (a token account's token on this machine), and the
   dangerous right when a role would run without permission prompts. One
   team per project; a stopped team is resumed, not started again.
+* **Who approves a goal's plan** is the template's (`approvals`) unless the
+  start says otherwise (`"approvals": {"plan": "user"}` on `POST
+  /api/teams`; *Goals*). The team keeps it with its copy of the template.
 
 ## Several folders
 
@@ -349,9 +354,10 @@ A task carries its packet (title, goal, acceptance criteria, files,
 constraints, priority 0–3, class, role), progress notes, a blocked question,
 its result (summary, branch, changed files, whether the gate passed), its
 history, the model and effort it ran with and why, and how often it was sent
-back for a stronger model, and the goal it is for (`goalId`). Workers never
-write tasks (they ask the lead); only the lead and the user change a packet,
-a priority, a role, a goal or a model. Every change goes to the dashboard as
+back for a stronger model, the goal it is for (`goalId`) and what it waits
+for before it may start (`wait`: *Goals*). Workers never write tasks (they
+ask the lead); only the lead and the user change a packet, a priority, a
+role, a goal or a model. Every change goes to the dashboard as
 a `teams` WebSocket frame (`{t:"teams", teamId, task}`, `{t:"teams", teamId,
 goal}`; a team's whole view as `{t:"teams", team}`).
 
@@ -365,8 +371,8 @@ the team page or a phone (`/api/teams/{id}/goals`).
 
 | Status | Means | Who moves it there |
 |---|---|---|
-| `planning` | set; its plan is being written (the default) | the lead or the user; back to it to rework the plan |
-| `active` | its task packets are written, the work is under way | the lead or the user |
+| `planning` | set; its plan is being written (the default), and its tasks wait | the lead or the user; back to it to rework the plan |
+| `active` | its plan is approved: its tasks start as capacity allows | the lead (unless you approve the team's plans) or the user |
 | `done` | finished, with a report of what came of it; only once none of its tasks is open | the lead or the user |
 | `cancelled` | dropped; its tasks that had not ended are cancelled with it (their holders are told) | the lead or the user |
 
@@ -391,6 +397,38 @@ the team page or a phone (`/api/teams/{id}/goals`).
   ended opens again only with its goal, or for another. `task_list {goal}`
   lists a goal's tasks, `team_status` the goals (the open ones, then the
   last five that ended) with their tasks counted.
+* **A goal's tasks wait for its plan.** While a goal is *planning*, a task
+  of it that nobody holds is not handed out, claimed or assigned: it waits
+  (`"wait": {"kind": "goal", "on": [2]}`), and Mother Claude writes that as
+  its *blocked* text too (*Waits for the plan of goal 2 to be approved.*),
+  which a Mother Claude from before this honours as well. Nobody clears it
+  by hand (`409 task_conflict`; the tool says so): the plan is approved, or
+  the task gets another goal. The waits are settled after every change to
+  the board and once more on each pass of the loop, which also repairs a
+  board an older version edited. A task without a goal never waits.
+* **Who approves a plan** is the team's choice (`approvals.plan`, *Starting
+  a team*):
+  * `lead` (the default, and a team started before this): the lead sets
+    the goal *active* once its task packets are written (`team_goal {"id":
+    2, "status": "active"}`), and its tasks start.
+  * `user`: the lead's *active* asks you instead. The goal stays
+    *planning* and keeps when it asked (`askedAt`; the history says
+    *asked*), and you get a notice on the desktop and a push (*A plan waits
+    for your approval*, under the *Plans* notifications). You approve it
+    (`PATCH …/goals/{n} {"status": "active"}`) or send it back with what
+    to change (`POST …/goals/{n}/send-back {"note": "…"}`: `422
+    invalid_goal` without a note, `409 goal_conflict` when no plan waits);
+    either way the lead hears of it as a board notice, and asks again once
+    it has changed the plan. Meanwhile the lead's `task_create` names a
+    goal (a task outside every goal would skip your approval), its
+    `task_update` keeps a task in one, and a goal it sets, or opens again,
+    starts *planning* even when it says *active*. What you do needs no
+    approval: a goal you add or set *active* is approved by you, and a
+    task you add may have no goal.
+* **Approval keeps the base** (`base`): the commit the team's branch
+  (`integration.branch` in the home folder, else what that folder has
+  checked out) was at when the plan was first approved, for the goal's
+  final review. None outside a git repository.
 * At most 50 goals are open at once and 200 are kept: beyond, the oldest
   ended ones that no task names go first.
 
@@ -412,13 +450,13 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 
 | Tool | Who | What |
 |---|---|---|
-| `task_create` | lead | write a packet for one role, for a goal (`goalId`) |
+| `task_create` | lead | write a packet for one role, for a goal (`goalId`; required when you approve the plans); the answer says when a task waits for its goal's plan |
 | `task_list`, `task_get` | everyone | the board, one task |
 | `task_claim` | a worker, its own role's task | rarely needed: handed tasks are claimed |
 | `task_update` | the holder (notes, `in_progress`, blocked, give back); the lead (also priority, role, packet, goal, accept, send back with `escalate`, cancel) | |
 | `task_done` | the holder (or the lead) | summary, branch, changed files; outcome `failed` |
 | `team_roles`, `team_status` | everyone | who is on the team (session names), states, the queue, the goals |
-| `team_goal` | lead | set a goal, read one with its tasks, or change one: active, done with a report, cancelled (*Goals*) |
+| `team_goal` | lead | set a goal, read one with its tasks, or change one: active (approving its plan, or asking you to), done with a report, cancelled (*Goals*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
 | `team_send` | everyone (`to: "all"`: the lead) | write to another role, to the lead or to every role (*Team messages*) |
 | `session_summary` | lead, read-only | what a role's session is doing: activity, task, last prompt and message, cost |
@@ -916,7 +954,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; starting or resuming a team with a role without permission prompts needs the dangerous right |
 | `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right |
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts and cancels |
-| `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`) | any authenticated caller, as the tasks: a phone sets, edits, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found` |
+| `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`), `…/goals/{n}/send-back` (`POST`) | any authenticated caller, as the tasks: a phone sets, edits, approves (`status: active`), sends back, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found`, a send-back with no plan waiting `409 goal_conflict` |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
 | `GET /api/teams/events` | any authenticated caller |

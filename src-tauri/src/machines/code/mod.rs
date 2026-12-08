@@ -70,4 +70,4 @@ pub use task::{
 };
 pub use types::*;
 pub use verify::verify;
-pub use work::{fetch_snapshot, reset_work_tree, top_of, Fetched, WorkTree};
+pub use work::{fetch_snapshot, head_of, reset_work_tree, top_of, Fetched, WorkTree};

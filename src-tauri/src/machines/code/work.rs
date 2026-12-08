@@ -26,6 +26,13 @@ pub fn top_of(git: &GitRunner, path: &Path) -> Result<PathBuf, CodeError> {
     Ok(repo_info(&op, path)?.top)
 }
 
+/// The commit HEAD is at in the working tree `path` is in; none on an
+/// unborn branch.
+pub fn head_of(git: &GitRunner, path: &Path) -> Result<Option<String>, CodeError> {
+    let op = git.begin()?;
+    Ok(repo_info(&op, path)?.head)
+}
+
 /// What [`fetch_snapshot`] brought in.
 #[derive(Clone, Debug)]
 pub struct Fetched {

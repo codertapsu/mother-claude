@@ -202,12 +202,13 @@ pub fn goals_text(team: &Team, goals: &[Goal], told: Told) -> Option<String> {
             named.join("; ")
         ));
     }
-    blocks.push(goals_how(goals));
+    blocks.push(goals_how(goals, team.template.plans_by_user()));
     Some(blocks.join("\n\n"))
 }
 
-/// What the lead does with the goals it is told of.
-fn goals_how(goals: &[Goal]) -> String {
+/// What the lead does with the goals it is told of (`by_user`: the user
+/// approves the team's plans).
+fn goals_how(goals: &[Goal], by_user: bool) -> String {
     let planning: Vec<u64> = goals
         .iter()
         .filter(|g| g.status == GoalStatus::Planning)
@@ -219,11 +220,23 @@ fn goals_how(goals: &[Goal]) -> String {
              \"status\": \"done\", \"report\": \"…\"}})"
         )
     };
+    // Who lets a planning goal's tasks start.
+    let approve = |id: &str| match by_user {
+        true => format!(
+            "Its tasks wait until your user approves its plan: ask for that once the packets are \
+             written (team_goal {{\"id\": {id}, \"status\": \"active\"}}), and your user \
+             approves it or sends it back with a note"
+        ),
+        false => format!(
+            "Its tasks wait until the goal is active: set it active once the packets are written \
+             (team_goal {{\"id\": {id}, \"status\": \"active\"}})"
+        ),
+    };
     match (goals, planning.as_slice()) {
         ([_], [id]) => format!(
             "Plan the work, write its task packets with task_create (each with goalId {id}), \
-             and follow them on the board. Once the packets are written, set the goal active \
-             (team_goal {{\"id\": {id}, \"status\": \"active\"}}); {}.",
+             and follow them on the board. {}; {}.",
+            approve(&id.to_string()),
             done(&id.to_string())
         ),
         ([g], []) => format!(
@@ -239,9 +252,17 @@ fn goals_how(goals: &[Goal]) -> String {
         ),
         _ => format!(
             "Plan the work of each goal that is planning, write its task packets with \
-             task_create (each with its goal's goalId), and follow them on the board. Once a \
-             goal's packets are written, set it active (team_goal {{\"id\": …, \"status\": \
-             \"active\"}}); {}.",
+             task_create (each with its goal's goalId), and follow them on the board. A goal's \
+             tasks wait for its plan: {}; for each goal, {}.",
+            match by_user {
+                true =>
+                    "once its packets are written, ask your user to approve it (team_goal \
+                         {\"id\": …, \"status\": \"active\"}), who approves it or sends it \
+                         back with a note",
+                false =>
+                    "once its packets are written, set the goal active (team_goal {\"id\": \
+                          …, \"status\": \"active\"})",
+            },
             done("…")
         ),
     }
@@ -1316,6 +1337,10 @@ pub async fn tick(state: &AppState) {
     let mut running = running_workers(state).await;
     for team in state.teams.all() {
         brief_to_goal(state, &team).await;
+        // Every task's wait as the board says now (a change elsewhere, or a
+        // board an older version wrote).
+        let settled = state.teams.boards.settle(&team.project);
+        super::delegation::on_changes(state, &team.id, settled).await;
         if team.stopped {
             continue;
         }
@@ -1347,7 +1372,12 @@ async fn brief_to_goal(state: &AppState, team: &Team) {
         status: Some(GoalStatus::Active),
     };
     let made = state.teams.boards.mutate(&team.project, |b| {
-        b.create_goal(draft, &super::board::Actor::System, now_ms())
+        b.create_goal(
+            draft,
+            &super::board::Actor::System,
+            &super::board::PlanRule::default(),
+            now_ms(),
+        )
     });
     let change = match made {
         Ok(c) => c,
@@ -1409,7 +1439,7 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
             .filter(|t| {
                 t.status == TaskStatus::Todo
                     && t.role.as_deref() == Some(role.id.as_str())
-                    && t.blocked.is_none()
+                    && !t.waits()
             })
             .min_by_key(|t| (t.priority, t.id))
             .cloned();
@@ -1977,6 +2007,8 @@ mod tests {
             status,
             plan_ref: None,
             report: None,
+            asked_at: None,
+            base: None,
             created_by: by.into(),
             created_at: 1,
             updated_at: 1,
@@ -2005,9 +2037,24 @@ mod tests {
             "[Mother Claude · team started] The user's brief for this team, goal 1 on the \
              board:\n\nAdd a login page.\n\nWith a reset link.\n\nPlan the work, write its \
              task packets with task_create (each with goalId 1), and follow them on the board. \
-             Once the packets are written, set the goal active (team_goal {\"id\": 1, \
-             \"status\": \"active\"}); once its tasks are done, close it with what came of it \
-             (team_goal {\"id\": 1, \"status\": \"done\", \"report\": \"…\"})."
+             Its tasks wait until the goal is active: set it active once the packets are written \
+             (team_goal {\"id\": 1, \"status\": \"active\"}); once its tasks are done, close it \
+             with what came of it (team_goal {\"id\": 1, \"status\": \"done\", \"report\": \
+             \"…\"})."
+        );
+        // A team whose plans the user approves: the lead asks for it.
+        let mut asks = t.clone();
+        asks.template.approvals.plan = super::super::templates::Approver::User;
+        assert!(
+            goals_text(&asks, std::slice::from_ref(&brief), Told::TeamStart)
+                .unwrap()
+                .ends_with(
+                    "and follow them on the board. Its tasks wait until your user approves its \
+                     plan: ask for that once the packets are written (team_goal {\"id\": 1, \
+                     \"status\": \"active\"}), and your user approves it or sends it back with \
+                     a note; once its tasks are done, close it with what came of it (team_goal \
+                     {\"id\": 1, \"status\": \"done\", \"report\": \"…\"})."
+                )
         );
         // One the user added while it ran: its brief only when it says more
         // than its title.
@@ -2043,9 +2090,10 @@ mod tests {
         ));
         assert!(text.contains("\n\nGoal 2 (active): Dark mode\n\nGoal 3 (planning): Speed up"));
         assert!(text.ends_with(
-            "Once a goal's packets are written, set it active (team_goal {\"id\": …, \
-             \"status\": \"active\"}); once its tasks are done, close it with what came of it \
-             (team_goal {\"id\": …, \"status\": \"done\", \"report\": \"…\"})."
+            "A goal's tasks wait for its plan: once its packets are written, set the goal active \
+             (team_goal {\"id\": …, \"status\": \"active\"}); for each goal, once its tasks are \
+             done, close it with what came of it (team_goal {\"id\": …, \"status\": \"done\", \
+             \"report\": \"…\"})."
         ));
         // While it runs: one nobody told it of is not the user's own.
         assert!(goals_text(&t, &[own], Told::Since).unwrap().starts_with(

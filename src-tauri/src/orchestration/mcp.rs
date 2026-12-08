@@ -23,8 +23,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::board::{
-    Actor, BoardError, GoalDraft, GoalPatch, GoalStatus, Outcome, RemoteWork, TaskDraft, TaskPatch,
-    TaskReport, TaskStatus,
+    Actor, BoardError, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus, Outcome, RemoteWork,
+    TaskDraft, TaskPatch, TaskReport, TaskStatus,
 };
 use super::teams::{Binding, Team};
 use super::templates::TASK_CLASSES;
@@ -242,6 +242,14 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         goal_id: Option<u64>,
     }
     let a: Args = parse(args)?;
+    let by_user = m.team.template.plans_by_user();
+    if m.binding.lead && by_user && a.goal_id.unwrap_or(0) == 0 {
+        // A task outside every goal would start without the plan's approval.
+        return Err(ToolError::invalid(
+            "Your user approves this team's plans: name the goal this task is for (goalId; \
+             team_status lists the open goals, and team_goal sets a new one).",
+        ));
+    }
     let mut draft = TaskDraft {
         title: a.title,
         goal: a.goal,
@@ -267,7 +275,26 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     audit(state, &m, "create", change.task.id);
     let task = change.task.clone();
     super::delegation::on_change(state, &m.team.id, change).await;
-    Ok(ToolOutput::json(json!({ "task": task })))
+    let mut out = json!({ "task": task });
+    if let Some(g) = task.wait.as_ref().and_then(|w| w.on.first()) {
+        out["waits"] = json!(waits_for_plan(*g, by_user));
+    }
+    Ok(ToolOutput::json(out))
+}
+
+/// What the lead is told of a task that waits for its goal's plan.
+fn waits_for_plan(goal: u64, by_user: bool) -> String {
+    let ask = format!("team_goal {{\"id\": {goal}, \"status\": \"active\"}}");
+    match by_user {
+        true => format!(
+            "It starts once your user approves the plan of goal {goal}: ask for that once the \
+             goal's task packets are written ({ask})."
+        ),
+        false => format!(
+            "It starts once goal {goal} is active: set it active once the goal's task packets \
+             are written ({ask})."
+        ),
+    }
 }
 
 async fn task_list(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
@@ -349,6 +376,12 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     };
     // A session never picks a model: that is the user's (or the router's).
     patch.model = None;
+    if m.binding.lead && m.team.template.plans_by_user() && patch.goal_id == Some(0) {
+        return Err(ToolError::invalid(
+            "Your user approves this team's plans: a task stays in a goal (give it another \
+             goalId, or cancel it).",
+        ));
+    }
     let who = actor(&m);
     let roles = m.team.role_ids();
     let change = state
@@ -596,16 +629,27 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             plan_ref: a.plan_ref,
             status: a.status,
         };
+        let asked_active = a.status == Some(GoalStatus::Active);
+        let rule = super::delegation::plan_rule(state, &m.team, asked_active).await;
         let change = state
             .teams
             .boards
-            .mutate(&project, |b| b.create_goal(draft, &who, now_ms()))
+            .mutate(&project, |b| b.create_goal(draft, &who, &rule, now_ms()))
             .map_err(board_error)?;
         let goal = change.goal.clone();
         heard(goal.id);
         audit_goal(state, &m, "create", goal.id);
         super::delegation::on_goal_change(state, &m.team.id, change).await;
-        return Ok(ToolOutput::json(json!({ "goal": goal })));
+        let mut out = json!({ "goal": goal });
+        if asked_active && goal.status == GoalStatus::Planning {
+            out["note"] = json!(format!(
+                "Your user approves this team's plans, so a new goal starts in planning: write \
+                 its task packets (goalId {}), then ask for the plan's approval (team_goal \
+                 {{\"id\": {}, \"status\": \"active\"}}).",
+                goal.id, goal.id
+            ));
+        }
+        return Ok(ToolOutput::json(out));
     };
     let patch = GoalPatch {
         title: a.title,
@@ -629,19 +673,52 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         heard(id);
         return Ok(ToolOutput::json(json!({ "goal": goal, "tasks": tasks })));
     }
-    let change = state
+    let asked_active = patch.status == Some(GoalStatus::Active);
+    let rule = super::delegation::plan_rule(state, &m.team, asked_active).await;
+    let (change, settled) = state
         .teams
         .boards
-        .mutate(&project, |b| b.update_goal(id, patch, &who, now_ms()))
+        .mutate_settled(&project, |b| {
+            b.update_goal(id, patch, &who, &rule, now_ms())
+        })
         .map_err(board_error)?;
     let goal = change.goal.clone();
     let cancelled: Vec<u64> = change.tasks.iter().map(|c| c.task.id).collect();
+    let approved = change.is(GoalChangeKind::Status)
+        && change.before == GoalStatus::Planning
+        && goal.status == GoalStatus::Active;
     heard(id);
-    audit_goal(state, &m, "update", id);
+    audit_goal(
+        state,
+        &m,
+        if approved {
+            "approve"
+        } else if change.is(GoalChangeKind::Asked) {
+            "ask"
+        } else {
+            "update"
+        },
+        id,
+    );
     super::delegation::on_goal_change(state, &m.team.id, change).await;
+    super::delegation::on_changes(state, &m.team.id, settled).await;
     let mut out = json!({ "goal": goal });
     if !cancelled.is_empty() {
         out["cancelledTasks"] = json!(cancelled);
+    }
+    if asked_active && goal.status == GoalStatus::Planning {
+        out["note"] = json!(match goal.asked_at {
+            Some(_) => format!(
+                "Your user approves this team's plans: the plan of goal {id} waits for their \
+                 approval, and its tasks start once they give it. You hear of their answer: \
+                 nothing to do meanwhile."
+            ),
+            None => format!(
+                "Your user approves this team's plans, so goal {id} is open again in planning: \
+                 write the task packets it needs, then ask for the plan's approval (team_goal \
+                 {{\"id\": {id}, \"status\": \"active\"}})."
+            ),
+        });
     }
     Ok(ToolOutput::json(out))
 }
@@ -975,8 +1052,9 @@ pub fn definitions() -> Vec<ToolDef> {
                 and what done looks like), acceptance criteria it can check, the files it \
                 should touch (inside its role's paths, see team_roles), constraints, a priority \
                 (0 highest … 3, default 2), a class, and the goal it is for (goalId: \
-                team_status lists the goals). One task per role and change; split work that \
-                spans roles. Returns the task with its number."
+                team_status lists the goals; a goal still planning keeps its tasks waiting until \
+                its plan is approved). One task per role and change; split work that spans \
+                roles. Returns the task with its number."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -1135,10 +1213,12 @@ pub fn definitions() -> Vec<ToolDef> {
                 the team is one). Without id, set a new goal: title, brief (what it is for and \
                 what done looks like), planRef (where its plan is written in the repository). \
                 With only id, read a goal and its tasks. With id and what changes, change it: \
-                status active once its task packets are written (each names it with goalId), \
-                done once its tasks are done (report: what came of it, required), cancelled \
-                when it is dropped (its open tasks are cancelled with it), planning to rework \
-                its plan. team_status lists the goals."
+                status active once its task packets are written (each names it with goalId; \
+                its tasks wait until then, and when your user approves the team's plans this \
+                asks them: they approve it or send it back), done once its tasks are done \
+                (report: what came of it, required), cancelled when it is dropped (its open \
+                tasks are cancelled with it), planning to rework its plan. team_status lists \
+                the goals."
                 .into(),
             input_schema: json!({
                 "type": "object",

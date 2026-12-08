@@ -23,6 +23,13 @@
 //! conversation of the lead hears of every open goal again. What the user
 //! does to a goal afterwards is a board notice.
 //!
+//! **A goal's plan** is approved before its tasks start (they wait until
+//! then, [`super::board::Wait`]): by the lead, setting the goal active, or —
+//! when the team's plans are the user's to approve — by the user, whom the
+//! lead's `active` asks (a push and a desktop notice); the user approves it
+//! or sends it back with a note, which the lead hears. Each approval wakes
+//! the tasks it lets start ([`on_changes`]).
+//!
 //! **Team messages** ([`message`]): one role, or the user from the Teams
 //! page, writes to another role, to the lead or to every role. The message
 //! goes into the team's thread ([`super::thread`]) and to each session that
@@ -54,7 +61,9 @@
 use serde::Serialize;
 use serde_json::json;
 
-use super::board::{Change, ChangeKind, Goal, GoalChange, GoalChangeKind, GoalStatus, TaskStatus};
+use super::board::{
+    Change, ChangeKind, Goal, GoalChange, GoalChangeKind, GoalStatus, PlanRule, TaskStatus,
+};
 use super::events::TeamsFrame;
 use super::metrics::{self, TaskOutcome, TaskResult};
 use super::router::ModelChoice;
@@ -571,7 +580,9 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
         Some(PushKind::TaskDone)
     } else if change.is(ChangeKind::Failed) {
         Some(PushKind::TaskFailed)
-    } else if change.is(ChangeKind::Blocked) {
+    } else if change.is(ChangeKind::Blocked) && change.actor != super::board::Actor::System {
+        // Somebody's question; a task that waits for its goal's plan is
+        // Mother Claude's doing, and no news.
         Some(PushKind::TaskBlocked)
     } else {
         None
@@ -582,7 +593,53 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
     state.teams.nudge();
 }
 
+/// [`on_change`] for each of `changes`: the waits a change set or cleared
+/// ([`super::board::BoardStore::mutate_settled`], the loop's settle).
+pub async fn on_changes(state: &AppState, team_id: &str, changes: Vec<Change>) {
+    for c in changes {
+        on_change(state, team_id, c).await;
+    }
+}
+
 // ─────────────────────────────── goals ───────────────────────────────
+
+/// What approving a goal's plan takes on `team`, and what an approval
+/// records: the tip of the team's branch, read only when the change may
+/// approve one (`approving`: a status of active).
+pub async fn plan_rule(state: &AppState, team: &Team, approving: bool) -> PlanRule {
+    PlanRule {
+        by_user: team.template.plans_by_user(),
+        base: match approving {
+            true => branch_tip(state, team).await,
+            false => None,
+        },
+    }
+}
+
+/// The tip of the branch the team integrates into (`integration.branch`) in
+/// its home folder, else the commit that folder is at; none outside a git
+/// repository.
+pub async fn branch_tip(state: &AppState, team: &Team) -> Option<String> {
+    use crate::machines::code;
+    let git = state.machines.moves.git();
+    let repo = std::path::PathBuf::from(&team.project);
+    let branch = team
+        .template
+        .integration
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .map(|b| format!("refs/heads/{b}"));
+    tokio::task::spawn_blocking(move || {
+        branch
+            .and_then(|b| code::tip_of(&git, &repo, &b).ok().flatten())
+            .or_else(|| code::head_of(&git, &repo).ok().flatten())
+    })
+    .await
+    .ok()
+    .flatten()
+}
 
 /// What the lead is told when someone else changed a goal; `None` for its
 /// own changes and for a new goal (the goal itself reaches it whole,
@@ -599,9 +656,28 @@ pub fn goal_notice(change: &GoalChange) -> Option<String> {
     let g = &change.goal;
     let who = change.actor.label();
     let head = format!("[Mother Claude · board] Goal {} ({})", g.id, g.title);
+    if change.is(GoalChangeKind::SentBack) {
+        let note = g
+            .history
+            .iter()
+            .rev()
+            .find(|h| h.action == "sent back")
+            .and_then(|h| h.detail.as_deref())
+            .map(quote)
+            .unwrap_or_default();
+        return Some(format!(
+            "{head}: {who} sent its plan back: «{note}». Change the plan as asked (its tasks with \
+             task_update and task_create, its plan's file), then ask again: team_goal {{\"id\": \
+             {}, \"status\": \"active\"}}.",
+            g.id
+        ));
+    }
     let status = change.is(GoalChangeKind::Status).then(|| match g.status {
         _ if change.before.ended() => {
             format!("was opened again by {who}: it is {} now", g.status.as_str())
+        }
+        GoalStatus::Active if change.before == GoalStatus::Planning => {
+            format!("had its plan approved by {who}: its tasks start as capacity allows")
         }
         GoalStatus::Active => format!("was set active by {who}"),
         GoalStatus::Planning => format!("was put back to planning by {who}"),
@@ -641,6 +717,27 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
         return;
     };
     publish_goal(state, team_id, &change.goal);
+    if change.is(GoalChangeKind::Asked) {
+        // The user approves this team's plans: the phone and the desktop
+        // hear that one waits.
+        let g = &change.goal;
+        crate::server::push::on_team_event(
+            state,
+            team_id,
+            crate::server::push::PushKind::GoalPlan,
+            &format!("Goal {}", g.id),
+            &g.title,
+        );
+        crate::server::ws::publish_notice(
+            state,
+            crate::claude::model::NoticeLevel::Info,
+            format!(
+                "The lead of {} asks you to approve the plan of goal {}: {}",
+                team.label, g.id, g.title
+            ),
+            None,
+        );
+    }
     // The lead hears of a change only to a goal it heard of: one it has not
     // reaches it whole, as it is by then.
     let lead = team
@@ -1412,6 +1509,7 @@ mod tests {
     fn the_lead_hears_what_somebody_else_did_to_a_goal() {
         use crate::orchestration::board::{GoalDraft, GoalPatch};
         let user = Actor::User("Pixel".into());
+        let rule = PlanRule::default();
         let mut b = Board::new("/w/app");
         let draft = GoalDraft {
             title: "Login".into(),
@@ -1419,7 +1517,7 @@ mod tests {
             ..Default::default()
         };
         // A new goal reaches it whole, never as a notice.
-        let made = b.create_goal(draft, &user, 1).unwrap();
+        let made = b.create_goal(draft, &user, &rule, 1).unwrap();
         assert_eq!(goal_notice(&made), None);
         let task = TaskDraft {
             title: "Form".into(),
@@ -1436,7 +1534,7 @@ mod tests {
         };
         // What it did itself, or what Mother Claude did: nothing.
         let own = b
-            .update_goal(1, patch(Some(GoalStatus::Active), None), &lead(), 3)
+            .update_goal(1, patch(Some(GoalStatus::Active), None), &lead(), &rule, 3)
             .unwrap();
         assert_eq!(goal_notice(&own), None);
         let changed = b
@@ -1444,6 +1542,7 @@ mod tests {
                 1,
                 patch(Some(GoalStatus::Planning), Some("Sign in, out.")),
                 &user,
+                &rule,
                 4,
             )
             .unwrap();
@@ -1454,8 +1553,41 @@ mod tests {
                  (Pixel), who changed what it says too: team_goal {\"id\": 1} reads it."
             )
         );
+        // The user approves the team's plans: the lead asks (its own doing,
+        // no notice), the user sends it back, then approves it.
+        let asks = PlanRule {
+            by_user: true,
+            base: Some("c0ffee".into()),
+        };
+        let asked = b
+            .update_goal(1, patch(Some(GoalStatus::Active), None), &lead(), &asks, 4)
+            .unwrap();
+        assert!(asked.is(GoalChangeKind::Asked));
+        assert_eq!(goal_notice(&asked), None);
+        let back = b.send_back(1, "Split the form.", &user, 5).unwrap();
+        assert_eq!(
+            goal_notice(&back).as_deref(),
+            Some(
+                "[Mother Claude · board] Goal 1 (Login): user (Pixel) sent its plan back: «Split \
+                 the form.». Change the plan as asked (its tasks with task_update and \
+                 task_create, its plan's file), then ask again: team_goal {\"id\": 1, \
+                 \"status\": \"active\"}."
+            )
+        );
+        b.update_goal(1, patch(Some(GoalStatus::Active), None), &lead(), &asks, 5)
+            .unwrap();
+        let approved = b
+            .update_goal(1, patch(Some(GoalStatus::Active), None), &user, &asks, 5)
+            .unwrap();
+        assert_eq!(
+            goal_notice(&approved).as_deref(),
+            Some(
+                "[Mother Claude · board] Goal 1 (Login) had its plan approved by user (Pixel): \
+                 its tasks start as capacity allows."
+            )
+        );
         let cancelled = b
-            .update_goal(1, patch(Some(GoalStatus::Cancelled), None), &user, 5)
+            .update_goal(1, patch(Some(GoalStatus::Cancelled), None), &user, &rule, 5)
             .unwrap();
         assert_eq!(
             goal_notice(&cancelled).as_deref(),
@@ -1465,7 +1597,7 @@ mod tests {
             )
         );
         let reopened = b
-            .update_goal(1, patch(Some(GoalStatus::Active), None), &user, 6)
+            .update_goal(1, patch(Some(GoalStatus::Active), None), &user, &rule, 6)
             .unwrap();
         assert_eq!(
             goal_notice(&reopened).as_deref(),
@@ -1478,7 +1610,7 @@ mod tests {
             report: Some("Shipped.".into()),
             ..Default::default()
         };
-        let reported = b.update_goal(1, report, &user, 7).unwrap();
+        let reported = b.update_goal(1, report, &user, &rule, 7).unwrap();
         assert_eq!(
             goal_notice(&reported).as_deref(),
             Some(

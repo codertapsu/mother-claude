@@ -21,8 +21,15 @@
 //! its report says what came of it; cancelled, its open tasks are cancelled
 //! with it; no task is written into, moved into or opened again in a goal
 //! that ended.
+//!
+//! A task that nobody holds **waits** while its goal's plan is not approved
+//! (the goal still planning): Mother Claude keeps that [`Wait`] in line with
+//! the board ([`Board::settle`]) and writes it as the task's `blocked` text
+//! too, which keeps it from being handed out here and in an older version
+//! alike. Who approves a plan is the team's setting: the lead, by setting
+//! the goal active, or the user, whom the lead's `active` then asks.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -238,6 +245,124 @@ pub struct RemoteWork {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// Why a task that nobody holds must not start yet. Mother Claude sets and
+/// clears it ([`Board::settle`]) and writes it as the task's `blocked` text
+/// too, which an older version honours as well.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Wait {
+    pub kind: WaitKind,
+    /// What it waits for: the goal whose plan is not approved yet.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub on: Vec<u64>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// What a task waits for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WaitKind {
+    /// Its goal is still planning: it starts once the goal's plan is
+    /// approved.
+    Goal,
+    /// A kind a newer version wrote: kept as it came, and the wait with it
+    /// (that version clears it).
+    #[serde(untagged)]
+    Other(String),
+}
+
+impl Default for WaitKind {
+    fn default() -> Self {
+        Self::Other(String::new())
+    }
+}
+
+impl Wait {
+    fn goal(id: u64) -> Self {
+        Self {
+            kind: WaitKind::Goal,
+            on: vec![id],
+            extra: BTreeMap::new(),
+        }
+    }
+
+    /// The same wait, whatever else a newer version added to it.
+    fn same(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.on == other.on
+    }
+
+    /// How the task's `blocked` text says it.
+    pub fn text(&self) -> String {
+        match (&self.kind, self.on.first()) {
+            (WaitKind::Goal, Some(g)) => format!("Waits for the plan of goal {g} to be approved."),
+            (WaitKind::Goal, None) => "Waits for its goal's plan to be approved.".into(),
+            (WaitKind::Other(_), _) => "Waits.".into(),
+        }
+    }
+}
+
+/// The wait a task should have, given which goals are still planning: one
+/// that nobody holds waits for its goal's plan.
+fn wanted_wait(t: &Task, planning: impl Fn(u64) -> bool) -> Option<Wait> {
+    if t.status != TaskStatus::Todo {
+        return None;
+    }
+    t.goal_id.filter(|g| planning(*g)).map(Wait::goal)
+}
+
+/// Give a task the wait it should have, its `blocked` text with it — unless
+/// that text says something somebody wrote, which stays. Whether anything
+/// changed.
+fn set_wait(task: &mut Task, want: Option<Wait>, now: i64) -> bool {
+    let have = task.wait.clone();
+    if have
+        .as_ref()
+        .is_some_and(|h| matches!(h.kind, WaitKind::Other(_)))
+    {
+        return false;
+    }
+    let ours = |w: &Wait, blocked: &Option<String>| blocked.as_deref() == Some(w.text().as_str());
+    match (have, want) {
+        (None, None) => false,
+        (Some(h), Some(w)) if h.same(&w) => {
+            // Its text went (an older version cleared it): it waits all the
+            // same.
+            if task.blocked.is_some() {
+                return false;
+            }
+            let text = w.text();
+            task.log(now, SYSTEM, "waits", Some(text.clone()));
+            task.blocked = Some(text);
+            true
+        }
+        (have, Some(w)) => {
+            let text = w.text();
+            if task.blocked.is_none() || have.is_some_and(|h| ours(&h, &task.blocked)) {
+                task.blocked = Some(text.clone());
+            }
+            task.wait = Some(w);
+            task.log(now, SYSTEM, "waits", Some(text));
+            true
+        }
+        (Some(h), None) => {
+            if ours(&h, &task.blocked) {
+                task.blocked = None;
+            }
+            task.wait = None;
+            if task.status == TaskStatus::Todo {
+                task.log(now, SYSTEM, "ready", None);
+            } else {
+                task.updated_at = now;
+            }
+            true
+        }
+    }
+}
+
+/// How the board's history names Mother Claude.
+const SYSTEM: &str = "Mother Claude";
+
 /// One task: a packet and everything that happened to it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -269,9 +394,13 @@ pub struct Task {
     pub claimed_by: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub progress: Vec<Note>,
-    /// Why it waits (a question for the lead or the user).
+    /// Why it waits (a question for the lead or the user, or its
+    /// [`Wait`]'s text).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
+    /// What it waits for before it may start: Mother Claude's ([`Wait`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait: Option<Wait>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<TaskReport>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -325,6 +454,11 @@ impl Task {
     fn log(&mut self, at: i64, by: &str, action: &str, detail: Option<String>) {
         log_to(&mut self.history, at, by, action, detail);
         self.updated_at = at;
+    }
+
+    /// It may not be handed out: blocked, or waiting for something.
+    pub fn waits(&self) -> bool {
+        self.blocked.is_some() || self.wait.is_some()
     }
 
     /// The row `task_list` and the board columns show.
@@ -385,6 +519,14 @@ pub struct Goal {
     /// What came of it: a goal is done with one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report: Option<String>,
+    /// Since when its plan waits for the user's approval (the lead asked:
+    /// the team's plans are the user's to approve).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<i64>,
+    /// Where its work starts: the tip of the team's branch when its plan was
+    /// first approved (what a review of the whole goal compares with).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -416,6 +558,9 @@ pub struct GoalRow {
     pub id: u64,
     pub title: String,
     pub status: GoalStatus,
+    /// Its plan waits for the user's approval since then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<i64>,
     /// Its tasks: all of them, the ones that have not ended, the done ones.
     pub tasks: usize,
     pub open: usize,
@@ -587,8 +732,25 @@ pub enum GoalChangeKind {
     Edited,
     /// Its report changed.
     Reported,
-    /// Its status changed ([`GoalChange::before`] → its status now).
+    /// Its status changed ([`GoalChange::before`] → its status now):
+    /// planning → active is its plan approved.
     Status,
+    /// The lead asked the user to approve its plan.
+    Asked,
+    /// The user sent its plan back, with what to change (its history's
+    /// last line).
+    SentBack,
+}
+
+/// Who approves a goal's plan on the board's team (its template's
+/// `approvals.plan`), and what an approval records.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlanRule {
+    /// The user approves plans: the lead's `active` asks them.
+    pub by_user: bool,
+    /// The tip of the team's branch: a goal's base once its plan is
+    /// approved.
+    pub base: Option<String>,
 }
 
 /// A goal after an operation, and what the operation did.
@@ -755,14 +917,60 @@ impl Board {
         out
     }
 
-    /// The task a role should take next: `todo`, for that role, not blocked,
-    /// highest priority first, then oldest.
+    /// The task a role should take next: `todo`, for that role, neither
+    /// blocked nor waiting, highest priority first, then oldest.
     pub fn next_for(&self, role: &str) -> Option<&Task> {
         self.tasks
             .iter()
             .filter(|t| t.status == TaskStatus::Todo && t.role.as_deref() == Some(role))
-            .filter(|t| t.blocked.is_none())
+            .filter(|t| !t.waits())
             .min_by_key(|t| (t.priority, t.id))
+    }
+
+    /// Whether goal `id` is on the board and still planning.
+    fn planning(&self, id: u64) -> bool {
+        self.goal(id)
+            .is_some_and(|g| g.status == GoalStatus::Planning)
+    }
+
+    /// The goals still planning.
+    fn planning_goals(&self) -> HashSet<u64> {
+        self.goals
+            .iter()
+            .filter(|g| g.status == GoalStatus::Planning)
+            .map(|g| g.id)
+            .collect()
+    }
+
+    /// Bring every task's wait in line with the board, after a change that
+    /// may have set or cleared others' (a goal's plan approved, or put back
+    /// to planning): the tasks that changed, as Mother Claude's changes —
+    /// `blocked` when one waits now, `unblocked` when one nobody holds may
+    /// start.
+    pub fn settle(&mut self, now: i64) -> Vec<Change> {
+        let planning = self.planning_goals();
+        let mut out = Vec::new();
+        for task in &mut self.tasks {
+            let want = wanted_wait(task, |g| planning.contains(&g));
+            if !set_wait(task, want, now) {
+                continue;
+            }
+            let kinds = if task.wait.is_some() {
+                vec![ChangeKind::Blocked]
+            } else if task.status == TaskStatus::Todo {
+                vec![ChangeKind::Unblocked]
+            } else {
+                Vec::new()
+            };
+            out.push(Change {
+                task: task.clone(),
+                kinds,
+                actor: Actor::System,
+                before: task.status,
+                held_by: None,
+            });
+        }
+        out
     }
 
     /// The task a session holds (claimed or in progress), if any.
@@ -846,6 +1054,8 @@ impl Board {
             "created",
             task.role.clone().map(|r| format!("for {r}")),
         );
+        let want = wanted_wait(&task, |g| self.planning(g));
+        set_wait(&mut task, want, now);
         self.tasks.push(task.clone());
         self.prune();
         Ok(Change {
@@ -891,10 +1101,13 @@ impl Board {
                 )));
             }
         }
-        if task.blocked.is_some() {
+        if task.waits() {
             return Err(BoardError::Conflict(format!(
                 "Task {id} is blocked: {}",
-                task.blocked.clone().unwrap_or_default()
+                task.blocked
+                    .clone()
+                    .or_else(|| task.wait.as_ref().map(Wait::text))
+                    .unwrap_or_default()
             )));
         }
         let before = task.status;
@@ -923,6 +1136,15 @@ impl Board {
             return Err(BoardError::Conflict(format!(
                 "Task {id} is {}, not todo.",
                 task.status.as_str()
+            )));
+        }
+        if task.waits() {
+            return Err(BoardError::Conflict(format!(
+                "Task {id} waits: {}",
+                task.blocked
+                    .clone()
+                    .or_else(|| task.wait.as_ref().map(Wait::text))
+                    .unwrap_or_default()
             )));
         }
         let before = task.status;
@@ -1009,6 +1231,31 @@ impl Board {
                 }),
             _ => None,
         };
+        // A wait is Mother Claude's: unblocking clears only a reason somebody
+        // gave, never the wait itself (approving the goal's plan does, or
+        // another goal).
+        let wait_refused = self.get(id).and_then(|t| {
+            let unblock = patch
+                .blocked
+                .as_deref()
+                .is_some_and(|b| clean(b, NOTE_MAX).is_empty());
+            let w = t.wait.as_ref().filter(|w| w.kind == WaitKind::Goal)?;
+            let only_ours = t.blocked.as_deref() == Some(w.text().as_str());
+            let goal = match patch.goal_id {
+                Some(0) => None,
+                Some(g) => Some(g),
+                None => t.goal_id,
+            };
+            let todo = patch.status.unwrap_or(t.status) == TaskStatus::Todo;
+            let g = goal.filter(|g| todo && self.planning(*g))?;
+            (unblock && only_ours).then(|| {
+                BoardError::Conflict(format!(
+                    "Task {id} waits for the plan of goal {g} to be approved, and starts once it \
+                     is; or give it another goal (goalId)."
+                ))
+            })
+        });
+        let planning = self.planning_goals();
         let task = self.get_mut(id)?;
         let before = task.status;
         let held_by = task.claimed_by.clone();
@@ -1039,7 +1286,7 @@ impl Board {
                     .into(),
             ));
         }
-        if let Some(e) = goal_refused {
+        if let Some(e) = goal_refused.or(wait_refused) {
             return Err(e);
         }
         if let Some(p) = patch.priority {
@@ -1243,6 +1490,10 @@ impl Board {
                 "Escalate goes with sending the task back (status todo).".into(),
             ));
         }
+        // What it waits for now: its goal, its status, its blocked text may
+        // have changed.
+        let want = wanted_wait(task, |g| planning.contains(&g));
+        set_wait(task, want, now);
         Ok(Change {
             task: task.clone(),
             kinds,
@@ -1308,6 +1559,7 @@ impl Board {
         );
         task.status = to;
         task.blocked = None;
+        set_wait(task, None, now);
         let kind = match to {
             TaskStatus::Review => ChangeKind::Review,
             TaskStatus::Failed => {
@@ -1331,6 +1583,7 @@ impl Board {
     /// Tasks a session held go back to `todo` (its process ended without
     /// finishing them, or its role was taken away).
     pub fn release(&mut self, session: &str, why: &str, now: i64) -> Vec<Change> {
+        let planning = self.planning_goals();
         let mut out = Vec::new();
         for task in self
             .tasks
@@ -1341,6 +1594,9 @@ impl Board {
             task.status = TaskStatus::Todo;
             task.claimed_by = None;
             task.log(now, "Mother Claude", "released", Some(why.to_string()));
+            // Its goal went back to planning while it was held.
+            let want = wanted_wait(task, |g| planning.contains(&g));
+            set_wait(task, want, now);
             out.push(Change {
                 task: task.clone(),
                 kinds: vec![ChangeKind::Reopened],
@@ -1411,6 +1667,7 @@ impl Board {
                     id: g.id,
                     title: g.title.clone(),
                     status: g.status,
+                    asked_at: g.asked_at,
                     tasks: of().count(),
                     open: of().filter(|t| !t.status.ended()).count(),
                     done: of().filter(|t| t.status == TaskStatus::Done).count(),
@@ -1420,11 +1677,14 @@ impl Board {
     }
 
     /// Set a goal: the lead or the user (Mother Claude for a team's brief).
-    /// It starts in planning unless the draft says active.
+    /// It starts in planning unless the draft says active — and the lead's
+    /// always does when the user approves the team's plans (`rule`): its
+    /// plan is asked for once its tasks are written.
     pub fn create_goal(
         &mut self,
         draft: GoalDraft,
         actor: &Actor,
+        rule: &PlanRule,
         now: i64,
     ) -> Result<GoalChange, BoardError> {
         if !actor.manages() && *actor != Actor::System {
@@ -1438,8 +1698,10 @@ impl Board {
         if title.is_empty() {
             return Err(BoardError::Invalid("A goal needs a title.".into()));
         }
+        let lead = matches!(actor, Actor::Session { lead: true, .. });
         let status = match draft.status {
             None | Some(GoalStatus::Planning) => GoalStatus::Planning,
+            Some(GoalStatus::Active) if lead && rule.by_user => GoalStatus::Planning,
             Some(GoalStatus::Active) => GoalStatus::Active,
             Some(_) => {
                 return Err(BoardError::Invalid(
@@ -1463,6 +1725,9 @@ impl Board {
             brief: clean(&draft.brief, BRIEF_MAX),
             status,
             plan_ref,
+            base: (status == GoalStatus::Active)
+                .then(|| rule.base.clone())
+                .flatten(),
             created_by: by.clone(),
             created_at: now,
             updated_at: now,
@@ -1488,12 +1753,16 @@ impl Board {
     /// Change a goal: the lead or the user (Mother Claude for a team's
     /// brief). Done needs a report and no task of the goal that has not
     /// ended; cancelled cancels those tasks; an ended goal opens again as
-    /// planning or active. Everything is checked before anything changes.
+    /// planning or active. Planning → active approves its plan (its base is
+    /// kept then) — unless the user approves the team's plans (`rule`) and
+    /// the lead set it: that asks the user, and an ended goal the lead opens
+    /// again is planning. Everything is checked before anything changes.
     pub fn update_goal(
         &mut self,
         id: u64,
         patch: GoalPatch,
         actor: &Actor,
+        rule: &PlanRule,
         now: i64,
     ) -> Result<GoalChange, BoardError> {
         if !actor.manages() && *actor != Actor::System {
@@ -1520,7 +1789,18 @@ impl Board {
             None => None,
         };
         let report = patch.report.as_deref().map(|r| clean(r, REPORT_MAX));
-        let to = patch.status.filter(|s| *s != before);
+        let mut to = patch.status.filter(|s| *s != before);
+        // The user approves this team's plans: the lead's `active` asks them.
+        let lead = matches!(actor, Actor::Session { lead: true, .. });
+        let mut ask = false;
+        if lead && rule.by_user && to == Some(GoalStatus::Active) {
+            if before == GoalStatus::Planning {
+                to = None;
+                ask = true;
+            } else if before.ended() {
+                to = Some(GoalStatus::Planning);
+            }
+        }
         let open_tasks: Vec<u64> = self
             .tasks
             .iter()
@@ -1612,9 +1892,21 @@ impl Board {
                 kinds.push(GoalChangeKind::Reported);
             }
         }
+        if ask && goal.asked_at.is_none() {
+            goal.asked_at = Some(now);
+            goal.log(now, &by, "asked", None);
+            kinds.push(GoalChangeKind::Asked);
+        }
         if let Some(to) = to {
             goal.status = to;
             goal.ended_at = to.ended().then_some(now);
+            if to != GoalStatus::Planning {
+                // Approved, or it ended: nothing waits for an answer.
+                goal.asked_at = None;
+            }
+            if to == GoalStatus::Active && goal.base.is_none() {
+                goal.base = rule.base.clone();
+            }
             goal.log(
                 now,
                 &by,
@@ -1629,6 +1921,44 @@ impl Board {
             actor: actor.clone(),
             before,
             tasks,
+        })
+    }
+
+    /// The user sends a goal's plan back to the lead, with what to change
+    /// (`note`): it stays in planning, and the lead asks again once the plan
+    /// is changed.
+    pub fn send_back(
+        &mut self,
+        id: u64,
+        note: &str,
+        actor: &Actor,
+        now: i64,
+    ) -> Result<GoalChange, BoardError> {
+        if !matches!(actor, Actor::User(_)) {
+            return Err(BoardError::Denied(
+                "Only the user sends a plan back.".into(),
+            ));
+        }
+        let note = clean(note, NOTE_MAX);
+        let goal = self.goal_mut(id)?;
+        if goal.asked_at.is_none() {
+            return Err(BoardError::Conflict(format!(
+                "The plan of goal {id} does not wait for approval: there is nothing to send back."
+            )));
+        }
+        if note.is_empty() {
+            return Err(BoardError::Invalid(
+                "Say what to change in the plan (note).".into(),
+            ));
+        }
+        goal.asked_at = None;
+        goal.log(now, &actor.label(), "sent back", Some(note));
+        Ok(GoalChange {
+            goal: goal.clone(),
+            kinds: vec![GoalChangeKind::SentBack],
+            actor: actor.clone(),
+            before: goal.status,
+            tasks: Vec::new(),
         })
     }
 
@@ -1746,12 +2076,45 @@ impl BoardStore {
         let mut map = self.lock();
         let board = self.load(&mut map, project);
         let out = f(board)?;
+        self.save(project, board);
+        Ok(out)
+    }
+
+    /// [`Self::mutate`] for a change that may set or clear other tasks'
+    /// waits (a goal's plan approved, or put back to planning): the board is
+    /// settled in the same write ([`Board::settle`]), and the tasks that
+    /// changed come back with `f`'s answer, for `delegation::on_change`.
+    pub fn mutate_settled<R, E>(
+        &self,
+        project: &str,
+        f: impl FnOnce(&mut Board) -> Result<R, E>,
+    ) -> Result<(R, Vec<Change>), E> {
+        let mut map = self.lock();
+        let board = self.load(&mut map, project);
+        let out = f(board)?;
+        let settled = board.settle(crate::claude::registry::now_ms());
+        self.save(project, board);
+        Ok((out, settled))
+    }
+
+    /// Settle a project's board ([`Board::settle`]: the loop does, every
+    /// pass), written only when a wait changed: the tasks that did.
+    pub fn settle(&self, project: &str) -> Vec<Change> {
+        let mut map = self.lock();
+        let board = self.load(&mut map, project);
+        let settled = board.settle(crate::claude::registry::now_ms());
+        if !settled.is_empty() {
+            self.save(project, board);
+        }
+        settled
+    }
+
+    fn save(&self, project: &str, board: &Board) {
         if let Some(path) = self.path(&board_key(project)) {
-            if let Err(e) = crate::persist::write_json_private(&path, &*board) {
+            if let Err(e) = crate::persist::write_json_private(&path, board) {
                 tracing::warn!(error = %e, "could not save the task board");
             }
         }
-        Ok(out)
     }
 }
 
@@ -2191,9 +2554,16 @@ mod tests {
         let mut b = Board::new("/p");
         // The lead, the user and Mother Claude set goals; a worker does not.
         let w = worker("w1", "frontend");
-        assert_eq!(b.create_goal(set("x"), &w, 1).unwrap_err().code(), "denied");
         assert_eq!(
-            b.create_goal(set("  "), &lead(), 1).unwrap_err().code(),
+            b.create_goal(set("x"), &w, &PlanRule::default(), 1)
+                .unwrap_err()
+                .code(),
+            "denied"
+        );
+        assert_eq!(
+            b.create_goal(set("  "), &lead(), &PlanRule::default(), 1)
+                .unwrap_err()
+                .code(),
             "invalid_arguments"
         );
         let ended = GoalDraft {
@@ -2201,7 +2571,9 @@ mod tests {
             ..set("x")
         };
         assert_eq!(
-            b.create_goal(ended, &lead(), 1).unwrap_err().code(),
+            b.create_goal(ended, &lead(), &PlanRule::default(), 1)
+                .unwrap_err()
+                .code(),
             "invalid_arguments"
         );
         let two_lines = GoalDraft {
@@ -2209,7 +2581,9 @@ mod tests {
             ..set("x")
         };
         assert_eq!(
-            b.create_goal(two_lines, &lead(), 1).unwrap_err().code(),
+            b.create_goal(two_lines, &lead(), &PlanRule::default(), 1)
+                .unwrap_err()
+                .code(),
             "invalid_arguments"
         );
         let login = GoalDraft {
@@ -2217,7 +2591,9 @@ mod tests {
             plan_ref: Some("docs/plans/login.md".into()),
             ..set("Login")
         };
-        let c = b.create_goal(login, &user(), 1).unwrap();
+        let c = b
+            .create_goal(login, &user(), &PlanRule::default(), 1)
+            .unwrap();
         assert_eq!(c.goal.id, 1);
         assert_eq!(c.goal.status, GoalStatus::Planning);
         assert_eq!(c.goal.created_by, "user (desktop)");
@@ -2227,7 +2603,9 @@ mod tests {
             status: Some(GoalStatus::Active),
             ..set("Docs")
         };
-        let c = b.create_goal(docs, &lead(), 2).unwrap();
+        let c = b
+            .create_goal(docs, &lead(), &PlanRule::default(), 2)
+            .unwrap();
         assert_eq!((c.goal.id, c.goal.status), (2, GoalStatus::Active));
         assert!(!c.goal.by_user());
 
@@ -2252,16 +2630,20 @@ mod tests {
             report: report.map(str::to_string),
             ..to(GoalStatus::Done)
         };
-        let e = b.update_goal(1, done(Some("ok")), &lead(), 4).unwrap_err();
+        let e = b
+            .update_goal(1, done(Some("ok")), &lead(), &PlanRule::default(), 4)
+            .unwrap_err();
         assert_eq!(e.code(), "conflict");
         assert!(
             e.to_string().contains("tasks that have not ended (1)"),
             "{e}"
         );
-        let e = b.update_goal(2, done(None), &lead(), 4).unwrap_err();
+        let e = b
+            .update_goal(2, done(None), &lead(), &PlanRule::default(), 4)
+            .unwrap_err();
         assert_eq!(e.code(), "invalid_arguments");
         let c = b
-            .update_goal(2, done(Some("Written.")), &lead(), 5)
+            .update_goal(2, done(Some("Written.")), &lead(), &PlanRule::default(), 5)
             .unwrap();
         assert!(c.is(GoalChangeKind::Status) && c.is(GoalChangeKind::Reported));
         assert_eq!((c.before, c.goal.ended_at), (GoalStatus::Active, Some(5)));
@@ -2271,7 +2653,13 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.code(), "conflict");
         let e = b
-            .update_goal(2, to(GoalStatus::Cancelled), &lead(), 6)
+            .update_goal(
+                2,
+                to(GoalStatus::Cancelled),
+                &lead(),
+                &PlanRule::default(),
+                6,
+            )
             .unwrap_err();
         assert_eq!(e.code(), "conflict");
         let rename = GoalPatch {
@@ -2279,20 +2667,32 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            b.update_goal(1, rename, &w, 6).unwrap_err().code(),
+            b.update_goal(1, rename, &w, &PlanRule::default(), 6)
+                .unwrap_err()
+                .code(),
             "denied"
         );
         assert_eq!(
-            b.update_goal(7, to(GoalStatus::Active), &lead(), 6)
+            b.update_goal(7, to(GoalStatus::Active), &lead(), &PlanRule::default(), 6)
                 .unwrap_err()
                 .code(),
             "not_found"
         );
 
-        // Cancelled: its open tasks with it, their holders named.
+        // Cancelled: its open tasks with it, their holders named (its plan
+        // approved first: its task waited until then).
+        b.update_goal(1, to(GoalStatus::Active), &lead(), &PlanRule::default(), 6)
+            .unwrap();
+        assert_eq!(b.settle(6).len(), 1);
         b.assign(tid, "w1", 6).unwrap();
         let c = b
-            .update_goal(1, to(GoalStatus::Cancelled), &user(), 7)
+            .update_goal(
+                1,
+                to(GoalStatus::Cancelled),
+                &user(),
+                &PlanRule::default(),
+                7,
+            )
             .unwrap();
         assert_eq!(c.tasks.len(), 1);
         assert_eq!(c.tasks[0].task.status, TaskStatus::Cancelled);
@@ -2308,7 +2708,7 @@ mod tests {
             .unwrap_err();
         assert!(e.to_string().contains("open the goal again first"), "{e}");
         let c = b
-            .update_goal(1, to(GoalStatus::Active), &lead(), 9)
+            .update_goal(1, to(GoalStatus::Active), &lead(), &PlanRule::default(), 9)
             .unwrap();
         assert_eq!((c.before, c.goal.ended_at), (GoalStatus::Cancelled, None));
         b.update(tid, again, &lead(), &roles(), 10).unwrap();
@@ -2334,6 +2734,226 @@ mod tests {
     }
 
     #[test]
+    fn a_goals_plan_keeps_its_tasks_waiting_until_it_is_approved() {
+        let mut b = Board::new("/p");
+        let rule = PlanRule::default();
+        let w = worker("w1", "frontend");
+        b.create_goal(set("Login"), &lead(), &rule, 1).unwrap();
+        let ready = GoalDraft {
+            status: Some(GoalStatus::Active),
+            ..set("Docs")
+        };
+        b.create_goal(ready, &user(), &rule, 1).unwrap();
+        let in_goal = |title: &str, goal: u64| TaskDraft {
+            goal_id: Some(goal),
+            ..draft(title, "frontend")
+        };
+        // A task of a goal still planning waits, its blocked text saying so.
+        let a = b.create(in_goal("Form", 1), &lead(), &roles(), 2).unwrap();
+        let text = "Waits for the plan of goal 1 to be approved.";
+        assert_eq!(
+            a.task.wait.as_ref().map(|w| (w.kind.clone(), w.on.clone())),
+            Some((WaitKind::Goal, vec![1]))
+        );
+        assert_eq!(a.task.blocked.as_deref(), Some(text));
+        assert_eq!(a.task.history.last().unwrap().action, "waits");
+        // One of an active goal, or of none, does not.
+        let d = b.create(in_goal("Guide", 2), &lead(), &roles(), 2).unwrap();
+        assert!(!d.task.waits());
+        assert_eq!(b.next_for("frontend").map(|t| t.id), Some(d.task.id));
+        b.update(
+            d.task.id,
+            TaskPatch {
+                status: Some(TaskStatus::Cancelled),
+                ..Default::default()
+            },
+            &lead(),
+            &roles(),
+            2,
+        )
+        .unwrap();
+        assert_eq!(
+            b.next_for("frontend"),
+            None,
+            "the waiting one is never next"
+        );
+        assert_eq!(b.claim(1, &w, 3).unwrap_err().code(), "conflict");
+        assert_eq!(b.assign(1, "w1", 3).unwrap_err().code(), "conflict");
+        // The wait is Mother Claude's: unblocking it by hand is refused…
+        let unblock = TaskPatch {
+            blocked: Some(String::new()),
+            ..Default::default()
+        };
+        for who in [lead(), user()] {
+            let e = b.update(1, unblock.clone(), &who, &roles(), 3).unwrap_err();
+            assert_eq!(e.code(), "conflict");
+            assert!(
+                e.to_string().contains("waits for the plan of goal 1"),
+                "{e}"
+            );
+        }
+        // …but a reason somebody gave comes and goes over it.
+        let why = TaskPatch {
+            blocked: Some("Ask the designer first.".into()),
+            ..Default::default()
+        };
+        let t = b.update(1, why, &user(), &roles(), 3).unwrap().task;
+        assert_eq!(t.blocked.as_deref(), Some("Ask the designer first."));
+        assert!(t.wait.is_some());
+        let t = b
+            .update(1, unblock.clone(), &user(), &roles(), 3)
+            .unwrap()
+            .task;
+        assert_eq!(t.blocked.as_deref(), Some(text), "still waiting");
+        // The lead approves its own plan: the task may start, and the goal
+        // keeps where its work starts.
+        let approve = PlanRule {
+            by_user: false,
+            base: Some("abc123".into()),
+        };
+        let c = b
+            .update_goal(1, to(GoalStatus::Active), &lead(), &approve, 4)
+            .unwrap();
+        assert_eq!(c.goal.status, GoalStatus::Active);
+        assert_eq!(c.goal.base.as_deref(), Some("abc123"));
+        let settled = b.settle(4);
+        assert_eq!(settled.len(), 1);
+        assert_eq!(settled[0].kinds, vec![ChangeKind::Unblocked]);
+        assert_eq!(settled[0].actor, Actor::System);
+        assert!(!settled[0].task.waits());
+        assert_eq!(settled[0].task.history.last().unwrap().action, "ready");
+        assert!(b.settle(4).is_empty(), "settled once");
+        assert_eq!(b.next_for("frontend").map(|t| t.id), Some(1));
+        // Put back to planning, it waits again.
+        b.update_goal(1, to(GoalStatus::Planning), &user(), &rule, 5)
+            .unwrap();
+        let settled = b.settle(5);
+        assert_eq!(settled[0].kinds, vec![ChangeKind::Blocked]);
+        assert_eq!(settled[0].task.blocked.as_deref(), Some(text));
+        // The user approves this team's plans: the lead's `active` asks,
+        // once, and the goal stays planning.
+        let asks = PlanRule {
+            by_user: true,
+            base: Some("def456".into()),
+        };
+        let c = b
+            .update_goal(1, to(GoalStatus::Active), &lead(), &asks, 6)
+            .unwrap();
+        assert_eq!(c.kinds, vec![GoalChangeKind::Asked]);
+        assert_eq!(
+            (c.goal.status, c.goal.asked_at),
+            (GoalStatus::Planning, Some(6))
+        );
+        let again = b
+            .update_goal(1, to(GoalStatus::Active), &lead(), &asks, 7)
+            .unwrap();
+        assert!(again.kinds.is_empty());
+        assert_eq!(again.goal.asked_at, Some(6));
+        assert!(b.settle(7).is_empty(), "nothing starts on an ask");
+        // Sent back: the user's, with what to change.
+        assert_eq!(
+            b.send_back(1, "Smaller.", &lead(), 8).unwrap_err().code(),
+            "denied"
+        );
+        assert_eq!(
+            b.send_back(1, "  ", &user(), 8).unwrap_err().code(),
+            "invalid_arguments"
+        );
+        let c = b.send_back(1, "Split the form.", &user(), 8).unwrap();
+        assert_eq!(c.kinds, vec![GoalChangeKind::SentBack]);
+        assert_eq!(c.goal.asked_at, None);
+        let last = c.goal.history.last().unwrap();
+        assert_eq!(
+            (last.action.as_str(), last.detail.as_deref()),
+            ("sent back", Some("Split the form."))
+        );
+        assert_eq!(
+            b.send_back(1, "Again.", &user(), 8).unwrap_err().code(),
+            "conflict"
+        );
+        // Asked again and approved by the user: the first base stays.
+        b.update_goal(1, to(GoalStatus::Active), &lead(), &asks, 9)
+            .unwrap();
+        let c = b
+            .update_goal(1, to(GoalStatus::Active), &user(), &asks, 10)
+            .unwrap();
+        assert_eq!((c.goal.status, c.goal.asked_at), (GoalStatus::Active, None));
+        assert_eq!(c.goal.base.as_deref(), Some("abc123"));
+        assert_eq!(b.settle(10)[0].kinds, vec![ChangeKind::Unblocked]);
+        // The lead's new goal starts in planning however it asks, and an
+        // ended one it opens again is planning too.
+        let eager = GoalDraft {
+            status: Some(GoalStatus::Active),
+            ..set("Payments")
+        };
+        let c = b.create_goal(eager, &lead(), &asks, 11).unwrap();
+        assert_eq!(c.goal.status, GoalStatus::Planning);
+        let id = c.goal.id;
+        b.update_goal(id, to(GoalStatus::Cancelled), &lead(), &asks, 11)
+            .unwrap();
+        let c = b
+            .update_goal(id, to(GoalStatus::Active), &lead(), &asks, 12)
+            .unwrap();
+        assert_eq!(
+            (c.goal.status, c.goal.asked_at),
+            (GoalStatus::Planning, None)
+        );
+        // A task held while its goal went back to planning keeps going; let
+        // go, it waits.
+        b.claim(1, &w, 13).unwrap();
+        b.update_goal(1, to(GoalStatus::Planning), &user(), &rule, 13)
+            .unwrap();
+        assert!(b.settle(13).is_empty(), "held: no wait");
+        let released = b.release("w1", "its session ended", 14);
+        assert_eq!(released[0].task.blocked.as_deref(), Some(text));
+        // A board an older version wrote, its text cleared: it waits again.
+        b.tasks[0].blocked = None;
+        let settled = b.settle(15);
+        assert_eq!(settled[0].kinds, vec![ChangeKind::Blocked]);
+        assert_eq!(settled[0].task.blocked.as_deref(), Some(text));
+        // A wait a newer version set stays as it is.
+        let read: Task = serde_json::from_value(serde_json::json!({
+            "id": 9, "title": "x", "status": "todo", "goalId": 1,
+            "blocked": "Waits for task 3.", "wait": { "kind": "deps", "on": [3], "why": 1 }
+        }))
+        .unwrap();
+        assert_eq!(
+            read.wait.as_ref().unwrap().kind,
+            WaitKind::Other("deps".into())
+        );
+        b.tasks.push(read);
+        assert!(b.settle(16).is_empty());
+        let v = serde_json::to_value(b.get(9).unwrap()).unwrap();
+        assert_eq!(
+            v["wait"],
+            serde_json::json!({ "kind": "deps", "on": [3], "why": 1 })
+        );
+        assert_eq!(v["blocked"], "Waits for task 3.");
+        // The lead finishes a waiting task itself: no wait is left on it.
+        let c = b
+            .finish(
+                1,
+                TaskReport {
+                    summary: "Done by hand.".into(),
+                    ..Default::default()
+                },
+                Outcome::Done,
+                true,
+                &lead(),
+                17,
+            )
+            .unwrap();
+        assert_eq!(
+            (
+                c.task.status,
+                c.task.wait.is_none(),
+                c.task.blocked.is_none()
+            ),
+            (TaskStatus::Done, true, true)
+        );
+    }
+
+    #[test]
     fn a_board_without_goals_is_written_as_before_and_goals_stay_bounded() {
         // A board from before goals is written back without their keys.
         let mut b = Board::new("/p");
@@ -2345,6 +2965,7 @@ mod tests {
             "{v}"
         );
         assert!(v["tasks"][0].get("goalId").is_none(), "{v}");
+        assert!(v["tasks"][0].get("wait").is_none(), "{v}");
         // A newer version's status reads as planning, never as an end.
         let read: Goal = serde_json::from_value(serde_json::json!({
             "id": 4, "title": "x", "status": "parked", "createdBy": "lead (lead)",
@@ -2366,10 +2987,11 @@ mod tests {
         );
         // At most so many goals open at once…
         for i in 0..MAX_OPEN_GOALS {
-            b.create_goal(set(&format!("g{i}")), &lead(), 2).unwrap();
+            b.create_goal(set(&format!("g{i}")), &lead(), &PlanRule::default(), 2)
+                .unwrap();
         }
         assert_eq!(
-            b.create_goal(set("one more"), &lead(), 3)
+            b.create_goal(set("one more"), &lead(), &PlanRule::default(), 3)
                 .unwrap_err()
                 .code(),
             "conflict"
@@ -2378,12 +3000,20 @@ mod tests {
             report: Some("Done.".into()),
             ..to(GoalStatus::Done)
         };
-        b.update_goal(1, report.clone(), &lead(), 3).unwrap();
-        b.create_goal(set("in its place"), &lead(), 3).unwrap();
+        b.update_goal(1, report.clone(), &lead(), &PlanRule::default(), 3)
+            .unwrap();
+        b.create_goal(set("in its place"), &lead(), &PlanRule::default(), 3)
+            .unwrap();
         assert_eq!(
-            b.update_goal(1, to(GoalStatus::Planning), &lead(), 4)
-                .unwrap_err()
-                .code(),
+            b.update_goal(
+                1,
+                to(GoalStatus::Planning),
+                &lead(),
+                &PlanRule::default(),
+                4
+            )
+            .unwrap_err()
+            .code(),
             "conflict",
             "opened again past the limit"
         );
@@ -2400,8 +3030,14 @@ mod tests {
         )
         .unwrap();
         let cancel = |b: &mut Board, id: u64, at: i64| {
-            b.update_goal(id, to(GoalStatus::Cancelled), &lead(), at)
-                .unwrap();
+            b.update_goal(
+                id,
+                to(GoalStatus::Cancelled),
+                &lead(),
+                &PlanRule::default(),
+                at,
+            )
+            .unwrap();
         };
         cancel(&mut b, 2, 5);
         for id in 3..=u64::try_from(MAX_OPEN_GOALS).unwrap() + 1 {
@@ -2409,8 +3045,10 @@ mod tests {
         }
         let mut at = 7;
         while b.goals.len() < MAX_GOALS + 3 {
-            let c = b.create_goal(set("later"), &lead(), at).unwrap();
-            b.update_goal(c.goal.id, report.clone(), &lead(), at)
+            let c = b
+                .create_goal(set("later"), &lead(), &PlanRule::default(), at)
+                .unwrap();
+            b.update_goal(c.goal.id, report.clone(), &lead(), &PlanRule::default(), at)
                 .unwrap();
             at += 1;
             if b.goals.len() == MAX_GOALS {
@@ -2418,7 +3056,9 @@ mod tests {
             }
         }
         assert_eq!(b.goals.len(), MAX_GOALS);
-        let c = b.create_goal(set("one more"), &lead(), at).unwrap();
+        let c = b
+            .create_goal(set("one more"), &lead(), &PlanRule::default(), at)
+            .unwrap();
         assert_eq!(b.goals.len(), MAX_GOALS);
         assert!(b.goal(1).is_none(), "the oldest ended one went");
         assert!(b.goal(2).is_some(), "a task names it");

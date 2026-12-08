@@ -75,6 +75,9 @@ pub enum PushKind {
     TaskBlocked,
     /// A role has waited long for capacity (`failed`).
     RoleWaiting,
+    /// A goal's plan waits for the user's approval (`plan`); `label` is the
+    /// goal ("Goal 3"), `detail` its title.
+    GoalPlan,
 }
 
 impl PushKind {
@@ -86,6 +89,7 @@ impl PushKind {
                 | PushKind::Plan
                 | PushKind::Waiting
                 | PushKind::TaskBlocked
+                | PushKind::GoalPlan
         )
     }
 
@@ -98,6 +102,7 @@ impl PushKind {
                 | PushKind::TaskFailed
                 | PushKind::TaskBlocked
                 | PushKind::RoleWaiting
+                | PushKind::GoalPlan
         )
     }
 }
@@ -245,7 +250,8 @@ impl Suppressor {
             | PushKind::TaskReview
             | PushKind::TaskFailed
             | PushKind::TaskBlocked
-            | PushKind::RoleWaiting => true,
+            | PushKind::RoleWaiting
+            | PushKind::GoalPlan => true,
         }
     }
 
@@ -398,6 +404,7 @@ pub fn wants(dev: &DevicePush, ev: &PushEvent, now: i64) -> bool {
         PushKind::Budget => true,
         PushKind::TaskDone | PushKind::TaskReview => p.finished,
         PushKind::TaskFailed | PushKind::TaskBlocked | PushKind::RoleWaiting => p.failed,
+        PushKind::GoalPlan => p.plan,
     }
 }
 

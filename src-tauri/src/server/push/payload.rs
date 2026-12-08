@@ -187,12 +187,14 @@ fn short_line(e: &PushEvent) -> String {
         | PushKind::TaskReview
         | PushKind::TaskFailed
         | PushKind::TaskBlocked
-        | PushKind::RoleWaiting => {
+        | PushKind::RoleWaiting
+        | PushKind::GoalPlan => {
             let what = match e.kind {
                 PushKind::TaskDone => "Task done",
                 PushKind::TaskReview => "Task ready for review",
                 PushKind::TaskFailed => "Task failed",
                 PushKind::TaskBlocked => "Task blocked",
+                PushKind::GoalPlan => "A plan waits for your approval",
                 _ => "A role waits for capacity",
             };
             match safe_label(e.label.as_deref()) {
@@ -656,6 +658,19 @@ pub(crate) mod tests {
             render(None, &e.session_id, &[waiting], false).body,
             "A role waits for capacity",
             "an unsafe label is left out"
+        );
+        // A goal's plan to approve: the goal's number, its title only with
+        // details, and it asks for someone.
+        let mut plan = e.clone();
+        plan.kind = PushKind::GoalPlan;
+        plan.label = Some("Goal 3".into());
+        plan.detail = Some("Checkout in one step".into());
+        let n = render(None, &e.session_id, std::slice::from_ref(&plan), false);
+        assert_eq!(n.body, "A plan waits for your approval · Goal 3");
+        assert!(n.renotify);
+        assert_eq!(
+            render(None, &e.session_id, &[plan], true).body,
+            "A plan waits for your approval · Goal 3 · Checkout in one step"
         );
     }
 }

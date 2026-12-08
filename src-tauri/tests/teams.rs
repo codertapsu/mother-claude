@@ -2721,9 +2721,10 @@ async fn a_session_mother_claude_runs_takes_a_role() {
              work so far (task_list), and these are the goals it works toward.\n\nGoal 1 \
              (planning), the user's brief for this team: What do our users ask for most?\n\nPlan \
              the work, write its task packets with task_create (each with goalId 1), and follow \
-             them on the board. Once the packets are written, set the goal active (team_goal \
-             {\"id\": 1, \"status\": \"active\"}); once its tasks are done, close it with what \
-             came of it (team_goal {\"id\": 1, \"status\": \"done\", \"report\": \"…\"})."
+             them on the board. Its tasks wait until the goal is active: set it active once the \
+             packets are written (team_goal {\"id\": 1, \"status\": \"active\"}); once its \
+             tasks are done, close it with what came of it (team_goal {\"id\": 1, \"status\": \
+             \"done\", \"report\": \"…\"})."
         ),
         "{told_lead}"
     );
@@ -3830,9 +3831,48 @@ async fn the_lead_hears_of_each_goal_once_and_the_board_works_for_them() {
         "{}",
         error_of(&out)
     );
-    let task = json_of(&f.tool(Some(&lead), "task_create", packet(1)).await)["task"].clone();
+    let made = json_of(&f.tool(Some(&lead), "task_create", packet(1)).await);
+    let task = made["task"].clone();
     assert_eq!(task["goalId"], 1, "{task}");
     let task_id = task["id"].as_u64().unwrap();
+    // It waits for the goal's plan, which the lead approves itself here (the
+    // team's plans are the lead's to approve): then the frontend starts.
+    assert_eq!(
+        task["blocked"], "Waits for the plan of goal 1 to be approved.",
+        "{made}"
+    );
+    assert!(
+        made["waits"]
+            .as_str()
+            .unwrap()
+            .starts_with("It starts once goal 1 is active"),
+        "{made}"
+    );
+    launcher::tick(&f.st).await;
+    assert!(f.role_session(&team_id, "frontend").is_none());
+    let approved = json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+    assert_eq!(approved["goal"]["status"], "active", "{approved}");
+    let (_, t) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/{task_id}"),
+            &desk,
+            None,
+        )
+        .await;
+    assert!(t.get("blocked").is_none() && t.get("wait").is_none(), "{t}");
+    launcher::tick(&f.st).await;
+    wait_for("the frontend, for its task", || {
+        f.role_session(&team_id, "frontend").is_some()
+    })
+    .await;
 
     // ── a goal the user adds while it runs reaches it once, whole ──
     let (s, g2) = f
@@ -4127,4 +4167,229 @@ async fn the_lead_hears_of_each_goal_once_and_the_board_works_for_them() {
     launcher::tick(&f.st).await;
     assert_eq!(f.st.teams.get(&team_id).unwrap().brief_goal, Some(5));
     assert_eq!(slot("lead").goals_told, [2, 4, 5]);
+}
+
+/// A goal's plan, when the team's plans are the user's to approve: the
+/// lead's tasks name a goal and wait, the lead's `active` asks the user,
+/// who sends it back with a note or approves it — the tasks start then, and
+/// the goal keeps where its work starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_goals_plan_waits_for_the_users_approval() {
+    use mother_claude_lib::machines::code::{init_repository, GitRunner};
+    let f = boot().await;
+    let desk = f.desktop();
+    // The project is a repository: an approval keeps its commit.
+    let project = PathBuf::from(f.project());
+    std::fs::remove_dir_all(project.join(".git")).unwrap();
+    let op = GitRunner::new().isolated().begin().unwrap();
+    let first = init_repository(&op, &project).unwrap();
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": f.project(),
+                "template": "software-delivery",
+                "brief": "Build the login page.",
+                "approvals": { "plan": "user" }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    assert_eq!(team["approvals"], json!({ "plan": "user" }), "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let goal_url = format!("/teams/{team_id}/goals/1");
+
+    // ── the lead hears that its user approves the plan ──
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's first message", || !f.messages(&lead).is_empty()).await;
+    assert!(
+        f.messages(&lead)[0].contains(
+            "Its tasks wait until your user approves its plan: ask for that once the packets \
+             are written (team_goal {\"id\": 1, \"status\": \"active\"}), and your user \
+             approves it or sends it back with a note"
+        ),
+        "{:?}",
+        f.messages(&lead)
+    );
+    let argv = f.argv_of(&lead);
+    let charter = flag(&argv, "--append-system-prompt").unwrap();
+    assert!(
+        charter.contains("A goal's tasks wait until your user approves its plan"),
+        "{charter}"
+    );
+
+    // ── its tasks name a goal, and wait for the plan ──
+    let packet = |goal: Option<u64>| {
+        let mut p = json!({ "title": "Login form", "goal": "A form that signs in.",
+                            "role": "frontend" });
+        if let Some(g) = goal {
+            p["goalId"] = json!(g);
+        }
+        p
+    };
+    let out = f.tool(Some(&lead), "task_create", packet(None)).await;
+    assert!(
+        error_of(&out).starts_with("Your user approves this team's plans: name the goal"),
+        "{}",
+        error_of(&out)
+    );
+    let made = json_of(&f.tool(Some(&lead), "task_create", packet(Some(1))).await);
+    let task_id = made["task"]["id"].as_u64().unwrap();
+    assert_eq!(
+        made["task"]["blocked"],
+        "Waits for the plan of goal 1 to be approved."
+    );
+    assert!(
+        made["waits"]
+            .as_str()
+            .unwrap()
+            .starts_with("It starts once your user approves the plan of goal 1"),
+        "{made}"
+    );
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": task_id, "goalId": 0 }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains("a task stays in a goal"),
+        "{}",
+        error_of(&out)
+    );
+    // Unblocking the wait by hand is refused, for the lead and the user.
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": task_id, "blocked": "" }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains("waits for the plan of goal 1 to be approved"),
+        "{}",
+        error_of(&out)
+    );
+    let (s, e) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/tasks/{task_id}"),
+            &desk,
+            Some(json!({ "blocked": "" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+
+    // ── the lead asks: the goal stays planning, nothing starts ──
+    let asked = json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+    assert_eq!(asked["goal"]["status"], "planning", "{asked}");
+    assert!(asked["goal"]["askedAt"].is_i64(), "{asked}");
+    assert!(
+        asked["note"]
+            .as_str()
+            .unwrap()
+            .contains("the plan of goal 1 waits for their approval"),
+        "{asked}"
+    );
+    let status = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
+    assert!(status["goals"][0]["askedAt"].is_i64(), "{status}");
+    launcher::tick(&f.st).await;
+    assert!(f.role_session(&team_id, "frontend").is_none());
+
+    // ── sent back, with what to change: the lead hears it ──
+    let back_url = format!("{goal_url}/send-back");
+    let (s, e) = f
+        .call("POST", &back_url, &desk, Some(json!({ "note": " " })))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["error"]["code"], "invalid_goal", "{e}");
+    let (s, g) = f
+        .call(
+            "POST",
+            &back_url,
+            &desk,
+            Some(json!({ "note": "Add a reset link." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    assert!(g.get("askedAt").is_none(), "{g}");
+    let notice = "[Mother Claude · board] Goal 1 (Build the login page.): user (desktop) sent \
+                  its plan back: «Add a reset link.». Change the plan as asked (its tasks with \
+                  task_update and task_create, its plan's file), then ask again: team_goal \
+                  {\"id\": 1, \"status\": \"active\"}.";
+    wait_for("the lead, told", || {
+        f.messages(&lead).iter().any(|m| m == notice)
+    })
+    .await;
+    let (s, e) = f
+        .call("POST", &back_url, &desk, Some(json!({ "note": "x" })))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "goal_conflict", "{e}");
+
+    // ── asked again and approved: the task starts, the base is kept ──
+    f.tool(
+        Some(&lead),
+        "team_goal",
+        json!({ "id": 1, "status": "active" }),
+    )
+    .await;
+    let (s, g) = f
+        .call(
+            "PATCH",
+            &goal_url,
+            &desk,
+            Some(json!({ "status": "active" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    assert_eq!(g["status"], "active", "{g}");
+    assert_eq!(g["base"], first.as_str(), "{g}");
+    assert!(g.get("askedAt").is_none(), "{g}");
+    let (_, t) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/{task_id}"),
+            &desk,
+            None,
+        )
+        .await;
+    assert!(t.get("blocked").is_none() && t.get("wait").is_none(), "{t}");
+    let approved = "[Mother Claude · board] Goal 1 (Build the login page.) had its plan \
+                    approved by user (desktop): its tasks start as capacity allows.";
+    wait_for("the lead, told", || {
+        f.messages(&lead).iter().any(|m| m == approved)
+    })
+    .await;
+    launcher::tick(&f.st).await;
+    wait_for("the frontend, for its task", || {
+        f.role_session(&team_id, "frontend").is_some()
+    })
+    .await;
+    let fe = f.role_session(&team_id, "frontend").unwrap();
+    wait_for("its packet", || {
+        f.messages(&fe)
+            .iter()
+            .any(|m| m.starts_with(&format!("[Mother Claude · assignment] Task {task_id}")))
+    })
+    .await;
+    // The approval is in the audit, as the user's.
+    let audited =
+        f.st.devices
+            .audit
+            .recent(50)
+            .into_iter()
+            .any(|e| e.action == "team.goal.approve");
+    assert!(audited);
 }

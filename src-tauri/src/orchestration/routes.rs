@@ -21,7 +21,9 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::board::{Actor, BoardError, Goal, GoalDraft, GoalPatch, TaskDraft, TaskPatch};
+use super::board::{
+    Actor, BoardError, Goal, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus, TaskDraft, TaskPatch,
+};
 use super::teams::{self, RoleOverride, Starter, Team, TeamFolder};
 use super::templates::{self, Template, TemplateError};
 use crate::claude::owned::{self, Caller, EFFORT_LEVELS, PERMISSION_MODES};
@@ -99,6 +101,7 @@ pub fn router() -> axum::Router<AppState> {
                 .patch(patch_goal)
                 .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
         )
+        .route("/teams/{id}/goals/{goal}/send-back", post(send_back_goal))
         .route(
             "/teams/{id}/messages",
             get(list_messages).post(post_message),
@@ -367,6 +370,9 @@ pub struct StartBody {
     pub brief: Option<String>,
     /// Where the template's folders are, by slot id.
     pub folders: BTreeMap<String, FolderBody>,
+    /// What waits for whose approval in this team, in place of what the
+    /// template says.
+    pub approvals: Option<templates::Approvals>,
 }
 
 /// Where one of a team's folders is, as a start names it.
@@ -682,6 +688,9 @@ pub async fn start_team(
                 .unwrap_or_else(|| r.clone())
         })
         .collect();
+    if let Some(a) = body.approvals.take() {
+        template.approvals = a;
+    }
     let report = templates::validate(&template);
     if let Some(e) = report.first_error() {
         return Err(ApiError::unprocessable("invalid_template", e));
@@ -875,10 +884,10 @@ pub async fn start_team(
                 status: None,
             };
             let actor = Actor::User(starter.clone());
-            let made = state
-                .teams
-                .boards
-                .mutate(&project, |board| board.create_goal(draft, &actor, now_ms()));
+            let rule = super::board::PlanRule::default();
+            let made = state.teams.boards.mutate(&project, |board| {
+                board.create_goal(draft, &actor, &rule, now_ms())
+            });
             Some(made.map_err(goal_error)?)
         }
         None => None,
@@ -1479,10 +1488,15 @@ pub async fn create_goal(
     let draft: GoalDraft = serde_json::from_value(body)
         .map_err(|e| ApiError::unprocessable("invalid_goal", e.to_string()))?;
     let actor = Actor::User(who(&state, &ctx));
+    // A goal the user sets active has its plan approved from the start.
+    let rule =
+        super::delegation::plan_rule(&state, &team, draft.status == Some(GoalStatus::Active)).await;
     let change = state
         .teams
         .boards
-        .mutate(&team.project, |b| b.create_goal(draft, &actor, now_ms()))
+        .mutate(&team.project, |b| {
+            b.create_goal(draft, &actor, &rule, now_ms())
+        })
         .map_err(goal_error)?;
     let goal = change.goal.clone();
     audit(
@@ -1501,8 +1515,9 @@ pub async fn create_goal(
 }
 
 /// `PATCH /api/teams/{id}/goals/{goal} {title?, brief?, status?, planRef?,
-/// report?}` → the goal: edit it, set it active, close it (done, with a
-/// report) or cancel it (its open tasks with it).
+/// report?}` → the goal: edit it, approve its plan (status active, from
+/// planning: its tasks start), close it (done, with a report) or cancel it
+/// (its open tasks with it).
 pub async fn patch_goal(
     Authed(ctx): Authed,
     State(state): State<AppState>,
@@ -1515,18 +1530,27 @@ pub async fn patch_goal(
     let patch: GoalPatch = serde_json::from_value(body)
         .map_err(|e| ApiError::unprocessable("invalid_goal", e.to_string()))?;
     let actor = Actor::User(who(&state, &ctx));
-    let change = state
+    let rule =
+        super::delegation::plan_rule(&state, &team, patch.status == Some(GoalStatus::Active)).await;
+    let (change, settled) = state
         .teams
         .boards
-        .mutate(&team.project, |b| {
-            b.update_goal(goal, patch, &actor, now_ms())
+        .mutate_settled(&team.project, |b| {
+            b.update_goal(goal, patch, &actor, &rule, now_ms())
         })
         .map_err(goal_error)?;
     let out = change.goal.clone();
+    let approved = change.is(GoalChangeKind::Status)
+        && change.before == GoalStatus::Planning
+        && out.status == GoalStatus::Active;
     audit(
         &state,
         &ctx,
-        "team.goal.update",
+        if approved {
+            "team.goal.approve"
+        } else {
+            "team.goal.update"
+        },
         json!({
             "team": id,
             "goal": goal,
@@ -1537,7 +1561,59 @@ pub async fn patch_goal(
     note_device_action(
         &state,
         &ctx,
-        &format!("changed goal {goal} of the team on {}", team.label),
+        &if approved {
+            format!(
+                "approved the plan of goal {goal} of the team on {}",
+                team.label
+            )
+        } else {
+            format!("changed goal {goal} of the team on {}", team.label)
+        },
+    );
+    super::delegation::on_goal_change(&state, &id, change).await;
+    super::delegation::on_changes(&state, &id, settled).await;
+    Ok(Json(out))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SendBackBody {
+    /// What to change in the plan.
+    pub note: String,
+}
+
+/// `POST /api/teams/{id}/goals/{goal}/send-back {note}` → the goal: the
+/// plan the lead asked the user to approve goes back to it with what to
+/// change (`409 goal_conflict` when none waits).
+pub async fn send_back_goal(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, goal)): Path<(String, u64)>,
+    Body(body): Body<SendBackBody>,
+) -> ApiResult<Json<Goal>> {
+    let team = team_of(&state, &id)?;
+    let actor = Actor::User(who(&state, &ctx));
+    let change = state
+        .teams
+        .boards
+        .mutate(&team.project, |b| {
+            b.send_back(goal, &body.note, &actor, now_ms())
+        })
+        .map_err(goal_error)?;
+    let out = change.goal.clone();
+    audit(
+        &state,
+        &ctx,
+        "team.goal.send_back",
+        json!({ "team": id, "goal": goal }),
+    );
+    note_device_action(
+        &state,
+        &ctx,
+        &format!(
+            "sent the plan of goal {goal} of the team on {} back",
+            team.label
+        ),
     );
     super::delegation::on_goal_change(&state, &id, change).await;
     Ok(Json(out))

@@ -68,17 +68,26 @@ const UPDATES: &[Update] = &[
 ];
 
 /// Revision 3: the board's work is for goals, which the lead sets and
-/// closes with `team_goal` (the goals themselves reach it in their own
-/// message).
-fn team_goal_note(_team: &Team, role: &RoleDef, _place: Option<&Place>) -> Option<String> {
+/// closes with `team_goal`, and a goal's tasks wait until its plan is
+/// approved — by the lead, or by the user it asks (the goals themselves
+/// reach it in their own message).
+fn team_goal_note(team: &Team, role: &RoleDef, _place: Option<&Place>) -> Option<String> {
+    let active = match team.template.plans_by_user() {
+        true => {
+            "active once its task packets are written, which asks your user to approve its plan \
+             (its tasks wait until they do; they may send it back with a note)"
+        }
+        false => "active once its task packets are written (its tasks wait until then)",
+    };
     role.lead.then(|| {
-        "You have a new tool, team_goal, for the goals the board's work is for (the user's \
-         brief for this team is one, and your user may add more): set one (title, brief), read \
-         one with its tasks (only its id), or change one — active once its task packets are \
-         written, done once its tasks are done (with a report of what came of it), cancelled \
-         when it is dropped. Name a task's goal with goalId in task_create and task_update; \
-         team_status lists the goals, and task_list shows one goal's tasks (goal)."
-            .to_string()
+        format!(
+            "You have a new tool, team_goal, for the goals the board's work is for (the user's \
+             brief for this team is one, and your user may add more): set one (title, brief), \
+             read one with its tasks (only its id), or change one — {active}, done once its \
+             tasks are done (with a report of what came of it), cancelled when it is dropped. \
+             Name a task's goal with goalId in task_create and task_update; team_status lists \
+             the goals, and task_list shows one goal's tasks (goal)."
+        )
     })
 }
 
@@ -588,6 +597,17 @@ impl Charter<'_> {
             .as_deref()
             .map(|b| format!(" into {b}"))
             .unwrap_or_default();
+        let approve = match self.team.template.plans_by_user() {
+            true => {
+                "A goal's tasks wait until your user approves its plan: ask for that with \
+                 team_goal (status active) once they are written — your user approves it, or \
+                 sends it back with a note on what to change —"
+            }
+            false => {
+                "A goal's tasks wait until it is active: set it active with team_goal once they \
+                 are written,"
+            }
+        };
         format!(
             "- You lead. Plan the work and write one task packet per role and change with \
              task_create: a title, the goal, acceptance criteria, the files, constraints, a \
@@ -595,9 +615,9 @@ impl Charter<'_> {
              capacity allows and hands each its packet; use team_request_role to have one \
              started without a task, team_status to see who runs and who waits.\n\
              - The work is for the board's goals (team_status lists them): the user's brief is \
-             one, and your user may add more. Write each task packet for its goal (goalId), set \
-             the goal active with team_goal once they are written, and close it (status done, \
-             with a report of what came of it) once its tasks are done.\n\
+             one, and your user may add more. Write each task packet for its goal (goalId). \
+             {approve} and close the goal (status done, with a report of what came of it) once \
+             its tasks are done.\n\
              - Review finished tasks (status review): look at the work{gate}, merge it{into}, \
              then task_update {{\"id\": N, \"status\": \"done\"}} — or send it back with \
              task_update {{\"id\": N, \"status\": \"todo\", \"note\": \"what to fix\", \
@@ -1060,6 +1080,13 @@ mod tests {
         pin(
             "in-place.lead".into(),
             charter(&apart, apart.role("lead").unwrap()),
+        );
+        // A team whose goals' plans the user approves.
+        let mut asks = team_of(templates::builtins().remove(0));
+        asks.template.approvals.plan = templates::Approver::User;
+        pin(
+            "plans-by-user.lead".into(),
+            charter(&asks, asks.role("lead").unwrap()),
         );
         // No pinned file is left behind by a role that is gone.
         let mut on_disk: Vec<String> = std::fs::read_dir(fixtures())

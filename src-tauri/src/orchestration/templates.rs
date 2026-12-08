@@ -232,6 +232,38 @@ pub struct Handoff {
 /// The longest note on a handoff.
 pub const HANDOFF_NOTE_MAX: usize = 200;
 
+/// Who gives an approval a team asks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Approver {
+    /// The lead decides by itself.
+    #[default]
+    Lead,
+    /// The user does, on the Teams page or a phone. (A value a newer
+    /// version writes reads as this: it asks rather than goes ahead.)
+    #[serde(other)]
+    User,
+}
+
+/// The steps of a team's work that wait for an approval (docs/TEAMS.md
+/// "Goals"), and who gives it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Approvals {
+    /// A goal's plan: its tasks wait until it is approved. The lead
+    /// approves its own by setting the goal active; with `user`, that asks
+    /// the user.
+    pub plan: Approver,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Approvals {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A workflow template.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -255,6 +287,9 @@ pub struct Template {
     /// stopped (0: never). Default 30.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle_stop_minutes: Option<u32>,
+    /// What waits for an approval, and whose (the lead's when absent).
+    #[serde(skip_serializing_if = "Approvals::is_default")]
+    pub approvals: Approvals,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -281,6 +316,12 @@ impl Template {
     /// Workers' finished tasks wait for review.
     pub fn reviews(&self) -> bool {
         self.integration.review.unwrap_or(true)
+    }
+
+    /// The user approves a goal's plan before its tasks start (else the
+    /// lead does, by setting the goal active).
+    pub fn plans_by_user(&self) -> bool {
+        self.approvals.plan == Approver::User
     }
 
     /// Whether starting it needs the dangerous right: a role that runs
@@ -1373,6 +1414,33 @@ mod tests {
         assert!(parse("[]").is_err());
         assert!(parse("{nope").is_err());
         assert!(parse(r#"{"roles": "x"}"#).is_err());
+    }
+
+    #[test]
+    fn a_template_says_who_approves_a_goals_plan() {
+        let lead = json!({
+            "id": "mine", "name": "Mine",
+            "roles": [{"id": "boss", "title": "Boss", "lead": true}]
+        });
+        // The lead, unless it says otherwise: and then nothing is written.
+        let t = parse(&lead.to_string()).unwrap();
+        assert!(!t.plans_by_user());
+        assert!(serde_json::to_value(&t).unwrap().get("approvals").is_none());
+        let mut asks = lead.clone();
+        asks["approvals"] = json!({ "plan": "user" });
+        let t = parse(&asks.to_string()).unwrap();
+        assert!(t.plans_by_user());
+        assert_eq!(
+            serde_json::to_value(&t).unwrap()["approvals"],
+            json!({ "plan": "user" })
+        );
+        // A newer version's approver asks rather than goes ahead; what else
+        // it says is kept.
+        let mut newer = lead;
+        newer["approvals"] = json!({ "plan": "committee", "finish": "user" });
+        let t = parse(&newer.to_string()).unwrap();
+        assert!(t.plans_by_user());
+        assert_eq!(t.approvals.extra["finish"], "user");
     }
 
     #[test]
