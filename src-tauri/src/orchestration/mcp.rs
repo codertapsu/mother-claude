@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use super::board::{
     tasks_named, Actor, BoardError, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus, Outcome,
-    RemoteWork, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind,
+    RemoteWork, Task, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind,
 };
 use super::teams::{Binding, Team};
 use super::templates::TASK_CLASSES;
@@ -219,8 +219,9 @@ fn audit(state: &AppState, m: &Member, action: &str, task: u64) {
 
 // ─────────────────────────────── handlers ───────────────────────────────
 
+/// The lead writes a task packet; a worker proposes one (the board keeps
+/// it waiting until the lead or the user accepts it).
 async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
-    lead_only(&m.binding, "Writing tasks")?;
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Args {
@@ -242,6 +243,8 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         goal_id: Option<u64>,
         #[serde(default)]
         depends_on: Vec<u64>,
+        #[serde(default)]
+        parent: Option<u64>,
     }
     let a: Args = parse(args)?;
     let by_user = m.team.template.plans_by_user();
@@ -264,6 +267,7 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         model: None,
         goal_id: a.goal_id,
         depends_on: a.depends_on,
+        parent: a.parent,
     };
     super::board::classify_draft(state, &mut draft).await;
     let who = actor(&m);
@@ -280,15 +284,20 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     super::delegation::on_change(state, &m.team.id, change).await;
     let mut out = json!({ "task": task });
     if let Some(w) = &task.wait {
-        out["waits"] = json!(waits_note(w, by_user));
+        out["waits"] = json!(waits_note(&task, w, by_user));
     }
     Ok(ToolOutput::json(out))
 }
 
-/// What the lead is told of a task it wrote that waits: for its goal's plan,
-/// or for the tasks it depends on.
-fn waits_note(w: &Wait, by_user: bool) -> String {
+/// What the writer of a task that waits is told: the lead, of its goal's
+/// plan or the tasks it depends on; a worker, that it proposed it.
+fn waits_note(t: &Task, w: &Wait, by_user: bool) -> String {
     match (&w.kind, w.on.first()) {
+        (WaitKind::Proposal, _) => format!(
+            "It is a proposal: it waits until the lead or your user accepts it, and starts only \
+             then. Go on with task {}.",
+            t.parent.unwrap_or_default()
+        ),
         (WaitKind::Goal, Some(g)) => waits_for_plan(*g, by_user),
         (WaitKind::Deps, _) if w.ended.is_empty() => format!(
             "It starts by itself once {} {} done (accepted): Mother Claude hands it out then.",
@@ -393,7 +402,8 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     };
     // A session never picks a model: that is the user's (or the router's).
     patch.model = None;
-    if m.binding.lead && m.team.template.plans_by_user() && patch.goal_id == Some(0) {
+    let by_user = m.binding.lead && m.team.template.plans_by_user();
+    if by_user && patch.goal_id == Some(0) {
         return Err(ToolError::invalid(
             "Your user approves this team's plans: a task stays in a goal (give it another \
              goalId, or cancel it).",
@@ -406,6 +416,20 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         .teams
         .boards
         .mutate_settled(&m.team.project, |board| {
+            // A proposal the lead accepts outside every goal would start
+            // without the plan's approval.
+            let accepts = patch.unblocks() && patch.status.is_none_or(|s| s == TaskStatus::Todo);
+            let outside = board
+                .get(id)
+                .filter(|t| t.is_proposal())
+                .is_some_and(|t| patch.goal_id.or(t.goal_id).is_none());
+            if by_user && accepts && outside {
+                return Err(BoardError::Invalid(
+                    "Your user approves this team's plans: name the goal this task is for \
+                     (goalId) when you accept it."
+                        .into(),
+                ));
+            }
             board.update(id, patch, &who, &roles, now_ms())
         })
         .map_err(board_error)?;
@@ -1065,18 +1089,21 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "task_create".into(),
             title: Some("Write a task packet".into()),
-            description: "Lead only. Write a task packet on the team's board for ONE role. \
-                Mother Claude starts (or wakes) that role's session as capacity allows and \
-                hands it the packet, already claimed. The worker sees only the packet and the \
-                project, so make it self-contained: a one-line title, the goal (what and why, \
-                and what done looks like), acceptance criteria it can check, the files it \
-                should touch (inside its role's paths, see team_roles), constraints, a priority \
-                (0 highest … 3, default 2), a class, the goal it is for (goalId: team_status \
-                lists the goals; a goal still planning keeps its tasks waiting until its plan is \
-                approved) and the tasks it builds on (dependsOn: Mother Claude hands it out once \
-                each of them is done, so a goal's whole plan can be written at once). One task \
-                per role and change; split work that spans roles. Returns the task with its \
-                number."
+            description: "Write a task packet on the team's board for ONE role. Mother \
+                Claude starts (or wakes) that role's session as capacity allows and hands it \
+                the packet, already claimed. The worker sees only the packet and the project, \
+                so make it self-contained: a one-line title, the goal (what and why, and what \
+                done looks like), acceptance criteria it can check, the files it should touch \
+                (inside its role's paths, see team_roles), constraints, a priority (0 highest … \
+                3, default 2), a class, the goal it is for (goalId: team_status lists the goals; \
+                a goal still planning keeps its tasks waiting until its plan is approved) and \
+                the tasks it builds on (dependsOn: Mother Claude hands it out once each of them \
+                is done, so a goal's whole plan can be written at once). One task per role and \
+                change; split work that spans roles. A worker's task is a proposal: work it \
+                found beyond the task it holds (parent), which waits until the lead or the user \
+                accepts it — propose such work rather than doing it on the side. A proposal is \
+                for its task's goal unless it names another and never more urgent than that \
+                task; a role has at most 5 waiting. Returns the task with its number."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -1090,7 +1117,8 @@ pub fn definitions() -> Vec<ToolDef> {
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Files to read or change, relative to the project." },
                     "constraints": { "type": "array", "items": { "type": "string" } },
                     "goalId": { "type": "integer", "minimum": 1, "description": "The goal it is for: an open goal's number (team_status lists them)." },
-                    "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "The tasks it builds on (their numbers): it starts once each of them is done." }
+                    "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "The tasks it builds on (their numbers): it starts once each of them is done." },
+                    "parent": { "type": "integer", "minimum": 1, "description": "A worker's proposal: the task you hold that it comes from (by default the one you hold)." }
                 },
                 "required": ["title", "goal", "role"],
                 "additionalProperties": false
@@ -1157,8 +1185,10 @@ pub fn definitions() -> Vec<ToolDef> {
                 lead also reprioritises (priority), reassigns (role), edits the packet (title, \
                 goal, acceptance, files, constraints, class), moves it to another goal (goalId; \
                 0 for none), changes what it builds on (dependsOn: the whole list, [] for \
-                nothing), accepts a task in review (status done: the tasks that depend on it may \
-                start then), sends one back (status todo with a note; escalate: true for a stronger \
+                nothing), accepts a worker's proposal (blocked: \"\", after changing what it \
+                needs) or declines it (status cancelled, with a note saying why), accepts a task \
+                in review (status done: the tasks that depend on it may start then), sends one \
+                back (status todo with a note; escalate: true for a stronger \
                 model or more effort) and cancels (status cancelled). Finish your own task \
                 with task_done, not here."
                 .into(),

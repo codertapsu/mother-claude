@@ -429,10 +429,14 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
         .tool(
             Some(&fe),
             "task_create",
-            json!({ "title": "x", "goal": "y", "role": "frontend" }),
+            json!({ "title": "x", "goal": "y", "role": "frontend", "parent": t2 }),
         )
         .await;
-    assert!(error_of(&out).contains("lead"));
+    assert!(
+        error_of(&out).contains(&format!("You do not hold task {t2}")),
+        "a proposal comes from its own task: {}",
+        error_of(&out)
+    );
     let out = f
         .tool(
             Some(&fe),
@@ -4581,4 +4585,215 @@ async fn a_task_starts_once_what_it_depends_on_is_done() {
     wait_for("the ping", || f.messages(&lead).iter().any(|m| m == "ping")).await;
     let told = f.messages(&lead).iter().filter(|m| **m == stuck).count();
     assert_eq!(told, 1, "once");
+}
+
+/// A worker proposes follow-up work: it waits until the lead (or the user)
+/// accepts it, and the role that proposed it hears the answer.
+#[tokio::test]
+async fn a_worker_proposes_a_task_and_the_lead_accepts_it() {
+    let f = boot().await;
+    let (team_id, lead) = delivery_team(&f).await;
+    let (form, fe) = task_for(&f, &team_id, &lead, "frontend", "Login form").await;
+
+    // ── the frontend finds work for the backend ──
+    let made = json_of(
+        &f.tool(
+            Some(&fe),
+            "task_create",
+            json!({ "title": "Rate limit the login", "goal": "Five tries a minute.",
+                    "role": "backend", "priority": 0 }),
+        )
+        .await,
+    );
+    let p = made["task"]["id"].as_u64().unwrap();
+    assert_eq!(made["task"]["proposedBy"], "frontend", "{made}");
+    assert_eq!(made["task"]["parent"], form);
+    assert_eq!(
+        made["task"]["priority"], 2,
+        "never above the task it comes from"
+    );
+    assert_eq!(
+        made["waits"],
+        format!(
+            "It is a proposal: it waits until the lead or your user accepts it, and starts only \
+             then. Go on with task {form}."
+        )
+    );
+    // The lead hears of it; nobody is handed it.
+    let heard = format!(
+        "[Mother Claude · board] frontend proposes task {p} for backend: Rate limit the login \
+         (P2), from task {form}. Accept it with task_update {{\"id\": {p}, \"blocked\": \"\"}}"
+    );
+    wait_for("the lead hears of it", || {
+        f.messages(&lead).iter().any(|m| m.starts_with(&heard))
+    })
+    .await;
+    launcher::tick(&f.st).await;
+    assert!(
+        f.role_session(&team_id, "backend").is_none(),
+        "a proposal waits"
+    );
+    // The worker cannot accept it; the lead does.
+    let accept = json!({ "id": p, "blocked": "" });
+    let out = f.tool(Some(&fe), "task_update", accept.clone()).await;
+    assert!(error_of(&out).contains("not yours"), "{}", error_of(&out));
+    let accepted = json_of(&f.tool(Some(&lead), "task_update", accept).await);
+    assert!(accepted["task"].get("wait").is_none(), "{accepted}");
+    assert_eq!(
+        accepted["task"]["history"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["action"],
+        "accepted"
+    );
+    // The backend starts with it, and the frontend hears.
+    launcher::tick(&f.st).await;
+    let be = f
+        .role_session(&team_id, "backend")
+        .expect("the backend started");
+    wait_for("the backend's packet", || {
+        f.messages(&be).iter().any(|m| {
+            m.starts_with(&format!(
+                "[Mother Claude · assignment] Task {p}: Rate limit the login"
+            ))
+        })
+    })
+    .await;
+    let answer = format!(
+        "[Mother Claude · board] Task {p} that you proposed (Rate limit the login) was accepted \
+         by lead (lead)."
+    );
+    wait_for("the frontend hears", || f.messages(&fe).contains(&answer)).await;
+
+    // ── the user declines one ──
+    let made = json_of(
+        &f.tool(
+            Some(&fe),
+            "task_create",
+            json!({ "title": "Dark mode", "goal": "A dark theme.", "role": "frontend" }),
+        )
+        .await,
+    );
+    let dark = made["task"]["id"].as_u64().unwrap();
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/tasks/{dark}"),
+            &f.desktop(),
+            Some(json!({ "status": "cancelled", "note": "Not in this release." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let declined = format!(
+        "[Mother Claude · board] Task {dark} that you proposed (Dark mode) was declined by user"
+    );
+    wait_for("the frontend hears no", || {
+        f.messages(&fe)
+            .iter()
+            .any(|m| m.starts_with(&declined) && m.ends_with(": «Not in this release.»."))
+    })
+    .await;
+    let lead_hears =
+        format!("Task {dark} (frontend), which frontend proposed, was declined by user");
+    wait_for("the lead hears it too", || {
+        f.messages(&lead).iter().any(|m| m.contains(&lead_hears))
+    })
+    .await;
+}
+
+/// When the user approves the plans, a proposal the lead accepts is for a
+/// goal: outside every goal it would start without the plan's approval.
+#[tokio::test]
+async fn with_plans_the_user_approves_an_accepted_proposal_names_its_goal() {
+    let f = boot().await;
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({
+                "project": f.project(),
+                "template": "software-delivery",
+                "brief": "Build the login page.",
+                "approvals": { "plan": "user" }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    // You add a task outside every goal; the frontend proposes from it.
+    let (s, logo) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/tasks"),
+            &f.desktop(),
+            Some(json!({ "title": "Fix the logo", "goal": "It is blurry.", "role": "frontend" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{logo}");
+    launcher::tick(&f.st).await;
+    let fe = f
+        .role_session(&team_id, "frontend")
+        .expect("the frontend started");
+    wait_for("the frontend's packet", || {
+        f.messages(&fe).iter().any(|m| m.contains("Fix the logo"))
+    })
+    .await;
+    let made = json_of(
+        &f.tool(
+            Some(&fe),
+            "task_create",
+            json!({ "title": "An SVG logo", "goal": "Sharp at every size.", "role": "frontend" }),
+        )
+        .await,
+    );
+    let p = made["task"]["id"].as_u64().unwrap();
+    assert!(made["task"].get("goalId").is_none(), "{made}");
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": p, "blocked": "" }),
+        )
+        .await;
+    assert_eq!(
+        error_of(&out),
+        "Your user approves this team's plans: name the goal this task is for (goalId) when \
+         you accept it. (invalid_arguments)"
+    );
+    // Named, it is accepted and waits for that goal's plan.
+    let accepted = json_of(
+        &f.tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": p, "blocked": "", "goalId": 1 }),
+        )
+        .await,
+    );
+    assert_eq!(accepted["task"]["wait"]["kind"], "goal", "{accepted}");
+    assert_eq!(
+        accepted["task"]["blocked"],
+        "Waits for the plan of goal 1 to be approved."
+    );
+    // Declining needs no goal.
+    let made = json_of(
+        &f.tool(
+            Some(&fe),
+            "task_create",
+            json!({ "title": "A favicon", "goal": "One.", "role": "frontend" }),
+        )
+        .await,
+    );
+    let q = made["task"]["id"].as_u64().unwrap();
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": q, "blocked": "", "status": "cancelled", "note": "Later." }),
+        )
+        .await;
+    assert_eq!(json_of(&out)["task"]["status"], "cancelled");
 }

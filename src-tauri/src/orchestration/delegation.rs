@@ -351,6 +351,33 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             t.id, t.title, t.priority
         ));
     }
+    // A worker's proposal: the lead accepts or declines it.
+    if change.is(ChangeKind::Created) && by_worker {
+        let from = t
+            .parent
+            .map(|p| format!(", from task {p}"))
+            .unwrap_or_default();
+        to_lead = Some(format!(
+            "[Mother Claude · board] {who} proposes task {id} for {role}: {} (P{}){from}. Accept \
+             it with task_update {{\"id\": {id}, \"blocked\": \"\"}}, changing first what it \
+             needs, or decline it with task_update {{\"id\": {id}, \"status\": \"cancelled\", \
+             \"note\": \"why\"}}.",
+            t.title,
+            t.priority,
+            id = t.id
+        ));
+    }
+    let proposer = t.proposed_by.as_deref().unwrap_or("a worker");
+    if change.is(ChangeKind::Accepted) && by_user {
+        to_lead = Some(format!(
+            "{head}, which {proposer} proposed, was accepted by {who}."
+        ));
+    }
+    if change.is(ChangeKind::Declined) && by_user {
+        to_lead = Some(format!(
+            "{head}, which {proposer} proposed, was declined by {who}."
+        ));
+    }
     if change.is(ChangeKind::Review) {
         let mut extra = Vec::new();
         if let Some(r) = &t.result {
@@ -455,6 +482,34 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         to_lead = None;
     }
     (to_lead, to_holder)
+}
+
+/// What the role that proposed a task hears when the lead or the user
+/// decides on it: `(that role, the text)`.
+pub fn proposer_notice(change: &Change) -> Option<(String, String)> {
+    let t = &change.task;
+    let role = t.proposed_by.clone()?;
+    let who = change.actor.label();
+    let text = if change.is(ChangeKind::Accepted) {
+        format!(
+            "[Mother Claude · board] Task {} that you proposed ({}) was accepted by {who}.",
+            t.id, t.title
+        )
+    } else if change.is(ChangeKind::Declined) {
+        let why = t
+            .progress
+            .last()
+            .filter(|_| change.is(ChangeKind::Note))
+            .map(|n| format!(": «{}»", quote(&n.text)))
+            .unwrap_or_default();
+        format!(
+            "[Mother Claude · board] Task {} that you proposed ({}) was declined by {who}{why}.",
+            t.id, t.title
+        )
+    } else {
+        return None;
+    };
+    Some((role, text))
 }
 
 /// Record how a task ended (every end, a send-back and an escalation too).
@@ -581,6 +636,11 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
             let role = role.to_string();
             deliver(state, &team, &role, &text).await;
         }
+    }
+    // The answer to a proposal reaches its role while it runs; the board
+    // keeps it either way.
+    if let Some((role, text)) = proposer_notice(&change) {
+        deliver(state, &team, &role, &text).await;
     }
     record(state, &team, &change);
     let t = &change.task;
@@ -1799,6 +1859,74 @@ mod tests {
         let settled = b.settle(5);
         assert_eq!(settled[0].kinds, vec![ChangeKind::Unblocked]);
         assert_eq!(notices(&settled[0]), (None, None));
+    }
+
+    #[test]
+    fn the_lead_hears_of_a_proposal_and_its_role_of_the_answer() {
+        let mut b = Board::new("/w/app");
+        let draft = |title: &str, role: &str| TaskDraft {
+            title: title.into(),
+            role: Some(role.into()),
+            ..Default::default()
+        };
+        b.create(draft("Form", "frontend"), &lead(), &roles(), 1)
+            .unwrap();
+        b.assign(1, "s-fe", 2).unwrap();
+        let proposed = b
+            .create(draft("Rate limits", "backend"), &worker(), &roles(), 3)
+            .unwrap();
+        assert_eq!(
+            notices(&proposed),
+            (
+                Some(
+                    "[Mother Claude · board] frontend proposes task 2 for backend: Rate limits \
+                     (P2), from task 1. Accept it with task_update {\"id\": 2, \"blocked\": \
+                     \"\"}, changing first what it needs, or decline it with task_update {\"id\": \
+                     2, \"status\": \"cancelled\", \"note\": \"why\"}."
+                        .to_string()
+                ),
+                None
+            )
+        );
+        assert_eq!(proposer_notice(&proposed), None);
+        // The user accepts it: the lead and the role that proposed it hear.
+        let unblock = TaskPatch {
+            blocked: Some(String::new()),
+            ..Default::default()
+        };
+        let user = Actor::User("phone".into());
+        let accepted = b.update(2, unblock, &user, &roles(), 4).unwrap();
+        assert_eq!(
+            notices(&accepted).0.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 2 (backend), which frontend proposed, was accepted \
+                 by user (phone)."
+            )
+        );
+        assert_eq!(
+            proposer_notice(&accepted),
+            Some((
+                "frontend".to_string(),
+                "[Mother Claude · board] Task 2 that you proposed (Rate limits) was accepted by \
+                 user (phone)."
+                    .to_string()
+            ))
+        );
+        // The lead declines one with a reason: its role hears the reason.
+        b.create(draft("Dark mode", "frontend"), &worker(), &roles(), 5)
+            .unwrap();
+        let decline = TaskPatch {
+            status: Some(TaskStatus::Cancelled),
+            note: Some("Not in this release.".into()),
+            ..Default::default()
+        };
+        let declined = b.update(3, decline, &lead(), &roles(), 6).unwrap();
+        assert_eq!(notices(&declined), (None, None), "the lead did it");
+        assert_eq!(
+            proposer_notice(&declined).unwrap().1,
+            "[Mother Claude · board] Task 3 that you proposed (Dark mode) was declined by lead \
+             (lead): «Not in this release.»."
+        );
     }
 
     #[test]

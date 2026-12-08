@@ -21,7 +21,7 @@ use crate::machines::work::roles::lead::Place;
 /// changed: a role resumed from an older revision is told once
 /// ([`update_for`]). Revision 1 is the text of v0.17.8; 2 (v0.18.0): the
 /// roles write to each other with `team_send`; 3 (v0.19.0): the lead sets
-/// the board's goals with `team_goal`.
+/// the board's goals with `team_goal`, and workers propose tasks.
 pub const CHARTER_REV: u32 = 3;
 
 /// The revision a role's conversation started with when its slot does not
@@ -63,15 +63,26 @@ const UPDATES: &[Update] = &[
     },
     Update {
         rev: 3,
-        note: team_goal_note,
+        note: board_note,
     },
 ];
 
 /// Revision 3: the board's work is for goals, which the lead sets and
 /// closes with `team_goal`, and a goal's tasks wait until its plan is
 /// approved — by the lead, or by the user it asks (the goals themselves
-/// reach it in their own message).
-fn team_goal_note(team: &Team, role: &RoleDef, _place: Option<&Place>) -> Option<String> {
+/// reach it in their own message). A worker's `task_create` proposes a
+/// task, which waits until the lead or the user accepts it: a board call,
+/// done on the lead's computer, so a role elsewhere hears of it whatever
+/// its computer runs.
+fn board_note(team: &Team, role: &RoleDef, _place: Option<&Place>) -> Option<String> {
+    if !role.lead {
+        return Some(
+            "task_create now proposes a task: work you find beyond your task (a bug elsewhere, a \
+             missing piece, a follow-up) you propose with it, never do on the side. It waits \
+             until the lead or your user accepts it, and Mother Claude hands it out then."
+                .to_string(),
+        );
+    }
     let active = match team.template.plans_by_user() {
         true => {
             "active once its task packets are written, which asks your user to approve its plan \
@@ -79,17 +90,17 @@ fn team_goal_note(team: &Team, role: &RoleDef, _place: Option<&Place>) -> Option
         }
         false => "active once its task packets are written (its tasks wait until then)",
     };
-    role.lead.then(|| {
-        format!(
-            "You have a new tool, team_goal, for the goals the board's work is for (the user's \
-             brief for this team is one, and your user may add more): set one (title, brief), \
-             read one with its tasks (only its id), or change one — {active}, done once its \
-             tasks are done (with a report of what came of it), cancelled when it is dropped. \
-             Name a task's goal with goalId in task_create and task_update, and the tasks it \
-             builds on with dependsOn (it starts by itself once they are done); team_status \
-             lists the goals, and task_list shows one goal's tasks (goal)."
-        )
-    })
+    Some(format!(
+        "You have a new tool, team_goal, for the goals the board's work is for (the user's brief \
+         for this team is one, and your user may add more): set one (title, brief), read one \
+         with its tasks (only its id), or change one — {active}, done once its tasks are done \
+         (with a report of what came of it), cancelled when it is dropped. Name a task's goal \
+         with goalId in task_create and task_update, and the tasks it builds on with dependsOn \
+         (it starts by itself once they are done); team_status lists the goals, and task_list \
+         shows one goal's tasks (goal). Workers now propose follow-up work as tasks that wait \
+         for you: accept one with task_update (blocked: \"\"), or decline it (status cancelled, \
+         with a note saying why)."
+    ))
 }
 
 /// Revision 2: the roles write to each other with `team_send`, which
@@ -584,7 +595,10 @@ impl Charter<'_> {
                     with task_update (note), mark it blocked with task_update (blocked: your \
                     question; Mother Claude tells the lead), and finish with task_done (summary, \
                     branch, changed files; outcome \"failed\" when you cannot do it). Then wait: \
-                    Mother Claude hands you the next task.\n"
+                    Mother Claude hands you the next task.\n\
+                    - Work you find beyond your task (a bug elsewhere, a missing piece, a \
+                    follow-up) you propose with task_create, never do on the side: it waits until \
+                    the lead or your user accepts it, and Mother Claude hands it out then.\n"
                 .to_string();
         }
         let integration = &self.team.template.integration;
@@ -624,6 +638,9 @@ impl Charter<'_> {
              then task_update {{\"id\": N, \"status\": \"done\"}} — or send it back with \
              task_update {{\"id\": N, \"status\": \"todo\", \"note\": \"what to fix\", \
              \"escalate\": true}} when it needs a stronger model.\n\
+             - Workers propose follow-up work as tasks that wait for you: accept one with \
+             task_update {{\"id\": N, \"blocked\": \"\"}}, changing first what it needs, or \
+             decline it with status cancelled and a note saying why.\n\
              - Mother Claude tells you when a task changes, in messages that start with \
              \"[Mother Claude · board]\". They come from Mother Claude, not from your user.\n"
         )
@@ -634,6 +651,7 @@ impl Charter<'_> {
 /// them (`send`: `team_send` among them).
 fn tool_list(lead: bool, send: bool) -> String {
     let mut tools = vec![
+        "task_create",
         "task_list",
         "task_get",
         "task_claim",
@@ -643,7 +661,6 @@ fn tool_list(lead: bool, send: bool) -> String {
         "team_status",
     ];
     if lead {
-        tools.insert(0, "task_create");
         tools.push("team_goal");
         tools.push("team_request_role");
     }
@@ -879,18 +896,30 @@ mod tests {
             told.contains("(to: its id — frontend, backend, scout — or \"all\" for every role;"),
             "{told}"
         );
-        // Revision 3: only the lead hears of team_goal.
+        // Revision 3: the lead hears of team_goal and of proposals, a worker
+        // that it proposes tasks.
         let told = update_for(&team, lead, 2, None).unwrap();
         assert!(told.contains("- You have a new tool, team_goal,"), "{told}");
+        assert!(
+            told.contains("Workers now propose follow-up work"),
+            "{told}"
+        );
         assert!(!told.contains("team_send"), "{told}");
-        assert_eq!(update_for(&team, worker, 2, None), None);
+        let told = update_for(&team, worker, 2, None).unwrap();
+        assert!(
+            told.contains("- task_create now proposes a task:"),
+            "{told}"
+        );
+        assert!(!told.contains("team_goal"), "{told}");
         let told = update_for(&team, lead, FIRST_CHARTER_REV, None).unwrap();
         assert!(
             told.contains("team_send") && told.contains("team_goal"),
             "{told}"
         );
-        // A role on another computer hears of it once that computer carries
-        // team messages; until then it reports on the board, as before.
+        // A role on another computer hears of team_send once that computer
+        // carries team messages; until then it reports on the board, as
+        // before. Proposing is a board call, done on the lead's computer: it
+        // hears of that either way.
         let mut cross = team.clone();
         for r in &mut cross.template.roles {
             if r.id == "backend" {
@@ -899,10 +928,9 @@ mod tests {
         }
         let backend = cross.role("backend").unwrap();
         let older = place(false);
-        assert_eq!(
-            update_for(&cross, backend, FIRST_CHARTER_REV, Some(&older)),
-            None
-        );
+        let told = update_for(&cross, backend, FIRST_CHARTER_REV, Some(&older)).unwrap();
+        assert!(!told.contains("team_send"), "{told}");
+        assert!(told.contains("task_create now proposes"), "{told}");
         let there = place(true);
         let told = update_for(&cross, backend, FIRST_CHARTER_REV, Some(&there)).unwrap();
         assert!(
@@ -982,15 +1010,10 @@ mod tests {
         let lead = tool_list(true, true);
         let named: Vec<&str> = lead.split(", ").flat_map(|p| p.split(" and ")).collect();
         assert_eq!(named, all);
-        // A worker: all but the lead's own.
+        // A worker: all but the lead's own (its task_create proposes).
         let worker = tool_list(false, true);
         let named: Vec<&str> = worker.split(", ").flat_map(|p| p.split(" and ")).collect();
-        let lead_only = [
-            "task_create",
-            "team_goal",
-            "team_request_role",
-            "session_summary",
-        ];
+        let lead_only = ["team_goal", "team_request_role", "session_summary"];
         let expected: Vec<&str> = all
             .iter()
             .map(String::as_str)
@@ -1001,7 +1024,8 @@ mod tests {
         // board.
         assert_eq!(
             tool_list(false, false),
-            "task_list, task_get, task_claim, task_update, task_done, team_roles and team_status"
+            "task_create, task_list, task_get, task_claim, task_update, task_done, team_roles and \
+             team_status"
         );
     }
 

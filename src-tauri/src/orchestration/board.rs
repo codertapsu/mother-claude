@@ -192,7 +192,7 @@ pub struct HistoryEntry {
     /// `created`, `claimed`, `status`, `priority`, `role`, `edited`,
     /// `goal`, `depends`, `blocked`, `unblocked`, `waits`, `ready`,
     /// `escalated`, `model`, `assigned`, `branch` (the work of a role on
-    /// another computer arrived).
+    /// another computer arrived), `proposed`, `accepted`.
     pub action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -280,6 +280,9 @@ pub enum WaitKind {
     Goal,
     /// Tasks it depends on are not done: it starts once they are.
     Deps,
+    /// A worker proposed it: it starts once the lead or the user accepts it
+    /// (unblocks it), and never when they decline it (cancel it).
+    Proposal,
     /// A kind a newer version wrote: kept as it came, and the wait with it
     /// (that version clears it).
     #[serde(untagged)]
@@ -306,6 +309,13 @@ impl Wait {
             kind: WaitKind::Deps,
             on,
             ended,
+            ..Default::default()
+        }
+    }
+
+    fn proposal() -> Self {
+        Self {
+            kind: WaitKind::Proposal,
             ..Default::default()
         }
     }
@@ -343,6 +353,9 @@ impl Wait {
                 )
             }
             (WaitKind::Deps, _) => format!("Waits for {} to be done.", tasks_named(&self.on)),
+            (WaitKind::Proposal, _) => {
+                "Proposed: waits for the lead or the user to accept it.".into()
+            }
             (WaitKind::Other(_), _) => "Waits.".into(),
         }
     }
@@ -400,16 +413,26 @@ struct WaitFacts {
 impl WaitFacts {
     /// The wait task `t` should have.
     fn wanted(&self, t: &Task) -> Option<Wait> {
-        self.wanted_for(t.status, t.goal_id, &t.depends_on)
+        self.wanted_for(t.status, t.is_proposal(), t.goal_id, &t.depends_on)
     }
 
-    /// The wait a task in `status`, for `goal`, depending on `deps` should
-    /// have: one that nobody holds waits for its goal's plan, then for what
-    /// it depends on. A task done lets it start — and so does one no longer
-    /// on the board, which keeps every task an open one depends on.
-    fn wanted_for(&self, status: TaskStatus, goal: Option<u64>, deps: &[u64]) -> Option<Wait> {
+    /// The wait a task in `status` (a `proposal` nobody accepted yet), for
+    /// `goal`, depending on `deps` should have: one that nobody holds waits
+    /// to be accepted, then for its goal's plan, then for what it depends
+    /// on. A task done lets it start — and so does one no longer on the
+    /// board, which keeps every task an open one depends on.
+    fn wanted_for(
+        &self,
+        status: TaskStatus,
+        proposal: bool,
+        goal: Option<u64>,
+        deps: &[u64],
+    ) -> Option<Wait> {
         if status != TaskStatus::Todo {
             return None;
+        }
+        if proposal {
+            return Some(Wait::proposal());
         }
         if let Some(g) = goal.filter(|g| self.planning.contains(g)) {
             return Some(Wait::goal(g));
@@ -483,6 +506,20 @@ fn set_wait(task: &mut Task, want: Option<Wait>, now: i64) -> bool {
 /// How the board's history names Mother Claude.
 const SYSTEM: &str = "Mother Claude";
 
+/// A role's proposals waiting for the lead or the user at once, at most.
+pub const MAX_OPEN_PROPOSALS: usize = 5;
+
+/// Where a worker's proposal comes from ([`Board::proposer`]).
+struct Proposer {
+    role: String,
+    /// The task the worker holds.
+    parent: u64,
+    /// That task's priority: the proposal's is never higher.
+    priority: u8,
+    /// That task's goal, while open: the proposal's unless it names one.
+    goal: Option<u64>,
+}
+
 /// Whether a task may go from `from` to `to` through an update: the holder
 /// works on it or gives it back (and finishes it through `finish`); the
 /// rest is the lead's or the user's (`manages`).
@@ -523,6 +560,14 @@ pub struct Task {
     /// (accepted), at most [`MAX_DEPENDS`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<u64>,
+    /// The task it came from: a worker proposes follow-up work from the task
+    /// it holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<u64>,
+    /// The role whose session proposed it: a worker's task waits until the
+    /// lead or the user accepts it ([`WaitKind::Proposal`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposed_by: Option<String>,
     /// 0 (highest) … 3.
     pub priority: u8,
     pub status: TaskStatus,
@@ -602,6 +647,14 @@ impl Task {
         self.blocked.is_some() || self.wait.is_some()
     }
 
+    /// A worker's proposal that the lead or the user has not accepted (or
+    /// declined) yet.
+    pub fn is_proposal(&self) -> bool {
+        self.wait
+            .as_ref()
+            .is_some_and(|w| w.kind == WaitKind::Proposal)
+    }
+
     /// The row `task_list` and the board columns show.
     pub fn row(&self) -> TaskRow {
         TaskRow {
@@ -613,6 +666,7 @@ impl Task {
             class: self.class.clone(),
             goal_id: self.goal_id,
             depends_on: self.depends_on.clone(),
+            proposed_by: self.proposed_by.clone(),
             claimed_by: self.claimed_by.clone(),
             blocked: self.blocked.clone(),
             escalations: self.escalations,
@@ -637,6 +691,8 @@ pub struct TaskRow {
     pub goal_id: Option<u64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub depends_on: Vec<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposed_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub claimed_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -836,6 +892,10 @@ pub enum ChangeKind {
     /// A task it depends on ended without being done: it cannot start
     /// (Mother Claude's; the lead hears of it, once).
     Stuck,
+    /// A worker's proposal, accepted by the lead or the user.
+    Accepted,
+    /// A worker's proposal, declined (ended) before it was accepted.
+    Declined,
     Review,
     Done,
     Failed,
@@ -959,6 +1019,9 @@ pub struct TaskDraft {
     pub goal_id: Option<u64>,
     /// The tasks it builds on: it starts once each of them is done.
     pub depends_on: Vec<u64>,
+    /// The task it comes from: a worker's proposal comes from one it holds
+    /// (by default the one it holds).
+    pub parent: Option<u64>,
 }
 
 /// A draft without a class gets one from the scheduler's classifier (its
@@ -1004,6 +1067,16 @@ pub struct TaskPatch {
     pub goal_id: Option<u64>,
     /// What it builds on: the whole list (`[]` for nothing).
     pub depends_on: Option<Vec<u64>>,
+}
+
+impl TaskPatch {
+    /// It clears the task's blocked text (`blocked: ""`): from the lead or
+    /// the user, a worker's proposal accepted.
+    pub fn unblocks(&self) -> bool {
+        self.blocked
+            .as_deref()
+            .is_some_and(|b| clean(b, NOTE_MAX).is_empty())
+    }
 }
 
 /// A new goal.
@@ -1147,7 +1220,10 @@ impl Board {
             .min_by_key(|t| (t.priority, t.id))
     }
 
-    /// Create a task. Workers do not create tasks: they ask the lead.
+    /// Create a task. A worker's is a proposal ([`WaitKind::Proposal`]): it
+    /// comes from the task the worker holds, is never more urgent than that
+    /// one, names no model, and waits until the lead or the user accepts it;
+    /// a role has at most [`MAX_OPEN_PROPOSALS`] waiting.
     pub fn create(
         &mut self,
         draft: TaskDraft,
@@ -1155,11 +1231,14 @@ impl Board {
         roles: &[String],
         now: i64,
     ) -> Result<Change, BoardError> {
-        if !actor.manages() && *actor != Actor::System {
-            return Err(BoardError::Denied(
-                "Only the lead (or the user) writes tasks; send the lead a message instead.".into(),
-            ));
-        }
+        let proposer = match actor {
+            Actor::Session {
+                session,
+                role,
+                lead: false,
+            } => Some(self.proposer(session, role, &draft)?),
+            _ => None,
+        };
         let title = clean(&draft.title, TITLE_MAX);
         if title.is_empty() {
             return Err(BoardError::Invalid("A task needs a title.".into()));
@@ -1189,10 +1268,25 @@ impl Board {
         if priority > 3 {
             return Err(BoardError::Invalid("Priority is 0 (highest) to 3.".into()));
         }
+        // A proposal is never more urgent than the task it comes from.
+        let priority = proposer
+            .as_ref()
+            .map_or(priority, |p| priority.max(p.priority));
         let goal_id = draft.goal_id.filter(|g| *g > 0);
         if let Some(g) = goal_id {
             self.open_goal(g)?;
         }
+        // …and is for that task's goal, unless it names another.
+        let goal_id = goal_id.or_else(|| proposer.as_ref().and_then(|p| p.goal));
+        let parent = match (&proposer, draft.parent) {
+            (Some(p), _) => Some(p.parent),
+            (None, Some(p)) if self.get(p).is_none() => {
+                return Err(BoardError::Invalid(format!(
+                    "No task {p} on this board: a task comes from one already written (parent)."
+                )))
+            }
+            (None, p) => p,
+        };
         let id = self.next_id.max(1);
         let depends_on = self.check_depends(id, &draft.depends_on)?;
         self.next_id = id + 1;
@@ -1206,6 +1300,8 @@ impl Board {
             class: draft.class,
             goal_id,
             depends_on,
+            parent,
+            proposed_by: proposer.as_ref().map(|p| p.role.clone()),
             priority,
             status: TaskStatus::Todo,
             files: clean_list(&draft.files, FILES_MAX, ITEM_MAX),
@@ -1216,13 +1312,16 @@ impl Board {
             created_by: by.clone(),
             ..Default::default()
         };
-        task.log(
-            now,
-            &by,
-            "created",
-            task.role.clone().map(|r| format!("for {r}")),
-        );
-        let want = self.wait_facts().wanted(&task);
+        let created = match (&proposer, &task.role) {
+            (Some(p), Some(r)) => ("proposed", Some(format!("for {r}, from task {}", p.parent))),
+            (Some(p), None) => ("proposed", Some(format!("from task {}", p.parent))),
+            (None, r) => ("created", r.as_ref().map(|r| format!("for {r}"))),
+        };
+        task.log(now, &by, created.0, created.1);
+        let want = match proposer {
+            Some(_) => Some(Wait::proposal()),
+            None => self.wait_facts().wanted(&task),
+        };
         set_wait(&mut task, want, now);
         self.tasks.push(task.clone());
         self.prune();
@@ -1232,6 +1331,66 @@ impl Board {
             actor: actor.clone(),
             before: TaskStatus::Todo,
             held_by: None,
+        })
+    }
+
+    /// Where a worker's proposal comes from: the task `session` holds (the
+    /// one `draft.parent` names, when it holds several), and whether its
+    /// role may propose one more.
+    fn proposer(
+        &self,
+        session: &str,
+        role: &str,
+        draft: &TaskDraft,
+    ) -> Result<Proposer, BoardError> {
+        let held: Vec<&Task> = self
+            .tasks
+            .iter()
+            .filter(|t| t.status.held() && t.claimed_by.as_deref() == Some(session))
+            .collect();
+        let parent =
+            match (draft.parent, held.as_slice()) {
+                (Some(p), held) => held.iter().copied().find(|t| t.id == p).ok_or_else(|| {
+                    BoardError::Denied(format!(
+                        "You do not hold task {p}: a worker proposes a task from the one it holds."
+                    ))
+                })?,
+                (None, []) => return Err(BoardError::Denied(
+                    "Only the lead writes tasks. A worker proposes one from the task it holds, \
+                     and you hold none: write to the lead instead (team_send, to: \"lead\")."
+                        .into(),
+                )),
+                (None, [one]) => *one,
+                (None, several) => {
+                    let ids: Vec<u64> = several.iter().map(|t| t.id).collect();
+                    return Err(BoardError::Invalid(format!(
+                        "You hold {}: name the one this comes from (parent).",
+                        tasks_named(&ids)
+                    )));
+                }
+            };
+        let open = self
+            .tasks
+            .iter()
+            .filter(|t| t.proposed_by.as_deref() == Some(role) && t.is_proposal())
+            .count();
+        if open >= MAX_OPEN_PROPOSALS {
+            return Err(BoardError::Conflict(format!(
+                "The {role} role has {open} proposals waiting for the lead: wait until it accepts \
+                 or declines one."
+            )));
+        }
+        if draft.model.is_some() {
+            return Err(BoardError::Invalid(
+                "A proposal names no model: the lead or the user chooses one when they accept it."
+                    .into(),
+            ));
+        }
+        Ok(Proposer {
+            role: role.to_string(),
+            parent: parent.id,
+            priority: parent.priority,
+            goal: parent.goal_id.filter(|g| self.open_goal(*g).is_ok()),
         })
     }
 
@@ -1382,6 +1541,9 @@ impl Board {
         now: i64,
     ) -> Result<Change, BoardError> {
         let manages = actor.manages();
+        let unblock = patch.unblocks();
+        // A worker's proposal: the lead's or the user's unblock accepts it.
+        let proposal = self.get(id).is_some_and(Task::is_proposal);
         // Its goal after this, checked before anything changes: a task moves
         // only into a goal that is open, and opens again only in one.
         let goal_refused = match (patch.goal_id, self.get(id)) {
@@ -1408,16 +1570,13 @@ impl Board {
         let facts = self.wait_facts();
         // A wait is Mother Claude's: unblocking clears only a reason somebody
         // gave, never the wait itself (approving the goal's plan does, the
-        // tasks it depends on being done, or a change to either).
+        // tasks it depends on being done, or a change to either) — but for
+        // a proposal's, which the unblock accepts.
         let wait_refused = self.get(id).and_then(|t| {
-            let unblock = patch
-                .blocked
-                .as_deref()
-                .is_some_and(|b| clean(b, NOTE_MAX).is_empty());
             let w = t
                 .wait
                 .as_ref()
-                .filter(|w| !matches!(w.kind, WaitKind::Other(_)))?;
+                .filter(|w| matches!(w.kind, WaitKind::Goal | WaitKind::Deps))?;
             if !unblock || t.blocked.as_deref() != Some(w.text().as_str()) {
                 return None;
             }
@@ -1430,7 +1589,8 @@ impl Board {
                 Some(Ok(d)) => d.as_slice(),
                 _ => t.depends_on.as_slice(),
             };
-            let after = facts.wanted_for(patch.status.unwrap_or(t.status), goal, deps)?;
+            let status = patch.status.unwrap_or(t.status);
+            let after = facts.wanted_for(status, false, goal, deps)?;
             Some(BoardError::Conflict(still_waits(id, &after)))
         });
         let task = self.get_mut(id)?;
@@ -1510,7 +1670,10 @@ impl Board {
                 "Escalate goes with sending the task back (status todo).".into(),
             ));
         }
-        // Nothing is refused from here on.
+        // Nothing is refused from here on. A proposal unblocked is accepted;
+        // one that ends is declined.
+        let accepting = proposal && manages && unblock && to.is_none();
+        let declining = proposal && to.is_some_and(|s| s.ended());
         if let Some(p) = patch.priority.filter(|p| *p != task.priority) {
             task.log(
                 now,
@@ -1592,7 +1755,14 @@ impl Board {
             task.log(now, &by, "edited", None);
             kinds.push(ChangeKind::Edited);
         }
-        if let Some(b) = &patch.blocked {
+        if accepting {
+            // What it waits for now follows (below): its goal's plan, or the
+            // tasks it depends on.
+            task.blocked = None;
+            task.wait = None;
+            task.log(now, &by, "accepted", None);
+            kinds.push(ChangeKind::Accepted);
+        } else if let Some(b) = &patch.blocked {
             let b = clean(b, NOTE_MAX);
             if b.is_empty() {
                 if task.blocked.take().is_some() {
@@ -1663,6 +1833,9 @@ impl Board {
                     kinds.push(ChangeKind::Cancelled);
                 }
                 _ => {}
+            }
+            if declining {
+                kinds.push(ChangeKind::Declined);
             }
         }
         // What it waits for now: its goal, what it depends on, its status,
@@ -2448,7 +2621,8 @@ mod tests {
         assert_eq!(c.task.id, 1);
         assert_eq!(c.task.priority, 2, "default priority");
         assert!(c.is(ChangeKind::Created));
-        // Workers do not write tasks.
+        // A worker that holds no task writes none (it proposes from the one
+        // it holds).
         assert_eq!(
             b.create(
                 draft("x", "frontend"),
@@ -3621,6 +3795,229 @@ mod tests {
             )
             .unwrap();
         assert!(c.is(ChangeKind::Reassigned) && c.is(ChangeKind::Reprioritised));
+    }
+
+    #[test]
+    fn a_worker_proposes_a_task_and_the_lead_or_the_user_decides() {
+        let mut b = Board::new("/p");
+        b.create_goal(set("Login"), &lead(), &PlanRule::default(), 1)
+            .unwrap();
+        b.update_goal(1, to(GoalStatus::Active), &lead(), &PlanRule::default(), 1)
+            .unwrap();
+        let form = TaskDraft {
+            goal_id: Some(1),
+            priority: Some(1),
+            ..draft("Form", "frontend")
+        };
+        b.create(form, &lead(), &roles(), 1).unwrap();
+        b.assign(1, "wf", 2).unwrap();
+        let wf = worker("wf", "frontend");
+        // Its task_create proposes: from the task it holds, for that task's
+        // goal, never more urgent than it.
+        let asked = TaskDraft {
+            priority: Some(0),
+            ..draft("Rate limits", "backend")
+        };
+        let c = b.create(asked, &wf, &roles(), 3).unwrap();
+        assert_eq!(c.kinds, vec![ChangeKind::Created]);
+        let t = c.task;
+        assert_eq!(
+            (
+                t.id,
+                t.parent,
+                t.proposed_by.as_deref(),
+                t.goal_id,
+                t.priority
+            ),
+            (2, Some(1), Some("frontend"), Some(1), 1)
+        );
+        assert!(t.is_proposal());
+        assert_eq!(
+            t.blocked.as_deref(),
+            Some("Proposed: waits for the lead or the user to accept it.")
+        );
+        let actions: Vec<&str> = t.history.iter().map(|h| h.action.as_str()).collect();
+        assert_eq!(actions, ["proposed", "waits"]);
+        assert_eq!(
+            t.history[0].detail.as_deref(),
+            Some("for backend, from task 1")
+        );
+        let row = serde_json::to_value(t.row()).unwrap();
+        assert_eq!(row["proposedBy"], "frontend");
+        let v = serde_json::to_value(&t).unwrap();
+        assert_eq!(
+            (&v["parent"], &v["proposedBy"], &v["wait"]),
+            (
+                &serde_json::json!(1),
+                &serde_json::json!("frontend"),
+                &serde_json::json!({ "kind": "proposal" })
+            )
+        );
+        // Nobody takes it, and the board leaves it waiting.
+        assert_eq!(b.next_for("backend"), None);
+        assert_eq!(b.assign(2, "wb", 4).unwrap_err().code(), "conflict");
+        assert!(b.settle(4).is_empty());
+        // Only the lead or the user decides on it.
+        let unblock = TaskPatch {
+            blocked: Some(String::new()),
+            ..Default::default()
+        };
+        for w in [&wf, &worker("wb", "backend")] {
+            let e = b.update(2, unblock.clone(), w, &roles(), 4).unwrap_err();
+            assert_eq!(e.code(), "denied");
+        }
+        // The lead accepts it: it may start, and who proposed it stays known.
+        let c = b.update(2, unblock.clone(), &lead(), &roles(), 5).unwrap();
+        assert_eq!(c.kinds, vec![ChangeKind::Accepted]);
+        assert!(!c.task.waits(), "{:?}", c.task);
+        assert_eq!(c.task.history.last().unwrap().action, "accepted");
+        assert_eq!(c.task.proposed_by.as_deref(), Some("frontend"));
+        assert_eq!(b.next_for("backend").map(|t| t.id), Some(2));
+
+        // ── accepted, it waits for what else holds it back ──
+        b.create_goal(set("Later"), &lead(), &PlanRule::default(), 6)
+            .unwrap();
+        let later = TaskDraft {
+            goal_id: Some(2),
+            ..draft("Audit", "backend")
+        };
+        let p = b.create(later, &wf, &roles(), 6).unwrap().task;
+        assert_eq!(p.goal_id, Some(2), "the goal it names");
+        assert_eq!(p.wait.as_ref().unwrap().kind, WaitKind::Proposal);
+        let c = b
+            .update(p.id, unblock.clone(), &user(), &roles(), 7)
+            .unwrap();
+        assert_eq!(c.task.wait.as_ref().unwrap().kind, WaitKind::Goal);
+        assert_eq!(
+            c.task.blocked.as_deref(),
+            Some("Waits for the plan of goal 2 to be approved.")
+        );
+
+        // ── declined ──
+        let p = b
+            .create(draft("Dark mode", "frontend"), &wf, &roles(), 8)
+            .unwrap()
+            .task;
+        let decline = TaskPatch {
+            status: Some(TaskStatus::Cancelled),
+            note: Some("Later.".into()),
+            ..Default::default()
+        };
+        let c = b.update(p.id, decline, &lead(), &roles(), 9).unwrap();
+        assert!(c.is(ChangeKind::Cancelled) && c.is(ChangeKind::Declined));
+        assert!(
+            c.task.wait.is_none() && c.task.blocked.is_none(),
+            "{:?}",
+            c.task
+        );
+        // An ordinary task cancelled is declined by nobody.
+        let c = b.update(1, status(TaskStatus::Cancelled), &lead(), &roles(), 9);
+        assert!(!c.unwrap().is(ChangeKind::Declined));
+    }
+
+    #[test]
+    fn a_proposal_comes_from_the_task_its_worker_holds_and_stays_bounded() {
+        let mut b = Board::new("/p");
+        for t in ["A", "B"] {
+            b.create(draft(t, "frontend"), &lead(), &roles(), 1)
+                .unwrap();
+        }
+        let wf = worker("wf", "frontend");
+        let e = b
+            .create(draft("x", "backend"), &wf, &roles(), 2)
+            .unwrap_err();
+        assert_eq!(e.code(), "denied");
+        assert!(e.to_string().contains("you hold none"), "{e}");
+        b.assign(1, "wf", 2).unwrap();
+        b.assign(2, "wf", 2).unwrap();
+        // It holds two: it names the one this comes from.
+        let e = b
+            .create(draft("x", "backend"), &wf, &roles(), 3)
+            .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "You hold tasks 1, 2: name the one this comes from (parent)."
+        );
+        let from = |p: u64| TaskDraft {
+            parent: Some(p),
+            ..draft("x", "backend")
+        };
+        let e = b.create(from(7), &wf, &roles(), 3).unwrap_err();
+        assert_eq!(e.code(), "denied");
+        assert_eq!(
+            b.create(from(2), &wf, &roles(), 3).unwrap().task.parent,
+            Some(2)
+        );
+        // No model: the lead or the user chooses it.
+        let with_model = TaskDraft {
+            model: Some(ModelChoice::new("opus", None)),
+            ..from(1)
+        };
+        let e = b.create(with_model, &wf, &roles(), 3).unwrap_err();
+        assert_eq!(e.code(), "invalid_arguments");
+        // At most so many of a role's wait at once…
+        for _ in 1..MAX_OPEN_PROPOSALS {
+            b.create(from(1), &wf, &roles(), 4).unwrap();
+        }
+        let e = b.create(from(1), &wf, &roles(), 5).unwrap_err();
+        assert_eq!(e.code(), "conflict");
+        assert!(
+            e.to_string()
+                .starts_with("The frontend role has 5 proposals waiting for the lead"),
+            "{e}"
+        );
+        // …another role's are its own, and one decided on no longer counts.
+        let c = b
+            .create(draft("C", "backend"), &lead(), &roles(), 5)
+            .unwrap()
+            .task
+            .id;
+        b.assign(c, "wb", 5).unwrap();
+        let theirs = b
+            .create(
+                draft("y", "frontend"),
+                &worker("wb", "backend"),
+                &roles(),
+                5,
+            )
+            .unwrap()
+            .task;
+        assert_eq!(theirs.proposed_by.as_deref(), Some("backend"));
+        let unblock = TaskPatch {
+            blocked: Some(String::new()),
+            ..Default::default()
+        };
+        b.update(3, unblock, &lead(), &roles(), 6).unwrap();
+        b.create(from(1), &wf, &roles(), 6).unwrap();
+        // The lead's and the user's tasks are no proposals; theirs may come
+        // from any task on the board.
+        let c = b
+            .create(
+                TaskDraft {
+                    parent: Some(1),
+                    ..draft("z", "backend")
+                },
+                &lead(),
+                &roles(),
+                7,
+            )
+            .unwrap();
+        assert_eq!(
+            (c.task.parent, c.task.proposed_by.clone(), c.task.waits()),
+            (Some(1), None, false)
+        );
+        let e = b
+            .create(
+                TaskDraft {
+                    parent: Some(99),
+                    ..draft("z", "backend")
+                },
+                &user(),
+                &roles(),
+                7,
+            )
+            .unwrap_err();
+        assert_eq!(e.code(), "invalid_arguments");
     }
 
     #[test]

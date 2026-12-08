@@ -1963,7 +1963,9 @@ mod tests {
         assert!(fe.replace('\\', "/").contains(".claude/worktrees/frontend"));
         assert!(fe.contains("branch worktree-frontend"));
         assert!(fe.contains("already claimed for you"));
-        assert!(!fe.contains("task_create"));
+        // Its task_create proposes; the lead's writes the packets.
+        assert!(fe.contains("you propose with task_create, never do on the side"));
+        assert!(!fe.contains("You lead."));
         let scout = charter(&t, t.role("scout").unwrap());
         assert!(scout.contains("You change no files"));
         // The template's flow: the whole of it to the lead, each worker's

@@ -356,9 +356,11 @@ its result (summary, branch, changed files, whether the gate passed), its
 history, the model and effort it ran with and why, and how often it was sent
 back for a stronger model, the goal it is for (`goalId`), the tasks it
 builds on (`dependsOn`) and what it waits for before it may start (`wait`:
-*Goals*, *Dependencies*). Workers never write tasks (they ask the lead);
-only the lead and the user change a packet, a priority, a role, a goal,
-what a task depends on or a model. Every change goes to the dashboard as
+*Goals*, *Dependencies*, *Proposals*) — and, proposed by a worker, the task
+it came from (`parent`) and the role that proposed it (`proposedBy`). A
+worker's task is a proposal (*Proposals*); only the lead and the user
+change a packet, a priority, a role, a goal, what a task depends on or a
+model. Every change goes to the dashboard as
 a `teams` WebSocket frame (`{t:"teams", teamId, task}`, `{t:"teams", teamId,
 goal}`; a team's whole view as `{t:"teams", team}`).
 
@@ -457,6 +459,37 @@ a goal's whole plan at once and has nothing to do while it runs.
 * A task an open one depends on stays on the board however many end; one
   no longer on the board (pruned by an older version) counts as done.
 
+### Proposals
+
+A worker that finds work beyond its task — a bug elsewhere, a missing
+piece, a follow-up — proposes it with `task_create` rather than doing it on
+the side. A proposal is a task like the lead's, with these differences:
+
+* **It comes from the task the worker holds** (`parent`; a worker that holds
+  several names one, and one that holds none is refused and pointed to the
+  lead). It is for that task's goal unless it names another, never more
+  urgent than that task (a higher priority becomes that task's), and names
+  no model. A role has at most 5 proposals waiting at once.
+* **It waits until the lead or you accept it** (`"wait": {"kind":
+  "proposal"}`, its *blocked* text *Proposed: waits for the lead or the user
+  to accept it.*): nobody is handed it. The lead hears of it (*[Mother
+  Claude · board] frontend proposes task 7 for backend: …*), which starts a
+  lead that is not running.
+* **Accepting it is unblocking it** (`task_update {"id": 7, "blocked": ""}`,
+  or `PATCH …/tasks/7 {"blocked": ""}`), after changing what it needs; it
+  then waits for its goal's plan or the tasks it depends on, if anything,
+  and starts. Declining it is cancelling it (`status: cancelled`, with a
+  note saying why). When you approve the team's plans, the lead accepts one
+  only for a goal (`goalId`), as it writes its own tasks; what you accept
+  needs none.
+* The role that proposed it hears the answer while it runs (*[Mother Claude
+  · board] Task 7 that you proposed (…) was accepted by lead (lead).*), and
+  the lead hears what you decided. The task keeps who proposed it, and its
+  history *proposed*, then *accepted*.
+
+A role on another computer proposes the same way: its board calls are done
+on the lead's computer, whichever version its own runs.
+
 ## Tools
 
 The team's sessions reach the board through Mother Claude's MCP server
@@ -475,10 +508,10 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 
 | Tool | Who | What |
 |---|---|---|
-| `task_create` | lead | write a packet for one role, for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`); the answer says when a task waits, and for what |
+| `task_create` | lead; a worker proposes | write a packet for one role, for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`); a worker's is a proposal from the task it holds (`parent`) that waits for the lead or you (*Proposals*); the answer says when a task waits, and for what |
 | `task_list`, `task_get` | everyone | the board, one task |
 | `task_claim` | a worker, its own role's task | rarely needed: handed tasks are claimed |
-| `task_update` | the holder (notes, `in_progress`, blocked, give back); the lead (also priority, role, packet, goal, what it depends on, accept, send back with `escalate`, cancel) | |
+| `task_update` | the holder (notes, `in_progress`, blocked, give back); the lead (also priority, role, packet, goal, what it depends on, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
 | `task_done` | the holder (or the lead) | summary, branch, changed files; outcome `failed` |
 | `team_roles`, `team_status` | everyone | who is on the team (session names), states, the queue, the goals |
 | `team_goal` | lead | set a goal, read one with its tasks, or change one: active (approving its plan, or asking you to), done with a report, cancelled (*Goals*) |
@@ -495,13 +528,15 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
   `crossSessionInbound: accept` a `-p` role session takes one unattended and
   starts a turn — verified, ~40 ms from send to inbox), but the charters
   name `team_send`: it reaches a role that is not running, and you see it.
-* **Workers report on the board** (`task_update`, `task_done`) and write to
-  the lead when they have a question.
+* **Workers report on the board** (`task_update`, `task_done`), propose the
+  work they find beyond their task (*Proposals*), and write to the lead when
+  they have a question.
 * **Mother Claude tells the sessions what changed on the board**, in short
   messages that start with `[Mother Claude · board]`: the lead hears about a
-  task ready for review, done, failed or blocked, and about the user's own
-  changes to tasks and goals; a worker hears when its task is cancelled, given to another role,
-  unblocked or annotated. To an owned session through the owned-session
+  task ready for review, done, failed or blocked, a worker's proposal, and
+  the user's own changes to tasks and goals; a worker hears when its task
+  is cancelled, given to another role, unblocked or annotated, and what
+  became of its proposals. To an owned session through the owned-session
   message path (queued behind a running turn); to a foreign one through the
   hooks relay (at most 8,000 bytes). A lead that is not running keeps its
   notices for its next start, which they bring about.

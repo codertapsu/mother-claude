@@ -187,8 +187,10 @@ would allow the browser tools too). Every end of a task goes to
 and a state on the board (`Goal.asked_at`), never an approval card. A task
 waits for its goal's plan and for the tasks it depends on (`Task.wait`,
 `dependsOn`; `Board::settle` keeps it in line and nobody clears it by
-hand), written as `blocked` too, which an older build honours: never a new
-task status. **Roles write to each other through Mother Claude**
+hand), and a worker's `task_create` is a proposal that waits until the lead
+or the user accepts it (unblocks it); each wait is written as `blocked`
+too, which an older build honours: never a new task status. **Roles
+write to each other through Mother Claude**
 (`team_send`, `delegation::message`; the user through `POST
 /api/teams/{id}/messages`): a message goes into the team's thread
 (`orchestration::thread`: `<app data dir>/threads/<team id>.json`, 0600,

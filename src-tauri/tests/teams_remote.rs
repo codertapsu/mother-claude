@@ -774,21 +774,59 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
             .await;
     assert!(!is_error(&r), "{}", text(&r));
     assert_eq!(w.a.task(&team, second).await["claimedBy"], session.as_str());
-    // The board's rules hold as for a role here: no task writing.
-    let r =
-        w.b.tool(
-            &session,
-            "task_create",
-            json!({ "title": "x", "goal": "y", "role": "lead" }),
-        )
-        .await;
+    // The board's rules hold as for a role here: holding two tasks, it names
+    // the one a proposal comes from.
+    let propose = |parent: Option<u64>| {
+        let mut args = json!({ "title": "Sign the installer", "goal": "So SmartScreen trusts it.",
+                               "role": "windows" });
+        if let Some(p) = parent {
+            args["parent"] = json!(p);
+        }
+        args
+    };
+    let r = w.b.tool(&session, "task_create", propose(None)).await;
     assert!(is_error(&r));
-    assert!(text(&r).contains("lead"), "{}", text(&r));
+    assert!(
+        text(&r).contains("name the one this comes from (parent)"),
+        "{}",
+        text(&r)
+    );
     // The lead's messages reach its session there.
     let t = w.a.st.teams.get(&team).unwrap();
     assert!(delegation::deliver(&w.a.st, &t, "windows", "[Mother Claude · board] hello").await);
     let said = w.b.st.machines.recorded_role_messages();
     assert_eq!(said[0]["text"], "[Mother Claude · board] hello");
+    // Its proposal waits on A's board; declined there, the role hears it
+    // here.
+    let r =
+        w.b.tool(&session, "task_create", propose(Some(second)))
+            .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let proposal = r["structuredContent"]["task"]["id"].as_u64().unwrap();
+    let p = w.a.task(&team, proposal).await;
+    assert_eq!(
+        (&p["proposedBy"], &p["parent"], &p["wait"]["kind"]),
+        (&json!("windows"), &json!(second), &json!("proposal")),
+        "{p:#}"
+    );
+    let (s, v) =
+        w.a.call(
+            "PATCH",
+            &format!("/teams/{team}/tasks/{proposal}"),
+            Some(json!({ "status": "cancelled", "note": "Not yet." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let declined = format!(
+        "[Mother Claude · board] Task {proposal} that you proposed (Sign the installer) was \
+         declined by user"
+    );
+    let said = w.b.st.machines.recorded_role_messages();
+    assert!(
+        said.iter()
+            .any(|m| m["text"].as_str().is_some_and(|t| t.starts_with(&declined))),
+        "{said:?}"
+    );
 
     // ── a forged or wrong binding is refused ──
     let binding = t.slot("windows").remote.unwrap().binding;
