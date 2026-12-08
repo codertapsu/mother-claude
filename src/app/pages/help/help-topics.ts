@@ -3527,7 +3527,7 @@ const TOPICS: HelpTopicSource[] = [
     group: 'teams',
     summary: 'A lead and role sessions working through a task board, across folders and computers.',
     intro:
-      "A team applies a template to a project and the other folders the template names, on this computer or your others: a lead session writes tasks on the project's board, role sessions do them, each in its folder and its own files, and they write to each other in the team's thread. Mother Claude starts, wakes and stops the sessions it runs, as capacity allows. **Teams** has three tabs: your teams, the **Templates** they start from, and **Capacity**.",
+      "A team applies a template to a project and the other folders the template names, on this computer or your others: a lead session plans each goal and writes its tasks on the project's board, role sessions do them, each in its folder and its own files, and they write to each other in the team's thread. Mother Claude starts, wakes and stops the sessions it runs, as capacity allows. **Teams** has three tabs: your teams, the **Templates** they start from, and **Capacity**.",
     keywords: [
       'team',
       'role',
@@ -3545,6 +3545,14 @@ const TOPICS: HelpTopicSource[] = [
       'message',
       'account',
       'new project',
+      'goal',
+      'plan',
+      'approve',
+      'dependency',
+      'proposal',
+      'ruling',
+      'kind',
+      'evidence',
     ],
     sections: [
       {
@@ -3555,7 +3563,8 @@ const TOPICS: HelpTopicSource[] = [
           'Choose a **Template**.',
           'If the template names **Folders** besides the project, say where each one is: its **Computer** (this one or a paired one) and its **Folder**. An **optional** one may stay empty.',
           'With several accounts, choose the **Account**.',
-          'Optional: write a **Brief for the lead (optional)**.',
+          "Optional: write a **Brief for the lead (optional)**. It becomes the board's first goal.",
+          "Under **Each goal's plan**, choose **Ask me** to approve each goal's plan before its tasks start, or **Go ahead** to let the lead start them. The template decides which is chosen first; the built-in ones ask you.",
           "Under **Roles**, change a role's **Model**, **Effort**, **Permission mode**, **Computer** or **Start with the team** if you like. With several accounts, **Advanced** gives a role an account of its own.",
           'Press **Start the team**.',
         ],
@@ -3595,15 +3604,35 @@ const TOPICS: HelpTopicSource[] = [
         heading: 'The board',
         points: [
           'Tasks move through **To do**, **Claimed**, **In progress**, **Review**, **Done**, **Failed** and **Cancelled**. On a phone, a **Status** picker shows one column at a time.',
-          'The lead and the role sessions add and update tasks themselves. You can add them too.',
+          'Once the board has goals, it has a lane for each: its status, how many of its tasks are done, and its tasks. A goal that ended starts folded; the button before its title folds or unfolds it. **Tasks of no goal** come last.',
+          'The lead writes the tasks, and the role sessions report on theirs. You can add goals and tasks too.',
+          'A card says what holds its task: **waits for the plan**, **waits for #3** (a task it builds on), **cannot start** (a task it builds on ended without being done), **proposed**, **needs a decision** (or **needs you**), **blocked**, and **concerns** when it finished with some.',
+        ],
+      },
+      {
+        heading: 'Goals and their plans',
+        intro:
+          'A goal is what the team works toward, and what done looks like. The brief you start a team with is its first goal; every task can belong to one.',
+        steps: [
+          'To add a goal, press **New goal**, fill in its **Title** and **Brief**, and press **Add the goal**.',
+          "The lead plans it: it writes the plan, in a file of the project when it may (**Plan file**), and the goal's tasks. Those tasks wait until the plan is approved.",
+          "When the team asks you, the goal shows **Waits for your approval** and your phone gets a notification (**Plans**). Tap the goal's title to open it.",
+          'Read the plan and its tasks, then press **Approve the plan**: its tasks start as capacity allows. Or write **What to change (to send it back)** and press **Send back**: the lead changes the plan and asks again.',
+        ],
+        points: [
+          'With **Go ahead**, the lead sets each goal going itself once its tasks are written. You may approve a plan before anyone asks.',
+          "A goal's sheet also lists its tasks with how many are done, the report the lead writes when it closes the goal, and the rulings given on it.",
+          '**Cancel the goal** also cancels its tasks that have not ended.',
         ],
       },
       {
         heading: 'Add a task',
         steps: [
           'On the team, press **New task**.',
-          'Fill in **Title**, **Goal** and **Acceptance criteria (one per line)**.',
-          'Pick the **Role** and the **Priority**.',
+          'Fill in **Title** and **What to do**: what and why, and what done looks like.',
+          'Optional: under **For the goal**, choose the goal it is for, and under **Builds on (task numbers)** the tasks it builds on, such as `3, 4`: it starts once each of them is done (accepted).',
+          'Optional: write its **Acceptance criteria (one per line)**.',
+          'Pick the **Role** and the **Priority**. When roles share a kind, a choice such as **Any implementer** gives the task to the first of them that is free.',
           'Optional: pick a **Class** and fill in **Files (one per line)** and **Constraints (one per line)**.',
           'Press **Add the task**.',
         ],
@@ -3612,12 +3641,32 @@ const TOPICS: HelpTopicSource[] = [
         heading: 'Work on a task',
         intro: 'Tap a task to open it.',
         points: [
-          'Change its **Priority** or **Role** until it ends.',
+          'Its sheet shows the goal it is for, the tasks it builds on and how far each is, and what it waits for.',
+          'Change its **Priority**, its **Role** or what it **Builds on (task numbers)** until it ends.',
           'Type a **Note to the session** and press **Add note**.',
-          'Press **Unblock** on a blocked task.',
+          "Press **Unblock** on a blocked task, or **Answer** when its holder needs something (below). One that waits for its goal's plan or for the tasks it builds on starts by itself, once the plan is approved and those tasks are done.",
           'In Review, press **Accept** or **Send back**. Tick **Sending it back: give it a stronger model or more effort** first to escalate it.',
+          "Under **Result**, a finished task shows its holder's **Concerns** and **Evidence, as the role reported it**: each command it ran, with its exit code and what it printed. Mother Claude ran none of it.",
           '**Cancel task** stops it; **Reopen** brings an ended one back.',
           "Under **Messages**, a task's sheet shows what the team wrote about it.",
+        ],
+      },
+      {
+        heading: 'When a role proposes a task or needs you',
+        points: [
+          'A role that finds more work than its task proposes it on the board rather than doing it on the side. Its card says **proposed**; its sheet says who proposed it and from which task.',
+          'Open a proposal and press **Accept the proposal** (change it first if you like), or **Decline**, with a note on why if you like. The lead may answer it too.',
+          'A role that cannot go on says what it needs: more context, a decision, or access. The lead answers it or passes it on to you; a need for access comes to you at once.',
+          'A question for you shows **needs you** on its card and a notice here, and your phone gets a notification (**Questions**). Open the task, write **Your answer** and press **Answer**: the role goes on, and the lead hears what you said.',
+        ],
+      },
+      {
+        heading: 'Rulings',
+        intro:
+          'The lead decides rather than let the work stall, and records each ruling: what it decided, why, and what it costs if it is wrong.',
+        points: [
+          "A goal's sheet lists under **Rulings** the ones given on the goal and its tasks.",
+          'To record one yourself, open the goal and then **Record a ruling**: fill in **Decided**, **Why** and **What it costs if it is wrong**, and press **Record the ruling**.',
         ],
       },
       {
@@ -3701,6 +3750,7 @@ const TOPICS: HelpTopicSource[] = [
           'Your own templates have **Edit**, **Duplicate** and delete. **Edit** opens the template as a diagram (**Visual**): drag a role to move it, and drag from the dot on its right edge to another role to send its finished work there next, or to **Merge** to choose who merges. **Add role** and **Auto-arrange** are above it.',
           'Select a role, an arrow or **Merge** to change it in the panel beside the diagram (below it on a phone), which also does all a drag does. **JSON** shows the same template as text; **Check** puts each problem on its role or arrow and lists it, and **Save** keeps the template.',
           "With nothing selected, the panel's **Folders** names the folders besides the project (**Add a folder**); a role's **Works in** and **It also uses** choose its own.",
+          "A worker's **Kind** lets roles share tasks: the first free role of the kind takes each task written for it, and keeps it. With nothing selected, **Who approves a goal’s plan** says whether the lead sets each goal going or the team asks you.",
         ],
         links: [{ label: 'Open Templates', path: '/teams/templates' }],
       },

@@ -870,7 +870,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 11. `feat(teams): charters as recipes, packets with the goal and what a task builds on`
 - [x] 12. `feat(ui): goals, dependencies, proposals and results on the board`
 - [x] 12a. `feat(teams): the built-in templates ask you to approve a goal's plan` (an extra commit: *Changes to this plan*)
-- [ ] 13. `docs(teams): goals, dependencies, proposals, results`
+- [x] 13. `docs(teams): goals, dependencies, proposals, results` (TEAMS.md grew with commits 1–12a; MCP.md and ROUTING.md needed nothing more: *Changes to this plan*)
 - [ ] End to end on both computers; released
 
 ### Milestone 3 — Review and evidence (v0.20.0)
@@ -1007,3 +1007,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-09 | M2 commit 12: the task sheet also changes what a task builds on (a field beside its priority and role, sent when it is left), and never offers *Unblock* for a wait only Mother Claude ends (a goal's plan, the tasks it builds on, one of them ended without being done). | The words for a task that cannot start tell you to change what it builds on; without the field only the lead could, and *Unblock* answers `409` for those waits. |
 | 2026-12-09 | M2 commit 12: the goal sheet also records your ruling and cancels a goal (its open tasks with it); a goal is not set done from the dashboard. | A ruling is the lead's or yours (commit 8), and cancelling is how you stop work nobody wants any more; done needs the report of what came of it, which is the lead's to write. |
 | 2026-12-09 | M2 commit 12: the new task sheet's packet field is *What to do* (it was *Goal*), and the goal a task is for is chosen among the open goals. | A goal is now a thing of the board: two fields called goal on one sheet would read as one. |
+| 2026-12-09 | M2 commit 13: TEAMS.md grew with commits 1–12a, each saying what it changed; this commit adds the board's screens, the start sheet's *Each goal's plan* and the editor's *Kind* and approver to it, and the help (en + vi). MCP.md and ROUTING.md are unchanged here: MCP.md sends the team tools to TEAMS.md "Tools", which each commit kept current, and ROUTING.md got the two faults in commit 9. | Docs say what the code does in the commit that changes it, as in M1. |

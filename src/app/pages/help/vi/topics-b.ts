@@ -775,7 +775,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
     summary:
       'Một trưởng nhóm và các phiên vai trò cùng làm theo bảng tác vụ, trên nhiều thư mục và máy tính.',
     intro:
-      'Một nhóm áp dụng một mẫu cho một dự án và các thư mục khác mà mẫu nêu tên, trên máy tính này hoặc các máy khác của bạn: phiên trưởng nhóm viết tác vụ lên bảng của dự án, các phiên vai trò thực hiện chúng, mỗi phiên trong thư mục và trên các tệp của riêng mình, và chúng nhắn cho nhau trong luồng trao đổi của nhóm. Mother Claude khởi chạy, đánh thức và dừng các phiên do nó chạy, tùy theo công suất cho phép. **Nhóm** có ba thẻ: các nhóm của bạn, các **Mẫu quy trình** để bắt đầu nhóm, và **Công suất**.',
+      'Một nhóm áp dụng một mẫu cho một dự án và các thư mục khác mà mẫu nêu tên, trên máy tính này hoặc các máy khác của bạn: phiên trưởng nhóm lập kế hoạch cho từng mục tiêu và viết các tác vụ của nó lên bảng của dự án, các phiên vai trò thực hiện chúng, mỗi phiên trong thư mục và trên các tệp của riêng mình, và chúng nhắn cho nhau trong luồng trao đổi của nhóm. Mother Claude khởi chạy, đánh thức và dừng các phiên do nó chạy, tùy theo công suất cho phép. **Nhóm** có ba thẻ: các nhóm của bạn, các **Mẫu quy trình** để bắt đầu nhóm, và **Công suất**.',
     keywords: [
       'nhóm',
       'vai trò',
@@ -793,6 +793,14 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
       'tin nhắn',
       'tài khoản',
       'dự án mới',
+      'mục tiêu',
+      'kế hoạch',
+      'duyệt',
+      'phụ thuộc',
+      'đề xuất',
+      'phán quyết',
+      'loại',
+      'bằng chứng',
     ],
     sections: [
       {
@@ -803,7 +811,8 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Chọn một **Mẫu**.',
           'Nếu mẫu nêu thêm **Thư mục** ngoài dự án, hãy cho biết mỗi thư mục ở đâu: **Máy tính** của nó (máy này hoặc một máy đã ghép đôi) và **Thư mục**. Thư mục **không bắt buộc** có thể để trống.',
           'Nếu có nhiều tài khoản, chọn **Tài khoản**.',
-          'Tùy chọn: viết **Yêu cầu cho trưởng nhóm (không bắt buộc)**.',
+          'Tùy chọn: viết **Yêu cầu cho trưởng nhóm (không bắt buộc)**. Nó trở thành mục tiêu đầu tiên trên bảng.',
+          'Ở **Kế hoạch của mỗi mục tiêu**, chọn **Hỏi tôi** để tự duyệt kế hoạch của từng mục tiêu trước khi các tác vụ của nó bắt đầu, hoặc **Cứ tiến hành** để trưởng nhóm tự cho chúng bắt đầu. Mẫu quyết định lựa chọn ban đầu; các mẫu có sẵn đều hỏi bạn.',
           'Ở **Vai trò**, đổi **Mô hình**, **Mức nỗ lực**, **Chế độ quyền**, **Máy tính** hoặc **Bắt đầu cùng nhóm** của một vai trò nếu muốn. Nếu có nhiều tài khoản, **Nâng cao** cho một vai trò dùng tài khoản riêng.',
           'Nhấn **Bắt đầu nhóm**.',
         ],
@@ -843,15 +852,35 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         heading: 'Bảng tác vụ',
         points: [
           'Tác vụ đi qua các cột **Cần làm**, **Đã nhận**, **Đang làm**, **Xem xét**, **Xong**, **Thất bại** và **Đã hủy**. Trên điện thoại, ô chọn **Trạng thái** hiện từng cột một.',
-          'Trưởng nhóm và các phiên vai trò tự thêm và cập nhật tác vụ. Bạn cũng có thể thêm.',
+          'Khi bảng đã có mục tiêu, mỗi mục tiêu có một làn riêng: trạng thái, số tác vụ đã xong, và các tác vụ của nó. Mục tiêu đã kết thúc được thu gọn sẵn; nút trước tiêu đề của nó để thu gọn hoặc mở ra. **Tác vụ không thuộc mục tiêu nào** nằm cuối cùng.',
+          'Trưởng nhóm viết các tác vụ, còn các phiên vai trò báo cáo về tác vụ của mình. Bạn cũng có thể thêm mục tiêu và tác vụ.',
+          'Ô của mỗi tác vụ cho biết điều gì đang giữ nó lại: **chờ kế hoạch**, **chờ #3** (một tác vụ mà nó dựa trên), **không bắt đầu được** (một tác vụ mà nó dựa trên đã kết thúc mà chưa xong), **được đề xuất**, **cần một quyết định** (hoặc **cần bạn**), **bị chặn**, và **còn băn khoăn** khi nó đã xong nhưng còn điều băn khoăn.',
+        ],
+      },
+      {
+        heading: 'Mục tiêu và kế hoạch của chúng',
+        intro:
+          'Mục tiêu là điều nhóm hướng tới, và thế nào là xong. Yêu cầu bạn viết khi bắt đầu nhóm là mục tiêu đầu tiên của nhóm; mọi tác vụ đều có thể thuộc về một mục tiêu.',
+        steps: [
+          'Để thêm mục tiêu, nhấn **Mục tiêu mới**, điền **Tiêu đề** và **Mô tả**, rồi nhấn **Thêm mục tiêu**.',
+          'Trưởng nhóm lập kế hoạch cho nó: viết kế hoạch, vào một tệp của dự án nếu được phép (**Tệp kế hoạch**), và viết các tác vụ của mục tiêu. Các tác vụ đó chờ đến khi kế hoạch được duyệt.',
+          'Khi nhóm hỏi bạn, mục tiêu hiện **Chờ bạn duyệt** và điện thoại của bạn nhận một thông báo (**Kế hoạch**). Chạm vào tiêu đề của mục tiêu để mở nó.',
+          'Đọc kế hoạch và các tác vụ của nó, rồi nhấn **Duyệt kế hoạch**: các tác vụ bắt đầu khi công suất cho phép. Hoặc viết vào **Cần đổi gì (để trả lại)** và nhấn **Trả lại**: trưởng nhóm sửa kế hoạch rồi hỏi lại.',
+        ],
+        points: [
+          'Với **Cứ tiến hành**, trưởng nhóm tự cho mỗi mục tiêu bắt đầu khi đã viết xong các tác vụ của nó. Bạn có thể duyệt một kế hoạch trước khi có ai hỏi.',
+          'Trang của mục tiêu còn liệt kê các tác vụ của nó cùng số tác vụ đã xong, báo cáo mà trưởng nhóm viết khi đóng mục tiêu, và các phán quyết đã đưa ra về nó.',
+          '**Hủy mục tiêu** cũng hủy các tác vụ chưa kết thúc của nó.',
         ],
       },
       {
         heading: 'Thêm tác vụ',
         steps: [
           'Trong nhóm, nhấn **Tác vụ mới**.',
-          'Điền **Tiêu đề**, **Mục tiêu** và **Tiêu chí nghiệm thu (mỗi dòng một tiêu chí)**.',
-          'Chọn **Vai trò** và **Ưu tiên**.',
+          'Điền **Tiêu đề** và **Việc cần làm**: làm gì, vì sao, và thế nào là xong.',
+          'Tùy chọn: ở **Cho mục tiêu**, chọn mục tiêu mà tác vụ phục vụ, và ở **Dựa trên (số của các tác vụ)**, các tác vụ mà nó dựa trên, ví dụ `3, 4`: tác vụ bắt đầu khi từng tác vụ đó đã xong (được chấp nhận).',
+          'Tùy chọn: viết **Tiêu chí nghiệm thu (mỗi dòng một tiêu chí)**.',
+          'Chọn **Vai trò** và **Ưu tiên**. Khi các vai trò cùng một loại, một lựa chọn như **Bất kỳ implementer nào** giao tác vụ cho vai trò rảnh đầu tiên trong số đó.',
           'Tùy chọn: chọn **Loại** và điền **Tệp (mỗi dòng một tệp)** và **Ràng buộc (mỗi dòng một ràng buộc)**.',
           'Nhấn **Thêm tác vụ**.',
         ],
@@ -860,12 +889,32 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         heading: 'Xử lý một tác vụ',
         intro: 'Chạm vào một tác vụ để mở nó.',
         points: [
-          'Đổi **Ưu tiên** hoặc **Vai trò** của tác vụ khi nó chưa kết thúc.',
+          'Trang của tác vụ cho biết mục tiêu mà nó phục vụ, các tác vụ mà nó dựa trên và tiến độ của từng tác vụ đó, và điều nó đang chờ.',
+          'Đổi **Ưu tiên**, **Vai trò** hoặc **Dựa trên (số của các tác vụ)** của tác vụ khi nó chưa kết thúc.',
           'Nhập **Ghi chú cho phiên** và nhấn **Thêm ghi chú**.',
-          'Nhấn **Bỏ chặn** trên tác vụ bị chặn.',
+          'Nhấn **Bỏ chặn** trên tác vụ bị chặn, hoặc **Trả lời** khi phiên giữ nó cần điều gì đó (bên dưới). Tác vụ đang chờ kế hoạch của mục tiêu hoặc chờ các tác vụ mà nó dựa trên sẽ tự bắt đầu, khi kế hoạch được duyệt và các tác vụ đó đã xong.',
           'Ở cột Xem xét, nhấn **Chấp nhận** hoặc **Trả lại**. Muốn nâng cấp tác vụ, hãy đánh dấu **Khi trả lại: dùng mô hình mạnh hơn hoặc nỗ lực cao hơn** trước.',
+          'Ở **Kết quả**, tác vụ đã xong hiện **Điều còn băn khoăn** và **Bằng chứng, theo báo cáo của vai trò** của phiên giữ nó: từng lệnh nó đã chạy, kèm mã thoát và những gì lệnh in ra. Mother Claude không chạy lệnh nào trong số đó.',
           '**Hủy tác vụ** để dừng nó; **Mở lại** đưa tác vụ đã kết thúc trở lại.',
           'Ở **Tin nhắn**, trang của tác vụ hiện những gì nhóm đã viết về nó.',
+        ],
+      },
+      {
+        heading: 'Khi một vai trò đề xuất tác vụ hoặc cần bạn',
+        points: [
+          'Vai trò tìm thấy thêm việc ngoài tác vụ của mình sẽ đề xuất việc đó trên bảng thay vì tự làm thêm. Ô của tác vụ ghi **được đề xuất**; trang của nó cho biết ai đề xuất và từ tác vụ nào.',
+          'Mở một đề xuất và nhấn **Chấp nhận đề xuất** (có thể sửa trước nếu muốn), hoặc **Từ chối**, kèm ghi chú lý do nếu muốn. Trưởng nhóm cũng có thể trả lời đề xuất.',
+          'Vai trò không thể làm tiếp sẽ nói nó cần gì: thêm ngữ cảnh, một quyết định, hoặc quyền truy cập. Trưởng nhóm trả lời, hoặc chuyển câu hỏi cho bạn; nhu cầu về quyền truy cập đến với bạn ngay.',
+          'Câu hỏi dành cho bạn hiện **cần bạn** trên ô của tác vụ và một thông báo ở đây, và điện thoại của bạn nhận một thông báo (**Câu hỏi**). Mở tác vụ, viết **Câu trả lời của bạn** và nhấn **Trả lời**: vai trò làm tiếp, và trưởng nhóm biết bạn đã trả lời gì.',
+        ],
+      },
+      {
+        heading: 'Phán quyết',
+        intro:
+          'Trưởng nhóm tự quyết định thay vì để công việc đình trệ, và ghi lại mỗi phán quyết: đã quyết định gì, vì sao, và cái giá nếu sai.',
+        points: [
+          'Trang của một mục tiêu liệt kê ở **Phán quyết** những phán quyết về mục tiêu đó và các tác vụ của nó.',
+          'Để tự ghi một phán quyết, mở mục tiêu rồi mở **Ghi lại một phán quyết**: điền **Đã quyết định**, **Vì sao** và **Cái giá nếu sai**, rồi nhấn **Ghi lại phán quyết**.',
         ],
       },
       {
@@ -949,6 +998,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Mẫu của bạn có **Sửa**, **Nhân bản** và xóa. **Sửa** mở mẫu dưới dạng sơ đồ (**Trực quan**): kéo một vai trò để di chuyển, và kéo từ chấm ở cạnh phải của nó sang một vai trò khác để chuyển kết quả cho vai trò đó, hoặc sang **Gộp** để chọn ai gộp kết quả. **Thêm vai trò** và **Tự sắp xếp** nằm phía trên sơ đồ.',
           'Chọn một vai trò, một mũi tên hoặc **Gộp** để sửa trong bảng bên cạnh sơ đồ (bên dưới trên điện thoại); bảng này làm được mọi việc mà thao tác kéo làm. **JSON** hiện cùng mẫu đó dưới dạng văn bản; **Kiểm tra** đặt từng vấn đề lên vai trò hoặc mũi tên của nó và liệt kê ra, còn **Lưu** giữ lại mẫu.',
           'Khi không chọn gì, mục **Thư mục** của bảng bên cạnh nêu các thư mục ngoài dự án (**Thêm thư mục**); **Làm việc trong** và **Còn dùng** của một vai trò chọn thư mục của riêng nó.',
+          '**Loại** của một vai trò (không phải trưởng nhóm) cho các vai trò dùng chung tác vụ: vai trò rảnh đầu tiên của loại đó nhận từng tác vụ viết cho loại, và giữ nó. Khi không chọn gì, **Ai duyệt kế hoạch của mục tiêu** cho biết trưởng nhóm tự cho mỗi mục tiêu bắt đầu hay nhóm sẽ hỏi bạn.',
         ],
         links: [{ label: 'Mở Mẫu quy trình', path: '/teams/templates' }],
       },

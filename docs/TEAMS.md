@@ -13,8 +13,9 @@ the scheduler's (`orchestration/{router,capacity,metrics}.rs`); the teams
 side calls `router::choose`, `capacity::admit` and `metrics::record_outcome`
 and nothing else of it.
 
-What comes next (goals, review stages, the gate, managing a running team)
-is planned in [PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
+What comes next (review stages, the gate, finishing a goal, managing a
+running team) is planned in [PLAN-TEAMS.md](PLAN-TEAMS.md), with its
+progress.
 
 Everything marked **verified** was checked against Claude Code 2.1.319 on
 2026-11-06 (the spike, at the end of this document).
@@ -139,7 +140,10 @@ it in every role that names it), a line on what belongs there and whether
 it is optional, or remove it (its roles then work in the home folder). A
 role's panel says where it works (*Works in*: the home folder or one of
 them; the lead always works in the home folder) and which others it also
-uses (`addFolders`), and its node names the folder. The editor checks as
+uses (`addFolders`), and its node names the folder. A worker's panel gives
+it a *Kind* (*Several roles of one kind*), and the template's own fields
+say *Who approves a goal’s plan* (`approvals.plan`: *The lead*, or *You
+(the team asks you)*). The editor checks as
 you type (one lead, ids, the flow's ends, the folders and the roles that
 name them) and shows the server's **Check** on the node or step it
 concerns. Positions are saved in `layout`
@@ -174,7 +178,9 @@ template's, this one, a paired computer, or any of an OS — and, under
   built-ins ask you) unless the start says otherwise (`"approvals":
   {"plan": "lead"}` or `{"plan": "user"}` on `POST /api/teams`; *Goals*).
   The team keeps it with its copy of the template, so a team started before
-  the built-ins asked goes on as it was.
+  the built-ins asked goes on as it was. The start sheet asks it as *Each
+  goal's plan* — *Ask me* or *Go ahead*, the template's choice first — and
+  sends `approvals` only when the choice differs from the template's.
 
 ## Several folders
 
@@ -400,6 +406,44 @@ change a packet, a priority, a role or kind, a goal, what a task depends on
 or a model. Every change goes to the dashboard as
 a `teams` WebSocket frame (`{t:"teams", teamId, task}`, `{t:"teams", teamId,
 goal}`; a team's whole view as `{t:"teams", team}`).
+
+**On the team page** (`pages/teams/team-board`) the board is a column per
+status — one status at a time on a phone, chosen under *Status* — and, once
+the board has goals, in a lane per goal: its title, which opens the goal;
+its status, *Waits for your approval* when the lead asked you; how many of
+its tasks are done (a cancelled one does not count); then its tasks. A goal
+that ended starts folded, and the tasks of no goal come last. A card says
+what holds its task: *waits for the plan*, *waits for #3, #4*, *cannot
+start* (one of those ended without being done), *proposed*, *needs a
+decision* (*needs more context*, *needs access*; *needs you* once the
+question is yours), *blocked* for anything else, and *concerns* when it
+finished with some. A phone does all of it.
+
+* **A goal's sheet** shows its brief, its plan file, its tasks with how
+  many are done, its report, the rulings given on it and its tasks (`GET
+  …/decisions?goal=`) and its history. While the goal is planning you
+  approve its plan (*Approve the plan*, before the lead asks too) or, once
+  the lead asked, send it back with *What to change (to send it back)*.
+  *Record a ruling* takes what was decided, why, and what it costs if it
+  is wrong; *Cancel the goal* asks first, since its open tasks end with it.
+  The lead closes a goal, with its report; one that ended is only read.
+* **A task's sheet** shows the goal it is for, who proposed it and from
+  which task, what it builds on and where each of those stands, and why it
+  waits; then its packet, its result with the holder's *Concerns* and
+  *Evidence, as the role reported it* (each command with its exit code,
+  what it printed folded), the thread's messages about it and its history.
+  Until it ends you change its *Priority*, its *Role* (a role, or *Any
+  implementer* for a kind) and what it *Builds on (task numbers)* (the
+  whole `dependsOn`, saved when you leave the field). A proposal has
+  *Accept the proposal* and *Decline* (the note, if any, says why); a task
+  whose holder needs something has *Your answer* and *Answer* (the unblock
+  with the answer as its note). *Unblock* is left for a task blocked
+  otherwise: a wait for the plan or for other tasks ends by itself, so the
+  sheet never offers it there.
+* **New goal** takes a title and a brief, and the goal starts *planning*
+  for the lead to plan. **New task** takes a title, what to do, the goal
+  (an open one, or none), the tasks it builds on, acceptance criteria, a
+  role or a kind, a priority, a class, files and constraints.
 
 ### Goals
 
