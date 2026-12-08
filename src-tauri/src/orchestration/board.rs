@@ -74,6 +74,8 @@ pub const MAX_CONCERNS: usize = 5;
 pub const MAX_EVIDENCE: usize = 5;
 /// The end of a command's output its evidence keeps, at most (characters).
 pub const EVIDENCE_TAIL_MAX: usize = 2000;
+/// The rulings a board keeps: the oldest go first beyond it.
+pub const MAX_DECISIONS: usize = 200;
 const CMD_MAX: usize = 500;
 /// What a task's holder may say it needs to go on ([`Wait::need`]): context
 /// it lacks, a decision that is not its own, or access (to a system, an
@@ -207,7 +209,8 @@ pub struct HistoryEntry {
     /// `escalated`, `model`, `assigned`, `taken over` (a role's new session
     /// holds it), `released`, `branch` (the work of a role on another
     /// computer arrived), `proposed`, `accepted`, `needs` (what its holder
-    /// needs to go on), `asked` (its question went to the user).
+    /// needs to go on), `asked` (its question went to the user), `ruling`
+    /// (what the lead or the user decided, why, and its cost if wrong).
     pub action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -955,6 +958,42 @@ impl Goal {
     }
 }
 
+/// A ruling: what the lead or the user decided rather than let the work
+/// stall, why, and what it costs if it is wrong (docs/TEAMS.md
+/// "Rulings"). The board keeps the last [`MAX_DECISIONS`].
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Decision {
+    pub at: i64,
+    /// Who ruled, as the history names them.
+    pub by: String,
+    /// The task it was given on, and that task's goal then; or the goal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<u64>,
+    pub decided: String,
+    pub why: String,
+    pub cost_if_wrong: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Decision {
+    fn of(r: Ruling, at: i64, by: &str, task: Option<u64>, goal: Option<u64>) -> Self {
+        Self {
+            at,
+            by: by.to_string(),
+            task,
+            goal,
+            decided: r.decided,
+            why: r.why,
+            cost_if_wrong: r.cost_if_wrong,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
 /// A goal in a list (`team_status`), its tasks counted.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1015,6 +1054,9 @@ pub struct Board {
     pub goals: Vec<Goal>,
     #[serde(skip_serializing_if = "is_zero")]
     pub next_goal_id: u64,
+    /// The rulings the lead and the user recorded, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub decisions: Vec<Decision>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1109,6 +1151,9 @@ pub enum ChangeKind {
     /// What it needed was answered: its question unblocked by the lead,
     /// the user or its holder.
     Answered,
+    /// The lead or the user recorded a ruling on it (its history's last
+    /// `ruling` line).
+    Ruled,
     Review,
     Done,
     Failed,
@@ -1160,6 +1205,9 @@ pub enum GoalChangeKind {
     /// The user sent its plan back, with what to change (its history's
     /// last line).
     SentBack,
+    /// The lead or the user recorded a ruling on it (its history's last
+    /// `ruling` line).
+    Ruled,
 }
 
 /// Who approves a goal's plan on the board's team (its template's
@@ -1291,6 +1339,8 @@ pub struct TaskPatch {
     pub need: Option<String>,
     /// The lead passes the task's question on to the user.
     pub ask_user: bool,
+    /// What the lead or the user decided about it ([`Decision`]).
+    pub ruling: Option<Ruling>,
 }
 
 impl TaskPatch {
@@ -1324,6 +1374,57 @@ pub struct GoalPatch {
     pub status: Option<GoalStatus>,
     pub plan_ref: Option<String>,
     pub report: Option<String>,
+    /// What the lead or the user decided about it ([`Decision`]).
+    pub ruling: Option<Ruling>,
+}
+
+/// A ruling as the lead or the user gives it, on a task or a goal: each
+/// part is needed.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Ruling {
+    pub decided: String,
+    pub why: String,
+    pub cost_if_wrong: String,
+}
+
+impl Ruling {
+    /// As the board keeps it; refused when a part is missing.
+    fn cleaned(&self) -> Result<Self, BoardError> {
+        let r = Self {
+            decided: clean(&self.decided, ITEM_MAX),
+            why: clean(&self.why, NOTE_MAX),
+            cost_if_wrong: clean(&self.cost_if_wrong, ITEM_MAX),
+        };
+        if r.decided.is_empty() || r.why.is_empty() || r.cost_if_wrong.is_empty() {
+            return Err(BoardError::Invalid(
+                "A ruling says what was decided (decided), why (why) and what it costs if it \
+                 is wrong (costIfWrong)."
+                    .into(),
+            ));
+        }
+        Ok(r)
+    }
+
+    /// How a history line says it.
+    fn line(&self) -> String {
+        format!(
+            "{} (why: {}; if it is wrong: {})",
+            self.decided, self.why, self.cost_if_wrong
+        )
+    }
+}
+
+/// Who may give a ruling: the lead or the user.
+fn may_rule(actor: &Actor) -> Result<(), BoardError> {
+    match actor.manages() {
+        true => Ok(()),
+        false => Err(BoardError::Denied(
+            "Only the lead or the user records a ruling (ruling): say what you need with \
+             task_update (blocked, need) instead."
+                .into(),
+        )),
+    }
 }
 
 /// How a worker finished.
@@ -1913,6 +2014,13 @@ impl Board {
                     .into(),
             ));
         }
+        let ruling = match &patch.ruling {
+            Some(r) => {
+                may_rule(actor)?;
+                Some(r.cleaned()?)
+            }
+            None => None,
+        };
         let depends = depends.transpose()?;
         if let Some(e) = goal_refused.or(wait_refused) {
             return Err(e);
@@ -2216,17 +2324,45 @@ impl Board {
                 kinds.push(ChangeKind::Declined);
             }
         }
+        let decision = ruling.map(|r| {
+            task.log(now, &by, "ruling", Some(r.line()));
+            kinds.push(ChangeKind::Ruled);
+            Decision::of(r, now, &by, Some(id), task.goal_id)
+        });
         // What it waits for now: its goal, what it depends on, its status,
         // its blocked text may have changed.
         let want = facts.wanted(task);
         set_wait(task, want, now);
-        Ok(Change {
+        let change = Change {
             task: task.clone(),
             kinds,
             actor: actor.clone(),
             before,
             held_by,
-        })
+        };
+        if let Some(d) = decision {
+            self.record(d);
+        }
+        Ok(change)
+    }
+
+    /// Keep a ruling, and only the last [`MAX_DECISIONS`].
+    fn record(&mut self, d: Decision) {
+        self.decisions.push(d);
+        if self.decisions.len() > MAX_DECISIONS {
+            let excess = self.decisions.len() - MAX_DECISIONS;
+            self.decisions.drain(..excess);
+        }
+    }
+
+    /// The rulings, oldest first: those on `goal` (given on it or on a task
+    /// of it then) and on `task`, when named.
+    pub fn decisions_for(&self, goal: Option<u64>, task: Option<u64>) -> Vec<&Decision> {
+        self.decisions
+            .iter()
+            .filter(|d| goal.is_none_or(|g| d.goal == Some(g)))
+            .filter(|d| task.is_none_or(|t| d.task == Some(t)))
+            .collect()
     }
 
     /// The holder (or the lead) finishes a task: `review` when the team
@@ -2611,6 +2747,13 @@ impl Board {
             None => None,
         };
         let report = patch.report.as_deref().map(|r| clean(r, REPORT_MAX));
+        let ruling = match &patch.ruling {
+            Some(r) => {
+                may_rule(actor)?;
+                Some(r.cleaned()?)
+            }
+            None => None,
+        };
         let mut to = patch.status.filter(|s| *s != before);
         // The user approves this team's plans: the lead's `active` asks them.
         let lead = matches!(actor, Actor::Session { lead: true, .. });
@@ -2737,13 +2880,22 @@ impl Board {
             );
             kinds.push(GoalChangeKind::Status);
         }
-        Ok(GoalChange {
+        let decision = ruling.map(|r| {
+            goal.log(now, &by, "ruling", Some(r.line()));
+            kinds.push(GoalChangeKind::Ruled);
+            Decision::of(r, now, &by, None, Some(id))
+        });
+        let change = GoalChange {
             goal: goal.clone(),
             kinds,
             actor: actor.clone(),
             before,
             tasks,
-        })
+        };
+        if let Some(d) = decision {
+            self.record(d);
+        }
+        Ok(change)
     }
 
     /// The user sends a goal's plan back to the lead, with what to change
@@ -5007,6 +5159,147 @@ mod tests {
             .unwrap();
         assert!(c.task.wait.is_none());
         assert!(b.settle(16).is_empty());
+    }
+
+    fn ruling(decided: &str) -> Ruling {
+        Ruling {
+            decided: decided.into(),
+            why: "The API has it already".into(),
+            cost_if_wrong: "A day to switch".into(),
+        }
+    }
+
+    fn rules(decided: &str) -> TaskPatch {
+        TaskPatch {
+            ruling: Some(ruling(decided)),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_lead_and_the_user_record_rulings() {
+        let mut b = Board::new("/p");
+        let active = GoalDraft {
+            status: Some(GoalStatus::Active),
+            ..set("Login")
+        };
+        let g = b
+            .create_goal(active, &user(), &PlanRule::default(), 1)
+            .unwrap()
+            .goal
+            .id;
+        let t = b
+            .create(
+                TaskDraft {
+                    goal_id: Some(g),
+                    ..draft("A", "frontend")
+                },
+                &lead(),
+                &roles(),
+                2,
+            )
+            .unwrap()
+            .task
+            .id;
+        let w = worker("w1", "frontend");
+        b.claim(t, &w, &roles(), 3).unwrap();
+        // A worker never rules: it says what it needs.
+        let refused = b.update(t, rules("REST"), &w, &roles(), 4).unwrap_err();
+        assert_eq!(refused.code(), "denied");
+        assert!(refused.to_string().contains("(blocked, need)"), "{refused}");
+        // Each part of a ruling is needed.
+        for r in [
+            Ruling {
+                decided: " ".into(),
+                ..ruling("x")
+            },
+            Ruling {
+                why: String::new(),
+                ..ruling("x")
+            },
+            Ruling {
+                cost_if_wrong: String::new(),
+                ..ruling("x")
+            },
+        ] {
+            let patch = TaskPatch {
+                ruling: Some(r),
+                ..Default::default()
+            };
+            assert_eq!(
+                b.update(t, patch, &lead(), &roles(), 4).unwrap_err().code(),
+                "invalid_arguments"
+            );
+        }
+        // Refused with the rest of its change: nothing is recorded.
+        let bad = TaskPatch {
+            priority: Some(9),
+            ..rules("REST")
+        };
+        assert!(b.update(t, bad, &lead(), &roles(), 4).is_err());
+        assert!(b.decisions.is_empty());
+        // The lead rules on a task: kept with the task's goal, and in its
+        // history.
+        let c = b.update(t, rules("REST"), &lead(), &roles(), 5).unwrap();
+        assert_eq!(c.kinds, [ChangeKind::Ruled]);
+        assert!(logged(
+            &c.task,
+            "ruling",
+            "REST (why: The API has it already; if it is wrong: A day to switch)"
+        ));
+        assert_eq!(c.task.status, TaskStatus::Claimed, "nothing else changes");
+        assert_eq!(
+            serde_json::to_value(&b.decisions).unwrap(),
+            serde_json::json!([{
+                "at": 5, "by": "lead (lead)", "task": t, "goal": g, "decided": "REST",
+                "why": "The API has it already", "costIfWrong": "A day to switch"
+            }])
+        );
+        // The user rules on the goal; a worker cannot.
+        let on_goal = |decided: &str| GoalPatch {
+            ruling: Some(ruling(decided)),
+            ..Default::default()
+        };
+        assert_eq!(
+            b.update_goal(g, on_goal("x"), &w, &PlanRule::default(), 6)
+                .unwrap_err()
+                .code(),
+            "denied"
+        );
+        let c = b
+            .update_goal(
+                g,
+                on_goal("No social login"),
+                &user(),
+                &PlanRule::default(),
+                6,
+            )
+            .unwrap();
+        assert_eq!(c.kinds, [GoalChangeKind::Ruled]);
+        assert_eq!(
+            c.goal.history.last().unwrap().detail.as_deref(),
+            Some("No social login (why: The API has it already; if it is wrong: A day to switch)")
+        );
+        let d = &b.decisions[1];
+        assert_eq!(
+            (d.by.as_str(), d.task, d.goal),
+            ("user (desktop)", None, Some(g))
+        );
+        // Read by goal (its tasks' rulings with it) and by task.
+        assert_eq!(b.decisions_for(Some(g), None).len(), 2);
+        assert_eq!(b.decisions_for(None, Some(t)).len(), 1);
+        assert_eq!(b.decisions_for(Some(g), Some(t)).len(), 1);
+        assert!(b.decisions_for(Some(g + 1), None).is_empty());
+        // The last ones kept.
+        for i in 0..MAX_DECISIONS {
+            b.update(t, rules(&format!("r{i}")), &lead(), &roles(), 10 + i as i64)
+                .unwrap();
+        }
+        assert_eq!(b.decisions.len(), MAX_DECISIONS);
+        assert_eq!(b.decisions[0].decided, "r0");
+        // A board without rulings is written as before.
+        let plain = serde_json::to_value(Board::new("/q")).unwrap();
+        assert!(plain.get("decisions").is_none(), "{plain}");
     }
 
     #[test]

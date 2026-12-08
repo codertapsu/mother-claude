@@ -574,6 +574,27 @@ Claude takes them (*A role on another computer*). A Mother Claude from
 before this keeps a task's need as its *blocked* question, and a task
 finished with concerns in review.
 
+### Rulings
+
+The lead decides rather than let the work stall, and says so: a **ruling**
+records what was decided, why, and what it costs if it is wrong.
+
+* **On a task or a goal**: `task_update {"id": 4, "ruling": {"decided":
+  "Email sign-in only", "why": "No OAuth app yet", "costIfWrong": "A day to
+  add one"}}`, or `team_goal {"id": 1, "ruling": {…}}` (on a goal that is
+  set, never one being set). You rule the same way (`PATCH …/tasks/4` or
+  `…/goals/1` with `ruling`). Each part is needed; a worker never rules (it
+  says what it needs instead).
+* **Who hears it**: the session that holds the task, whoever ruled; the
+  lead, your rulings. No phone notification: a ruling is a record, not a
+  question.
+* **The board keeps them** (the last 200, oldest first), each with when,
+  who, the task and its goal then, or the goal. The task's or the goal's
+  history says it whole (*ruling*). `GET …/decisions` lists them (`?goal=1`:
+  given on the goal or on a task of it; `?task=4`), and a goal's are listed
+  with its report: `team_goal {"id": 1}` gives the lead its goal's with
+  it. What the lead wrote in the report stays as it wrote it.
+
 ## Tools
 
 The team's sessions reach the board through Mother Claude's MCP server
@@ -595,10 +616,10 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 | `task_create` | lead; a worker proposes | write a packet for one role (`role`), or for any role of a kind (`kind`), for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`); a worker's is a proposal from the task it holds (`parent`) that waits for the lead or you (*Proposals*); the answer says when a task waits, and for what |
 | `task_list`, `task_get` | everyone | the board (by status, role, kind or goal), one task |
 | `task_claim` | a worker, a task of its role or kind | rarely needed: handed tasks are claimed |
-| `task_update` | the holder (notes, `in_progress`, blocked with what it needs, give back); the lead (also priority, role or kind, packet, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
+| `task_update` | the holder (notes, `in_progress`, blocked with what it needs, give back); the lead (also priority, role or kind, packet, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, record a ruling, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
 | `task_done` | the holder (or the lead) | summary, branch, changed files, evidence; outcome `doneWithConcerns` with concerns, or `failed` |
 | `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals |
-| `team_goal` | lead | set a goal, read one with its tasks, or change one: active (approving its plan, or asking you to), done with a report, cancelled (*Goals*) |
+| `team_goal` | lead | set a goal, read one with its tasks and rulings, or change one: active (approving its plan, or asking you to), done with a report, cancelled, a ruling (*Goals*, *Rulings*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
 | `team_send` | everyone (`to: "all"`: the lead) | write to another role, to the lead or to every role (*Team messages*) |
 | `session_summary` | lead, read-only | what a role's session is doing: activity, task, last prompt and message, cost |
@@ -619,9 +640,10 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
   messages that start with `[Mother Claude · board]`: the lead hears about a
   task ready for review (with its concerns), done, failed, blocked or in
   need of something, a worker's proposal, and the user's own changes to
-  tasks and goals and answers to what a task needs; a worker hears when its
-  task is cancelled, given to another role, unblocked or annotated, when
-  what it needs went to the user, and what became of its proposals. To an owned session through the owned-session
+  tasks and goals, answers to what a task needs and rulings; a worker
+  hears when its task is cancelled, given to another role, unblocked,
+  annotated or ruled on, when what it needs went to the user, and what
+  became of its proposals. To an owned session through the owned-session
   message path (queued behind a running turn); to a foreign one through the
   hooks relay (at most 8,000 bytes). A lead that is not running keeps its
   notices for its next start, which they bring about.
@@ -1104,6 +1126,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right |
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts and cancels; what a task depends on is checked (`422 invalid_task`), and a wait ends by what it waits for, never by hand (`409 task_conflict`) |
 | `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`), `…/goals/{n}/send-back` (`POST`) | any authenticated caller, as the tasks: a phone sets, edits, approves (`status: active`), sends back, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found`, a send-back with no plan waiting `409 goal_conflict` |
+| `…/decisions` (`GET`, `?goal=`, `?task=`) | any authenticated caller: the rulings on the board; a ruling is given with `PATCH` on its task or goal (`422 invalid_task`, `invalid_goal` when a part is missing) |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
 | `GET /api/teams/events` | any authenticated caller |

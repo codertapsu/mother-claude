@@ -5136,3 +5136,149 @@ async fn a_worker_says_what_it_needs_and_the_user_answers_what_only_they_can() {
     })
     .await;
 }
+
+fn ruling(decided: &str, why: &str, cost: &str) -> Value {
+    json!({ "decided": decided, "why": why, "costIfWrong": cost })
+}
+
+/// The lead and the user record what they decided rather than let the work
+/// stall: on a task (its holder hears it) or a goal (the lead hears the
+/// user's). The board keeps them; the goal's read and `GET …/decisions`
+/// give them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lead_and_the_user_record_rulings_the_board_keeps() {
+    let f = boot().await;
+    let (team_id, lead) = delivery_team(&f).await;
+    let (t1, fe) = task_for(&f, &team_id, &lead, "frontend", "Login form").await;
+
+    // ── the lead rules on a task: its holder hears it ──
+    let out = json_of(
+        &f.tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": t1, "ruling": ruling("Email sign-in only", "No OAuth app yet",
+                                                 "A day to add one") }),
+        )
+        .await,
+    );
+    let last = out["task"]["history"].as_array().unwrap().last().cloned();
+    assert_eq!(last.unwrap()["action"], "ruling", "{out}");
+    let heard = format!(
+        "[Mother Claude · board] Task {t1}: lead (lead) ruled: «Email sign-in only (why: No \
+         OAuth app yet; if it is wrong: A day to add one)»."
+    );
+    wait_for("the frontend hears the ruling", || {
+        f.messages(&fe).contains(&heard)
+    })
+    .await;
+    // A worker says what it needs instead; a ruling is whole.
+    let out = f
+        .tool(
+            Some(&fe),
+            "task_update",
+            json!({ "id": t1, "ruling": ruling("REST", "Simpler", "None") }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains("Only the lead or the user records a ruling"),
+        "{}",
+        error_of(&out)
+    );
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/tasks/{t1}"),
+            &f.desktop(),
+            Some(json!({ "ruling": { "decided": "REST", "why": "Simpler" } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{v}");
+    assert_eq!(v["error"]["code"], "invalid_task", "{v}");
+
+    // ── the user rules on the brief's goal: the lead hears it ──
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/goals/1"),
+            &f.desktop(),
+            Some(
+                json!({ "ruling": ruling("Ship without remember-me", "Its review waits",
+                                          "Users sign in more often") }),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the lead hears the user's ruling", || {
+        f.messages(&lead).iter().any(|m| {
+            m.starts_with("[Mother Claude · board] Goal 1 (")
+                && m.contains("user (desktop) ruled: «Ship without remember-me (why: Its review")
+        })
+    })
+    .await;
+    // The lead's on the goal; never on a goal it is only setting.
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "ruling": ruling("Plain CSS", "No design system yet", "A restyle") }),
+        )
+        .await,
+    );
+    let out = f
+        .tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "title": "Sign up", "ruling": ruling("x", "y", "z") }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains("set the goal first"),
+        "{}",
+        error_of(&out)
+    );
+
+    // ── the board keeps them, oldest first ──
+    let decisions = |query: String| {
+        let f = &f;
+        let team_id = team_id.clone();
+        async move {
+            let (s, v) = f
+                .call(
+                    "GET",
+                    &format!("/teams/{team_id}/decisions{query}"),
+                    &f.phone(),
+                    None,
+                )
+                .await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            v["decisions"].as_array().cloned().unwrap()
+        }
+    };
+    let all = decisions(String::new()).await;
+    let decided: Vec<&str> = all.iter().map(|d| d["decided"].as_str().unwrap()).collect();
+    assert_eq!(
+        decided,
+        [
+            "Email sign-in only",
+            "Ship without remember-me",
+            "Plain CSS"
+        ]
+    );
+    assert_eq!(all[0]["task"], t1);
+    assert_eq!(all[0]["by"], "lead (lead)");
+    assert_eq!(all[0]["costIfWrong"], "A day to add one");
+    assert_eq!(all[1]["goal"], 1);
+    assert_eq!(all[1]["by"], "user (desktop)");
+    assert!(all[1].get("task").is_none(), "{}", all[1]);
+    assert_eq!(decisions(format!("?task={t1}")).await.len(), 1);
+    let on_goal = decisions("?goal=1".into()).await;
+    let in_goal = usize::from(all[0]["goal"] == 1);
+    assert_eq!(on_goal.len(), 2 + in_goal, "{on_goal:?}");
+    // The lead reads the goal's with it.
+    let out = json_of(&f.tool(Some(&lead), "team_goal", json!({ "id": 1 })).await);
+    assert_eq!(
+        out["rulings"].as_array().unwrap().len(),
+        2 + in_goal,
+        "{out}"
+    );
+}

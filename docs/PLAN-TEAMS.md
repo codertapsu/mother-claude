@@ -864,7 +864,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 5a. `test(owned): wait for the earlier run's process before taking it over` (an extra commit: *Changes to this plan*)
 - [x] 6. `feat(teams): several roles of one kind`
 - [x] 7. `feat(teams): concerns, evidence and needs in results`
-- [ ] 8. `feat(teams): recorded rulings`
+- [x] 8. `feat(teams): recorded rulings`
 - [ ] 9. `fix(scheduler): count each round once and climb the ladder`
 - [ ] 10. `fix(teams): a session taking a role gets a charter that fits the relay`
 - [ ] 11. `feat(teams): charters as recipes, packets with the goal and what a task builds on`
@@ -993,3 +993,7 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-09 | M2 commit 7: `teamBoard2` is named on Computers when another computer lacks it ("report what a team's task needs, with concerns and evidence", English and Vietnamese) in this commit, not with the screens. | As for `teamMessages` in M1 commit 7: without its words the page would show the raw id. |
 | 2026-12-09 | M2 commit 7: concerns given with `done` make it `doneWithConcerns`, `doneWithConcerns` without concerns is refused, and the lead's own `task_done` with concerns is done. | The lead is the reviewer: its concerns going to review would be a review of itself. |
 | 2026-12-09 | An extra commit after M2 commit 7, `test(teams): wait for a role to sit idle before it takes its task back`. | Commit 6's kinds test ticked once after a send-back and asserted the hand-back at once; the loop hands a task only to a session that sits idle, and under the full suite's load the role's turn still ran (once, in commit 8's checks). |
+| 2026-12-09 | M2 commit 8: a goal's rulings are listed with its report (`team_goal {id}` gives the lead its goal's; `GET …/decisions?goal=` the goal sheet), never written into the report the lead wrote. | A goal closed again would list them twice in its report, and what the lead wrote stays its own. |
+| 2026-12-09 | M2 commit 8: a ruling needs all three parts, is the lead's or the user's (a worker is pointed to what it needs instead), is refused on a goal being set, and the task's or the goal's history keeps it whole (`ruling`) besides the board's list. | A ruling without its why or its cost does not do what it is for; the notices quote the history, which a build from before keeps too. |
+| 2026-12-09 | M2 commit 8: the session that holds a task hears a ruling on it, the lead the user's; no push. `GET …/decisions` takes `goal` and `task`; a goal's rulings include those given on its tasks then. | A ruling is a record, not a question for anybody. |
+| 2026-12-09 | M2 commit 8: the lead's charter names `ruling` now (revision 4, still unreleased, grows: the lead is never on another computer), not with commit 11's recipes. | An argument no charter names goes unused; commit 11's recipe builds on it. |

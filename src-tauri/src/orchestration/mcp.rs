@@ -24,8 +24,8 @@ use serde_json::{json, Value};
 
 use super::board::{
     tasks_named, Actor, BoardError, Evidence, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus,
-    Outcome, RemoteWork, Task, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind,
-    MAX_CONCERNS, MAX_EVIDENCE, NEEDS,
+    Outcome, RemoteWork, Ruling, Task, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait,
+    WaitKind, MAX_CONCERNS, MAX_EVIDENCE, NEEDS,
 };
 use super::teams::{Binding, Team};
 use super::templates::{RoleDef, TASK_CLASSES};
@@ -676,6 +676,7 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         status: Option<GoalStatus>,
         plan_ref: Option<String>,
         report: Option<String>,
+        ruling: Option<Ruling>,
     }
     let id = match args.get("id") {
         None | Some(Value::Null) => None,
@@ -696,6 +697,12 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         if a.report.is_some() {
             return Err(ToolError::invalid(
                 "A new goal has no report yet: give it when you close the goal (status done).",
+            ));
+        }
+        if a.ruling.is_some() {
+            return Err(ToolError::invalid(
+                "A ruling is given on a goal that is set: set the goal first, then give the \
+                 ruling with its id.",
             ));
         }
         let draft = GoalDraft {
@@ -732,21 +739,31 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         status: a.status,
         plan_ref: a.plan_ref,
         report: a.report,
+        ruling: a.ruling,
     };
     if patch == GoalPatch::default() {
-        // Only an id: the goal and its tasks.
-        let (goal, tasks) = state.teams.boards.read(&project, |b| {
+        // Only an id: the goal, its tasks and its rulings.
+        let (goal, tasks, rulings) = state.teams.boards.read(&project, |b| {
             let tasks: Vec<_> = b
                 .tasks
                 .iter()
                 .filter(|t| t.goal_id == Some(id))
                 .map(|t| t.row())
                 .collect();
-            (b.goal(id).cloned(), tasks)
+            let rulings: Vec<_> = b
+                .decisions_for(Some(id), None)
+                .into_iter()
+                .cloned()
+                .collect();
+            (b.goal(id).cloned(), tasks, rulings)
         });
         let goal = goal.ok_or_else(|| board_error(BoardError::NoGoal(id)))?;
         heard(id);
-        return Ok(ToolOutput::json(json!({ "goal": goal, "tasks": tasks })));
+        let mut out = json!({ "goal": goal, "tasks": tasks });
+        if !rulings.is_empty() {
+            out["rulings"] = json!(rulings);
+        }
+        return Ok(ToolOutput::json(out));
     }
     let asked_active = patch.status == Some(GoalStatus::Active);
     let rule = super::delegation::plan_rule(state, &m.team, asked_active).await;
@@ -1113,6 +1130,21 @@ fn id_property() -> Value {
     json!({ "type": ["integer", "string"], "description": "The task's number (task_list shows it)." })
 }
 
+/// A ruling, as `task_update` and `team_goal` take it.
+fn ruling_property() -> Value {
+    json!({
+        "type": "object",
+        "description": "Lead: what you decided rather than let the work stall, recorded on the board for your user (a goal's rulings are listed with its report).",
+        "properties": {
+            "decided": { "type": "string", "description": "What you decided." },
+            "why": { "type": "string", "description": "Why: what you weighed." },
+            "costIfWrong": { "type": "string", "description": "What it costs if it is wrong, and how it would be undone." }
+        },
+        "required": ["decided", "why", "costIfWrong"],
+        "additionalProperties": false
+    })
+}
+
 /// The team tools, in the order `tools/list` shows them.
 pub fn definitions() -> Vec<ToolDef> {
     let classes = json!(TASK_CLASSES);
@@ -1220,10 +1252,10 @@ pub fn definitions() -> Vec<ToolDef> {
                 at once for access; an empty blocked clears it), or give it back (status todo). \
                 The lead also answers what a task needs (blocked: \"\" with a note) or passes \
                 the question on to your user when only they can answer it (askUser: true), \
-                reprioritises (priority), reassigns (role; or kind, for any role of that kind), \
-                edits the packet (title, \
-                goal, acceptance, files, constraints, class), moves it to another goal (goalId; \
-                0 for none), changes what it builds on (dependsOn: the whole list, [] for \
+                records what it decided rather than let the work stall (ruling: decided, why, \
+                costIfWrong), reprioritises (priority), reassigns (role; or kind, for any role \
+                of that kind), edits the packet (title, goal, acceptance, files, constraints, \
+                class), moves it to another goal (goalId; 0 for none), changes what it builds on (dependsOn: the whole list, [] for \
                 nothing), accepts a worker's proposal (blocked: \"\", after changing what it \
                 needs) or declines it (status cancelled, with a note saying why), accepts a task \
                 in review (status done: the tasks that depend on it may start then), sends one \
@@ -1251,7 +1283,8 @@ pub fn definitions() -> Vec<ToolDef> {
                     "goalId": { "type": "integer", "minimum": 0, "description": "The goal it is for (0: none)." },
                     "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "What it builds on, the whole list ([] for nothing): it starts once each is done." },
                     "need": { "type": "string", "enum": NEEDS, "description": "With blocked: what you need to go on — context (something you do not know), a decision (a choice that is not yours to make) or access (to a system, an account or a secret, which only your user gives)." },
-                    "askUser": { "type": "boolean", "description": "The lead: pass the task's question on to your user, who answers it on the board." }
+                    "askUser": { "type": "boolean", "description": "The lead: pass the task's question on to your user, who answers it on the board." },
+                    "ruling": ruling_property()
                 },
                 "required": ["id"],
                 "additionalProperties": false
@@ -1331,13 +1364,14 @@ pub fn definitions() -> Vec<ToolDef> {
             description: "Lead only. The goals the board's work is for (the user's brief for \
                 the team is one). Without id, set a new goal: title, brief (what it is for and \
                 what done looks like), planRef (where its plan is written in the repository). \
-                With only id, read a goal and its tasks. With id and what changes, change it: \
-                status active once its task packets are written (each names it with goalId; \
+                With only id, read a goal, its tasks and its rulings. With id and what \
+                changes, change it: status active once its task packets are written (each names it with goalId; \
                 its tasks wait until then, and when your user approves the team's plans this \
                 asks them: they approve it or send it back), done once its tasks are done \
                 (report: what came of it, required), cancelled when it is dropped (its open \
-                tasks are cancelled with it), planning to rework its plan. team_status lists \
-                the goals."
+                tasks are cancelled with it), planning to rework its plan; ruling records what \
+                you decided about it (decided, why, costIfWrong). team_status lists the \
+                goals."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -1347,7 +1381,8 @@ pub fn definitions() -> Vec<ToolDef> {
                     "brief": { "type": "string", "description": "What it is for, and what done looks like." },
                     "status": { "type": "string", "enum": ["planning", "active", "done", "cancelled"] },
                     "planRef": { "type": "string", "description": "Where its plan is written: a path in the repository." },
-                    "report": { "type": "string", "description": "What came of it: a goal is closed as done with one." }
+                    "report": { "type": "string", "description": "What came of it: a goal is closed as done with one." },
+                    "ruling": ruling_property()
                 },
                 "additionalProperties": false
             }),
@@ -1545,6 +1580,31 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("2,000 characters"));
+    }
+
+    #[test]
+    fn the_lead_records_a_ruling_on_a_task_or_a_goal() {
+        let defs = definitions();
+        for name in ["task_update", "team_goal"] {
+            let d = defs.iter().find(|d| d.name == name).unwrap();
+            let r = &d.input_schema["properties"]["ruling"];
+            assert_eq!(r["type"], "object", "{name}");
+            assert_eq!(
+                r["required"],
+                json!(["decided", "why", "costIfWrong"]),
+                "{name}"
+            );
+            assert!(d.description.contains("ruling"), "{name}: say when");
+        }
+        let patch: TaskPatch = serde_json::from_value(
+            json!({ "ruling": { "decided": "REST", "why": "Fewer parts", "costIfWrong": "A day" } }),
+        )
+        .unwrap();
+        let r = patch.ruling.unwrap();
+        assert_eq!(
+            (r.decided.as_str(), r.why.as_str(), r.cost_if_wrong.as_str()),
+            ("REST", "Fewer parts", "A day")
+        );
     }
 
     #[test]

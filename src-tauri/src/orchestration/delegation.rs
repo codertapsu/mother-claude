@@ -523,11 +523,41 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             ));
         }
     }
+    // A ruling: the lead hears the user's, the holder anybody's.
+    if let Some(line) = ruling_of(change.is(ChangeKind::Ruled), &t.history) {
+        let said = format!("{who} ruled: «{line}».");
+        if by_user {
+            to_lead = Some(match to_lead.take() {
+                Some(n) => format!("{n} {said}"),
+                None => format!("{head}: {said}"),
+            });
+        }
+        if change.held_by.is_some() && !by_worker {
+            to_holder = Some(match to_holder.take() {
+                Some(n) => format!("{n} {said}"),
+                None => format!("[Mother Claude · board] Task {}: {said}", t.id),
+            });
+        }
+    }
     // The lead never hears about what it did itself.
     if by_lead {
         to_lead = None;
     }
     (to_lead, to_holder)
+}
+
+/// The ruling a change recorded, as its history's last `ruling` line says
+/// it (quoted for a notice).
+fn ruling_of(ruled: bool, history: &[super::board::HistoryEntry]) -> Option<String> {
+    if !ruled {
+        return None;
+    }
+    history
+        .iter()
+        .rev()
+        .find(|h| h.action == "ruling")
+        .and_then(|h| h.detail.as_deref())
+        .map(quote)
 }
 
 /// What the role that proposed a task hears when the lead or the user
@@ -835,11 +865,19 @@ pub fn goal_notice(change: &GoalChange) -> Option<String> {
         (false, false) => None,
     };
     let read = format!("team_goal {{\"id\": {}}} reads it", g.id);
-    match (status, changed) {
+    let text = match (status, changed) {
         (Some(s), None) => Some(format!("{head} {s}.")),
         (Some(s), Some(c)) => Some(format!("{head} {s}, who changed {c} too: {read}.")),
         (None, Some(c)) => Some(format!("{head}: {who} changed {c}; {read}.")),
         (None, None) => None,
+    };
+    match (
+        text,
+        ruling_of(change.is(GoalChangeKind::Ruled), &g.history),
+    ) {
+        (Some(t), Some(r)) => Some(format!("{t} {who} ruled: «{r}».")),
+        (None, Some(r)) => Some(format!("{head}: {who} ruled: «{r}».")),
+        (t, None) => t,
     }
 }
 
@@ -2055,6 +2093,109 @@ mod tests {
                  it back with status \"todo\" and a note."
             )
         );
+    }
+
+    #[test]
+    fn a_ruling_reaches_the_lead_and_the_session_that_holds_its_task() {
+        use crate::orchestration::board::{GoalDraft, GoalPatch, Ruling};
+        let rule = PlanRule::default();
+        let user = Actor::User("phone".into());
+        let mut b = Board::new("/w/app");
+        b.create(
+            TaskDraft {
+                title: "Login".into(),
+                role: Some("frontend".into()),
+                ..Default::default()
+            },
+            &lead(),
+            &roles(),
+            1,
+        )
+        .unwrap();
+        b.assign(1, "s-fe", &role_ref("frontend"), 2).unwrap();
+        let ruling = |decided: &str| Ruling {
+            decided: decided.into(),
+            why: "Fewer moving parts".into(),
+            cost_if_wrong: "A day".into(),
+        };
+        // The lead's: the session that holds the task hears it.
+        let c = b
+            .update(
+                1,
+                TaskPatch {
+                    ruling: Some(ruling("REST")),
+                    ..Default::default()
+                },
+                &lead(),
+                &roles(),
+                3,
+            )
+            .unwrap();
+        assert_eq!(
+            notices(&c),
+            (
+                None,
+                Some(
+                    "[Mother Claude · board] Task 1: lead (lead) ruled: «REST (why: Fewer moving \
+                     parts; if it is wrong: A day)»."
+                        .to_string()
+                )
+            )
+        );
+        // The user's, with a note: the lead hears the ruling, the holder
+        // both.
+        let c = b
+            .update(
+                1,
+                TaskPatch {
+                    note: Some("Keep it small".into()),
+                    ruling: Some(ruling("No GraphQL")),
+                    ..Default::default()
+                },
+                &user,
+                &roles(),
+                4,
+            )
+            .unwrap();
+        let (lead_note, holder) = notices(&c);
+        assert_eq!(
+            lead_note.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend): user (phone) ruled: «No GraphQL (why: \
+                 Fewer moving parts; if it is wrong: A day)»."
+            )
+        );
+        assert_eq!(
+            holder.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1: user (phone) says: «Keep it small». user (phone) \
+                 ruled: «No GraphQL (why: Fewer moving parts; if it is wrong: A day)»."
+            )
+        );
+        // On a goal: the lead hears the user's, and nobody its own.
+        let draft = GoalDraft {
+            title: "Login".into(),
+            ..Default::default()
+        };
+        b.create_goal(draft, &user, &rule, 5).unwrap();
+        let on_goal = |decided: &str| GoalPatch {
+            ruling: Some(ruling(decided)),
+            ..Default::default()
+        };
+        let c = b
+            .update_goal(1, on_goal("Email only"), &user, &rule, 6)
+            .unwrap();
+        assert_eq!(
+            goal_notice(&c).as_deref(),
+            Some(
+                "[Mother Claude · board] Goal 1 (Login): user (phone) ruled: «Email only (why: \
+                 Fewer moving parts; if it is wrong: A day)»."
+            )
+        );
+        let c = b
+            .update_goal(1, on_goal("Later"), &lead(), &rule, 7)
+            .unwrap();
+        assert_eq!(goal_notice(&c), None);
     }
 
     #[test]

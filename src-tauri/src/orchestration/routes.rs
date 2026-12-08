@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -22,7 +22,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::board::{
-    Actor, BoardError, Goal, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus, TaskDraft, TaskPatch,
+    Actor, BoardError, Decision, Goal, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus, TaskDraft,
+    TaskPatch,
 };
 use super::teams::{self, RoleOverride, Starter, Team, TeamFolder};
 use super::templates::{self, Template, TemplateError};
@@ -102,6 +103,7 @@ pub fn router() -> axum::Router<AppState> {
                 .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
         )
         .route("/teams/{id}/goals/{goal}/send-back", post(send_back_goal))
+        .route("/teams/{id}/decisions", get(list_decisions))
         .route(
             "/teams/{id}/messages",
             get(list_messages).post(post_message),
@@ -1575,6 +1577,32 @@ pub async fn patch_goal(
     super::delegation::on_goal_change(&state, &id, change).await;
     super::delegation::on_changes(&state, &id, settled).await;
     Ok(Json(out))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct DecisionsQuery {
+    pub goal: Option<u64>,
+    pub task: Option<u64>,
+}
+
+/// `GET /api/teams/{id}/decisions?goal=&task=` → `{decisions: [Decision]}`:
+/// the rulings recorded on the team's board, oldest first — those on a goal
+/// (given on it, or on a task of it then) or on a task, when named.
+pub async fn list_decisions(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<DecisionsQuery>,
+) -> ApiResult<Json<Value>> {
+    let team = team_of(&state, &id)?;
+    let decisions: Vec<Decision> = state.teams.boards.read(&team.project, |b| {
+        b.decisions_for(q.goal, q.task)
+            .into_iter()
+            .cloned()
+            .collect()
+    });
+    Ok(Json(json!({ "decisions": decisions })))
 }
 
 #[derive(Debug, Default, Deserialize)]

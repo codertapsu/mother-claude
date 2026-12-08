@@ -23,7 +23,8 @@ use crate::machines::work::roles::lead::Place;
 /// roles write to each other with `team_send`; 3 (v0.19.0): the lead sets
 /// the board's goals with `team_goal`, and workers propose tasks; 4
 /// (v0.19.0): a worker says what it needs and finishes with concerns and
-/// evidence, and the lead passes a question on to the user.
+/// evidence, and the lead passes a question on to the user and records its
+/// rulings.
 pub const CHARTER_REV: u32 = 4;
 
 /// The revision a charter built for `place` carries whole: what a role's
@@ -90,8 +91,9 @@ const UPDATES: &[Update] = &[
 /// Revision 4: a worker says what it needs when it cannot go on (access
 /// goes to the user at once) and finishes with evidence, and with concerns
 /// when it has any; the lead passes a question only the user can answer
-/// on to them. A role on a computer whose tools do not take these hears of
-/// them once that computer does.
+/// on to them, and records what it decides as a ruling. A role on a
+/// computer whose tools do not take these hears of them once that computer
+/// does.
 fn results_note(_team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<String> {
     if role.lead {
         return Some(
@@ -99,7 +101,9 @@ fn results_note(_team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<S
              or access): answer it as before, or pass the question on to your user with \
              task_update {\"id\": N, \"askUser\": true} when only they can answer it — a need \
              for access goes to your user at once. A task finished with concerns comes to your \
-             review with them, and task_get shows the evidence a worker gives."
+             review with them, and task_get shows the evidence a worker gives. Record what you \
+             decide rather than let the work stall as a ruling (ruling on task_update or \
+             team_goal: decided, why, costIfWrong): your user sees each one."
                 .to_string(),
         );
     }
@@ -717,6 +721,10 @@ impl Charter<'_> {
              on to your user with task_update {{\"id\": N, \"askUser\": true}} when only they \
              can answer it; a need for access goes to your user at once. Their answer reaches \
              the worker, and you hear it.\n\
+             - Rule rather than stall: when a choice is yours and waiting would hold the work \
+             up, decide it and record the ruling with task_update or team_goal (ruling: \
+             {{\"decided\": …, \"why\": …, \"costIfWrong\": …}}). Your user sees every ruling, \
+             and a goal's are listed with its report.\n\
              - Workers propose follow-up work as tasks that wait for you: accept one with \
              task_update {{\"id\": N, \"blocked\": \"\"}}, changing first what it needs, or \
              decline it with status cancelled and a note saying why.\n\
