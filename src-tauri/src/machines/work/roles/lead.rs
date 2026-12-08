@@ -581,7 +581,15 @@ pub async fn start(
     };
     // Its first message, with what waited for it in the team's thread
     // (taken only now: a code transfer before this can take a while).
-    let opening = launcher::opening(state, team, role, task, resume.is_some(), Some(&place));
+    let opening = launcher::opening(
+        state,
+        team,
+        role,
+        &session,
+        task,
+        resume.is_some(),
+        Some(&place),
+    );
     let mut ask = json!({
         "sessionId": session,
         "resume": resume,

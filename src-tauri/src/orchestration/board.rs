@@ -191,8 +191,9 @@ pub struct HistoryEntry {
     pub by: String,
     /// `created`, `claimed`, `status`, `priority`, `role`, `edited`,
     /// `goal`, `depends`, `blocked`, `unblocked`, `waits`, `ready`,
-    /// `escalated`, `model`, `assigned`, `branch` (the work of a role on
-    /// another computer arrived), `proposed`, `accepted`.
+    /// `escalated`, `model`, `assigned`, `taken over` (a role's new session
+    /// holds it), `released`, `branch` (the work of a role on another
+    /// computer arrived), `proposed`, `accepted`.
     pub action: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -1486,6 +1487,26 @@ impl Board {
             before,
             held_by: None,
         })
+    }
+
+    /// A role's new session takes over the task its last one held (a fork,
+    /// a new conversation, a session on another computer) — only while that
+    /// one still holds it: compare and swap. A copy read before the task
+    /// went to another role or session, back to the board or to its end
+    /// takes nothing back.
+    pub fn rehold(&mut self, id: u64, from: &str, to: &str, now: i64) -> Result<(), BoardError> {
+        let task = self.get_mut(id)?;
+        if !task.status.held() || task.claimed_by.as_deref() != Some(from) {
+            return Err(BoardError::Conflict(format!(
+                "Task {id} is no longer held by session {}.",
+                short_id(from)
+            )));
+        }
+        if from != to {
+            task.claimed_by = Some(to.to_string());
+            task.log(now, SYSTEM, "taken over", Some(short_id(to)));
+        }
+        Ok(())
     }
 
     /// Record the model a task was handed over with.
@@ -2902,6 +2923,71 @@ mod tests {
         assert_eq!(released.len(), 1);
         assert_eq!(b.get(2).unwrap().status, TaskStatus::Todo);
         assert!(b.held_by("w1").is_none());
+    }
+
+    #[test]
+    fn a_new_session_takes_over_only_a_task_its_last_one_still_holds() {
+        let mut b = Board::new("/p");
+        b.create(draft("A", "frontend"), &lead(), &roles(), 1)
+            .unwrap();
+        b.assign(1, "w1", 2).unwrap();
+        // The role's new session (a fork, a new conversation) holds it now…
+        b.rehold(1, "w1", "w2", 3).unwrap();
+        let t = b.get(1).unwrap();
+        assert_eq!(
+            (t.status, t.claimed_by.as_deref()),
+            (TaskStatus::Claimed, Some("w2"))
+        );
+        let last = t.history.last().unwrap();
+        assert_eq!(
+            (last.action.as_str(), last.detail.as_deref()),
+            ("taken over", Some("w2"))
+        );
+        // …and a copy that still names the one before takes nothing.
+        assert_eq!(b.rehold(1, "w1", "w3", 4).unwrap_err().code(), "conflict");
+        assert_eq!(b.get(1).unwrap().claimed_by.as_deref(), Some("w2"));
+        // Given to another role meanwhile, then to its session: never taken
+        // back.
+        b.update(
+            1,
+            TaskPatch {
+                role: Some("backend".into()),
+                ..Default::default()
+            },
+            &lead(),
+            &roles(),
+            5,
+        )
+        .unwrap();
+        assert_eq!(b.rehold(1, "w2", "w4", 6).unwrap_err().code(), "conflict");
+        assert_eq!(b.get(1).unwrap().status, TaskStatus::Todo);
+        b.assign(1, "wb", 7).unwrap();
+        assert_eq!(b.rehold(1, "w2", "w4", 8).unwrap_err().code(), "conflict");
+        assert_eq!(b.get(1).unwrap().claimed_by.as_deref(), Some("wb"));
+        // Back on the board, or ended: neither.
+        b.release("wb", "its session ended", 9);
+        assert_eq!(b.rehold(1, "wb", "w5", 10).unwrap_err().code(), "conflict");
+        b.assign(1, "wb", 11).unwrap();
+        b.update(
+            1,
+            TaskPatch {
+                status: Some(TaskStatus::Cancelled),
+                ..Default::default()
+            },
+            &lead(),
+            &roles(),
+            12,
+        )
+        .unwrap();
+        assert_eq!(b.rehold(1, "wb", "w5", 13).unwrap_err().code(), "conflict");
+        // The session that holds it goes on with it: nothing to record.
+        b.create(draft("B", "frontend"), &lead(), &roles(), 14)
+            .unwrap();
+        b.assign(2, "w6", 15).unwrap();
+        let before = b.get(2).unwrap().history.len();
+        b.rehold(2, "w6", "w6", 16).unwrap();
+        assert_eq!(b.get(2).unwrap().history.len(), before);
+        assert_eq!(b.rehold(9, "w6", "w7", 17).unwrap_err().code(), "not_found");
     }
 
     #[test]

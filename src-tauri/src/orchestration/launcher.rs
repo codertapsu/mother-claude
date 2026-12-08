@@ -891,7 +891,7 @@ pub(super) async fn launch(
         text: prompt,
         carried,
         goals_told,
-    } = opening(state, team, role, task, resume.is_some(), None);
+    } = opening(state, team, role, &id, task, resume.is_some(), None);
     let budget = session_budget(state, team, role);
     let mut opts = role_options(
         team,
@@ -990,7 +990,10 @@ pub(super) async fn launch(
 /// The task a role session starts for, claimed for session `id` before it
 /// starts (so its first `task_get` sees it): a todo task assigned to it
 /// (`Some`: the change, for the notices), or one its previous session held
-/// moved to it (a fork, a new session on another computer).
+/// moved to it (a fork, a new session on another computer) while that one
+/// still holds it. `task` is a copy read before the start: what changed
+/// since (the task given to another role or session, back on the board or
+/// ended) leaves it where it is, and the session starts without it.
 pub(crate) fn claim_for(
     state: &AppState,
     team: &Team,
@@ -1015,18 +1018,21 @@ pub(crate) fn claim_for(
                 .ok()
         }
         Some(t) if t.status.held() && t.claimed_by.as_deref() != Some(id) => {
-            // Held by its previous session: the new one holds it.
+            // Held by its previous session: the new one holds it, unless
+            // that one no longer does.
             let tid = t.id;
-            state
+            let from = t.claimed_by.clone().unwrap_or_default();
+            if let Err(e) = state
                 .teams
                 .boards
-                .mutate(&team.project, |b| {
-                    if let Some(task) = b.tasks.iter_mut().find(|x| x.id == tid) {
-                        task.claimed_by = Some(id.to_string());
-                    }
-                    Ok::<_, super::board::BoardError>(())
-                })
-                .ok();
+                .mutate(&team.project, |b| b.rehold(tid, &from, id, now))
+            {
+                tracing::info!(
+                    task = tid,
+                    error = %e,
+                    "a role's new session did not take its task over"
+                );
+            }
             None
         }
         _ => None,
@@ -1048,8 +1054,9 @@ pub(crate) struct Opening<'a> {
 
 /// A role session's first message: the goals the lead has not heard of
 /// and the notices that waited for it, or the packet of the task it starts
-/// for — "you were working on this" when it resumes a task it held — then
-/// the messages of the team's thread that waited for it. A resumed
+/// for once `session` holds it (a claim that failed gives it none) — "you
+/// were working on this" when its conversation goes on with a task it held
+/// — then the messages of the team's thread that waited for it. A resumed
 /// conversation keeps the charter it started with: what changed in how the
 /// team works since then comes first, once
 /// ([`super::charter::update_for`]). `place`: where it runs, when that is
@@ -1058,6 +1065,7 @@ pub(crate) fn opening<'a>(
     state: &'a AppState,
     team: &Team,
     role: &RoleDef,
+    session: &str,
     task: Option<&Task>,
     resumed: bool,
     place: Option<&crate::machines::work::roles::lead::Place>,
@@ -1074,8 +1082,10 @@ pub(crate) fn opening<'a>(
         Some((text, told)) => (text, Some(told)),
         None => (None, None),
     };
-    let body =
-        Some(opening_body(state, team, role, task, resumed, goals)).filter(|b| !b.is_empty());
+    let body = Some(opening_body(
+        state, team, role, session, task, resumed, goals,
+    ))
+    .filter(|b| !b.is_empty());
     let (messages, carried) = super::delegation::waiting_for_opening(state, team, role);
     let text = update
         .into_iter()
@@ -1122,32 +1132,37 @@ fn opening_body(
     state: &AppState,
     team: &Team,
     role: &RoleDef,
+    session: &str,
     task: Option<&Task>,
     resumed: bool,
     goals: Option<String>,
 ) -> String {
-    let current = task.and_then(|t| {
-        state
-            .teams
-            .boards
-            .read(&team.project, |b| b.get(t.id).cloned())
-    });
     if role.lead {
         let notices = state.teams.runtime(&team.id, &role.id).pending_notices;
-        lead_opening(goals, &notices).unwrap_or_default()
-    } else if resumed && current.as_ref().is_some_and(|t| t.status.held()) {
-        // Woken to go on with the task it held.
-        current
-            .as_ref()
-            .map(|t| {
-                format!(
-                    "[Mother Claude · resumed] You were working on this.\n\n{}",
-                    packet(t)
-                )
-            })
-            .unwrap_or_default()
+        return lead_opening(goals, &notices).unwrap_or_default();
+    }
+    // The task as the board has it now, when this session holds it: `task`
+    // was read before the start, and the claim fails when the task went to
+    // another role or session, back on the board or to its end meanwhile.
+    let current = task.and_then(|t| {
+        state.teams.boards.read(&team.project, |b| {
+            b.get(t.id)
+                .filter(|x| x.status.held() && x.claimed_by.as_deref() == Some(session))
+                .cloned()
+        })
+    });
+    let Some(current) = current else {
+        return String::new();
+    };
+    if resumed && task.is_some_and(|t| t.status.held()) {
+        // Its conversation goes on with the task it held. One handed to it
+        // now is new to it, resumed or not.
+        format!(
+            "[Mother Claude · resumed] You were working on this.\n\n{}",
+            packet(&current)
+        )
     } else {
-        current.as_ref().map(packet).unwrap_or_default()
+        packet(&current)
     }
 }
 
@@ -1739,17 +1754,145 @@ mod tests {
         // …and is not in the first message of one the desktop's word starts.
         post("From the desk.", false);
         assert!(wanted_for_messages(&st, &t, &unprompted));
-        let first = opening(&st, &t, &unprompted, None, false, None);
+        let first = opening(&st, &t, &unprompted, "s-be", None, false, None);
         assert_eq!(first.text, told("From the desk."));
         assert_eq!(first.carried.reached().len(), 1);
         let left = st.teams.threads.messages(&t.id);
         assert!(left[0].waits_for("backend") && !left[1].waits_for("backend"));
         // The same role asking for approvals gets it with its next start.
-        let first = opening(&st, &t, &asking, None, false, None);
+        let first = opening(&st, &t, &asking, "s-be", None, false, None);
         assert_eq!(first.text, told("From a phone."));
         // Not started after all: it waits again.
         drop(first);
         assert_eq!(st.teams.threads.waiting_roles(&t.id), ["backend"]);
+    }
+
+    #[test]
+    fn a_role_session_starts_with_the_task_it_really_holds() {
+        use super::super::board::{Actor, BoardError, TaskDraft, TaskPatch};
+        let st = test_state();
+        let mut t = team();
+        // Its conversation knows today's charter: nothing is said before
+        // the task.
+        t.roles.insert(
+            "frontend".into(),
+            RoleSlot {
+                charter_rev: Some(super::super::charter::CHARTER_REV),
+                ..Default::default()
+            },
+        );
+        let fe = t.role("frontend").cloned().unwrap();
+        let roles: Vec<String> = t.template.roles.iter().map(|r| r.id.clone()).collect();
+        let decision = router::Decision {
+            choice: ModelChoice::new("sonnet", None),
+            reason: "test".into(),
+        };
+        let board = |f: &mut dyn FnMut(&mut super::super::board::Board)| {
+            st.teams
+                .boards
+                .mutate(&t.project, |b| {
+                    f(b);
+                    Ok::<_, BoardError>(())
+                })
+                .unwrap()
+        };
+        let task = |id: u64| {
+            st.teams
+                .boards
+                .read(&t.project, |b| b.get(id).cloned())
+                .unwrap()
+        };
+        let write = |title: &str| {
+            let mut id = 0;
+            board(&mut |b| {
+                id = b
+                    .create(
+                        TaskDraft {
+                            title: title.into(),
+                            goal: "Do it".into(),
+                            role: Some("frontend".into()),
+                            ..Default::default()
+                        },
+                        &Actor::System,
+                        &roles,
+                        1,
+                    )
+                    .unwrap()
+                    .task
+                    .id;
+            });
+            id
+        };
+        let first = |session: &str, copy: &Task| {
+            opening(&st, &t, &fe, session, Some(copy), true, None).text
+        };
+
+        // A resumed conversation handed a new task: its packet, which it
+        // never worked on.
+        let new = write("Login form");
+        let copy = task(new);
+        assert!(claim_for(&st, &t, Some(&copy), "s-fe", &decision).is_some());
+        assert_eq!(first("s-fe", &copy), packet(&task(new)));
+
+        // Its fork goes on with the task its last session held.
+        let held = write("Logout");
+        board(&mut |b| {
+            b.assign(held, "s-fe", 2).unwrap();
+        });
+        let copy = task(held);
+        assert!(claim_for(&st, &t, Some(&copy), "s-fork", &decision).is_none());
+        assert_eq!(task(held).claimed_by.as_deref(), Some("s-fork"));
+        assert_eq!(
+            first("s-fork", &copy),
+            format!(
+                "[Mother Claude · resumed] You were working on this.\n\n{}",
+                packet(&task(held))
+            )
+        );
+
+        // Read before the lead gave it to another role, whose session took
+        // it: it stays there, and the session starts without it.
+        let moved = write("Sign-up");
+        board(&mut |b| {
+            b.assign(moved, "s-old", 3).unwrap();
+        });
+        let copy = task(moved);
+        board(&mut |b| {
+            b.update(
+                moved,
+                TaskPatch {
+                    role: Some("backend".into()),
+                    ..Default::default()
+                },
+                &Actor::User("desktop".into()),
+                &roles,
+                4,
+            )
+            .unwrap();
+            b.assign(moved, "s-be", 5).unwrap();
+        });
+        assert!(claim_for(&st, &t, Some(&copy), "s-new", &decision).is_none());
+        assert_eq!(task(moved).claimed_by.as_deref(), Some("s-be"));
+        assert_eq!(first("s-new", &copy), "");
+
+        // Read while it was to do, cancelled before the claim: nothing.
+        let gone = write("Reset link");
+        let copy = task(gone);
+        board(&mut |b| {
+            b.update(
+                gone,
+                TaskPatch {
+                    status: Some(TaskStatus::Cancelled),
+                    ..Default::default()
+                },
+                &Actor::User("desktop".into()),
+                &roles,
+                6,
+            )
+            .unwrap();
+        });
+        assert!(claim_for(&st, &t, Some(&copy), "s-new", &decision).is_none());
+        assert_eq!(first("s-new", &copy), "");
     }
 
     #[test]

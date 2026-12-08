@@ -332,8 +332,12 @@ team's: *An account per role*), exactly as for any owned launch
 or, the lead's, the goals its conversation has not heard of and its pending
 notices; then the team messages that waited for it. A stopped role resumes with `--resume <id>` in its worktree — a fork
 (`--fork-session --session-id <new>`) when another process holds the
-transcript, the existing rule — and a task its old session held moves to the
-new one. A resumed conversation keeps the charter it started with, so when
+transcript, the existing rule — and a task its old session still holds moves
+to the new one (`taken over` in its history). One that went to another role
+or session, back on the board or to its end while the role started stays
+where it is, and the session starts without it. The first message says *you
+were working on this* only for the task its conversation held; a task handed
+to it at a resume is a new packet. A resumed conversation keeps the charter it started with, so when
 how the team works changed since (the team kept which revision each role's
 conversation began with), its first message starts with a `[Mother Claude ·
 team update]` block that says what changed — once.
