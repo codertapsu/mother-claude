@@ -52,7 +52,9 @@ pub struct Rule {
     pub base: String,
     pub globs: Vec<String>,
     pub read_only: bool,
-    /// The lead's session name, for the reason.
+    /// The lead's session name, when the role has a lead to write to (the
+    /// reason then says so): `None` for the lead itself and for a role
+    /// this computer runs for another computer's team.
     pub lead_name: Option<String>,
 }
 
@@ -1064,12 +1066,14 @@ pub fn check(
 
 /// What the model reads when a call is denied.
 pub fn message(rule: &Rule, tool: &str, d: &Denial) -> String {
+    // A role with a lead on its computer writes to it; any role can say so
+    // on its task.
     let ask = match &rule.lead_name {
-        Some(lead) => format!(
-            " If the change is needed, ask the lead (SendMessage to \"{lead}\") or say so with \
+        Some(_) => {
+            " If the change is needed, ask the lead (team_send, to: \"lead\") or say so with \
              task_update."
-        ),
-        None => " If the change is needed, say so with task_update.".to_string(),
+        }
+        None => " If the change is needed, say so with task_update.",
     };
     format!(
         "Mother Claude's team guard stopped this {tool}: {}.{ask}",
@@ -1528,7 +1532,12 @@ mod tests {
         );
         let m = message(&r, "Bash", &d);
         assert!(m.starts_with("Mother Claude's team guard stopped this Bash:"));
-        assert!(m.contains("SendMessage to \"app/lead\""));
+        assert!(m.contains("ask the lead (team_send, to: \"lead\")"));
+        let alone = Rule {
+            lead_name: None,
+            ..r.clone()
+        };
+        assert!(!message(&alone, "Bash", &d).contains("team_send"));
     }
 
     #[test]

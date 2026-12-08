@@ -29,6 +29,7 @@ Everything marked **verified** was checked against Claude Code 2.1.319 on
 | Role | A template's role: charter, model, effort, permission mode, worktree, path globs, read-only, budget, autostart | inside the team (a snapshot of the template as started) |
 | Role session | The role's Claude Code session: an **owned** one Mother Claude launched, or a **foreign** live session that took the role | the usual session store; named `<project>/<role>` |
 | Board | The project's tasks: packets, claims, progress, results, history | `<app data dir>/boards/<hash of the folder>.json` (0600) |
+| Thread | What the team's roles and you wrote to each other (*Team messages*) | `<app data dir>/threads/<team id>.json` (0600); it goes away with the team |
 
 Nothing is ever written in the project or in an account's config directory
 by Mother Claude's own code: the files above are all in the app data dir.
@@ -162,7 +163,7 @@ the team's block of `SpawnOptions` and argv:
 
 | Argument | Why |
 |---|---|
-| `-n <project>/<role>` | its name: what `SendMessage` and `ListAgents` use (a `/` in a name works, verified) |
+| `-n <project>/<role>` | its name: `team_send` takes it as well as the role's id, and Claude Code's own `SendMessage` and `ListAgents` use it (a `/` in a name works, verified) |
 | `--agents <app data dir>/teams/<team>/agents.json` | the team's roles as agent definitions (0600), usable as subagents |
 | `--append-system-prompt <charter>` | the role's charter and how the team works. Not `--agent`: it **replaces** Claude Code's whole system prompt (verified) |
 | `--settings {"crossSessionInbound":"accept"}` | and nothing else: the session takes other sessions' messages unattended |
@@ -171,17 +172,21 @@ the team's block of `SpawnOptions` and argv:
 | `--max-budget-usd <n>` | only when the account pays per token (the scheduler decides, with your billing setting on Teams › Capacity): the role's `budgetUsd`, else the cap for role sessions on Teams › Capacity ($5 unless you changed or switched it off) |
 | `--fallback-model <a,b>` | the routing policy's fallbacks for the chosen model's family (by default Opus → Sonnet, Fable → Opus), tried when the model is overloaded or unavailable; never the model it runs on (Claude Code refuses that) |
 | `--disallowed-tools Edit,Write,MultiEdit,NotebookEdit` | a read-only role |
-| `--allowedTools mcp__plugin_mother-claude_mc__task_create,…` | the ten team tools by exact name, one comma-joined value (as the Agent SDK passes it): Mother Claude decides each call itself, so none raises a permission card. Never the server's name, which would allow its other tools too (the browser's) |
+| `--allowedTools mcp__plugin_mother-claude_mc__task_create,…` | the eleven team tools by exact name, one comma-joined value (as the Agent SDK passes it): Mother Claude decides each call itself, so none raises a permission card. Never the server's name, which would allow its other tools too (the browser's) |
 | `--model`, `--effort`, `--permission-mode` | from the router and the role, as for every owned session |
 | `initialize.hooks` | the guard's `PreToolUse` callback (below) |
 
 The account environment is the team's account's, exactly as for any owned
 launch (`accounts::AccountEnv`). The first message is the role's
 **assignment**: its task packet (claimed for it before the process starts),
-or the lead's brief and pending notices. A stopped role resumes with
-`--resume <id>` in its worktree — a fork (`--fork-session --session-id
-<new>`) when another process holds the transcript, the existing rule — and a
-task its old session held moves to the new one.
+or the lead's brief and pending notices; then the team messages that waited
+for it. A stopped role resumes with `--resume <id>` in its worktree — a fork
+(`--fork-session --session-id <new>`) when another process holds the
+transcript, the existing rule — and a task its old session held moves to the
+new one. A resumed conversation keeps the charter it started with, so when
+how the team works changed since (the team kept which revision each role's
+conversation began with), its first message starts with a `[Mother Claude ·
+team update]` block that says what changed — once.
 
 ## The board
 
@@ -228,17 +233,20 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 | `task_done` | the holder (or the lead) | summary, branch, changed files; outcome `failed` |
 | `team_roles`, `team_status` | everyone | who is on the team (session names), states, the queue |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
+| `team_send` | everyone (`to: "all"`: the lead) | write to another role, to the lead or to every role (*Team messages*) |
 | `session_summary` | lead, read-only | what a role's session is doing: activity, task, last prompt and message, cost |
 
 ## How delegation works
 
-* The **lead talks to its roles itself**, with Claude Code's own
-  `SendMessage` and `ListAgents`, by session name. Cross-session messages are
-  local, on by default, every provider; with `crossSessionInbound: accept` a
-  `-p` role session takes one unattended and starts a turn (verified, ~40 ms
-  from send to inbox).
-* **Workers report on the board** (`task_update`, `task_done`) and may
-  message the lead.
+* **Roles write to each other through Mother Claude** (`team_send`, *Team
+  messages* below), and you write to them in the team's thread. Claude
+  Code's own `SendMessage` and `ListAgents` stay available to them
+  (cross-session messages are local, on by default, every provider; with
+  `crossSessionInbound: accept` a `-p` role session takes one unattended and
+  starts a turn — verified, ~40 ms from send to inbox), but the charters
+  name `team_send`: it reaches a role that is not running, and you see it.
+* **Workers report on the board** (`task_update`, `task_done`) and write to
+  the lead when they have a question.
 * **Mother Claude tells the sessions what changed on the board**, in short
   messages that start with `[Mother Claude · board]`: the lead hears about a
   task ready for review, done, failed or blocked, and about the user's own
@@ -261,6 +269,56 @@ one that runs without permission prompts needs the dangerous right). It gets
 the charter and its tasks through the relay, and the guard applies to it.
 *Release role* gives the role back (its tasks return to the board).
 
+## Team messages
+
+`team_send { to, message, task? }` writes to another role of the team: `to`
+is a role's id (or its session's name), `"lead"`, or — the lead's — `"all"`
+for every other role; `task` names the task it is about. You write the same
+way from the team page (`POST /api/teams/{id}/messages {to, text, task?}`;
+`GET …/messages` is the thread). `orchestration::delegation::message` does
+both:
+
+* **The thread.** Each message is kept in the team's thread
+  (`orchestration::thread`): the last 200, at most 4,000 characters each (a
+  longer one is refused, never cut), with who wrote it, to whom, about which
+  task, and the roles it has not reached yet. Every client hears about it
+  (`{t:"teams", teamId, message}`).
+* **Delivery.** A role whose session runs gets it at once, by the paths the
+  board's notices take: an owned session's message path (taken into its
+  running turn at the next step), the hooks relay for a session that took
+  the role (in parts when it does not fit one relay). It reads `[Mother
+  Claude · message] From the Frontend role ("frontend"), about task 3:` and
+  then the text; yours reads `From your user, in the team's thread`. A
+  `[Mother Claude` inside a message is opened up (`[ Mother Claude`), so what
+  a role writes never passes for a notice, an assignment or your word.
+* **A role that is not running** gets what waited for it with its next
+  start, after its packet (at most 20 messages or 60,000 bytes in that first
+  message; the rest follow once it runs). **The lead's messages and yours
+  start a stopped role, and anybody's start the lead**; a worker's message
+  to a stopped worker waits for that role's next start, and the tool's
+  answer says so. Every start asks `capacity::admit`, as always.
+* **A paused session's messages wait with it** (a pause near a plan limit,
+  or by hand): they never end a pause, and go in when it goes on.
+* **Nobody is asked.** No approval card inside a team: being in the team is
+  the consent, as for the board's notices. `session_send` to a session
+  outside the team keeps its cards and permissions (docs/MCP.md).
+* **A role that runs without permission prompts** takes a message only from
+  a sender with the dangerous right: you from the desktop or a device you
+  granted dangerous actions; a role with the right of whoever started its
+  team. To one role that is an error; to every role that role is left out
+  and named (`skipped`, the tool's `notSent`). The thread remembers that a
+  message's sender had no such right, so it holds later too: such a message
+  waits while the role's session runs without prompts, and one already
+  queued behind a turn is taken back when the session's mode is switched
+  (as a phone's queued message is; the session's page says so).
+* **Limits.** A role sends at most 30 messages in ten minutes (the tool
+  then says when the next may go); you are not counted.
+* **The audit** line (`team.message`) keeps the team, who wrote to whom,
+  the task and the text's SHA-256, never the text.
+
+A role on another computer is not reached by `team_send` yet (it reports
+on the board, as before): see [PLAN-TEAMS.md](PLAN-TEAMS.md).
+
 ## The guard
 
 For a role session, an `Edit`, `Write`, `MultiEdit` or `NotebookEdit` whose
@@ -269,7 +327,7 @@ target is outside the role's path globs is **denied**, and so is a `Bash` or
 reason told to the model ("Mother Claude's team guard stopped this Write: the
 Frontend role may change only src/app/** (relative to …), and
 src-tauri/main.rs is outside them. If the change is needed, ask the lead
-(SendMessage to "shop/lead") or say so with task_update."). A read-only role
+(team_send, to: "lead") or say so with task_update."). A read-only role
 writes nothing. Each denial is audited (`team.guard.deny`: session, team,
 role, tool, target path — never the content or the command) and told to the
 desktop; the team page counts them.
@@ -445,6 +503,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; starting or resuming a team with a role without permission prompts needs the dangerous right |
 | `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts needs the dangerous right |
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts and cancels |
+| `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right (`403 dangerous_blocked`; to every role it is left out) |
 | `GET /api/teams/events` | any authenticated caller |
 
 Every change is audited (`team.*`) and a device's is told to the desktop.
@@ -463,9 +522,10 @@ Every change is audited (`team.*`) and a device's is told to the desktop.
   that pay per token; on a plan the budget shows as *not applied*.
 * Foreign sessions cannot be started, stopped or resumed by a team; a dead
   one's role is taken over by an owned session when work arrives.
-* A role on another computer cannot `SendMessage` the lead or be messaged
-  by it (cross-session messages stay on one computer): the board — notes,
-  *blocked*, the notices — is how they talk. While the lead's computer
+* A role on another computer is reached neither by `team_send` (yet) nor
+  by `SendMessage` (cross-session messages stay on one computer), and does
+  not reach the lead with them: the board — notes, *blocked*, the notices —
+  is how they talk. While the lead's computer
   cannot be reached, its tools answer so and its work stays in its
   worktree. A role started there under a new binding (removed there, or on
   another computer) brings its work back as new commits that cannot move

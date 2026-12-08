@@ -476,7 +476,7 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     );
     let allowed = flag(&argv, "--allowedTools").unwrap();
     assert!(allowed.starts_with("mcp__plugin_mother-claude_mc__task_create,"));
-    assert_eq!(allowed.split(',').count(), 10);
+    assert_eq!(allowed.split(',').count(), 11);
     assert_eq!(
         flag(&argv, "--permission-mode").as_deref(),
         Some("acceptEdits")

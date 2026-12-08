@@ -15,8 +15,8 @@
 //! side never launches or stops a session itself.
 
 // The teams side (docs/TEAMS.md): workflow templates, the task board,
-// teams and their role sessions, the ownership guard, delegation, the MCP
-// tools, the routes and the WebSocket frame.
+// teams and their role sessions, the ownership guard, delegation, the
+// team's thread, the MCP tools, the routes and the WebSocket frame.
 pub mod board;
 pub mod charter;
 pub mod delegation;
@@ -27,6 +27,7 @@ pub mod mcp;
 pub mod routes;
 pub mod teams;
 pub mod templates;
+pub mod thread;
 
 pub mod capacity;
 pub mod metrics;

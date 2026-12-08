@@ -20,6 +20,7 @@ use super::board::{BoardStore, Task, TaskStatus};
 use super::guard::Rule;
 use super::router::ModelChoice;
 use super::templates::{Integration, RoleDef, Template, TemplateStore};
+use super::thread::ThreadStore;
 use crate::state::AppState;
 
 /// Earlier sessions remembered per role.
@@ -477,6 +478,8 @@ pub struct Teams {
     data_dir: Option<PathBuf>,
     pub templates: TemplateStore,
     pub boards: BoardStore,
+    /// What each team's roles and the user wrote to each other.
+    pub threads: ThreadStore,
     inner: Mutex<TeamsInner>,
     /// Nudges the launcher's loop (a board change, a start request).
     pub(crate) wake: std::sync::Arc<tokio::sync::Notify>,
@@ -503,6 +506,7 @@ impl Teams {
             data_dir: data_dir.map(Path::to_path_buf),
             templates: TemplateStore::load(data_dir),
             boards: BoardStore::new(data_dir),
+            threads: ThreadStore::new(data_dir),
             inner: Mutex::new(inner),
             wake: std::sync::Arc::new(tokio::sync::Notify::new()),
             started: AtomicBool::new(false),

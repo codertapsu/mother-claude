@@ -24,7 +24,9 @@
 //! task to an idle role session, resumes a stopped one (`--resume`, a fork
 //! when another process holds the transcript — the existing rule) and stops
 //! a role that sat idle with nothing to do for the template's minutes. It
-//! never stops a session mid-turn.
+//! never stops a session mid-turn. A message of the team's thread that
+//! waits for a role is work too: the loop hands it to a session that runs
+//! and starts a role for one that wakes it (`delegation::wakes`).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -707,7 +709,10 @@ async fn launch(
     let now = now_ms();
     // The task is its before it starts, so its first task_get sees it.
     let assigned = claim_for(state, team, task, &id, decision);
-    let prompt = opening(state, team, role, task, resume.is_some());
+    let Opening {
+        text: prompt,
+        carried,
+    } = opening(state, team, role, task, resume.is_some());
     let budget = session_budget(state, team, role);
     let mut opts = role_options(
         team,
@@ -727,6 +732,10 @@ async fn launch(
     match state.control.spawn(state, opts).await {
         Ok(new_id) => {
             state.teams.bind(&team.id, &role.id, &new_id, false, now);
+            // Its first message carried what waited for it in the thread.
+            for m in carried.reached() {
+                super::delegation::publish_message(state, &team.id, &m);
+            }
             if let Some(tid) = started_task {
                 task_started(state, team, role, &new_id, tid);
             }
@@ -824,31 +833,45 @@ pub(crate) fn claim_for(
     }
 }
 
+/// A role session's first message, and what it carries of the team's
+/// thread.
+pub(crate) struct Opening<'a> {
+    pub text: String,
+    /// The messages that waited for the role and are in `text`: they
+    /// reached it once its session took the message
+    /// ([`super::thread::Claim::reached`]); dropped, they wait again.
+    pub carried: super::thread::Claim<'a>,
+}
+
 /// A role session's first message: the lead's brief and the notices that
 /// waited for it, or the packet of the task it starts for — "you were
-/// working on this" when it resumes a task it held. A resumed conversation
-/// keeps the charter it started with: what changed in how the team works
-/// since then comes first, once ([`super::charter::update_for`]).
-pub(crate) fn opening(
-    state: &AppState,
+/// working on this" when it resumes a task it held — then the messages of
+/// the team's thread that waited for it. A resumed conversation keeps the
+/// charter it started with: what changed in how the team works since then
+/// comes first, once ([`super::charter::update_for`]).
+pub(crate) fn opening<'a>(
+    state: &'a AppState,
     team: &Team,
     role: &RoleDef,
     task: Option<&Task>,
     resumed: bool,
-) -> String {
-    let body = opening_body(state, team, role, task, resumed);
+) -> Opening<'a> {
     let since = team
         .slot(&role.id)
         .charter_rev
         .unwrap_or(super::charter::FIRST_CHARTER_REV);
-    match resumed
+    let update = resumed
         .then(|| super::charter::update_for(team, role, since))
-        .flatten()
-    {
-        Some(update) if body.is_empty() => update,
-        Some(update) => format!("{update}\n\n{body}"),
-        None => body,
-    }
+        .flatten();
+    let body = Some(opening_body(state, team, role, task, resumed)).filter(|b| !b.is_empty());
+    let (messages, carried) = super::delegation::waiting_for_opening(state, team, role);
+    let text = update
+        .into_iter()
+        .chain(body)
+        .chain(messages)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Opening { text, carried }
 }
 
 fn opening_body(
@@ -1072,6 +1095,8 @@ struct Want {
 }
 
 async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<RunningWorker>) {
+    // What waits in the thread for a session that takes messages now.
+    super::delegation::flush_waiting(state, team).await;
     let tasks: Vec<Task> = state.teams.boards.read(&team.project, |b| b.tasks.clone());
     let open = tasks.iter().any(|t| !t.status.ended());
     let mut wants: Vec<Want> = Vec::new();
@@ -1134,10 +1159,13 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
                     continue;
                 }
             }
+            // A message that waits for it and starts its session.
+            let woken = super::delegation::wanted_for_messages(state, team, role);
             if role.lead {
                 let wanted = slot.session_id.is_none() && role.autostart
                     || !rt.pending_notices.is_empty()
                     || slot.wanted
+                    || woken
                     || (slot.session_id.is_none() && open);
                 if wanted {
                     wants.push(Want {
@@ -1154,7 +1182,7 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
                     priority: t.priority,
                     lead: false,
                 });
-            } else if slot.wanted || (slot.session_id.is_none() && role.autostart) {
+            } else if slot.wanted || woken || (slot.session_id.is_none() && role.autostart) {
                 wants.push(Want {
                     role: role.id.clone(),
                     task: None,
@@ -1353,6 +1381,59 @@ mod tests {
     }
 
     #[test]
+    fn a_role_that_starts_without_prompts_takes_nothing_from_a_sender_without_the_right() {
+        use super::super::delegation::wanted_for_messages;
+        use super::super::thread::{Message, USER};
+        let st = test_state();
+        let mut t = team();
+        let at = t
+            .template
+            .roles
+            .iter()
+            .position(|r| r.id == "backend")
+            .unwrap();
+        let asking = t.template.roles[at].clone();
+        t.template.roles[at].permission_mode = Some("bypassPermissions".into());
+        let unprompted = t.template.roles[at].clone();
+        let post = |text: &str, restricted: bool| {
+            drop(st.teams.threads.post(
+                &t.id,
+                Message {
+                    at: 1,
+                    from: USER.into(),
+                    to: "backend".into(),
+                    text: text.into(),
+                    waiting: vec!["backend".into()],
+                    restricted,
+                    ..Default::default()
+                },
+            ));
+        };
+        let told = |text: &str| {
+            format!("[Mother Claude · message] From your user, in the team's thread:\n\n{text}")
+        };
+        // What a phone without the dangerous right wrote starts no session
+        // that would run it unasked…
+        post("From a phone.", true);
+        assert!(!wanted_for_messages(&st, &t, &unprompted));
+        assert!(wanted_for_messages(&st, &t, &asking));
+        // …and is not in the first message of one the desktop's word starts.
+        post("From the desk.", false);
+        assert!(wanted_for_messages(&st, &t, &unprompted));
+        let first = opening(&st, &t, &unprompted, None, false);
+        assert_eq!(first.text, told("From the desk."));
+        assert_eq!(first.carried.reached().len(), 1);
+        let left = st.teams.threads.messages(&t.id);
+        assert!(left[0].waits_for("backend") && !left[1].waits_for("backend"));
+        // The same role asking for approvals gets it with its next start.
+        let first = opening(&st, &t, &asking, None, false);
+        assert_eq!(first.text, told("From a phone."));
+        // Not started after all: it waits again.
+        drop(first);
+        assert_eq!(st.teams.threads.waiting_roles(&t.id), ["backend"]);
+    }
+
+    #[test]
     fn a_role_sessions_budget_and_fallback_come_from_the_scheduler() {
         use super::super::limits::Billing;
         let st = test_state();
@@ -1460,7 +1541,7 @@ mod tests {
         // The team tools by exact name, one comma-joined value.
         let allowed = &a[pos("--allowedTools") + 1];
         assert!(allowed.starts_with("mcp__plugin_mother-claude_mc__task_create,"));
-        assert_eq!(allowed.split(',').count(), 10);
+        assert_eq!(allowed.split(',').count(), 11);
         assert!(!allowed
             .split(',')
             .any(|t| t == "mcp__plugin_mother-claude_mc"));
@@ -1496,12 +1577,15 @@ mod tests {
         let lead = charter(&t, t.role("lead").unwrap());
         assert!(lead.contains("You lead."));
         assert!(lead.contains("task_create"));
-        assert!(lead.contains("Frontend \"app/frontend\""));
+        assert!(lead.contains("Frontend (\"frontend\")"));
+        assert!(lead.contains("team_send (to: its id, or \"all\" for every role)"));
         assert!(lead.contains("run the gate (`npm test`)"));
         assert!(lead.contains("merge it into main"));
         assert!(lead.contains("[Mother Claude · board]"));
         let fe = charter(&t, t.role("frontend").unwrap());
-        assert!(fe.contains("Lead \"app/lead\" (the lead)"));
+        assert!(fe.contains("Lead (\"lead\", the lead)"));
+        assert!(fe.contains("team_send (to: its id, or \"lead\")"));
+        assert!(fe.contains("Their sessions are named \"app/<id>\"."));
         assert!(fe.contains("You may change only src/app/**"));
         // Joined with the system's separator.
         assert!(fe.replace('\\', "/").contains(".claude/worktrees/frontend"));

@@ -1188,7 +1188,23 @@ pub async fn enqueue_relay_as(
     session_id: &str,
     text: &str,
 ) -> ApiResult<QueuedMessage> {
-    let may_dangerous = ctx.may_dangerous();
+    let from = ctx
+        .device_id()
+        .map(str::to_string)
+        .unwrap_or_else(|| ctx.principal.label().to_string());
+    enqueue_relay_for(state, session_id, text, &from, ctx.may_dangerous()).await
+}
+
+/// [`enqueue_relay_as`] for a sender that is no request (a team role's
+/// message): `may_dangerous` is its right to write to a session that runs
+/// without permission prompts, `from` how the log names it.
+pub async fn enqueue_relay_for(
+    state: &AppState,
+    session_id: &str,
+    text: &str,
+    from: &str,
+    may_dangerous: bool,
+) -> ApiResult<QueuedMessage> {
     let bypass = match state.find_session(session_id).await {
         Some(s) => effective_bypass(state, &s).await,
         None => false,
@@ -1199,11 +1215,15 @@ pub async fn enqueue_relay_as(
              are restricted to this computer or a device allowed dangerous actions.",
         ));
     }
-    let from = ctx
-        .device_id()
-        .map(str::to_string)
-        .unwrap_or_else(|| ctx.principal.label().to_string());
-    enqueue_inner(state, session_id, text, Some(from), may_dangerous, bypass).await
+    enqueue_inner(
+        state,
+        session_id,
+        text,
+        Some(from.to_string()),
+        may_dangerous,
+        bypass,
+    )
+    .await
 }
 
 /// Queue `text`; `sender_may_dangerous` keeps it deliverable should the

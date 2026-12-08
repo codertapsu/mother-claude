@@ -840,7 +840,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 3. `feat(teams): start a team across several local folders`
 - [x] 4. `refactor(teams): build a role's charter from parts`
 - [x] 5. `feat(teams): tell a resumed role what changed in its charter` (the block itself is shown with the fake CLI in commit 6, which makes the first change)
-- [ ] 6. `feat(teams): team_send between roles on one computer`
+- [x] 6. `feat(teams): team_send between roles on one computer`
 - [ ] 7. `feat(machines): team_send across computers`
 - [ ] 8. `feat(machines): run a team role in place on another computer`
 - [ ] 9. `feat(teams): an owned session takes a role`
@@ -907,3 +907,11 @@ that turned into several commits, or was done differently, says so here and unde
 |---|---|---|
 | 2026-12-08 | Approved as written. | |
 | 2026-12-08 | M1 commit 5 lands the revisions, the block and where the revision is kept, proved on a table of its own; the fake-CLI proof that a resumed role's first message carries the block, once, moves to commit 6. | Nothing in a charter has changed yet, so there is nothing true to tell a resumed role until `team_send` arrives. |
+| 2026-12-08 | M1 commit 6: a thread message keeps the roles it has not reached yet (`waiting`) instead of one `delivered_at`. | A message to every role reaches each of them at its own time, and what still waits has to survive a restart role by role. |
+| 2026-12-08 | M1 commit 6: the lead's `pending_notices` stay; undelivered thread entries do not replace them. | A board notice is Mother Claude's own line about the board, not something somebody wrote: it does not belong in the thread you read. A role that has messages waiting is wanted by the loop all the same. |
+| 2026-12-08 | M1 commit 6: the limit of 30 messages in ten minutes counts roles, not you; a message over 4,000 characters is refused, never cut. | The limit is there to stop two sessions answering each other in a loop. A sender has to know that what it wrote arrived whole. |
+| 2026-12-08 | M1 commit 6: a message for a paused session waits with it, and never ends the pause. | A role's message is not someone going on with the session (the rule `session_send` follows). |
+| 2026-12-08 | M1 commit 6: the dangerous rule for a role without permission prompts holds at every later delivery too. The thread remembers that a message's sender had no such right (`restricted`), a delivery checks the session again, and what goes into a session carries the right as the composer's messages do (`owned::send_as`, the new `hooks::enqueue_relay_for`). | Checked only when it is sent, a message that waited for a role, or sat queued behind its turn, would run in a session whose mode was switched meanwhile. |
+| 2026-12-08 | M1 commit 6: `team_send` to or from a role on another computer is refused, and that role's charter is unchanged, until commit 7. | One computer first, as the commit list has it. |
+| 2026-12-08 | M1 commit 6: the guard's denial says "ask the lead (team_send, to: "lead")". | It named `SendMessage`; the charters now name `team_send`. |
+| 2026-12-08 | Found while testing, to fix in M2 commit 1 (goals): the brief is sent again with every start of the lead, a resume after an idle stop included (so in v0.17.8 too). | Goal 1 takes the brief's place, which is where it is sent once. |

@@ -2,8 +2,9 @@
 //!
 //! * The `teams` WebSocket frame (everyone): a team's whole view when it
 //!   changed (roles, states, queue reasons, board counts), one task of a
-//!   board when it changed, a team that was removed, or "the templates
-//!   changed: refetch".
+//!   board when it changed, one message of its thread (new, or it reached
+//!   another role), a team that was removed, or "the templates changed:
+//!   refetch".
 //! * The plugin's observe-only events (docs/TEAMS.md "Hooks"):
 //!   `TeammateIdle`, `TaskCreated`, `TaskCompleted` (interactive agent
 //!   teams — Mother Claude shows them, it does not run them),
@@ -20,20 +21,24 @@ use serde_json::json;
 
 use super::board::Task;
 use super::teams::{Observed, TeamView};
+use super::thread::Message;
 use crate::server::hooks::HookPayload;
 use crate::state::AppState;
 
-/// `{t:"teams", team?, teamId?, task?, removed?, templates?}`.
+/// `{t:"teams", team?, teamId?, task?, message?, removed?, templates?}`.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TeamsFrame {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team: Option<TeamView>,
-    /// The team whose board `task` is on.
+    /// The team whose board `task` is on, or whose thread `message` is in.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<Task>,
+    /// A message of the team's thread: new, or it reached another role.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<Message>,
     /// A team that was removed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub removed: Option<String>,
@@ -140,6 +145,26 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&f).unwrap(),
             json!({ "removed": "tm_x" })
+        );
+        let f = TeamsFrame {
+            team_id: Some("tm_x".into()),
+            message: Some(Message {
+                id: 4,
+                at: 9,
+                from: "frontend".into(),
+                to: "lead".into(),
+                text: "Done?".into(),
+                waiting: vec!["lead".into()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&f).unwrap(),
+            json!({ "teamId": "tm_x", "message": {
+                "id": 4, "at": 9, "from": "frontend", "to": "lead", "text": "Done?",
+                "waiting": ["lead"]
+            } })
         );
     }
 

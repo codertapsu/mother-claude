@@ -158,7 +158,23 @@ prompt); their `--settings` carry `crossSessionInbound: accept` and nothing
 else, and their `--allowedTools` names the team tools exactly
 (`mcp__plugin_mother-claude_mc__task_create,…`), never the server (that
 would allow the browser tools too). Every end of a task goes to
-`metrics::record_outcome`. A role may name another computer (`machine`: a
+`metrics::record_outcome`. **Roles write to each other through Mother
+Claude** (`team_send`, `delegation::message`; the user through `POST
+/api/teams/{id}/messages`): a message goes into the team's thread
+(`orchestration::thread`: `<app data dir>/threads/<team id>.json`, 0600,
+atomic, gone with the team) and to each role's session by the paths the
+board's notices take, its first line `[Mother Claude · message]` saying who
+wrote it (a `[Mother Claude` inside a message is opened up, so a role's
+text never passes for Mother Claude's or the user's). No card inside a
+team: being in it is the consent. The lead's and the user's messages start
+a stopped role and anybody's start the lead; a paused session's wait with
+it and never end the pause. A role that runs without permission prompts
+takes a message only from a sender with the dangerous right — a role's is
+its team's starter's (`Team::starter`) — when it is sent **and at every
+later delivery** (the thread keeps `Message::restricted`; deliveries carry
+the right as the composer's do, `owned::send_as`,
+`hooks::enqueue_relay_for`). The audit keeps the text's SHA-256, never the
+text. A role may name another computer (`machine`: a
 paired computer's name or id, `os:windows|macos|linux`; never the lead):
 the launcher starts it there through the peer link
 (`machines::work::roles::lead`), that computer admits it with its own

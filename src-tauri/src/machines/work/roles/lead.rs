@@ -356,6 +356,8 @@ pub async fn start(
             .session
             .clone()
             .ok_or_else(|| StartError::Failed(format!("{name} answered oddly.")))?;
+        // It was sent nothing: its conversation's charter revision stays,
+        // and what waits for it in the thread goes to it as it runs.
         bind(
             state,
             team,
@@ -363,6 +365,7 @@ pub async fn start(
             &session,
             slot_remote(&there.folder),
             decision,
+            false,
         );
         note_status(state, &binding, true, false, &session);
         return Ok(session);
@@ -385,7 +388,6 @@ pub async fn start(
         .clone()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let assigned = launcher::claim_for(state, team, task, &session, decision);
-    let prompt = launcher::opening(state, team, role, task, resume.is_some());
     let mut code_sent = false;
     if there.wants_code || secret.is_some() {
         if let Err(e) = send_code(
@@ -425,6 +427,9 @@ pub async fn start(
         budget_usd: launcher::session_budget(state, team, role),
         priority: task.map(|t| t.priority).unwrap_or(2),
     };
+    // Its first message, with what waited for it in the team's thread
+    // (taken only now: a code transfer before this can take a while).
+    let opening = launcher::opening(state, team, role, task, resume.is_some());
     let started = call(
         state,
         &peer.id,
@@ -436,7 +441,7 @@ pub async fn start(
             "held": held,
             "code": code_sent,
             "spec": spec,
-            "prompt": prompt,
+            "prompt": opening.text,
             "account": account_ask(state, team),
         })),
         &acting,
@@ -476,7 +481,10 @@ pub async fn start(
     {
         remote.base = Some(b.to_string());
     }
-    bind(state, team, role, &session, remote.clone(), decision);
+    bind(state, team, role, &session, remote.clone(), decision, true);
+    for m in opening.carried.reached() {
+        crate::orchestration::delegation::publish_message(state, &team.id, &m);
+    }
     note_status(state, &binding, true, false, &session);
     if let Some(c) = assigned {
         let tid = c.task.id;
@@ -517,7 +525,9 @@ pub async fn start(
     Ok(session)
 }
 
-/// The role's slot, bound to its session there.
+/// The role's slot, bound to its session there. `told`: its session just
+/// got its first message (a new conversation with today's charter, or a
+/// resumed one told what changed since).
 fn bind(
     state: &AppState,
     team: &Team,
@@ -525,6 +535,7 @@ fn bind(
     session: &str,
     remote: RemoteSlot,
     decision: &router::Decision,
+    told: bool,
 ) {
     let now = now();
     state.teams.bind(&team.id, &role.id, session, false, now);
@@ -537,8 +548,9 @@ fn bind(
             s.wanted = false;
             s.worktree_path = Some(remote.folder.clone()).filter(|f| !f.is_empty());
             s.remote = Some(remote);
-            // Started with today's charter, or told what changed since.
-            s.charter_rev = Some(crate::orchestration::charter::CHARTER_REV);
+            if told {
+                s.charter_rev = Some(crate::orchestration::charter::CHARTER_REV);
+            }
         }
     });
 }

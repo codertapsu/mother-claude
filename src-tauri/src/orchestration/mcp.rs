@@ -1,14 +1,14 @@
 //! The team tools of Mother Claude's MCP server (docs/TEAMS.md "Tools"):
 //! `task_create`, `task_list`, `task_get`, `task_claim`, `task_update`,
-//! `task_done`, `team_roles`, `team_status`, `team_request_role` and
-//! `session_summary`.
+//! `task_done`, `team_roles`, `team_status`, `team_request_role`,
+//! `team_send` and `session_summary`.
 //!
 //! Who may call them is decided by the calling session
 //! ([`crate::mcp::Caller`]): it must be the lead or one of the role
 //! sessions of a team, and its working folder (when known) inside that
 //! team's project; anything else gets a `denied` result that says why.
-//! Writing tasks, sending work back, `team_request_role` and
-//! `session_summary` (read-only) are the lead's.
+//! Writing tasks, sending work back, `team_request_role`, writing to every
+//! role at once and `session_summary` (read-only) are the lead's.
 //!
 //! **A role on another computer** (docs/TEAMS.md "A role on another
 //! computer"): its session there calls the same tools, and that computer
@@ -121,7 +121,7 @@ fn lead_only(b: &Binding, what: &str) -> Result<(), ToolError> {
     } else {
         Err(ToolError::new(
             "denied",
-            format!("{what} is the lead's: send the lead a message (SendMessage) instead."),
+            format!("{what} is the lead's: write to the lead instead (team_send, to: \"lead\")."),
         ))
     }
 }
@@ -581,6 +581,88 @@ async fn session_summary(
     Ok(ToolOutput::json(out))
 }
 
+/// `team_send`: a message to another role, to the lead or (the lead's) to
+/// every role, through Mother Claude (`delegation::message`). No card: being
+/// in the team is the consent; a role that runs without permission prompts
+/// takes it only when whoever started the team may write to such a session.
+async fn team_send(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
+    use super::delegation::{Author, SendError};
+    #[derive(Deserialize)]
+    struct Args {
+        to: String,
+        message: String,
+        #[serde(default)]
+        task: Option<Value>,
+    }
+    let a: Args = parse(args)?;
+    if m.remote.is_some() {
+        return Err(ToolError::new(
+            "unavailable",
+            "team_send does not reach the lead's computer from this one: report on the board \
+             instead (task_update with a note, or blocked with your question).",
+        ));
+    }
+    let task = match a.task {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(task_id(&json!({ "id": v })).map_err(|_| {
+            ToolError::invalid("`task` is the number of the task it is about (see task_list).")
+        })?),
+    };
+    let from = Author::Role(m.binding.role.clone());
+    let sent = super::delegation::message(
+        state,
+        &m.team,
+        &from,
+        &a.to,
+        &a.message,
+        task,
+        m.team.starter.may_dangerous,
+    )
+    .await
+    .map_err(|e| match &e {
+        SendError::Invalid(_) => ToolError::invalid(e.to_string()),
+        SendError::TooMany(_) => ToolError::new("rate_limited", e.to_string()),
+        SendError::Stopped | SendError::Denied(_) | SendError::Dangerous(_) => {
+            ToolError::new("denied", e.to_string())
+        }
+    })?;
+    // The text stays out of the audit: its SHA-256 only.
+    state
+        .devices
+        .audit
+        .record(crate::server::devices::audit::AuditEntry {
+            action: "team.message".into(),
+            principal: Some("session".into()),
+            detail: Some(json!({
+                "team": m.binding.team,
+                "role": m.binding.role,
+                "session": m.session,
+                "to": sent.message.to,
+                "task": sent.message.task,
+                "message": sent.message.id,
+                "textSha256": crate::claude::secrets::sha256_hex(sent.message.text.as_bytes()),
+                "delivered": sent.delivered,
+                "waiting": sent.waiting.iter().map(|w| w.role.clone()).collect::<Vec<_>>(),
+            })),
+            ..crate::server::devices::audit::AuditEntry::now()
+        });
+    let mut out = json!({
+        "sent": { "id": sent.message.id, "to": sent.message.to, "task": sent.message.task },
+        "delivered": sent.delivered,
+    });
+    if !sent.waiting.is_empty() {
+        out["waiting"] = json!(sent.waiting);
+    }
+    if !sent.skipped.is_empty() {
+        out["notSent"] = json!(sent.skipped);
+    }
+    out["next"] = json!(
+        "An answer comes as a message that starts with \"[Mother Claude · message]\". Go on \
+         with your work meanwhile; a task you cannot go on with is marked blocked (task_update)."
+    );
+    Ok(ToolOutput::json(out))
+}
+
 /// Runs team tool `tool` for `m` (its place in the team decided).
 async fn dispatch(
     state: &AppState,
@@ -598,6 +680,7 @@ async fn dispatch(
         "team_roles" => team_roles(state, m, args).await,
         "team_status" => team_status(state, m, args).await,
         "team_request_role" => team_request_role(state, m, args).await,
+        "team_send" => team_send(state, m, args).await,
         "session_summary" => session_summary(state, m, args).await,
         other => Err(ToolError::new(
             "not_found",
@@ -784,7 +867,7 @@ pub fn definitions() -> Vec<ToolDef> {
             title: Some("Update a task".into()),
             description: "Report on the task you hold: a progress note (note), status \
                 in_progress, blocked with your question (blocked: \"…\"; an empty string \
-                clears it — also SendMessage the lead), or give it back (status todo). The \
+                clears it; Mother Claude tells the lead), or give it back (status todo). The \
                 lead also reprioritises (priority), reassigns (role), edits the packet (title, \
                 goal, acceptance, files, constraints, class), accepts a task in review (status \
                 done), sends one back (status todo with a note; escalate: true for a stronger \
@@ -841,8 +924,8 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "team_roles".into(),
             title: Some("Who is on the team".into()),
-            description: "The team's roles: each one's title, session name (the address for \
-                SendMessage), state (notStarted, waiting, starting, running, idle, stopped), \
+            description: "The team's roles: each one's id (the address for team_send), title, \
+                session name, state (notStarted, waiting, starting, running, idle, stopped), \
                 what it is for, the files it may change, whether it is read-only or works in \
                 a worktree, and which role you are."
                 .into(),
@@ -862,10 +945,10 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "team_request_role".into(),
             title: Some("Start a role's session".into()),
-            description: "Lead only. Ask Mother Claude to start a role's session now, for \
-                example to talk to it with SendMessage before you write its task. It starts \
-                when capacity allows; the answer says whether it started or waits, and why. A \
-                role with a task on the board starts by itself."
+            description: "Lead only. Ask Mother Claude to start a role's session now, without \
+                a task. It starts when capacity allows; the answer says whether it started or \
+                waits, and why. Rarely needed: a role with a task on the board starts by \
+                itself, and so does one you write to with team_send."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -876,12 +959,39 @@ pub fn definitions() -> Vec<ToolDef> {
             annotations: writes(),
         },
         ToolDef {
+            name: "team_send".into(),
+            title: Some("Write to another role".into()),
+            description: "Write a message to another role of your team: a question, an \
+                answer, a hand-over note. `to` is a role's id (team_roles lists them) or \
+                \"lead\"; the lead may also write to \"all\". Mother Claude hands it to that \
+                role's session at once when it runs (it reads it at its next step) and with \
+                its next start when it does not: a message from the lead starts a stopped \
+                role, anybody's starts the lead, and a worker's to a stopped worker waits \
+                until that role next starts. Name the task it is about (task) when there is \
+                one. At most 4,000 characters; point to a file or a task for more. Your user \
+                reads the team's thread. The board stays the record of the work: progress and \
+                results go there (task_update, task_done). The answer says who got it and who \
+                gets it later, and why."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "description": "A role's id, \"lead\", or (the lead only) \"all\"." },
+                    "message": { "type": "string", "description": "What you have to say, at most 4,000 characters." },
+                    "task": { "type": ["integer", "string"], "description": "The number of the task it is about, when there is one." }
+                },
+                "required": ["to", "message"],
+                "additionalProperties": false
+            }),
+            annotations: writes(),
+        },
+        ToolDef {
             name: "session_summary".into(),
             title: Some("What a role's session is doing".into()),
             description: "Lead only, read-only. What a role's session is doing now: running \
                 or not, its activity, the task it holds, its last prompt and last message, \
-                and its cost so far. It does not disturb the session; to talk to it use \
-                SendMessage."
+                and its cost so far. It does not disturb the session; to write to it use \
+                team_send."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -923,6 +1033,7 @@ pub fn register(r: &mut Registry) {
             "team_roles" => "team_roles",
             "team_status" => "team_status",
             "team_request_role" => "team_request_role",
+            "team_send" => "team_send",
             "session_summary" => "session_summary",
             other => {
                 tracing::error!(tool = %other, "a team tool without a handler");
@@ -953,6 +1064,7 @@ mod tests {
                 "team_roles",
                 "team_status",
                 "team_request_role",
+                "team_send",
                 "session_summary"
             ]
         );
@@ -963,7 +1075,7 @@ mod tests {
         }
         let mut r = Registry::default();
         register(&mut r);
-        assert_eq!(r.len(), 10);
+        assert_eq!(r.len(), 11);
     }
 
     #[test]
