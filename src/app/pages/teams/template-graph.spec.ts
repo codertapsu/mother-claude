@@ -3,6 +3,7 @@ import {
   GRID,
   NODE_H,
   NODE_W,
+  addFolder,
   addRole,
   arrange,
   autoLayout,
@@ -14,6 +15,9 @@ import {
   duplicateRole,
   edgePath,
   flowSummary,
+  folderIdProblem,
+  folderUsers,
+  foldersOf,
   freeSpot,
   isRoleId,
   issueTarget,
@@ -21,9 +25,12 @@ import {
   makeLead,
   mergerOf,
   moveNode,
+  newFolderId,
   newRole,
   newRoleId,
+  removeFolder,
   removeRole,
+  renameFolder,
   renameRole,
   resolvedLayout,
   roleIdProblem,
@@ -31,8 +38,10 @@ import {
   selectionOf,
   setHandoffNote,
   setMergeBy,
+  setRoleFolder,
   slugId,
   uniqueRoleId,
+  updateFolder,
   updateIntegration,
   updateRole,
   withLayout,
@@ -325,6 +334,120 @@ describe('template graph', () => {
     });
   });
 
+  describe('folders', () => {
+    /** The writer works in the API folder and uses the home folder and the
+     * docs; the planner uses both folders. */
+    const withFolders = (): TeamTemplate => {
+      const t = template();
+      t.folders = [
+        { id: 'api', title: 'The API', later: true },
+        { id: 'docs', title: 'Docs', optional: true },
+      ];
+      t.roles[0].addFolders = ['api', 'docs'];
+      t.roles[1].folder = 'api';
+      t.roles[1].addFolders = ['home', 'docs'];
+      return t;
+    };
+
+    it('adds a folder with a new id, and changes its fields', () => {
+      let t = template();
+      expect(foldersOf(t)).toEqual([]);
+      expect(newFolderId(t)).toEqual({ id: 'folder-1', n: 1 });
+      t = addFolder(t, { id: 'folder-1', title: 'Folder 1' });
+      t = updateFolder(t, 'folder-1', { description: 'The service', optional: true });
+      t = updateFolder(t, 'folder-1', { optional: undefined });
+      expect(t.folders).toEqual([
+        { id: 'folder-1', title: 'Folder 1', description: 'The service' },
+      ]);
+      expect(newFolderId(t).id).toBe('folder-2');
+      expect(localIssues(t)).toEqual([]);
+      expect(localIssues(withFolders())).toEqual([]);
+    });
+
+    it('renames a folder in every role that names it, never to an id that is taken', () => {
+      const t = renameFolder(withFolders(), 'api', 'service');
+      expect(t.folders?.[0]).toEqual({ id: 'service', title: 'The API', later: true });
+      expect(t.roles[1].folder).toBe('service');
+      expect(t.roles[0].addFolders).toEqual(['service', 'docs']);
+      for (const to of ['docs', 'home', 'Bad id', '']) {
+        expect(renameFolder(withFolders(), 'api', to)).toEqual(withFolders());
+      }
+      expect(folderIdProblem(withFolders(), 'docs', 'api')).toBe('Another folder is called docs.');
+      expect(folderIdProblem(withFolders(), 'home')).toContain('"home" is the folder');
+      expect(folderIdProblem(withFolders(), 'api', 'api')).toBe('');
+    });
+
+    it('removes a folder: the roles in it work in the home folder, and nobody uses it', () => {
+      let t = removeFolder(withFolders(), 'api');
+      expect(t.folders?.map((f) => f.id)).toEqual(['docs']);
+      // The writer is in the home folder now: it no longer uses it besides.
+      expect('folder' in t.roles[1]).toBe(false);
+      expect(t.roles[1].addFolders).toEqual(['docs']);
+      expect(t.roles[0].addFolders).toEqual(['docs']);
+      expect(localIssues(t)).toEqual([]);
+      t = removeFolder(t, 'docs');
+      expect('folders' in t).toBe(false);
+      expect('addFolders' in t.roles[0]).toBe(false);
+      expect('addFolders' in t.roles[1]).toBe(false);
+      expect(localIssues(t)).toEqual([]);
+    });
+
+    it('moves a role to a folder, which it no longer uses besides', () => {
+      expect(folderUsers(withFolders(), 'api')).toEqual({ works: ['Writer'], uses: ['Planner'] });
+      expect(folderUsers(withFolders(), 'docs')).toEqual({
+        works: [],
+        uses: ['Planner', 'Writer'],
+      });
+      let t = setRoleFolder(withFolders(), 'writer', 'docs');
+      expect(t.roles[1].folder).toBe('docs');
+      expect(t.roles[1].addFolders).toEqual(['home']);
+      t = setRoleFolder(t, 'writer', '');
+      expect('folder' in t.roles[1]).toBe(false);
+      expect('addFolders' in t.roles[1]).toBe(false);
+      expect(localIssues(t)).toEqual([]);
+      // Made the lead, it works in the home folder.
+      t = makeLead(withFolders(), 'writer');
+      expect('folder' in t.roles[1]).toBe(false);
+      expect(t.roles[1].addFolders).toEqual(['docs']);
+      expect(localIssues(t)).toEqual([]);
+    });
+
+    it('finds what the server would refuse in the folders and the roles that name them', () => {
+      const t = template();
+      t.folders = [
+        { id: 'home', title: 'Home' },
+        { id: 'docs', title: ' ' },
+        { id: 'docs', title: 'Docs again' },
+        { id: 'Bad', title: 'x'.repeat(61), description: 'y'.repeat(301) },
+      ];
+      t.roles[0].folder = 'docs';
+      t.roles[1].folder = 'nowhere';
+      t.roles[1].addFolders = ['docs', 'home', 'home', 'ghost'];
+      t.roles[2].folder = 'home';
+      t.roles[3].folder = 'docs';
+      t.roles[3].addFolders = ['docs'];
+      expect(localIssues(t).map((i) => i.path)).toEqual([
+        'folders[0].id',
+        'folders[1].title',
+        'folders[2].id',
+        'folders[3].id',
+        'folders[3].title',
+        'folders[3].description',
+        'roles[0].folder',
+        'roles[1].folder',
+        'roles[1].addFolders[2]',
+        'roles[1].addFolders[3]',
+        'roles[2].folder',
+        'roles[3].addFolders[0]',
+      ]);
+      const many = template();
+      many.folders = Array.from({ length: 9 }, (_, i) => ({ id: `f${i}`, title: `F${i}` }));
+      expect(localIssues(many).map((i) => i.path)).toEqual(['folders']);
+      // The template's own: shown in its Folders.
+      expect(issueTarget(t, 'folders[1].title')).toEqual({ kind: 'template', field: 'folders' });
+    });
+  });
+
   describe('problems', () => {
     it('finds at once what the server would refuse in the structure', () => {
       const t = template();
@@ -419,7 +542,13 @@ describe('template graph', () => {
     const odd = {
       id: 'odd',
       name: 'Odd',
-      roles: [null, 7, { id: 'a', title: 'A', lead: true }, { title: 'no id' }],
+      roles: [
+        null,
+        7,
+        { id: 'a', title: 'A', lead: true },
+        { title: 'no id', folder: 7, addFolders: 'x' },
+      ],
+      folders: [null, 'x', { id: 'api', title: 'API' }, { id: 3 }],
       flow: 'not a list',
       layout: [1, 2],
       integration: 'nope',
@@ -433,7 +562,15 @@ describe('template graph', () => {
       removeRole(odd, 'a');
       renameRole(odd, 'a', 'b');
       arrange(odd);
+      foldersOf(odd);
+      folderUsers(odd, 'api');
+      renameFolder(odd, 'api', 'service');
+      updateFolder(odd, 'api', { optional: true });
+      removeFolder(odd, 'api');
+      setRoleFolder(odd, 'a', 'api');
+      localIssues({ ...odd, folders: 'nope' } as unknown as TeamTemplate);
     }).not.toThrow();
+    expect(foldersOf(odd).map((f) => f.id)).toEqual(['api']);
     expect(Object.keys(resolvedLayout(odd))).toEqual(['a', MERGE_NODE]);
     expect(connect(odd, 'a', MERGE_NODE).integration).toEqual({ mergeBy: 'a' });
   });

@@ -13,9 +13,9 @@ the scheduler's (`orchestration/{router,capacity,metrics}.rs`); the teams
 side calls `router::choose`, `capacity::admit` and `metrics::record_outcome`
 and nothing else of it.
 
-What comes next (a template's folders in the editor, the team's thread on
-the team page; then goals, review stages, the gate, managing a running
-team) is planned in [PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
+What comes next (the team's thread on the team page; then goals, review
+stages, the gate, managing a running team) is planned in
+[PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
 
 Everything marked **verified** was checked against Claude Code 2.1.319 on
 2026-11-06 (the spike, at the end of this document).
@@ -122,9 +122,17 @@ each role is a node on a canvas, beside one **Merge** node for
 assigns the tasks; dragging from a role's dot to another role adds a step
 to the flow, and to Merge makes that role `mergeBy`. Selecting a node
 opens its fields in a panel, which also offers every drag as a choice
-(*Its finished work goes next to*), for touch and keyboard. The editor
-checks as you type (one lead, ids, the flow's ends) and shows the server's
-**Check** on the node or step it concerns. Positions are saved in `layout`
+(*Its finished work goes next to*), for touch and keyboard. With nothing
+selected the panel shows the template's own fields and its **Folders**
+(*Several folders*): add one, give it a title, an id (renaming it renames
+it in every role that names it), a line on what belongs there and whether
+it is optional, or remove it (its roles then work in the home folder). A
+role's panel says where it works (*Works in*: the home folder or one of
+them; the lead always works in the home folder) and which others it also
+uses (`addFolders`), and its node names the folder. The editor checks as
+you type (one lead, ids, the flow's ends, the folders and the roles that
+name them) and shows the server's **Check** on the node or step it
+concerns. Positions are saved in `layout`
 once something moves; a template without one (every built-in) is arranged
 by the flow, lead first and Merge last. A built-in opens read-only, with
 *Duplicate to edit*.

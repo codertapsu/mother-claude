@@ -847,7 +847,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 10. `feat(teams): choose an account per role`
 - [x] 11. `feat(teams): create a new project folder for a team`
 - [x] 12. `feat(ui): folders, computers and a new project when starting a team`
-- [ ] 12a. `feat(ui): a template's folders in the editor` (an extra commit for the plan's M1 screens: *Changes to this plan*)
+- [x] 12a. `feat(ui): a template's folders in the editor` (an extra commit for the plan's M1 screens: *Changes to this plan*)
 - [ ] 13. `refactor(ui): split the team page into roster and board`
 - [ ] 14. `feat(ui): the team's thread`
 - [ ] 15. `docs(teams): several folders, in place on another computer, team messages`

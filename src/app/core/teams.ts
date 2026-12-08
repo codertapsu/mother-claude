@@ -158,6 +158,16 @@ export const HANDOFF_NOTE_MAX = 200;
 export const ROLE_ID_MAX = 32;
 /** The most roles a template may have. */
 export const MAX_ROLES = 12;
+/** The most folders a template may name besides the home folder. */
+export const MAX_FOLDERS = 8;
+/** The longest folder id. */
+export const FOLDER_ID_MAX = 32;
+/** The longest folder title, and description. */
+export const FOLDER_TITLE_MAX = 60;
+export const FOLDER_DESCRIPTION_MAX = 300;
+/** The home folder's name where a role names folders (`addFolders`): the
+ * project the team is started on. Never a folder's id. */
+export const HOME_FOLDER = 'home';
 
 /** The effort levels a role may name (the server's `EFFORT_LEVELS`). */
 export const ROLE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;

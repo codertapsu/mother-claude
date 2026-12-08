@@ -6,6 +6,7 @@ import { TPipe } from '../../core/i18n/t.pipe';
 import {
   DANGEROUS_MODES,
   HANDOFF_NOTE_MAX,
+  HOME_FOLDER,
   ROLE_EFFORTS,
   ROLE_ID_MAX,
   ROLE_MODES,
@@ -22,10 +23,13 @@ import {
   connect,
   drawnFlow,
   flowOf,
+  folderTitleOf,
+  foldersOf,
   roleIdProblem,
   roleOf,
   rolesOf,
   setHandoffNote,
+  setRoleFolder,
   titleOf,
   updateRole,
 } from './template-graph';
@@ -267,6 +271,54 @@ let nextId = 0;
 
       <section class="group">
         <h4 class="sect">{{ 'Files' | t }}</h4>
+        @if (folders().length) {
+          @if (r.lead !== true) {
+            <label class="field">
+              <span class="lbl">{{ 'Works in' | t }}</span>
+              <select
+                name="role-folder"
+                [disabled]="!ed.editable()"
+                (change)="setFolder(value($event))"
+              >
+                <option value="" [selected]="!folder()">
+                  {{ 'The home folder (the project)' | t }}
+                </option>
+                @for (f of folders(); track f.id) {
+                  <option [value]="f.id" [selected]="folder() === f.id">
+                    {{ folderTitle(f.id) }}
+                  </option>
+                }
+                @if (unknownFolder()) {
+                  <option [value]="folder()" selected>{{ folder() }}</option>
+                }
+              </select>
+              <span class="field-hint">{{
+                'Its session, its worktree and the files it may change are that folder’s.' | t
+              }}</span>
+            </label>
+          } @else {
+            <span class="field-hint">{{ 'The lead works in the home folder.' | t }}</span>
+          }
+          <fieldset class="classes">
+            <legend class="lbl">{{ 'It also uses' | t }}</legend>
+            @for (o of uses(); track o.id) {
+              <label class="chip">
+                <input
+                  type="checkbox"
+                  [name]="'uses-' + o.id"
+                  [checked]="o.on"
+                  [disabled]="!ed.editable()"
+                  (change)="toggleUse(o.id, checked($event))"
+                />
+                <span>{{ o.title }}</span>
+              </label>
+            }
+          </fieldset>
+          <span class="field-hint">{{
+            'The team’s other folders it may read and change as well, when they are on the computer it runs on (--add-dir).'
+              | t
+          }}</span>
+        }
         <label class="check">
           <input
             type="checkbox"
@@ -305,7 +357,10 @@ let nextId = 0;
             (input)="setPaths(value($event))"
           ></textarea>
           <span class="field-hint">{{
-            'Globs relative to the project, like src/app/** or *.md. Empty: any file.' | t
+            folders().length
+              ? ('Globs relative to the folder it works in, like src/app/** or *.md. Empty: any file.'
+                | t)
+              : ('Globs relative to the project, like src/app/** or *.md. Empty: any file.' | t)
           }}</span>
         </label>
         <label class="field">
@@ -319,7 +374,11 @@ let nextId = 0;
             [readOnly]="!ed.editable()"
             (input)="setDirs(value($event))"
           ></textarea>
-          <span class="field-hint">{{ 'Folders relative to the project (--add-dir).' | t }}</span>
+          <span class="field-hint">{{
+            folders().length
+              ? ('Folders relative to the folder it works in (--add-dir).' | t)
+              : ('Folders relative to the project (--add-dir).' | t)
+          }}</span>
         </label>
       </section>
 
@@ -572,11 +631,41 @@ export class RolePanelComponent {
     const m = str(this.role()?.model);
     return m && !validModel(m) ? tr('{model} is not a model.', { model: m }) : '';
   });
+  /** The template's folders, and the one this role works in ('' for the
+   * home folder). */
+  protected readonly folders = computed(() => foldersOf(this.ed.template()));
+  protected readonly folder = computed(() => str(this.role()?.folder).trim());
+  protected readonly unknownFolder = computed(() => {
+    const f = this.folder();
+    return !!f && !this.folders().some((x) => x.id === f);
+  });
+  /** The folders it may use as well: the home folder (unless it works
+   * there) and every other folder, each with whether it does. */
+  protected readonly uses = computed(() => {
+    const own = this.folder() || HOME_FOLDER;
+    const on = strs(this.role()?.addFolders);
+    const ids = [HOME_FOLDER, ...this.folders().map((f) => f.id)].filter((id) => id !== own);
+    return ids.map((id) => ({ id, title: this.folderTitle(id), on: on.includes(id) }));
+  });
   protected readonly machine = computed(() => str(this.role()?.machine));
   protected readonly unknownMachine = computed(() => {
     const m = this.machine();
     return !!m && !OSES.includes(m) && !this.ed.peers().some((p) => p.name === m);
   });
+
+  protected folderTitle(id: string): string {
+    return id === HOME_FOLDER ? tr('The home folder') : folderTitleOf(this.ed.template(), id);
+  }
+
+  protected setFolder(id: string): void {
+    this.ed.apply(setRoleFolder(this.ed.template(), this.id(), id));
+  }
+
+  protected toggleUse(id: string, on: boolean): void {
+    const now = strs(this.role()?.addFolders);
+    const list = on ? [...now.filter((x) => x !== id), id] : now.filter((x) => x !== id);
+    this.update({ addFolders: list.length ? list : undefined });
+  }
 
   protected update(patch: Partial<RoleDef>): void {
     this.ed.apply(updateRole(this.ed.template(), this.id(), patch));

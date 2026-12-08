@@ -448,6 +448,71 @@ describe('TemplateSheetComponent', () => {
     expect(button('Delete').disabled).toBe(true);
   });
 
+  it("names the template's folders, and the one each role works in", async () => {
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await render(entry());
+    // Nothing selected: the template's own fields, its folders among them.
+    button('Add a folder').click();
+    await settle();
+    expect(ed().template().folders).toEqual([{ id: 'folder-1', title: 'Folder 1' }]);
+    await type(el().querySelector('input[name="folder-title-0"]') as HTMLInputElement, 'The API');
+    const id = el().querySelector('input[name="folder-id-0"]') as HTMLInputElement;
+    await type(id, 'home');
+    expect(text(el().querySelector('.folders .problem'))).toContain('"home" is the folder');
+    expect(ed().template().folders?.[0].id).toBe('folder-1');
+    await type(id, 'api');
+    expect(ed().template().folders?.[0].id).toBe('api');
+    expect(el().querySelector('.folders .problem')).toBeNull();
+    await type(
+      el().querySelector('input[name="folder-description-0"]') as HTMLInputElement,
+      'The service',
+    );
+    (el().querySelector('input[name="folder-optional-0"]') as HTMLInputElement).click();
+    await settle();
+    expect(ed().template().folders).toEqual([
+      { id: 'api', title: 'The API', description: 'The service', optional: true },
+    ]);
+    expect(text(el().querySelector('[data-folder]'))).toContain(
+      'No role works in it or uses it yet',
+    );
+
+    // The writer works there, and uses the home folder besides.
+    ed().select({ kind: 'role', id: 'writer' });
+    await settle();
+    const where = el().querySelector('select[name="role-folder"]') as HTMLSelectElement;
+    where.value = 'api';
+    where.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(ed().template().roles[1].folder).toBe('api');
+    const uses = [...el().querySelectorAll('input[name^="uses-"]')].map((i) =>
+      i.getAttribute('name'),
+    );
+    expect(uses).toEqual(['uses-home']);
+    (el().querySelector('input[name="uses-home"]') as HTMLInputElement).click();
+    await settle();
+    expect(ed().template().roles[1].addFolders).toEqual(['home']);
+    expect(text(node('writer'))).toContain('The API');
+    // The lead works in the home folder, always.
+    ed().select({ kind: 'role', id: 'planner' });
+    await settle();
+    expect(el().querySelector('select[name="role-folder"]')).toBeNull();
+    expect(text(el())).toContain('The lead works in the home folder.');
+
+    // Renamed, the folder keeps its roles; removed, it sends them home.
+    ed().select(null);
+    await settle();
+    expect(text(el().querySelector('[data-folder]'))).toContain('Writer works here');
+    await type(el().querySelector('input[name="folder-id-0"]') as HTMLInputElement, 'service');
+    expect(ed().template().roles[1].folder).toBe('service');
+    button('Remove this folder').click();
+    await settle();
+    expect(ask).toHaveBeenCalled();
+    expect('folders' in ed().template()).toBe(false);
+    expect('folder' in ed().template().roles[1]).toBe(false);
+    expect('addFolders' in ed().template().roles[1]).toBe(false);
+    expect(text(node('writer'))).not.toContain('The API');
+  });
+
   it('starts a new template from a skeleton whose id follows its name', async () => {
     backend.routes.set('/team-templates/validate', () => ({
       status: 200,

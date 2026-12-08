@@ -1,15 +1,33 @@
-import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { HANDOFF_NOTE_MAX, Integration, TeamTemplate } from '../../core/teams';
+import {
+  FOLDER_DESCRIPTION_MAX,
+  FOLDER_ID_MAX,
+  FOLDER_TITLE_MAX,
+  FolderSlot,
+  HANDOFF_NOTE_MAX,
+  Integration,
+  MAX_FOLDERS,
+  TeamTemplate,
+} from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
 import { RolePanelComponent } from './role-panel.component';
 import { TemplateEditor } from './template-editor';
 import {
+  addFolder,
   drawnFlow,
   flowOf,
+  folderIdProblem,
+  folderTitleOf,
+  folderUsers,
+  foldersOf,
   leadOf,
+  newFolderId,
+  removeFolder,
+  renameFolder,
+  updateFolder,
   roleOf,
   rolesOf,
   setHandoffNote,
@@ -238,6 +256,97 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             (input)="ed.apply(patch({ description: value($event) || undefined }))"
           ></textarea>
         </label>
+        <section class="folders">
+          <div class="head">
+            <h4 class="lbl">{{ 'Folders' | t }}</h4>
+            <span class="spacer"></span>
+            @if (ed.editable()) {
+              <button
+                class="btn small"
+                type="button"
+                [disabled]="folders().length >= maxFolders"
+                (click)="newFolder()"
+              >
+                <mc-icon name="plus" [size]="13" /> {{ 'Add a folder' | t }}
+              </button>
+            }
+          </div>
+          <span class="field-hint">{{
+            'Besides the project a team is started on (its home folder), the folders its roles work in or use, such as an API or the docs. Whoever starts the team says where each one is, on this computer or a paired one.'
+              | t
+          }}</span>
+          @for (i of folderIssues(); track $index) {
+            <p
+              class="notice small"
+              [class.error]="i.level === 'error'"
+              [class.warn]="i.level !== 'error'"
+            >
+              {{ i.message }}
+            </p>
+          }
+          @for (f of folders(); track $index; let n = $index) {
+            <div class="folder" [attr.data-folder]="f.id">
+              <div class="two">
+                <label class="field">
+                  <span class="lbl">{{ 'Title' | t }}</span>
+                  <input
+                    [name]="'folder-title-' + n"
+                    [attr.maxlength]="titleMax"
+                    [value]="str(f.title)"
+                    [readOnly]="!ed.editable()"
+                    (input)="setFolder(f.id, { title: value($event) })"
+                  />
+                </label>
+                <label class="field">
+                  <span class="lbl">{{ 'Id' | t }}</span>
+                  <input
+                    class="mono"
+                    [name]="'folder-id-' + n"
+                    spellcheck="false"
+                    autocapitalize="off"
+                    [attr.maxlength]="idMax"
+                    [value]="f.id"
+                    [readOnly]="!ed.editable()"
+                    [attr.aria-invalid]="!!idProblem()[n]"
+                    (input)="renameTo(n, f.id, value($event))"
+                  />
+                </label>
+              </div>
+              @if (idProblem()[n]; as why) {
+                <span class="problem" role="alert">{{ why }}</span>
+              }
+              <label class="field">
+                <span class="lbl">{{ 'Description' | t }}</span>
+                <input
+                  [name]="'folder-description-' + n"
+                  [attr.maxlength]="aboutMax"
+                  [placeholder]="'One line: what belongs there' | t"
+                  [value]="str(f.description)"
+                  [readOnly]="!ed.editable()"
+                  (input)="setFolder(f.id, { description: value($event) || undefined })"
+                />
+              </label>
+              <label class="check">
+                <input
+                  type="checkbox"
+                  [name]="'folder-optional-' + n"
+                  [checked]="f.optional === true"
+                  [disabled]="!ed.editable()"
+                  (change)="setFolder(f.id, { optional: checked($event) || undefined })"
+                />
+                <span>{{ 'Optional: a team may go without it' | t }}</span>
+              </label>
+              <span class="field-hint">{{ usersOf(f.id) }}</span>
+              @if (ed.editable()) {
+                <div class="row">
+                  <button class="btn small danger" type="button" (click)="dropFolder(f.id)">
+                    <mc-icon name="trash" [size]="13" /> {{ 'Remove this folder' | t }}
+                  </button>
+                </div>
+              }
+            </div>
+          }
+        </section>
         <p class="muted small">{{ summary() }}</p>
         <p class="muted small">{{ 'Select a role, an arrow or Merge to see it here.' | t }}</p>
       }
@@ -289,12 +398,44 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
       p.muted {
         margin: 0;
       }
+      .folders,
+      .folder {
+        display: flex;
+        flex-direction: column;
+        gap: 0.5rem;
+        min-width: 0;
+      }
+      .folders {
+        padding-top: 0.7rem;
+        border-top: 1px solid var(--border);
+      }
+      .folders h4 {
+        margin: 0;
+      }
+      .folder {
+        padding: 0.55rem 0.65rem;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+      }
+      .two {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 0.5rem;
+      }
+      .problem {
+        font-size: 0.8rem;
+        color: var(--red);
+      }
     `,
   ],
 })
 export class TemplatePanelComponent {
   protected readonly ed = inject(TemplateEditor);
   protected readonly noteMax = HANDOFF_NOTE_MAX;
+  protected readonly maxFolders = MAX_FOLDERS;
+  protected readonly idMax = FOLDER_ID_MAX;
+  protected readonly titleMax = FOLDER_TITLE_MAX;
+  protected readonly aboutMax = FOLDER_DESCRIPTION_MAX;
   protected readonly str = str;
   protected readonly value = value;
   protected readonly checked = checked;
@@ -316,6 +457,17 @@ export class TemplatePanelComponent {
     const m = this.t().idleStopMinutes;
     return typeof m === 'number' ? String(m) : '';
   });
+  protected readonly folders = computed<FolderSlot[]>(() => foldersOf(this.t()));
+  /** Why the id typed for a folder (by its place) does not rename it. */
+  protected readonly idProblem = signal<Record<number, string>>({});
+  protected readonly folderIssues = computed(() =>
+    this.ed
+      .issues()
+      .filter(
+        (i) =>
+          i.target.kind === 'template' && (i.path === 'folders' || i.path.startsWith('folders[')),
+      ),
+  );
   protected readonly mergeIssues = computed(() =>
     this.ed.issues().filter((i) => i.target.kind === 'merge'),
   );
@@ -350,6 +502,51 @@ export class TemplatePanelComponent {
       handoffs === 1 ? tr('1 handoff') : tr('{n} handoffs', { n: handoffs }),
     ].join(' · ');
   });
+
+  /** "Backend works here · Lead uses it". */
+  protected usersOf(id: string): string {
+    const { works, uses } = folderUsers(this.t(), id);
+    const parts: string[] = [];
+    if (works.length) parts.push(tr('{roles} works here', { roles: works.join(', ') }));
+    if (uses.length) parts.push(tr('{roles} uses it', { roles: uses.join(', ') }));
+    return parts.length
+      ? parts.join(' · ')
+      : tr('No role works in it or uses it yet: choose it on a role.');
+  }
+
+  protected newFolder(): void {
+    const { id, n } = newFolderId(this.t());
+    this.idProblem.set({});
+    this.ed.apply(addFolder(this.t(), { id, title: tr('Folder {n}', { n }) }));
+  }
+
+  protected setFolder(id: string, patch: Partial<FolderSlot>): void {
+    this.ed.apply(updateFolder(this.t(), id, patch));
+  }
+
+  /** An id typed for folder `from` (the `n`th): it renames the folder, and
+   * every role that names it, as soon as it is one (a click elsewhere then
+   * loses nothing); until then it says why not. */
+  protected renameTo(n: number, from: string, typed: string): void {
+    const to = typed.trim();
+    const problem = to === from ? '' : folderIdProblem(this.t(), to, from);
+    this.idProblem.update((p) => ({ ...p, [n]: problem }));
+    if (!problem && to !== from) this.ed.apply(renameFolder(this.t(), from, to));
+  }
+
+  /** Remove folder `id`, asking first when a role works in it or uses it. */
+  protected dropFolder(id: string): void {
+    const { works, uses } = folderUsers(this.t(), id);
+    if (works.length || uses.length) {
+      const ask = tr(
+        'Remove the {folder} folder? The roles that work in it then work in the home folder.',
+        { folder: folderTitleOf(this.t(), id) },
+      );
+      if (!confirm(ask)) return;
+    }
+    this.idProblem.set({});
+    this.ed.apply(removeFolder(this.t(), id));
+  }
 
   protected hasRole(id: string): boolean {
     return !!roleOf(this.t(), id);

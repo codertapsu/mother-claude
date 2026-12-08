@@ -23,6 +23,8 @@ export interface NodeView {
   /** The computer it runs on: short, for its chip ('' for this one), and
    * in words. */
   computer: string;
+  /** The folder it works in: its title ('' for the home folder). */
+  folder: string;
   where: string;
   /** The merge node: the branch, the gate, review on, who merges. */
   branch: string;
@@ -118,7 +120,14 @@ export interface NodeView {
           {{ v().review ? ('tasks reviewed' | t) : ('no review' | t) }}
         </div>
       } @else {
-        <div class="line mono id">{{ v().key }}</div>
+        <div class="line id">
+          <span class="mono key">{{ v().key }}</span>
+          @if (v().folder) {
+            <span class="in" [title]="'Works in {folder}' | t: { folder: v().folder }"
+              ><mc-icon name="folder" [size]="11" /><span class="cut">{{ v().folder }}</span></span
+            >
+          }
+        </div>
         <div class="line">{{ v().model }}</div>
         <div class="chips">
           <span class="chip" [class.danger]="v().dangerous" [title]="v().modeHint">
@@ -292,7 +301,26 @@ export interface NodeView {
         font-size: 0.72rem;
       }
       .id {
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
         color: var(--faint);
+      }
+      .id .key {
+        flex: 0 0 auto;
+        font-size: 0.72rem;
+      }
+      .id .in {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.2rem;
+        min-width: 0;
+        color: var(--muted);
+      }
+      .id .cut {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
       }
       .chips {
         display: flex;

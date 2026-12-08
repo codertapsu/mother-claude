@@ -8,9 +8,15 @@
 
 import { tr } from '../../core/i18n/i18n';
 import {
+  FOLDER_DESCRIPTION_MAX,
+  FOLDER_ID_MAX,
+  FOLDER_TITLE_MAX,
+  FolderSlot,
   HANDOFF_NOTE_MAX,
+  HOME_FOLDER,
   Handoff,
   Integration,
+  MAX_FOLDERS,
   MERGE_NODE,
   NodePosition,
   ROLE_ID_MAX,
@@ -144,15 +150,25 @@ export function mergerOf(t: TeamTemplate): { id: string; explicit: boolean } | n
   return lead ? { id: lead.id, explicit: false } : null;
 }
 
-/** A role id: lower case letters, digits and inner `-`, at most 32. */
-export function isRoleId(id: string): boolean {
+/** An id of lower case letters, digits and inner `-`, at most `max`. */
+function isSlug(id: string, max: number): boolean {
   return (
     id.length > 0 &&
-    id.length <= ROLE_ID_MAX &&
+    id.length <= max &&
     /^[a-z0-9-]+$/.test(id) &&
     !id.startsWith('-') &&
     !id.endsWith('-')
   );
+}
+
+/** A role id: lower case letters, digits and inner `-`, at most 32. */
+export function isRoleId(id: string): boolean {
+  return isSlug(id, ROLE_ID_MAX);
+}
+
+/** A folder id: as a role's, and never `home`. */
+export function isFolderId(id: string): boolean {
+  return isSlug(id, FOLDER_ID_MAX) && id !== HOME_FOLDER;
 }
 
 /** A template id: as a role's, at most 64. */
@@ -557,7 +573,8 @@ export function removeRole(t: TeamTemplate, id: string): TeamTemplate {
   return next;
 }
 
-/** Role `id` the lead, and no other: a lead runs here, so its `machine` goes. */
+/** Role `id` the lead, and no other: a lead runs here, in the home folder,
+ * so its `machine` and its `folder` go. */
 export function makeLead(t: TeamTemplate, id: string): TeamTemplate {
   if (!roleOf(t, id)) return t;
   const base = withLayout(t);
@@ -565,10 +582,20 @@ export function makeLead(t: TeamTemplate, id: string): TeamTemplate {
     ...base,
     roles: rolesList(t).map((r) => {
       if (!isObject(r)) return r;
-      if (r.id === id) return without({ ...r, lead: true }, 'machine');
+      if (r.id === id) return toHome(without({ ...r, lead: true }, 'machine'));
       return 'lead' in r ? without(r, 'lead') : r;
     }) as RoleDef[],
   };
+}
+
+/** Role `r` in the home folder: no `folder`, and the home folder no longer
+ * among the ones it uses besides. */
+function toHome(r: RoleDef): RoleDef {
+  if (!('folder' in r)) return r;
+  const n = without(r, 'folder');
+  if (!Array.isArray(r.addFolders) || !r.addFolders.includes(HOME_FOLDER)) return n;
+  const rest = r.addFolders.filter((x) => x !== HOME_FOLDER);
+  return rest.length ? { ...n, addFolders: rest } : without(n, 'addFolders');
 }
 
 /** Role `from` renamed `to`, and every handoff, `mergeBy` and the layout
@@ -610,6 +637,136 @@ export function updateRole(t: TeamTemplate, id: string, patch: Partial<RoleDef>)
     return withFields(r, patch);
   });
   return found ? { ...t, roles: roles as RoleDef[] } : t;
+}
+
+// ───────────────────────────────────────────────────────────── folders
+
+/** The folders the editor shows: objects with an id, the first of each id. */
+export function foldersOf(t: TeamTemplate): FolderSlot[] {
+  if (!Array.isArray(t.folders)) return [];
+  const seen = new Set<string>();
+  return t.folders.filter((f): f is FolderSlot => {
+    if (!isObject(f) || typeof f.id !== 'string' || seen.has(f.id)) return false;
+    seen.add(f.id);
+    return true;
+  });
+}
+
+/** The folders as they are, whatever each is. */
+function foldersList(t: TeamTemplate): FolderSlot[] {
+  return Array.isArray(t.folders) ? t.folders : [];
+}
+
+/** A folder's title, else its id. */
+export function folderTitleOf(t: TeamTemplate, id: string): string {
+  const title = foldersOf(t).find((f) => f.id === id)?.title;
+  return typeof title === 'string' && title.trim() ? title : id;
+}
+
+/** A new folder's id, `folder-<n>` from the count of folders up, and its `n`. */
+export function newFolderId(t: TeamTemplate): { id: string; n: number } {
+  const taken = new Set(foldersOf(t).map((f) => f.id));
+  let n = foldersOf(t).length + 1;
+  while (taken.has(`folder-${n}`)) n++;
+  return { id: `folder-${n}`, n };
+}
+
+/** Why `id` can't name a folder (`current` is its own id), or ''. */
+export function folderIdProblem(t: TeamTemplate, id: string, current?: string): string {
+  if (id === HOME_FOLDER) {
+    return tr('"home" is the folder the team is started on: give this one another id.');
+  }
+  if (!isFolderId(id)) {
+    return tr('Use lower case letters, digits and - (at most {n}).', { n: FOLDER_ID_MAX });
+  }
+  if (id !== current && foldersOf(t).some((f) => f.id === id)) {
+    return tr('Another folder is called {id}.', { id });
+  }
+  return '';
+}
+
+/** Who works in folder `id` (its `folder`) and who uses it as well
+ * (`addFolders`), by their titles. */
+export function folderUsers(t: TeamTemplate, id: string): { works: string[]; uses: string[] } {
+  const roles = rolesOf(t);
+  const has = (r: RoleDef) => Array.isArray(r.addFolders) && r.addFolders.includes(id);
+  return {
+    works: roles.filter((r) => r.folder === id).map((r) => titleOf(t, r.id)),
+    uses: roles.filter((r) => r.folder !== id && has(r)).map((r) => titleOf(t, r.id)),
+  };
+}
+
+/** `slot` after the template's other folders. */
+export function addFolder(t: TeamTemplate, slot: FolderSlot): TeamTemplate {
+  return { ...t, folders: [...foldersList(t), slot] };
+}
+
+/** Folder `id` with `patch` (a field set to `undefined` is removed). */
+export function updateFolder(
+  t: TeamTemplate,
+  id: string,
+  patch: Partial<FolderSlot>,
+): TeamTemplate {
+  let found = false;
+  const folders = foldersList(t).map((f) => {
+    if (found || !isObject(f) || f.id !== id) return f;
+    found = true;
+    return withFields(f, patch);
+  });
+  return found ? { ...t, folders: folders as FolderSlot[] } : t;
+}
+
+/** Folder `from` renamed `to`, and every role that works in it or uses it
+ * with it. Unchanged when `to` can't name a folder or `from` is missing. */
+export function renameFolder(t: TeamTemplate, from: string, to: string): TeamTemplate {
+  const known = foldersOf(t).some((f) => f.id === from);
+  if (from === to || !known || folderIdProblem(t, to, from)) return t;
+  return {
+    ...t,
+    folders: foldersList(t).map((f) =>
+      isObject(f) && f.id === from ? { ...f, id: to } : f,
+    ) as FolderSlot[],
+    roles: rolesList(t).map((r) => {
+      if (!isObject(r)) return r;
+      let n = r;
+      if (r.folder === from) n = { ...n, folder: to };
+      if (Array.isArray(r.addFolders) && r.addFolders.includes(from)) {
+        n = { ...n, addFolders: r.addFolders.map((x) => (x === from ? to : x)) };
+      }
+      return n;
+    }) as RoleDef[],
+  };
+}
+
+/** Folder `id` gone: the roles that worked in it work in the home folder
+ * (which they then no longer use besides), and no role uses it any more. */
+export function removeFolder(t: TeamTemplate, id: string): TeamTemplate {
+  const folders = foldersList(t).filter((f) => !(isObject(f) && f.id === id));
+  const next: TeamTemplate = {
+    ...t,
+    roles: rolesList(t).map((r) => {
+      if (!isObject(r)) return r;
+      const n = r.folder === id ? toHome(r) : r;
+      if (!Array.isArray(n.addFolders) || !n.addFolders.includes(id)) return n;
+      const rest = n.addFolders.filter((x) => x !== id);
+      return rest.length ? { ...n, addFolders: rest } : without(n, 'addFolders');
+    }) as RoleDef[],
+  };
+  return folders.length ? { ...next, folders } : without(next, 'folders');
+}
+
+/** Role `id` working in folder `folder` ('' or `home`: the home folder);
+ * that folder leaves the ones it uses as well (it works there). */
+export function setRoleFolder(t: TeamTemplate, id: string, folder: string): TeamTemplate {
+  const r = roleOf(t, id);
+  if (!r) return t;
+  const own = folder && folder !== HOME_FOLDER ? folder : '';
+  const uses = Array.isArray(r.addFolders) ? r.addFolders : [];
+  const rest = uses.filter((x) => x !== (own || HOME_FOLDER));
+  return updateRole(t, id, {
+    folder: own || undefined,
+    addFolders: rest.length ? rest : undefined,
+  });
 }
 
 /** The integration with `patch` (made when there was none). */
@@ -770,7 +927,76 @@ export function localIssues(t: TeamTemplate): TemplateIssue[] {
   if (m !== undefined && !seen.has(m)) {
     add('integration.mergeBy', tr('No role is called "{id}".', { id: String(m) }));
   }
+  folderIssues(t, add);
   return out;
+}
+
+/** The checks the server makes on a template's folders and the roles'
+ * `folder` and `addFolders`. */
+function folderIssues(t: TeamTemplate, add: (path: string, message: string) => void): void {
+  const folders = foldersList(t);
+  if (folders.length > MAX_FOLDERS) {
+    add('folders', tr('At most {n} folders besides the home folder.', { n: MAX_FOLDERS }));
+  }
+  const slots = new Set<string>();
+  folders.forEach((f, i) => {
+    if (!isObject(f)) return;
+    const id = typeof f.id === 'string' ? f.id : '';
+    if (id === HOME_FOLDER) {
+      add(
+        `folders[${i}].id`,
+        tr('"home" is the folder the team is started on: give this one another id.'),
+      );
+    } else if (!isFolderId(id)) {
+      add(
+        `folders[${i}].id`,
+        tr('Use lower case letters, digits and - (at most {n}).', { n: FOLDER_ID_MAX }),
+      );
+    } else if (slots.has(id)) {
+      add(`folders[${i}].id`, tr('Two folders are called {id}.', { id }));
+    }
+    slots.add(id);
+    const title = typeof f.title === 'string' ? f.title : '';
+    if (!title.trim()) add(`folders[${i}].title`, tr('Give the folder a title.'));
+    else if ([...title].length > FOLDER_TITLE_MAX) {
+      add(`folders[${i}].title`, tr('At most {n} characters.', { n: FOLDER_TITLE_MAX }));
+    }
+    const about = f.description;
+    if (typeof about === 'string' && [...about].length > FOLDER_DESCRIPTION_MAX) {
+      add(
+        `folders[${i}].description`,
+        tr('At most {n} characters.', { n: FOLDER_DESCRIPTION_MAX }),
+      );
+    }
+  });
+  rolesList(t).forEach((r, i) => {
+    if (!isObject(r)) return;
+    const folder = typeof r.folder === 'string' ? r.folder.trim() : '';
+    if (folder) {
+      if (r.lead === true) {
+        add(`roles[${i}].folder`, tr('The lead works in the home folder.'));
+      } else if (folder === HOME_FOLDER) {
+        add(
+          `roles[${i}].folder`,
+          tr('Leave the folder out for a role that works in the home folder.'),
+        );
+      } else if (!slots.has(folder)) {
+        add(`roles[${i}].folder`, tr('No folder is called "{id}".', { id: folder }));
+      }
+    }
+    if (!Array.isArray(r.addFolders)) return;
+    const own = folder || HOME_FOLDER;
+    r.addFolders.forEach((x, j) => {
+      const at = `roles[${i}].addFolders[${j}]`;
+      if (typeof x !== 'string' || (x !== HOME_FOLDER && !slots.has(x))) {
+        add(at, tr('No folder is called "{id}".', { id: String(x) }));
+      } else if (x === own) {
+        add(at, tr('A role already works in its own folder.'));
+      } else if (r.addFolders?.slice(0, j).includes(x)) {
+        add(at, tr('"{id}" is there twice.', { id: x }));
+      }
+    });
+  });
 }
 
 /** What a problem at `path` (`roles[2].paths[0]`, `flow[1].to`,
