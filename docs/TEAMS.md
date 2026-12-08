@@ -93,10 +93,11 @@ before its tasks start (`plan`: `lead`, the default, or `user`; *Goals*).
 `flow` says how work usually moves on between the roles: each step names
 two different roles (`from`, `to`; the lead too) and, at most 200
 characters, what passes along (`note`). Nothing moves by itself — the
-lead's charter lists the steps ("How work usually moves on: Scout →
-Frontend (what the code already does)") and asks it to write the next
-role's task from a finished one; a worker's charter says where its
-finished work usually goes and what its work builds on. Every built-in
+lead's charter lists the steps by role id ("How work usually moves on:
+scout → frontend (what the code already does)") and asks it to write the
+next role's task with the one it follows in `dependsOn`, or from that one's
+result once it is done; a worker's charter says where its finished work
+usually goes and what its work builds on. Every built-in
 has one (Content production: planner → scriptwriter → designer → producer
 → QA → publisher). `layout` is where the visual editor placed each node
 (role ids, `@merge` for the merge node): kept as written, never read by a
@@ -331,10 +332,30 @@ the team's block of `SpawnOptions` and argv:
 | `--model`, `--effort`, `--permission-mode` | from the router and the role, as for every owned session |
 | `initialize.hooks` | the guard's `PreToolUse` callback (below) |
 
+**The charter** is the role's own instructions from its template, then how
+the team works, which Mother Claude writes as steps. The lead takes each
+goal through them: settle the design; write the plan down — a file in the
+repository where its files allow, committed and named on the goal
+(`planRef`), or the goal's brief for a lead that changes no files; write
+the tasks, each for one role or kind, with acceptance criteria a worker can
+check by running something and the tasks it builds on; have the plan
+approved; review each finished task; close the goal with a report — and
+rules rather than stalls. A worker, for each task: read the packet and the
+results it builds on (asking the lead when something is unclear), do it
+within its files and propose what it finds beyond it, run what covers the
+change, report, and finish with evidence. What Mother Claude writes stays
+under 6,000 characters (`charter::GENERATED_MAX`, tested for every built-in
+role and a team of twelve), so a role's own instructions of up to 20,000
+still fit a Windows command line and a computer that runs the role.
+
 The account environment is the role's account's (its own, else the
 team's: *An account per role*), exactly as for any owned launch
 (`accounts::AccountEnv`). The first message is the role's
-**assignment**: its task packet (claimed for it before the process starts),
+**assignment**: its task packet (claimed for it before the process starts:
+what to do; the goal on the board it is for, with its plan's file and the
+start of its brief; the result of each task it builds on, in short — task_get
+has the rest; and that the packet is the approved plan for the task, which
+also keeps a planning skill from sending the worker back to plan it again),
 or, the lead's, the goals its conversation has not heard of and its pending
 notices; then the team messages that waited for it. A stopped role resumes with `--resume <id>` in its worktree — a fork
 (`--fork-session --session-id <new>`) when another process holds the

@@ -1243,8 +1243,8 @@ async fn a_team_works_in_several_folders() {
     let charter = flag(&argv, "--append-system-prompt").unwrap();
     assert!(
         charter.contains(&format!(
-            "- This team works in several folders: the home folder {} (Lead); The API: {} \
-             (Backend); Docs: not set, so Writer never starts.",
+            "- This team works in several folders: the home folder {} (lead); The API: {} \
+             (backend); Docs: not set, so writer never starts.",
             f.project(),
             s(&api)
         )),
@@ -4611,6 +4611,22 @@ async fn a_task_starts_once_what_it_depends_on_is_done() {
             .any(|m| m.starts_with(&format!("[Mother Claude · assignment] Task {form_id}")))
     })
     .await;
+    // Its packet brings the result it builds on, and says it is the plan.
+    let packet = f
+        .messages(&fe)
+        .into_iter()
+        .find(|m| m.starts_with(&format!("[Mother Claude · assignment] Task {form_id}")))
+        .unwrap();
+    assert!(
+        packet.contains(&format!(
+            "\nIt builds on:\n- Task {api_id}, The API (backend, done): «The API is in.»\n"
+        )),
+        "{packet}"
+    );
+    assert!(
+        packet.contains("\nThis packet is the approved plan for this task. Priority P2."),
+        "{packet}"
+    );
 
     // ── one it depends on is cancelled: the lead hears, once ──
     let schema = json_of(

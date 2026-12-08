@@ -34,7 +34,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::board::{Goal, GoalStatus, Task, TaskStatus};
+use super::board::{Board, Goal, GoalStatus, Task, TaskStatus};
 use super::capacity::{self, Admission, RunningWorker, StartRequest};
 use super::router::{self, ModelChoice, TaskClass, TaskFacts};
 use super::teams::{liveness, RoleSlot, Team, Waiting};
@@ -63,8 +63,12 @@ fn now_ms() -> i64 {
 
 pub use super::charter::{charter, charter_for};
 
-/// The first message of a role session started (or woken) for a task.
-pub fn packet(task: &Task) -> String {
+/// The first message of a role session started (or woken) for a task:
+/// what to do, the goal on `board` it is for, the results of the tasks it
+/// builds on, and how to report. It says it is the approved plan for the
+/// task — which also keeps a planning skill a user installed from sending
+/// the worker back to plan it again.
+pub fn packet(task: &Task, board: &Board) -> String {
     let mut out = format!(
         "[Mother Claude · assignment] Task {}: {}\n",
         task.id, task.title
@@ -87,12 +91,57 @@ pub fn packet(task: &Task) -> String {
             out.push_str(&format!("- {c}\n"));
         }
     }
+    // What it is for, and what it builds on: what the board knows of them
+    // now, in short (task_get has the rest).
+    if let Some(g) = task.goal_id.and_then(|id| board.goal(id)) {
+        let plan = g
+            .plan_ref
+            .as_deref()
+            .map(|p| format!(" (its plan: {p})"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "\nPart of goal {} on the board: {}{plan}.\n",
+            g.id, g.title
+        ));
+        let brief = excerpt(&g.brief, PACKET_BRIEF_MAX);
+        if !brief.is_empty() {
+            out.push_str(&format!("«{brief}»\n"));
+        }
+    }
+    let builds_on: Vec<&Task> = task
+        .depends_on
+        .iter()
+        .filter_map(|id| board.get(*id))
+        .collect();
+    if !builds_on.is_empty() {
+        out.push_str("\nIt builds on:\n");
+        for d in builds_on {
+            let who = d.for_whom().unwrap_or_else(|| "no role".into());
+            out.push_str(&format!(
+                "- Task {}, {} ({who}, {})",
+                d.id,
+                d.title,
+                d.status.as_str()
+            ));
+            if let Some(r) = &d.result {
+                let summary = excerpt(&r.summary, PACKET_RESULT_MAX);
+                if !summary.is_empty() {
+                    out.push_str(&format!(": «{summary}»"));
+                }
+                if let Some(b) = r.branch.as_deref().filter(|b| !b.trim().is_empty()) {
+                    out.push_str(&format!(" Branch: {b}."));
+                }
+            }
+            out.push('\n');
+        }
+    }
     if let Some(note) = task.progress.last() {
         out.push_str(&format!("\nLast note ({}): {}\n", note.by, note.text));
     }
     out.push_str(&format!(
-        "\nPriority P{}{}. It is claimed for you: report with task_update {{\"id\": {}}} and \
-         finish with task_done {{\"id\": {}, \"summary\": …}}.",
+        "\nThis packet is the approved plan for this task. Priority P{}{}. It is claimed for \
+         you: report with task_update {{\"id\": {}}} and finish with task_done {{\"id\": {}, \
+         \"summary\": …}}.",
         task.priority,
         task.class
             .as_deref()
@@ -102,6 +151,22 @@ pub fn packet(task: &Task) -> String {
         task.id
     ));
     out
+}
+
+/// How much of a goal's brief a packet quotes (task_get and task_list
+/// have it whole).
+const PACKET_BRIEF_MAX: usize = 600;
+/// How much of each result a task builds on a packet quotes.
+const PACKET_RESULT_MAX: usize = 400;
+
+/// `text` on one line, at most `max` characters ("…" where it is cut).
+fn excerpt(text: &str, max: usize) -> String {
+    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max {
+        return one;
+    }
+    let cut: String = one.chars().take(max).collect();
+    format!("{}…", cut.trim_end())
 }
 
 /// The lead's first message: the goals its conversation has not heard of
@@ -1160,7 +1225,7 @@ fn opening_body(
         state.teams.boards.read(&team.project, |b| {
             b.get(t.id)
                 .filter(|x| x.status.held() && x.claimed_by.as_deref() == Some(session))
-                .cloned()
+                .map(|x| packet(x, b))
         })
     });
     let Some(current) = current else {
@@ -1169,12 +1234,9 @@ fn opening_body(
     if resumed && task.is_some_and(|t| t.status.held()) {
         // Its conversation goes on with the task it held. One handed to it
         // now is new to it, resumed or not.
-        format!(
-            "[Mother Claude · resumed] You were working on this.\n\n{}",
-            packet(&current)
-        )
+        format!("[Mother Claude · resumed] You were working on this.\n\n{current}")
     } else {
-        packet(&current)
+        current
     }
 }
 
@@ -1322,14 +1384,14 @@ async fn dispatch(state: &AppState, team: &Team, role: &RoleDef, session: &str, 
     let me = role.role_ref();
     let choice = decision.choice.clone();
     let reason = decision.reason.clone();
-    let Ok(change) = state.teams.boards.mutate(&team.project, |b| {
+    let Ok((change, text)) = state.teams.boards.mutate(&team.project, |b| {
         let c = b.assign(tid, &sid, &me, now)?;
         b.set_model(tid, choice, &reason, now);
-        Ok::<_, super::board::BoardError>(c)
+        let text = packet(&c.task, b);
+        Ok::<_, super::board::BoardError>((c, text))
     }) else {
         return;
     };
-    let text = packet(&change.task);
     super::delegation::on_change(state, &team.id, change).await;
     if super::delegation::deliver(state, team, &role.id, &text).await {
         task_started(state, team, role, session, tid);
@@ -1845,13 +1907,19 @@ mod tests {
         let first = |session: &str, copy: &Task| {
             opening(&st, &t, &fe, session, Some(copy), true, None).text
         };
+        let on_board = |id: u64| {
+            st.teams
+                .boards
+                .read(&t.project, |b| b.get(id).map(|x| packet(x, b)))
+                .unwrap()
+        };
 
         // A resumed conversation handed a new task: its packet, which it
         // never worked on.
         let new = write("Login form");
         let copy = task(new);
         assert!(claim_for(&st, &t, &fe, Some(&copy), "s-fe", &decision).is_some());
-        assert_eq!(first("s-fe", &copy), packet(&task(new)));
+        assert_eq!(first("s-fe", &copy), on_board(new));
 
         // Its fork goes on with the task its last session held.
         let held = write("Logout");
@@ -1865,7 +1933,7 @@ mod tests {
             first("s-fork", &copy),
             format!(
                 "[Mother Claude · resumed] You were working on this.\n\n{}",
-                packet(&task(held))
+                on_board(held)
             )
         );
 
@@ -2141,7 +2209,7 @@ mod tests {
             Some("11111111-2222-3333-4444-555555555555".into()),
             Some("frontend".into()),
             Some(PathBuf::from("/data/teams/tm/agents.json")),
-            packet(&task()),
+            packet(&task(), &Board::new("/w/app")),
             Some(5.0),
         );
         let a = crate::claude::control::headless_args(
@@ -2202,7 +2270,7 @@ mod tests {
     fn charters_tell_each_role_how_the_team_works() {
         let t = team();
         let lead = charter(&t, t.role("lead").unwrap());
-        assert!(lead.contains("You lead."));
+        assert!(lead.contains("You lead:"));
         assert!(lead.contains("task_create"));
         assert!(lead.contains("Frontend (\"frontend\")"));
         assert!(lead.contains("team_send (to: its id, or \"all\" for every role)"));
@@ -2220,31 +2288,33 @@ mod tests {
         assert!(fe.contains("already claimed for you"));
         // Its task_create proposes; the lead's writes the packets.
         assert!(fe.contains("you propose with task_create, never do on the side"));
-        assert!(!fe.contains("You lead."));
+        assert!(!fe.contains("You lead:"));
         let scout = charter(&t, t.role("scout").unwrap());
         assert!(scout.contains("You change no files"));
         // The template's flow: the whole of it to the lead, each worker's
         // own steps to the worker.
         assert!(lead.contains(
-            "- How work usually moves on: Scout → Frontend (what the code already does); Scout → \
-             Backend & API (what the code already does). When a task is done, write the next \
-             role's task from its result."
+            "- How work usually moves on: scout → frontend (what the code already does); scout → \
+             backend (what the code already does). Write the next role's task with the one it \
+             follows in dependsOn, or from that one's result once it is done."
         ));
         assert!(scout.contains(
             "- Your finished work usually goes on to Frontend \"app/frontend\" (what the code \
              already does), Backend & API \"app/backend\" (what the code already does)"
         ));
-        assert!(!scout.contains("builds on"));
+        assert!(!scout.contains("Your work usually builds on"));
         assert!(fe.contains("- Your work usually builds on what Scout \"app/scout\" finished."));
         assert!(!fe.contains("goes on to"));
         let mut no_flow = t.clone();
         no_flow.template.flow.clear();
         let quiet_lead = charter(&no_flow, no_flow.role("lead").unwrap());
         assert!(!quiet_lead.contains("moves on"));
-        let p = packet(&task());
+        let p = packet(&task(), &Board::new("/w/app"));
         assert!(p.starts_with("[Mother Claude · assignment] Task 12: Login form"));
         assert!(p.contains("- Shows errors"));
-        assert!(p.contains("Priority P1, class implement"));
+        assert!(p.contains(
+            "This packet is the approved plan for this task. Priority P1, class implement"
+        ));
         assert!(lead_opening(None, &[]).is_none());
         assert_eq!(
             lead_opening(None, &["[Mother Claude · board] x".into()]).as_deref(),
@@ -2385,6 +2455,126 @@ mod tests {
             "for each goal, once its tasks are done, close it with what came of it (team_goal \
              {\"id\": …, \"status\": \"done\", \"report\": \"…\"})."
         ));
+    }
+
+    #[test]
+    fn a_packet_carries_its_goal_and_what_it_builds_on() {
+        use super::super::board::{Actor, GoalDraft, Outcome, TaskDraft, TaskPatch, TaskReport};
+        let t = team();
+        let roles = t.roster();
+        let lead = Actor::Session {
+            session: "s-lead".into(),
+            role: "lead".into(),
+            lead: true,
+        };
+        let mut b = Board::new(&t.project);
+        let brief = format!(
+            "Users sign in with email and password. {}",
+            "More. ".repeat(200)
+        );
+        b.create_goal(
+            GoalDraft {
+                title: "The login page".into(),
+                brief,
+                plan_ref: Some("docs/plans/login.md".into()),
+                status: Some(GoalStatus::Active),
+            },
+            &lead,
+            &super::super::board::PlanRule::default(),
+            1,
+        )
+        .unwrap();
+        let draft = |title: &str, role: &str, on: Vec<u64>| TaskDraft {
+            title: title.into(),
+            goal: format!("{title}, done."),
+            role: Some(role.into()),
+            goal_id: Some(1),
+            depends_on: on,
+            ..Default::default()
+        };
+        b.create(draft("The API", "backend", vec![]), &lead, &roles, 3)
+            .unwrap();
+        b.assign(1, "s-be", &t.role("backend").unwrap().role_ref(), 4)
+            .unwrap();
+        let backend = Actor::Session {
+            session: "s-be".into(),
+            role: "backend".into(),
+            lead: false,
+        };
+        b.finish(
+            1,
+            TaskReport {
+                summary: format!("The API is in: POST /login. {}", "Detail. ".repeat(100)),
+                branch: Some("worktree-backend".into()),
+                ..Default::default()
+            },
+            Outcome::Done,
+            true,
+            &backend,
+            5,
+        )
+        .unwrap();
+        b.update(
+            1,
+            TaskPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            },
+            &lead,
+            &roles,
+            6,
+        )
+        .unwrap();
+        b.create(draft("The form", "frontend", vec![1]), &lead, &roles, 7)
+            .unwrap();
+        let p = packet(b.get(2).unwrap(), &b);
+        assert!(
+            p.starts_with(
+                "[Mother Claude · assignment] Task 2: The form\n\nGoal: The form, done.\n"
+            ),
+            "{p}"
+        );
+        // The goal it is for, its brief in short.
+        assert!(
+            p.contains(
+                "\nPart of goal 1 on the board: The login page (its plan: docs/plans/login.md).\n\
+                 «Users sign in with email and password. More. More."
+            ),
+            "{p}"
+        );
+        let quoted = p.split('«').nth(1).unwrap().split('»').next().unwrap();
+        assert!(quoted.ends_with('…') && quoted.chars().count() <= PACKET_BRIEF_MAX + 1);
+        // What it builds on, each result in short with its branch.
+        assert!(
+            p.contains("\nIt builds on:\n- Task 1, The API (backend, done): «The API is in: POST /login. Detail."),
+            "{p}"
+        );
+        assert!(p.contains("…» Branch: worktree-backend.\n"), "{p}");
+        assert!(
+            p.ends_with(
+                "\nThis packet is the approved plan for this task. Priority P2. It is claimed for \
+                 you: report with task_update {\"id\": 2} and finish with task_done {\"id\": 2, \
+                 \"summary\": …}."
+            ),
+            "{p}"
+        );
+        // A task of no goal that builds on nothing says neither.
+        b.create(
+            TaskDraft {
+                title: "Alone".into(),
+                role: Some("frontend".into()),
+                ..Default::default()
+            },
+            &lead,
+            &roles,
+            8,
+        )
+        .unwrap();
+        let alone = packet(b.get(3).unwrap(), &b);
+        assert!(
+            !alone.contains("Part of goal") && !alone.contains("builds on"),
+            "{alone}"
+        );
     }
 
     #[test]

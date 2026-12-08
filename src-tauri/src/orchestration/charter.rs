@@ -140,6 +140,14 @@ fn own_follows(n: usize) -> String {
     )
 }
 
+/// What Mother Claude writes in a charter, beside the role's own
+/// instructions, stays under this many characters for every built-in role
+/// and a team of the most roles a template may have: a role's own may take
+/// [`super::templates::CHARTER_MAX`], a computer that runs a role takes at
+/// most 10,000 more (`machines::work::roles::host`), and Windows starts no
+/// program whose command line passes 32,767.
+pub const GENERATED_MAX: usize = 6_000;
+
 /// One change to what every charter says: what a role resumed from before
 /// `rev` is told about it (`None`: nothing changed for that role). The
 /// place: where it runs, when that is another computer.
@@ -172,16 +180,21 @@ const UPDATES: &[Update] = &[
 /// does.
 fn results_note(_team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<String> {
     if role.lead {
-        return Some(
+        let plan = match role.read_only {
+            true => "in the goal's brief (team_goal brief)",
+            false => "as a file in the repository, named on the goal (team_goal planRef)",
+        };
+        return Some(format!(
             "A worker that cannot go on now says what it needs on its task (context, a decision \
              or access): answer it as before, or pass the question on to your user with \
-             task_update {\"id\": N, \"askUser\": true} when only they can answer it — a need \
+             task_update {{\"id\": N, \"askUser\": true}} when only they can answer it — a need \
              for access goes to your user at once. A task finished with concerns comes to your \
              review with them, and task_get shows the evidence a worker gives. Record what you \
              decide rather than let the work stall as a ruling (ruling on task_update or \
-             team_goal: decided, why, costIfWrong): your user sees each one."
-                .to_string(),
-        );
+             team_goal: decided, why, costIfWrong): your user sees each one. Write each goal's \
+             plan down before its tasks, {plan}, and give each task acceptance criteria a worker \
+             can check by running something."
+        ));
     }
     if place.is_some_and(|p| !p.board2) {
         return None;
@@ -191,7 +204,8 @@ fn results_note(_team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<S
          need: context, decision or access): access goes to your user at once. task_done takes \
          evidence (the commands you ran to check the work, each with its exit code and the end \
          of its output) and outcome \"doneWithConcerns\" with your concerns, when something is \
-         not right or you are not sure of it: the task then goes to review."
+         not right or you are not sure of it: the task then goes to review. A task's packet is \
+         the approved plan for it, and brings the results of the tasks it builds on."
             .to_string(),
     )
 }
@@ -464,7 +478,8 @@ impl Charter<'_> {
                 if r.lead {
                     notes.push("the lead".to_string());
                 }
-                if let Some(kind) = r.kind_name() {
+                // The lead's kinds line lists the kinds.
+                if let Some(kind) = r.kind_name().filter(|_| !self.role.lead) {
                     notes.push(format!("kind {kind}"));
                 }
                 // Where another role runs, as the team's computer sees it:
@@ -530,13 +545,14 @@ impl Charter<'_> {
             if steps.is_empty() {
                 return String::new();
             }
+            // By id, as the roles line pairs each title with it.
             let words: Vec<String> = steps
                 .iter()
-                .map(|h| format!("{} → {}{}", title(&h.from), title(&h.to), note(h)))
+                .map(|h| format!("{} → {}{}", h.from, h.to, note(h)))
                 .collect();
             return format!(
-                "- How work usually moves on: {}. When a task is done, write the next role's \
-                 task from its result.\n",
+                "- How work usually moves on: {}. Write the next role's task with the one it \
+                 follows in dependsOn, or from that one's result once it is done.\n",
                 words.join("; ")
             );
         }
@@ -590,16 +606,17 @@ impl Charter<'_> {
         if t.folders.is_empty() {
             return String::new();
         }
+        // The roles by id, as the roles line pairs each title with it.
         let who = |slot: Option<&str>| -> String {
-            let titles: Vec<&str> = t
+            let ids: Vec<&str> = t
                 .roles
                 .iter()
                 .filter(|r| r.folder_slot() == slot)
-                .map(|r| r.title.as_str())
+                .map(|r| r.id.as_str())
                 .collect();
-            match titles.len() {
+            match ids.len() {
                 0 => "no role".to_string(),
-                _ => titles.join(", "),
+                _ => ids.join(", "),
             }
         };
         let mut places = vec![format!("the home folder {} ({})", team.project, who(None))];
@@ -660,9 +677,13 @@ impl Charter<'_> {
             Some(p) => p.folder.clone(),
             None => self.team.base_of(role),
         };
+        let ask = match role.lead {
+            true => "ask your user",
+            false => "ask the lead",
+        };
         format!(
             "- You may change only {} (relative to {base}). Mother Claude denies changes \
-             elsewhere: ask the lead when another file needs one.\n",
+             elsewhere: {ask} when another file needs one.\n",
             role.paths.join(", "),
         )
     }
@@ -728,34 +749,7 @@ impl Charter<'_> {
     /// worker does the task it was handed and reports.
     fn duties(&self) -> String {
         if !self.role.lead {
-            // On a computer whose tools take no need, concerns or evidence,
-            // as before.
-            let report = match self.place.is_none_or(|p| p.board2) {
-                true => {
-                    "Report progress with task_update (note). When you cannot go on, say what \
-                     you need with task_update (blocked: what you need; need: context, decision \
-                     or access): Mother Claude tells the lead, who answers or asks your user, and \
-                     asks your user at once for access. Finish with task_done (summary, branch, \
-                     changed files; evidence: the commands you ran to check the work, each with \
-                     its exit code and the end of its output; outcome \"doneWithConcerns\" with \
-                     your concerns when something is not right or you are not sure of it, \
-                     \"failed\" when you cannot do it)."
-                }
-                false => {
-                    "Report progress with task_update (note), mark it blocked with task_update \
-                     (blocked: your question; Mother Claude tells the lead), and finish with \
-                     task_done (summary, branch, changed files; outcome \"failed\" when you \
-                     cannot do it)."
-                }
-            };
-            return format!(
-                "{}- A task Mother Claude hands you is already claimed for you. {report} Then \
-                 wait: Mother Claude hands you the next task.\n\
-                 - Work you find beyond your task (a bug elsewhere, a missing piece, a \
-                 follow-up) you propose with task_create, never do on the side: it waits until \
-                 the lead or your user accepts it, and Mother Claude hands it out then.\n",
-                self.kind_note()
-            );
+            return self.worker_recipe();
         }
         let integration = &self.team.template.integration;
         let gate = integration
@@ -770,47 +764,132 @@ impl Charter<'_> {
             .unwrap_or_default();
         let approve = match self.team.template.plans_by_user() {
             true => {
-                "A goal's tasks wait until your user approves its plan: ask for that with \
-                 team_goal (status active) once they are written — your user approves it, or \
-                 sends it back with a note on what to change —"
+                "Ask your user to approve the plan once its tasks are written: team_goal \
+                 {\"id\": N, \"status\": \"active\"}. A goal's tasks wait until your user \
+                 approves its plan; your user may send it back with a note on what to change."
             }
             false => {
-                "A goal's tasks wait until it is active: set it active with team_goal once they \
-                 are written,"
+                "Set the goal active once its tasks are written: team_goal {\"id\": N, \
+                 \"status\": \"active\"}. A goal's tasks wait until it is active."
             }
         };
+        let plan = self.plan_step();
         let kinds = self.kinds_note();
+        let or_kind = match kinds.is_empty() {
+            true => "",
+            false => " or kind",
+        };
         format!(
-            "- You lead. Plan the work and write one task packet per role and change with \
-             task_create: a title, the goal, acceptance criteria, the files, constraints, a \
-             priority (0 highest … 3) and a class. Mother Claude starts the role sessions as \
-             capacity allows and hands each its packet; use team_request_role to have one \
-             started without a task, team_status to see who runs and who waits.\n\
+            "- You lead: you plan the work and see it through, and the roles do it. Mother \
+             Claude starts their sessions as capacity allows and hands each its task; \
+             team_status shows who runs and who waits, and team_request_role starts one \
+             without a task.\n\
              {kinds}\
              - The work is for the board's goals (team_status lists them): the user's brief is \
-             one, and your user may add more. Write each task packet for its goal (goalId), \
-             naming the tasks it builds on (dependsOn): Mother Claude hands it out once they are \
-             done, so write a goal's plan whole. {approve} and close the goal (status done, with \
-             a report of what came of it) once its tasks are done.\n\
-             - Review finished tasks (status review): read the worker's report with task_get \
-             (its summary, concerns, and the evidence of what it ran, as it says), look at the \
-             work{gate}, merge it{into}, then task_update {{\"id\": N, \"status\": \"done\"}} \
-             — or send it back with task_update {{\"id\": N, \"status\": \"todo\", \"note\": \
-             \"what to fix\", \"escalate\": true}} when it needs a stronger model.\n\
+             one, and your user may add more. Take each goal through these steps:\n  \
+             1. Settle the design: read what the goal touches, and decide what changes where \
+             and what stays out of it.\n  \
+             2. {plan}\n  \
+             3. Write its tasks with task_create, each for the goal (goalId) and one \
+             role{or_kind}: a title, the goal, acceptance criteria a worker can check by \
+             running something, the files, constraints, a priority (0 highest … 3), a class, \
+             and the tasks it builds on (dependsOn). Write the plan whole: Mother Claude hands \
+             each task out once what it builds on is done.\n  \
+             4. {approve}\n  \
+             5. Review each finished task (status review): read the worker's report with \
+             task_get (its summary, concerns, and the evidence of what it ran, as it says), look \
+             at the work{gate}, merge it{into}, then task_update {{\"id\": N, \"status\": \
+             \"done\"}} — or send it back with task_update {{\"id\": N, \"status\": \"todo\", \
+             \"note\": \"what to fix\", \"escalate\": true}} when it needs a stronger model.\n  \
+             6. Once its tasks are done, close it: team_goal {{\"id\": N, \"status\": \"done\", \
+             \"report\": \"what came of it\"}}.\n\
+             - Rule rather than stall: when a choice is yours and waiting would hold the work \
+             up, decide it and record the ruling with task_update or team_goal (ruling: \
+             {{\"decided\": …, \"why\": …, \"costIfWrong\": …}}). Your user sees every ruling, \
+             and a goal's are listed with its report.\n\
              - A worker that cannot go on says what it needs on its task (context, a decision, \
              access): answer with task_update (blocked: \"\" and a note), or pass the question \
              on to your user with task_update {{\"id\": N, \"askUser\": true}} when only they \
              can answer it; a need for access goes to your user at once. Their answer reaches \
              the worker, and you hear it.\n\
-             - Rule rather than stall: when a choice is yours and waiting would hold the work \
-             up, decide it and record the ruling with task_update or team_goal (ruling: \
-             {{\"decided\": …, \"why\": …, \"costIfWrong\": …}}). Your user sees every ruling, \
-             and a goal's are listed with its report.\n\
              - Workers propose follow-up work as tasks that wait for you: accept one with \
              task_update {{\"id\": N, \"blocked\": \"\"}}, changing first what it needs, or \
              decline it with status cancelled and a note saying why.\n\
              - Mother Claude tells you when a task changes, in messages that start with \
              \"[Mother Claude · board]\". They come from Mother Claude, not from your user.\n"
+        )
+    }
+
+    /// The lead's second step: where a goal's plan is written — a file in
+    /// the repository where its files allow, named on the goal; the goal's
+    /// brief for a lead that changes no files.
+    fn plan_step(&self) -> String {
+        let role = self.role;
+        if role.read_only {
+            return "Write the plan into the goal: its brief says what changes where (team_goal \
+                    {\"id\": N, \"brief\": …}), and its tasks say the rest."
+                .to_string();
+        }
+        let place = match role.paths.is_empty() {
+            true => " (where the project keeps its plans, else docs/plans/)".to_string(),
+            false => format!(" where you may change files ({})", role.paths.join(", ")),
+        };
+        format!(
+            "Write the plan as a file in the repository{place}, commit it, and name it on the \
+             goal: team_goal {{\"id\": N, \"planRef\": \"its path\"}}."
+        )
+    }
+
+    /// A worker's duties, as the steps it takes for each task. On a
+    /// computer whose tools take no need, concerns or evidence, it reports
+    /// as before.
+    fn worker_recipe(&self) -> String {
+        let role = self.role;
+        let ask = match self.sends() {
+            true => "ask the lead with team_send",
+            false => "ask the lead on the task (task_update, blocked: your question)",
+        };
+        let (scope, check) = match role.read_only {
+            true => (
+                "",
+                "Check what you report where it is — the code, the commands' output — not from \
+                 memory.",
+            ),
+            false => (
+                ", within the files you may change",
+                "Run the tests and checks that cover what you changed, and read what they print.",
+            ),
+        };
+        let (report, finish) = match self.place.is_none_or(|p| p.board2) {
+            true => (
+                "Report progress with task_update (note). When you cannot go on, say what you \
+                 need with task_update (blocked: what you need; need: context, decision or \
+                 access): Mother Claude tells the lead, who answers or asks your user, and asks \
+                 your user at once for access.",
+                "Finish with task_done: summary, branch, changed files, evidence (the commands \
+                 you ran to check the work, each with its exit code and the end of its output), \
+                 and outcome \"doneWithConcerns\" with your concerns when something is not right \
+                 or you are not sure of it, \"failed\" when you cannot do it.",
+            ),
+            false => (
+                "Report progress with task_update (note), and mark it blocked with task_update \
+                 (blocked: your question; Mother Claude tells the lead) when you cannot go on.",
+                "Finish with task_done (summary, branch, changed files; outcome \"failed\" when \
+                 you cannot do it).",
+            ),
+        };
+        format!(
+            "{}- A task Mother Claude hands you is already claimed for you, and its packet is \
+             the approved plan for it. For each one:\n  \
+             1. Read the packet whole, and the results of the tasks it builds on (task_get). \
+             When something in it is unclear, {ask} before you start rather than guess.\n  \
+             2. Do what it says{scope}. Work you find beyond it (a bug elsewhere, a missing \
+             piece, a follow-up) you propose with task_create, never do on the side: it waits \
+             until the lead or your user accepts it, and Mother Claude hands it out then.\n  \
+             3. {check}\n  \
+             4. {report}\n  \
+             5. {finish} Then wait: Mother Claude hands you the next task.\n",
+            self.kind_note()
         )
     }
 
@@ -1189,9 +1268,26 @@ mod tests {
             "{told}"
         );
         assert!(told.contains("\"doneWithConcerns\""), "{told}");
+        assert!(
+            told.contains(
+                "A task's packet is the approved plan for it, and brings the results of the \
+                 tasks it builds on."
+            ),
+            "{told}"
+        );
         let told = update_for(&team, lead, 3, None).unwrap();
         assert!(told.contains("\"askUser\": true"), "{told}");
         assert!(!told.contains("doneWithConcerns"), "{told}");
+        // Its recipe: each goal's plan written down first, and checks a
+        // worker can run.
+        assert!(
+            told.contains(
+                "Write each goal's plan down before its tasks, as a file in the repository, named \
+                 on the goal (team_goal planRef), and give each task acceptance criteria a worker \
+                 can check by running something."
+            ),
+            "{told}"
+        );
         let board1 = Place {
             board2: false,
             ..place(true)
@@ -1351,6 +1447,137 @@ mod tests {
             charter_for_relay(&built_in, worker),
             vec![taken(&charter(&built_in, worker))]
         );
+    }
+
+    /// A template with the most roles one may have, each named at some
+    /// length and given globs; kinds, a flow through all of them, and a
+    /// folder besides the home one.
+    fn twelve_roles() -> Team {
+        let mut t = templates::builtins().remove(0);
+        let lead = t.roles.iter().find(|r| r.lead).unwrap().clone();
+        let worker = t.roles.iter().find(|r| r.id == "frontend").unwrap().clone();
+        let mut roles = vec![lead];
+        for i in 1..templates::MAX_ROLES {
+            let mut r = worker.clone();
+            r.id = format!("implementer-{i:02}");
+            r.title = format!("Implementer {i:02} of the platform");
+            r.kind = (i % 2 == 0).then(|| "implementer".to_string());
+            r.paths = vec![
+                format!("packages/service-{i:02}/**"),
+                format!("apps/app-{i:02}/src/**"),
+                "docs/**".into(),
+            ];
+            if i > 8 {
+                r.folder = Some("api".into());
+            }
+            roles.push(r);
+        }
+        t.flow = roles
+            .windows(2)
+            .map(|w| templates::Handoff {
+                from: w[0].id.clone(),
+                to: w[1].id.clone(),
+                note: "what it built, and how to run it".into(),
+                ..Default::default()
+            })
+            .collect();
+        t.roles = roles;
+        t.folders = vec![FolderSlot {
+            id: "api".into(),
+            title: "The API".into(),
+            ..Default::default()
+        }];
+        let mut team = team_of(t);
+        team.folders.insert(
+            "api".into(),
+            TeamFolder {
+                path: "/w/shop-api".into(),
+                ..Default::default()
+            },
+        );
+        team
+    }
+
+    /// Every built-in team, and the largest one, with each of its roles
+    /// where it may run: here, and on another computer with team messages,
+    /// with the older board, and with neither (the lead only here).
+    fn every_charter() -> Vec<(String, Team, RoleDef, Option<Place>)> {
+        let mut teams: Vec<Team> = templates::builtins().into_iter().map(team_of).collect();
+        teams.push(twelve_roles());
+        let places = |lead: bool| -> Vec<(&'static str, Option<Place>)> {
+            if lead {
+                return vec![("here", None)];
+            }
+            vec![
+                ("here", None),
+                ("elsewhere", Some(place(true))),
+                (
+                    "elsewhere, the older board",
+                    Some(Place {
+                        board2: false,
+                        ..place(true)
+                    }),
+                ),
+                ("elsewhere, no team messages", Some(place(false))),
+            ]
+        };
+        let mut out = Vec::new();
+        for team in teams {
+            for role in team.template.roles.clone() {
+                for (at, place) in places(role.lead) {
+                    let name = format!("{}/{} ({at})", team.template.id, role.id);
+                    out.push((name, team.clone(), role.clone(), place));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn what_mother_claude_writes_in_a_charter_stays_under_its_budget() {
+        let all = every_charter();
+        assert!(all.len() > 40, "{}", all.len());
+        let mut most = 0;
+        for (name, team, role, at) in &all {
+            let whole = charter_for(team, role, at.as_ref()).chars().count();
+            let generated = whole - role.charter.trim().chars().count();
+            assert!(generated < GENERATED_MAX, "{name}: {generated}");
+            most = most.max(generated);
+        }
+        // The largest team's lead comes closest.
+        let big = twelve_roles();
+        let lead = big.role("lead").unwrap();
+        let generated = charter(&big, lead).chars().count() - lead.charter.trim().chars().count();
+        assert_eq!(generated, most);
+    }
+
+    #[test]
+    fn every_tool_a_charter_names_is_one_its_role_has() {
+        let tools: Vec<String> = crate::orchestration::mcp::definitions()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        let named = |text: &str| -> Vec<String> {
+            text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .filter(|w| tools.iter().any(|t| t == w))
+                .map(str::to_string)
+                .collect()
+        };
+        for (name, team, role, at) in every_charter() {
+            let sends = at.as_ref().is_none_or(|p| p.messages);
+            let has = tool_list(role.lead, sends);
+            let has: Vec<&str> = has.split(", ").flat_map(|p| p.split(" and ")).collect();
+            // Its charter, and what a conversation from each earlier
+            // revision is told.
+            let told = (NO_CHARTER_REV..CHARTER_REV)
+                .filter_map(|since| update_for(&team, &role, since, at.as_ref()))
+                .chain([charter_for(&team, &role, at.as_ref())]);
+            for text in told {
+                for tool in named(&text) {
+                    assert!(has.contains(&tool.as_str()), "{name} names {tool}:\n{text}");
+                }
+            }
+        }
     }
 
     #[test]
