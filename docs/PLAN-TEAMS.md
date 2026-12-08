@@ -865,7 +865,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 6. `feat(teams): several roles of one kind`
 - [x] 7. `feat(teams): concerns, evidence and needs in results`
 - [x] 8. `feat(teams): recorded rulings`
-- [ ] 9. `fix(scheduler): count each round once and climb the ladder`
+- [x] 9. `fix(scheduler): count each round once and climb the ladder`
 - [ ] 10. `fix(teams): a session taking a role gets a charter that fits the relay`
 - [ ] 11. `feat(teams): charters as recipes, packets with the goal and what a task builds on`
 - [ ] 12. `feat(ui): goals, dependencies, proposals and results on the board`
@@ -997,3 +997,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-09 | M2 commit 8: a ruling needs all three parts, is the lead's or the user's (a worker is pointed to what it needs instead), is refused on a goal being set, and the task's or the goal's history keeps it whole (`ruling`) besides the board's list. | A ruling without its why or its cost does not do what it is for; the notices quote the history, which a build from before keeps too. |
 | 2026-12-09 | M2 commit 8: the session that holds a task hears a ruling on it, the lead the user's; no push. `GET …/decisions` takes `goal` and `task`; a goal's rulings include those given on its tasks then. | A ruling is a record, not a question for anybody. |
 | 2026-12-09 | M2 commit 8: the lead's charter names `ruling` now (revision 4, still unreleased, grows: the lead is never on another computer), not with commit 11's recipes. | An argument no charter names goes unused; commit 11's recipe builds on it. |
+| 2026-12-09 | M2 commit 9: a round begins at every assignment and claim, after a release too (a session that ended mid-round), so what that session spent before the release is in no outcome; a task claimed before rounds were kept counts from its first claim. ROUTING.md and TEAMS.md say it with the fix, not in commit 13. | Counting from an earlier start would count twice, in a session that took another task in between, that task's work; a release records no outcome of its own. Docs say what the code does in the commit that changes it. |

@@ -590,6 +590,17 @@ pub fn proposer_notice(change: &Change) -> Option<(String, String)> {
 
 /// Record how a task ended (every end, a send-back and an escalation too).
 pub fn record(state: &AppState, team: &Team, change: &Change) {
+    if let Some(outcome) = outcome_of(team, change, now_ms()) {
+        metrics::record_outcome(state, &outcome);
+    }
+}
+
+/// The scheduler's record of a change that ends a round of a task (an end,
+/// a send-back, an escalation), else `None`. A round counts from the
+/// assignment or claim that began it ([`Task::round_started_at`]; a task
+/// claimed before it was kept, from its first claim), so the rounds before
+/// it are never counted twice.
+fn outcome_of(team: &Team, change: &Change, now: i64) -> Option<TaskOutcome> {
     let t = &change.task;
     let result = if change.ended() {
         match t.status {
@@ -603,7 +614,7 @@ pub fn record(state: &AppState, team: &Team, change: &Change) {
         // Sent back from review: a failed gate for the ladder.
         TaskResult::Failed
     } else {
-        return;
+        return None;
     };
     let role = t.role.as_deref().and_then(|r| team.role(r));
     let choice = t
@@ -625,25 +636,22 @@ pub fn record(state: &AppState, team: &Team, change: &Change) {
         TaskResult::Failed if change.before == TaskStatus::Review => Some(false),
         _ => t.result.as_ref().and_then(|r| r.gate_passed),
     };
-    metrics::record_outcome(
-        state,
-        &TaskOutcome {
-            task_id: outcome_id(&team.project, t.id),
-            project: t
-                .role
-                .as_deref()
-                .map_or_else(|| team.project.clone(), |r| team.project_of(r)),
-            role: t.role.clone(),
-            class,
-            choice,
-            session_id: change.held_by.clone().or_else(|| t.claimed_by.clone()),
-            started_at: t.started_at.unwrap_or(t.created_at),
-            ended_at: t.ended_at.unwrap_or_else(now_ms),
-            result,
-            gate_passed,
-            escalations: t.escalations,
-        },
-    );
+    Some(TaskOutcome {
+        task_id: outcome_id(&team.project, t.id),
+        project: t
+            .role
+            .as_deref()
+            .map_or_else(|| team.project.clone(), |r| team.project_of(r)),
+        role: t.role.clone(),
+        class,
+        choice,
+        session_id: change.held_by.clone().or_else(|| t.claimed_by.clone()),
+        started_at: t.round_started_at.or(t.started_at).unwrap_or(t.created_at),
+        ended_at: t.ended_at.unwrap_or(now),
+        result,
+        gate_passed,
+        escalations: t.escalations,
+    })
 }
 
 /// A task's id across every project, as the scheduler's records name it:
@@ -2482,6 +2490,67 @@ mod tests {
         let got = parts(&most, RELAY_FIT_BYTES);
         assert_eq!(got.len(), 2);
         assert!(got.iter().all(|p| p.len() <= RELAY_FIT_BYTES));
+    }
+
+    #[test]
+    fn each_round_of_a_task_counts_from_its_own_start() {
+        let t = team();
+        let mut b = Board::new("/w/app");
+        b.create(
+            TaskDraft {
+                title: "Login".into(),
+                role: Some("frontend".into()),
+                ..Default::default()
+            },
+            &lead(),
+            &roles(),
+            1,
+        )
+        .unwrap();
+        let report = || TaskReport {
+            summary: "Form done".into(),
+            ..Default::default()
+        };
+        let to = |status| TaskPatch {
+            status: Some(status),
+            ..Default::default()
+        };
+        b.assign(1, "s-fe", &role_ref("frontend"), 10).unwrap();
+        let c = b
+            .finish(1, report(), Outcome::Done, true, &worker(), 20)
+            .unwrap();
+        assert!(
+            outcome_of(&t, &c, 20).is_none(),
+            "in review: no round ended"
+        );
+        // Sent back: the first round failed its gate, from 10 to 30.
+        let c = b
+            .update(1, to(TaskStatus::Todo), &lead(), &roles(), 30)
+            .unwrap();
+        let o = outcome_of(&t, &c, 30).unwrap();
+        assert_eq!(
+            (o.started_at, o.ended_at, o.result, o.gate_passed),
+            (10, 30, TaskResult::Failed, Some(false))
+        );
+        // The second round counts from its own assignment, never from the
+        // first claim: the first round's tokens are counted once.
+        b.assign(1, "s-fe", &role_ref("frontend"), 40).unwrap();
+        b.finish(1, report(), Outcome::Done, true, &worker(), 50)
+            .unwrap();
+        let c = b
+            .update(1, to(TaskStatus::Done), &lead(), &roles(), 60)
+            .unwrap();
+        let o = outcome_of(&t, &c, 99).unwrap();
+        assert_eq!(
+            (o.started_at, o.ended_at, o.result),
+            (40, 60, TaskResult::Done)
+        );
+        assert_eq!(c.task.started_at, Some(10), "first claimed at 10");
+        // A task claimed before rounds were kept counts from its first
+        // claim, as it did.
+        let mut old = c.clone();
+        old.task.round_started_at = None;
+        assert_eq!(outcome_of(&t, &old, 99).unwrap().started_at, 10);
     }
 
     #[test]

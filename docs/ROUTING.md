@@ -219,7 +219,9 @@ at startup):
 
 * every `gatesPerStep` (2) failed gates of a task (`gatePassed: false`) earn it
   one step, and the reason is recorded ("2 failed gates: escalated to 1 step");
-  `router::escalation_for` returns them for `TaskFacts.escalation`;
+  `router::escalation_for` returns them, and a team's launcher gives the
+  higher of these and the task's own escalations as `TaskFacts.escalation`
+  (a task sent back from review is such a failed gate);
 * a task's escalation (from its gates, or an `Escalated` end) raises its
   class's level in that project to the task's steps;
 * `cleanToStepDown` (2) clean completions of the class (done, gate not failed,
@@ -252,7 +254,10 @@ dropped; 20,000 kept in memory). Three seconds later, off the runtime, it
 joins the end with the session's token usage: the main and subagent
 transcripts the index found, read a line at a time, every API message counted
 once (the last record's usage, the first record's time) when it started
-between `startedAt` and `endedAt` + 5 s. The record is stored again with the
+between `startedAt` and `endedAt` + 5 s. A team's task is recorded round by
+round: `startedAt` is the assignment that began the round (the board's
+`roundStartedAt`), so a task sent back and done again never counts the rounds
+before it twice. The record is stored again with the
 usage, the estimated cost, the window share and a note when something is
 missing ("no transcript found", "part of the transcript could not be read",
 messages on a model without a price).

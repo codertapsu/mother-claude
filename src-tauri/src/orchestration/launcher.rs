@@ -345,7 +345,16 @@ pub fn choose(
             .as_deref()
             .map(|m| ModelChoice::new(m, role.effort.as_deref())),
         user_override: task.and_then(|t| t.model_override.clone()),
-        escalation: task.map(|t| t.escalations).unwrap_or(0),
+        // Its own escalations or the steps its failed gates earned,
+        // whichever is higher.
+        escalation: task
+            .map(|t| {
+                t.escalations.max(router::escalation_for(
+                    state,
+                    &super::delegation::outcome_id(&team.project, t.id),
+                ))
+            })
+            .unwrap_or(0),
         priority: task
             .map(|t| t.priority)
             .unwrap_or(if role.lead { 0 } else { 2 }),
@@ -1972,6 +1981,98 @@ mod tests {
             fallback_models(&st, &choice).as_deref(),
             Some("claude-opus-5-5,sonnet")
         );
+    }
+
+    #[test]
+    fn a_task_climbs_the_ladder_with_the_gates_it_failed() {
+        use super::super::board::{Actor, Board, Outcome, TaskDraft, TaskPatch, TaskReport};
+        let st = test_state();
+        let t = team();
+        let frontend = t.role("frontend").unwrap().clone();
+        let me = frontend.role_ref();
+        let lead = Actor::Session {
+            session: "s-lead".into(),
+            role: "lead".into(),
+            lead: true,
+        };
+        let worker = Actor::Session {
+            session: "s-fe".into(),
+            role: "frontend".into(),
+            lead: false,
+        };
+        // A task of no class: no class's level ever moves, so only its own
+        // failed gates can raise it.
+        let mut b = Board::new(&t.project);
+        b.create(
+            TaskDraft {
+                title: "Login".into(),
+                role: Some("frontend".into()),
+                ..Default::default()
+            },
+            &lead,
+            &t.roster(),
+            1,
+        )
+        .unwrap();
+        let base = choose(&st, &t, &frontend, b.get(1));
+        assert_eq!(base.reason, "the role's default");
+        // A round sent back from review, recorded as the board's change
+        // handler records it: a failed gate.
+        let send_back = |b: &mut Board, at: i64| {
+            b.assign(1, "s-fe", &me, at).unwrap();
+            b.finish(
+                1,
+                TaskReport {
+                    summary: "Done".into(),
+                    ..Default::default()
+                },
+                Outcome::Done,
+                true,
+                &worker,
+                at + 1,
+            )
+            .unwrap();
+            let c = b
+                .update(
+                    1,
+                    TaskPatch {
+                        status: Some(TaskStatus::Todo),
+                        ..Default::default()
+                    },
+                    &lead,
+                    &t.roster(),
+                    at + 2,
+                )
+                .unwrap();
+            super::super::delegation::record(&st, &t, &c);
+        };
+        send_back(&mut b, 10);
+        // One failed gate is no step yet (the policy's gatesPerStep is 2).
+        assert_eq!(choose(&st, &t, &frontend, b.get(1)).choice, base.choice);
+        send_back(&mut b, 20);
+        let up = choose(&st, &t, &frontend, b.get(1));
+        assert_ne!(up.choice, base.choice);
+        assert!(
+            up.reason.starts_with("escalated 1 step from"),
+            "{}",
+            up.reason
+        );
+        // Its own escalations count as well: the higher of the two, never
+        // their sum.
+        let mut task = b.get(1).unwrap().clone();
+        task.escalations = 1;
+        assert_eq!(choose(&st, &t, &frontend, Some(&task)).choice, up.choice);
+        task.escalations = 2;
+        let two = choose(&st, &t, &frontend, Some(&task));
+        assert!(
+            two.reason.starts_with("escalated 2 steps from"),
+            "{}",
+            two.reason
+        );
+        // Another task of the team earned nothing.
+        task.id = 2;
+        task.escalations = 0;
+        assert_eq!(choose(&st, &t, &frontend, Some(&task)).choice, base.choice);
     }
 
     #[test]

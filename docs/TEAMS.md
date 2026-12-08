@@ -302,7 +302,8 @@ board change) goes over every running team:
 3. **A role with work and no live session** starts for its highest-priority
    todo task (or resumes for the task its stopped session held). Its model
    and effort come from `router::choose` (the role's default, the task's
-   class, a user override, the escalation count); whether it may start now
+   class, a user override, the escalation count: the task's own or the
+   steps its failed gates earned, whichever is higher); whether it may start now
    from `capacity::admit`, given every running role session of every team,
    the lead's included (`lead: true`). When the answer is *wait*, the role
    shows **waiting** with the reasons, and a push goes out after 10 minutes.
@@ -649,7 +650,9 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
   notices for its next start, which they bring about.
 * **Every end of a task** — done, failed, cancelled, sent back from review (a
   failed gate) or escalated — is recorded with `metrics::record_outcome`
-  (task id `<board key>#<number>`).
+  (task id `<board key>#<number>`), each round from the assignment that
+  began it (`roundStartedAt`), so a task sent back and done again never
+  counts the rounds before it twice.
 * **The phone** hears about tasks done, ready for review, failed or blocked,
   and about a role waiting long for capacity (on the *finished* and *failed*
   notification settings), and about a task that needs your answer (on

@@ -311,7 +311,8 @@ pub fn choose(state: &AppState, facts: &TaskFacts) -> Decision {
 
 /// The escalation steps a task earned from its recorded failed gates
 /// (every [`Policy::gates_per_step`] failed gates, one step), for
-/// [`TaskFacts::escalation`] when the caller does not count them itself.
+/// [`TaskFacts::escalation`]: the teams' launcher takes the higher of these
+/// and the task's own escalations.
 pub fn escalation_for(state: &AppState, task_id: &str) -> u8 {
     let policy = state.scheduler.policy();
     lock(&state.scheduler.learned).task_steps(task_id, &policy)

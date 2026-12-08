@@ -791,6 +791,11 @@ pub struct Task {
     /// When it was first claimed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
+    /// When its current round began: its last assignment or claim. A
+    /// round's outcome counts from here, so a task sent back and done again
+    /// never counts the rounds before it twice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round_started_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
     /// A role on another computer finished it: the branch its work became.
@@ -1787,6 +1792,7 @@ impl Board {
         task.status = TaskStatus::Claimed;
         task.claimed_by = Some(session.clone());
         task.started_at.get_or_insert(now);
+        task.round_started_at = Some(now);
         if task.role.is_none() {
             // As an assignment: its kind's role that took it keeps it.
             task.role = Some(role.clone());
@@ -1842,6 +1848,7 @@ impl Board {
         task.status = TaskStatus::Claimed;
         task.claimed_by = Some(session.to_string());
         task.started_at.get_or_insert(now);
+        task.round_started_at = Some(now);
         if task.role.is_none() {
             // Its kind's role that took it keeps it, for every later round.
             task.role = Some(role.id.clone());
@@ -3724,6 +3731,57 @@ mod tests {
         b.rehold(2, "w6", "w6", 16).unwrap();
         assert_eq!(b.get(2).unwrap().history.len(), before);
         assert_eq!(b.rehold(9, "w6", "w7", 17).unwrap_err().code(), "not_found");
+    }
+
+    #[test]
+    fn each_round_of_a_task_starts_at_its_own_assignment() {
+        let mut b = Board::new("/w/app");
+        b.create(draft("Login", "frontend"), &lead(), &roles(), 1)
+            .unwrap();
+        let c = b.assign(1, "w1", &role_ref("frontend"), 2).unwrap();
+        assert_eq!(
+            (c.task.started_at, c.task.round_started_at),
+            (Some(2), Some(2))
+        );
+        // A new session that takes it over goes on with the same round.
+        b.rehold(1, "w1", "w2", 3).unwrap();
+        assert_eq!(b.get(1).unwrap().round_started_at, Some(2));
+        // Sent back from review, its next round begins when it is handed out
+        // again; the task still says when it was first claimed.
+        b.finish(
+            1,
+            TaskReport {
+                summary: "Form done".into(),
+                ..Default::default()
+            },
+            Outcome::Done,
+            true,
+            &worker("w2", "frontend"),
+            4,
+        )
+        .unwrap();
+        b.update(
+            1,
+            TaskPatch {
+                status: Some(TaskStatus::Todo),
+                ..Default::default()
+            },
+            &lead(),
+            &roles(),
+            5,
+        )
+        .unwrap();
+        let c = b.claim(1, &worker("w2", "frontend"), &roles(), 6).unwrap();
+        assert_eq!(
+            (c.task.started_at, c.task.round_started_at),
+            (Some(2), Some(6))
+        );
+        // Claiming what it holds already changes nothing.
+        let c = b.claim(1, &worker("w2", "frontend"), &roles(), 7).unwrap();
+        assert_eq!(c.task.round_started_at, Some(6));
+        let json = serde_json::to_value(b.get(1).unwrap()).unwrap();
+        assert_eq!(json["roundStartedAt"], 6);
+        assert_eq!(json["startedAt"], 2);
     }
 
     #[test]
