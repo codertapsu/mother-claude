@@ -177,11 +177,27 @@ pub struct RemoteStatus {
     pub at: i64,
 }
 
+/// Where one of a team's folders is (docs/TEAMS.md "Several folders"): the
+/// template names the slot, whoever starts the team says where it is.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TeamFolder {
+    /// The folder's absolute path on the computer it is on.
+    pub path: String,
+    /// The paired computer it is on (its id); absent: this computer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
 /// A team.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Team {
     pub id: String,
+    /// The home folder: where the lead works, and what the team's board,
+    /// label and outcomes are keyed by.
     pub project: String,
     /// The project as its role sessions' names show it (`<label>/<role>`),
     /// unique among the teams.
@@ -193,6 +209,10 @@ pub struct Team {
     pub account: String,
     #[serde(default)]
     pub overrides: BTreeMap<String, RoleOverride>,
+    /// Where the template's folder slots are, by slot id. A slot without an
+    /// entry is not used by this team.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folders: BTreeMap<String, TeamFolder>,
     pub created_at: i64,
     /// Stopped: no session runs or starts until it is resumed.
     #[serde(default)]
@@ -915,6 +935,7 @@ mod tests {
             template,
             account: "default".into(),
             overrides: BTreeMap::new(),
+            folders: BTreeMap::new(),
             created_at: 1,
             stopped: false,
             starter: Starter::default(),
@@ -989,6 +1010,106 @@ mod tests {
         assert!(again.for_project("/w/app").is_some());
         again.remove(&id);
         assert!(Teams::load(Some(dir.path())).all().is_empty());
+    }
+
+    /// What v0.17.8 wrote for a team: a build that knows folders must write
+    /// the same bytes back, so an older build reads what a newer one saved.
+    const TEAMS_V0_17: &str = r#"{
+  "teams": [
+    {
+      "id": "tm_0123456789ab",
+      "project": "/w/app",
+      "label": "app",
+      "templateId": "mine",
+      "template": {
+        "id": "mine",
+        "name": "Mine",
+        "roles": [
+          {
+            "id": "lead",
+            "title": "Lead",
+            "lead": true,
+            "autostart": true
+          },
+          {
+            "id": "dev",
+            "title": "Dev",
+            "permissionMode": "acceptEdits",
+            "worktree": true,
+            "paths": [
+              "src/**"
+            ],
+            "machine": "os:windows"
+          }
+        ],
+        "integration": {
+          "gate": "npm test"
+        }
+      },
+      "account": "default",
+      "overrides": {
+        "dev": {
+          "model": "opus"
+        }
+      },
+      "createdAt": 1,
+      "stopped": false,
+      "starter": {
+        "desktop": true,
+        "mayDangerous": true,
+        "label": "desktop"
+      },
+      "roles": {
+        "lead": {
+          "sessionId": "s-lead",
+          "startedAt": 5
+        }
+      },
+      "brief": "Ship it"
+    }
+  ]
+}"#;
+
+    #[test]
+    fn a_team_without_folders_is_saved_as_before_and_one_with_them_keeps_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("teams.json");
+        std::fs::write(&file, TEAMS_V0_17).unwrap();
+        let teams = Teams::load(Some(dir.path()));
+        let id = "tm_0123456789ab";
+        let t = teams.get(id).expect("the team is read");
+        assert!(t.folders.is_empty());
+        // Any change saves the file; nothing new appears in it.
+        teams.update(id, |t| t.stopped = false).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), TEAMS_V0_17);
+
+        // A folder on this computer and one on a paired computer.
+        teams
+            .update(id, |t| {
+                t.folders.insert(
+                    "api".into(),
+                    TeamFolder {
+                        path: "/w/api".into(),
+                        ..Default::default()
+                    },
+                );
+                t.folders.insert(
+                    "win".into(),
+                    TeamFolder {
+                        path: r"D:\work\app".into(),
+                        machine: Some("m_desktop".into()),
+                        ..Default::default()
+                    },
+                );
+            })
+            .unwrap();
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        let folders = &saved["teams"][0]["folders"];
+        assert_eq!(folders["api"], serde_json::json!({"path": "/w/api"}));
+        assert_eq!(folders["win"]["machine"], "m_desktop");
+        let again = Teams::load(Some(dir.path())).get(id).unwrap();
+        assert_eq!(again.folders["win"].path, r"D:\work\app");
+        assert_eq!(again.folders["api"].machine, None);
     }
 
     #[test]

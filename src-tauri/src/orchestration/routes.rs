@@ -486,6 +486,7 @@ pub async fn start_team(
         template,
         account,
         overrides: body.overrides,
+        folders: BTreeMap::new(),
         created_at: now_ms(),
         stopped: false,
         starter: Starter {

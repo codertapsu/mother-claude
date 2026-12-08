@@ -420,6 +420,7 @@ mod tests {
             template,
             account: "default".into(),
             overrides: BTreeMap::new(),
+            folders: BTreeMap::new(),
             created_at: 1,
             stopped: false,
             starter: Starter::default(),

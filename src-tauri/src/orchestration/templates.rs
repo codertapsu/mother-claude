@@ -40,6 +40,14 @@ pub const MACHINE_OSES: [&str; 3] = ["windows", "macos", "linux"];
 /// The longest `machine` (a computer's name, id or `os:`).
 pub const MACHINE_MAX: usize = 64;
 
+/// Folders a template may name besides the home folder.
+pub const MAX_FOLDERS: usize = 8;
+/// Longest folder slot id.
+pub const FOLDER_ID_MAX: usize = 32;
+/// The home folder's name wherever a folder is named (`addFolders`): the
+/// project the team is started on. Never a slot's id.
+pub const HOME_FOLDER: &str = "home";
+
 /// The task classes the router knows (`router::TaskClass`, camelCase).
 pub const TASK_CLASSES: [&str; 11] = [
     "plan",
@@ -94,8 +102,9 @@ pub struct RoleDef {
     /// (`<project>/.claude/worktrees/<role>`, made by Claude Code).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub worktree: bool,
-    /// The files it may change: globs relative to the project root (or to
-    /// its worktree). Empty: no limit.
+    /// The files it may change: globs relative to its folder (the project
+    /// root unless `folder` names another one; its worktree when it has
+    /// one). Empty: no limit.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
     /// It changes nothing: every write is denied.
@@ -109,8 +118,8 @@ pub struct RoleDef {
     /// has work.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub autostart: bool,
-    /// Extra folders its sessions may use (`--add-dir`), relative to the
-    /// project root.
+    /// Extra folders its sessions may use (`--add-dir`), relative to its
+    /// folder.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub add_dirs: Vec<String>,
     /// The tools of its agent definition (when another session runs it as a
@@ -126,6 +135,15 @@ pub struct RoleDef {
     /// that lets this one run. Absent (or empty): the team's own computer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    /// The folder it works in (docs/TEAMS.md "Several folders"): one of the
+    /// template's folder slots. Absent: the home folder. Its `paths` and
+    /// `addDirs` are relative to that folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// Other folders of the team its sessions may use (`--add-dir`): slot
+    /// ids, or `home`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub add_folders: Vec<String>,
     /// Fields a newer version wrote; kept as they were.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -145,6 +163,34 @@ impl RoleDef {
             .map(str::trim)
             .filter(|m| !m.is_empty())
     }
+
+    /// The folder slot it works in (`folder`, not empty); `None`: the home
+    /// folder.
+    pub fn folder_slot(&self) -> Option<&str> {
+        self.folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+    }
+}
+
+/// A folder a template's team works in besides its home folder (docs/TEAMS.md
+/// "Several folders"): the template names it ("api", "docs"), and whoever
+/// starts a team says where it is, on this computer or a paired one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FolderSlot {
+    pub id: String,
+    pub title: String,
+    /// One line: what belongs there (shown when a team is started).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// A team may start without it: the roles that work in it then never
+    /// start.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 /// How the roles' work comes together.
@@ -195,6 +241,10 @@ pub struct Template {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub description: String,
     pub roles: Vec<RoleDef>,
+    /// The folders its team works in besides the home folder (the project a
+    /// team is started on, where the lead works).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<FolderSlot>,
     pub integration: Integration,
     /// How work usually moves on between the roles (docs/TEAMS.md
     /// "Templates"). The editor's node positions are `layout`, kept in
@@ -217,6 +267,11 @@ impl Template {
 
     pub fn role(&self, id: &str) -> Option<&RoleDef> {
         self.roles.iter().find(|r| r.id == id)
+    }
+
+    /// One of its folder slots.
+    pub fn folder(&self, id: &str) -> Option<&FolderSlot> {
+        self.folders.iter().find(|f| f.id == id)
     }
 
     pub fn idle_stop_minutes(&self) -> u32 {
@@ -323,6 +378,38 @@ pub fn validate(t: &Template) -> Report {
     }
     if leads > 1 {
         r.error("roles", "Only one role can be the lead.");
+    }
+    if t.folders.len() > MAX_FOLDERS {
+        r.error(
+            "folders",
+            format!("At most {MAX_FOLDERS} folders besides the home folder."),
+        );
+    }
+    let mut slots: Vec<&str> = Vec::new();
+    for (i, f) in t.folders.iter().enumerate() {
+        let at = |x: &str| format!("folders[{i}].{x}");
+        if !is_id(&f.id, FOLDER_ID_MAX) {
+            r.error(
+                at("id"),
+                format!("Use lower case letters, digits and - (at most {FOLDER_ID_MAX})."),
+            );
+        } else if f.id == HOME_FOLDER {
+            r.error(
+                at("id"),
+                "\"home\" is the folder the team is started on; give this one another id.",
+            );
+        } else if slots.contains(&f.id.as_str()) {
+            r.error(at("id"), format!("Two folders are called {:?}.", f.id));
+        }
+        slots.push(&f.id);
+        if f.title.trim().is_empty() {
+            r.error(at("title"), "Give the folder a title.");
+        } else if f.title.chars().count() > 60 {
+            r.error(at("title"), "At most 60 characters.");
+        }
+        if f.description.chars().count() > 300 {
+            r.error(at("description"), "At most 300 characters.");
+        }
     }
     let mut seen: Vec<&str> = Vec::new();
     for (i, role) in t.roles.iter().enumerate() {
@@ -456,6 +543,35 @@ pub fn validate(t: &Template) -> Report {
                         "Use os:windows, os:macos or os:linux, or a paired computer's name or id.",
                     );
                 }
+            }
+        }
+        if let Some(slot) = role.folder_slot() {
+            if role.lead {
+                r.error(
+                    at("folder"),
+                    "The lead works in the home folder: `folder` is for the other roles.",
+                );
+            } else if slot == HOME_FOLDER {
+                r.error(
+                    at("folder"),
+                    "Leave `folder` out for a role that works in the home folder.",
+                );
+            } else if !slots.contains(&slot) {
+                r.error(at("folder"), format!("No folder is called {slot:?}."));
+            }
+        }
+        if role.add_folders.len() > MAX_FOLDERS {
+            r.error(at("addFolders"), format!("At most {MAX_FOLDERS} folders."));
+        }
+        for (j, f) in role.add_folders.iter().enumerate() {
+            let at = format!("roles[{i}].addFolders[{j}]");
+            let own = role.folder_slot().unwrap_or(HOME_FOLDER);
+            if f != HOME_FOLDER && !slots.contains(&f.as_str()) {
+                r.error(at, format!("No folder is called {f:?}."));
+            } else if f == own {
+                r.error(at, "A role already works in its own folder.");
+            } else if role.add_folders[..j].contains(f) {
+                r.error(at, format!("{f:?} is there twice."));
             }
         }
         if role.machine_spec().is_some() {
@@ -1450,6 +1566,125 @@ mod tests {
         assert!(machine_warnings(&bad, &|_| Some("x".into()))
             .iter()
             .all(|w| w.path != "roles[0].machine" && w.path != "roles[1].machine"));
+    }
+
+    #[test]
+    fn a_template_names_the_folders_its_roles_work_in() {
+        let t = parse(
+            &json!({
+                "id": "several",
+                "name": "Several projects",
+                "folders": [
+                    {"id": "api", "title": "The API", "description": "The server's repository."},
+                    {"id": "docs", "title": "Docs", "optional": true, "future": 1}
+                ],
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "addFolders": ["api", "docs"]},
+                    {"id": "backend", "title": "Backend", "folder": "api", "worktree": true,
+                     "paths": ["src/**"], "addFolders": ["home"]},
+                    {"id": "writer", "title": "Writer", "folder": "docs"},
+                    {"id": "scout", "title": "Scout", "folder": "  "}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let r = validate(&t);
+        assert!(r.ok(), "{:?}", r.errors);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert_eq!(t.roles[1].folder_slot(), Some("api"));
+        assert_eq!(t.roles[3].folder_slot(), None, "empty: the home folder");
+        assert_eq!(t.roles[0].folder_slot(), None);
+        assert!(t.folder("docs").unwrap().optional);
+        assert!(t.folder("home").is_none());
+        // Kept as written on a round trip; a template without folders gains
+        // nothing.
+        let back = serde_json::to_value(&t).unwrap();
+        assert_eq!(back["folders"][1]["future"], 1);
+        assert_eq!(back["roles"][1]["folder"], "api");
+        assert_eq!(back["roles"][1]["addFolders"][0], "home");
+        assert!(back["folders"][0].get("optional").is_none());
+        for b in builtins() {
+            let v = serde_json::to_value(&b).unwrap();
+            assert!(v.get("folders").is_none(), "{}", b.id);
+            assert!(v["roles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|r| r.get("folder").is_none() && r.get("addFolders").is_none()));
+        }
+
+        // What is not a folder of the template is refused, each where it is.
+        let mut bad = t.clone();
+        bad.folders[0].id = "home".into();
+        bad.folders[1].title = " ".into();
+        bad.folders.push(FolderSlot {
+            id: "docs".into(),
+            title: "Again".into(),
+            ..Default::default()
+        });
+        bad.folders.push(FolderSlot {
+            id: "Bad Id".into(),
+            title: "x".repeat(61),
+            description: "y".repeat(301),
+            ..Default::default()
+        });
+        bad.roles[0].folder = Some("docs".into());
+        bad.roles[1].folder = Some("nowhere".into());
+        bad.roles[1].add_folders = vec!["nowhere".into()];
+        bad.roles[2].add_folders = vec!["docs".into(), "home".into(), "home".into()];
+        bad.roles[3].folder = Some("home".into());
+        let r = validate(&bad);
+        let errors: Vec<&str> = r.errors.iter().map(|i| i.path.as_str()).collect();
+        for want in [
+            "folders[0].id",
+            "folders[1].title",
+            "folders[2].id",
+            "folders[3].id",
+            "folders[3].title",
+            "folders[3].description",
+            "roles[0].folder",
+            "roles[1].folder",
+            "roles[1].addFolders[0]",
+            "roles[2].addFolders[0]",
+            "roles[2].addFolders[2]",
+            "roles[3].folder",
+        ] {
+            assert!(errors.contains(&want), "missing {want} in {errors:?}");
+        }
+        assert!(
+            !errors.contains(&"roles[2].addFolders[1]"),
+            "the home folder may be added: {errors:?}"
+        );
+        let message = |path: &str| {
+            r.errors
+                .iter()
+                .find(|i| i.path == path)
+                .map(|i| i.message.as_str())
+                .unwrap_or_default()
+        };
+        assert!(message("folders[0].id").contains("\"home\" is the folder the team is started on"));
+        assert!(message("folders[2].id").contains("Two folders"));
+        assert!(message("roles[0].folder").contains("The lead works in the home folder"));
+        assert!(message("roles[2].addFolders[0]").contains("its own folder"));
+        assert!(message("roles[2].addFolders[2]").contains("twice"));
+
+        // At most eight besides the home folder, and as many added to a role.
+        let mut many = t.clone();
+        many.folders = (0..=MAX_FOLDERS)
+            .map(|i| FolderSlot {
+                id: format!("f{i}"),
+                title: format!("Folder {i}"),
+                ..Default::default()
+            })
+            .collect();
+        many.roles[1].folder = Some("f0".into());
+        many.roles[2].folder = None;
+        many.roles[0].add_folders = (0..=MAX_FOLDERS).map(|i| format!("f{i}")).collect();
+        many.roles[1].add_folders.clear();
+        let r = validate(&many);
+        let errors: Vec<&str> = r.errors.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(errors, ["folders", "roles[0].addFolders"], "{:?}", r.errors);
     }
 
     #[test]
