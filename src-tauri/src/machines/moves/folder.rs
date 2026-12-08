@@ -24,8 +24,13 @@ pub struct Found {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BadChoice(pub String);
 
+/// A folder of this machine a session can go on in: a full, plain path (no
+/// `.` or `..` part: what the trust check and the folder's team are asked
+/// about is the path as it is written) that is a directory.
 fn usable(p: &str) -> bool {
-    PathForm::of_path(p) == Some(PathForm::here()) && Path::new(p).is_dir()
+    PathForm::of_path(p) == Some(PathForm::here())
+        && !paths::has_dot_segments(p)
+        && Path::new(p).is_dir()
 }
 
 /// Where a session that worked in `folder` on machine `from` goes on here:
@@ -129,6 +134,18 @@ mod tests {
         let f = folder_there(&st, other, &here, None, Some(&missing)).unwrap();
         assert_eq!((f.path.as_deref(), f.how), (Some(here.as_str()), "same"));
         let f = folder_there(&st, other, away, None, None).unwrap();
+        assert!(f.path.is_none());
+        // A folder is named by a plain path: one that climbs is where it
+        // leads under another folder's name, and is never taken — chosen,
+        // hinted or as the same path.
+        let sep = std::path::MAIN_SEPARATOR;
+        std::fs::create_dir_all(format!("{here}{sep}sub")).unwrap();
+        let climbing = format!("{here}{sep}sub{sep}..");
+        assert!(Path::new(&climbing).is_dir());
+        assert!(folder_there(&st, other, away, Some(&climbing), None).is_err());
+        let f = folder_there(&st, other, away, None, Some(&climbing)).unwrap();
+        assert!(f.path.is_none());
+        let f = folder_there(&st, other, &climbing, None, None).unwrap();
         assert!(f.path.is_none());
     }
 }

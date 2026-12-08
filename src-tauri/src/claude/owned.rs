@@ -731,7 +731,17 @@ fn is_trusted_cwd(home: &crate::claude::ClaudeHome, path: &Path, canonical: &Pat
 
 /// `~/.claude.json` `projects[<dir or an ancestor>].hasTrustDialogAccepted`,
 /// or transcripts recorded for exactly this directory.
+///
+/// Never for a path with a `.` or `..` part: it names where it leads, not
+/// the folders it passes through. `/work/trusted/../clone` is `/work/clone`,
+/// and the walk up to an ancestor would meet `/work/trusted` on the way — a
+/// folder nobody trusted would borrow its neighbour's trust, and run its
+/// project hooks and `.mcp.json` unasked. Who takes such a path asks about
+/// where it leads (its canonical form), as [`launch_cwd`] does.
 pub fn trusted_in(claude_json: &Path, projects_dir: &Path, dir: &Path) -> bool {
+    if crate::claude::paths::has_dot_segments(&dir.to_string_lossy()) {
+        return false;
+    }
     #[derive(Deserialize, Default)]
     #[serde(default)]
     struct Global {
@@ -2085,6 +2095,19 @@ mod tests {
             &projects,
             Path::new("/elsewhere")
         ));
+        // A path that climbs out of a trusted folder is not inside it: it
+        // borrows nothing from the folders it passes through.
+        for climbing in [
+            "/work/trusted/../clone",
+            "/work/trusted/sub/../../clone",
+            "/work/trusted/..",
+            "/work/trusted/./sub",
+        ] {
+            assert!(
+                !trusted_in(&claude_json, &projects, Path::new(climbing)),
+                "{climbing}"
+            );
+        }
         // A directory with transcripts recorded in it counts as trusted.
         let enc = crate::claude::encode_cwd("/elsewhere");
         std::fs::create_dir_all(projects.join(&enc)).unwrap();
@@ -2165,6 +2188,59 @@ mod tests {
             &projects,
             Path::new("/work/trusted")
         ));
+    }
+
+    /// A folder is trusted by where it is, never by the folders its path
+    /// passes through: `<trusted>/../<other>` is `<other>`. Somebody who is
+    /// not at the desktop starts nothing there; a path that climbs and
+    /// still leads into a trusted folder is that folder.
+    #[test]
+    fn a_path_that_climbs_borrows_no_folders_trust() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = crate::claude::paths::canonical_or_given(dir.path());
+        let (cfg, trusted, other) = (root.join("cfg"), root.join("trusted"), root.join("other"));
+        for d in [&cfg, &trusted.join("sub"), &other] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        std::fs::write(
+            cfg.join(".claude.json"),
+            serde_json::json!({"projects": {s(&trusted): {"hasTrustDialogAccepted": true}}})
+                .to_string(),
+        )
+        .unwrap();
+        let home = crate::claude::ClaudeHome::for_account_dir(&cfg);
+        let phone = Caller {
+            may_dangerous: false,
+            desktop: false,
+        };
+        assert_eq!(launch_cwd(&home, &s(&trusted), phone).unwrap(), s(&trusted));
+        let sub = s(&trusted.join("sub"));
+        assert_eq!(launch_cwd(&home, &sub, phone).unwrap(), sub);
+        assert_eq!(
+            launch_cwd(&home, &s(&other), phone).unwrap_err().code,
+            "untrusted_cwd"
+        );
+        // Through the trusted folder and out again: the other folder.
+        for climbing in [
+            format!("{}/../other", s(&trusted)),
+            format!("{sub}/../../other"),
+        ] {
+            assert_eq!(
+                launch_cwd(&home, &climbing, phone).unwrap_err().code,
+                "untrusted_cwd",
+                "{climbing}"
+            );
+            // The desktop starts where it likes, as before.
+            let desktop = Caller {
+                may_dangerous: true,
+                desktop: true,
+            };
+            assert!(launch_cwd(&home, &climbing, desktop).is_ok(), "{climbing}");
+        }
+        // Climbing, and still inside: where it leads is trusted.
+        assert!(launch_cwd(&home, &format!("{sub}/.."), phone).is_ok());
+        assert!(launch_cwd(&home, &format!("{}/../trusted/sub", s(&trusted)), phone).is_ok());
     }
 
     #[test]
