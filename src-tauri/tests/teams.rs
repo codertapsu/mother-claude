@@ -1326,20 +1326,22 @@ async fn a_team_works_in_several_folders() {
         )),
         "{charter}"
     );
-    // Its packet reached it there.
-    let packets: Vec<String> = log_in(&api)
-        .into_iter()
-        .filter(|l| l["session"] == be.as_str())
-        .filter_map(|l| {
-            l.pointer("/in/message/content/0/text")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .collect();
-    assert!(
-        packets.iter().any(|m| m.contains("Orders endpoint")),
-        "{packets:?}"
-    );
+    // Its packet reached it there (Claude Code reads it after it started).
+    let packets = || -> Vec<String> {
+        log_in(&api)
+            .into_iter()
+            .filter(|l| l["session"] == be.as_str())
+            .filter_map(|l| {
+                l.pointer("/in/message/content/0/text")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect()
+    };
+    wait_for("the backend's packet in the API folder", || {
+        packets().iter().any(|m| m.contains("Orders endpoint"))
+    })
+    .await;
 
     // ── the team tools know a session by its role's folder ──
     let tool_in = |session: String, cwd: String, name: &'static str, args: Value| {
