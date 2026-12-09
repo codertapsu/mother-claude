@@ -31,12 +31,12 @@ do what it says, show that it works, and report what you did.
 - Run what covers the change: the packet's acceptance commands, then the
   tests of what you touched. Read what they print: a warning or a skipped
   test is worth a look too.
-- Read your change as its reviewer will: `task_diff {"id": N}`. Is all
-  the packet asks there? Is anything there it did not ask for? Do the names
-  say what things do? Do the tests test behaviour?
-- In a worktree of your own, commit your work before you finish: Mother
-  Claude reads commits, and refuses a finish while tracked files are not
-  committed.
+- In a worktree of your own, commit your work: Mother Claude reads
+  commits, and refuses a finish while tracked files are not committed.
+- Read your change as its reviewer will: `task_diff {"id": N}` shows what
+  you committed. Is all the packet asks there? Is anything there it did
+  not ask for? Do the names say what things do? Do the tests test
+  behaviour?
 
 ## Report
 

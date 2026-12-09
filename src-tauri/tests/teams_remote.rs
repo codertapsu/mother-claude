@@ -1430,7 +1430,7 @@ async fn team_messages_cross_the_computers_both_ways() {
     // from there.
     let told = flag(spawn["argv"].as_array().unwrap(), "--append-system-prompt").unwrap();
     assert!(
-        told.contains("team_roles, team_status and team_send.\n"),
+        told.contains("team_roles, team_status, team_playbook and team_send.\n"),
         "{told}"
     );
     assert!(
@@ -1896,10 +1896,12 @@ async fn a_computer_that_carries_no_team_messages_keeps_its_role_on_the_board() 
     let w = world_with(true).await;
     let team = w.team("WIN-BOX").await;
     let task = w.task_for_windows(&team, "Windows build").await;
-    // B's hello listed no `teamMessages` (an older Mother Claude there).
+    // B's hello listed no `teamMessages` (an older Mother Claude there),
+    // and so none of what came after it.
     w.a.st.machines.store_write(|f| {
         let b = f.peer_mut(&w.b.id()).expect("paired");
-        b.capabilities.retain(|c| c != roles::MESSAGES);
+        b.capabilities
+            .retain(|c| ![roles::MESSAGES, roles::BOARD2, roles::REVIEW].contains(&c.as_str()));
     });
     assert!(!roles::carries_messages(&w.a.st, &w.b.id()));
     let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
@@ -2019,7 +2021,8 @@ async fn a_computer_without_the_newer_board_keeps_its_role_s_reports_as_they_wer
     let task = w.task_for_windows(&team, "Windows build").await;
     w.a.st.machines.store_write(|f| {
         let b = f.peer_mut(&w.b.id()).expect("paired");
-        b.capabilities.retain(|c| c != roles::BOARD2);
+        b.capabilities
+            .retain(|c| ![roles::BOARD2, roles::REVIEW].contains(&c.as_str()));
     });
     let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
         .await
@@ -2120,6 +2123,87 @@ async fn a_computer_without_the_newer_board_keeps_its_role_s_reports_as_they_wer
     assert_eq!(
         t["result"]["evidence"],
         json!([{ "cmd": "pwsh build.ps1", "exit": 0, "tail": "Build succeeded." }])
+    );
+    launcher::stop_role(&w.a.st, &team, "windows", "done").await;
+}
+
+/// A role on a computer whose team tools do not review (no `teamReview`: an
+/// older Mother Claude there) is not told of `task_diff`, `task_review` or
+/// the playbooks. Once that computer has them, its conversation hears of
+/// them — once — and nothing it already knew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_without_the_review_tools_tells_its_role_of_them_after_its_update() {
+    let w = world_with(true).await;
+    let team = w.team("WIN-BOX").await;
+    let task = w.task_for_windows(&team, "Windows build").await;
+    w.a.st.machines.store_write(|f| {
+        let b = f.peer_mut(&w.b.id()).expect("paired");
+        b.capabilities.retain(|c| c != roles::REVIEW);
+    });
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    let cwd = spawn["cwd"].as_str().unwrap().to_string();
+    let told = flag(spawn["argv"].as_array().unwrap(), "--append-system-prompt").unwrap();
+    assert!(
+        told.contains("task_done, team_roles, team_status and team_send.\n"),
+        "{told}"
+    );
+    for newer in ["task_diff", "task_review", "team_playbook"] {
+        assert!(!told.contains(newer), "{newer}: {told}");
+    }
+    assert!(
+        told.contains("doneWithConcerns"),
+        "it has the newer board: {told}"
+    );
+    let rev = |w: &World| w.a.st.teams.get(&team).unwrap().slot("windows").charter_rev;
+    assert_eq!(rev(&w), Some(4), "its conversation has yet to hear of them");
+
+    // ── B is updated: its hello lists the capability ──
+    greet(&w.a, &w.b).await;
+    leave_conversation(&w.b, &session, &cwd).await;
+    launcher::stop_role(&w.a.st, &team, "windows", "it sat idle").await;
+    let again = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("resumed on B");
+    assert_eq!(again, session);
+    let spawn = spawned(&w.b, 2).await;
+    assert_eq!(spawn["resume"], session.as_str());
+    let prompt = spawn["prompt"].as_str().unwrap();
+    let (update, rest) = prompt
+        .split_once("This comes from Mother Claude, not from your user.\n\n")
+        .expect("what changed, then what it was doing");
+    assert!(
+        update.contains(
+            "You have new tools: team_playbook gives the checklist for a task (step: task), \
+             and task_diff {\"id\": N} shows a task's change as its reviewer reads it."
+        ),
+        "{update}"
+    );
+    assert!(
+        update.contains("A task sent back from its review comes with the findings"),
+        "{update}"
+    );
+    for known in [
+        "team_send",
+        "task_update now takes what you need",
+        "Commit your work",
+    ] {
+        assert!(!update.contains(known), "{known}: {update}");
+    }
+    assert!(
+        rest.starts_with("[Mother Claude · resumed] You were working on this."),
+        "{rest}"
+    );
+    assert_eq!(rev(&w), Some(charter::CHARTER_REV));
+    // Its charter names the tools now.
+    let told = flag(spawn["argv"].as_array().unwrap(), "--append-system-prompt").unwrap();
+    assert!(
+        told.contains(
+            "task_diff, task_review, team_roles, team_status, team_playbook and team_send.\n"
+        ),
+        "{told}"
     );
     launcher::stop_role(&w.a.st, &team, "windows", "done").await;
 }

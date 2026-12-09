@@ -2737,8 +2737,10 @@ mod tests {
         assert!(lead.contains("task_create"));
         assert!(lead.contains("Frontend (\"frontend\")"));
         assert!(lead.contains("team_send (to: its id, or \"all\" for every role)"));
-        assert!(lead.contains("run the gate (`npm test`)"));
-        assert!(lead.contains("merge it into main"));
+        assert!(lead.contains(
+            "Run the gate (`npm test`) on it and merge it into main, then approve it with \
+             task_review"
+        ));
         assert!(lead.contains("[Mother Claude · board]"));
         let fe = charter(&t, t.role("frontend").unwrap());
         assert!(fe.contains("Lead (\"lead\", the lead)"));
@@ -2758,8 +2760,7 @@ mod tests {
         // own steps to the worker.
         assert!(lead.contains(
             "- How work usually moves on: scout → frontend (what the code already does); scout → \
-             backend (what the code already does). Write the next role's task with the one it \
-             follows in dependsOn, or from that one's result once it is done."
+             backend (what the code already does).\n"
         ));
         assert!(scout.contains(
             "- Your finished work usually goes on to Frontend \"app/frontend\" (what the code \

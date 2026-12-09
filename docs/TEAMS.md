@@ -108,10 +108,10 @@ lead).
 two different roles (`from`, `to`; the lead too) and, at most 200
 characters, what passes along (`note`). Nothing moves by itself — the
 lead's charter lists the steps by role id ("How work usually moves on:
-scout → frontend (what the code already does)") and asks it to write the
-next role's task with the one it follows in `dependsOn`, or from that one's
-result once it is done; a worker's charter says where its finished work
-usually goes and what its work builds on. Every built-in
+scout → frontend (what the code already does)"), and the lead writes a
+goal's tasks at once, each with the tasks it builds on in `dependsOn`; a
+worker's charter says where its finished work usually goes and what its
+work builds on. Every built-in
 has one (Content production: planner → scriptwriter → designer → producer
 → QA → publisher). `layout` is where the visual editor placed each node
 (role ids, `@merge` for the merge node): kept as written, never read by a
@@ -367,20 +367,36 @@ the team's block of `SpawnOptions` and argv:
 | `initialize.hooks` | the guard's `PreToolUse` callback (below) |
 
 **The charter** is the role's own instructions from its template, then how
-the team works, which Mother Claude writes as steps. The lead takes each
-goal through them: settle the design; write the plan down — a file in the
-repository where its files allow, committed and named on the goal
-(`planRef`), or the goal's brief for a lead that changes no files; write
-the tasks, each for one role or kind, with acceptance criteria a worker can
-check by running something and the tasks it builds on; have the plan
-approved; review each finished task; close the goal with a report — and
-rules rather than stalls. A worker, for each task: read the packet and the
-results it builds on (asking the lead when something is unclear), do it
-within its files and propose what it finds beyond it, run what covers the
-change, report, and finish with evidence. What Mother Claude writes stays
-under 6,000 characters (`charter::GENERATED_MAX`, tested for every built-in
-role and a team of twelve), so a role's own instructions of up to 20,000
-still fit a Windows command line and a computer that runs the role.
+the team works, which Mother Claude writes as steps, each with the
+checklist the role reads before it (`team_playbook`, *Playbooks*). The
+lead takes each goal through five: plan it — settle the design and write
+the plan down, a file in the repository where its files allow, committed
+and named on the goal (`planRef`), or the goal's brief for a lead that
+changes no files; write all its tasks at once, each for one role or kind,
+with acceptance criteria a worker can check by running something and the
+tasks it builds on; have the plan approved, by you or by itself (the
+team's `approvals.plan`); review each finished task, or see it reviewed
+in the team's stages; finish the goal and close it with a report — and
+rules rather than stalls. Its review and
+finish steps are written from the team's own settings: who reviews at
+which stage (the lead gives its verdict with `task_review` at its own),
+the gate and who runs it, where a task's work is merged, whose final
+review comes last and what the finish step is (*Review stages*, *The
+gate*, *Finishing a goal*). A worker, for each task: read the packet and
+the results it builds on (asking the lead when something is unclear), do
+it within its files and propose what it finds beyond it, run what covers
+the change — then, in a worktree of its own, commit and read its change as
+its reviewer will (`task_diff`) — report, and finish with evidence; a task
+sent back comes with the findings, each checked against the code. A role
+that a review stage names (by its id or its kind) also gets the reviewer's
+recipe: the report is a claim, so read what was asked, the diff and the
+code; the spec first (missing, extra), then findings with file, line and
+severity, and what could not be checked; the verdict with `task_review`,
+never `task_done`. What Mother Claude writes stays under 6,000 characters
+(`charter::GENERATED_MAX`, tested for every built-in role and a team of
+twelve with four review stages, a gate and a finish step), so a role's own
+instructions of up to 20,000 still fit a Windows command line and a
+computer that runs the role.
 
 The account environment is the role's account's (its own, else the
 team's: *An account per role*), exactly as for any owned launch
@@ -1010,8 +1026,13 @@ checklists (`src-tauri/assets/playbooks/`), each read whole with
 | `review` | a review task's holder; the lead at its stage | the report is a claim; read the diff and stay read-only; the spec verdict, then findings by severity with file and line, and what could not be checked; when to approve and when to ask for changes |
 | `finish` | the lead, once a goal's work is approved | look before integrating; keep, merge (`--no-ff --no-commit`, the gate on the merged result before the commit) or a pull request, each command its own Bash call; never squash, rebase or force; the report |
 
-A playbook is read on the computer the session runs on: a role on another
-computer reads its own computer's, without a call to the lead's board.
+Every charter names the steps whose checklists its role reads: the lead's
+planning, review and finish; a worker's task; a role that a review stage
+names, review too. A playbook is read on the computer the session runs on:
+a role on another computer reads its own computer's, without a call to the
+lead's board. A computer whose Mother Claude does not have the playbooks
+and the review tools yet (it does not list `teamReview`) gets a charter
+that names none of them (*A role on another computer*).
 
 ## Tools
 
@@ -1419,7 +1440,9 @@ launcher stay on the computer that started it.
   — the tool answers there that the board's computer does not know it yet.
   In the same way a computer that does not list `teamBoard2` gets the
   charter without what a task needs, concerns and evidence (its tools
-  there do not take them), and its role hears of them once it does.
+  there do not take them), and one that does not list `teamReview` the
+  charter without `task_diff`, `task_review` and the playbooks; its role
+  hears of them once it does.
 * **Its work.** When it finishes a task (`task_done`), that computer
   snapshots its worktree — its commits and what it left uncommitted — and
   this computer fetches it into the project as the branch

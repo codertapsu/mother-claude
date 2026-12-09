@@ -103,6 +103,11 @@ pub const IN_PLACE: &str = "teamRolesInPlace";
 /// charter; on a computer without it the role reports as before (its tools
 /// there would not take them).
 pub const BOARD2: &str = "teamBoard2";
+/// The capability a computer lists when the team tools it serves its roles
+/// review: `task_diff`, `task_review` and `team_playbook`. A role there is
+/// told of them in its charter and is handed review tasks; on a computer
+/// without it a review task for the role waits for that computer's update.
+pub const REVIEW: &str = "teamReview";
 /// The folder under `machines/work/` holding the roles' folders.
 pub const DIR: &str = "roles";
 /// A role's record in its folder (on the computer that runs it).

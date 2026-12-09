@@ -11,7 +11,7 @@
 //! `UPDATE_CHARTERS=1 cargo test --lib orchestration::charter`.
 
 use super::teams::Team;
-use super::templates::{Handoff, RoleDef};
+use super::templates::{FinishStep, Handoff, RoleDef, Stage};
 use crate::machines::work::roles::lead::Place;
 
 /// The revision of what Mother Claude itself writes into a charter (the
@@ -24,19 +24,23 @@ use crate::machines::work::roles::lead::Place;
 /// the board's goals with `team_goal`, and workers propose tasks; 4
 /// (v0.19.0): a worker says what it needs and finishes with concerns and
 /// evidence, and the lead passes a question on to the user and records its
-/// rulings.
-pub const CHARTER_REV: u32 = 4;
+/// rulings; 5 (v0.20.0): reviews — a task's diff and verdicts, a checklist
+/// for each step (`team_playbook`), and how the team's review stages, its
+/// gate, a goal's final review and its finish step go.
+pub const CHARTER_REV: u32 = 5;
 
 /// The revision a charter built for `place` carries whole: what a role's
 /// conversation knows once it starts with it (or is told what changed). A
 /// computer whose tools lack what a revision tells of — team messages; a
-/// task's need, concerns and evidence — gets the charter without it, and
-/// its role hears of it once that computer has it.
+/// task's need, concerns and evidence; the tools a review takes — gets the
+/// charter without it, and its role hears of it once that computer has it.
 pub fn rev_for(place: Option<&Place>) -> u32 {
     match place {
         Some(p) if !p.messages => FIRST_CHARTER_REV,
         // Revision 3: before a task's need, concerns and evidence.
         Some(p) if !p.board2 => 3,
+        // Revision 4: before the review tools and the playbooks.
+        Some(p) if !p.review => 4,
         _ => CHARTER_REV,
     }
 }
@@ -170,7 +174,64 @@ const UPDATES: &[Update] = &[
         rev: 4,
         note: results_note,
     },
+    Update {
+        rev: 5,
+        note: review_note,
+    },
 ];
+
+/// Revision 5: the team reviews with tools of its own — a task's diff,
+/// verdicts — and each step has a checklist (`team_playbook`). The lead
+/// hears how its team's tasks are reviewed (by it, in the template's
+/// stages, the gate whoever runs it) and how a goal is finished (its final
+/// review, its finish step); a worker, that a task sent back carries the
+/// findings and that a finish waits for its commits; a role a review stage
+/// names, how it reviews. A role on a computer whose tools do not review
+/// hears of it once that computer's do.
+fn review_note(team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<String> {
+    if place.is_some_and(|p| !p.review) {
+        return None;
+    }
+    let c = Charter { team, role, place };
+    if role.lead {
+        return Some(format!(
+            "You have new tools for reviews — task_diff (what a task's work changed) and \
+             task_review (a verdict) — and team_playbook gives the checklist for planning, \
+             reviewing and finishing a goal (step: planning, review or finish): read it before \
+             you do each. How your team's work is reviewed and finished now: {} {}",
+            c.review_step(),
+            c.finish_step()
+        ));
+    }
+    let commit = match c.commits_before_done() {
+        true => {
+            " Commit your work in your worktree before task_done: it is refused while a tracked \
+             file there is not committed."
+        }
+        false => "",
+    };
+    let mut note = format!(
+        "You have new tools: team_playbook gives the checklist for a task (step: task), and \
+         task_diff {{\"id\": N}} shows a task's change as its reviewer reads it.{commit} {}",
+        SENT_BACK
+    );
+    if let Some(which) = c.review_stage_words() {
+        note.push_str(&format!(
+            " You also review other roles' work now, at the team's review {which}: a review \
+             task comes as \"[Mother Claude · review]\" (\"[Mother Claude · final review]\" \
+             for a goal's whole change). Read its checklist first (team_playbook {{\"step\": \
+             \"review\"}}), do not trust the report — read what was asked (task_get) and what \
+             changed (task_diff), then the code — and answer with task_review: approve, or \
+             changes with findings (file, line, severity), never task_done."
+        ));
+    }
+    Some(note)
+}
+
+/// What a worker does with a task sent back from its review.
+const SENT_BACK: &str = "A task sent back from its review comes with the findings (task_get \
+                         shows every verdict): check each against the code, fix what is right, \
+                         say in your summary why one is wrong, and finish again.";
 
 /// Revision 4: a worker says what it needs when it cannot go on (access
 /// goes to the user at once) and finishes with evidence, and with concerns
@@ -435,12 +496,18 @@ impl Charter<'_> {
         self.place.is_none_or(|p| p.messages)
     }
 
+    /// Whether its tools review where it runs (`task_diff`, `task_review`,
+    /// `team_playbook`): on the team's computer, or on one whose tools do.
+    fn reviews_there(&self) -> bool {
+        self.place.is_none_or(|p| p.review)
+    }
+
     /// The board and the tools it has there. A role on a computer that
     /// carries no team messages reports on the board.
     fn board(&self) -> String {
         format!(
             "- The work is on Mother Claude's task board: the mother-claude MCP tools {}.\n",
-            tool_list(self.role.lead, self.sends())
+            tool_list(self.role.lead, self.sends(), self.reviews_there())
         )
     }
 
@@ -550,11 +617,7 @@ impl Charter<'_> {
                 .iter()
                 .map(|h| format!("{} → {}{}", h.from, h.to, note(h)))
                 .collect();
-            return format!(
-                "- How work usually moves on: {}. Write the next role's task with the one it \
-                 follows in dependsOn, or from that one's result once it is done.\n",
-                words.join("; ")
-            );
+            return format!("- How work usually moves on: {}.\n", words.join("; "));
         }
         let mut out = String::new();
         let next: Vec<String> = steps
@@ -738,42 +801,56 @@ impl Charter<'_> {
             .branch
             .as_deref()
             .unwrap_or("the main branch");
+        let before = match self.commits_before_done() {
+            true => " before task_done, which is refused while a tracked file is not committed",
+            false => "",
+        };
         format!(
             "- You work in a git worktree of your own (branch worktree-{}). Commit your work \
-             there; never push, and never merge into {branch}: the lead integrates.\n",
+             there{before}; never push, and never merge into {branch}: the lead integrates.\n",
             role.id
         )
     }
 
-    /// What it does on the board: the lead plans, reviews and merges; a
-    /// worker does the task it was handed and reports.
+    /// Whether it reads its own change before it finishes (`task_diff`): a
+    /// worker in a worktree of its own, here or in place on another
+    /// computer, whose tools review. The diff reads commits; a role on the
+    /// lead's code elsewhere has none here until its `task_done`.
+    fn reads_own_diff(&self) -> bool {
+        let role = self.role;
+        self.reviews_there()
+            && role.worktree
+            && !role.read_only
+            && self.place.is_none_or(|p| p.in_place.is_some())
+    }
+
+    /// Whether its `task_done` waits for what it changed to be committed: a
+    /// worker in a worktree of its own on the team's computer (its review
+    /// reads commits; elsewhere its computer brings the rest back, or its
+    /// work stays there).
+    fn commits_before_done(&self) -> bool {
+        let role = self.role;
+        self.place.is_none() && role.worktree && !role.lead && !role.read_only
+    }
+
+    /// What it does on the board: the lead plans each goal, has its work
+    /// reviewed and finishes it; a worker does the task it was handed and
+    /// reports — and a role a review stage names reviews the others' work.
     fn duties(&self) -> String {
         if !self.role.lead {
-            return self.worker_recipe();
+            return format!("{}{}", self.worker_recipe(), self.reviewer_recipe());
         }
-        let integration = &self.team.template.integration;
-        let gate = integration
-            .gate
-            .as_deref()
-            .map(|g| format!(", run the gate (`{g}`)"))
-            .unwrap_or_default();
-        let into = integration
-            .branch
-            .as_deref()
-            .map(|b| format!(" into {b}"))
-            .unwrap_or_default();
         let approve = match self.team.template.plans_by_user() {
             true => {
-                "Ask your user to approve the plan once its tasks are written: team_goal \
-                 {\"id\": N, \"status\": \"active\"}. A goal's tasks wait until your user \
-                 approves its plan; your user may send it back with a note on what to change."
+                "Ask your user to approve its plan (team_goal {\"id\": N, \"status\": \
+                 \"active\"}): its tasks wait for their answer, which may send it back with a \
+                 note."
             }
             false => {
-                "Set the goal active once its tasks are written: team_goal {\"id\": N, \
-                 \"status\": \"active\"}. A goal's tasks wait until it is active."
+                "Set it active (team_goal {\"id\": N, \"status\": \"active\"}): its tasks wait \
+                 until then."
             }
         };
-        let plan = self.plan_step();
         let kinds = self.kinds_note();
         let or_kind = match kinds.is_empty() {
             true => "",
@@ -782,83 +859,299 @@ impl Charter<'_> {
         format!(
             "- You lead: you plan the work and see it through, and the roles do it. Mother \
              Claude starts their sessions as capacity allows and hands each its task; \
-             team_status shows who runs and who waits, and team_request_role starts one \
-             without a task.\n\
+             team_status shows the goals, who runs and who waits, and team_request_role starts \
+             a role without a task.\n\
              {kinds}\
-             - The work is for the board's goals (team_status lists them): the user's brief is \
-             one, and your user may add more. Take each goal through these steps:\n  \
-             1. Settle the design: read what the goal touches, and decide what changes where \
-             and what stays out of it.\n  \
-             2. {plan}\n  \
-             3. Write its tasks with task_create, each for the goal (goalId) and one \
-             role{or_kind}: a title, the goal, acceptance criteria a worker can check by \
-             running something, the files, constraints, a priority (0 highest … 3), a class, \
-             and the tasks it builds on (dependsOn). Write the plan whole: Mother Claude hands \
-             each task out once what it builds on is done.\n  \
-             4. {approve}\n  \
-             5. Review each finished task (status review): read the worker's report with \
-             task_get (its summary, concerns, and the evidence of what it ran, as it says), look \
-             at the work{gate}, merge it{into}, then task_update {{\"id\": N, \"status\": \
-             \"done\"}} — or send it back with task_update {{\"id\": N, \"status\": \"todo\", \
-             \"note\": \"what to fix\", \"escalate\": true}} when it needs a stronger model.\n  \
-             6. Once its tasks are done, close it: team_goal {{\"id\": N, \"status\": \"done\", \
-             \"report\": \"what came of it\"}}.\n\
-             - Rule rather than stall: when a choice is yours and waiting would hold the work \
-             up, decide it and record the ruling with task_update or team_goal (ruling: \
-             {{\"decided\": …, \"why\": …, \"costIfWrong\": …}}). Your user sees every ruling, \
-             and a goal's are listed with its report.\n\
-             - A worker that cannot go on says what it needs on its task (context, a decision, \
-             access): answer with task_update (blocked: \"\" and a note), or pass the question \
-             on to your user with task_update {{\"id\": N, \"askUser\": true}} when only they \
-             can answer it; a need for access goes to your user at once. Their answer reaches \
-             the worker, and you hear it.\n\
+             - The work is for the board's goals, the user's brief among them. Take each goal \
+             through these steps, each with a checklist to read first \
+             (team_playbook {{\"step\": \"planning\"}}, \"review\" or \"finish\"):\n  \
+             1. {plan}\n  \
+             2. Write all its tasks at once with task_create, each for the goal (goalId) and one \
+             role{or_kind}, with acceptance criteria a worker can check by running something \
+             and the tasks it builds on (dependsOn): Mother Claude hands each out once those \
+             are done.\n  \
+             3. {approve}\n  \
+             4. {review}\n  \
+             5. {finish}\n\
+             - Rule rather than stall: decide what is yours to decide, and record it (ruling on \
+             task_update or team_goal: {{\"decided\": …, \"why\": …, \"costIfWrong\": …}}): \
+             your user sees each one.\n\
+             - A worker that cannot go on says what it needs on its task: answer it (task_update, \
+             blocked: \"\" and a note), or pass it on to your user (task_update {{\"id\": N, \
+             \"askUser\": true}}) when only they can; a need for access goes to them at once.\n\
              - Workers propose follow-up work as tasks that wait for you: accept one with \
-             task_update {{\"id\": N, \"blocked\": \"\"}}, changing first what it needs, or \
-             decline it with status cancelled and a note saying why.\n\
+             task_update {{\"id\": N, \"blocked\": \"\"}}, or decline it (status cancelled, \
+             with a note saying why).\n\
              - Mother Claude tells you when a task changes, in messages that start with \
-             \"[Mother Claude · board]\". They come from Mother Claude, not from your user.\n"
+             \"[Mother Claude · board]\": they come from Mother Claude, not from your user.\n",
+            plan = self.plan_step(),
+            review = self.review_step(),
+            finish = self.finish_step(),
         )
     }
 
-    /// The lead's second step: where a goal's plan is written — a file in
-    /// the repository where its files allow, named on the goal; the goal's
-    /// brief for a lead that changes no files.
+    /// The lead's step for a goal's finished tasks: who reviews them — the
+    /// lead, the template's stages, nobody — with the gate, whoever runs
+    /// it, and the merge of each task's work.
+    fn review_step(&self) -> String {
+        let t = &self.team.template;
+        let auto = self.team.gate_rule();
+        // The workers whose tasks Mother Claude runs the gate on, and
+        // whether that is all of those that change files.
+        let gated: Vec<&str> = auto
+            .iter()
+            .flat_map(|g| g.roles.iter().map(String::as_str))
+            .collect();
+        let every = !gated.is_empty()
+            && self
+                .workers()
+                .filter(|r| !r.read_only)
+                .all(|r| gated.contains(&r.id.as_str()));
+        // Mother Claude's gate, first: on whose tasks it runs.
+        let mc_gate = match &auto {
+            Some(g) if every => Some(format!("runs the gate (`{}`) on each first", g.cmd)),
+            Some(g) if !gated.is_empty() => Some(format!(
+                "runs the gate (`{}`) first on the tasks of workers in a worktree here",
+                g.cmd
+            )),
+            _ => None,
+        };
+        // What the lead does itself before a task's work counts as merged.
+        let mut own = Vec::new();
+        if let Some(g) = t.gate_command().filter(|_| !every) {
+            own.push(match gated.is_empty() {
+                true => format!("run the gate (`{g}`) on it"),
+                false => format!("run the gate (`{g}`) on it where Mother Claude did not"),
+            });
+        }
+        if self.merges() {
+            let into = t
+                .team_branch()
+                .map(|b| format!(" into {b}"))
+                .unwrap_or_default();
+            own.push(format!("merge it{into}"));
+        }
+        let stages = t.stages();
+        if !stages.is_empty() {
+            let gate = mc_gate
+                .map(|g| format!(" {g}, sends a failure back, and"))
+                .unwrap_or_default();
+            let mine = match stages.iter().any(|s| self.by_lead(s)) {
+                true => "; at yours, give your verdict with task_review {\"id\": N, …}",
+                false => "",
+            };
+            let then = match own.is_empty() {
+                true => String::new(),
+                false => format!(" Once a task is done, {}.", and_list(own)),
+            };
+            return format!(
+                "Mother Claude{gate} has each finished task reviewed in the team's stages: \
+                 {}{mine}. Sent back past its role's rounds, a new session on a stronger model \
+                 takes it; after that it waits for your ruling.{then}",
+                self.stage_words(stages)
+            );
+        }
+        let mc_gate = mc_gate
+            .map(|g| format!(" Mother Claude {g}, and sends a failure back."))
+            .unwrap_or_default();
+        if !t.reviews() {
+            let then = match own.is_empty() {
+                true => String::new(),
+                false => format!(" Then {}.", and_list(own)),
+            };
+            return format!(
+                "A finished task is done at once: read its report (task_get) — one finished with \
+                 concerns comes to your review (task_review).{mc_gate}{then}"
+            );
+        }
+        let act = match own.is_empty() {
+            true => "Approve it".to_string(),
+            false => {
+                let mut list = and_list(own);
+                list[..1].make_ascii_uppercase();
+                format!("{list}, then approve it")
+            }
+        };
+        format!(
+            "Review each finished task (status review): its report (task_get) is a claim, its \
+             change (task_diff) is what you judge.{mc_gate} {act} with task_review {{\"id\": N, \
+             \"verdict\": \"approve\"}} — or \"changes\", with findings, sends it back: past \
+             its role's rounds a new session on a stronger model takes it, and then your verdict \
+             carries a ruling."
+        )
+    }
+
+    /// The lead's last step for a goal: its final review, when the team
+    /// gives one, then its finish step, and the report that closes it.
+    fn finish_step(&self) -> String {
+        let t = &self.team.template;
+        let branch = t.team_branch().unwrap_or("the team's branch");
+        let target = t.finish_target().unwrap_or("its target");
+        let (step, pr) = match t.finish_step() {
+            FinishStep::Keep => (String::new(), ""),
+            FinishStep::Merge => (format!("merge {branch} into {target}, then "), ""),
+            FinishStep::Pr => (
+                format!("push {branch} and open a pull request against {target}, then "),
+                ", \"pullRequest\": \"https://…\"",
+            ),
+        };
+        let close = format!(
+            "{step}close it with its report of what came of it: team_goal {{\"id\": N, \
+             \"status\": \"done\", \"report\": …{pr}}}."
+        );
+        // Its stages: the team's (`ReviewRule::final_stages`), else the
+        // lead's when the team reviews, then the user's when it asks them.
+        let stages = self.team.review_rule().final_stages();
+        if stages.is_empty() {
+            return format!("Once its tasks are done, {close}");
+        }
+        let verdict = "task_review {\"goal\": N, …}";
+        let mine = stages.iter().any(|s| self.by_lead(s));
+        let (whose, approved) = match (t.stages().is_empty(), t.finish_by_user()) {
+            _ if stages.iter().all(|s| self.by_lead(s)) => {
+                (format!("which is yours: {verdict}"), "you approve it")
+            }
+            (true, true) if mine => (
+                format!("yours ({verdict}), then your user's"),
+                "they approve it",
+            ),
+            (true, _) => ("which is your user's".to_string(), "they approve it"),
+            (false, user) => (
+                format!(
+                    "in the same stages{}{}",
+                    if user { ", your user's last" } else { "" },
+                    if mine {
+                        format!(": at yours, {verdict}")
+                    } else {
+                        String::new()
+                    }
+                ),
+                "it approves the goal",
+            ),
+        };
+        format!(
+            "Once its tasks have ended, Mother Claude opens its final review on the whole change, \
+             {whose}. Once {approved}, {close}"
+        )
+    }
+
+    /// Whether `stage` is the lead's: it names the lead, or nobody else.
+    fn by_lead(&self, stage: &Stage) -> bool {
+        use super::templates::{BY_LEAD, BY_USER};
+        let t = &self.team.template;
+        let by = stage.by.trim();
+        by == BY_LEAD
+            || t.lead().is_some_and(|l| l.id == by)
+            || by != BY_USER
+                && t.role(by).is_none()
+                && !t.roles.iter().any(|r| r.kind_name() == Some(by))
+    }
+
+    /// Review stages in order, each with who reviews there and, for a
+    /// task's, the classes it takes: `"code" by "reviewer", then "final"
+    /// by you`.
+    fn stage_words(&self, stages: &[Stage]) -> String {
+        let t = &self.team.template;
+        let words: Vec<String> = stages
+            .iter()
+            .map(|s| {
+                let by = s.by.trim();
+                let who = if self.by_lead(s) {
+                    "you".to_string()
+                } else if by == super::templates::BY_USER {
+                    "your user".to_string()
+                } else if t.role(by).is_some() {
+                    format!("\"{by}\"")
+                } else {
+                    format!("kind \"{by}\"")
+                };
+                let classes = match s.classes.as_slice() {
+                    [] => String::new(),
+                    c => format!(" (class {})", c.join(", ")),
+                };
+                format!("\"{}\" by {who}{classes}", s.id)
+            })
+            .collect();
+        words.join(", then ")
+    }
+
+    /// The roles that do the work: every role but the lead whose folder
+    /// the team has.
+    fn workers(&self) -> impl Iterator<Item = &RoleDef> {
+        let team = self.team;
+        team.template
+            .roles
+            .iter()
+            .filter(move |r| !r.lead && team.folder_of(r).is_some())
+    }
+
+    /// Whether the lead merges a task's work: it changes files, and a
+    /// worker's work comes as a branch — its worktree's here, or what a
+    /// role on another computer brings back (one that works there in place
+    /// keeps its work there).
+    fn merges(&self) -> bool {
+        let team = self.team;
+        !self.role.read_only
+            && self
+                .workers()
+                .any(|r| team.in_place_on(r).is_none() && (r.worktree || team.runs_elsewhere(r)))
+    }
+
+    /// The lead's first step: the design, then where a goal's plan is
+    /// written — a file in the repository where its files allow, named on
+    /// the goal; the goal's brief for a lead that changes no files.
     fn plan_step(&self) -> String {
         let role = self.role;
         if role.read_only {
-            return "Write the plan into the goal: its brief says what changes where (team_goal \
-                    {\"id\": N, \"brief\": …}), and its tasks say the rest."
+            return "Plan it: settle the design, then write the plan into the goal — its brief \
+                    says what changes where (team_goal {\"id\": N, \"brief\": …}), and its \
+                    tasks say the rest."
                 .to_string();
         }
         let place = match role.paths.is_empty() {
-            true => " (where the project keeps its plans, else docs/plans/)".to_string(),
-            false => format!(" where you may change files ({})", role.paths.join(", ")),
+            true => " (where the project keeps its plans, else docs/plans/)",
+            false => " where you may change files",
         };
         format!(
-            "Write the plan as a file in the repository{place}, commit it, and name it on the \
-             goal: team_goal {{\"id\": N, \"planRef\": \"its path\"}}."
+            "Plan it: settle the design — what changes where, and what stays out — then write \
+             the plan as a file in the repository{place}, commit it, and name it on the goal: \
+             team_goal {{\"id\": N, \"planRef\": \"its path\"}}."
         )
     }
 
     /// A worker's duties, as the steps it takes for each task. On a
     /// computer whose tools take no need, concerns or evidence, it reports
-    /// as before.
+    /// as before; on one whose tools do not review, it has no checklist and
+    /// no diff of its own.
     fn worker_recipe(&self) -> String {
         let role = self.role;
+        let reviews = self.reviews_there();
         let ask = match self.sends() {
             true => "ask the lead with team_send",
             false => "ask the lead on the task (task_update, blocked: your question)",
         };
-        let (scope, check) = match role.read_only {
-            true => (
+        let (scope, check) = match (role.read_only, self.reads_own_diff()) {
+            (true, _) => (
                 "",
                 "Check what you report where it is — the code, the commands' output — not from \
                  memory.",
             ),
-            false => (
+            (false, true) => (
+                ", within the files you may change",
+                "Run the tests and checks that cover what you changed, and read what they print. \
+                 Then commit, and read your change as its reviewer will (task_diff).",
+            ),
+            (false, false) => (
                 ", within the files you may change",
                 "Run the tests and checks that cover what you changed, and read what they print.",
             ),
+        };
+        let (checklist, back) = match reviews {
+            true => (
+                " (its checklist: team_playbook {\"step\": \"task\"})",
+                format!("- {SENT_BACK}\n"),
+            ),
+            false => ("", String::new()),
         };
         let (report, finish) = match self.place.is_none_or(|p| p.board2) {
             true => (
@@ -880,7 +1173,7 @@ impl Charter<'_> {
         };
         format!(
             "{}- A task Mother Claude hands you is already claimed for you, and its packet is \
-             the approved plan for it. For each one:\n  \
+             the approved plan for it. For each one{checklist}:\n  \
              1. Read the packet whole, and the results of the tasks it builds on (task_get). \
              When something in it is unclear, {ask} before you start rather than guess.\n  \
              2. Do what it says{scope}. Work you find beyond it (a bug elsewhere, a missing \
@@ -888,8 +1181,74 @@ impl Charter<'_> {
              until the lead or your user accepts it, and Mother Claude hands it out then.\n  \
              3. {check}\n  \
              4. {report}\n  \
-             5. {finish} Then wait: Mother Claude hands you the next task.\n",
+             5. {finish} Then wait: Mother Claude hands you the next task.\n\
+             {back}",
             self.kind_note()
+        )
+    }
+
+    /// The team's review stages that name this role — by its id, or by
+    /// its kind — where its tools review (elsewhere its reviews wait for
+    /// its computer's update). Never the lead's: a stage that names the
+    /// lead is its own step.
+    fn review_stages(&self) -> Vec<&Stage> {
+        let role = self.role;
+        if role.lead || !self.reviews_there() {
+            return Vec::new();
+        }
+        let kind = role.kind_name();
+        self.team
+            .template
+            .stages()
+            .iter()
+            .filter(|s| {
+                let by = s.by.trim();
+                by == role.id || Some(by) == kind
+            })
+            .collect()
+    }
+
+    /// The stages a role reviews at, in words: `stage "code"`, `stages
+    /// "code" and "final"` — and, for a kind's, with whom it shares them.
+    /// `None`: it reviews at none.
+    fn review_stage_words(&self) -> Option<String> {
+        let stages = self.review_stages();
+        let names: Vec<String> = stages.iter().map(|s| format!("\"{}\"", s.id)).collect();
+        let which = match names.len() {
+            0 => return None,
+            1 => format!("stage {}", names[0]),
+            _ => format!("stages {}", and_list(names)),
+        };
+        let kind = self
+            .role
+            .kind_name()
+            .filter(|k| stages.iter().any(|s| s.by.trim() == *k))
+            .map(|k| format!(", with the other roles of kind \"{k}\""))
+            .unwrap_or_default();
+        Some(format!("{which}{kind}"))
+    }
+
+    /// How a role a review stage names reviews the other roles' work
+    /// (docs/TEAMS.md "Review stages"): the review task's own packet says
+    /// what to read and how to answer; this is how to judge it.
+    fn reviewer_recipe(&self) -> String {
+        let Some(which) = self.review_stage_words() else {
+            return String::new();
+        };
+        format!(
+            "- You also review other roles' work, at the team's review {which}: Mother Claude \
+             hands you a review task — \"[Mother Claude · review]\" for a task, \"[Mother \
+             Claude · final review]\" for a goal's whole change — never one for work you did. \
+             For each one, instead of the steps above (its checklist: team_playbook \
+             {{\"step\": \"review\"}}):\n  \
+             1. Do not trust the report: read what was asked (task_get) and what changed \
+             (task_diff), then the code itself. Change no file.\n  \
+             2. First the spec: does it do all it was asked (else missing), and nothing more \
+             (else extra)? Then whether it is right.\n  \
+             3. Give each problem as a finding with its file, line and severity (critical, \
+             important or minor), and what you could not check as cannotVerify.\n  \
+             4. Answer with task_review: approve, or changes with your findings. Your verdict \
+             ends the review task: no task_done.\n"
         )
     }
 
@@ -919,8 +1278,8 @@ impl Charter<'_> {
             .collect();
         format!(
             "- Roles of one kind share the tasks written for their kind: {}. Write such a task \
-             with kind instead of role (\"kind\": \"{}\"): the first of them that is free takes \
-             it, and it stays with that role through its later rounds.\n",
+             with kind instead of role (\"kind\": \"{}\"): the first of them free takes it and \
+             keeps it through its later rounds.\n",
             list.join("; "),
             kinds[0].0,
         )
@@ -961,8 +1320,9 @@ impl Charter<'_> {
 }
 
 /// The tools a role session has from Mother Claude, as its charter names
-/// them (`send`: `team_send` among them).
-fn tool_list(lead: bool, send: bool) -> String {
+/// them, in the order `tools/list` shows them (`send`: `team_send` among
+/// them; `review`: `task_diff`, `task_review` and `team_playbook`).
+fn tool_list(lead: bool, send: bool, review: bool) -> String {
     let mut tools = vec![
         "task_create",
         "task_list",
@@ -970,12 +1330,16 @@ fn tool_list(lead: bool, send: bool) -> String {
         "task_claim",
         "task_update",
         "task_done",
-        "team_roles",
-        "team_status",
     ];
+    if review {
+        tools.extend(["task_diff", "task_review"]);
+    }
+    tools.extend(["team_roles", "team_status"]);
+    if review {
+        tools.push("team_playbook");
+    }
     if lead {
-        tools.push("team_goal");
-        tools.push("team_request_role");
+        tools.extend(["team_goal", "team_request_role"]);
     }
     if send {
         tools.push("team_send");
@@ -983,8 +1347,16 @@ fn tool_list(lead: bool, send: bool) -> String {
     if lead {
         tools.push("session_summary");
     }
-    let last = tools.pop().unwrap_or_default();
-    format!("{} and {last}", tools.join(", "))
+    and_list(tools.into_iter().map(str::to_string).collect())
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn and_list(mut items: Vec<String>) -> String {
+    match items.pop() {
+        None => String::new(),
+        Some(last) if items.is_empty() => last,
+        Some(last) => format!("{} and {last}", items.join(", ")),
+    }
 }
 
 /// What `team_send` takes as `to` besides a role's id: the lead writes to
@@ -1082,10 +1454,12 @@ mod tests {
     }
 
     /// A role's place on another computer; `messages`: that computer
-    /// carries team messages.
+    /// carries team messages (and what came after them: the newer board,
+    /// reviews).
     fn place(messages: bool) -> Place {
         Place {
             board2: messages,
+            review: messages,
             machine_name: "DESKTOP-PC".into(),
             folder: r"D:\mc\machines\work\roles\rb_0123\shop".into(),
             lead_machine: "MacBook".into(),
@@ -1143,6 +1517,7 @@ mod tests {
             lead_machine: "MacBook".into(),
             messages: true,
             board2: true,
+            review: true,
             in_place: Some(crate::machines::work::roles::InPlace {
                 folder: team.folder_of(r).unwrap().path,
                 worktree: r.worktree,
@@ -1291,15 +1666,76 @@ mod tests {
         );
         let board1 = Place {
             board2: false,
+            review: false,
             ..place(true)
         };
         assert_eq!(update_for(&cross, backend, 3, Some(&board1)), None);
         assert!(update_for(&cross, backend, 3, Some(&there))
             .unwrap()
             .contains("task_update now takes what you need"));
+        // Revision 5: a worker hears of its checklist, its diff, a finish
+        // that waits for its commits and what a send-back brings; the lead,
+        // how its team's work is reviewed and finished.
+        let told = update_for(&team, worker, 4, None).unwrap();
+        assert!(
+            told.contains(
+                "You have new tools: team_playbook gives the checklist for a task (step: task), \
+                 and task_diff {\"id\": N} shows a task's change as its reviewer reads it. Commit \
+                 your work in your worktree before task_done"
+            ),
+            "{told}"
+        );
+        assert!(told.contains(SENT_BACK), "{told}");
+        assert!(!told.contains("You also review"), "{told}");
+        assert!(!told.contains("need: context"), "{told}");
+        let scout = team.role("scout").unwrap();
+        let told = update_for(&team, scout, 4, None).unwrap();
+        assert!(!told.contains("Commit your work"), "no worktree: {told}");
+        let told = update_for(&team, lead, 4, None).unwrap();
+        assert!(
+            told.contains("You have new tools for reviews — task_diff"),
+            "{told}"
+        );
+        assert!(
+            told.contains("Review each finished task (status review):"),
+            "{told}"
+        );
+        assert!(
+            told.contains(
+                "Once its tasks have ended, Mother Claude opens its final review on the whole \
+                 change, which is yours"
+            ),
+            "{told}"
+        );
+        // A role a review stage names hears how it reviews.
+        let staged = reviews();
+        let told = update_for(&staged, staged.role("reviewer").unwrap(), 4, None).unwrap();
+        assert!(
+            told.contains(
+                "You also review other roles' work now, at the team's review stage \"code\": a \
+                 review task comes as \"[Mother Claude · review]\""
+            ),
+            "{told}"
+        );
+        let told = update_for(&staged, staged.role("lead").unwrap(), 4, None).unwrap();
+        assert!(
+            told.contains("has each finished task reviewed in the team's stages: \"code\" by \"reviewer\", then \"lead\" by you"),
+            "{told}"
+        );
+        // On another computer: once its tools review, without the commit
+        // line (its computer brings the rest back).
+        let before = Place {
+            review: false,
+            ..place(true)
+        };
+        assert_eq!(update_for(&cross, backend, 4, Some(&before)), None);
+        let told = update_for(&cross, backend, 4, Some(&there)).unwrap();
+        assert!(told.contains("(step: task)"), "{told}");
+        assert!(!told.contains("Commit your work"), "{told}");
         // What each computer's charter carries whole.
         assert_eq!(rev_for(None), CHARTER_REV);
         assert_eq!(rev_for(Some(&there)), CHARTER_REV);
+        assert_eq!(rev_for(Some(&before)), 4);
         assert_eq!(rev_for(Some(&board1)), 3);
         assert_eq!(rev_for(Some(&older)), FIRST_CHARTER_REV);
         // Two changes: one for everybody, one only the lead hears.
@@ -1488,6 +1924,24 @@ mod tests {
             title: "The API".into(),
             ..Default::default()
         }];
+        // The most stages, Mother Claude's gate on some workers only, a
+        // merge into another branch, and the user's verdict last.
+        t.review = Some(templates::Review {
+            stages: vec![
+                stage("spec", "implementer", &["implement", "fix", "test"]),
+                stage("code", "implementer-01", &[]),
+                stage("integration", "lead", &[]),
+                stage("acceptance", "user", &["implement"]),
+            ],
+            ..Default::default()
+        });
+        assert_eq!(t.stages().len(), templates::MAX_STAGES);
+        t.roles[11].worktree = false;
+        t.integration.gate_runner = Some(templates::GateRunner::Auto);
+        t.integration.branch = Some("team/platform-release".into());
+        t.integration.finish = Some(templates::FinishStep::Pr);
+        t.integration.target = Some("release/next".into());
+        t.approvals.finish = templates::Approver::User;
         let mut team = team_of(t);
         team.folders.insert(
             "api".into(),
@@ -1499,11 +1953,44 @@ mod tests {
         team
     }
 
+    /// Software delivery with a reviewer: a read-only role that reviews
+    /// each finished task before the lead does, Mother Claude's gate, and
+    /// each goal merged into main once the user approved it.
+    fn reviews() -> Team {
+        let mut t = templates::builtins().remove(0);
+        let mut reviewer = t.roles.iter().find(|r| r.id == "scout").unwrap().clone();
+        reviewer.id = "reviewer".into();
+        reviewer.title = "Reviewer".into();
+        reviewer.charter = "You review the other roles' work.".into();
+        t.roles.push(reviewer);
+        t.review = Some(templates::Review {
+            stages: vec![stage("code", "reviewer", &[]), stage("lead", "lead", &[])],
+            ..Default::default()
+        });
+        t.integration.gate_runner = Some(templates::GateRunner::Auto);
+        t.integration.branch = Some("team/shop".into());
+        t.integration.finish = Some(templates::FinishStep::Merge);
+        t.integration.target = Some("main".into());
+        t.approvals.finish = templates::Approver::User;
+        team_of(t)
+    }
+
+    /// A review stage: `id`, reviewed `by`, for `classes` (none: all).
+    fn stage(id: &str, by: &str, classes: &[&str]) -> templates::Stage {
+        templates::Stage {
+            id: id.into(),
+            by: by.into(),
+            classes: classes.iter().map(|c| c.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
     /// Every built-in team, and the largest one, with each of its roles
     /// where it may run: here, and on another computer with team messages,
     /// with the older board, and with neither (the lead only here).
     fn every_charter() -> Vec<(String, Team, RoleDef, Option<Place>)> {
         let mut teams: Vec<Team> = templates::builtins().into_iter().map(team_of).collect();
+        teams.push(reviews());
         teams.push(twelve_roles());
         let places = |lead: bool| -> Vec<(&'static str, Option<Place>)> {
             if lead {
@@ -1513,9 +2000,17 @@ mod tests {
                 ("here", None),
                 ("elsewhere", Some(place(true))),
                 (
+                    "elsewhere, before reviews",
+                    Some(Place {
+                        review: false,
+                        ..place(true)
+                    }),
+                ),
+                (
                     "elsewhere, the older board",
                     Some(Place {
                         board2: false,
+                        review: false,
                         ..place(true)
                     }),
                 ),
@@ -1566,7 +2061,8 @@ mod tests {
         };
         for (name, team, role, at) in every_charter() {
             let sends = at.as_ref().is_none_or(|p| p.messages);
-            let has = tool_list(role.lead, sends);
+            let reviews = at.as_ref().is_none_or(|p| p.review);
+            let has = tool_list(role.lead, sends, reviews);
             let has: Vec<&str> = has.split(", ").flat_map(|p| p.split(" and ")).collect();
             // Its charter, and what a conversation from each earlier
             // revision is told.
@@ -1583,21 +2079,18 @@ mod tests {
 
     #[test]
     fn a_charter_names_exactly_the_tools_its_role_has() {
-        // Every role has each team tool (`mcp::allowed_tools`); task_diff,
-        // task_review and team_playbook it finds in its tool list, unnamed (a
-        // review's packet and the lead's notice say how to give a verdict).
-        let unnamed = ["task_diff", "task_review", "team_playbook"];
+        // Every role has each team tool (`mcp::allowed_tools`), and its
+        // charter names each one.
         let all: Vec<String> = crate::orchestration::mcp::definitions()
             .into_iter()
             .map(|d| d.name)
-            .filter(|n| !unnamed.contains(&n.as_str()))
             .collect();
         // The lead has every team tool, in the order `tools/list` shows them.
-        let lead = tool_list(true, true);
+        let lead = tool_list(true, true, true);
         let named: Vec<&str> = lead.split(", ").flat_map(|p| p.split(" and ")).collect();
         assert_eq!(named, all);
         // A worker: all but the lead's own (its task_create proposes).
-        let worker = tool_list(false, true);
+        let worker = tool_list(false, true, true);
         let named: Vec<&str> = worker.split(", ").flat_map(|p| p.split(" and ")).collect();
         let lead_only = ["team_goal", "team_request_role", "session_summary"];
         let expected: Vec<&str> = all
@@ -1606,13 +2099,22 @@ mod tests {
             .filter(|t| !lead_only.contains(t))
             .collect();
         assert_eq!(named, expected);
-        // On a computer that carries no team messages it reports on the
-        // board.
+        // On a computer whose tools do not review, the review tools and the
+        // playbooks are not named; on one that carries no team messages it
+        // reports on the board.
         assert_eq!(
-            tool_list(false, false),
+            tool_list(false, true, false),
+            "task_create, task_list, task_get, task_claim, task_update, task_done, team_roles, \
+             team_status and team_send"
+        );
+        assert_eq!(
+            tool_list(false, false, false),
             "task_create, task_list, task_get, task_claim, task_update, task_done, team_roles and \
              team_status"
         );
+        assert_eq!(and_list(vec![]), "");
+        assert_eq!(and_list(vec!["a".into()]), "a");
+        assert_eq!(and_list(vec!["a".into(), "b".into()]), "a and b");
     }
 
     #[test]
@@ -1657,6 +2159,18 @@ mod tests {
         pin(
             "elsewhere-older.backend".into(),
             charter_for(&cross, cross.role("backend").unwrap(), Some(&place(false))),
+        );
+        // On one whose team tools do not review yet.
+        pin(
+            "elsewhere-before-reviews.backend".into(),
+            charter_for(
+                &cross,
+                cross.role("backend").unwrap(),
+                Some(&Place {
+                    review: false,
+                    ..place(true)
+                }),
+            ),
         );
         // A team in several folders.
         let several = several_folders();
@@ -1704,6 +2218,15 @@ mod tests {
             pin(
                 format!("kinds.{id}"),
                 charter(&kinds, kinds.role(id).unwrap()),
+            );
+        }
+        // A team that reviews in stages, a reviewer's first; its gate run
+        // by Mother Claude, its goals merged once the user approved them.
+        let staged = reviews();
+        for id in ["lead", "reviewer", "frontend"] {
+            pin(
+                format!("reviews.{id}"),
+                charter(&staged, staged.role(id).unwrap()),
             );
         }
         // A team whose goals' plans the user approves.

@@ -937,6 +937,7 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   teamMessages: 'carry a team’s messages',
   teamRolesInPlace: 'run a team’s role in a folder of its own',
   teamBoard2: 'report what a team’s task needs, with concerns and evidence',
+  teamReview: 'review a team’s work',
   introductions: 'be introduced to your other computers',
   revokeEverywhere: 'take Revoke everywhere',
 };

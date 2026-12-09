@@ -15,8 +15,8 @@ use super::store::PeerRecord;
 
 /// The capabilities the Machines page names when another computer lacks
 /// them: what a user does with it (moves, code sync, runs, tasks, team
-/// roles, their messages and their work in a folder of that computer,
-/// introductions, *Revoke everywhere*). The
+/// roles, their messages, their work in a folder of that computer, what
+/// they report and their reviews, introductions, *Revoke everywhere*). The
 /// handshake's own (`hello`, `setup`, `settings`, `bulk`) came with
 /// protocol 1 and are left out.
 pub const NAMED: &[&str] = &[
@@ -30,6 +30,8 @@ pub const NAMED: &[&str] = &[
     super::work::roles::CAPABILITY,
     super::work::roles::MESSAGES,
     super::work::roles::IN_PLACE,
+    super::work::roles::BOARD2,
+    super::work::roles::REVIEW,
     protocol::INTRODUCTIONS,
     protocol::REVOKE_EVERYWHERE,
 ];
@@ -183,6 +185,13 @@ mod tests {
         assert!(s.lacks.contains(&protocol::INTRODUCTIONS.to_string()));
         assert!(!s.lacks.contains(&"moves".to_string()));
         assert!(!s.lacks.iter().any(|c| c == "hello" || c == "bulk"));
+        // What a team's role does there, each named on its own.
+        for team in [
+            super::super::work::roles::BOARD2,
+            super::super::work::roles::REVIEW,
+        ] {
+            assert!(s.lacks.contains(&team.to_string()), "{team}: {s:?}");
+        }
 
         // Nothing said yet: nothing named.
         let quiet = peer("0.0.1", None, &[]);

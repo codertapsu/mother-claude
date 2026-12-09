@@ -4629,7 +4629,10 @@ async fn a_goals_plan_waits_for_the_users_approval() {
     let argv = f.argv_of(&lead);
     let charter = flag(&argv, "--append-system-prompt").unwrap();
     assert!(
-        charter.contains("A goal's tasks wait until your user approves its plan"),
+        charter.contains(
+            "Ask your user to approve its plan (team_goal {\"id\": N, \"status\": \"active\"}): \
+             its tasks wait for their answer"
+        ),
         "{charter}"
     );
 
