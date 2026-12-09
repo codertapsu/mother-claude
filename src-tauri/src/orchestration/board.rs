@@ -2667,11 +2667,12 @@ impl Board {
             .ok_or(BoardError::NotFound(id))
     }
 
-    /// Counts per status.
+    /// Counts per status, of the work: a review task is part of the review
+    /// of the task (or the goal) it reads, never counted on its own.
     pub fn counts(&self) -> BTreeMap<&'static str, usize> {
         let mut out: BTreeMap<&'static str, usize> =
             TaskStatus::ALL.iter().map(|s| (s.as_str(), 0)).collect();
-        for t in &self.tasks {
+        for t in self.tasks.iter().filter(|t| !t.is_review()) {
             *out.entry(t.status.as_str()).or_default() += 1;
         }
         out
@@ -10319,9 +10320,10 @@ mod tests {
         ));
         // Once: its review task is open.
         assert!(b.final_reviews_due(&rule).is_empty());
-        // The goal's row counts its work, not its review.
+        // The goal's row counts its work, not its review; so does the board.
         let row = &b.goal_rows()[0];
         assert_eq!((row.tasks, row.open, row.done), (2, 0, 2));
+        assert_eq!((b.counts()["done"], b.counts()["todo"]), (2, 0));
         assert_eq!(
             (row.review, row.stage.as_deref()),
             (Some(FinalState::Open), Some("check"))

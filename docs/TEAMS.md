@@ -873,6 +873,9 @@ board enforces them (`orchestration::board`), never a prompt:
   (`task_done` is refused on it, and so are `done` and `failed` by hand).
   Cancelled, its stage gets a new one; one whose task no longer waits for
   it (sent back, accepted, cancelled) is cancelled, and its holder told.
+  It is part of its task's review, never work of its own: the board's
+  counts leave it out (the team page and the Teams list, `team_status`),
+  and the board shows it under its task.
 
 The lead hears of a review where it acts: a task at its own stage (with
 what to read and how to answer), a ruling due, a task approved and done,

@@ -656,7 +656,10 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
     );
     assert_eq!(summary["running"], true);
     let status = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
-    assert_eq!(status["board"]["done"], 2, "the task and its review");
+    assert_eq!(
+        status["board"]["done"], 1,
+        "the task: its review is part of it, never counted on its own"
+    );
     assert_eq!(status["board"]["failed"], 1);
 
     // ── a phone follows and steers the board ──
