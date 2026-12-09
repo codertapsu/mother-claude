@@ -1,6 +1,6 @@
 //! The team tools of Mother Claude's MCP server (docs/TEAMS.md "Tools"):
 //! `task_create`, `task_list`, `task_get`, `task_claim`, `task_update`,
-//! `task_done`, `team_roles`, `team_status`, `team_goal`,
+//! `task_done`, `task_diff`, `team_roles`, `team_status`, `team_goal`,
 //! `team_request_role`, `team_send` and `session_summary`.
 //!
 //! Who may call them is decided by the calling session
@@ -29,6 +29,7 @@ use super::board::{
 };
 use super::teams::{Binding, Team};
 use super::templates::{RoleDef, TASK_CLASSES};
+use crate::machines::code;
 use crate::mcp::{Registry, ToolAnnotations, ToolCtx, ToolDef, ToolError, ToolOutput};
 use crate::state::AppState;
 
@@ -399,7 +400,7 @@ async fn task_claim(state: &AppState, m: Member, args: Value) -> Result<ToolOutp
     let id = task_id(&args)?;
     let who = actor(&m);
     let roles = m.team.roster();
-    let change = state
+    let mut change = state
         .teams
         .boards
         .mutate(&m.team.project, |board| {
@@ -407,6 +408,18 @@ async fn task_claim(state: &AppState, m: Member, args: Value) -> Result<ToolOutp
         })
         .map_err(board_error)?;
     audit(state, &m, "claim", id);
+    // Where its work starts, when it is a new claim of a role here.
+    let role = m.team.role(&m.binding.role).filter(|_| m.remote.is_none());
+    if let (false, Some(role)) = (change.kinds.is_empty(), role) {
+        if let Some((base, shared)) = super::work::start_of(state, &m.team, role).await {
+            let started = state.teams.boards.mutate(&m.team.project, |b| {
+                Ok::<_, BoardError>(b.start_work(id, &m.session, Some(base), shared))
+            });
+            if let Ok(Some(t)) = started {
+                change.task = t;
+            }
+        }
+    }
     let task = change.task.clone();
     if !change.kinds.is_empty() {
         super::delegation::on_change(state, &m.team.id, change).await;
@@ -494,6 +507,31 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     })?;
     let who = actor(&m);
     let review = m.team.template.reviews();
+    // Where its work ended: the checkout here of the role it is for (a
+    // role elsewhere brought its commit back: `set_remote`). The holder of
+    // a task in its own worktree commits its work first: its review reads
+    // commits.
+    let held = state
+        .teams
+        .boards
+        .read(&m.team.project, |b| b.get(id).cloned());
+    let of_role = held
+        .as_ref()
+        .and_then(|t| t.role.as_deref())
+        .and_then(|r| m.team.role(r))
+        .filter(|_| m.remote.is_none());
+    let end = match of_role {
+        Some(role) => super::work::end_of(state, &m.team, role).await,
+        None => None,
+    };
+    let holder = held
+        .as_ref()
+        .is_some_and(|t| t.claimed_by.as_deref() == Some(m.session.as_str()));
+    if let Some(s) = end.as_ref().and_then(super::work::End::uncommitted_own) {
+        if holder && a.outcome != Outcome::Failed {
+            return Err(ToolError::new("uncommitted", super::work::commit_first(s)));
+        }
+    }
     // A role on another computer: the branch is the one its work became
     // here, never a name from there (in place none came: its work stays in
     // its folder on that computer, which the task records).
@@ -518,6 +556,11 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         .boards
         .mutate_settled(&m.team.project, |board| {
             let mut c = board.finish(id, report, a.outcome, review, &who, now_ms())?;
+            if let Some(super::work::End::Read { state: s, own }) = &end {
+                if let Some(t) = board.end_work(id, s.head.clone(), s.is_dirty(), !own) {
+                    c.task = t;
+                }
+            }
             if let Some(w) = work {
                 if let Some(t) = board.set_remote(id, w, now_ms()) {
                     c.task = t;
@@ -574,6 +617,42 @@ fn stays_there(w: &super::board::RemoteWork) -> String {
         "Your work stays in {} on this computer: nothing is copied to the lead's computer.{at}{loose}",
         w.folder.as_deref().unwrap_or("your folder"),
     )
+}
+
+/// What a task's work changed, or a goal's as a whole (read-only, any
+/// member): `work::task_diff`, `work::goal_diff`.
+async fn task_diff(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Args {
+        #[serde(default)]
+        id: Option<Value>,
+        #[serde(default)]
+        goal: Option<Value>,
+        #[serde(default)]
+        files: Vec<String>,
+        #[serde(default)]
+        max: Option<usize>,
+    }
+    let a: Args = parse(args.clone())?;
+    let asked = super::work::Asked {
+        files: a.files,
+        max: a.max,
+    };
+    let out = match (&a.id, &a.goal) {
+        (Some(_), None) => super::work::task_diff(state, &m.team, task_id(&args)?, &asked).await,
+        (None, Some(g)) => {
+            let g = goal_id(&json!({ "id": g }))?;
+            super::work::goal_diff(state, &m.team, g, &asked).await
+        }
+        _ => {
+            return Err(ToolError::invalid(
+                "Name the task (id) or the goal (goal) whose diff you want: one of them.",
+            ))
+        }
+    }
+    .map_err(|e| ToolError::new(e.tool_code(), e.to_string()))?;
+    Ok(ToolOutput::json(out))
 }
 
 async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOutput, ToolError> {
@@ -1026,6 +1105,7 @@ async fn dispatch(
         "task_claim" => task_claim(state, m, args).await,
         "task_update" => task_update(state, m, args).await,
         "task_done" => task_done(state, m, args).await,
+        "task_diff" => task_diff(state, m, args).await,
         "team_roles" => team_roles(state, m, args).await,
         "team_status" => team_status(state, m, args).await,
         "team_goal" => team_goal(state, m, args).await,
@@ -1336,6 +1416,33 @@ pub fn definitions() -> Vec<ToolDef> {
             annotations: writes(),
         },
         ToolDef {
+            name: "task_diff".into(),
+            title: Some("What a task's work changed".into()),
+            description: "What a task's work changed, read from git by Mother Claude (never \
+                from a branch or commit anybody names): from the commit its role's checkout was \
+                at when the task was first handed out to the one it was at when the task was \
+                done — while the task is open, where that checkout is now. Every changed file \
+                with its lines added and removed, then each file's patch (ten lines of \
+                context) as far as max bytes allow (60,000 by default, at most 200,000; 0 for \
+                the list alone); patches that did not fit are named in omitted: ask for them \
+                with files (paths as the list gives them, at most 20). goal instead of id: the \
+                goal's whole change, from where the team's branch was when its plan was \
+                approved to where it is now. A folder that is not a git repository has no \
+                diff: you get the files its role said it changed. Read-only."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": id_property(),
+                    "goal": { "type": ["integer", "string"], "description": "A goal's number instead of a task's (team_status lists them)." },
+                    "files": { "type": "array", "items": { "type": "string" }, "maxItems": code::MAX_ASKED, "description": "Only these files' patches." },
+                    "max": { "type": "integer", "minimum": 0, "maximum": code::MAX_BUDGET, "description": "The patches' byte budget." }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only(),
+        },
+        ToolDef {
             name: "team_roles".into(),
             title: Some("Who is on the team".into()),
             description: "The team's roles: each one's id (the address for team_send), title, \
@@ -1476,6 +1583,7 @@ pub fn register(r: &mut Registry) {
             "task_claim" => "task_claim",
             "task_update" => "task_update",
             "task_done" => "task_done",
+            "task_diff" => "task_diff",
             "team_roles" => "team_roles",
             "team_status" => "team_status",
             "team_goal" => "team_goal",
@@ -1508,6 +1616,7 @@ mod tests {
                 "task_claim",
                 "task_update",
                 "task_done",
+                "task_diff",
                 "team_roles",
                 "team_status",
                 "team_goal",
@@ -1523,7 +1632,7 @@ mod tests {
         }
         let mut r = Registry::default();
         register(&mut r);
-        assert_eq!(r.len(), 12);
+        assert_eq!(r.len(), 13);
     }
 
     #[test]

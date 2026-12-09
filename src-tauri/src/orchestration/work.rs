@@ -1,0 +1,655 @@
+//! Where a task's work starts and ends, and what it changed (docs/TEAMS.md
+//! "A task's diff"): the commit its role's checkout is at when the task is
+//! first handed out, the one it is at when the task is done, and the diff
+//! between them — read by Mother Claude with git (`machines::code`:
+//! `head_of`, `head_state`, `range_diff`), never from a ref, an id or an
+//! option a session wrote.
+//!
+//! A role on this computer is read in its checkout here: its worktree when
+//! it has one (before Claude Code made it, the folder's HEAD, which Claude
+//! Code makes it from), else its folder, which other roles may share. A role
+//! on another computer at the lead's code is read in the project here,
+//! between the commits its results brought back (`Board::set_remote`).
+
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+
+use super::board::{BoardError, Task};
+use super::teams::Team;
+use super::templates::RoleDef;
+use crate::machines::code::{self, CodeError, DiffRequest, HeadState, MAX_ASKED, MAX_BUDGET};
+use crate::state::AppState;
+
+/// A role's checkout on this computer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checkout {
+    /// Where to read it.
+    pub path: PathBuf,
+    /// It is the role's own worktree.
+    pub own: bool,
+    /// The role works in a worktree of its own: this one, or one Claude
+    /// Code makes from this folder's HEAD when its session starts.
+    pub worktree: bool,
+}
+
+/// Where `role` works on this computer; `None` when it works on another
+/// one, or has no folder in the team.
+pub fn checkout_of(team: &Team, role: &RoleDef) -> Option<Checkout> {
+    if team.runs_elsewhere(role) {
+        return None;
+    }
+    let folder = PathBuf::from(team.folder_of(role)?.path);
+    let worktree = PathBuf::from(team.base_of(role));
+    if role.worktree && worktree.is_dir() {
+        return Some(Checkout {
+            path: worktree,
+            own: true,
+            worktree: true,
+        });
+    }
+    Some(Checkout {
+        path: folder,
+        own: false,
+        worktree: role.worktree,
+    })
+}
+
+/// Where a task's work starts for `role`: the commit its checkout is at
+/// now, and whether that checkout is shared with other roles. `None`:
+/// nothing to read here (another computer, no repository, no commit yet,
+/// or git failed, which is logged).
+pub async fn start_of(state: &AppState, team: &Team, role: &RoleDef) -> Option<(String, bool)> {
+    let c = checkout_of(team, role)?;
+    let git = state.machines.moves.git();
+    let path = c.path.clone();
+    let head = tokio::task::spawn_blocking(move || code::head_of(&git, &path))
+        .await
+        .ok()?;
+    match head {
+        Ok(h) => h.map(|h| (h, !c.worktree)),
+        Err(CodeError::NotARepository(_)) => None,
+        Err(e) => {
+            tracing::warn!(role = %role.id, error = %e, "where a task's work starts could not be read");
+            None
+        }
+    }
+}
+
+/// Where a task's work ended, read as it is finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum End {
+    /// Its role's checkout here: its HEAD and what was left uncommitted;
+    /// `own`: the role's own worktree.
+    Read { state: HeadState, own: bool },
+    /// Its folder is not a git repository.
+    NoGit,
+}
+
+impl End {
+    /// The role's own worktree holds tracked files it did not commit.
+    pub fn uncommitted_own(&self) -> Option<&HeadState> {
+        match self {
+            Self::Read { state, own: true } if state.is_dirty() => Some(state),
+            _ => None,
+        }
+    }
+}
+
+/// Where a task's work ends for `role` now ([`End`]); `None`: nothing to
+/// read here, or git failed (logged).
+pub async fn end_of(state: &AppState, team: &Team, role: &RoleDef) -> Option<End> {
+    let c = checkout_of(team, role)?;
+    let git = state.machines.moves.git();
+    let path = c.path.clone();
+    let read = tokio::task::spawn_blocking(move || code::head_state(&git, &path))
+        .await
+        .ok()?;
+    match read {
+        Ok(state) => Some(End::Read { state, own: c.own }),
+        Err(CodeError::NotARepository(_)) => Some(End::NoGit),
+        Err(e) => {
+            tracing::warn!(role = %role.id, error = %e, "where a task's work ended could not be read");
+            None
+        }
+    }
+}
+
+/// What a worker that left tracked files uncommitted in its worktree is
+/// told when it says its task is done.
+pub fn commit_first(s: &HeadState) -> String {
+    let more = s.dirty_count.saturating_sub(s.dirty.len());
+    let list = match more {
+        0 => s.dirty.join(", "),
+        n => format!("{} and {n} more", s.dirty.join(", ")),
+    };
+    let (files, are) = match s.dirty_count {
+        1 => ("1 tracked file".to_string(), "is"),
+        n => (format!("{n} tracked files"), "are"),
+    };
+    format!(
+        "Commit your work first: {files} in your worktree {are} changed and not committed \
+         ({list}). Its review reads your commits, so it would not see them. Then call task_done \
+         again (outcome \"failed\" is never refused)."
+    )
+}
+
+/// What [`task_diff`] and [`goal_diff`] are asked: the files whose patches
+/// are wanted (every file's when none) and the patches' byte budget.
+#[derive(Debug, Clone, Default)]
+pub struct Asked {
+    pub files: Vec<String>,
+    pub max: Option<usize>,
+}
+
+impl Asked {
+    /// The files as git will be asked them: trimmed, `./` taken off, each
+    /// once; at most [`MAX_ASKED`], each a relative path in the project.
+    fn checked(&self) -> Result<Vec<String>, DiffError> {
+        let mut out: Vec<String> = Vec::new();
+        for f in &self.files {
+            let f = f.trim();
+            let f = f.strip_prefix("./").unwrap_or(f);
+            if f.is_empty() || out.iter().any(|o| o == f) {
+                continue;
+            }
+            if !code::safe_rel_path(f) {
+                return Err(DiffError::Invalid(format!(
+                    "{f:?} is not a file of the project as the diff names it (a relative path, \
+                     no \"..\")."
+                )));
+            }
+            out.push(f.to_string());
+        }
+        if out.len() > MAX_ASKED {
+            return Err(DiffError::Invalid(format!(
+                "Ask for at most {MAX_ASKED} files at once."
+            )));
+        }
+        Ok(out)
+    }
+}
+
+/// Why a diff could not be given.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DiffError {
+    #[error("No task {0} on this board.")]
+    NoTask(u64),
+    #[error("No goal {0} on this board.")]
+    NoGoal(u64),
+    /// Its work is on another computer, and this one does not read it.
+    #[error("{0}")]
+    Elsewhere(String),
+    /// Where it starts or ends was not recorded.
+    #[error("{0}")]
+    NotRecorded(String),
+    #[error("{0}")]
+    Invalid(String),
+    /// Git could not read it.
+    #[error("{0}")]
+    Failed(String),
+}
+
+impl DiffError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::NoTask(_) => "task_not_found",
+            Self::NoGoal(_) => "goal_not_found",
+            Self::Elsewhere(_) => "diff_elsewhere",
+            Self::NotRecorded(_) => "diff_not_recorded",
+            Self::Invalid(_) => "invalid_diff",
+            Self::Failed(_) => "git_failed",
+        }
+    }
+
+    /// The code a team tool's refusal ends with.
+    pub fn tool_code(&self) -> &'static str {
+        match self {
+            Self::NoTask(_) | Self::NoGoal(_) => "not_found",
+            Self::Elsewhere(_) => "elsewhere",
+            Self::NotRecorded(_) => "not_recorded",
+            Self::Invalid(_) => "invalid_arguments",
+            Self::Failed(_) => "failed",
+        }
+    }
+
+    pub fn into_api(self) -> crate::server::error::ApiError {
+        use crate::server::error::ApiError;
+        let code = self.code();
+        match self {
+            Self::NoTask(_) | Self::NoGoal(_) => ApiError::not_found(code, self.to_string()),
+            Self::Elsewhere(_) | Self::NotRecorded(_) => ApiError::conflict(code, self.to_string()),
+            Self::Invalid(_) | Self::Failed(_) => ApiError::unprocessable(code, self.to_string()),
+        }
+    }
+}
+
+impl From<BoardError> for DiffError {
+    fn from(e: BoardError) -> Self {
+        match e {
+            BoardError::NotFound(id) => Self::NoTask(id),
+            BoardError::NoGoal(id) => Self::NoGoal(id),
+            other => Self::Invalid(other.to_string()),
+        }
+    }
+}
+
+/// What task `id`'s work changed: from where its role's checkout was when
+/// it was first handed out to where it was at its `task_done` (while the
+/// task is open, where that checkout is now) — every file, then each
+/// file's patch as far as the budget allows. A folder that is not a git
+/// repository: the files its role said it changed.
+pub async fn task_diff(
+    state: &AppState,
+    team: &Team,
+    id: u64,
+    asked: &Asked,
+) -> Result<Value, DiffError> {
+    let files = asked.checked()?;
+    let task = state
+        .teams
+        .boards
+        .read(&team.project, |b| b.get(id).cloned())
+        .ok_or(DiffError::NoTask(id))?;
+    if let Some(w) = task.remote.as_ref().filter(|w| w.in_place) {
+        return Err(DiffError::Elsewhere(format!(
+            "Task {id}'s work is in a folder of {}, where it stays: Mother Claude does not read \
+             its diff from here.",
+            w.machine_name
+        )));
+    }
+    let role = task.role.as_deref().and_then(|r| team.role(r));
+    let repo = PathBuf::from(match role {
+        Some(r) => team.project_of(&r.id),
+        None => team.project.clone(),
+    });
+    let elsewhere = task.remote.is_some() || role.is_some_and(|r| team.runs_elsewhere(r));
+    let work = task.work.clone().unwrap_or_default();
+    let Some(base) = work.base.clone() else {
+        if !is_repository(state, &repo).await {
+            return Ok(no_git_task(&task));
+        }
+        return Err(DiffError::NotRecorded(match (task.started_at, elsewhere) {
+            (None, _) => format!("Task {id} has not been handed out yet: it has no work to read."),
+            (Some(_), true) => format!(
+                "Task {id}'s work has not come here: its role on another computer brought no \
+                 commit back for it (nothing new, or its work could not be taken there)."
+            ),
+            (Some(_), false) => format!(
+                "Mother Claude has no record of where task {id}'s work started: it reads that \
+                 when a task is first handed out, and could not for this one (it was handed out \
+                 before Mother Claude kept one, or its checkout had no commit then)."
+            ),
+        }));
+    };
+    let (head, now) = match work.head.clone() {
+        Some(h) => (h, false),
+        None => {
+            let here = role.and_then(|r| checkout_of(team, r));
+            let head = match here {
+                Some(c) => head_now(state, &c.path).await,
+                None => None,
+            };
+            let head = head.ok_or_else(|| {
+                DiffError::NotRecorded(match elsewhere {
+                    true => format!(
+                        "Task {id}'s work is not here yet: it comes with its role's task_done."
+                    ),
+                    false => format!("Where task {id}'s work ended could not be read."),
+                })
+            })?;
+            (head, true)
+        }
+    };
+    let diff = range(state, &repo, &base, &head, &files, asked.max).await?;
+    let mut notes = Vec::new();
+    if now {
+        notes.push(format!(
+            "Task {id} is not done: this is its work so far, up to where its role's checkout is \
+             now."
+        ));
+    }
+    if work.shared {
+        notes.push(
+            "Its role works in a checkout other roles share: the range may hold their commits \
+             too."
+                .to_string(),
+        );
+    }
+    if work.dirty {
+        notes.push(
+            "Its role left tracked files uncommitted when it finished: they are not in this diff."
+                .to_string(),
+        );
+    }
+    let mut out = json!({
+        "task": id,
+        "title": task.title,
+        "status": task.status.as_str(),
+        "git": true,
+    });
+    if let Some(w) = task.remote.as_ref() {
+        out["computer"] = json!(w.machine_name);
+        if let Some(b) = &w.branch {
+            out["branch"] = json!(b);
+        }
+    }
+    if now {
+        out["now"] = json!(true);
+    }
+    if work.shared {
+        out["shared"] = json!(true);
+    }
+    if work.dirty {
+        out["uncommitted"] = json!(true);
+    }
+    Ok(merge(out, diff, &files, notes))
+}
+
+/// What goal `id`'s work changed as a whole: from where the team's branch
+/// was when its plan was approved to where it is now.
+pub async fn goal_diff(
+    state: &AppState,
+    team: &Team,
+    id: u64,
+    asked: &Asked,
+) -> Result<Value, DiffError> {
+    let files = asked.checked()?;
+    let (goal, tasks) = state
+        .teams
+        .boards
+        .read(&team.project, |b| {
+            let tasks: Vec<Task> = b
+                .tasks
+                .iter()
+                .filter(|t| t.goal_id == Some(id))
+                .cloned()
+                .collect();
+            b.goal(id).cloned().map(|g| (g, tasks))
+        })
+        .ok_or(DiffError::NoGoal(id))?;
+    let repo = PathBuf::from(&team.project);
+    let Some(base) = goal.base.clone() else {
+        if !is_repository(state, &repo).await {
+            let mut changed: Vec<String> = Vec::new();
+            for f in tasks
+                .iter()
+                .filter_map(|t| t.result.as_ref())
+                .flat_map(|r| r.changed_files.iter())
+            {
+                if !changed.contains(f) {
+                    changed.push(f.clone());
+                }
+            }
+            return Ok(json!({
+                "goal": id,
+                "title": goal.title,
+                "git": false,
+                "changedFiles": changed,
+                "notes": ["The team's folder is not a git repository: these are the files its \
+                           tasks' roles said they changed."],
+            }));
+        }
+        return Err(DiffError::NotRecorded(format!(
+            "Mother Claude has no record of where goal {id}'s work started: it records where the \
+             team's branch is when a goal's plan is approved, and this one's {}.",
+            match goal.status {
+                super::board::GoalStatus::Planning => "is not approved yet",
+                _ => "was approved before it kept one",
+            }
+        )));
+    };
+    let head = super::delegation::branch_tip(state, team)
+        .await
+        .ok_or_else(|| {
+            DiffError::Failed("Where the team's branch is now could not be read.".into())
+        })?;
+    let diff = range(state, &repo, &base, &head, &files, asked.max).await?;
+    let mut out = json!({
+        "goal": id,
+        "title": goal.title,
+        "status": goal.status.as_str(),
+        "git": true,
+    });
+    if let Some(b) = team
+        .template
+        .integration
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+    {
+        out["branch"] = json!(b);
+    }
+    Ok(merge(out, diff, &files, Vec::new()))
+}
+
+/// The answer of a task whose folder is no git repository.
+fn no_git_task(task: &Task) -> Value {
+    json!({
+        "task": task.id,
+        "title": task.title,
+        "status": task.status.as_str(),
+        "git": false,
+        "changedFiles": task
+            .result
+            .as_ref()
+            .map(|r| r.changed_files.clone())
+            .unwrap_or_default(),
+        "notes": ["Its folder is not a git repository: these are the files its role said it \
+                   changed."],
+    })
+}
+
+/// The commit `path`'s checkout is at now.
+async fn head_now(state: &AppState, path: &Path) -> Option<String> {
+    let git = state.machines.moves.git();
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || code::head_of(&git, &path))
+        .await
+        .ok()?
+        .ok()
+        .flatten()
+}
+
+/// Whether `repo` is in a git working tree.
+async fn is_repository(state: &AppState, repo: &Path) -> bool {
+    let git = state.machines.moves.git();
+    let repo = repo.to_path_buf();
+    tokio::task::spawn_blocking(move || code::top_of(&git, &repo).is_ok())
+        .await
+        .unwrap_or(false)
+}
+
+/// The diff from `base` to `head` in `repo`.
+async fn range(
+    state: &AppState,
+    repo: &Path,
+    base: &str,
+    head: &str,
+    files: &[String],
+    max: Option<usize>,
+) -> Result<code::RangeDiff, DiffError> {
+    let git = state.machines.moves.git();
+    let (repo, base, head, files) = (
+        repo.to_path_buf(),
+        base.to_string(),
+        head.to_string(),
+        files.to_vec(),
+    );
+    let max = max.map(|m| m.min(MAX_BUDGET));
+    tokio::task::spawn_blocking(move || {
+        code::range_diff(
+            &git,
+            &repo,
+            &DiffRequest {
+                base: &base,
+                head: &head,
+                files: &files,
+                max,
+            },
+        )
+    })
+    .await
+    .map_err(|e| DiffError::Failed(e.to_string()))?
+    .map_err(|e| match e {
+        CodeError::Invalid {
+            what: "commit (not in this repository)",
+            value,
+        } => DiffError::Failed(format!(
+            "The commit {} is no longer in the repository, so this diff cannot be read.",
+            &value[..12.min(value.len())]
+        )),
+        CodeError::NotARepository(p) => DiffError::Failed(format!(
+            "{} is not in a git repository any more.",
+            p.display()
+        )),
+        other => DiffError::Failed(other.to_string()),
+    })
+}
+
+/// `head` (the task's or goal's fields) with the diff's, the notes, and
+/// the asked files the range did not change.
+fn merge(
+    mut head: Value,
+    diff: code::RangeDiff,
+    asked: &[String],
+    mut notes: Vec<String>,
+) -> Value {
+    let not_changed: Vec<&String> = asked
+        .iter()
+        .filter(|a| {
+            !diff
+                .files
+                .iter()
+                .any(|f| f.path == **a || f.from.as_deref() == Some(a.as_str()))
+        })
+        .collect();
+    if !diff.linear {
+        notes.push(
+            "Where it started is not in the history of where it ended (a rebase or a reset): \
+             this compares the two commits' files."
+                .to_string(),
+        );
+    }
+    if !diff.omitted.is_empty() {
+        notes.push(format!(
+            "Patches over the budget are named in omitted: ask for them with files, or a larger \
+             max (at most {MAX_BUDGET} bytes)."
+        ));
+    }
+    if diff.files_total > diff.files.len() {
+        notes.push(format!(
+            "It changed {} files: the first {} are listed.",
+            diff.files_total,
+            diff.files.len()
+        ));
+    }
+    if !not_changed.is_empty() {
+        head["notChanged"] = json!(not_changed);
+    }
+    if let (Some(o), Ok(Value::Object(d))) = (head.as_object_mut(), serde_json::to_value(&diff)) {
+        o.extend(d);
+    }
+    if !notes.is_empty() {
+        head["notes"] = json!(notes);
+    }
+    head
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asked_files_are_relative_paths_each_once() {
+        let asked = Asked {
+            files: vec![
+                " ./src/a.rs ".into(),
+                "src/a.rs".into(),
+                "".into(),
+                "b.md".into(),
+            ],
+            max: None,
+        };
+        assert_eq!(asked.checked().unwrap(), ["src/a.rs", "b.md"]);
+        for bad in ["../x", "/etc/passwd", "a/../../b"] {
+            let e = Asked {
+                files: vec![bad.into()],
+                max: None,
+            }
+            .checked()
+            .unwrap_err();
+            assert_eq!(e.code(), "invalid_diff", "{bad}");
+        }
+        let many = Asked {
+            files: (0..=MAX_ASKED).map(|i| format!("f{i}")).collect(),
+            max: None,
+        };
+        assert!(many
+            .checked()
+            .unwrap_err()
+            .to_string()
+            .contains("at most 20"));
+    }
+
+    #[test]
+    fn a_worker_is_told_what_it_left_uncommitted() {
+        let one = HeadState {
+            head: None,
+            branch: None,
+            dirty: vec!["src/a.rs".into()],
+            dirty_count: 1,
+        };
+        let text = commit_first(&one);
+        assert!(text.starts_with("Commit your work first: 1 tracked file in your worktree is"));
+        assert!(text.contains("(src/a.rs)"), "{text}");
+        let many = HeadState {
+            dirty: vec!["a".into(), "b".into()],
+            dirty_count: 30,
+            ..one
+        };
+        assert!(commit_first(&many).contains("30 tracked files in your worktree are"));
+        assert!(commit_first(&many).contains("(a, b and 28 more)"));
+    }
+
+    #[test]
+    fn the_answer_names_what_was_not_changed_and_what_did_not_fit() {
+        let diff = code::RangeDiff {
+            base: "a".repeat(40),
+            head: "b".repeat(40),
+            commits: 2,
+            linear: false,
+            files: vec![code::DiffFile {
+                path: "new.rs".into(),
+                from: Some("old.rs".into()),
+                change: code::FileChange::Renamed,
+                added: Some(1),
+                removed: Some(0),
+                patch: None,
+                cut: false,
+            }],
+            files_total: 1,
+            added: 1,
+            removed: 0,
+            omitted: vec!["new.rs".into()],
+            budget: 10,
+        };
+        let v = merge(
+            json!({ "task": 3 }),
+            diff,
+            &["old.rs".into(), "gone.rs".into()],
+            vec![],
+        );
+        assert_eq!(
+            v["notChanged"],
+            json!(["gone.rs"]),
+            "a rename by its old name is changed"
+        );
+        assert_eq!(v["filesTotal"], 1);
+        assert_eq!(v["task"], 3);
+        let notes = v["notes"].to_string();
+        assert!(notes.contains("a rebase or a reset"), "{notes}");
+        assert!(notes.contains("ask for them with files"), "{notes}");
+    }
+}

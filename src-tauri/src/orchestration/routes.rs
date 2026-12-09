@@ -90,6 +90,7 @@ pub fn router() -> axum::Router<AppState> {
                 .patch(patch_task)
                 .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
         )
+        .route("/teams/{id}/tasks/{task}/diff", get(task_diff))
         .route(
             "/teams/{id}/goals",
             get(list_goals)
@@ -103,6 +104,7 @@ pub fn router() -> axum::Router<AppState> {
                 .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
         )
         .route("/teams/{id}/goals/{goal}/send-back", post(send_back_goal))
+        .route("/teams/{id}/goals/{goal}/diff", get(goal_diff))
         .route("/teams/{id}/decisions", get(list_decisions))
         .route(
             "/teams/{id}/messages",
@@ -1370,6 +1372,56 @@ pub async fn get_task(
         .read(&team.project, |b| b.get(task).cloned())
         .map(Json)
         .ok_or_else(|| board_error(BoardError::NotFound(task)))
+}
+
+/// What a diff route is asked: `file` (repeated) for those files'
+/// patches, `max` for their byte budget.
+fn diff_asked(query: Option<String>) -> ApiResult<super::work::Asked> {
+    let mut asked = super::work::Asked::default();
+    for (k, v) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        match k.as_ref() {
+            "file" => asked.files.push(v.into_owned()),
+            "max" => {
+                asked.max = Some(v.trim().parse().map_err(|_| {
+                    ApiError::unprocessable("invalid_diff", "max is a number of bytes.")
+                })?)
+            }
+            _ => {}
+        }
+    }
+    Ok(asked)
+}
+
+/// `GET /api/teams/{id}/tasks/{task}/diff?file=&max=` → what the task's
+/// work changed (`work::task_diff`).
+pub async fn task_diff(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, task)): Path<(String, u64)>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> ApiResult<Json<Value>> {
+    let team = team_of(&state, &id)?;
+    let asked = diff_asked(query)?;
+    super::work::task_diff(&state, &team, task, &asked)
+        .await
+        .map(Json)
+        .map_err(super::work::DiffError::into_api)
+}
+
+/// `GET /api/teams/{id}/goals/{goal}/diff?file=&max=` → what the goal's
+/// work changed as a whole (`work::goal_diff`).
+pub async fn goal_diff(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, goal)): Path<(String, u64)>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> ApiResult<Json<Value>> {
+    let team = team_of(&state, &id)?;
+    let asked = diff_asked(query)?;
+    super::work::goal_diff(&state, &team, goal, &asked)
+        .await
+        .map(Json)
+        .map_err(super::work::DiffError::into_api)
 }
 
 /// `POST /api/teams/{id}/tasks` (a draft) → `201` the task.

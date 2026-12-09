@@ -31,6 +31,7 @@ pub mod take;
 pub mod teams;
 pub mod templates;
 pub mod thread;
+pub mod work;
 
 pub mod capacity;
 pub mod metrics;

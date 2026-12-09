@@ -338,7 +338,7 @@ the team's block of `SpawnOptions` and argv:
 | `--max-budget-usd <n>` | only when the account pays per token (the scheduler decides, with your billing setting on Teams › Capacity): the role's `budgetUsd`, else the cap for role sessions on Teams › Capacity ($5 unless you changed or switched it off) |
 | `--fallback-model <a,b>` | the routing policy's fallbacks for the chosen model's family (by default Opus → Sonnet, Fable → Opus), tried when the model is overloaded or unavailable; never the model it runs on (Claude Code refuses that) |
 | `--disallowed-tools Edit,Write,MultiEdit,NotebookEdit` | a read-only role |
-| `--allowedTools mcp__plugin_mother-claude_mc__task_create,…` | the twelve team tools by exact name, one comma-joined value (as the Agent SDK passes it): Mother Claude decides each call itself, so none raises a permission card. Never the server's name, which would allow its other tools too (the browser's) |
+| `--allowedTools mcp__plugin_mother-claude_mc__task_create,…` | the thirteen team tools by exact name, one comma-joined value (as the Agent SDK passes it): Mother Claude decides each call itself, so none raises a permission card. Never the server's name, which would allow its other tools too (the browser's) |
 | `--model`, `--effort`, `--permission-mode` | from the router and the role, as for every owned session |
 | `initialize.hooks` | the guard's `PreToolUse` callback (below) |
 
@@ -667,6 +667,66 @@ records what was decided, why, and what it costs if it is wrong.
   with its report: `team_goal {"id": 1}` gives the lead its goal's with
   it. What the lead wrote in the report stays as it wrote it.
 
+### A task's diff
+
+What a task's work changed is read by Mother Claude with git, between
+two commits it read itself (`orchestration::work`, `machines::code`
+`head_state` and `range_diff`) — never a branch, a commit or an option
+anybody names. The task keeps them as `work`:
+
+* **Where its work starts** (`base`): the commit its role's checkout is at
+  when the task is **first** handed out (assigned when its session starts
+  or wakes, or claimed) — the role's worktree, or before Claude Code made
+  it the folder's HEAD, which Claude Code makes it from; a role without a
+  worktree of its own reads its folder, which other roles share
+  (`shared`: the range may hold their commits too). A later round, after
+  a send-back or a release, goes on from the same base. A task first
+  handed out before Mother Claude kept this has none, rather than one that
+  would leave its first rounds out.
+* **Where it ends** (`head`): the commit the checkout is at when the task
+  is finished (`task_done`). A worker that leaves tracked files changed
+  and not committed **in its own worktree** is refused (`uncommitted`:
+  *Commit your work first …*, naming up to 20 of them), since its review
+  reads commits; `failed` is never refused. Anywhere else (a shared
+  checkout, the lead finishing a worker's task) they are recorded
+  (`dirty`) and the diff says it does not hold them.
+* **A role on another computer at the lead's code**: the commits its
+  results brought back (*A role on another computer*): its range starts at
+  the role's branch as it was, when the role went on from it, else at the
+  code it got, and ends at the commit it brought back — which holds what it
+  left uncommitted, so nothing is refused or left out. A `task_done` that
+  brought nothing back records nothing. **A role in a folder of another
+  computer** keeps its work there: its diff is not read from here.
+* **A folder that is not a git repository** has no diff: the answer is
+  `{"git": false, "changedFiles": [...]}`, the files its role said it
+  changed.
+
+`task_diff {"id": 4}` (any member; read-only) and `GET …/tasks/4/diff`
+answer with the task, the two commits, how many commits are between them
+(`commits`) and whether the base is in the head's history (`linear`; not
+after a rebase), then every changed file (`path`, a rename's `from`,
+`change`, lines `added` and `removed`; at most 1,000 listed, `filesTotal`
+counts all) and each file's patch, ten lines of context, as far as a byte
+budget allows: `max`, 60,000 by default, at most 200,000, 0 for the list
+alone. Patches that fit are given whole in git's order and the rest are
+named in `omitted`; only when none fits is the first cut at a line's end.
+`files` (at most 20; `?file=` once per file over HTTP) asks for those
+files' patches, by either name of a rename; one the range did not change
+comes back in `notChanged`. While the task is open the head is where its
+role's checkout is now (`now`). `notes` says in words what to keep in mind.
+`task_diff {"goal": 1}` and `GET …/goals/1/diff` give a goal's whole change:
+from where the team's branch was when its plan was approved (`Goal.base`)
+to where it is now.
+
+Git runs as for a move (argv only, an empty hooks folder, no optional
+locks), with `--no-ext-diff --no-textconv` and, for the status of a
+checkout, every clean, smudge and process filter its configuration names
+turned off: the repository's configuration is the role's to change, and a
+`diff.external`, a diff driver's command, a `textconv` or a filter there
+would have Mother Claude run a program of its choosing. A path asked for
+is a relative path with no `..`, follows `--` and is matched literally. At
+most 16 MiB of patches is read; git is stopped there.
+
 ## Tools
 
 The team's sessions reach the board through Mother Claude's MCP server
@@ -689,7 +749,8 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 | `task_list`, `task_get` | everyone | the board (by status, role, kind or goal), one task |
 | `task_claim` | a worker, a task of its role or kind | rarely needed: handed tasks are claimed |
 | `task_update` | the holder (notes, `in_progress`, blocked with what it needs, give back); the lead (also priority, role or kind, packet, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, record a ruling, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
-| `task_done` | the holder (or the lead) | summary, branch, changed files, evidence; outcome `doneWithConcerns` with concerns, or `failed` |
+| `task_done` | the holder (or the lead) | summary, branch, changed files, evidence; outcome `doneWithConcerns` with concerns, or `failed`; a worker commits what it changed in its own worktree first (*A task's diff*) |
+| `task_diff` | everyone, read-only | what a task's work changed, or a goal's as a whole: every file, then patches within a byte budget (*A task's diff*) |
 | `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals |
 | `team_goal` | lead | set a goal, read one with its tasks and rulings, or change one: active (approving its plan, or asking you to), done with a report, cancelled, a ruling (*Goals*, *Rulings*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
@@ -1203,6 +1264,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts and cancels; what a task depends on is checked (`422 invalid_task`), and a wait ends by what it waits for, never by hand (`409 task_conflict`) |
 | `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`), `…/goals/{n}/send-back` (`POST`) | any authenticated caller, as the tasks: a phone sets, edits, approves (`status: active`), sends back, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found`, a send-back with no plan waiting `409 goal_conflict` |
 | `…/decisions` (`GET`, `?goal=`, `?task=`) | any authenticated caller: the rulings on the board; a ruling is given with `PATCH` on its task or goal (`422 invalid_task`, `invalid_goal` when a part is missing) |
+| `…/tasks/{n}/diff`, `…/goals/{n}/diff` (`GET`, `?file=` repeated, `?max=`) | any authenticated caller: what the work changed (*A task's diff*); `404 task_not_found`/`goal_not_found`, `409 diff_not_recorded` when where it starts or ends was not recorded, `409 diff_elsewhere` for work that stays on another computer, `422 invalid_diff` for a path that is not a relative path in the project, `422 git_failed` |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
 | `GET /api/teams/events` | any authenticated caller |

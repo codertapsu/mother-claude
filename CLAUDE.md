@@ -182,7 +182,15 @@ prompt); their `--settings` carry `crossSessionInbound: accept` and nothing
 else, and their `--allowedTools` names the team tools exactly
 (`mcp__plugin_mother-claude_mc__task_create,…`), never the server (that
 would allow the browser tools too). Every end of a task goes to
-`metrics::record_outcome`. **Who approves a goal's plan**
+`metrics::record_outcome`. **A task's diff** (`task_diff`,
+`orchestration::work`) runs between commits Mother Claude read itself —
+its role's checkout when the task is first handed out and at its
+`task_done` (a worker commits its own worktree first), or what a role
+elsewhere brought back (`Task.work`) — through
+`machines::code::range_diff`: `--no-ext-diff --no-textconv`, the
+repository's filters off for a status, and a path a session asks for
+matched literally after `--`; never a ref, an id or an option a session
+wrote. **Who approves a goal's plan**
 (`Template.approvals`: the lead, or the user) is the team's own setting
 and a state on the board (`Goal.asked_at`), never an approval card. A task
 waits for its goal's plan and for the tasks it depends on (`Task.wait`,

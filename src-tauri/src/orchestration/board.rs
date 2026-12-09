@@ -40,6 +40,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::router::ModelChoice;
+use crate::machines::code::is_oid;
 
 /// Tasks kept per board; the oldest ended ones go first beyond it.
 pub const MAX_TASKS: usize = 2000;
@@ -299,6 +300,11 @@ pub struct RemoteWork {
     /// folder there was at.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tip: Option<String>,
+    /// The commit this work began on here: the role's branch before it,
+    /// when it went on from there, else the code the role got. Never in
+    /// place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     /// Its work stays in a folder of that computer (`folder`): no branch
     /// here.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -315,6 +321,35 @@ pub struct RemoteWork {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub at: i64,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Where a task's work starts and ends in its role's repository
+/// (docs/TEAMS.md "A task's diff"): commits Mother Claude read there itself,
+/// never ones a session named. The diff between them is what the task's
+/// work changed (`task_diff`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Work {
+    /// Where its role's checkout was when the task was first handed out
+    /// (its worktree, else its folder), kept for every later round; for a
+    /// role on another computer at the lead's code, the commit its work
+    /// there began on. None: the task was first handed out before Mother
+    /// Claude kept this, or the read failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    /// Where the checkout was at its last `task_done`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    /// Tracked files were changed and not committed at that `task_done`:
+    /// the diff does not hold them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dirty: bool,
+    /// Its role works in a checkout other roles share (no worktree of its
+    /// own): the range may hold their commits too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -801,6 +836,9 @@ pub struct Task {
     /// A role on another computer finished it: the branch its work became.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteWork>,
+    /// Where its work starts and ends in its role's repository.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1919,10 +1957,75 @@ impl Board {
         if let (Some(b), Some(r), false) = (&work.branch, task.result.as_mut(), work.in_place) {
             r.branch = Some(b.clone());
         }
+        // Its range here: from where its work began, as its first result
+        // for this task said (a later round goes on from the same base;
+        // one still on its way when the task was done brought no commit),
+        // to the commit it brought back. That commit holds what the role
+        // left uncommitted too. In place nothing came here.
+        let tip = work.tip.clone().filter(|t| is_oid(t) && !work.in_place);
+        if let Some(tip) = tip {
+            let first = task.remote.as_ref().is_none_or(|r| r.tip.is_none());
+            let w = task.work.get_or_insert_with(Work::default);
+            if first && w.base.is_none() {
+                w.base = work.base.clone().filter(|b| is_oid(b));
+            }
+            w.head = Some(tip);
+            w.dirty = false;
+            w.shared = false;
+        }
         if task.remote.as_ref() != Some(&work) {
             task.log(now, "Mother Claude", "branch", Some(detail));
         }
         task.remote = Some(work);
+        Some(task.clone())
+    }
+
+    /// Where the work of task `id` starts: `base`, read in its role's
+    /// checkout for `session` as the task was handed to it (`shared`: a
+    /// checkout other roles work in too). Kept only in the task's first
+    /// round and only for the session that holds it: a later round goes
+    /// on from the same base, and a task first handed out before Mother
+    /// Claude kept one gets none rather than one that leaves its first
+    /// rounds out. The task as it is now, `None` when nothing was kept.
+    pub fn start_work(
+        &mut self,
+        id: u64,
+        session: &str,
+        base: Option<String>,
+        shared: bool,
+    ) -> Option<Task> {
+        let task = self.get_mut(id).ok()?;
+        let first = task.started_at.is_some() && task.started_at == task.round_started_at;
+        let holds = task.status.held() && task.claimed_by.as_deref() == Some(session);
+        if !first || !holds || task.work.is_some() {
+            return None;
+        }
+        let base = base.filter(|b| is_oid(b))?;
+        task.work = Some(Work {
+            base: Some(base),
+            shared,
+            ..Default::default()
+        });
+        Some(task.clone())
+    }
+
+    /// Where the work of task `id` ended, read in its role's checkout as it
+    /// was finished: `head` (`None`: it could not be read), whether
+    /// tracked files were left uncommitted there, and whether that
+    /// checkout is shared. Where it started stays as it was. The task as
+    /// it is now.
+    pub fn end_work(
+        &mut self,
+        id: u64,
+        head: Option<String>,
+        dirty: bool,
+        shared: bool,
+    ) -> Option<Task> {
+        let task = self.get_mut(id).ok()?;
+        let w = task.work.get_or_insert_with(Work::default);
+        w.head = head.filter(|h| is_oid(h));
+        w.dirty = dirty;
+        w.shared = shared;
         Some(task.clone())
     }
 
@@ -5471,6 +5574,168 @@ mod tests {
         assert!(b.goal(2).is_some(), "a task names it");
         assert!(b.goal(c.goal.id).is_some());
         assert_eq!(b.next_goal_id, c.goal.id + 1);
+    }
+
+    #[test]
+    fn a_task_keeps_where_its_work_started_and_ended() {
+        let (a, b, c, d) = (
+            "a".repeat(40),
+            "b".repeat(40),
+            "c".repeat(40),
+            "d".repeat(40),
+        );
+        let mut board = Board::new("/p");
+        let id = board
+            .create(draft("Form", "frontend"), &lead(), &roles(), 1)
+            .unwrap()
+            .task
+            .id;
+        // Only for the session that holds it.
+        assert!(board
+            .start_work(id, "s-fe", Some(a.clone()), false)
+            .is_none());
+        board.assign(id, "s-fe", &role_ref("frontend"), 2).unwrap();
+        assert!(board
+            .start_work(id, "s-other", Some(a.clone()), false)
+            .is_none());
+        // Never an id git would not have given.
+        assert!(board
+            .start_work(id, "s-fe", Some("HEAD".into()), false)
+            .is_none());
+        let t = board.start_work(id, "s-fe", Some(a.clone()), true).unwrap();
+        let w = t.work.unwrap();
+        assert_eq!(
+            (w.base.as_deref(), w.head, w.shared),
+            (Some(a.as_str()), None, true)
+        );
+        // Once: a second read in the same round changes nothing.
+        assert!(board
+            .start_work(id, "s-fe", Some(b.clone()), false)
+            .is_none());
+        // Its end; its start stays.
+        let t = board.end_work(id, Some(b.clone()), true, true).unwrap();
+        let w = t.work.unwrap();
+        assert_eq!(w.base.as_deref(), Some(a.as_str()));
+        assert_eq!((w.head.as_deref(), w.dirty), (Some(b.as_str()), true));
+        // A later round goes on from the same base, and its end replaces
+        // the last one (one that could not be read is none).
+        board.release("s-fe", "test", 3);
+        board.assign(id, "s-fe2", &role_ref("frontend"), 4).unwrap();
+        assert!(board
+            .start_work(id, "s-fe2", Some(c.clone()), false)
+            .is_none());
+        let w = board.end_work(id, None, false, true).unwrap().work.unwrap();
+        assert_eq!(
+            (w.base.as_deref(), w.head, w.dirty),
+            (Some(a.as_str()), None, false)
+        );
+
+        // A task first handed out before Mother Claude kept this gets no
+        // base: one taken later would leave its first rounds out.
+        let old = board
+            .create(draft("Old", "frontend"), &lead(), &roles(), 5)
+            .unwrap()
+            .task
+            .id;
+        board
+            .assign(old, "s-fe2", &role_ref("frontend"), 6)
+            .unwrap();
+        board.release("s-fe2", "test", 7);
+        board.get_mut(old).unwrap().work = None;
+        board
+            .assign(old, "s-fe3", &role_ref("frontend"), 8)
+            .unwrap();
+        assert!(board
+            .start_work(old, "s-fe3", Some(c.clone()), false)
+            .is_none());
+
+        // A role on another computer: the range of its first result for
+        // the task, then each later result's commit, from the same base.
+        let far = board
+            .create(draft("Far", "backend"), &lead(), &roles(), 9)
+            .unwrap()
+            .task
+            .id;
+        board.assign(far, "s-be", &role_ref("backend"), 10).unwrap();
+        let landed = |tip: &str, base: &str| RemoteWork {
+            machine: "m-b".into(),
+            machine_name: "B".into(),
+            branch: Some("mother-claude/b/shop/backend".into()),
+            tip: Some(tip.to_string()),
+            base: Some(base.to_string()),
+            commits: 1,
+            files: 1,
+            at: 11,
+            ..Default::default()
+        };
+        let w = board
+            .set_remote(far, landed(&b, &a), 11)
+            .unwrap()
+            .work
+            .unwrap();
+        assert_eq!(
+            (w.base.as_deref(), w.head.as_deref()),
+            (Some(a.as_str()), Some(b.as_str()))
+        );
+        assert!(
+            !w.shared && !w.dirty,
+            "its own worktree there; the commit holds it all"
+        );
+        let w = board
+            .set_remote(far, landed(&d, &c), 12)
+            .unwrap()
+            .work
+            .unwrap();
+        assert_eq!(
+            (w.base.as_deref(), w.head.as_deref()),
+            (Some(a.as_str()), Some(d.as_str()))
+        );
+        // Its work still on its way when the task was done: the range
+        // comes with the commit.
+        let late = board
+            .create(draft("Late", "backend"), &lead(), &roles(), 12)
+            .unwrap()
+            .task
+            .id;
+        board
+            .assign(late, "s-be2", &role_ref("backend"), 12)
+            .unwrap();
+        let on_its_way = RemoteWork {
+            tip: None,
+            base: None,
+            note: Some("Its work is still on its way".into()),
+            ..landed(&b, &a)
+        };
+        assert_eq!(board.set_remote(late, on_its_way, 12).unwrap().work, None);
+        let w = board
+            .set_remote(late, landed(&d, &c), 13)
+            .unwrap()
+            .work
+            .unwrap();
+        assert_eq!(
+            (w.base.as_deref(), w.head.as_deref()),
+            (Some(c.as_str()), Some(d.as_str()))
+        );
+        // In place nothing came here: no range.
+        let near = board
+            .create(draft("Near", "backend"), &lead(), &roles(), 13)
+            .unwrap()
+            .task
+            .id;
+        let there = RemoteWork {
+            in_place: true,
+            folder: Some(r"C:\work\api".into()),
+            ..landed(&b, &a)
+        };
+        assert_eq!(board.set_remote(near, there, 14).unwrap().work, None);
+        // Kept as written, and a board without it reads as before.
+        let text = serde_json::to_string(board.get(id).unwrap()).unwrap();
+        assert!(
+            text.contains(&format!(r#""work":{{"base":"{a}","shared":true}}"#)),
+            "{text}"
+        );
+        let plain = serde_json::to_string(board.get(near).unwrap()).unwrap();
+        assert!(!plain.contains("\"work\""), "{plain}");
     }
 
     #[test]

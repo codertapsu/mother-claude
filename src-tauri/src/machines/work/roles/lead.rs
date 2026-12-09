@@ -520,7 +520,9 @@ pub async fn start(
     let session = resume
         .clone()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    let assigned = launcher::claim_for(state, team, role, task, &session, decision);
+    // Where its work starts is known once its result is here
+    // (`Board::set_remote`).
+    let assigned = launcher::claim_for(state, team, role, task, &session, decision, None);
     // A new binding is kept before that computer hears of it. A start that
     // fails or waits from here on, or whose answer never arrives, goes on
     // with the same one — the next `prepare` says whether it is known there,
@@ -1597,12 +1599,14 @@ async fn land_inner(
     .map_err(|e| e.message)?;
     let seq = info.get("seq").and_then(Value::as_u64).unwrap_or(0) as u32;
     if seq <= r.landed {
-        // Here already: nothing new since its last task.
+        // Here already: nothing new since its last task (whose work then
+        // changed nothing).
         return Ok(RemoteWork {
             machine: r.machine.clone(),
             machine_name: name,
             branch: r.branch.clone(),
             tip: r.tip.clone(),
+            base: r.tip.clone(),
             note: Some("Nothing new since its last result: its branch is as it was.".into()),
             at: now(),
             ..Default::default()
@@ -1670,6 +1674,23 @@ async fn land_inner(
     .await
     .map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&in_dir);
+    // Where this work began here: the branch's last commit when the role
+    // went on from it, else the code the role got.
+    let from = {
+        let (git, project) = (
+            state.machines.moves.git(),
+            PathBuf::from(team.project_of(role)),
+        );
+        let (prev, got) = (r.tip.clone(), base.clone());
+        tokio::task::spawn_blocking(move || {
+            prev.filter(|p| {
+                code::is_oid(p) && code::contains(&git, &project, &got, p).unwrap_or(false)
+            })
+            .unwrap_or(got)
+        })
+        .await
+        .unwrap_or_else(|_| base.clone())
+    };
     let short = code::short_branch(&branch).to_string();
     let mut work = RemoteWork {
         machine: r.machine.clone(),
@@ -1687,6 +1708,7 @@ async fn land_inner(
         Ok((_, l)) => {
             work.branch = Some(short.clone());
             work.tip = Some(last.tip.clone());
+            work.base = Some(from);
             work.commits = l.commits;
             work.files = l.files;
             work.uncommitted = l.uncommitted;
@@ -1694,6 +1716,7 @@ async fn land_inner(
         Err(e @ (TaskBranchError::CheckedOut { .. } | TaskBranchError::Diverged { .. })) => {
             let c = &last.tip[..12.min(last.tip.len())];
             work.tip = Some(last.tip.clone());
+            work.base = Some(from);
             work.note = Some(format!(
                 "{e} Its newer work is commit {c} (`git branch <name> {c}` makes a branch of it)."
             ));

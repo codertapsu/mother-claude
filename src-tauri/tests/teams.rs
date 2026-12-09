@@ -18,6 +18,7 @@ use std::sync::Once;
 use std::time::Duration;
 
 use mother_claude_lib::claude::ClaudeHome;
+use mother_claude_lib::machines::code::GitRunner;
 use mother_claude_lib::mcp::{self, Caller, ToolCtx, ToolOutput};
 use mother_claude_lib::orchestration::launcher;
 use mother_claude_lib::server::auth::Auth;
@@ -556,6 +557,12 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
         .await,
     );
     assert_eq!(done["task"]["status"], "review");
+    // Its folder is no git repository: nothing was read there, and its
+    // diff is the files it named.
+    assert!(done["task"].get("work").is_none(), "{}", done["task"]);
+    let diff = json_of(&f.tool(Some(&lead), "task_diff", json!({ "id": t1 })).await);
+    assert_eq!(diff["git"], false, "{diff}");
+    assert_eq!(diff["changedFiles"], json!(["src/app/login.ts"]));
     wait_for("the lead's review notice", || {
         f.messages(&lead).iter().any(|m| {
             m.starts_with(&format!(
@@ -1474,6 +1481,282 @@ async fn task_for(f: &Fixture, team: &str, lead: &str, role: &str, title: &str) 
     })
     .await;
     (id, session)
+}
+
+fn git(cwd: &Path, args: &[&str]) -> String {
+    let op = GitRunner::new().isolated().begin().unwrap();
+    op.git(cwd, args)
+        .unwrap_or_else(|e| panic!("git {} in {}: {e}", args.join(" "), cwd.display()))
+        .trim()
+        .to_string()
+}
+
+/// The fixture's project made a git repository with one commit (its `.git`
+/// is an empty folder until then): that commit.
+fn repository(dir: &Path) -> String {
+    std::fs::remove_dir_all(dir.join(".git")).unwrap();
+    git(dir, &["init", "-q", "-b", "main"]);
+    std::fs::write(dir.join(".gitignore"), "fake-claude.log\n.claude/\n").unwrap();
+    std::fs::create_dir_all(dir.join("src/app")).unwrap();
+    std::fs::write(dir.join("src/app/login.ts"), "export const login = 1;\n").unwrap();
+    std::fs::write(dir.join("README.md"), "The shop.\n").unwrap();
+    git(dir, &["add", "-A"]);
+    git(dir, &["commit", "-q", "-m", "the shop"]);
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+fn paths_in(diff: &Value) -> Vec<String> {
+    diff["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn file_in<'a>(diff: &'a Value, path: &str) -> &'a Value {
+    diff["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["path"] == path)
+        .unwrap_or_else(|| panic!("{path} in {diff}"))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tasks_diff_runs_from_where_its_work_started_to_where_it_ended() {
+    let f = boot().await;
+    let first = repository(&f.project);
+    let (team_id, lead) = delivery_team(&f).await;
+    // The brief's goal approved: the team's branch is where it starts.
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+    let (t1, fe) = task_for(&f, &team_id, &lead, "frontend", "Login form").await;
+
+    // ── where its work starts: the commit its worktree is made from ──
+    let (_, task) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/{t1}"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(task["work"]["base"], first.as_str(), "{task}");
+    assert!(
+        task["work"].get("shared").is_none(),
+        "a worktree of its own"
+    );
+    // Claude Code makes the worktree (the fake one does not)…
+    let wt = f.project.join(".claude/worktrees/frontend");
+    git(
+        &f.project,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "worktree-frontend",
+            wt.to_str().unwrap(),
+        ],
+    );
+    // …and the lead commits on main meanwhile: not the task's work.
+    std::fs::write(f.project.join("README.md"), "The shop, open.\n").unwrap();
+    git(&f.project, &["commit", "-q", "-am", "readme"]);
+
+    // ── while it is open: its work so far ──
+    std::fs::write(wt.join("src/app/login.ts"), "export const login = 2;\n").unwrap();
+    std::fs::write(wt.join("src/app/form.ts"), "export const form = 1;\n").unwrap();
+    git(&wt, &["add", "-A"]);
+    git(&wt, &["commit", "-q", "-m", "the form"]);
+    let so_far = json_of(&f.tool(Some(&lead), "task_diff", json!({ "id": t1 })).await);
+    assert_eq!(so_far["now"], true, "{so_far}");
+    assert_eq!(paths_in(&so_far), ["src/app/form.ts", "src/app/login.ts"]);
+
+    // ── what it did not commit, it commits first ──
+    std::fs::write(wt.join("src/app/login.ts"), "export const login = 3;\n").unwrap();
+    let e = error_of(
+        &f.tool(
+            Some(&fe),
+            "task_done",
+            json!({ "id": t1, "summary": "The form" }),
+        )
+        .await,
+    );
+    assert!(
+        e.starts_with(
+            "Commit your work first: 1 tracked file in your worktree is changed and not \
+             committed (src/app/login.ts)."
+        ),
+        "{e}"
+    );
+    assert!(e.ends_with("(uncommitted)"), "{e}");
+    git(&wt, &["commit", "-q", "-am", "login 3"]);
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    let done = json_of(
+        &f.tool(
+            Some(&fe),
+            "task_done",
+            json!({ "id": t1, "summary": "The form", "changedFiles": ["src/app/form.ts"] }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["status"], "review");
+    assert_eq!(
+        done["task"]["work"],
+        json!({ "base": first, "head": head }),
+        "where it started and ended, nothing left out"
+    );
+
+    // ── its diff: every file, then each patch ──
+    let d = json_of(&f.tool(Some(&lead), "task_diff", json!({ "id": t1 })).await);
+    assert_eq!(
+        (d["git"].clone(), d["commits"].clone()),
+        (json!(true), json!(2))
+    );
+    assert_eq!(d["linear"], true);
+    assert!(d.get("now").is_none() && d.get("notes").is_none(), "{d}");
+    assert_eq!(
+        paths_in(&d),
+        ["src/app/form.ts", "src/app/login.ts"],
+        "the lead's own commit is not in it"
+    );
+    let login = file_in(&d, "src/app/login.ts");
+    assert_eq!(login["change"], "modified");
+    assert_eq!(
+        (login["added"].clone(), login["removed"].clone()),
+        (json!(1), json!(1))
+    );
+    assert!(login["patch"]
+        .as_str()
+        .unwrap()
+        .contains("-export const login = 1;\n+export const login = 3;\n"));
+    assert_eq!(file_in(&d, "src/app/form.ts")["change"], "added");
+    // Its role reads it too: the files it asks for, the list alone.
+    let d = json_of(
+        &f.tool(
+            Some(&fe),
+            "task_diff",
+            json!({ "id": t1, "files": ["./src/app/form.ts", "nope.ts"], "max": 0 }),
+        )
+        .await,
+    );
+    assert!(d["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|f| f.get("patch").is_none()));
+    assert_eq!(d["notChanged"], json!(["nope.ts"]));
+    let e = error_of(
+        &f.tool(
+            Some(&lead),
+            "task_diff",
+            json!({ "id": t1, "files": ["../../etc/passwd"] }),
+        )
+        .await,
+    );
+    assert!(e.ends_with("(invalid_arguments)"), "{e}");
+    let e = error_of(&f.tool(Some(&lead), "task_diff", json!({})).await);
+    assert!(e.contains("Name the task (id) or the goal (goal)"), "{e}");
+    // A phone reads it, one file's patch at a time.
+    let (status, d) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/{t1}/diff?file=src%2Fapp%2Flogin.ts&max=100000"),
+            &f.phone(),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    assert!(file_in(&d, "src/app/login.ts")["patch"].is_string());
+    assert!(file_in(&d, "src/app/form.ts").get("patch").is_none());
+    let (status, e) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/999/diff"),
+            &f.phone(),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(e["error"]["code"], "task_not_found");
+
+    // ── its next task starts where its worktree is; a failure is never
+    // refused, and says what it left ──
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": t1, "status": "done" }),
+        )
+        .await,
+    );
+    let (t2, again) = task_for(&f, &team_id, &lead, "frontend", "Logout button").await;
+    assert_eq!(again, fe, "its session goes on");
+    let (_, task) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/{t2}"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(task["work"]["base"], head.as_str(), "{task}");
+    std::fs::write(wt.join("src/app/login.ts"), "broken\n").unwrap();
+    let failed = json_of(
+        &f.tool(
+            Some(&fe),
+            "task_done",
+            json!({ "id": t2, "summary": "The button needs a design", "outcome": "failed" }),
+        )
+        .await,
+    );
+    assert_eq!(failed["task"]["status"], "failed");
+    assert_eq!(failed["task"]["work"]["dirty"], true);
+    let d = json_of(&f.tool(Some(&lead), "task_diff", json!({ "id": t2 })).await);
+    assert_eq!(d["files"], json!([]), "nothing committed");
+    assert_eq!(d["uncommitted"], true);
+    assert!(d["notes"].to_string().contains("not in this diff"), "{d}");
+    std::fs::write(wt.join("src/app/login.ts"), "export const login = 3;\n").unwrap();
+
+    // ── the goal's whole change: from where main was at its approval ──
+    let d = json_of(&f.tool(Some(&lead), "task_diff", json!({ "goal": 1 })).await);
+    assert_eq!(d["branch"], "main");
+    assert_eq!(
+        paths_in(&d),
+        ["README.md"],
+        "the worker's branch is not merged"
+    );
+    git(
+        &f.project,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "the form",
+            "worktree-frontend",
+        ],
+    );
+    let (status, d) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/goals/1/diff?max=0"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    assert_eq!(
+        paths_in(&d),
+        ["README.md", "src/app/form.ts", "src/app/login.ts"]
+    );
 }
 
 /// A team message as the session it goes to reads it.

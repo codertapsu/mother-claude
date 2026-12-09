@@ -690,7 +690,7 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     );
     let allowed = flag(&argv, "--allowedTools").unwrap();
     assert!(allowed.starts_with("mcp__plugin_mother-claude_mc__task_create,"));
-    assert_eq!(allowed.split(',').count(), 12);
+    assert_eq!(allowed.split(',').count(), 13);
     assert_eq!(
         flag(&argv, "--permission-mode").as_deref(),
         Some("acceptEdits")
@@ -899,6 +899,33 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     assert!(show(branch, "src/main.rs").contains("println!"));
     assert_eq!(show(branch, "a.txt"), "alpha, changed on the Mac");
     let tip1 = git(&w.r.a, &["rev-parse", branch]);
+    // Its range here: from the code it got to the commit it brought back,
+    // which holds what it left uncommitted too.
+    assert_eq!(t["work"]["head"], tip1.as_str(), "{t:#}");
+    let got = t["work"]["base"]
+        .as_str()
+        .expect("where it began")
+        .to_string();
+    assert!(git_ok(
+        &w.r.a,
+        &["merge-base", "--is-ancestor", &got, &tip1]
+    ));
+    let (s, d) =
+        w.a.call("GET", &format!("/teams/{team}/tasks/{first}/diff"), None)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    assert_eq!(d["branch"], branch);
+    assert_eq!(d["computer"], "WIN-BOX");
+    assert_eq!(
+        d["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["path"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["build.ps1", "src/main.rs"],
+        "A's own change came with the code it got: {d:#}"
+    );
     // Never checked out or merged: A's checkout is as it was.
     assert_eq!(git(&w.r.a, &["rev-parse", "HEAD"]), a_head);
     assert_eq!(git(&w.r.a, &["status", "--porcelain", "-uall"]), a_status);
@@ -922,6 +949,22 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     );
     assert!(show(branch, "src/paths.rs").contains("SEP"));
     assert_eq!(w.a.task(&team, second).await["remote"]["branch"], branch);
+    // The next task's range goes on from where the last one ended, and
+    // its role reads it through its computer.
+    assert_eq!(
+        w.a.task(&team, second).await["work"],
+        json!({ "base": tip1, "head": tip2 })
+    );
+    let r =
+        w.b.tool(&session, "task_diff", json!({ "id": second }))
+            .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let d = &r["structuredContent"];
+    assert_eq!(d["files"].as_array().map(Vec::len), Some(1), "{d:#}");
+    assert_eq!(d["files"][0]["path"], "src/paths.rs");
+    assert!(d["files"][0]["patch"]
+        .as_str()
+        .is_some_and(|p| p.contains("+pub const SEP")));
     // Both computers audited it, never a task's text.
     for (m, action) in [(&w.a, "team.remote.result"), (&w.b, "machine.role.result")] {
         let lines = m.st.devices.audit.recent(500);
@@ -996,6 +1039,16 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
         .await;
     assert!(!is_error(&r), "{}", text(&r));
     assert_eq!(git(&w.r.a, &["rev-parse", branch]), tip2, "nothing new");
+    // Nothing came back for it: no range, and its diff says so.
+    let (s, e) =
+        w.a.call("GET", &format!("/teams/{team}/tasks/{third}/diff"), None)
+            .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "diff_not_recorded");
+    assert!(e["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("brought no commit back"));
     launcher::stop_role(&w.a.st, &team, "windows", "between tasks").await;
     git(&w.r.a, &["stash", "-q"]);
     git(&w.r.a, &["merge", "-q", "--no-edit", branch]);
@@ -2121,7 +2174,7 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
     );
     assert_eq!(
         flag(&argv, "--allowedTools").unwrap().split(',').count(),
-        12
+        13
     );
     assert!(!argv.iter().any(|a| a == "--agent"), "never --agent");
     assert_eq!(spawn["guardHooks"], true);

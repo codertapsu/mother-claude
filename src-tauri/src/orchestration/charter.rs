@@ -1582,9 +1582,13 @@ mod tests {
 
     #[test]
     fn a_charter_names_exactly_the_tools_its_role_has() {
+        // Every role has each team tool (`mcp::allowed_tools`); task_diff
+        // it finds in its tool list, unnamed.
+        let unnamed = ["task_diff"];
         let all: Vec<String> = crate::orchestration::mcp::definitions()
             .into_iter()
             .map(|d| d.name)
+            .filter(|n| !unnamed.contains(&n.as_str()))
             .collect();
         // The lead has every team tool, in the order `tools/list` shows them.
         let lead = tool_list(true, true);

@@ -960,8 +960,13 @@ pub(super) async fn launch(
         .or_else(|| resume.as_ref().map(|(id, _)| id.clone()))
         .unwrap_or_default();
     let now = now_ms();
+    // Where its work starts, read before its session can change anything.
+    let start = match task {
+        Some(t) if t.status == TaskStatus::Todo => super::work::start_of(state, team, role).await,
+        _ => None,
+    };
     // The task is its before it starts, so its first task_get sees it.
-    let assigned = claim_for(state, team, role, task, &id, decision);
+    let assigned = claim_for(state, team, role, task, &id, decision, start);
     let Opening {
         text: prompt,
         carried,
@@ -1069,6 +1074,8 @@ pub(super) async fn launch(
 /// one still holds it. `task` is a copy read before the start: what changed
 /// since (the task given to another role or session, back on the board or
 /// ended) leaves it where it is, and the session starts without it.
+/// `start`: where the task's work starts, read before
+/// ([`super::work::start_of`]; kept in its first round only).
 pub(crate) fn claim_for(
     state: &AppState,
     team: &Team,
@@ -1076,6 +1083,7 @@ pub(crate) fn claim_for(
     task: Option<&Task>,
     id: &str,
     decision: &router::Decision,
+    start: Option<(String, bool)>,
 ) -> Option<super::board::Change> {
     let now = now_ms();
     match task {
@@ -1088,8 +1096,13 @@ pub(crate) fn claim_for(
                 .teams
                 .boards
                 .mutate(&team.project, |b| {
-                    let c = b.assign(tid, id, &me, now)?;
+                    let mut c = b.assign(tid, id, &me, now)?;
                     b.set_model(tid, choice, &reason, now);
+                    if let Some((base, shared)) = start {
+                        if let Some(t) = b.start_work(tid, id, Some(base), shared) {
+                            c.task = t;
+                        }
+                    }
                     Ok::<_, super::board::BoardError>(c)
                 })
                 .ok()
@@ -1384,9 +1397,16 @@ async fn dispatch(state: &AppState, team: &Team, role: &RoleDef, session: &str, 
     let me = role.role_ref();
     let choice = decision.choice.clone();
     let reason = decision.reason.clone();
+    // Where its work starts, read before the packet reaches the session.
+    let start = super::work::start_of(state, team, role).await;
     let Ok((change, text)) = state.teams.boards.mutate(&team.project, |b| {
-        let c = b.assign(tid, &sid, &me, now)?;
+        let mut c = b.assign(tid, &sid, &me, now)?;
         b.set_model(tid, choice, &reason, now);
+        if let Some((base, shared)) = start {
+            if let Some(t) = b.start_work(tid, &sid, Some(base), shared) {
+                c.task = t;
+            }
+        }
         let text = packet(&c.task, b);
         Ok::<_, super::board::BoardError>((c, text))
     }) else {
@@ -1918,7 +1938,7 @@ mod tests {
         // never worked on.
         let new = write("Login form");
         let copy = task(new);
-        assert!(claim_for(&st, &t, &fe, Some(&copy), "s-fe", &decision).is_some());
+        assert!(claim_for(&st, &t, &fe, Some(&copy), "s-fe", &decision, None).is_some());
         assert_eq!(first("s-fe", &copy), on_board(new));
 
         // Its fork goes on with the task its last session held.
@@ -1927,7 +1947,7 @@ mod tests {
             b.assign(held, "s-fe", &fe.role_ref(), 2).unwrap();
         });
         let copy = task(held);
-        assert!(claim_for(&st, &t, &fe, Some(&copy), "s-fork", &decision).is_none());
+        assert!(claim_for(&st, &t, &fe, Some(&copy), "s-fork", &decision, None).is_none());
         assert_eq!(task(held).claimed_by.as_deref(), Some("s-fork"));
         assert_eq!(
             first("s-fork", &copy),
@@ -1959,7 +1979,7 @@ mod tests {
             let be = t.role("backend").unwrap().role_ref();
             b.assign(moved, "s-be", &be, 5).unwrap();
         });
-        assert!(claim_for(&st, &t, &fe, Some(&copy), "s-new", &decision).is_none());
+        assert!(claim_for(&st, &t, &fe, Some(&copy), "s-new", &decision, None).is_none());
         assert_eq!(task(moved).claimed_by.as_deref(), Some("s-be"));
         assert_eq!(first("s-new", &copy), "");
 
@@ -1979,7 +1999,7 @@ mod tests {
             )
             .unwrap();
         });
-        assert!(claim_for(&st, &t, &fe, Some(&copy), "s-new", &decision).is_none());
+        assert!(claim_for(&st, &t, &fe, Some(&copy), "s-new", &decision, None).is_none());
         assert_eq!(first("s-new", &copy), "");
     }
 
@@ -2236,7 +2256,7 @@ mod tests {
         // The team tools by exact name, one comma-joined value.
         let allowed = &a[pos("--allowedTools") + 1];
         assert!(allowed.starts_with("mcp__plugin_mother-claude_mc__task_create,"));
-        assert_eq!(allowed.split(',').count(), 12);
+        assert_eq!(allowed.split(',').count(), 13);
         assert!(!allowed
             .split(',')
             .any(|t| t == "mcp__plugin_mother-claude_mc"));
