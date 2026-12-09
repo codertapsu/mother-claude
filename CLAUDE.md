@@ -186,7 +186,9 @@ would allow the browser tools too). Every end of a task goes to
 `orchestration::work`) runs between commits Mother Claude read itself —
 its role's checkout when the task is first handed out and at its
 `task_done` (a worker commits its own worktree first), or what a role
-elsewhere brought back (`Task.work`) — through
+elsewhere brought back (`Task.work`); a role in place on a paired
+computer is read there and its diff too (`host::diff`, `POST
+/peer/teams/roles/{binding}/diff`, `run` and `control`) — through
 `machines::code::range_diff`: `--no-ext-diff --no-textconv`, the
 repository's filters off for a status, and a path a session asks for
 matched literally after `--`; never a ref, an id or an option a session
@@ -241,7 +243,8 @@ at its desktop finds it (`owned::launch_cwd`: there, and trusted there), a
 repository's top for a worktree role, in no team of its own and no other
 team's role (`409 folder_in_team`, both ways: `host::in_place_in`).
 Stopping and removing such a role never touch the folder or the worktree,
-and no git of ours runs in it but the read at `task_done`. Its record there
+and no git of ours runs in it but reads: where a task's work starts and
+ends, and its diff (`host::diff`). Its record there
 is `role-in-place.json` (`RECORD_IN_PLACE`), never `role.json`, the only one
 a Mother Claude from before this mode reads: that one would take the folder
 such a record names for a worktree of its own, to reset and to delete. **Team

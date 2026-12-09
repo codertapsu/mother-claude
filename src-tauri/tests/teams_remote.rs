@@ -36,7 +36,7 @@ use mother_claude_lib::machines::grants::{Grant, GrantPair};
 use mother_claude_lib::machines::work::roles;
 use mother_claude_lib::machines::{self, code::GitRunner, transport};
 use mother_claude_lib::orchestration::delegation::{Author, SendError};
-use mother_claude_lib::orchestration::{charter, delegation, launcher};
+use mother_claude_lib::orchestration::{charter, delegation, launcher, work};
 use mother_claude_lib::server::{self, auth::Auth};
 use mother_claude_lib::state::{AppState, Inner, ServerConfig};
 use reqwest::StatusCode;
@@ -607,6 +607,31 @@ fn flag(argv: &[Value], name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// A task's diff, as the lead's Teams page reads it (`query`: `?file=…`).
+async fn diff_of(a: &Machine, team: &str, task: u64, query: &str) -> Value {
+    let (s, v) = a
+        .call(
+            "GET",
+            &format!("/teams/{team}/tasks/{task}/diff{query}"),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v
+}
+
+/// The paths a diff lists, in its order.
+fn paths_of(d: &Value) -> Vec<String> {
+    d["files"]
+        .as_array()
+        .map(|f| {
+            f.iter()
+                .filter_map(|f| f["path"].as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The team's thread, on the lead's computer.
 async fn thread(a: &Machine, team: &str) -> Vec<Value> {
     let (s, v) = a
@@ -867,6 +892,19 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
         .recent(200)
         .iter()
         .any(|e| e.action == "team.remote.refused"));
+    // Its work comes back to A, which reads its diff: B reads none of it.
+    let (s, v) = transport::request(
+        &w.a.st,
+        &w.b.id(),
+        "POST",
+        &format!("/peer/teams/roles/{binding}/diff"),
+        Some(json!({ "base": "a".repeat(40) })),
+        Duration::from_secs(20),
+    )
+    .await
+    .unwrap();
+    assert_eq!(s, 409, "{v}");
+    assert_eq!(v["error"]["code"], "role_not_in_place");
 
     // ── task_done: its work comes back as its branch, forward only ──
     put(&folder, "build.ps1", "cargo build --release\n");
@@ -2211,6 +2249,11 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
     assert_eq!(git(&there.api, &["rev-parse", "HEAD"]), api_head);
     assert_eq!(git(&there.api, &["status", "--porcelain", "-uall"]), "");
     assert_eq!(git(&w.r.a, &["status", "--porcelain", "-uall"]), a_status);
+    // Where the task's work starts: B read its folder's HEAD before the
+    // session started — what Claude Code makes the worktree from — and A's
+    // board keeps it.
+    let t = w.a.task(&team, first).await;
+    assert_eq!(t["work"], json!({ "base": api_head }), "{t:#}");
     // The lead keeps the binding as one in place; the role counts on B, in
     // that folder.
     let remote =
@@ -2270,6 +2313,35 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
     put(&tree, "build.ps1", "cargo build --release\n");
     git(&tree, &["add", "build.ps1"]);
     git(&tree, &["commit", "-q", "-m", "a Windows build script"]);
+    // While the task is open, its diff runs up to where its worktree on B
+    // is now: A's board asks, B reads it.
+    let d = diff_of(&w.a, &team, first, "").await;
+    assert_eq!(d["now"], true, "{d:#}");
+    assert_eq!(d["computer"], "WIN-BOX");
+    assert_eq!(paths_of(&d), ["build.ps1"]);
+    // A tracked file changed and not committed in its own worktree: B
+    // refuses its task_done, as A refuses a role of its own (its review
+    // reads commits), and nothing reaches A's board.
+    put(&tree, "src/main.rs", "fn main() { build(); }\n");
+    let r =
+        w.b.tool(
+            &session,
+            "task_done",
+            json!({ "id": first, "summary": "Added build.ps1." }),
+        )
+        .await;
+    assert!(is_error(&r), "{}", text(&r));
+    assert!(
+        text(&r).starts_with(
+            "Commit your work first: 1 tracked file in your worktree is changed and not \
+             committed (src/main.rs)."
+        ),
+        "{}",
+        text(&r)
+    );
+    assert_eq!(w.a.task(&team, first).await["status"], "in_progress");
+    git(&tree, &["commit", "-q", "-a", "-m", "main calls the build"]);
+    // A file git does not track is not counted: no diff holds it.
     put(&tree, "src/paths.rs", "pub const SEP: char = '\\\\';\n");
     let head = git(&tree, &["rev-parse", "HEAD"]);
     let r =
@@ -2292,7 +2364,7 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
         )),
         "{said}"
     );
-    assert!(said.contains("Part of it is not committed"), "{said}");
+    assert!(!said.contains("Part of it is not committed"), "{said}");
     let t = w.a.task(&team, first).await;
     assert_eq!(t["status"], "review", "{t:#}");
     assert_eq!(t["remote"]["inPlace"], true, "{t:#}");
@@ -2300,12 +2372,87 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
     assert_eq!(t["remote"]["folder"], s(&tree));
     assert_eq!(t["remote"]["branch"], "worktree-windows");
     assert_eq!(t["remote"]["tip"], head.as_str());
-    assert_eq!(t["remote"]["uncommitted"], true);
-    assert_eq!(t["remote"]["note"], "1 path there is not committed.");
+    assert_eq!(t["remote"]["uncommitted"], false);
+    assert!(t["remote"].get("note").is_none(), "{t:#}");
     assert!(
         t["result"]["branch"].is_null(),
         "a branch of that computer is none here: {t:#}"
     );
+    // ── its diff: from where it started to where it ended, both read on B,
+    // and read there ──
+    assert_eq!(t["work"], json!({ "base": api_head, "head": head }));
+    let d = diff_of(&w.a, &team, first, "").await;
+    assert!(d.get("now").is_none(), "{d:#}");
+    assert_eq!(
+        (d["commits"].as_u64(), d["linear"].as_bool()),
+        (Some(2), Some(true))
+    );
+    assert_eq!(d["folder"], s(&tree));
+    assert_eq!(d["branch"], "worktree-windows");
+    assert_eq!(paths_of(&d), ["build.ps1", "src/main.rs"]);
+    // A budget past the largest is the largest, as for a diff read here.
+    let d = diff_of(&w.a, &team, first, "?max=900000").await;
+    assert_eq!(d["budget"], 200_000, "{d:#}");
+    // Where the next task handed to it as it runs would start (the
+    // launcher's dispatch): B says, asked through its status.
+    let lead_team = w.a.st.teams.get(&team).unwrap();
+    let windows = lead_team.role("windows").unwrap().clone();
+    assert_eq!(
+        work::start_of(&w.a.st, &lead_team, &windows).await,
+        Some((head.clone(), false)),
+        "its own worktree there"
+    );
+    // Its role reads it through B, as every member may.
+    let r =
+        w.b.tool(
+            &session,
+            "task_diff",
+            json!({ "id": first, "files": ["build.ps1", "nope.rs"] }),
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let d = &r["structuredContent"];
+    assert!(
+        d["files"][0]["patch"]
+            .as_str()
+            .is_some_and(|p| p.contains("+cargo build --release")),
+        "{d:#}"
+    );
+    assert!(
+        d["files"][1].get("patch").is_none(),
+        "only the file asked: {d:#}"
+    );
+    assert_eq!(d["notChanged"], json!(["nope.rs"]));
+    // B reads only commits its folder holds, asked as a diff is asked, and
+    // only with the Drive permission it gave A.
+    let ask = |body: Value| {
+        let (st, b) = (w.a.st.clone(), w.b.id());
+        let path = format!("/peer/teams/roles/{binding}/diff");
+        async move {
+            transport::request(&st, &b, "POST", &path, Some(body), Duration::from_secs(20))
+                .await
+                .unwrap()
+        }
+    };
+    let (st, v) = ask(json!({ "base": "0".repeat(40), "head": head })).await;
+    assert_eq!(st, 422, "{v}");
+    assert_eq!(v["error"]["code"], "commit_unknown");
+    for bad in [
+        json!({ "base": "HEAD~1" }),
+        json!({ "base": api_head, "head": "--output=/tmp/x" }),
+        json!({ "base": api_head, "files": ["../elsewhere.txt"] }),
+        json!({ "base": api_head, "max": 200_001 }),
+    ] {
+        let (st, v) = ask(bad.clone()).await;
+        assert_eq!(st, 422, "{bad}: {v}");
+        assert_eq!(v["error"]["code"], "invalid_diff", "{bad}");
+    }
+    run_without_control(&w.b, &w.a.id());
+    let (st, v) = ask(json!({ "base": api_head, "head": head })).await;
+    assert_eq!(st, 403, "{v}");
+    w.b.st.machines.store_write(|f| {
+        f.peer_mut(&w.a.id()).expect("paired").grants.control = GrantPair::both(true);
+    });
     // Nothing came to A: no ref, no file.
     assert_eq!(git(&w.r.a, &["for-each-ref"]), a_refs);
     assert_eq!(git(&w.r.a, &["status", "--porcelain", "-uall"]), a_status);
@@ -2335,6 +2482,11 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
     let spawn2 = spawned(&w.b, 2).await;
     assert_eq!(spawn2["session"], again.as_str());
     assert_eq!(spawn2["cwd"], s(&tree));
+    // Its next task starts where its worktree is now.
+    assert_eq!(
+        w.a.task(&team, second).await["work"],
+        json!({ "base": head })
+    );
     let argv2 = spawn2["argv"].as_array().unwrap().clone();
     assert!(!argv2.iter().any(|a| a == "-w"), "its worktree is there");
     assert_eq!(flags(&argv2, "--add-dir"), vec![s(&there.tools)]);
@@ -2862,12 +3014,18 @@ async fn a_role_in_place_without_a_worktree_works_in_the_folder_as_it_is() {
     assert_eq!(role["worktree"], false, "{role:#}");
     assert_eq!(role["machine"]["inPlace"], true);
     let task = w.task_for_windows(&team, "Windows build").await;
+    let api_head = git(&there.api, &["rev-parse", "HEAD"]);
     let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
         .await
         .expect("started on B");
     let spawn = spawned(&w.b, 1).await;
     assert_eq!(spawn["cwd"], s(&there.api));
     assert_eq!(spawn["folder"], s(&there.api));
+    // Its work starts where the folder is; others may work in it too.
+    assert_eq!(
+        w.a.task(&team, task).await["work"],
+        json!({ "base": api_head, "shared": true })
+    );
     let argv = spawn["argv"].as_array().unwrap().clone();
     assert!(!argv.iter().any(|a| a == "-w"), "the folder itself");
     assert!(
@@ -2902,6 +3060,9 @@ async fn a_role_in_place_without_a_worktree_works_in_the_folder_as_it_is() {
     );
     let head = git(&there.api, &["rev-parse", "HEAD"]);
     let a_main = git(&w.r.a, &["rev-parse", "main"]);
+    // What it leaves uncommitted in a folder others share is said, never
+    // refused: that folder is not its own.
+    put(&there.api, "README.md", "The API, for Windows too.\n");
     let r =
         w.b.tool(
             &session,
@@ -2914,10 +3075,30 @@ async fn a_role_in_place_without_a_worktree_works_in_the_folder_as_it_is() {
     assert_eq!(t["remote"]["inPlace"], true, "{t:#}");
     assert_eq!(t["remote"]["branch"], "main");
     assert_eq!(t["remote"]["tip"], head.as_str());
-    assert_eq!(t["remote"]["uncommitted"], false);
-    assert!(t["remote"].get("note").is_none(), "{t:#}");
+    assert_eq!(t["remote"]["uncommitted"], true);
+    assert_eq!(
+        t["remote"]["note"],
+        "1 tracked file there is not committed."
+    );
     assert!(t["result"]["branch"].is_null(), "{t:#}");
     assert_eq!(git(&w.r.a, &["rev-parse", "main"]), a_main);
+    assert_eq!(
+        t["work"],
+        json!({ "base": api_head, "head": head, "dirty": true, "shared": true })
+    );
+    let d = diff_of(&w.a, &team, task, "?max=0").await;
+    assert_eq!(paths_of(&d), ["build.ps1"]);
+    assert_eq!(
+        (d["shared"].as_bool(), d["uncommitted"].as_bool()),
+        (Some(true), Some(true))
+    );
+    let notes = d["notes"].to_string();
+    assert!(notes.contains("not in this diff"), "{notes}");
+    assert!(notes.contains("may hold their commits"), "{notes}");
+    assert!(
+        d["files"][0].get("patch").is_none(),
+        "the list alone: {d:#}"
+    );
     // A detached HEAD there is said as it is.
     git(&there.api, &["checkout", "-q", "--detach"]);
     let second = w.task_for_windows(&team, "Windows paths").await;
@@ -2940,6 +3121,12 @@ async fn a_role_in_place_without_a_worktree_works_in_the_folder_as_it_is() {
         t["remote"]["note"],
         "No branch is checked out in its folder on WIN-BOX."
     );
+    // A task its role claimed there starts where B read the folder as the
+    // claim came through: here it changed nothing.
+    assert_eq!(t["work"]["base"], head.as_str(), "{t:#}");
+    assert_eq!(t["work"]["head"], head.as_str(), "{t:#}");
+    let d = diff_of(&w.a, &team, second, "").await;
+    assert_eq!((d["commits"].as_u64(), paths_of(&d).len()), (Some(0), 0));
 }
 
 /// A start the other computer refuses after the role's binding was made

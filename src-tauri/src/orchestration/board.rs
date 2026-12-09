@@ -311,6 +311,10 @@ pub struct RemoteWork {
     pub in_place: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    /// In place: that folder is no git repository, so its work has no
+    /// commit to name and no diff.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_git: bool,
     /// What it changed since the code the role got: its commits, the files,
     /// and whether some of it was left uncommitted.
     pub commits: u32,
@@ -333,13 +337,15 @@ pub struct RemoteWork {
 #[serde(rename_all = "camelCase", default)]
 pub struct Work {
     /// Where its role's checkout was when the task was first handed out
-    /// (its worktree, else its folder), kept for every later round; for a
-    /// role on another computer at the lead's code, the commit its work
-    /// there began on. None: the task was first handed out before Mother
-    /// Claude kept this, or the read failed.
+    /// (its worktree, else its folder), kept for every later round — read
+    /// on the computer it is on, for a role that works in place on another
+    /// one; for a role on another computer at the lead's code, the commit
+    /// its work there began on. None: the task was first handed out before
+    /// Mother Claude kept this, or the read failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
-    /// Where the checkout was at its last `task_done`.
+    /// Where the checkout was at its last `task_done`. A role in place:
+    /// in its folder on that computer, whose repository alone holds both.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
     /// Tracked files were changed and not committed at that `task_done`:
@@ -1962,16 +1968,28 @@ impl Board {
         // one still on its way when the task was done brought no commit),
         // to the commit it brought back. That commit holds what the role
         // left uncommitted too. In place nothing came here.
-        let tip = work.tip.clone().filter(|t| is_oid(t) && !work.in_place);
-        if let Some(tip) = tip {
-            let first = task.remote.as_ref().is_none_or(|r| r.tip.is_none());
-            let w = task.work.get_or_insert_with(Work::default);
-            if first && w.base.is_none() {
-                w.base = work.base.clone().filter(|b| is_oid(b));
+        let tip = work.tip.clone().filter(|t| is_oid(t));
+        match tip {
+            Some(tip) if !work.in_place => {
+                let first = task.remote.as_ref().is_none_or(|r| r.tip.is_none());
+                let w = task.work.get_or_insert_with(Work::default);
+                if first && w.base.is_none() {
+                    w.base = work.base.clone().filter(|b| is_oid(b));
+                }
+                w.head = Some(tip);
+                w.dirty = false;
+                w.shared = false;
             }
-            w.head = Some(tip);
-            w.dirty = false;
-            w.shared = false;
+            // In place it ends where that computer read its folder at the
+            // task_done (what it left uncommitted there is not in the
+            // commit); it started where that computer read it as the task
+            // was handed out (`start_work`).
+            Some(tip) => {
+                let w = task.work.get_or_insert_with(Work::default);
+                w.head = Some(tip);
+                w.dirty = work.uncommitted;
+            }
+            None => {}
         }
         if task.remote.as_ref() != Some(&work) {
             task.log(now, "Mother Claude", "branch", Some(detail));
@@ -5716,26 +5734,52 @@ mod tests {
             (w.base.as_deref(), w.head.as_deref()),
             (Some(c.as_str()), Some(d.as_str()))
         );
-        // In place nothing came here: no range.
+        // In place nothing came here: it ends where that computer read its
+        // folder, and starts where it read it at the hand-out.
         let near = board
             .create(draft("Near", "backend"), &lead(), &roles(), 13)
             .unwrap()
             .task
             .id;
+        board
+            .assign(near, "s-be3", &role_ref("backend"), 13)
+            .unwrap();
+        board.start_work(near, "s-be3", Some(c.clone()), false);
         let there = RemoteWork {
             in_place: true,
             folder: Some(r"C:\work\api".into()),
+            base: None,
+            uncommitted: true,
             ..landed(&b, &a)
         };
-        assert_eq!(board.set_remote(near, there, 14).unwrap().work, None);
+        let w = board.set_remote(near, there, 14).unwrap().work.unwrap();
+        assert_eq!(
+            (w.base.as_deref(), w.head.as_deref(), w.dirty),
+            (Some(c.as_str()), Some(b.as_str()), true)
+        );
+        // A folder there with no commit (or no repository) ends nowhere.
+        let bare = board
+            .create(draft("Bare", "backend"), &lead(), &roles(), 15)
+            .unwrap()
+            .task
+            .id;
+        let no_git = RemoteWork {
+            in_place: true,
+            tip: None,
+            base: None,
+            no_git: true,
+            ..landed(&b, &a)
+        };
+        assert_eq!(board.set_remote(bare, no_git, 16).unwrap().work, None);
         // Kept as written, and a board without it reads as before.
         let text = serde_json::to_string(board.get(id).unwrap()).unwrap();
         assert!(
             text.contains(&format!(r#""work":{{"base":"{a}","shared":true}}"#)),
             "{text}"
         );
-        let plain = serde_json::to_string(board.get(near).unwrap()).unwrap();
+        let plain = serde_json::to_string(board.get(bare).unwrap()).unwrap();
         assert!(!plain.contains("\"work\""), "{plain}");
+        assert!(plain.contains(r#""noGit":true"#), "{plain}");
     }
 
     #[test]

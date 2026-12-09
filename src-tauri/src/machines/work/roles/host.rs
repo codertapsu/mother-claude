@@ -23,7 +23,12 @@
 //! (`owned::launch_cwd`: it exists and Claude Code was trusted in it), must
 //! be a repository's top when the role uses a worktree of its own (Claude
 //! Code's `-w <role>`), and is in one team at a time here too. Stopping and
-//! removing such a role never touch its folder or its worktree.
+//! removing such a role never touch its folder or its worktree, and git
+//! runs in it only to read: where a task's work starts (the commit its
+//! checkout is at as the task is handed to it — at its start, a status the
+//! lead asks with `head`, a claim it relays) and ends (at its `task_done`,
+//! where a worker in a worktree of its own commits first), and the diff
+//! between the two ([`diff`]), all of which the lead's board keeps.
 //!
 //! The other way, [`relay`]: the role session's team tools here act on the
 //! lead's board through the peer link, with the binding — `team_send` among
@@ -1151,12 +1156,16 @@ pub async fn start(
         check_control(state, ctx)?;
     }
     if liveness(state, &r).0 {
-        return Ok(json!({
+        let mut started = json!({
             "state": "started",
             "session": r.session,
             "folder": r.folder,
             "status": status_view(state, &h),
-        }));
+        });
+        if let Some(head) = head_in_place(state, &r).await {
+            started["head"] = json!(head);
+        }
+        return Ok(started);
     }
     if r.in_place.is_none() {
         if b.code {
@@ -1268,6 +1277,9 @@ pub async fn start(
     opts.account_env = account_env;
     opts.fallback_model = b.spec.fallback_model.clone();
     let session = b.session_id.clone();
+    // In place: where the work of the task it starts with begins, read
+    // before its session can change anything (the lead's board keeps it).
+    let head = head_in_place(state, &r).await;
     if !state.machines.work.tasks.sessions_live() {
         // Checked as it would be, then only recorded.
         crate::machines::lease::check_launch(state, &session)
@@ -1342,13 +1354,17 @@ pub async fn start(
     state.machines.work.roles.save(&h);
     audit(state, "machine.role.start", &h.record());
     publish(state);
-    Ok(json!({
+    let mut started = json!({
         "state": "started",
         "session": session,
         "folder": r.folder,
         "base": h.peek(|r| r.base.clone()),
         "status": status_view(state, &h),
-    }))
+    });
+    if let Some(head) = head {
+        started["head"] = json!(head);
+    }
+    Ok(started)
 }
 
 // ─── its status, messages, stop and removal ────────────────────────────────────
@@ -1403,10 +1419,15 @@ pub struct StatusQuery {
     /// The results the lead took.
     #[serde(default)]
     pub landed: Option<u32>,
+    /// Say where a role that works in place is (`head`): the lead hands
+    /// it a task, whose work starts there.
+    #[serde(default)]
+    pub head: bool,
 }
 
-/// `GET /peer/teams/roles/{binding}?landed=`: its status; `landed` tells
-/// this computer which results the lead took.
+/// `GET /peer/teams/roles/{binding}?landed=&head=`: its status; `landed`
+/// tells this computer which results the lead took, `head` asks where a
+/// role that works in place is now (the commit, `head`).
 pub async fn status(
     state: &AppState,
     from: &str,
@@ -1427,7 +1448,13 @@ pub async fn status(
     if landed.is_some() {
         state.machines.work.roles.save(&h);
     }
-    Ok(status_view(state, &h))
+    let mut v = status_view(state, &h);
+    if q.head {
+        if let Some(head) = head_in_place(state, &h.record()).await {
+            v["head"] = json!(head);
+        }
+    }
+    Ok(v)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1921,32 +1948,79 @@ pub async fn result_bytes(
         .map_err(|e| ApiError::internal(e.to_string()))
 }
 
-/// Where a role that works in place stands in its folder, for the lead's
-/// board at `task_done`: the branch and the commit git names there and how
-/// many paths are not committed. Read only; nothing is taken or sent.
-async fn work_there(state: &AppState, r: &HostedRecord) -> Option<WorkThere> {
+/// Where a role that works in place reads as it works here: its own
+/// worktree once Claude Code made it (`true`), else the folder itself —
+/// before the worktree is made, the commit Claude Code makes it from.
+fn checkout_in_place(r: &HostedRecord) -> Option<(PathBuf, bool)> {
     let place = r.in_place.as_ref()?;
-    // Its worktree once Claude Code made it, else the folder itself.
-    let dir = if Path::new(&r.folder).is_dir() {
-        r.folder.clone()
+    let tree = place.base(&r.role);
+    Some(if place.worktree && Path::new(&tree).is_dir() {
+        (PathBuf::from(tree), true)
     } else {
-        place.folder.clone()
-    };
+        (PathBuf::from(&place.folder), false)
+    })
+}
+
+/// The commit a role that works in place is at here now
+/// ([`checkout_in_place`]): where the work of a task it is handed starts.
+/// `None`: no commit, no repository, or git failed (logged).
+async fn head_in_place(state: &AppState, r: &HostedRecord) -> Option<String> {
+    let (path, _) = checkout_in_place(r)?;
     let git = state.machines.moves.git();
-    let at = PathBuf::from(&dir);
-    let read = tokio::task::spawn_blocking(move || code::checkout_state(&git, &at)).await;
+    match tokio::task::spawn_blocking(move || code::head_of(&git, &path)).await {
+        Ok(Ok(head)) => head,
+        Ok(Err(code::CodeError::NotARepository(_))) => None,
+        Ok(Err(e)) => {
+            tracing::warn!(binding = %r.binding, error = %e, "where a role's work starts could not be read");
+            None
+        }
+        Err(e) => {
+            tracing::warn!(binding = %r.binding, error = %e, "where a role's work starts could not be read");
+            None
+        }
+    }
+}
+
+/// What [`work_there`] read.
+struct ReadThere {
+    /// What the lead's board is told.
+    work: WorkThere,
+    /// The checkout as git read it; none when it is no repository.
+    state: Option<code::HeadState>,
+    /// It is the role's own worktree.
+    own: bool,
+}
+
+/// Where a role that works in place stands in its folder, for the lead's
+/// board at `task_done`: the branch and the commit git names there and the
+/// tracked files left uncommitted, read as a role's checkout on the lead's
+/// computer is (`code::head_state`: the repository's filters never run).
+/// Read only; nothing is taken or sent.
+async fn work_there(state: &AppState, r: &HostedRecord) -> Option<ReadThere> {
+    let (at, own) = checkout_in_place(r)?;
+    let dir = at.to_string_lossy().into_owned();
+    let git = state.machines.moves.git();
+    let read = tokio::task::spawn_blocking(move || code::head_state(&git, &at)).await;
     match read {
-        Ok(Ok(s)) => Some(WorkThere {
-            folder: dir,
-            branch: s.branch,
-            head: s.head,
-            changed: u32::try_from(s.changed).unwrap_or(u32::MAX),
-            no_git: false,
+        Ok(Ok(s)) => Some(ReadThere {
+            work: WorkThere {
+                folder: dir,
+                branch: s.branch.clone(),
+                head: s.head.clone(),
+                changed: u32::try_from(s.dirty_count).unwrap_or(u32::MAX),
+                no_git: false,
+            },
+            state: Some(s),
+            own,
         }),
-        Ok(Err(code::CodeError::NotARepository(_))) => Some(WorkThere {
-            folder: dir,
-            no_git: true,
-            ..WorkThere::default()
+        Ok(Err(code::CodeError::NotARepository(_))) => Some(ReadThere {
+            work: WorkThere {
+                folder: dir,
+                no_git: true,
+                ..WorkThere::default()
+            },
+            state: None,
+            own,
         }),
         Ok(Err(e)) => {
             tracing::warn!(binding = %r.binding, error = %e, "a role's folder could not be read");
@@ -1956,6 +2030,130 @@ async fn work_there(state: &AppState, r: &HostedRecord) -> Option<WorkThere> {
             tracing::warn!(binding = %r.binding, error = %e, "a role's folder could not be read");
             None
         }
+    }
+}
+
+/// `POST /peer/teams/roles/{binding}/diff`: what the lead asks of a
+/// task's work in the folder of a role that works in place here.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiffBody {
+    /// Where the task's work started: a commit this computer read as the
+    /// task was handed out.
+    pub base: String,
+    /// Where it ended (read here at its `task_done`); none: where the
+    /// role's checkout is now.
+    #[serde(default)]
+    pub head: Option<String>,
+    /// Only these files' patches (at most `code::MAX_ASKED`).
+    #[serde(default)]
+    pub files: Vec<String>,
+    /// The patches' byte budget (at most `code::MAX_BUDGET`).
+    #[serde(default)]
+    pub max: Option<usize>,
+}
+
+/// `POST /peer/teams/roles/{binding}/diff`: the diff of a task's work in
+/// the folder of a role that works in place here, for its lead's board
+/// (`task_diff`) — which keeps the two commits, both read here — or from
+/// the first up to where the role's checkout is now (`now`). The lead's
+/// computer needs this computer's `run` and `control` grants, as for the
+/// role's start. Read as every diff Mother Claude reads
+/// (`code::range_diff`): full object ids that this folder's repository
+/// holds, relative paths matched literally, and no diff program, text
+/// conversion or filter of the repository's ever run.
+pub async fn diff(
+    state: &AppState,
+    ctx: &ClientContext,
+    from: &str,
+    binding: &str,
+    b: DiffBody,
+) -> ApiResult<Value> {
+    let h = hosted_of(state, binding, from)?;
+    let r = h.record();
+    let Some(place) = r.in_place.clone() else {
+        return Err(ApiError::conflict(
+            "role_not_in_place",
+            "That role works at your computer's code: its work is on your computer.",
+        ));
+    };
+    check_control(state, ctx)?;
+    let asked_ok = code::is_oid(&b.base)
+        && b.head.as_deref().is_none_or(code::is_oid)
+        && b.files.len() <= code::MAX_ASKED
+        && b.files.iter().all(|f| code::safe_rel_path(f))
+        && b.max.is_none_or(|m| m <= code::MAX_BUDGET);
+    if !asked_ok {
+        return Err(ApiError::unprocessable(
+            "invalid_diff",
+            format!(
+                "A diff is asked with two full commit ids, at most {} relative paths and a \
+                 budget of at most {} bytes.",
+                code::MAX_ASKED,
+                code::MAX_BUDGET
+            ),
+        ));
+    }
+    let this = m::this_name(state);
+    let (head, now) = match b.head.clone() {
+        Some(head) => (head, false),
+        None => match head_in_place(state, &r).await {
+            Some(head) => (head, true),
+            None => {
+                return Err(ApiError::conflict(
+                    "no_head",
+                    format!(
+                        "The role's checkout of {} on {this} has no commit to read now.",
+                        place.folder
+                    ),
+                ))
+            }
+        },
+    };
+    let git = state.machines.moves.git();
+    // The repository's own folder: its worktrees share its commits.
+    let (repo, base, files, max, until) = (
+        PathBuf::from(&place.folder),
+        b.base.clone(),
+        b.files.clone(),
+        b.max,
+        head.clone(),
+    );
+    let read = tokio::task::spawn_blocking(move || {
+        code::range_diff(
+            &git,
+            &repo,
+            &code::DiffRequest {
+                base: &base,
+                head: &until,
+                files: &files,
+                max,
+            },
+        )
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))?;
+    match read {
+        Ok(d) => Ok(json!({ "diff": d, "now": now })),
+        Err(code::CodeError::NotARepository(_)) => Err(ApiError::unprocessable(
+            "not_a_git_repository",
+            format!("{} on {this} is not a git repository.", place.folder),
+        )),
+        Err(code::CodeError::Invalid {
+            what: "commit (not in this repository)",
+            value,
+        }) => Err(ApiError::unprocessable(
+            "commit_unknown",
+            format!(
+                "The commit {} is not in the repository of {} on {this}.",
+                &value[..12.min(value.len())],
+                place.folder
+            ),
+        )),
+        Err(e @ code::CodeError::Invalid { .. }) => {
+            Err(ApiError::unprocessable("invalid_diff", e.to_string()))
+        }
+        Err(e) => Err(ApiError::unprocessable("git_failed", e.to_string())),
     }
 }
 
@@ -1989,8 +2187,24 @@ pub async fn relay(
         "args": args,
     });
     if tool == "task_done" && r.in_place.is_some() {
-        if let Some(work) = work_there(state, &r).await {
-            body["work"] = json!(work);
+        if let Some(read) = work_there(state, &r).await {
+            // A worker in a worktree of its own commits its work first, as on
+            // the lead's computer: its review reads commits.
+            let failed = args.get("outcome").and_then(Value::as_str) == Some("failed");
+            if let (Some(s), true, false) = (&read.state, read.own, failed) {
+                if s.is_dirty() {
+                    return Err(ToolError::new(
+                        "uncommitted",
+                        crate::orchestration::work::commit_first(s),
+                    ));
+                }
+            }
+            body["work"] = json!(read.work);
+        }
+    } else if tool == "task_claim" && r.in_place.is_some() {
+        // Where the task's work starts, should this claim hand it the task.
+        if let Some(head) = head_in_place(state, &r).await {
+            body["head"] = json!(head);
         }
     } else if tool == "task_done" {
         let task = crate::orchestration::mcp::task_id(&args).ok();

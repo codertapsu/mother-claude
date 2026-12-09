@@ -9,13 +9,16 @@
 //! it has one (before Claude Code made it, the folder's HEAD, which Claude
 //! Code makes it from), else its folder, which other roles may share. A role
 //! on another computer at the lead's code is read in the project here,
-//! between the commits its results brought back (`Board::set_remote`).
+//! between the commits its results brought back (`Board::set_remote`). A
+//! role that works in place in a folder of another computer is read there,
+//! in the same way, by that computer (`machines::work::roles::host`), and
+//! the lead's board keeps both commits as for every other role.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::board::{BoardError, Task};
+use super::board::{BoardError, Task, TaskStatus, Work};
 use super::teams::Team;
 use super::templates::RoleDef;
 use crate::machines::code::{self, CodeError, DiffRequest, HeadState, MAX_ASKED, MAX_BUDGET};
@@ -56,10 +59,17 @@ pub fn checkout_of(team: &Team, role: &RoleDef) -> Option<Checkout> {
 }
 
 /// Where a task's work starts for `role`: the commit its checkout is at
-/// now, and whether that checkout is shared with other roles. `None`:
-/// nothing to read here (another computer, no repository, no commit yet,
-/// or git failed, which is logged).
+/// now, and whether that checkout is shared with other roles — read on
+/// the computer it is on for a role that works in place on another one.
+/// `None`: nothing to read (a role on another computer at the lead's code,
+/// whose results say; no repository, no commit yet, that computer could not
+/// say, or git failed, which is logged).
 pub async fn start_of(state: &AppState, team: &Team, role: &RoleDef) -> Option<(String, bool)> {
+    if team.in_place_on(role).is_some() {
+        return crate::machines::work::roles::lead::head_there(state, team, &role.id)
+            .await
+            .map(|head| (head, !role.worktree));
+    }
     let c = checkout_of(team, role)?;
     let git = state.machines.moves.git();
     let path = c.path.clone();
@@ -177,7 +187,8 @@ pub enum DiffError {
     NoTask(u64),
     #[error("No goal {0} on this board.")]
     NoGoal(u64),
-    /// Its work is on another computer, and this one does not read it.
+    /// Its work is on another computer, which could not read it now (not
+    /// reached, not updated, no session of the role there).
     #[error("{0}")]
     Elsewhere(String),
     /// Where it starts or ends was not recorded.
@@ -251,14 +262,16 @@ pub async fn task_diff(
         .boards
         .read(&team.project, |b| b.get(id).cloned())
         .ok_or(DiffError::NoTask(id))?;
-    if let Some(w) = task.remote.as_ref().filter(|w| w.in_place) {
-        return Err(DiffError::Elsewhere(format!(
-            "Task {id}'s work is in a folder of {}, where it stays: Mother Claude does not read \
-             its diff from here.",
-            w.machine_name
-        )));
-    }
     let role = task.role.as_deref().and_then(|r| team.role(r));
+    // Its work stays in a folder of another computer: read there. The task
+    // says so once its role finished it there; until then its role does.
+    let in_place = match &task.remote {
+        Some(w) => w.in_place,
+        None => role.is_some_and(|r| team.in_place_on(r).is_some()),
+    };
+    if in_place {
+        return in_place_diff(state, team, &task, &files, asked.max).await;
+    }
     let repo = PathBuf::from(match role {
         Some(r) => team.project_of(&r.id),
         None => team.project.clone(),
@@ -302,26 +315,6 @@ pub async fn task_diff(
         }
     };
     let diff = range(state, &repo, &base, &head, &files, asked.max).await?;
-    let mut notes = Vec::new();
-    if now {
-        notes.push(format!(
-            "Task {id} is not done: this is its work so far, up to where its role's checkout is \
-             now."
-        ));
-    }
-    if work.shared {
-        notes.push(
-            "Its role works in a checkout other roles share: the range may hold their commits \
-             too."
-                .to_string(),
-        );
-    }
-    if work.dirty {
-        notes.push(
-            "Its role left tracked files uncommitted when it finished: they are not in this diff."
-                .to_string(),
-        );
-    }
     let mut out = json!({
         "task": id,
         "title": task.title,
@@ -334,16 +327,112 @@ pub async fn task_diff(
             out["branch"] = json!(b);
         }
     }
+    let notes = flags(&mut out, &task, &work, now, "");
+    Ok(merge(out, diff, &files, notes))
+}
+
+/// [`task_diff`] of a task whose work stays in a folder of another
+/// computer, where its role works in place: the two commits the board kept
+/// were read there (as it was first handed out, at its `task_done`), and
+/// that computer reads the diff between them (`roles::lead::diff`) — while
+/// the task is open, up to where its role's checkout there is now.
+async fn in_place_diff(
+    state: &AppState,
+    team: &Team,
+    task: &Task,
+    files: &[String],
+    max: Option<usize>,
+) -> Result<Value, DiffError> {
+    let id = task.id;
+    let role = task.role.clone().unwrap_or_default();
+    let remote = task.remote.as_ref().filter(|w| w.in_place);
+    let computer = match remote {
+        Some(w) => w.machine_name.clone(),
+        None => team
+            .role(&role)
+            .and_then(|r| team.in_place_on(r))
+            .map(|machine| crate::machines::peer_name(state, &machine))
+            .unwrap_or_else(|| "another computer".to_string()),
+    };
+    let work = task.work.clone().unwrap_or_default();
+    let Some(base) = work.base.clone() else {
+        if remote.is_some_and(|w| w.no_git) {
+            return Ok(no_git_task(task));
+        }
+        return Err(DiffError::NotRecorded(match task.started_at {
+            None => format!("Task {id} has not been handed out yet: it has no work to read."),
+            Some(_) => format!(
+                "Mother Claude has no record of where task {id}'s work started in its folder on \
+                 {computer}: it asks {computer} when a task is first handed out, and could not \
+                 for this one (it was handed out before Mother Claude kept one, {computer} could \
+                 not say then, or the folder had no commit)."
+            ),
+        }));
+    };
+    let (diff, now) = crate::machines::work::roles::lead::diff(
+        state,
+        team,
+        &role,
+        &base,
+        work.head.as_deref(),
+        files,
+        max,
+    )
+    .await?;
+    let mut out = json!({
+        "task": id,
+        "title": task.title,
+        "status": task.status.as_str(),
+        "git": true,
+        "computer": computer,
+    });
+    if let Some(w) = remote {
+        if let Some(f) = &w.folder {
+            out["folder"] = json!(f);
+        }
+        if let Some(b) = &w.branch {
+            out["branch"] = json!(b);
+        }
+    }
+    let notes = flags(&mut out, task, &work, now, &format!(" on {computer}"));
+    Ok(merge(out, diff, files, notes))
+}
+
+/// A task diff's flags (`now`, `shared`, `uncommitted`) set on `out`, and
+/// their notes. `on`: where its role's checkout is, when not here.
+fn flags(out: &mut Value, task: &Task, work: &Work, now: bool, on: &str) -> Vec<String> {
+    let id = task.id;
+    let mut notes = Vec::new();
     if now {
         out["now"] = json!(true);
+        let finished = task.status == TaskStatus::Review || task.status.ended();
+        notes.push(match finished {
+            false => format!(
+                "Task {id} is not done: this is its work so far, up to where its role's checkout{on} \
+                 is now."
+            ),
+            true => format!(
+                "Where task {id}'s work ended was not recorded: this runs up to where its role's \
+                 checkout{on} is now."
+            ),
+        });
     }
     if work.shared {
         out["shared"] = json!(true);
+        notes.push(
+            "Its role works in a checkout others share (no worktree of its own): the range may \
+             hold their commits too."
+                .to_string(),
+        );
     }
     if work.dirty {
         out["uncommitted"] = json!(true);
+        notes.push(
+            "Its role left tracked files uncommitted when it finished: they are not in this diff."
+                .to_string(),
+        );
     }
-    Ok(merge(out, diff, &files, notes))
+    notes
 }
 
 /// What goal `id`'s work changed as a whole: from where the team's branch

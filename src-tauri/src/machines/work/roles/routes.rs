@@ -17,9 +17,11 @@
 //!   {name}?offset=`, `POST …/{binding}/start`, `GET …/{binding}?landed=`,
 //!   `POST …/{binding}/message`, `POST …/{binding}/stop`, `DELETE
 //!   …/{binding}`, `GET …/{binding}/result`, `GET …/{binding}/result/files/
-//!   {name}?seq=&offset=`. A role that works in place (`inPlace` on
-//!   prepare, the code-less `POST /peer/teams/roles` and start) also needs
-//!   this computer's `control` grant on each of the three;
+//!   {name}?seq=&offset=`, `POST …/{binding}/diff`. A role that works in
+//!   place (`inPlace` on prepare, the code-less `POST /peer/teams/roles` and
+//!   start) also needs this computer's `control` grant on each of the
+//!   three, and on the diff of a task's work in its folder (only such a
+//!   role's);
 //! * the computer that runs a role, on its lead's: `POST /peer/teams/board`
 //!   (a team tool its role session called) and `POST /peer/teams/roles/wake`
 //!   (a message for its stopped session there, which the lead's launcher
@@ -69,6 +71,7 @@ pub fn peer_router() -> Router<AppState> {
         .route("/peer/teams/roles/{binding}/message", post(peer_message))
         .route("/peer/teams/roles/{binding}/stop", post(peer_stop))
         .route("/peer/teams/roles/{binding}/result", get(peer_result))
+        .route("/peer/teams/roles/{binding}/diff", post(peer_diff))
         .route(
             "/peer/teams/roles/{binding}/result/files/{name}",
             get(peer_result_bytes),
@@ -241,6 +244,16 @@ async fn peer_result(
 ) -> ApiResult<Json<Value>> {
     let from = running_peer(&state, &ctx)?;
     host::result_info(&state, &from, &binding).await.map(Json)
+}
+
+async fn peer_diff(
+    ctx: ClientContext,
+    State(state): State<AppState>,
+    Path(binding): Path<String>,
+    Body(b): Body<host::DiffBody>,
+) -> ApiResult<Json<Value>> {
+    let from = running_peer(&state, &ctx)?;
+    host::diff(&state, &ctx, &from, &binding, b).await.map(Json)
 }
 
 async fn peer_result_bytes(

@@ -41,6 +41,7 @@ use crate::orchestration::launcher::{self, StartError};
 use crate::orchestration::router;
 use crate::orchestration::teams::{RemoteSlot, RoleSlot, Team};
 use crate::orchestration::templates::RoleDef;
+use crate::orchestration::work::DiffError;
 use crate::server::context::{ClientContext, Principal};
 use crate::server::devices::audit::AuditEntry;
 use crate::server::error::{ApiError, ApiResult};
@@ -520,8 +521,9 @@ pub async fn start(
     let session = resume
         .clone()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
-    // Where its work starts is known once its result is here
-    // (`Board::set_remote`).
+    // Where its work starts: on the lead's code, once its result is here
+    // (`Board::set_remote`); in place, where that computer reads its
+    // checkout as the session starts (below).
     let assigned = launcher::claim_for(state, team, role, task, &session, decision, None);
     // A new binding is kept before that computer hears of it. A start that
     // fails or waits from here on, or whose answer never arrives, goes on
@@ -669,6 +671,31 @@ pub async fn start(
         crate::orchestration::delegation::publish_message(state, &team.id, &m);
     }
     note_status(state, &binding, true, false, &session);
+    // In place: the task it was handed starts where that computer read its
+    // checkout before the session started.
+    let head = v
+        .get("head")
+        .and_then(Value::as_str)
+        .filter(|h| in_place.is_some() && code::is_oid(h))
+        .map(str::to_string);
+    let assigned = match (assigned, head) {
+        (Some(mut c), Some(head)) => {
+            let holder = c.task.claimed_by.clone().unwrap_or_default();
+            let started = state.teams.boards.mutate(&team.project, |b| {
+                Ok::<_, crate::orchestration::board::BoardError>(b.start_work(
+                    c.task.id,
+                    &holder,
+                    Some(head),
+                    !role.worktree,
+                ))
+            });
+            if let Ok(Some(t)) = started {
+                c.task = t;
+            }
+            Some(c)
+        }
+        (c, _) => c,
+    };
     if let Some(c) = assigned {
         let tid = c.task.id;
         crate::orchestration::metrics::task_started(
@@ -981,6 +1008,125 @@ pub async fn message(state: &AppState, team: &Team, role: &str, text: &str) -> b
     )
     .await
     .is_ok()
+}
+
+/// How long the lead waits to hear where a role in place is before it
+/// hands it a task (it is handed the task all the same).
+const HEAD_WAIT: Duration = Duration::from_secs(15);
+
+/// Where a role that works in place is on its computer now: the commit its
+/// checkout is at there (`?head=true` on its status), where the work of a
+/// task handed to it starts. `None`: not in place, or that computer could
+/// not say (unreachable, no commit there, or a Mother Claude that does not
+/// say yet).
+pub async fn head_there(state: &AppState, team: &Team, role: &str) -> Option<String> {
+    let r = team.slot(role).remote.filter(|r| r.in_place)?;
+    let path = format!("/peer/teams/roles/{}?head=true", r.binding);
+    let v = call(
+        state,
+        &r.machine,
+        "GET",
+        &path,
+        None,
+        &acting(state, team),
+        HEAD_WAIT,
+    )
+    .await
+    .ok()?;
+    v.get("head")
+        .and_then(Value::as_str)
+        .filter(|h| code::is_oid(h))
+        .map(str::to_string)
+}
+
+/// The diff of a task's work in the folder of a role that works in place on
+/// another computer, read there (`POST /peer/teams/roles/{binding}/diff`):
+/// from `base` to `head` — both read there, as the task was handed out and
+/// at its `task_done` — or, with no `head`, up to where the role's checkout
+/// is now (`true`). Nothing of the answer reaches anyone before it is
+/// checked: the commits asked for, and no more files or patch bytes than a
+/// diff read here holds.
+pub async fn diff(
+    state: &AppState,
+    team: &Team,
+    role: &str,
+    base: &str,
+    head: Option<&str>,
+    files: &[String],
+    max: Option<usize>,
+) -> Result<(code::RangeDiff, bool), DiffError> {
+    let Some(r) = team.slot(role).remote.filter(|r| r.in_place) else {
+        return Err(DiffError::Elsewhere(format!(
+            "The {role} role's work is in a folder of another computer, where it has no session \
+             now: its diff cannot be read from here."
+        )));
+    };
+    let name = m::peer_name(state, &r.machine);
+    // A budget past the largest is the largest, as for a diff read here.
+    let max = max.map(|n| n.min(code::MAX_BUDGET));
+    let body = json!({ "base": base, "head": head, "files": files, "max": max });
+    let path = format!("/peer/teams/roles/{}/diff", r.binding);
+    let answer = moves::call(
+        state,
+        &r.machine,
+        "POST",
+        &path,
+        Some(&body),
+        &acting(state, team),
+        CALL,
+    )
+    .await;
+    let v = match answer {
+        Ok((200, v)) => v,
+        Ok((404, v)) if v.pointer("/error/code").is_none() => {
+            return Err(DiffError::Elsewhere(format!(
+                "Update Mother Claude on {name}: it does not read the diff of a task's work for \
+                 another computer yet."
+            )))
+        }
+        Ok((s, v)) => {
+            let e = moves::refusal(s, &v, &name);
+            return Err(match e.code.as_str() {
+                "invalid_diff" => DiffError::Invalid(e.message),
+                "commit_unknown" | "not_a_git_repository" | "no_head" | "git_failed" => {
+                    DiffError::Failed(e.message)
+                }
+                _ => DiffError::Elsewhere(e.message),
+            });
+        }
+        Err(e) => {
+            return Err(DiffError::Elsewhere(format!(
+                "The task's work is in a folder of {name}, which can't be reached right now \
+                 ({e})."
+            )))
+        }
+    };
+    let diff = v
+        .get("diff")
+        .and_then(|d| serde_json::from_value::<code::RangeDiff>(d.clone()).ok())
+        .filter(|d| diff_fits(d, base, head, max))
+        .ok_or_else(|| DiffError::Failed(format!("{name}'s answer could not be read.")))?;
+    let now = head.is_none() && v.get("now").and_then(Value::as_bool) == Some(true);
+    Ok((diff, now))
+}
+
+/// Whether another computer's diff is the one asked for, and no larger than
+/// one read here: from `base` to `head` (any full id up to where its
+/// checkout is now), at most [`code::MAX_FILES`] files, patches within the
+/// budget.
+fn diff_fits(d: &code::RangeDiff, base: &str, head: Option<&str>, max: Option<usize>) -> bool {
+    let budget = max.unwrap_or(code::DEFAULT_BUDGET).min(code::MAX_BUDGET);
+    let patches: usize = d
+        .files
+        .iter()
+        .filter_map(|f| f.patch.as_ref())
+        .map(String::len)
+        .sum();
+    d.base == base
+        && head.map_or(code::is_oid(&d.head), |h| d.head == h)
+        && d.files.len() <= code::MAX_FILES
+        && d.omitted.len() <= code::MAX_FILES
+        && patches <= budget
 }
 
 /// Whether `machine` gave this computer its `dangerous` grant on the path
@@ -1791,6 +1937,11 @@ pub struct BoardCall {
     /// its folder there (nothing is fetched).
     #[serde(default)]
     pub work: Option<WorkThere>,
+    /// `task_claim` of a role that works in place: the commit its checkout
+    /// is at there — where the task's work starts, when the claim hands it
+    /// the task.
+    #[serde(default)]
+    pub head: Option<String>,
 }
 
 /// What a role in place said of its folder at `task_done`, as the board
@@ -1827,8 +1978,8 @@ fn work_there_as_kept(machine: &str, name: String, w: &WorkThere, at: i64) -> Re
         Some(format!(
             "{} there {} not committed.",
             match w.changed {
-                1 => "1 path".to_string(),
-                n => format!("{n} paths"),
+                1 => "1 tracked file".to_string(),
+                n => format!("{n} tracked files"),
             },
             if w.changed == 1 { "is" } else { "are" }
         ))
@@ -1845,6 +1996,7 @@ fn work_there_as_kept(machine: &str, name: String, w: &WorkThere, at: i64) -> Re
         at,
         in_place: true,
         folder: Some(folder).filter(|f| !f.is_empty()),
+        no_git: w.no_git,
         ..Default::default()
     }
 }
@@ -1922,6 +2074,10 @@ pub async fn board_call(state: &AppState, ctx: &ClientContext, b: BoardCall) -> 
         machine: from.clone(),
         machine_name: m::peer_name(state, from),
         work,
+        start: b
+            .head
+            .clone()
+            .filter(|h| r.in_place && b.tool == "task_claim" && code::is_oid(h)),
         // What its role writes into a session here that runs without
         // permission prompts needs this computer's `dangerous` grant for
         // that one, on the path the call came over (each hop its grant).
@@ -2084,7 +2240,7 @@ mod tests {
         });
         assert_eq!(
             many.note.as_deref(),
-            Some("2 paths there are not committed.")
+            Some("2 tracked files there are not committed.")
         );
         let none = kept(WorkThere {
             folder: "/work/notes".into(),
@@ -2092,6 +2248,7 @@ mod tests {
             ..WorkThere::default()
         });
         assert_eq!((none.branch, none.tip), (None, None));
+        assert!(none.no_git && !good.no_git);
         assert_eq!(
             none.note.as_deref(),
             Some(

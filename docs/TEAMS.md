@@ -695,8 +695,19 @@ anybody names. The task keeps them as `work`:
   the role's branch as it was, when the role went on from it, else at the
   code it got, and ends at the commit it brought back — which holds what it
   left uncommitted, so nothing is refused or left out. A `task_done` that
-  brought nothing back records nothing. **A role in a folder of another
-  computer** keeps its work there: its diff is not read from here.
+  brought nothing back records nothing.
+* **A role in a folder of another computer** keeps its work there, and is
+  read there, by that computer, as a role here is read here: where its
+  checkout is when the task is first handed out (at its session's start,
+  as the launcher hands it its next task, or a claim it makes) and at its
+  `task_done`, where a worker in a worktree of its own commits first, as
+  here. This computer's board keeps both commits; the diff between them
+  is read in that folder, on that computer, when you or a member ask
+  (`POST /peer/teams/roles/{binding}/diff`, with its *Run* and *Drive*
+  permissions for this one), and comes back as a diff read here does
+  (`computer`, the `folder` there). While that computer can't be reached,
+  or runs a Mother Claude that does not read it yet, there is no diff
+  (`409 diff_elsewhere`, saying which).
 * **A folder that is not a git repository** has no diff: the answer is
   `{"git": false, "changedFiles": [...]}`, the files its role said it
   changed.
@@ -1216,12 +1227,15 @@ instead (above), and its work comes back as a branch.
   project.
 * **Its work stays there.** No snapshot is taken and no branch comes here.
   At `task_done` that computer reads the folder — the branch checked out,
-  its commit, how many paths are not committed — and the task records it
-  (`remote`: `inPlace`, the folder, the branch and the commit, with a note
-  when nothing is committed yet, no branch is checked out or the folder is
-  no git repository). The task's result names no branch: a branch of that
+  its commit, how many tracked files are not committed, with the
+  repository's filters off — and the task records it (`remote`: `inPlace`,
+  the folder, the branch and the commit, with a note when nothing is
+  committed yet, no branch is checked out or the folder is no git
+  repository). A worker in a worktree of its own there commits first
+  (*A task's diff*). The task's result names no branch: a branch of that
   computer is none here. The lead's charter says so, and that merging or
-  pushing there is a task for that role, or yours.
+  pushing there is a task for that role, or yours. Its diff is read there
+  (*A task's diff*); no other git of Mother Claude's runs in the folder.
 * **Nothing of the folder is ever reset or removed by Mother Claude.**
   Stopping the role, removing it there, removing the team, taking a
   permission back or unpairing only stop its session and, on a removal,
@@ -1264,7 +1278,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts and cancels; what a task depends on is checked (`422 invalid_task`), and a wait ends by what it waits for, never by hand (`409 task_conflict`) |
 | `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`), `…/goals/{n}/send-back` (`POST`) | any authenticated caller, as the tasks: a phone sets, edits, approves (`status: active`), sends back, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found`, a send-back with no plan waiting `409 goal_conflict` |
 | `…/decisions` (`GET`, `?goal=`, `?task=`) | any authenticated caller: the rulings on the board; a ruling is given with `PATCH` on its task or goal (`422 invalid_task`, `invalid_goal` when a part is missing) |
-| `…/tasks/{n}/diff`, `…/goals/{n}/diff` (`GET`, `?file=` repeated, `?max=`) | any authenticated caller: what the work changed (*A task's diff*); `404 task_not_found`/`goal_not_found`, `409 diff_not_recorded` when where it starts or ends was not recorded, `409 diff_elsewhere` for work that stays on another computer, `422 invalid_diff` for a path that is not a relative path in the project, `422 git_failed` |
+| `…/tasks/{n}/diff`, `…/goals/{n}/diff` (`GET`, `?file=` repeated, `?max=`) | any authenticated caller: what the work changed (*A task's diff*); `404 task_not_found`/`goal_not_found`, `409 diff_not_recorded` when where it starts or ends was not recorded, `409 diff_elsewhere` for work in a folder of another computer that can't be reached or does not read it yet, `422 invalid_diff` for a path that is not a relative path in the project, `422 git_failed` |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
 | `GET /api/teams/events` | any authenticated caller |

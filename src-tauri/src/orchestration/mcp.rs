@@ -56,6 +56,10 @@ pub struct RemoteCall {
     pub machine_name: String,
     /// `task_done`: what its work became here (the role's branch).
     pub work: Option<RemoteWork>,
+    /// `task_claim` of a role that works in place there: the commit its
+    /// checkout is at, as that computer read it — where the task's work
+    /// starts, should the claim hand it the task.
+    pub start: Option<String>,
     /// This computer gave that one its `dangerous` grant on the path the
     /// call came over: what its role writes may go into a session here
     /// that runs without permission prompts (`team_send`).
@@ -408,10 +412,16 @@ async fn task_claim(state: &AppState, m: Member, args: Value) -> Result<ToolOutp
         })
         .map_err(board_error)?;
     audit(state, &m, "claim", id);
-    // Where its work starts, when it is a new claim of a role here.
-    let role = m.team.role(&m.binding.role).filter(|_| m.remote.is_none());
+    // Where its work starts, when it is a new claim: read in the role's
+    // checkout here, or there for a role in place on another computer (the
+    // claim it relayed says).
+    let role = m.team.role(&m.binding.role);
     if let (false, Some(role)) = (change.kinds.is_empty(), role) {
-        if let Some((base, shared)) = super::work::start_of(state, &m.team, role).await {
+        let start = match &m.remote {
+            None => super::work::start_of(state, &m.team, role).await,
+            Some(r) => r.start.clone().map(|head| (head, !role.worktree)),
+        };
+        if let Some((base, shared)) = start {
             let started = state.teams.boards.mutate(&m.team.project, |b| {
                 Ok::<_, BoardError>(b.start_work(id, &m.session, Some(base), shared))
             });
