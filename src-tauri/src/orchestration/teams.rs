@@ -546,12 +546,13 @@ pub struct Binding {
     pub foreign: bool,
 }
 
-/// Waiting for capacity (`capacity::admit` said not now).
+/// Waiting to start: `capacity::admit` (here, or on the computer the role
+/// runs on) said not now, or that computer must be updated for its task.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Waiting {
     pub reasons: Vec<String>,
     pub since: i64,
-    /// The "waits for capacity" push went out for this wait.
+    /// The "waits to start" push went out for this wait.
     pub pushed: bool,
 }
 

@@ -1442,7 +1442,11 @@ launcher stay on the computer that started it.
   charter without what a task needs, concerns and evidence (its tools
   there do not take them), and one that does not list `teamReview` the
   charter without `task_diff`, `task_review` and the playbooks; its role
-  hears of them once it does.
+  hears of them once it does. A review cannot be done there without them:
+  another role of its kind takes it, else the role waits, with *Update
+  Mother Claude on <computer>: it does not review a team's work yet* as
+  the reason (on the team page, and a push after ten minutes), and its
+  running session is never handed one.
 * **Its work.** When it finishes a task (`task_done`), that computer
   snapshots its worktree — its commits and what it left uncommitted — and
   this computer fetches it into the project as the branch

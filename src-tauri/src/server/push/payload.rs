@@ -199,7 +199,7 @@ fn short_line(e: &PushEvent) -> String {
                 PushKind::GoalPlan => "A plan waits for your approval",
                 PushKind::TaskQuestion => "A task needs your answer",
                 PushKind::GoalReview => "A goal waits for your final review",
-                _ => "A role waits for capacity",
+                _ => "A role waits to start",
             };
             match safe_label(e.label.as_deref()) {
                 Some(role) => format!("{what} · {role}"),
@@ -660,7 +660,7 @@ pub(crate) mod tests {
         waiting.label = Some("a role / with a path".into());
         assert_eq!(
             render(None, &e.session_id, &[waiting], false).body,
-            "A role waits for capacity",
+            "A role waits to start",
             "an unsafe label is left out"
         );
         // A goal's plan to approve: the goal's number, its title only with

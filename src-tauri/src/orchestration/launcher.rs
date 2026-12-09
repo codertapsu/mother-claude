@@ -1764,6 +1764,39 @@ async fn dispatch(state: &AppState, team: &Team, role: &RoleDef, session: &str, 
 /// is still on its way here before it opens on what is here.
 const LANDING_GRACE_MS: i64 = 10 * 60_000;
 
+/// What `role` takes next in a pass of the loop, of `tasks`: a task to do
+/// for it or its kind that it may take, that waits for nothing and that no
+/// other role took in this pass, the most urgent first. While a task of its
+/// own is in review (`in_review`) it takes only reviews, while the gate
+/// runs in its worktree (`gating`) nothing. On a computer whose team tools
+/// do not review yet (`no_reviews`) a review comes after every other task,
+/// and never to its running session (`alive`): its start waits instead,
+/// for that computer's update.
+fn next_task<'a>(
+    tasks: &'a [Task],
+    role: &RoleDef,
+    in_review: bool,
+    gating: bool,
+    no_reviews: bool,
+    alive: bool,
+    handed: &HashSet<u64>,
+) -> Option<&'a Task> {
+    let me = role.role_ref();
+    tasks
+        .iter()
+        .filter(|t| {
+            t.status == TaskStatus::Todo
+                && t.is_for(&me)
+                && board::may_take(tasks, t, &role.id)
+                && (!in_review || t.is_review())
+                && !gating
+                && !t.waits()
+                && !handed.contains(&t.id)
+                && !(no_reviews && alive && t.is_review())
+        })
+        .min_by_key(|t| (no_reviews && t.is_review(), t.priority, t.id))
+}
+
 /// Whether `task` waits for a review task to be opened: in review at a
 /// stage a role or a kind gives, none open for it, and its work here to
 /// read (or waited for long enough).
@@ -1921,10 +1954,31 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
         live.push((role, liveness(state, &team.slot(&role.id)).await));
     }
     let workers_up = live.iter().filter(|(r, (up, _))| !r.lead && *up).count();
+    // A role on a computer whose team tools do not review yet: its session
+    // there is handed no review, and it takes one only while stopped — its
+    // start then waits, with that computer's update as the reason
+    // (`roles::lead::start`).
+    let reviews_open = tasks
+        .iter()
+        .any(|t| t.is_review() && t.status == TaskStatus::Todo);
+    let no_review: HashSet<String> = if reviews_open {
+        team.template
+            .roles
+            .iter()
+            .filter(|r| !r.lead && team.runs_elsewhere(r))
+            .filter(|r| {
+                crate::machines::work::roles::lead::review_waits(state, team, r, &team.slot(&r.id))
+                    .is_some()
+            })
+            .map(|r| r.id.clone())
+            .collect()
+    } else {
+        HashSet::new()
+    };
     // A session that runs with nothing to do first: of the roles of one
     // kind, the one that sits idle takes a task before a stopped one starts
-    // for it.
-    live.sort_by_key(|(_, (up, busy))| !(*up && !*busy));
+    // for it, and one that cannot review comes after the others.
+    live.sort_by_key(|(r, (up, busy))| (!(*up && !*busy), no_review.contains(&r.id)));
     // The tasks handed out (or wanted for a start) in this pass: a task for
     // a kind goes to one role of it.
     let mut handed: HashSet<u64> = HashSet::new();
@@ -1946,7 +2000,6 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
                 .min_by_key(|t| (t.priority, t.id))
                 .cloned()
         });
-        let me = role.role_ref();
         // While its task is in review it takes only reviews: its next
         // commits would blur that task's diff. While Mother Claude's gate
         // runs in its worktree it takes nothing, and is not stopped as
@@ -1957,19 +2010,16 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
         let gating = tasks
             .iter()
             .any(|t| t.gate_pending() && t.role.as_deref() == Some(role.id.as_str()));
-        let next = tasks
-            .iter()
-            .filter(|t| {
-                t.status == TaskStatus::Todo
-                    && t.is_for(&me)
-                    && board::may_take(&tasks, t, &role.id)
-                    && (!in_review || t.is_review())
-                    && !gating
-                    && !t.waits()
-                    && !handed.contains(&t.id)
-            })
-            .min_by_key(|t| (t.priority, t.id))
-            .cloned();
+        let next = next_task(
+            &tasks,
+            role,
+            in_review,
+            gating,
+            no_review.contains(&role.id),
+            alive,
+            &handed,
+        )
+        .cloned();
         if !alive {
             if sid.is_some() && slot.stopped_at.is_none() && !rt.starting {
                 // Its session ended (by itself, or a crash): stopped.
@@ -3326,6 +3376,54 @@ mod tests {
         assert!(
             !alone.contains("Part of goal") && !alone.contains("builds on"),
             "{alone}"
+        );
+    }
+
+    #[test]
+    fn a_role_that_cannot_review_where_it_runs_takes_a_review_last_and_only_to_wait() {
+        let t = team();
+        let fe = t.role("frontend").cloned().unwrap();
+        let work = Task {
+            id: 1,
+            role: Some("frontend".into()),
+            priority: 2,
+            ..Default::default()
+        };
+        let review = Task {
+            id: 2,
+            role: Some("frontend".into()),
+            priority: 1,
+            class: Some("review".into()),
+            review_of: Some(9),
+            ..Default::default()
+        };
+        let both = [work, review.clone()];
+        let only = [review];
+        let none = HashSet::new();
+        let next = |tasks: &[Task], no_reviews: bool, alive: bool, handed: &HashSet<u64>| {
+            next_task(tasks, &fe, false, false, no_reviews, alive, handed).map(|t| t.id)
+        };
+        // A role that reviews takes the most urgent first: the review.
+        assert_eq!(next(&both, false, true, &none), Some(2));
+        // One on a computer whose team tools do not review yet: every
+        // other task first, …
+        assert_eq!(next(&both, true, false, &none), Some(1));
+        assert_eq!(next(&both, true, true, &none), Some(1));
+        // … then the review, only while stopped: its start waits for that
+        // computer's update, and its running session is never handed it.
+        assert_eq!(next(&only, true, false, &none), Some(2));
+        assert_eq!(next(&only, true, true, &none), None);
+        // Another role took it in this pass.
+        assert_eq!(next(&only, false, true, &HashSet::from([2])), None);
+        // While a task of its own is in review it takes only reviews; while
+        // the gate runs in its worktree, nothing.
+        assert_eq!(
+            next_task(&both, &fe, true, false, false, true, &none).map(|t| t.id),
+            Some(2)
+        );
+        assert_eq!(
+            next_task(&both, &fe, false, true, false, true, &none).map(|t| t.id),
+            None
         );
     }
 

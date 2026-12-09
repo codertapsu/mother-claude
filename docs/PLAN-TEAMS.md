@@ -884,6 +884,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 7. `feat(teams): final review and finishing a goal`
 - [x] 8. `feat(mcp): team_playbook returns a step's checklist`
 - [x] 9. `feat(teams): the reviewer's recipe; playbooks named in every charter`
+- [x] 9a. `feat(machines): a reviewer on a computer without the review tools waits for its update` (an extra commit: *Changes to this plan*)
 - [ ] 10. `feat(plugin): the playbooks as skills in Mother Claude's own copy`
 - [ ] 11. `feat(teams): stop a role session whose team tools did not load`
 - [ ] 12. `feat(teams): a reviewer in Software delivery, and two new built-in templates`
@@ -1065,3 +1066,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-09 | M3 commit 9: the reviewer's recipe goes to the roles a review stage names, by id or kind; the others hear nothing of reviews but a send-back. | A role that never gets a review task needs no recipe for one, and the budget is tight. |
 | 2026-12-09 | M3 commit 9: the charters name the playbooks through `team_playbook` alone; commit 10 adds the skills to the same revision (5), as no release comes between them. | One charter revision for the milestone. |
 | 2026-12-09 | M3 commit 9: a worker in a worktree of its own is told to commit before `task_done` (which refuses uncommitted tracked files, M3 commit 2), then to read its change as its reviewer will (`task_diff`); a task sent back, to check each finding against the code. The task playbook's order changes to match (run, commit, read the diff). | `task_diff` reads commits, so the order matters, and the send-back is the worker's half of the review loop. |
+| 2026-12-09 | M3 commit 9a (added): a review is never handed to a role on a computer that does not list `teamReview`. Another role of its kind takes it (the loop puts such a role after the others, and gives it a review only after every other task); else the role waits, stopped, with *Update Mother Claude on <computer>: it does not review a team's work yet* as the reason, and starts with the review once that computer lists it. The push a waiting role sends says *A role waits to start*, no longer *for capacity*. | The plan's rule for older computers ("what a role cannot do without makes it wait") needed a place in the dispatch; its review tools are what the role cannot do without. A wait for an update is not one for capacity. |

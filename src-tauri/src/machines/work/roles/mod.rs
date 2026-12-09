@@ -421,6 +421,13 @@ pub fn carries_in_place(state: &AppState, machine: &str) -> bool {
     })
 }
 
+/// What a review waits with when the computer its role runs on does not
+/// review a team's work yet: its team tools there have no `task_diff` or
+/// `task_review` (it does not list [`REVIEW`]).
+pub fn review_update(name: &str) -> String {
+    format!("Update Mother Claude on {name}: it does not review a team's work yet.")
+}
+
 /// Whether `spec` names this computer itself (its name or id).
 pub fn names_this(state: &AppState, spec: &str) -> bool {
     let s = spec.trim();

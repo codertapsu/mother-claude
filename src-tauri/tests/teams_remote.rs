@@ -36,7 +36,7 @@ use mother_claude_lib::machines::grants::{Grant, GrantPair};
 use mother_claude_lib::machines::work::roles;
 use mother_claude_lib::machines::{self, code::GitRunner, transport};
 use mother_claude_lib::orchestration::delegation::{Author, SendError};
-use mother_claude_lib::orchestration::{charter, delegation, launcher, work};
+use mother_claude_lib::orchestration::{board, charter, delegation, launcher, work};
 use mother_claude_lib::server::{self, auth::Auth};
 use mother_claude_lib::state::{AppState, Inner, ServerConfig};
 use reqwest::StatusCode;
@@ -434,6 +434,27 @@ fn talking_template(machine: &str, docs_mode: &str, windows_mode: &str) -> Value
              "permissionMode": windows_mode, "paths": ["src/**", "build.ps1"],
              "machine": machine}
         ],
+        "integration": {"branch": "main", "mergeBy": "lead", "review": true},
+        "idleStopMinutes": 30
+    })
+}
+
+/// A template whose `windows` role works on `machine`, where its `checker`
+/// role reviews that work (the stage `check`).
+fn reviewed_template(machine: &str) -> Value {
+    json!({
+        "id": "cross-platform",
+        "name": "Cross-platform",
+        "roles": [
+            {"id": "lead", "title": "Lead", "lead": true, "model": "opus",
+             "paths": ["docs/**"]},
+            {"id": "windows", "title": "Windows", "model": "sonnet", "effort": "medium",
+             "permissionMode": "acceptEdits", "paths": ["src/**", "build.ps1"],
+             "machine": machine},
+            {"id": "checker", "title": "Checker", "model": "opus", "readOnly": true,
+             "machine": machine}
+        ],
+        "review": {"stages": [{"id": "check", "by": "checker"}]},
         "integration": {"branch": "main", "mergeBy": "lead", "review": true},
         "idleStopMinutes": 30
     })
@@ -2205,6 +2226,95 @@ async fn a_computer_without_the_review_tools_tells_its_role_of_them_after_its_up
         ),
         "{told}"
     );
+    launcher::stop_role(&w.a.st, &team, "windows", "done").await;
+}
+
+/// No review goes to a role on a computer whose team tools do not review
+/// yet (no `teamReview`: an older Mother Claude there): the role waits,
+/// with that computer's update as the reason, and starts with the review
+/// once that computer has the tools.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reviewer_on_a_computer_without_the_review_tools_waits_for_its_update() {
+    let w = world_with(true).await;
+    let team = w.team_of(reviewed_template("WIN-BOX")).await;
+    let task = w.task_for_windows(&team, "Windows build").await;
+    w.a.st.machines.store_write(|f| {
+        let b = f.peer_mut(&w.b.id()).expect("paired");
+        b.capabilities.retain(|c| c != roles::REVIEW);
+    });
+    // The work is done there, and goes to the stage "check".
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    let cwd = spawn["cwd"].as_str().unwrap().to_string();
+    w.b.st.mark_owned(&session, &cwd, 1).await;
+    let r =
+        w.b.tool(
+            &session,
+            "task_done",
+            json!({ "id": task, "summary": "Builds on Windows." }),
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let t = w.a.task(&team, task).await;
+    assert_eq!(t["status"], "review", "{t:#}");
+    assert_eq!(t["review"]["stage"], "check", "{t:#}");
+    // Its review task, for the checker (what the loop opens).
+    let lead_team = w.a.st.teams.get(&team).unwrap();
+    let opened =
+        w.a.st
+            .teams
+            .boards
+            .mutate(&lead_team.project, |b| {
+                Ok::<_, board::BoardError>(b.open_review(task, &lead_team.review_rule(), 1))
+            })
+            .unwrap();
+    assert!(!opened.is_empty());
+    let review = task + 1;
+    assert_eq!(w.a.task(&team, review).await["role"], "checker");
+
+    // ── the checker's computer has no review tools: it waits ──
+    let why = "Update Mother Claude on WIN-BOX: it does not review a team's work yet.";
+    let out = launcher::start_role(&w.a.st, &team, "checker", Some(review), &[]).await;
+    assert_eq!(
+        out,
+        Err(launcher::StartError::Waiting(vec![why.to_string()]))
+    );
+    assert_eq!(
+        w.b.st.machines.recorded_role_spawns().len(),
+        1,
+        "nothing started there"
+    );
+    let checker = w.a.team(&team).await["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "checker")
+        .cloned()
+        .unwrap();
+    assert_eq!(checker["waitReasons"], json!([why]), "{checker:#}");
+
+    // ── B is updated: its hello lists the capability ──
+    greet(&w.a, &w.b).await;
+    launcher::start_role(&w.a.st, &team, "checker", Some(review), &[])
+        .await
+        .expect("started on B");
+    let spawn = spawned(&w.b, 2).await;
+    let prompt = spawn["prompt"].as_str().unwrap();
+    assert!(
+        prompt.starts_with(&format!(
+            "[Mother Claude · review] Task {review}: Review task {task}: Windows build"
+        )),
+        "{prompt}"
+    );
+    let told = flag(spawn["argv"].as_array().unwrap(), "--append-system-prompt").unwrap();
+    assert!(
+        told.contains("You also review other roles' work, at the team's review stage \"check\""),
+        "{told}"
+    );
+    assert!(w.a.st.teams.runtime(&team, "checker").waiting.is_none());
+    launcher::stop_role(&w.a.st, &team, "checker", "done").await;
     launcher::stop_role(&w.a.st, &team, "windows", "done").await;
 }
 

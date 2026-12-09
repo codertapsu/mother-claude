@@ -176,6 +176,43 @@ fn resolve(
     Ok(peer)
 }
 
+/// The paired computer a role runs on, or would start on now: the one its
+/// own folder is on, else the one its `machine` names (for an `os:`, the
+/// one it ran on before). `None` when it runs here, or names no computer
+/// this one knows.
+pub fn computer_of(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    slot: &RoleSlot,
+) -> Option<crate::machines::store::PeerRecord> {
+    let id = match team.in_place_on(role) {
+        Some(id) => id,
+        None => {
+            let parsed = super::parse_spec(role.machine_spec()?)?;
+            let candidates = super::candidates(state);
+            let prefer = slot.remote.as_ref().map(|r| r.machine.as_str());
+            super::pick(&parsed, &candidates, prefer).ok()?.id.clone()
+        }
+    };
+    state.machines.store_read(|f| f.peer(&id).cloned())
+}
+
+/// Why no review goes to `role` now, in the user's words: the computer it
+/// runs on does not review a team's work yet (`None`: it does, or the role
+/// runs here). Another role of its kind takes the review, else the role
+/// waits for that computer's update.
+pub fn review_waits(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    slot: &RoleSlot,
+) -> Option<String> {
+    let peer = computer_of(state, team, role, slot)?;
+    (!peer.capabilities.iter().any(|c| c == super::REVIEW))
+        .then(|| super::review_update(peer.display_name()))
+}
+
 /// The paired computer a role's own folder is on, ready to run it there in
 /// place, or why not in the user's words: still paired, a Mother Claude
 /// that runs roles in place (listed, never assumed: an older one would run
@@ -380,6 +417,12 @@ pub async fn start(
     }
     .map_err(StartError::Refused)?;
     let name = peer.display_name().to_string();
+    // A review needs the tools that read a task's change and give the
+    // verdict: on a computer whose team tools have none yet, it waits for
+    // that computer's update.
+    if task.is_some_and(Task::is_review) && !peer.capabilities.iter().any(|c| c == super::REVIEW) {
+        return Err(StartError::Waiting(vec![super::review_update(&name)]));
+    }
     let git = state.machines.moves.git();
     // The code it works at: its folder on this computer (in place none
     // travels). It is also the project this computer counts the role in.
