@@ -7250,3 +7250,210 @@ async fn a_goal_closes_after_its_final_review_and_a_merge_mother_claude_finds() 
     assert_eq!(count("team.goal.review"), 3);
     assert_eq!(count("team.goal.done"), 1);
 }
+
+/// The role `id` as the team page shows it.
+async fn role_view(f: &Fixture, team_id: &str, id: &str) -> Value {
+    let (_, team) = f
+        .call("GET", &format!("/teams/{team_id}"), &f.desktop(), None)
+        .await;
+    team["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("no role {id}: {team:#}"))
+}
+
+/// A role session whose Claude Code did not load Mother Claude's plugin
+/// (bare mode, a policy, a broken copy) has none of the team tools: it is
+/// stopped as it starts, its role says why, what it held goes back to the
+/// board, and Mother Claude does not start it again for half an hour.
+/// Starting the role by hand tries at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_session_without_mother_claudes_plugin_is_stopped_as_it_starts() {
+    let f = boot().await;
+    let desk = f.desktop();
+    // Owned sessions get Mother Claude's own copy of its plugin
+    // (`--plugin-dir`), as after the app's start.
+    mcp::plugin::apply(&f.st);
+    // Claude Code loads no plugin in this project.
+    std::fs::write(f.project.join("fake-no-plugins"), "").unwrap();
+    let (s, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": f.project(),
+                "template": "software-delivery",
+                "brief": "Build the login page.",
+                "approvals": { "plan": "lead" }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+
+    // ── the lead comes up without it: stopped ──
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    // (The fake logs its argv as it comes up, after the spawn returned.)
+    wait_for("the lead's argv", || !f.argv_of(&lead).is_empty()).await;
+    let dir = flag(&f.argv_of(&lead), "--plugin-dir").expect("given the plugin");
+    assert!(dir.ends_with("mother-claude"), "{dir}");
+    wait_for("the lead's session to stop", || {
+        !f.st.control.controls(&lead)
+    })
+    .await;
+    let stop =
+        f.st.control
+            .stopped_at_start(&lead)
+            .expect("stopped as it started");
+    assert_eq!(
+        stop.why,
+        "Claude Code did not load Mother Claude's plugin in it, and a role reaches its team \
+         only through that plugin's tools"
+    );
+    // The next pass tells its role why, and it waits.
+    launcher::tick(&f.st).await;
+    let rt = f.st.teams.runtime(&team_id, "lead");
+    let error = launcher::plugin_missing(&stop.why);
+    assert_eq!(rt.last_error.as_deref(), Some(error.as_str()));
+    assert!(error.ends_with("Mother Claude tries again in 30 min, or when you start the role."));
+    assert_eq!(rt.retry_after, Some(stop.at + launcher::PLUGIN_RETRY_MS));
+    assert_eq!(role_view(&f, &team_id, "lead").await["lastError"], error);
+
+    // ── a worker's task: back on the board ──
+    let (s, created) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/tasks"),
+            &desk,
+            Some(json!({ "title": "Login form", "goal": "A form.", "role": "frontend" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{created}");
+    let task = created["id"].as_u64().unwrap();
+    launcher::tick(&f.st).await;
+    let fe = f
+        .role_session(&team_id, "frontend")
+        .expect("the frontend started for it");
+    wait_for("the frontend's session to stop", || {
+        !f.st.control.controls(&fe)
+    })
+    .await;
+    launcher::tick(&f.st).await;
+    let task_url = format!("/teams/{team_id}/tasks/{task}");
+    let (_, released) = f.call("GET", &task_url, &desk, None).await;
+    assert_eq!(released["status"], "todo", "{released}");
+    assert!(released.get("claimedBy").is_none(), "{released}");
+    let last = released["history"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["action"], "released", "{released}");
+    assert_eq!(
+        last["detail"], "its session stopped as it started, without Mother Claude's plugin",
+        "{released}"
+    );
+    assert!(f
+        .st
+        .teams
+        .runtime(&team_id, "frontend")
+        .last_error
+        .is_some_and(|e| e.starts_with("Its session stopped as it started: Claude Code did not")));
+    // Neither starts again on its own.
+    launcher::tick(&f.st).await;
+    launcher::tick(&f.st).await;
+    assert_eq!(f.logged("argv").len(), 2, "{:?}", f.logged("argv"));
+    assert_eq!(
+        f.role_session(&team_id, "lead").as_deref(),
+        Some(lead.as_str())
+    );
+    assert_eq!(
+        f.role_session(&team_id, "frontend").as_deref(),
+        Some(fe.as_str())
+    );
+
+    // ── Claude Code loads it again: starting the role tries at once ──
+    std::fs::remove_file(f.project.join("fake-no-plugins")).unwrap();
+    let (s, started) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/roles/frontend/start"),
+            &desk,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{started}");
+    let again = started["sessionId"].as_str().unwrap().to_string();
+    wait_for("the frontend's task", || {
+        f.messages(&again).iter().any(|m| m.contains("Login form"))
+    })
+    .await;
+    wait_for("its first turn to start", || {
+        mother_claude_lib::claude::owned::live_state(&f.st, &again).is_some_and(|l| l.started)
+    })
+    .await;
+    assert!(f.st.control.controls(&again), "it runs");
+    assert_eq!(f.st.control.stopped_at_start(&again), None);
+    assert_eq!(f.st.teams.runtime(&team_id, "frontend").last_error, None);
+    launcher::stop_role(&f.st, &team_id, "frontend", "done").await;
+}
+
+/// While Mother Claude's tools for Claude Code are off, a role on this
+/// computer could not reach its board: it waits, saying so, and starts
+/// once they are on; meanwhile no session takes a role, and the one asked
+/// goes on as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_waits_while_claude_code_tools_are_off() {
+    use mother_claude_lib::claude::owned;
+    let f = boot().await;
+    let desk = f.desktop();
+    f.st.mcp.set_enabled(false).unwrap();
+    let (s, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": f.project(),
+                "template": "software-delivery",
+                "brief": "Build the login page.",
+                "approvals": { "plan": "lead" }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    assert_eq!(f.role_session(&team_id, "lead"), None, "not started");
+    assert_eq!(
+        role_view(&f, &team_id, "lead").await["waitReasons"],
+        json!([launcher::TOOLS_OFF])
+    );
+    let plain = owned::Caller {
+        may_dangerous: false,
+        desktop: true,
+    };
+    let one = own_session(&f, &f.project(), plain, "acceptEdits").await;
+    write_conversation(&f, &f.project(), &one);
+    let (s, e) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/roles/lead/take"),
+            &desk,
+            Some(json!({ "sessionId": one })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "tools_off", "{e}");
+    assert_eq!(e["error"]["message"], launcher::TOOLS_OFF, "{e}");
+    assert!(f.st.control.controls(&one), "it goes on as it was");
+    assert!(f.st.teams.binding(&one).is_none());
+
+    // ── on again: the next pass starts it ──
+    f.st.mcp.set_enabled(true).unwrap();
+    launcher::tick(&f.st).await;
+    assert!(f.role_session(&team_id, "lead").is_some(), "started");
+    assert!(f.st.teams.runtime(&team_id, "lead").waiting.is_none());
+    launcher::stop_role(&f.st, &team_id, "lead", "done").await;
+}

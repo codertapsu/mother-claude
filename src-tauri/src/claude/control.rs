@@ -227,7 +227,24 @@ pub struct SpawnOptions {
     /// `initialize` registers the team guard's `PreToolUse` callback
     /// (`orchestration::guard`), answered by `handle_cli_request`.
     pub guard_hooks: bool,
+    /// A team role's session: its team tools come from Mother Claude's
+    /// plugin, given inline (`--plugin-dir`). A `system/init` that lists no
+    /// such plugin stops it as it starts ([`StoppedAtStart`]).
+    pub team_tools: bool,
 }
+
+/// A session Mother Claude stopped as it started, and why
+/// ([`ControlRegistry::stopped_at_start`]): a role session whose Claude
+/// Code did not load Mother Claude's plugin (docs/TEAMS.md "Tools").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedAtStart {
+    pub why: String,
+    /// When, epoch ms.
+    pub at: i64,
+}
+
+/// How many [`StoppedAtStart`] records are kept (the newest).
+const STOPPED_KEPT: usize = 64;
 
 /// Lightweight metadata for a live owned session, so the registry can list it
 /// even before its transcript file exists.
@@ -705,6 +722,9 @@ struct OwnedHandle {
     account: String,
     driver: Driver,
     caller_may_dangerous: bool,
+    /// A role session given Mother Claude's plugin inline: its
+    /// `system/init` must list it ([`without_team_tools`]).
+    needs_plugin: bool,
     stdin: AsyncMutex<Option<ChildStdin>>,
     kill: Notify,
     alive: AtomicBool,
@@ -804,6 +824,9 @@ pub struct ControlRegistry {
     /// Account switches waiting for a turn to end or under way, owned
     /// sessions' and bridge conversations' (`claude::switch`).
     pub switches: crate::claude::switch::Switches,
+    /// Sessions Mother Claude stopped as they started, and why: the newest
+    /// [`STOPPED_KEPT`], by session id.
+    stopped: Mutex<VecDeque<(String, StoppedAtStart)>>,
 }
 
 impl ControlRegistry {
@@ -814,6 +837,34 @@ impl ControlRegistry {
     /// True if we hold a live control handle for this id.
     pub fn controls(&self, id: &str) -> bool {
         lock(&self.handles).contains_key(id)
+    }
+
+    /// Why Mother Claude stopped session `id` as it started (a role session
+    /// whose team tools did not load), if it did: kept after its process
+    /// is gone, for whoever starts its role again.
+    pub fn stopped_at_start(&self, id: &str) -> Option<StoppedAtStart> {
+        lock(&self.stopped)
+            .iter()
+            .rev()
+            .find(|(s, _)| s == id)
+            .map(|(_, stop)| stop.clone())
+    }
+
+    /// Note that session `id` was stopped as it started, and why (its
+    /// earlier note goes).
+    pub fn note_stopped_at_start(&self, id: &str, why: &str, at: i64) {
+        let mut stopped = lock(&self.stopped);
+        stopped.retain(|(s, _)| s != id);
+        stopped.push_back((
+            id.to_string(),
+            StoppedAtStart {
+                why: why.to_string(),
+                at,
+            },
+        ));
+        while stopped.len() > STOPPED_KEPT {
+            stopped.pop_front();
+        }
     }
 
     /// Owned by Mother Claude in any way: a control handle (Path A or B) or a
@@ -1060,6 +1111,9 @@ impl ControlRegistry {
         } else {
             None
         };
+        // Mother Claude's tools (docs/MCP.md): its plugin, given inline to a
+        // Path B session.
+        let plugin_dir = crate::mcp::plugin::owned_plugin_dir();
         let mut driver = Driver::Stream;
         let mut child = match entry {
             Some(entry) => {
@@ -1081,13 +1135,13 @@ impl ControlRegistry {
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, "sidecar failed to start; using Path B");
-                        headless_command(&id, &opts, &permission_mode)
+                        headless_command(&id, &opts, &permission_mode, plugin_dir.as_deref())
                             .spawn()
                             .context("failed to spawn claude (Path B fallback)")?
                     }
                 }
             }
-            None => headless_command(&id, &opts, &permission_mode)
+            None => headless_command(&id, &opts, &permission_mode, plugin_dir.as_deref())
                 .spawn()
                 .with_context(|| format!("failed to spawn `{}`", crate::claude::claude_bin()))?,
         };
@@ -1118,6 +1172,7 @@ impl ControlRegistry {
                 .unwrap_or_else(|| crate::claude::accounts::DEFAULT_ID.to_string()),
             driver,
             caller_may_dangerous: opts.caller_may_dangerous,
+            needs_plugin: opts.team_tools && driver == Driver::Stream && plugin_dir.is_some(),
             stdin: AsyncMutex::new(stdin),
             kill: Notify::new(),
             alive: AtomicBool::new(true),
@@ -1155,6 +1210,9 @@ impl ControlRegistry {
             }
             map.insert(id.clone(), handle.clone());
         }
+        // A new process for this id: whatever stopped an earlier one as it
+        // started says nothing of this one.
+        lock(&self.stopped).retain(|(s, _)| s != &id);
         // Owned before any output is read: a permission card or hook event
         // for this id must already see it as ours (and find its row).
         state.mark_owned(&id, &opts.cwd, started_at).await;
@@ -1965,6 +2023,43 @@ fn on_initialized(h: &OwnedHandle, resp: &Value) {
     tracing::debug!(session = %h.id, "owned session initialized");
 }
 
+/// Why a role session must stop as it starts: Claude Code did not load
+/// Mother Claude's plugin in it (bare mode, a policy, a broken copy), so it
+/// has none of the team tools. `None` for any other session, and while its
+/// plugins are not known.
+fn without_team_tools(h: &OwnedHandle) -> Option<String> {
+    if !h.needs_plugin {
+        return None;
+    }
+    let live = h.live();
+    let ours =
+        |p: &Value| p.get("name").and_then(Value::as_str) == Some(crate::claude::hooks::PLUGIN);
+    if !live.plugins_known || live.plugins.iter().any(ours) {
+        return None;
+    }
+    // What Claude Code said of it, if anything.
+    let said: String = live
+        .plugin_errors
+        .iter()
+        .filter(|e| e.starts_with(crate::claude::hooks::PLUGIN))
+        .take(2)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("; ")
+        .chars()
+        .take(300)
+        .collect();
+    let said = if said.is_empty() {
+        String::new()
+    } else {
+        format!(" ({said})")
+    };
+    Some(format!(
+        "Claude Code did not load Mother Claude's plugin in it{said}, and a role reaches its \
+         team only through that plugin's tools"
+    ))
+}
+
 async fn on_system(state: &AppState, h: &Arc<OwnedHandle>, v: &Value) {
     let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
     match v.get("subtype").and_then(Value::as_str).unwrap_or_default() {
@@ -2027,6 +2122,24 @@ async fn on_system(state: &AppState, h: &Arc<OwnedHandle>, v: &Value) {
                 );
                 pending::withdraw_session(state, &h.id, "session stopped (bypassPermissions)")
                     .await;
+                h.kill.notify_one();
+                return;
+            }
+            // A role reaches its team only through Mother Claude's tools: a
+            // role session that came up without its plugin is stopped, and
+            // its role told why when it would start again.
+            if let Some(why) = without_team_tools(h) {
+                tracing::warn!(session = %h.id, "a role session came up without Mother Claude's plugin; stopping it");
+                state
+                    .control
+                    .note_stopped_at_start(&h.id, &why, crate::claude::registry::now_ms());
+                ws::publish_notice(
+                    state,
+                    NoticeLevel::Warning,
+                    format!("Stopped a role session as it started: {why}."),
+                    Some(&h.id),
+                );
+                pending::withdraw_session(state, &h.id, "session stopped (no team tools)").await;
                 h.kill.notify_one();
                 return;
             }
@@ -2788,6 +2901,7 @@ fn headless_command(
     id: &str,
     opts: &SpawnOptions,
     permission_mode: &str,
+    plugin_dir: Option<&str>,
 ) -> tokio::process::Command {
     let mut c = crate::proc::command(crate::claude::claude_bin());
     c.args(headless_args(id, opts, permission_mode));
@@ -2810,7 +2924,7 @@ fn headless_command(
     // MCP server is the session's under the names every session sees (an
     // installed copy is shadowed, never loaded twice), and the session's id
     // for the plugin's headers helper.
-    if let Some(dir) = crate::mcp::plugin::owned_plugin_dir() {
+    if let Some(dir) = plugin_dir {
         c.arg("--plugin-dir").arg(dir);
     }
     c.env(crate::mcp::plugin::SESSION_ENV, id);
@@ -3121,6 +3235,7 @@ mod tests {
             account: crate::claude::accounts::DEFAULT_ID.into(),
             driver: Driver::Stream,
             caller_may_dangerous: false,
+            needs_plugin: false,
             stdin: AsyncMutex::new(None),
             kill: Notify::new(),
             alive: AtomicBool::new(true),
@@ -3134,6 +3249,64 @@ mod tests {
             note: Mutex::new(None),
             note_sent: None,
         }
+    }
+
+    /// A role session given Mother Claude's plugin stops when its
+    /// `system/init` lists no plugin of that name, with what Claude Code
+    /// said of it; no other session does, nor one whose plugins are not
+    /// known.
+    #[test]
+    fn a_role_session_without_mother_claudes_plugin_is_told_apart() {
+        let mut h = test_handle("s");
+        h.live().plugins_known = true;
+        assert_eq!(without_team_tools(&h), None, "not a role session");
+        h.needs_plugin = true;
+        h.live().plugins_known = false;
+        assert_eq!(without_team_tools(&h), None, "its plugins are not known");
+        h.live().plugins_known = true;
+        h.live().plugins = vec![json!({ "name": "figma" })];
+        let why = without_team_tools(&h).unwrap();
+        assert_eq!(
+            why,
+            "Claude Code did not load Mother Claude's plugin in it, and a role reaches its team \
+             only through that plugin's tools"
+        );
+        h.live().plugin_errors = vec![
+            "broken@m: manifest is not valid JSON".into(),
+            "mother-claude@inline: hooks.json is not valid".into(),
+        ];
+        let why = without_team_tools(&h).unwrap();
+        assert!(
+            why.starts_with(
+                "Claude Code did not load Mother Claude's plugin in it (mother-claude@inline: \
+                 hooks.json is not valid), and"
+            ),
+            "{why}"
+        );
+        h.live().plugins.push(json!({ "name": "mother-claude" }));
+        assert_eq!(without_team_tools(&h), None);
+    }
+
+    /// Why a session was stopped as it started outlives its process, the
+    /// newest note for a session counts, and only the newest are kept.
+    #[test]
+    fn a_stop_at_start_is_kept_after_its_process() {
+        let r = ControlRegistry::new();
+        assert_eq!(r.stopped_at_start("a"), None);
+        r.note_stopped_at_start("a", "why", 1);
+        r.note_stopped_at_start("a", "why again", 2);
+        assert_eq!(
+            r.stopped_at_start("a"),
+            Some(StoppedAtStart {
+                why: "why again".into(),
+                at: 2
+            })
+        );
+        for i in 0..STOPPED_KEPT {
+            r.note_stopped_at_start(&format!("s{i}"), "why", 3);
+        }
+        assert_eq!(r.stopped_at_start("a"), None, "the oldest goes");
+        assert!(r.stopped_at_start("s0").is_some());
     }
 
     /// A move's note waits for the first message that goes out: a write that

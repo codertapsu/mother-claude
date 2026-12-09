@@ -432,6 +432,14 @@ def model_caps(model):
 MCP = {"gh": "connected", "figma-mcp-node": "failed"}
 PLUGINS = [{"name": "figma", "path": "/fake/plugins/figma", "source": "figma@claude-plugins-official",
             "version": "2.2.157"}]
+# Claude Code loads no plugin where the session runs (a `fake-no-plugins`
+# file there), as in bare mode or under a policy; else Mother Claude's own
+# copy given inline (`--plugin-dir`) loads, named after its folder.
+NO_PLUGINS = os.path.exists(os.path.join(os.getcwd(), "fake-no-plugins"))
+if arg("--plugin-dir") and not NO_PLUGINS:
+    _inline = arg("--plugin-dir").rstrip("/\\")
+    PLUGINS.append({"name": os.path.basename(_inline), "path": _inline,
+                    "source": os.path.basename(_inline) + "@inline"})
 
 
 def mcp_servers():
@@ -760,7 +768,8 @@ def run_turn(msg):
         sys_msg("init", cwd=os.getcwd(), model=MODEL,
                 permissionMode="bypassPermissions" if MODEL == "fake-bypass" else STATE["mode"],
                 claude_code_version="9.9.9-fake", capabilities=["interrupt_receipt_v1", "interrupt_send_now_v1"], tools=[],
-                plugins=PLUGINS, plugin_errors=[{"plugin": "broken@m", "message": "manifest is not valid JSON"}],
+                plugins=[] if NO_PLUGINS else PLUGINS,
+                plugin_errors=[{"plugin": "broken@m", "message": "manifest is not valid JSON"}],
                 mcp_servers=[{"name": k, "status": v} for k, v in MCP.items()])
     STATE["interrupted"] = False
 

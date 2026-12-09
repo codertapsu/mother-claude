@@ -886,7 +886,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 9. `feat(teams): the reviewer's recipe; playbooks named in every charter`
 - [x] 9a. `feat(machines): a reviewer on a computer without the review tools waits for its update` (an extra commit: *Changes to this plan*)
 - [x] 10. `feat(plugin): the playbooks as skills in Mother Claude's own copy`
-- [ ] 11. `feat(teams): stop a role session whose team tools did not load`
+- [x] 11. `feat(teams): stop a role session whose team tools did not load`
 - [ ] 12. `feat(teams): a reviewer in Software delivery, and two new built-in templates`
 - [ ] 13. `feat(ui): reviews, diffs, the gate and finishing`
 - [ ] 14. `docs(teams): reviews, the gate, finishing, playbooks`
@@ -1071,3 +1071,5 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-09 | M3 commit 10: `PLUGIN_VERSION` stays `+mcp.1`. | The installed plugin's layout does not change, and owned sessions' copy is read in place at each start: a bump would call every install outdated with nothing new in it. The app's version in it changes with the release anyway. |
 | 2026-12-09 | M3 commit 10: the charters name the skill first and the tool after it ("the skill mother-claude:team-task, else team_playbook {"step": "task"}"), still revision 5. The largest generated charter is 5,905 characters (the twelve-role lead). | A session started elsewhere that took a role has the installed plugin, which has no skills. |
 | 2026-12-09 | M3 commit 10: the live check that a skill loads without a card is in `tests/mcp.rs`, beside the plugin's own live test, whose server and plugin folder it shares. It is ignored and has not run: it is asked before it runs. | The plan put it in `tests/teams_live.rs`; it needs the plugin, not a team. |
+| 2026-12-10 | M3 commit 11: the check is made where `system/init` is read (`claude::control`), for a role session given the plugin inline; the stop is kept by session (`StoppedAtStart`), and the role waits 30 minutes before Mother Claude starts it again (`launcher::PLUGIN_RETRY_MS`; a start by hand tries at once), what it held back on the board. A role on another computer waits there the same 30 minutes (its start refused with the reason). | Each try is a Claude Code start and the first turn's first call; what stopped it (bare mode, a policy) most likely still holds. The bind comes after the spawn, so the launcher's pass reads the note once the session is gone, never racing the start's own bookkeeping. |
+| 2026-12-10 | M3 commit 11 also: a role on this computer waits while Mother Claude's tools are off (its reason on the team page) and a session cannot take a role then (`409 tools_off`), as a computer whose tools are off already refused a role there (`tools_off`). | Without the tools a role's session could not reach its board at all; before, it started anyway. |

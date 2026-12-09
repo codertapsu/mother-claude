@@ -810,7 +810,11 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   `--mcp-config` for them (other names, a duplicate server), never `claude
   plugin configure`, never a file under a config directory. The team
   playbooks are skills of that copy only (`mcp::plugin::write_skills`,
-  `skills/team-*`), never of the installed plugin.
+  `skills/team-*`), never of the installed plugin. A role session whose
+  `system/init` lists no `mother-claude` plugin is stopped as it starts
+  (`control::StoppedAtStart`), its role started again by Mother Claude
+  only half an hour later (`launcher::PLUGIN_RETRY_MS`, on another
+  computer too); while the tools are off no role starts here.
 - **The caller** is `X-MC-Pid` (the headers helper's `$PPID`, the CLI) mapped
   through the pidfiles, and only when that process holds the connection
   (the hooks' binding check, `verify_process`: a session's own Bash can

@@ -1167,6 +1167,25 @@ pub async fn start(
         }
         return Ok(started);
     }
+    // Its last session stopped as it started, as its team tools did not
+    // load here: not again for a while (each try is a Claude Code start).
+    if let Some(stop) = r
+        .session
+        .as_deref()
+        .and_then(|s| state.control.stopped_at_start(s))
+        .filter(|s| m::now() - s.at < launcher::PLUGIN_RETRY_MS)
+    {
+        return Err(ApiError::conflict(
+            "role_not_started",
+            format!(
+                "Its last session on {} stopped as it started: {}. It can start there again {} \
+                 min after that.",
+                m::this_name(state),
+                stop.why,
+                launcher::PLUGIN_RETRY_MS / 60_000
+            ),
+        ));
+    }
     if r.in_place.is_none() {
         if b.code {
             h.update(|r| r.state = HostState::Starting);

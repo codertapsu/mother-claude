@@ -2324,6 +2324,62 @@ async fn a_reviewer_on_a_computer_without_the_review_tools_waits_for_its_update(
     launcher::stop_role(&w.a.st, &team, "windows", "done").await;
 }
 
+/// A role session on another computer that stopped as it started there —
+/// Claude Code did not load Mother Claude's plugin, so it had none of the
+/// team tools — is not started there again for half an hour, each try
+/// being a Claude Code start; the lead's role says why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_whose_team_tools_did_not_load_there_waits_to_start_again() {
+    let w = world_with(true).await;
+    let team = w.team_of(template("WIN-BOX")).await;
+    let task = w.task_for_windows(&team, "Windows build").await;
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("started on B");
+    spawned(&w.b, 1).await;
+    // There, its `system/init` listed no such plugin: stopped, and noted.
+    launcher::stop_role(&w.a.st, &team, "windows", "it came up without its tools").await;
+    assert_eq!(w.b.st.machines.recorded_role_stops(), vec![session.clone()]);
+    let why = "Claude Code did not load Mother Claude's plugin in it, and a role reaches its \
+               team only through that plugin's tools";
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    w.b.st.control.note_stopped_at_start(&session, why, now);
+    let out = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[]).await;
+    let Err(launcher::StartError::Failed(e)) = &out else {
+        panic!("{out:?}");
+    };
+    assert!(
+        e.contains(&format!(
+            "Its last session on WIN-BOX stopped as it started: {why}. It can start there again \
+             30 min after that."
+        )),
+        "{e}"
+    );
+    assert_eq!(
+        w.b.st.machines.recorded_role_spawns().len(),
+        1,
+        "nothing started there"
+    );
+    assert_eq!(
+        w.a.st.teams.runtime(&team, "windows").last_error.as_deref(),
+        Some(e.as_str())
+    );
+    assert_eq!(w.a.task(&team, task).await["status"], "todo", "given back");
+
+    // ── half an hour later ──
+    w.b.st
+        .control
+        .note_stopped_at_start(&session, why, now - launcher::PLUGIN_RETRY_MS);
+    launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("started on B");
+    spawned(&w.b, 2).await;
+    launcher::stop_role(&w.a.st, &team, "windows", "done").await;
+}
+
 /// A role whose folder is on another computer works there **in place**: an
 /// owned session of that computer in the folder itself — Claude Code makes
 /// its worktree (`-w <role>`) — with the team's other folders there; no

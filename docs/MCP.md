@@ -78,6 +78,14 @@ plugin was installed (`claude::hooks::on_start` then asks the CLI about it,
 and `claude plugin list` writes the CLI's own `.claude.json`); it is created
 only by installing foreign control.
 
+**A role session without the plugin is stopped.** A team's role session
+reaches its board only through these tools, so one whose `system/init`
+lists no plugin named `mother-claude` — Claude Code did not load it: bare
+mode, a policy, a broken copy — is stopped as it starts, with the reason
+(`claude::control::StoppedAtStart`; docs/TEAMS.md "Tools"). Other owned
+sessions are left as they are. While the server is off, no role starts on
+this computer.
+
 ### Files
 
 ```text

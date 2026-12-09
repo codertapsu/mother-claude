@@ -198,6 +198,9 @@ async fn check(state: &AppState, team: &Team, role: &RoleDef, id: &str) -> ApiRe
             ),
         ));
     }
+    if !state.mcp.enabled() {
+        return Err(ApiError::conflict("tools_off", launcher::TOOLS_OFF));
+    }
     let Some(folder) = team.folder_of(role).map(|f| f.path) else {
         return Err(ApiError::conflict(
             "role_no_folder",

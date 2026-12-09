@@ -52,6 +52,15 @@ use crate::state::AppState;
 pub const TICK: Duration = Duration::from_secs(3);
 /// A failed start is not tried again sooner.
 const RETRY_AFTER_MS: i64 = 60_000;
+/// A role whose session stopped as it started — Claude Code did not load
+/// Mother Claude's plugin in it — is not started again sooner by Mother
+/// Claude, here or on another computer: each try is a Claude Code start,
+/// and what stopped it most likely still is so.
+pub const PLUGIN_RETRY_MS: i64 = 30 * 60_000;
+/// Why a role on this computer waits while Mother Claude's tools for Claude
+/// Code are off (a role on another computer: that computer's `tools_off`).
+pub const TOOLS_OFF: &str = "Claude Code tools are off: a role reaches its team's board through \
+                             them. Turn them on in Settings › Claude Code tools.";
 /// A role that waits this long for capacity is worth a push.
 pub const WAIT_PUSH_AFTER_MS: i64 = 10 * 60_000;
 /// The per-run settings of every role session, and nothing else.
@@ -825,6 +834,9 @@ pub fn launch_options(
         // decides who may do what on each one.
         allowed_tools: super::mcp::allowed_tools(),
         guard_hooks: true,
+        // Those tools come with Mother Claude's plugin: a session that
+        // comes up without it is stopped.
+        team_tools: true,
         quiet: true,
         ..Default::default()
     }
@@ -1005,7 +1017,16 @@ pub async fn start_role(
     }
     let req = request(&team, &role, &decision, task.as_ref());
     let now = now_ms();
-    if let Admission::Wait { reasons } = capacity::admit(state, &req, running) {
+    // Without Mother Claude's tools it could not reach the board: it waits
+    // for them as for room.
+    let wait = if !state.mcp.enabled() {
+        Some(vec![TOOLS_OFF.to_string()])
+    } else if let Admission::Wait { reasons } = capacity::admit(state, &req, running) {
+        Some(reasons)
+    } else {
+        None
+    };
+    if let Some(reasons) = wait {
         state.teams.with_runtime(team_id, role_id, |r| {
             let since = r.waiting.as_ref().map(|w| w.since).unwrap_or(now);
             let pushed = r.waiting.as_ref().is_some_and(|w| w.pushed);
@@ -1584,6 +1605,16 @@ pub(crate) fn give_back(state: &AppState, team: &Team, session: &str, why: &str)
     });
 }
 
+/// A role's last error once Mother Claude stopped its session as it
+/// started, for `why` ([`crate::claude::control::StoppedAtStart`]).
+pub fn plugin_missing(why: &str) -> String {
+    format!(
+        "Its session stopped as it started: {why}. Mother Claude tries again in {} min, or when \
+         you start the role.",
+        PLUGIN_RETRY_MS / 60_000
+    )
+}
+
 /// How long a stop waits for a role's start, or a session's take of it,
 /// to end: the session it stops is then the one that start left.
 const STARTING_WAIT: Duration = Duration::from_secs(90);
@@ -2029,6 +2060,34 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
                     }
                 });
                 changed = true;
+                // Mother Claude stopped it as it started, as its team tools
+                // did not load: started again only after a while, or by
+                // someone.
+                if let Some(stop) = sid
+                    .as_deref()
+                    .and_then(|s| state.control.stopped_at_start(s))
+                {
+                    state.teams.with_runtime(&team.id, &role.id, |r| {
+                        r.last_error = Some(plugin_missing(&stop.why));
+                        r.retry_after = Some(stop.at + PLUGIN_RETRY_MS);
+                    });
+                    // Nobody works on what it held meanwhile.
+                    let held_by = sid.as_deref().unwrap_or_default();
+                    let released = state
+                        .teams
+                        .boards
+                        .mutate(&team.project, |b| {
+                            Ok::<_, board::BoardError>(b.release(
+                                held_by,
+                                "its session stopped as it started, without Mother Claude's \
+                                 plugin",
+                                now,
+                            ))
+                        })
+                        .unwrap_or_default();
+                    super::delegation::on_changes(state, &team.id, released).await;
+                    continue;
+                }
             }
             if rt.starting || rt.retry_after.is_some_and(|r| r > now) {
                 continue;
@@ -2754,6 +2813,7 @@ mod tests {
             .split(',')
             .any(|t| t == "mcp__plugin_mother-claude_mc"));
         assert!(opts.guard_hooks);
+        assert!(opts.team_tools, "stopped if its plugin does not load");
         // The packet goes over stdin, never argv.
         assert!(!s.contains("Login form"));
         // A read-only role cannot use the write tools; no worktree, no

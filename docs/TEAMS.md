@@ -1050,14 +1050,28 @@ The team's sessions reach the board through Mother Claude's MCP server
 role sessions included, gets it from the plugin loaded inline
 (`--plugin-dir`, added to every Path B launch), so the model sees the tools
 as `mcp__plugin_mother-claude_mc__<tool>`; a foreign session that takes a
-role gets them from the installed plugin. A call is accepted only from the
-lead or a role session of a team (the caller's session id, which the server
-takes from the calling process, and its working folder inside its role's
-folder)
-— or, for a role on another computer, from its session there, relayed with
-the role's binding (*A role on another computer*); anything else gets a
-`denied` result that says why. The read-only tools are
-marked so (`readOnlyHint`), which keeps their calls out of the audit log.
+role gets them from the installed plugin.
+
+A role session has no other way to its board. One whose `system/init`
+lists no plugin named `mother-claude` — Claude Code did not load it: bare
+mode, a policy, a broken copy, what Claude Code said of it in the reason —
+is stopped as it starts, with a notice; what it held goes back to the
+board, its role shows why as its last error, and Mother Claude starts it
+again only half an hour later (`launcher::PLUGIN_RETRY_MS`), or when you
+start the role. A role on another computer waits there the same half hour
+(`409 role_not_started`, that computer's name in the reason). While
+Mother Claude's tools are off a role on this computer waits, saying so,
+and starts once they are on; a session cannot take a role meanwhile (`409
+tools_off`), and a computer whose tools are off refuses a role (`409
+tools_off`).
+
+A call is accepted only from the lead or a role session of a team (the
+caller's session id, which the server takes from the calling process, and
+its working folder inside its role's folder) — or, for a role on another
+computer, from its session there, relayed with the role's binding (*A role
+on another computer*); anything else gets a `denied` result that says why.
+The read-only tools are marked so (`readOnlyHint`), which keeps their calls
+out of the audit log.
 
 | Tool | Who | What |
 |---|---|---|
@@ -1608,7 +1622,8 @@ Every change is audited (`team.*`) and a device's is told to the desktop.
 ## Limits
 
 * The tools reach a session only while Mother Claude's tools are on (the
-  inline plugin is added to owned launches then); a foreign session holding
+  inline plugin is added to owned launches then, and a role on this
+  computer waits for them: *Tools*); a foreign session holding
   a role needs the plugin installed for its account (`/reload-plugins` when
   it started before).
 * The guard reads what a command names; a write through a script, a build
