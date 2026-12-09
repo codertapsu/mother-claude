@@ -408,6 +408,16 @@ pub struct ReviewState {
     /// The review task open for this stage (a role's or a kind's).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub child: Option<u64>,
+    /// Sent back in its role's last round (the template's `maxRounds`) or
+    /// the one after: a new session of the role takes it — never its
+    /// conversation resumed — on a stronger model. Cleared once one does.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub fresh: bool,
+    /// Sent back after the new sessions' rounds too: it waits at this stage
+    /// for the lead's ruling ([`Reviewer::Lead`]), and the lead's verdict
+    /// carries one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub needs_ruling: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -664,6 +674,8 @@ pub struct ReviewRule {
     pub stages: Vec<super::templates::Stage>,
     pub roles: Vec<RoleRef>,
     pub lead: Option<String>,
+    /// The template's `maxRounds` (0: the default).
+    pub max_rounds: u8,
 }
 
 impl ReviewRule {
@@ -673,6 +685,28 @@ impl ReviewRule {
             reviews,
             ..Default::default()
         }
+    }
+
+    /// The rounds of review a task's work gets from its role's
+    /// conversation before a new session takes it.
+    pub fn rounds(&self) -> u8 {
+        match self.max_rounds {
+            0 => super::templates::DEFAULT_MAX_ROUNDS,
+            n => n,
+        }
+    }
+
+    /// Whether a send-back in `round` hands the task to a new session of
+    /// its role: in its role's last round, or the new sessions' rounds
+    /// but the last.
+    fn fresh_after(&self, round: u8) -> bool {
+        round >= self.rounds() && !self.ruling_after(round)
+    }
+
+    /// Whether a send-back in `round` is past the new sessions' rounds as
+    /// well: the lead rules.
+    fn ruling_after(&self, round: u8) -> bool {
+        round >= self.rounds().saturating_add(super::templates::FRESH_ROUNDS)
     }
 
     /// The stages that take `task`, in order: none for a review task, or
@@ -722,8 +756,7 @@ impl ReviewRule {
             reviewer,
             by,
             round,
-            child: None,
-            extra: BTreeMap::new(),
+            ..Default::default()
         }
     }
 }
@@ -1034,10 +1067,20 @@ fn set_wait(task: &mut Task, want: Option<Wait>, now: i64) -> bool {
 const SYSTEM: &str = "Mother Claude";
 
 /// How a history line names a review stage and who reviews there.
+/// How many times, in words: "once", "twice", "3 times".
+pub fn times(n: u8) -> String {
+    match n {
+        1 => "once".into(),
+        2 => "twice".into(),
+        n => format!("{n} times"),
+    }
+}
+
 pub fn stage_line(s: &ReviewState) -> String {
-    match s.round {
-        0 | 1 => format!("{}, by {}", s.stage, s.who()),
-        r => format!("{}, by {} (round {r})", s.stage, s.who()),
+    match (s.needs_ruling, s.round) {
+        (true, r) => format!("{}, a ruling by the lead (round {r})", s.stage),
+        (false, 0 | 1) => format!("{}, by {}", s.stage, s.who()),
+        (false, r) => format!("{}, by {} (round {r})", s.stage, s.who()),
     }
 }
 
@@ -1330,6 +1373,12 @@ impl Task {
         self.review
             .as_ref()
             .filter(|_| self.status == TaskStatus::Review)
+    }
+
+    /// Sent back past its role's rounds and nobody took it since: a new
+    /// session of its role takes it ([`ReviewState::fresh`]).
+    pub fn wants_fresh(&self) -> bool {
+        self.status == TaskStatus::Todo && self.review.as_ref().is_some_and(|r| r.fresh)
     }
 
     /// Whether Mother Claude may hand it to `role`: it is for that role, or
@@ -1671,6 +1720,12 @@ pub enum ChangeKind {
     /// [`ChangeKind::Done`] it is done, with [`ChangeKind::Reopened`] it
     /// went back to its role.
     Reviewed,
+    /// Sent back in its role's last round (or a new session's but the
+    /// last): a new session of the role takes it, on a stronger model.
+    Fresh,
+    /// Sent back after the new sessions' rounds too: it waits for the
+    /// lead's ruling.
+    RulingDue,
     Review,
     Done,
     Failed,
@@ -2314,6 +2369,13 @@ impl Board {
                  (your next commits would land in its diff), only a review."
             )));
         }
+        if task.wants_fresh() {
+            return Err(BoardError::Conflict(format!(
+                "Task {id} was sent back {}: a new session of its role takes it over, on a \
+                 stronger model. Mother Claude starts it.",
+                times(task.review.as_ref().map_or(0, |r| r.round))
+            )));
+        }
         if task.waits() {
             return Err(BoardError::Conflict(format!(
                 "Task {id} is blocked: {}",
@@ -2785,10 +2847,21 @@ impl Board {
             && match (rule.stages_for(task).last(), task.stage()) {
                 (None, _) => false,
                 (Some(last), Some(st)) if st.reviewer == Reviewer::Lead && last.id == st.stage => {
+                    if st.needs_ruling && ruling.is_none() {
+                        return Err(BoardError::Invalid(format!(
+                            "A ruling is due on task {id}: it was sent back {}. Say what you \
+                             decided, why, and what it costs if that is wrong (ruling) with it.",
+                            times(st.round)
+                        )));
+                    }
                     true
                 }
                 (Some(_), Some(st)) => {
                     let how = match st.reviewer {
+                        Reviewer::Lead if st.needs_ruling => format!(
+                            "a ruling is due: give your verdict with one — task_review {{\"id\": \
+                             {id}, \"verdict\": \"approve\" or \"changes\", \"ruling\": {{…}}}}"
+                        ),
                         Reviewer::Lead => format!(
                             "approve it with task_review {{\"id\": {id}, \"verdict\": \"approve\"}}: \
                              it goes on to its next stage"
@@ -2823,6 +2896,13 @@ impl Board {
             );
             task.priority = p;
             kinds.push(ChangeKind::Reprioritised);
+        }
+        // Given to another role, a task sent back past its rounds goes to
+        // that role's session as any task does.
+        if reassigned.is_some() || to_kind.is_some() {
+            if let Some(s) = task.review.as_mut() {
+                s.fresh = false;
+            }
         }
         if let Some(r) = reassigned {
             task.log(now, &by, "role", Some(r.to_string()));
@@ -2999,9 +3079,11 @@ impl Board {
                     if let Some(st) = task.review.as_mut() {
                         if from == TaskStatus::Review || from.ended() {
                             st.child = None;
+                            st.needs_ruling = false;
                         }
                         if from.ended() {
                             st.stage.clear();
+                            st.fresh = false;
                         }
                     }
                     if patch.escalate {
@@ -3347,15 +3429,65 @@ impl Board {
         ]
     }
 
+    /// A session took task `id` after it was sent back past its role's
+    /// rounds ([`ReviewState::fresh`]): `step` when it is a new session of
+    /// the role, the escalation it runs at (one above what the role's
+    /// conversation would run at: kept as the task's own); `None` when the
+    /// role's session is one Mother Claude does not start, which goes on
+    /// with it. `None` back: not such a task, or `session` does not hold
+    /// it.
+    pub fn took_fresh(
+        &mut self,
+        id: u64,
+        session: &str,
+        step: Option<u8>,
+        now: i64,
+    ) -> Option<Change> {
+        let task = self.get_mut(id).ok()?;
+        if !task.status.held() || task.claimed_by.as_deref() != Some(session) {
+            return None;
+        }
+        task.review.as_mut().filter(|s| s.fresh)?.fresh = false;
+        match step {
+            Some(step) => {
+                task.escalations = task.escalations.max(step);
+                let line = format!(
+                    "step {}: a new session of its role took it",
+                    task.escalations
+                );
+                task.log(now, SYSTEM, "escalated", Some(line));
+            }
+            None => task.log(
+                now,
+                SYSTEM,
+                "fresh",
+                Some("its role's session is one Mother Claude does not start: it goes on".into()),
+            ),
+        }
+        task.updated_at = now;
+        Some(Change {
+            task: task.clone(),
+            kinds: Vec::new(),
+            actor: Actor::System,
+            before: task.status,
+            held_by: Some(session.to_string()),
+        })
+    }
+
     /// A verdict on the work of task `id` (the task, or a review task of
     /// it) at the stage it waits at (docs/TEAMS.md "Review stages"): from
     /// the session that holds its open review task, from the lead at the
     /// lead's stage, from the user at the lead's or the user's — and, in a
     /// team without stages, from the lead or the user. Approve: the next
     /// stage that takes it, or done. Changes: back to its role with the
-    /// findings, one round more; done again, it resumes at this stage. Each
-    /// verdict is kept with where its work ended ([`Verdict::head`]). The
-    /// changes: the review task its holder closed, then the task.
+    /// findings, one round more; done again, it resumes at this stage. In
+    /// the role's last round (`rule.rounds()`) and the new sessions' but
+    /// the last, a new session of the role takes it ([`ReviewState::fresh`]);
+    /// after those a reviewer's changes leave it here for the lead's ruling
+    /// ([`ReviewState::needs_ruling`]), and the lead's verdict then — or its
+    /// changes past those rounds — carries a ruling. Each verdict is kept
+    /// with where its work ended ([`Verdict::head`]). The changes: the
+    /// review task its holder closed, then the task.
     pub fn review(
         &mut self,
         id: u64,
@@ -3422,10 +3554,18 @@ impl Board {
             }
             Some(st) if st.reviewer == Reviewer::Lead => {
                 if !lead && !user {
-                    return Err(BoardError::Denied(format!(
-                        "Task {wid} waits for the lead's review at stage {}.",
-                        st.stage
-                    )));
+                    return Err(BoardError::Denied(match st.needs_ruling {
+                        true => format!(
+                            "Task {wid} waits for the lead's ruling at stage {}: it was sent back \
+                             {}.",
+                            st.stage,
+                            times(st.round)
+                        ),
+                        false => format!(
+                            "Task {wid} waits for the lead's review at stage {}.",
+                            st.stage
+                        ),
+                    }));
                 }
             }
             Some(st) => {
@@ -3453,6 +3593,23 @@ impl Board {
             }
             None => None,
         };
+        // Past its role's rounds and the new sessions', the work goes back
+        // only on a ruling: the lead's verdict carries one (yours may).
+        let round = state.as_ref().map_or(0, |s| s.round);
+        let past = state.is_some() && rule.ruling_after(round);
+        let ruling_due = state.as_ref().is_some_and(|s| s.needs_ruling)
+            || past && verdict == VerdictKind::Changes;
+        if lead && ruling_due && ruling.is_none() {
+            return Err(BoardError::Invalid(format!(
+                "A ruling is due on task {wid}: its review is in round {round}, after {} rounds \
+                 with its role's session and {} with new sessions. Give your verdict with a \
+                 ruling — what you decided, why, and what it costs if that is wrong (\"ruling\": \
+                 {{\"decided\": …, \"why\": …, \"costIfWrong\": …}}).",
+                rule.rounds(),
+                super::templates::FRESH_ROUNDS
+            )));
+        }
+        let by_reviewer = closes.is_some();
         // Nothing is refused from here on.
         let by = actor.label();
         let stages = rule.stages_for(&work);
@@ -3518,19 +3675,51 @@ impl Board {
                 task.blocked = None;
                 if let Some(s) = task.review.as_mut() {
                     s.child = None;
+                    s.needs_ruling = false;
                 }
                 task.log(now, &by, "status", Some("review → done".into()));
                 kinds.push(ChangeKind::Done);
+            }
+            (VerdictKind::Changes, _) if past && by_reviewer => {
+                // Its role's session and the new sessions did not get it
+                // through: it waits here for the lead's ruling.
+                if let Some(s) = task.review.as_mut() {
+                    s.reviewer = Reviewer::Lead;
+                    s.by = None;
+                    s.child = None;
+                    s.needs_ruling = true;
+                    let line = stage_line(s);
+                    task.log(now, SYSTEM, "stage", Some(line));
+                }
+                kinds.push(ChangeKind::Review);
+                kinds.push(ChangeKind::RulingDue);
             }
             (VerdictKind::Changes, _) => {
                 task.status = TaskStatus::Todo;
                 task.claimed_by = None;
                 task.ended_at = None;
+                // Sent back in its role's last round (or a new session's
+                // but the last): a new session of the role takes it.
+                let fresh = state.is_some() && rule.fresh_after(round);
                 if let Some(s) = task.review.as_mut() {
                     s.child = None;
+                    s.needs_ruling = false;
+                    s.fresh = fresh;
                 }
                 task.log(now, &by, "status", Some("review → todo".into()));
                 kinds.push(ChangeKind::Reopened);
+                if fresh {
+                    task.log(
+                        now,
+                        SYSTEM,
+                        "fresh",
+                        Some(format!(
+                            "sent back in round {round}: a new session of its role takes it, on \
+                             a stronger model"
+                        )),
+                    );
+                    kinds.push(ChangeKind::Fresh);
+                }
             }
         }
         let want = facts.wanted(task);
@@ -6831,6 +7020,7 @@ mod tests {
                 .collect(),
             roles: crew(),
             lead: Some("lead".into()),
+            ..Default::default()
         }
     }
 
@@ -7471,6 +7661,280 @@ mod tests {
             (d[0].decided.as_str(), d[0].by.as_str()),
             ("Keep the old parser", "lead (lead)")
         );
+    }
+
+    /// One round of task 1's review: Mother Claude opens its review task,
+    /// `reviewer` takes it and sends the work back.
+    fn sent_back(b: &mut Board, rule: &ReviewRule, reviewer: &Actor, at: i64) -> Change {
+        let child = b.open_review(1, rule, at)[0].task.id;
+        b.claim(child, reviewer, &crew(), at).unwrap();
+        b.review(
+            child,
+            changes("important", "Still drops it"),
+            reviewer,
+            rule,
+            at,
+        )
+        .unwrap()
+        .pop()
+        .unwrap()
+    }
+
+    #[test]
+    fn a_task_sent_back_past_its_rounds_goes_to_a_new_session_then_waits_for_a_ruling() {
+        let rule = staged(&[("peer", "implementer"), ("final", "lead")]);
+        assert_eq!(rule.rounds(), 3);
+        let mut b = finished(&rule, "impl-a");
+        let bee = worker("s-impl-b", "impl-b");
+        let finish = |b: &mut Board, session: &str, at: i64| {
+            let w = worker(session, "impl-a");
+            if !b.get(1).unwrap().status.held() {
+                b.claim(1, &w, &crew(), at).unwrap();
+            }
+            b.finish_with(1, report(&[]), Outcome::Done, &rule, &w, at)
+                .unwrap();
+        };
+        // Rounds 1 and 2 go back to its role's conversation.
+        for round in 1..=2u8 {
+            let c = sent_back(&mut b, &rule, &bee, i64::from(round) * 10);
+            assert!(c.is(ChangeKind::Reopened) && !c.is(ChangeKind::Fresh));
+            let st = c.task.review.as_ref().unwrap();
+            assert_eq!((st.round, st.fresh, st.needs_ruling), (round, false, false));
+            assert!(!c.task.wants_fresh());
+            finish(&mut b, "s-impl-a", i64::from(round) * 10 + 5);
+        }
+        // Sent back in its role's last round: a new session takes it.
+        let c = sent_back(&mut b, &rule, &bee, 30);
+        assert!(c.is(ChangeKind::Reviewed) && c.is(ChangeKind::Reopened));
+        assert!(c.is(ChangeKind::Fresh) && !c.is(ChangeKind::Escalated));
+        assert!(c.task.wants_fresh());
+        assert_eq!(c.task.escalations, 0, "kept once a new session runs");
+        assert!(logged(
+            &c.task,
+            "fresh",
+            "sent back in round 3: a new session of its role takes it, on a stronger model"
+        ));
+        let json = serde_json::to_value(&c.task).unwrap();
+        assert_eq!(json["review"]["fresh"], true, "{json}");
+        assert!(json["review"].get("needsRuling").is_none(), "{json}");
+        // Its role's session may not take it back itself.
+        let e = b
+            .claim(1, &worker("s-impl-a", "impl-a"), &crew(), 31)
+            .unwrap_err();
+        assert_eq!(e.code(), "conflict");
+        assert!(e.to_string().contains("sent back 3 times"), "{e}");
+        // Mother Claude hands it to a new session, which keeps the step.
+        b.assign(1, "s-new-1", &crew()[1], 32).unwrap();
+        assert!(b.took_fresh(1, "s-impl-a", Some(2), 32).is_none());
+        let c = b.took_fresh(1, "s-new-1", Some(2), 32).unwrap();
+        assert!(!c.task.review.as_ref().unwrap().fresh);
+        assert_eq!(c.task.escalations, 2);
+        assert!(logged(
+            &c.task,
+            "escalated",
+            "step 2: a new session of its role took it"
+        ));
+        assert!(b.took_fresh(1, "s-new-1", Some(3), 33).is_none(), "once");
+        // Round 4: a new session again; the step never goes down.
+        finish(&mut b, "s-new-1", 35);
+        let c = sent_back(&mut b, &rule, &bee, 40);
+        assert!(c.is(ChangeKind::Fresh));
+        b.assign(1, "s-new-2", &crew()[1], 41).unwrap();
+        let c = b.took_fresh(1, "s-new-2", Some(1), 41).unwrap();
+        assert_eq!(c.task.escalations, 2);
+        // Round 5, after two new sessions: it waits for the lead's ruling.
+        finish(&mut b, "s-new-2", 45);
+        let c = sent_back(&mut b, &rule, &bee, 50);
+        assert!(c.is(ChangeKind::Reviewed) && c.is(ChangeKind::Review));
+        assert!(c.is(ChangeKind::RulingDue) && !c.is(ChangeKind::Reopened));
+        let t = b.get(1).unwrap();
+        assert_eq!(t.status, TaskStatus::Review);
+        let st = t.stage().unwrap();
+        assert_eq!(
+            (
+                st.stage.as_str(),
+                st.reviewer,
+                st.child,
+                st.needs_ruling,
+                st.round
+            ),
+            ("peer", Reviewer::Lead, None, true, 5)
+        );
+        assert_eq!(stage_line(st), "peer, a ruling by the lead (round 5)");
+        assert!(logged(t, "stage", "peer, a ruling by the lead (round 5)"));
+        assert_eq!(t.verdicts.last().unwrap().round, 5);
+        assert!(b.open_review(1, &rule, 51).is_empty(), "no reviewer now");
+        // Nobody but the lead (or the user) gives it, and the lead with a
+        // ruling.
+        let e = b
+            .review(1, verdict("approve"), &bee, &rule, 51)
+            .unwrap_err();
+        assert!(e.to_string().contains("waits for the lead's ruling"), "{e}");
+        let e = b
+            .review(1, verdict("approve"), &lead(), &rule, 51)
+            .unwrap_err();
+        assert_eq!(e.code(), "invalid_arguments");
+        assert!(e.to_string().contains("A ruling is due on task 1"), "{e}");
+        let done = TaskPatch {
+            status: Some(TaskStatus::Done),
+            ..Default::default()
+        };
+        let e = b
+            .update_with(1, done, &lead(), &crew(), &rule, 51)
+            .unwrap_err();
+        assert!(e.to_string().contains("a ruling is due"), "{e}");
+        // The ruling approves: on to the next stage, recorded.
+        let ruled = VerdictDraft {
+            ruling: Some(ruling("Accept it: the last line is never empty")),
+            ..verdict("approve")
+        };
+        let out = b.review(1, ruled, &lead(), &rule, 52).unwrap();
+        let c = out.last().unwrap();
+        assert!(c.is(ChangeKind::Ruled) && c.is(ChangeKind::Review));
+        let st = c.task.stage().unwrap();
+        assert_eq!(
+            (st.stage.as_str(), st.needs_ruling, st.round),
+            ("final", false, 5)
+        );
+        assert_eq!(b.decisions_for(None, Some(1)).len(), 1);
+        b.review(1, verdict("approve"), &lead(), &rule, 53).unwrap();
+        assert_eq!(b.get(1).unwrap().status, TaskStatus::Done);
+    }
+
+    #[test]
+    fn the_rounds_follow_the_template_and_a_ruling_ends_the_loop() {
+        // One round with its role's conversation; the lead reviews.
+        let rule = ReviewRule {
+            max_rounds: 1,
+            ..staged(&[("final", "lead")])
+        };
+        let mut b = finished(&rule, "impl-a");
+        let a = worker("s-impl-a", "impl-a");
+        let c = b
+            .review(1, changes("critical", "Wrong"), &lead(), &rule, 4)
+            .unwrap();
+        assert!(c[0].is(ChangeKind::Fresh), "round 1 was its role's last");
+        // Given to another role, it goes to that role as any task does.
+        let other = TaskPatch {
+            role: Some("impl-b".into()),
+            ..Default::default()
+        };
+        let c = b.update_with(1, other, &lead(), &crew(), &rule, 5).unwrap();
+        assert!(!c.task.wants_fresh());
+        let back = TaskPatch {
+            role: Some("impl-a".into()),
+            ..Default::default()
+        };
+        b.update_with(1, back, &lead(), &crew(), &rule, 5).unwrap();
+        b.claim(1, &a, &crew(), 6).unwrap();
+        b.finish_with(1, report(&[]), Outcome::Done, &rule, &a, 6)
+            .unwrap();
+        let c = b
+            .review(1, changes("critical", "Wrong"), &lead(), &rule, 7)
+            .unwrap();
+        assert!(c[0].is(ChangeKind::Fresh), "round 2: a new session's");
+        b.assign(1, "s-new", &crew()[1], 8).unwrap();
+        b.took_fresh(1, "s-new", Some(1), 8).unwrap();
+        let n = worker("s-new", "impl-a");
+        b.finish_with(1, report(&[]), Outcome::Done, &rule, &n, 9)
+            .unwrap();
+        // Round 3 is past them: at its own stage the lead sends it back only
+        // with a ruling, and then to the session it has.
+        let e = b
+            .review(1, changes("critical", "Wrong"), &lead(), &rule, 10)
+            .unwrap_err();
+        assert!(e.to_string().contains("round 3"), "{e}");
+        let ruled = VerdictDraft {
+            ruling: Some(ruling("Use the streaming parser")),
+            ..changes("critical", "Wrong")
+        };
+        let c = b.review(1, ruled, &lead(), &rule, 10).unwrap();
+        assert!(c[0].is(ChangeKind::Reopened) && c[0].is(ChangeKind::Ruled));
+        assert!(!c[0].is(ChangeKind::Fresh) && !c[0].task.wants_fresh());
+        // An approval needs no ruling; your verdict never needs one.
+        b.claim(1, &n, &crew(), 11).unwrap();
+        b.finish_with(1, report(&[]), Outcome::Done, &rule, &n, 11)
+            .unwrap();
+        let c = b
+            .review(1, changes("critical", "Wrong"), &user(), &rule, 12)
+            .unwrap();
+        assert!(c[0].is(ChangeKind::Reopened) && !c[0].is(ChangeKind::Ruled));
+        b.claim(1, &n, &crew(), 13).unwrap();
+        b.finish_with(1, report(&[]), Outcome::Done, &rule, &n, 13)
+            .unwrap();
+        b.review(1, verdict("approve"), &lead(), &rule, 14).unwrap();
+        assert_eq!(b.get(1).unwrap().status, TaskStatus::Done);
+
+        // A ruling due at the last stage: the lead's done carries it.
+        let rule = ReviewRule {
+            max_rounds: 1,
+            ..staged(&[("check", "checker")])
+        };
+        let checker = worker("s-checker", "checker");
+        let mut b = finished(&rule, "impl-a");
+        for (at, session) in [(10, "s-impl-a"), (20, "s-n1"), (30, "s-n2")] {
+            if at > 10 {
+                b.assign(1, session, &crew()[1], at).unwrap();
+                b.took_fresh(1, session, Some(1), at);
+                b.finish_with(
+                    1,
+                    report(&[]),
+                    Outcome::Done,
+                    &rule,
+                    &worker(session, "impl-a"),
+                    at,
+                )
+                .unwrap();
+            }
+            sent_back(&mut b, &rule, &checker, at + 1);
+        }
+        let st = b.get(1).unwrap().stage().unwrap().clone();
+        assert!(st.needs_ruling && st.reviewer == Reviewer::Lead);
+        let e = b
+            .update_with(
+                1,
+                TaskPatch {
+                    status: Some(TaskStatus::Done),
+                    ..Default::default()
+                },
+                &lead(),
+                &crew(),
+                &rule,
+                40,
+            )
+            .unwrap_err();
+        assert!(e.to_string().contains("A ruling is due on task 1"), "{e}");
+        let c = b
+            .update_with(
+                1,
+                TaskPatch {
+                    status: Some(TaskStatus::Done),
+                    ruling: Some(ruling("Good enough for now")),
+                    ..Default::default()
+                },
+                &lead(),
+                &crew(),
+                &rule,
+                41,
+            )
+            .unwrap();
+        assert!(c.is(ChangeKind::Done) && c.is(ChangeKind::Ruled) && c.is(ChangeKind::Reviewed));
+        // Reopened, it starts over: no ruling due, nothing fresh.
+        let c = b
+            .update_with(
+                1,
+                TaskPatch {
+                    status: Some(TaskStatus::Todo),
+                    ..Default::default()
+                },
+                &lead(),
+                &crew(),
+                &rule,
+                42,
+            )
+            .unwrap();
+        let st = c.task.review.as_ref().unwrap();
+        assert!(!st.needs_ruling && !st.fresh && st.stage.is_empty());
     }
 
     #[test]

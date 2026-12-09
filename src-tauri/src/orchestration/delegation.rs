@@ -465,6 +465,25 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         };
         to_lead = Some(if change.is(ChangeKind::Done) {
             format!("{head} was approved{at} by {who}{said}. It is done: «{summary}».")
+        } else if change.is(ChangeKind::RulingDue) {
+            format!(
+                "{head}: {who} gave {}{said}. Its review is in round {}: its role's session and \
+                 new sessions on a stronger model did not get it through, so it waits for your \
+                 ruling. Give your verdict with one — task_review {{\"id\": {id}, \"verdict\": \
+                 \"approve\" or \"changes\", \"ruling\": {{\"decided\": …, \"why\": …, \
+                 \"costIfWrong\": …}}}} — to accept it as it is or send it back with what to do; \
+                 or cancel it, split it or give it to another role (task_update).",
+                verdict_line(v),
+                v.round,
+                id = t.id
+            )
+        } else if change.is(ChangeKind::Reopened) && change.is(ChangeKind::Fresh) {
+            format!(
+                "{head} was sent back by {who} — {}{said}. That was round {}: Mother Claude hands \
+                 it to a new session of {role}, on a stronger model, with the findings.",
+                verdict_line(v),
+                v.round
+            )
         } else if change.is(ChangeKind::Reopened) {
             format!(
                 "{head} was sent back by {who} — {}{said}. Mother Claude hands it back to {role} \
@@ -635,7 +654,10 @@ fn your_review(id: u64, st: &ReviewState) -> String {
 /// or the user reviews; a verdict that sends the work back), which asks
 /// nothing of the lead and so never starts it.
 pub fn lead_may_sleep(change: &Change) -> bool {
-    if change.is(ChangeKind::Done) || change.is(ChangeKind::Ruled) {
+    if change.is(ChangeKind::Done)
+        || change.is(ChangeKind::Ruled)
+        || change.is(ChangeKind::RulingDue)
+    {
         return false;
     }
     let sent_back = change.is(ChangeKind::Reviewed) && change.is(ChangeKind::Reopened);
@@ -2607,6 +2629,115 @@ mod tests {
     }
 
     #[test]
+    fn the_lead_hears_of_a_new_session_and_of_a_ruling_due_and_each_send_back_is_a_failed_gate() {
+        use crate::orchestration::board::{FindingDraft, ReviewRule, VerdictDraft};
+        let t = team();
+        let rule = ReviewRule {
+            reviews: true,
+            stages: vec![crate::orchestration::templates::Stage {
+                id: "check".into(),
+                by: "scout".into(),
+                ..Default::default()
+            }],
+            roles: roles(),
+            lead: Some("lead".into()),
+            max_rounds: 1,
+        };
+        let scout = Actor::Session {
+            session: "s-scout".into(),
+            role: "scout".into(),
+            lead: false,
+        };
+        let changes = || VerdictDraft {
+            verdict: "changes".into(),
+            summary: "No retry".into(),
+            findings: vec![FindingDraft {
+                severity: "important".into(),
+                text: "The retry is missing".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut b = Board::new("/w/app");
+        b.create(
+            TaskDraft {
+                title: "Login".into(),
+                role: Some("frontend".into()),
+                ..Default::default()
+            },
+            &lead(),
+            &roles(),
+            1,
+        )
+        .unwrap();
+        let mut back = Vec::new();
+        for (round, session) in [(1, "s-fe"), (2, "s-fe-2"), (3, "s-fe-3")] {
+            let at = round * 10;
+            b.assign(1, session, &role_ref("frontend"), at).unwrap();
+            if round > 1 {
+                // A new session took it: nothing to tell, no round ended.
+                let c = b.took_fresh(1, session, Some(1), at).unwrap();
+                assert_eq!(notices(&c), (None, None));
+                assert!(outcome_of(&t, &c, at).is_none());
+            }
+            let w = Actor::Session {
+                session: session.into(),
+                role: "frontend".into(),
+                lead: false,
+            };
+            let report = TaskReport {
+                summary: "Form done".into(),
+                ..Default::default()
+            };
+            b.finish_with(1, report, Outcome::Done, &rule, &w, at)
+                .unwrap();
+            let child = b.open_review(1, &rule, at)[0].task.id;
+            b.claim(child, &scout, &roles(), at).unwrap();
+            back.push(
+                b.review(child, changes(), &scout, &rule, at)
+                    .unwrap()
+                    .pop()
+                    .unwrap(),
+            );
+        }
+        // Sent back in its role's last round: told while the lead runs.
+        assert_eq!(
+            notices(&back[0]).0.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend) was sent back by scout — changes at \
+                 stage check (1 finding, 1 important): «No retry». That was round 1: Mother \
+                 Claude hands it to a new session of frontend, on a stronger model, with the \
+                 findings."
+            )
+        );
+        assert!(lead_may_sleep(&back[0]) && lead_may_sleep(&back[1]));
+        // Every send-back is a failed gate for the ladder, in its round.
+        for (i, c) in back.iter().take(2).enumerate() {
+            let o = outcome_of(&t, c, 0).unwrap();
+            assert_eq!(
+                (o.result, o.gate_passed, o.review_round),
+                (TaskResult::Failed, Some(false), Some(i as u8 + 1))
+            );
+        }
+        // After the new sessions' rounds: the lead rules, and is started for
+        // it; the round ends with the ruling's verdict.
+        assert_eq!(
+            notices(&back[2]).0.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend): scout gave changes at stage check (1 \
+                 finding, 1 important): «No retry». Its review is in round 3: its role's session \
+                 and new sessions on a stronger model did not get it through, so it waits for \
+                 your ruling. Give your verdict with one — task_review {\"id\": 1, \"verdict\": \
+                 \"approve\" or \"changes\", \"ruling\": {\"decided\": …, \"why\": …, \
+                 \"costIfWrong\": …}} — to accept it as it is or send it back with what to do; \
+                 or cancel it, split it or give it to another role (task_update)."
+            )
+        );
+        assert!(!lead_may_sleep(&back[2]));
+        assert!(outcome_of(&t, &back[2], 30).is_none());
+    }
+
+    #[test]
     fn the_lead_hears_of_review_stages_where_it_acts_and_outcomes_keep_the_round() {
         use crate::orchestration::board::{FindingDraft, ReviewRule, VerdictDraft};
         let t = team();
@@ -2620,6 +2751,7 @@ mod tests {
             stages: vec![stage("check", "scout"), stage("final", "lead")],
             roles: roles(),
             lead: Some("lead".into()),
+            ..Default::default()
         };
         let scout = Actor::Session {
             session: "s-scout".into(),

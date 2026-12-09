@@ -412,13 +412,16 @@ pub async fn start(
     let held = task.is_some_and(|t| {
         t.status.held() && t.claimed_by.is_some() && t.claimed_by == slot.session_id
     });
+    // Sent back past its role's rounds: a new session of the role takes it
+    // there, never its conversation resumed.
+    let fresh = task.is_some_and(Task::wants_fresh);
     let acting = acting(state, team);
     let mut there = There::default();
     for _ in 0..2 {
         let resume = slot
             .session_id
             .clone()
-            .filter(|_| secret.is_none())
+            .filter(|_| secret.is_none() && !fresh)
             .filter(|id| owned::is_uuid(id));
         let mut ask = json!({
             "binding": binding,
@@ -517,7 +520,7 @@ pub async fn start(
     let resume = slot
         .session_id
         .clone()
-        .filter(|_| there.resumable && secret.is_none());
+        .filter(|_| there.resumable && secret.is_none() && !fresh);
     let session = resume
         .clone()
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
@@ -706,6 +709,9 @@ pub async fn start(
             &session,
         );
         crate::orchestration::delegation::on_change(state, &team.id, c).await;
+    }
+    if let Some(t) = task.filter(|_| fresh) {
+        launcher::fresh_started(state, team, t, &session).await;
     }
     audit(
         state,

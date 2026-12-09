@@ -198,17 +198,19 @@ prompt's: at a role's or a kind's stage Mother Claude opens a review task
 the role that did the work (`board::may_take`; a stage that would be is
 the lead's); the verdict is `task_review` (the user's `POST
 /api/teams/{id}/tasks/{task}/review`), a send-back returns the task to its
-role with the findings and resumes it at that stage, a role whose task is
-in review takes only reviews, and with stages the lead accepts only at its
-own last stage. **Who approves a goal's plan**
-(`Template.approvals`: the lead, or the user) is the team's own setting
-and a state on the board (`Goal.asked_at`), never an approval card. A task
-waits for its goal's plan and for the tasks it depends on (`Task.wait`,
-`dependsOn`; `Board::settle` keeps it in line and nobody clears it by
-hand), and a worker's `task_create` is a proposal that waits until the lead
-or the user accepts it (unblocks it); each wait is written as `blocked`
-too, which an older build honours: never a new task status. **Roles
-write to each other through Mother Claude**
+role with the findings and resumes it at that stage — after the template's
+rounds (`Review.max_rounds`) in a new session of the role, never its
+conversation resumed (`ReviewState::fresh`), then only on the lead's ruling
+(`needs_ruling`) — a role whose task is in review takes only reviews, and
+with stages the lead accepts only at its own last stage. **Who approves
+a goal's plan** (`Template.approvals`: the lead, or the user) is the
+team's own setting and a state on the board (`Goal.asked_at`), never an
+approval card. A task waits for its goal's plan and for the tasks it
+depends on (`Task.wait`, `dependsOn`; `Board::settle` keeps it in line and
+nobody clears it by hand), and a worker's `task_create` is a proposal that
+waits until the lead or the user accepts it (unblocks it); each wait is
+written as `blocked` too, which an older build honours: never a new task
+status. **Roles write to each other through Mother Claude**
 (`team_send`, `delegation::message`; the user through `POST
 /api/teams/{id}/messages`): a message goes into the team's thread
 (`orchestration::thread`: `<app data dir>/threads/<team id>.json`, 0600,

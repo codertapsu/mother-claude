@@ -327,6 +327,7 @@ impl Team {
             stages: self.template.stages().to_vec(),
             roles: self.roster(),
             lead: self.lead().map(|l| l.id.clone()),
+            max_rounds: self.template.max_rounds(),
         }
     }
 

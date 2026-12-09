@@ -58,6 +58,14 @@ pub const STAGE_FOCUS_MAX: usize = 500;
 pub const BY_LEAD: &str = "lead";
 /// A stage the user reviews (`by`).
 pub const BY_USER: &str = "user";
+/// The rounds of review a task's work gets from its role's conversation
+/// when the template does not say (`review.maxRounds`).
+pub const DEFAULT_MAX_ROUNDS: u8 = 3;
+/// The most rounds `review.maxRounds` may give.
+pub const ROUNDS_MAX: u8 = 9;
+/// The rounds a new session of the role gets after them, before the lead
+/// rules (docs/TEAMS.md "Review stages").
+pub const FRESH_ROUNDS: u8 = 2;
 
 /// The task classes the router knows (`router::TaskClass`, camelCase).
 pub const TASK_CLASSES: [&str; 11] = [
@@ -329,6 +337,13 @@ pub struct Review {
     /// In order: a task goes on to the next once the one before approves
     /// it.
     pub stages: Vec<Stage>,
+    /// The rounds of review a task's work gets from its role's
+    /// conversation (default [`DEFAULT_MAX_ROUNDS`], at most
+    /// [`ROUNDS_MAX`]): sent back in the last of them, a new session of the
+    /// role takes it on a stronger model, for [`FRESH_ROUNDS`] rounds; sent
+    /// back after those, it waits for the lead's ruling.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_rounds: Option<u8>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -394,6 +409,16 @@ impl Template {
     /// Its review stages, in order (none: the lead reviews).
     pub fn stages(&self) -> &[Stage] {
         self.review.as_ref().map_or(&[], |r| r.stages.as_slice())
+    }
+
+    /// The rounds of review a task's work gets from its role's
+    /// conversation before a new session takes it ([`Review::max_rounds`]).
+    pub fn max_rounds(&self) -> u8 {
+        self.review
+            .as_ref()
+            .and_then(|r| r.max_rounds)
+            .filter(|n| (1..=ROUNDS_MAX).contains(n))
+            .unwrap_or(DEFAULT_MAX_ROUNDS)
     }
 
     /// The user approves a goal's plan before its tasks start (else the
@@ -817,6 +842,17 @@ fn validate_stages(t: &Template, r: &mut Report) {
     let stages = t.stages();
     if stages.len() > MAX_STAGES {
         r.error("review.stages", format!("At most {MAX_STAGES} stages."));
+    }
+    match t.review.as_ref().and_then(|v| v.max_rounds) {
+        Some(n) if !(1..=ROUNDS_MAX).contains(&n) => r.error(
+            "review.maxRounds",
+            format!("From 1 to {ROUNDS_MAX} rounds."),
+        ),
+        Some(_) if stages.is_empty() => r.warn(
+            "review.maxRounds",
+            "It counts the rounds of review stages: without stages it is ignored.",
+        ),
+        _ => {}
     }
     let kinds: Vec<&str> = t.roles.iter().filter_map(RoleDef::kind_name).collect();
     // A word a stage gives the lead or the user that also names one of the
@@ -1669,6 +1705,7 @@ mod tests {
         // Without stages nothing is written, and the lead reviews.
         let t = parse(&base.to_string()).unwrap();
         assert!(t.stages().is_empty());
+        assert_eq!(t.max_rounds(), DEFAULT_MAX_ROUNDS);
         assert!(serde_json::to_value(&t).unwrap().get("review").is_none());
         let mut staged = base.clone();
         staged["review"] = json!({
@@ -1679,17 +1716,20 @@ mod tests {
                 {"id": "final", "by": "lead"},
                 {"id": "you", "by": "user"}
             ],
+            "maxRounds": 4,
             "future": 1
         });
         let t = parse(&staged.to_string()).unwrap();
         assert!(validate(&t).ok(), "{:?}", validate(&t));
         assert_eq!(t.stages().len(), 4);
+        assert_eq!(t.max_rounds(), 4);
         assert!(t.stages()[0].covers(Some("fix")));
         assert!(!t.stages()[0].covers(Some("test")) && !t.stages()[0].covers(None));
         assert!(t.stages()[1].covers(None), "no classes: every class");
         // Written as it is read, what a newer version added kept.
         let back = serde_json::to_value(&t).unwrap();
         assert_eq!(back["review"]["future"], 1);
+        assert_eq!(back["review"]["maxRounds"], 4);
         assert_eq!(
             back["review"]["stages"][2],
             json!({"id": "final", "by": "lead"})
@@ -1705,12 +1745,14 @@ mod tests {
                 {"id": "peer", "by": "user", "classes": ["review", "dance"]},
                 {"id": "four", "by": "lead"},
                 {"id": "five", "by": "lead"}
-            ]
+            ],
+            "maxRounds": 0
         });
         let r = validate(&parse(&bad.to_string()).unwrap());
         let errors: Vec<&str> = r.errors.iter().map(|i| i.path.as_str()).collect();
         for want in [
             "review.stages",
+            "review.maxRounds",
             "review.stages[0].id",
             "review.stages[0].by",
             "review.stages[0].focus",
@@ -1732,6 +1774,20 @@ mod tests {
         let warned: Vec<&str> = r.warnings.iter().map(|i| i.path.as_str()).collect();
         assert!(warned.contains(&"review.stages[2].classes[0]"));
         assert!(warned.contains(&"review.stages[2].classes[1]"));
+        // Rounds past the most, and rounds with no stage to count them.
+        let mut many = staged.clone();
+        many["review"]["maxRounds"] = json!(10);
+        let t = parse(&many.to_string()).unwrap();
+        assert!(validate(&t)
+            .errors
+            .iter()
+            .any(|i| i.path == "review.maxRounds"));
+        assert_eq!(t.max_rounds(), DEFAULT_MAX_ROUNDS, "never past the most");
+        let mut bare = base.clone();
+        bare["review"] = json!({ "maxRounds": 2 });
+        let r = validate(&parse(&bare.to_string()).unwrap());
+        assert!(r.ok(), "{r:?}");
+        assert!(r.warnings.iter().any(|i| i.path == "review.maxRounds"));
         // The lead's own id names the lead; a kind named "lead" would not.
         let mut lead_kind = base;
         lead_kind["roles"][1]["kind"] = json!("lead");

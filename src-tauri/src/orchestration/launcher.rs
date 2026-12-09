@@ -143,13 +143,24 @@ pub fn packet(task: &Task, board: &Board) -> String {
     if let Some(note) = task.progress.last() {
         out.push_str(&format!("\nLast note ({}): {}\n", note.by, note.text));
     }
-    // Sent back from its review: what to fix.
+    // Sent back from its review: what to fix — and, past its role's
+    // rounds, that this session takes it over.
     if let Some(v) = task
         .verdicts
         .last()
         .filter(|v| v.verdict == VerdictKind::Changes && !task.status.ended())
     {
         out.push_str(&sent_back(v));
+    }
+    if let Some(r) = task.review.as_ref().filter(|r| r.fresh) {
+        out.push_str(&format!(
+            "\nYou take this task over: your role's work on it was sent back from review {}, so \
+             it goes on in a new session — this one, on a stronger model — and you own it now. \
+             What was done is in your checkout (task_diff {{\"id\": {}}} shows all of it; \
+             task_get has every verdict): keep what is right, redo what is not.\n",
+            board::times(r.round),
+            task.id
+        ));
     }
     out.push_str(&format!(
         "\nThis packet is the approved plan for this task. Priority P{}{}. It is claimed for \
@@ -570,16 +581,7 @@ pub fn choose(
             .as_deref()
             .map(|m| ModelChoice::new(m, role.effort.as_deref())),
         user_override: task.and_then(|t| t.model_override.clone()),
-        // Its own escalations or the steps its failed gates earned,
-        // whichever is higher.
-        escalation: task
-            .map(|t| {
-                t.escalations.max(router::escalation_for(
-                    state,
-                    &super::delegation::outcome_id(&team.project, t.id),
-                ))
-            })
-            .unwrap_or(0),
+        escalation: task.map(|t| escalation_of(state, team, t)).unwrap_or(0),
         priority: task
             .map(|t| t.priority)
             .unwrap_or(if role.lead { 0 } else { 2 }),
@@ -602,6 +604,35 @@ pub fn choose(
         d.choice.effort = None;
     }
     d
+}
+
+/// The escalation a task's next round runs at: its own or the steps its
+/// failed gates earned, whichever is higher — one step more for a new
+/// session of its role after repeated send-backs ([`Task::wants_fresh`]),
+/// so that session runs on a stronger model than the role's conversation
+/// would.
+fn escalation_of(state: &AppState, team: &Team, task: &Task) -> u8 {
+    let earned = task.escalations.max(router::escalation_for(
+        state,
+        &super::delegation::outcome_id(&team.project, task.id),
+    ));
+    match task.wants_fresh() {
+        true => earned.saturating_add(1).min(super::outcomes::LEVEL_MAX),
+        false => earned,
+    }
+}
+
+/// A new session of a role took `task` after it was sent back past the
+/// role's rounds: the board keeps the escalation it runs at as the task's
+/// own, and nothing waits for a new session any more.
+pub(crate) async fn fresh_started(state: &AppState, team: &Team, task: &Task, session: &str) {
+    let step = escalation_of(state, team, task);
+    let changed = state.teams.boards.mutate(&team.project, |b| {
+        Ok::<_, super::board::BoardError>(b.took_fresh(task.id, session, Some(step), now_ms()))
+    });
+    if let Ok(Some(c)) = changed {
+        super::delegation::on_change(state, &team.id, c).await;
+    }
 }
 
 /// What a role session is launched with, whichever computer runs it: the
@@ -1058,8 +1089,12 @@ pub(super) async fn launch(
         .filter(|_| !slot.foreign)
         .filter(|id| owned::is_uuid(id));
     let same_account = slot.account.as_deref().unwrap_or(&team.account) == account;
+    // Sent back past its role's rounds: a new session of the role takes it
+    // (docs/TEAMS.md "Review stages"), in the same folder or worktree.
+    let fresh = !taken && task.is_some_and(Task::wants_fresh);
     let resumable = match &previous {
         Some(_) if taken => true,
+        Some(_) if fresh => false,
         Some(id) => same_account && state.transcript_path(id).await.is_some_and(|p| p.is_file()),
         None => false,
     };
@@ -1199,6 +1234,9 @@ pub(super) async fn launch(
             });
             if let Some(change) = assigned {
                 super::delegation::on_change(state, &team.id, change).await;
+            }
+            if let Some(t) = task.filter(|_| fresh) {
+                fresh_started(state, team, t, &new_id).await;
             }
             ws::publish_notice(
                 state,
@@ -1573,6 +1611,11 @@ async fn dispatch(state: &AppState, team: &Team, role: &RoleDef, session: &str, 
                 c.task = t;
             }
         }
+        // Sent back past its rounds to a role whose session Mother Claude
+        // does not start (the loop stops any other first): it goes on.
+        if let Some(f) = b.took_fresh(tid, &sid, None, now) {
+            c.task = f.task;
+        }
         let text = packet(&c.task, b);
         Ok::<_, super::board::BoardError>((c, text))
     }) else {
@@ -1858,7 +1901,36 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
         if !role.lead && held.is_none() {
             if let (Some(t), Some(s)) = (next.as_ref(), sid.as_deref()) {
                 handed.insert(t.id);
-                dispatch(state, team, role, s, t).await;
+                if t.wants_fresh() && !slot.foreign {
+                    // Sent back past its role's rounds: a new session takes
+                    // it, so this one stops (the next pass starts that one,
+                    // once it is down).
+                    if slot.stopped_at.is_none() {
+                        stop_role(
+                            state,
+                            &team.id,
+                            &role.id,
+                            "a new session of the role takes its task",
+                        )
+                        .await;
+                        ws::publish_notice(
+                            state,
+                            NoticeLevel::Info,
+                            format!(
+                                "Task {} of {} was sent back {}: a new session of the {} role \
+                                 takes it, on a stronger model",
+                                t.id,
+                                team.label,
+                                board::times(t.review.as_ref().map_or(0, |r| r.round)),
+                                role.title
+                            ),
+                            Some(s),
+                        );
+                        running.retain(|w| w.session_id != s);
+                    }
+                } else {
+                    dispatch(state, team, role, s, t).await;
+                }
                 changed = true;
                 continue;
             }
@@ -2717,6 +2789,7 @@ mod tests {
             }],
             roles: roles.clone(),
             lead: Some("lead".into()),
+            ..Default::default()
         };
         let mut b = Board::new(&t.project);
         b.create(
@@ -2808,6 +2881,24 @@ mod tests {
             ),
             "{p}"
         );
+        // Sent back past its role's rounds, a new session hears that it
+        // takes the task over.
+        let mut over = b.get(1).unwrap().clone();
+        if let Some(r) = over.review.as_mut() {
+            (r.fresh, r.round) = (true, 3);
+        }
+        let p = packet(&over, &b);
+        assert!(
+            p.contains(
+                "its review goes on from that stage.\n\nYou take this task over: your role's \
+                 work on it was sent back from review 3 times, so it goes on in a new session — \
+                 this one, on a stronger model — and you own it now. What was done is in your \
+                 checkout (task_diff {\"id\": 1} shows all of it; task_get has every verdict): \
+                 keep what is right, redo what is not.\n\nThis packet is the approved plan"
+            ),
+            "{p}"
+        );
+        assert!(!packet(b.get(1).unwrap(), &b).contains("You take this task over"));
         // The next review reads what was said before.
         b.assign(1, "s-be", &be, 7).unwrap();
         b.finish_with(1, report(), Outcome::Done, &rule, &backend, 8)

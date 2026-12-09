@@ -91,8 +91,9 @@ waits for the lead; default on). `approvals`: who approves a goal's plan
 before its tasks start (`plan`: `lead`, the default, or `user`; *Goals*).
 `idleStopMinutes`: 0 never stops an idle role. `review`: the stages a
 worker's finished task goes through before it is accepted (`stages`: `id`,
-`by` — a role, a kind, `lead` or `user` —, `focus`, `classes`; *Review
-stages*).
+`by` — a role, a kind, `lead` or `user` —, `focus`, `classes`) and the
+rounds its role's conversation gets before a new session takes the task
+(`maxRounds`, 3 by default; *Review stages*).
 
 `flow` says how work usually moves on between the roles: each step names
 two different roles (`from`, `to`; the lead too) and, at most 200
@@ -119,7 +120,8 @@ one checkout at once, neither with a worktree of its own), review stages
 (at most four; ids, each once; `by` naming a role, a kind, `lead` or
 `user`, and an error when a role or a kind is called `lead` or `user`;
 `focus` at most 500 characters; a warning for the class `review`, which is
-never reviewed itself, and for a class that is none). A `machine` no
+never reviewed itself, and for a class that is none; `maxRounds` from 1 to
+9, a warning when there is no stage to count). A `machine` no
 paired computer matches is a warning on the template and a refusal when a
 team starts with it (`422 machine_unknown`).
 
@@ -796,6 +798,23 @@ board enforces them (`orchestration::board`), never a prompt:
   recorded as a failed gate), and its next packet carries the findings;
   done again, it resumes at the stage that sent it back, its `round` one
   higher. Reopened once it was done, it goes through every stage again.
+* **A bounded loop.** The work gets `maxRounds` rounds (three when the
+  template does not say) from its role's conversation. Sent back in the
+  last of them, or in the round after, it goes to **a new session of its
+  role** (`fresh`): the role's session stops once it is between turns, and
+  the next one starts without `--resume`, in the same folder or worktree —
+  it finds the work as it was left — one step higher on the router's
+  ladder than the role's conversation would run (the task keeps that step
+  as its own escalations), its packet saying that it takes the task over.
+  Nobody claims such a task back by hand meanwhile; given to another role,
+  it goes to that role as any task does, and a role whose session Mother
+  Claude does not start goes on with it. Sent back after those two rounds,
+  it stays at its stage for **the lead's ruling** (`needsRuling`: the
+  reviewer's changes are kept as its verdict): the lead gives its verdict
+  with a ruling (*Rulings*) — accept the work as it is, or send it back
+  with what to do, to the session it has — or cancels it, splits it or
+  gives it to another role. A verdict of changes from the lead past those
+  rounds carries a ruling too; yours may.
 * **With stages the lead accepts only at its own last stage**: its `done`
   is its approval there (recorded as a verdict) and refused elsewhere, as
   is its `done` on a task a worker still holds. You may accept a task at
@@ -808,9 +827,10 @@ board enforces them (`orchestration::board`), never a prompt:
   it (sent back, accepted, cancelled) is cancelled, and its holder told.
 
 The lead hears of a review where it acts: a task at its own stage (with
-what to read and how to answer), a task approved and done, what you rule.
-A task at a role's, a kind's or your stage, and a send-back, reach it only
-while it runs: they never start it. A review task's own start and end are
+what to read and how to answer), a ruling due, a task approved and done,
+what you rule. A task at a role's, a kind's or your stage, and a
+send-back — one to a new session too — reach it only while it runs: they
+never start it. A review task's own start and end are
 no news. The phone hears of a task waiting at your stage or the lead's,
 and of every task done. Each round's end goes to the scheduler with its
 `reviewRound` (*How delegation works*).
@@ -839,7 +859,7 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 | `task_update` | the holder (notes, `in_progress`, blocked with what it needs, give back); the lead (also priority, role or kind, packet, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, record a ruling, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
 | `task_done` | the holder (or the lead) | summary, branch, changed files, evidence; outcome `doneWithConcerns` with concerns, or `failed`; a worker commits what it changed in its own worktree first (*A task's diff*) |
 | `task_diff` | everyone, read-only | what a task's work changed, or a goal's as a whole: every file, then patches within a byte budget (*A task's diff*); `from: "lastReview"`, what changed since its last verdict |
-| `task_review` | a review task's holder; the lead at its own stage, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's) (*Review stages*) |
+| `task_review` | a review task's holder; the lead at its own stage, when a ruling is due, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's; required when one is due) (*Review stages*) |
 | `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals |
 | `team_goal` | lead | set a goal, read one with its tasks and rulings, or change one: active (approving its plan, or asking you to), done with a report, cancelled, a ruling (*Goals*, *Rulings*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
@@ -860,8 +880,9 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
   they have a question.
 * **Mother Claude tells the sessions what changed on the board**, in short
   messages that start with `[Mother Claude · board]`: the lead hears about a
-  task ready for review (with its concerns) or at its own review stage
-  (the other stages only while it runs: *Review stages*), done, failed,
+  task ready for review (with its concerns), at its own review stage or
+  waiting for its ruling (the other stages only while it runs: *Review
+  stages*), done, failed,
   blocked or in need of something, a worker's proposal, and the user's own changes to
   tasks and goals, answers to what a task needs and rulings; a worker
   hears when its task is cancelled, given to another role, unblocked,

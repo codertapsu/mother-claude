@@ -720,6 +720,12 @@ async fn task_review(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     super::delegation::on_changes(state, &m.team.id, settled).await;
     let next = match (task.status, task.stage()) {
         (TaskStatus::Done, _) => format!("Task {} is done.", task.id),
+        (TaskStatus::Todo, _) if task.wants_fresh() => format!(
+            "Task {} was sent back {}: a new session of its role takes it over, on a stronger \
+             model, with your findings; its review resumes at this stage when it is done again.",
+            task.id,
+            super::board::times(task.review.as_ref().map_or(0, |r| r.round))
+        ),
         (TaskStatus::Todo, _) if task.review.is_some() => format!(
             "Task {} goes back to its role with your findings; its review resumes at this stage \
              when it is done again.",
@@ -728,6 +734,11 @@ async fn task_review(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         (TaskStatus::Todo, _) => {
             format!("Task {} goes back to its role with your findings.", task.id)
         }
+        (_, Some(st)) if st.needs_ruling => format!(
+            "Task {} waits for the lead's ruling: its role's session and new sessions on a \
+             stronger model did not get it through review in {} rounds.",
+            task.id, st.round
+        ),
         (_, Some(st)) => format!(
             "Task {} goes on to stage {}, by {}.",
             task.id,
@@ -1554,7 +1565,10 @@ pub fn definitions() -> Vec<ToolDef> {
                 (critical: wrong or unsafe, must be fixed; important: to fix before it is \
                 accepted; minor: worth knowing), the file and line when there is one, and what \
                 is wrong. cannotVerify: what you could not check, and why. A role never reviews \
-                its own work."
+                its own work. A task sent back in its role's last round (the team's maxRounds, \
+                three by default) goes to a new session of its role on a stronger model for two \
+                rounds more; sent back after those, it waits for the lead's ruling, and the \
+                lead's verdict then carries one."
                 .into(),
             input_schema: json!({
                 "type": "object",

@@ -5986,3 +5986,259 @@ async fn a_finished_task_goes_through_review_stages_never_to_the_role_that_did_i
         );
     }
 }
+
+/// A round of task 1's review on `project`'s board: `holder` finishes it,
+/// the session handed review task `review` sends the work back. What
+/// `task_review` answered.
+async fn sent_back_by_peer(f: &Fixture, project: &str, holder: &str, review: u64) -> Value {
+    json_of(
+        &f.tool(
+            Some(holder),
+            "task_done",
+            json!({ "id": 1, "summary": "Done again." }),
+        )
+        .await,
+    );
+    let held = || {
+        f.st.teams.boards.read(project, |b| {
+            b.get(review).and_then(|t| t.claimed_by.clone())
+        })
+    };
+    tick_until(&f.st, "the review task", || held().is_some()).await;
+    let peer = held().unwrap();
+    json_of(
+        &f.tool(
+            Some(&peer),
+            "task_review",
+            json!({
+                "id": review,
+                "verdict": "changes",
+                "summary": "Not yet",
+                "findings": [{ "severity": "important", "text": "No rate limit" }],
+            }),
+        )
+        .await,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_sent_back_past_its_rounds_goes_to_a_new_session_then_waits_for_a_ruling() {
+    let f = boot().await;
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "strict",
+                "name": "Strict",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "impl-a", "title": "Implementer A", "kind": "implementer",
+                     "worktree": true, "model": "sonnet"},
+                    {"id": "impl-b", "title": "Implementer B", "kind": "implementer",
+                     "worktree": true, "model": "sonnet"}
+                ],
+                "review": { "stages": [{"id": "peer", "by": "implementer"}], "maxRounds": 1 }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    assert_eq!(t["review"]["maxRounds"], 1, "{t}");
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({ "project": f.project(), "template": "strict" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let task = |id: u64| f.st.teams.boards.read(&project, |b| b.get(id).cloned());
+    let session_of = |role: &str| f.role_session(&team_id, role);
+    launcher::tick(&f.st).await;
+    let lead = session_of("lead").expect("the lead started");
+    wait_for("the lead's launch", || !f.argv_of(&lead).is_empty()).await;
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "Login API", "goal": "POST /login.", "role": "impl-a" }),
+        )
+        .await,
+    );
+    launcher::tick(&f.st).await;
+    let a1 = session_of("impl-a").expect("impl-a started");
+    wait_for("impl-a's packet", || {
+        f.messages(&a1)
+            .iter()
+            .any(|m| m.starts_with("[Mother Claude · assignment] Task 1:"))
+    })
+    .await;
+    // Its conversation is on disk: only the send-backs keep it from being
+    // resumed.
+    let transcript = f.st.home.transcript_path(&f.project(), &a1);
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, "").unwrap();
+
+    // Round 1 is its role's last (maxRounds 1): a new session takes it.
+    let sent = sent_back_by_peer(&f, &project, &a1, 2).await;
+    assert_eq!(sent["task"]["status"], "todo", "{sent}");
+    assert_eq!(sent["task"]["review"]["fresh"], true, "{sent}");
+    assert!(
+        sent["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Task 1 was sent back once: a new session of its role takes it over"),
+        "{sent}"
+    );
+    tick_until(&f.st, "a new session for impl-a", || {
+        session_of("impl-a").is_some_and(|s| s != a1)
+    })
+    .await;
+    let a2 = session_of("impl-a").unwrap();
+    wait_for("the first session stopped", || !f.st.control.controls(&a1)).await;
+    wait_for("the new session's launch", || !f.argv_of(&a2).is_empty()).await;
+    let argv = f.argv_of(&a2);
+    assert!(!argv.iter().any(|x| x == "--resume"), "{argv:?}");
+    assert_eq!(
+        flag(&argv, "--session-id").as_deref(),
+        Some(a2.as_str()),
+        "{argv:?}"
+    );
+    // One step up the ladder from the role's Sonnet.
+    assert_eq!(flag(&f.argv_of(&a1), "--effort"), None);
+    assert_eq!(
+        (
+            flag(&argv, "--model").as_deref(),
+            flag(&argv, "--effort").as_deref()
+        ),
+        (Some("sonnet"), Some("high")),
+        "{argv:?}"
+    );
+    wait_for("the take-over packet", || {
+        f.messages(&a2).iter().any(|m| {
+            m.starts_with("[Mother Claude · assignment] Task 1:")
+                && m.contains("1. [important] No rate limit\n")
+                && m.contains(
+                    "You take this task over: your role's work on it was sent back from review \
+                     once, so it goes on in a new session",
+                )
+        })
+    })
+    .await;
+    let t1 = task(1).unwrap();
+    assert_eq!(t1.claimed_by.as_deref(), Some(a2.as_str()));
+    assert!(!t1.review.as_ref().unwrap().fresh);
+    assert_eq!(t1.escalations, 1);
+
+    // Round 2, the new session's: another new one, a step higher again.
+    let sent = sent_back_by_peer(&f, &project, &a2, 3).await;
+    assert_eq!(sent["task"]["review"]["fresh"], true, "{sent}");
+    tick_until(&f.st, "a third session for impl-a", || {
+        session_of("impl-a").is_some_and(|s| s != a2)
+    })
+    .await;
+    let a3 = session_of("impl-a").unwrap();
+    wait_for("the third session's launch", || !f.argv_of(&a3).is_empty()).await;
+    let argv = f.argv_of(&a3);
+    assert!(!argv.iter().any(|x| x == "--resume"), "{argv:?}");
+    assert_eq!(
+        (
+            flag(&argv, "--model").as_deref(),
+            flag(&argv, "--effort").as_deref()
+        ),
+        (Some("opus"), Some("high")),
+        "{argv:?}"
+    );
+    wait_for("the third session holds task 1", || {
+        task(1).is_some_and(|t| t.claimed_by.as_deref() == Some(a3.as_str()))
+    })
+    .await;
+
+    // Round 3, after two new sessions: it waits for the lead's ruling.
+    let sent = sent_back_by_peer(&f, &project, &a3, 4).await;
+    assert_eq!(sent["task"]["status"], "review", "{sent}");
+    assert_eq!(sent["task"]["review"]["needsRuling"], true, "{sent}");
+    assert_eq!(sent["task"]["review"]["reviewer"], "lead", "{sent}");
+    assert!(
+        sent["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Task 1 waits for the lead's ruling"),
+        "{sent}"
+    );
+    wait_for("the lead's notice", || {
+        f.messages(&lead).iter().any(|m| {
+            m.contains("[Mother Claude · board] Task 1 (impl-a): impl-b gave changes at stage peer")
+                && m.contains("so it waits for your ruling")
+        })
+    })
+    .await;
+    // Nothing is handed out for it meanwhile.
+    launcher::tick(&f.st).await;
+    assert_eq!(session_of("impl-a").as_deref(), Some(a3.as_str()));
+    assert!(task(5).is_none(), "a ruling has no review task");
+    // The lead rules: refused without a ruling, recorded with one.
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_review",
+            json!({ "id": 1, "verdict": "approve" }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains("A ruling is due on task 1"),
+        "{}",
+        error_of(&out)
+    );
+    let ruled = json_of(
+        &f.tool(
+            Some(&lead),
+            "task_review",
+            json!({
+                "id": 1,
+                "verdict": "approve",
+                "summary": "Good enough",
+                "ruling": { "decided": "Ship without a rate limit",
+                            "why": "The proxy limits it", "costIfWrong": "A day to add one" },
+            }),
+        )
+        .await,
+    );
+    assert_eq!(ruled["task"]["status"], "done", "{ruled}");
+    let (s, v) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/decisions?task=1"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["decisions"][0]["decided"], "Ship without a rate limit");
+    // The scheduler heard each send-back as a failed gate in its round, at
+    // the step it ran at, then the end the ruling gave.
+    let work: Vec<(String, Value, Value)> = outcomes_of(&f, 1)
+        .iter()
+        .map(|r| {
+            (
+                r["result"].as_str().unwrap().to_string(),
+                r["reviewRound"].clone(),
+                r["escalations"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        work,
+        [
+            ("failed".to_string(), json!(1), json!(0)),
+            ("failed".to_string(), json!(2), json!(1)),
+            ("done".to_string(), json!(3), json!(2)),
+        ],
+        "{work:?}"
+    );
+}
