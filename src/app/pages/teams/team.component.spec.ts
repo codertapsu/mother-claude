@@ -1123,7 +1123,7 @@ describe('TeamComponent', () => {
       expect(badge(card(el, 3), 'needs you')).toBeUndefined();
     });
 
-    it('shows the concerns and the evidence a result reported', async () => {
+    it('shows the concerns and the evidence a result reported, apart from the gate runs', async () => {
       tasks = [
         task(2, 'review', {
           result: {
@@ -1131,6 +1131,7 @@ describe('TeamComponent', () => {
             concerns: ['The error text is not translated.'],
             evidence: [
               { cmd: 'npm test -- login', exit: 0, tail: '42 passed' },
+              { cmd: 'npm test', exit: 0, tail: '57 passed', verified: true },
               { cmd: 'npm run lint', exit: 1 },
             ],
           },
@@ -1144,17 +1145,25 @@ describe('TeamComponent', () => {
       expect([...sheet.querySelectorAll('.concerns li')].map(text)).toEqual([
         'The error text is not translated.',
       ]);
-      expect(text(sheet.querySelector('.evidence .field-label'))).toBe(
+      // What the role says it ran is its claim; the gate's run, Mother
+      // Claude's own, is apart.
+      const groups = [...sheet.querySelectorAll('.evidence')];
+      expect(groups.map((g) => text(g.querySelector('.field-label')))).toEqual([
         'Evidence, as the role reported it',
-      );
-      const runs = [...sheet.querySelectorAll('.evidence details.run')];
-      expect(
-        runs.map((r) => [...r.querySelectorAll('summary > span')].map(text).join(' ')),
-      ).toEqual(['npm test -- login exit 0', 'npm run lint exit 1']);
+        'Evidence, run by Mother Claude',
+      ]);
+      const line = (r: Element) => [...r.querySelectorAll('summary > span')].map(text).join(' ');
+      const runs = [...groups[0].querySelectorAll('details.run')];
+      expect(runs.map(line)).toEqual(['npm test -- login exit 0', 'npm run lint exit 1']);
       expect(runs[0].querySelector('.badge')?.classList).toContain('ok');
       expect(runs[1].querySelector('.badge')?.classList).toContain('danger');
       expect(text(runs[0].querySelector('pre.tail'))).toBe('42 passed');
       expect(text(runs[1])).toContain('It reported no output.');
+      expect(groups[0].classList).not.toContain('verified');
+      expect(groups[1].classList).toContain('verified');
+      const checked = [...groups[1].querySelectorAll('details.run')];
+      expect(checked.map(line)).toEqual(['npm test exit 0']);
+      expect(text(checked[0].querySelector('pre.tail'))).toBe('57 passed');
     });
 
     it('gives a task to any role of a kind', async () => {

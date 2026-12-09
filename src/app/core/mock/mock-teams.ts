@@ -1701,6 +1701,14 @@ export class MockTeams {
       this.withTask(team, task.id, (t) => {
         if (t.gate?.run !== run || t.gate.state !== 'running') return;
         t.gate = { ...t.gate, state: 'passed', endedAt: Date.now(), exit: 0, tail: GATE_TAIL };
+        if (t.status !== 'review') return;
+        // As the server: the pass is verified evidence (five kept).
+        const pass = { cmd: t.gate.cmd, exit: 0, tail: GATE_TAIL, verified: true };
+        t.result = {
+          ...(t.result ?? { summary: '' }),
+          gatePassed: true,
+          evidence: [...(t.result?.evidence ?? []), pass].slice(-5),
+        };
       });
     }, 2500);
     return json(next, 202);
@@ -2808,7 +2816,9 @@ export class MockTeams {
               tail: ' ✓ login.test.ts (6 tests) 41ms\n Test Files  1 passed (1)\n      Tests  6 passed (6)',
             },
             { cmd: 'npm run lint', exit: 0, tail: 'All files pass linting.' },
+            { cmd: 'npm test', exit: 0, tail: GATE_TAIL, verified: true },
           ],
+          gatePassed: true,
         },
         model: { model: 'sonnet', effort: 'medium' },
       }),

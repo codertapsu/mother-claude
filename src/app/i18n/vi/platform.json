@@ -1105,5 +1105,6 @@
   "{role}, the lead": "{role}, trưởng nhóm",
   "Review, stage {n}": "Xem xét, bước {n}",
   "never by its own role": "không bao giờ do chính vai trò đã làm",
-  "Drag a role to move it. Drag from the dot on its right edge to another role to send its finished work there next, to Review to add a stage it reviews, or to Merge to choose who merges.": "Kéo một vai trò để di chuyển. Kéo từ chấm ở cạnh phải của nó sang một vai trò khác để chuyển kết quả cho vai trò đó, sang Xem xét để thêm một bước nó xem xét, hoặc sang Gộp để chọn ai gộp kết quả."
+  "Drag a role to move it. Drag from the dot on its right edge to another role to send its finished work there next, to Review to add a stage it reviews, or to Merge to choose who merges.": "Kéo một vai trò để di chuyển. Kéo từ chấm ở cạnh phải của nó sang một vai trò khác để chuyển kết quả cho vai trò đó, sang Xem xét để thêm một bước nó xem xét, hoặc sang Gộp để chọn ai gộp kết quả.",
+  "Evidence, run by Mother Claude": "Bằng chứng, do Mother Claude chạy"
 }

@@ -15,6 +15,7 @@ import { ApiService, describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
+  Evidence,
   PRIORITY_LABELS,
   STATUS_LABELS,
   TaskPatch,
@@ -43,7 +44,8 @@ const KIND = 'kind:';
 
 /** One task: its goal, what it builds on and waits for, its packet,
  * progress, the team's messages about it, its result (with the concerns and
- * the evidence its holder reported), the gate Mother Claude ran on it, its
+ * the evidence its holder reported, apart from the gate runs Mother Claude
+ * made itself), the gate Mother Claude ran on it, its
  * review and what its work changed, and its history; and what the user can
  * do with it (reprioritise, reassign, change what it builds on, note,
  * answer what its holder needs, accept or decline a proposal, give a
@@ -201,10 +203,10 @@ const KIND = 'kind:';
                   </ul>
                 </div>
               }
-              @if (t.result.evidence?.length) {
-                <div class="evidence">
-                  <div class="field-label">{{ 'Evidence, as the role reported it' | t }}</div>
-                  @for (e of t.result.evidence; track $index) {
+              @for (group of evidence(); track group.verified) {
+                <div class="evidence" [class.verified]="group.verified">
+                  <div class="field-label">{{ group.label }}</div>
+                  @for (e of group.runs; track $index) {
                     <details class="run">
                       <summary class="small">
                         <span class="mono">{{ e.cmd }}</span>
@@ -650,6 +652,25 @@ export class TaskSheetComponent {
   });
   /** It has a verdict that recorded where its work was. */
   protected readonly reviewed = computed(() => !!this.task()?.verdicts?.some((v) => !!v.head));
+  /** Its result's evidence: what its role says it ran — a claim — apart
+   * from the gate runs Mother Claude made itself, which are verified. */
+  protected readonly evidence = computed(() => {
+    const all = this.task()?.result?.evidence ?? [];
+    const groups: { verified: boolean; label: string; runs: Evidence[] }[] = [];
+    const claimed = all.filter((e) => !e.verified);
+    const verified = all.filter((e) => e.verified);
+    if (claimed.length) {
+      groups.push({
+        verified: false,
+        label: tr('Evidence, as the role reported it'),
+        runs: claimed,
+      });
+    }
+    if (verified.length) {
+      groups.push({ verified: true, label: tr('Evidence, run by Mother Claude'), runs: verified });
+    }
+    return groups;
+  });
   /** The thread's messages about this task, oldest first. */
   protected readonly about = computed(() => {
     const id = this.task()?.id;
