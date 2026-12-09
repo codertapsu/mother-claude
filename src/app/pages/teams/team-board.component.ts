@@ -5,7 +5,6 @@ import { FormsModule } from '@angular/forms';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
-  GOAL_STATUS_LABELS,
   GoalLane,
   STATUS_LABELS,
   TASK_STATUSES,
@@ -24,7 +23,7 @@ import {
 } from '../../core/teams';
 import { ViewportService } from '../../core/viewport.service';
 import { IconComponent } from '../../shared/icon.component';
-import { GoalSheetComponent, goalTone } from './goal-sheet.component';
+import { GoalSheetComponent, goalStatusLabel, goalTone } from './goal-sheet.component';
 import { NewGoalSheetComponent } from './new-goal-sheet.component';
 import { NewTaskSheetComponent } from './new-task-sheet.component';
 import { TaskSheetComponent } from './task-sheet.component';
@@ -445,9 +444,7 @@ export class TeamBoardComponent {
   }
 
   protected goalStatusLabel(g: TeamGoal): string {
-    if (g.status === 'planning' && g.askedAt) return tr('Waits for your approval');
-    const known = GOAL_STATUS_LABELS[g.status];
-    return known ? tr(known) : g.status;
+    return goalStatusLabel(g);
   }
 
   protected statusLabel(s: TaskStatus): string {

@@ -4687,7 +4687,8 @@ async fn a_goals_plan_waits_for_the_users_approval() {
     std::fs::remove_dir_all(project.join(".git")).unwrap();
     let op = GitRunner::new().isolated().begin().unwrap();
     let first = init_repository(&op, &project).unwrap();
-    // A built-in asks the user, with nothing said at the start.
+    // A built-in asks the user, with nothing said at the start: for each
+    // goal's plan, and for its final verdict.
     let (status, team) = f
         .call(
             "POST",
@@ -4701,7 +4702,11 @@ async fn a_goals_plan_waits_for_the_users_approval() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{team}");
-    assert_eq!(team["approvals"], json!({ "plan": "user" }), "{team}");
+    assert_eq!(
+        team["approvals"],
+        json!({ "plan": "user", "finish": "user" }),
+        "{team}"
+    );
     let team_id = team["id"].as_str().unwrap().to_string();
     let goal_url = format!("/teams/{team_id}/goals/1");
 

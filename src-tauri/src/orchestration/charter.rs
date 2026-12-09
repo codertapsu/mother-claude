@@ -1763,8 +1763,12 @@ mod tests {
             ),
             "{told}"
         );
-        assert!(told.contains("in the same stages: at yours"), "{told}");
-        // Without stages the lead reviews, and a goal's whole change.
+        assert!(
+            told.contains("in the same stages, your user's last: at yours"),
+            "{told}"
+        );
+        // Without stages the lead reviews, and a goal's whole change; then
+        // the user, who gives a built-in's final verdict.
         let mut plain = team.clone();
         plain.template.review = None;
         let told = update_for(&plain, plain.role("lead").unwrap(), 4, None).unwrap();
@@ -1772,6 +1776,17 @@ mod tests {
             told.contains("Review each finished task (status review):"),
             "{told}"
         );
+        assert!(
+            told.contains(
+                "Once its tasks have ended, Mother Claude opens its final review on the whole \
+                 change, yours (task_review {\"goal\": N, …}), then your user's. Once they \
+                 approve it"
+            ),
+            "{told}"
+        );
+        // A team that leaves the final verdict to the lead: the lead's alone.
+        plain.template.approvals.finish = templates::Approver::Lead;
+        let told = update_for(&plain, plain.role("lead").unwrap(), 4, None).unwrap();
         assert!(
             told.contains(
                 "Once its tasks have ended, Mother Claude opens its final review on the whole \

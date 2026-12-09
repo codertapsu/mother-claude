@@ -891,7 +891,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [ ] 13. `feat(ui): reviews, diffs, the gate and finishing`, made as four commits (*Changes to this plan*):
   - [x] 13a. `feat(teams): leave review tasks out of the board's counts`
   - [x] 13b. `feat(ui): a task's review, its diff and the gate on the task sheet`
-  - [ ] 13c. `feat(ui): a goal's final review and finish step; confirm the gate's command`
+  - [x] 13c. `feat(ui): a goal's final review and finish step; confirm the gate's command`
   - [ ] 13d. `feat(ui): review stages, the gate and the finish step in the template editor`
 - [ ] 14. `docs(teams): reviews, the gate, finishing, playbooks`
 - [ ] End to end on both computers; released

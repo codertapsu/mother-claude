@@ -7,22 +7,38 @@ import { TPipe } from '../../core/i18n/t.pipe';
 import {
   Decision,
   GOAL_STATUS_LABELS,
+  GoalFinished,
   GoalPatch,
   STATUS_LABELS,
   TeamGoal,
   TeamTask,
   TeamView,
+  VerdictDraft,
+  finalVerdictIsYours,
+  finishWords,
+  finishedWords,
   goalEnded,
   goalProgress,
+  goalWorkUnderWay,
+  reviewerWords,
 } from '../../core/teams';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
+import { VerdictFormComponent } from './verdict-form.component';
+import { VerdictListComponent } from './verdict-list.component';
+import { WorkDiffComponent } from './work-diff.component';
+
+/** Whether a goal's final review waits for your verdict: at your stage. */
+function waitsForYou(g: TeamGoal): boolean {
+  return g.status === 'active' && g.review?.state === 'open' && g.review.at.reviewer === 'user';
+}
 
 /** The tone of a goal's status badge. */
 export function goalTone(g: TeamGoal): string {
   switch (g.status) {
     case 'active':
-      return 'working';
+      if (waitsForYou(g)) return 'warn';
+      return g.review?.state === 'approved' ? 'ok' : 'working';
     case 'done':
       return 'ok';
     case 'planning':
@@ -32,15 +48,39 @@ export function goalTone(g: TeamGoal): string {
   }
 }
 
+/** A goal's status in the user's words: what waits for them says so, and
+ * where its final review is. */
+export function goalStatusLabel(g: TeamGoal): string {
+  if (g.status === 'planning' && g.askedAt) return tr('Waits for your approval');
+  if (g.status === 'active' && g.review) {
+    if (waitsForYou(g)) return tr('Waits for your final verdict');
+    if (g.review.state === 'approved') return tr('Approved: the lead finishes it');
+    if (g.review.state === 'open') return tr('In its final review');
+  }
+  const known = GOAL_STATUS_LABELS[g.status];
+  return known ? tr(known) : g.status;
+}
+
 /**
  * One goal of the board: its brief, where its plan is written, its tasks,
- * the report of what came of it and the rulings given on it; and what the
- * user can do with it — approve the plan the lead asked about, send it back
- * with what to change, record a ruling, cancel it. A phone can do each.
+ * its final review on the whole change (its stage, its verdicts, what the
+ * change is) and how it was finished, the report of what came of it and
+ * the rulings given on it; and what the user can do with it — approve the
+ * plan the lead asked about, send it back with what to change, give a
+ * verdict in its final review, record a ruling, cancel it. A phone can do
+ * each.
  */
 @Component({
   selector: 'mc-goal-sheet',
-  imports: [FormsModule, SheetComponent, TimeAgoComponent, TPipe],
+  imports: [
+    FormsModule,
+    SheetComponent,
+    TimeAgoComponent,
+    TPipe,
+    VerdictFormComponent,
+    VerdictListComponent,
+    WorkDiffComponent,
+  ],
   template: `
     <mc-sheet [open]="open()" [title]="heading()" (closed)="closed.emit()">
       @if (goal(); as g) {
@@ -98,6 +138,101 @@ export function goalTone(g: TeamGoal): string {
               <p class="small muted">{{ 'No tasks yet: the lead writes them.' | t }}</p>
             }
           </div>
+          @if (g.review; as r) {
+            <div class="final" [attr.data-final]="r.state">
+              <div class="field-label">{{ 'Final review' | t }}</div>
+              @switch (r.state) {
+                @case ('approved') {
+                  <p class="small">
+                    {{ 'Every stage approved its whole change.' | t }}
+                    @if (r.approvedAt) {
+                      {{ ' ' }}<mc-time class="faint" [ms]="r.approvedAt" />
+                    }
+                  </p>
+                }
+                @case ('changes') {
+                  <p class="small warn-line">
+                    {{
+                      'Changes asked at stage {stage}: the lead writes the fix tasks, and that stage reads the change again once they have ended.'
+                        | t: { stage: r.at.stage }
+                    }}
+                  </p>
+                }
+                @default {
+                  <p class="small">
+                    {{
+                      'At review stage {stage}, with {who} · round {round}'
+                        | t: { stage: r.at.stage, who: finalWho(), round: r.at.round }
+                    }}
+                  </p>
+                  @if (r.at.needsRuling) {
+                    <p class="small warn-line">
+                      {{ 'Changes asked for again: it waits for the lead’s ruling.' | t }}
+                    </p>
+                  }
+                  @if (finalChild(); as c) {
+                    <div class="small">
+                      <button class="link" type="button" (click)="openTask.emit(c.id)">
+                        <span class="faint">#{{ c.id }}</span> {{ 'its review task' | t }}</button
+                      >{{ ' ' }}<span class="muted">· {{ taskStatus(c) }}</span>
+                    </div>
+                  } @else if (r.at.reviewer === 'role' || r.at.reviewer === 'kind') {
+                    <p class="small muted">{{ 'Mother Claude opens its review task.' | t }}</p>
+                  }
+                }
+              }
+              @if (r.state !== 'approved' && underWay().length) {
+                <p class="small muted">
+                  {{ 'Its work is under way again: its review goes on once that has ended.' | t }}
+                </p>
+              }
+              <mc-verdict-list subject="goal" [verdicts]="r.verdicts" />
+            </div>
+          }
+          @if (finalYours()) {
+            <mc-verdict-form
+              subject="goal"
+              [resetKey]="finalKey()"
+              [approveOnly]="g.review?.state === 'changes'"
+              [send]="sendVerdict"
+            >
+              @if (g.review?.state === 'changes') {
+                <p class="small muted note">
+                  {{
+                    'Changes were asked for: the lead writes the fixes. Or approve the change as it is.'
+                      | t
+                  }}
+                </p>
+              } @else if (g.review?.at?.reviewer !== 'user') {
+                <p class="small muted note">
+                  {{
+                    'It waits for {who} at this stage; your verdict counts in their place.'
+                      | t: { who: finalWho() }
+                  }}
+                </p>
+              }
+            </mc-verdict-form>
+          }
+          @if (showsWork()) {
+            <mc-work-diff [team]="team().id" [goal]="g.id" [version]="workVersion()" />
+          }
+          @if (g.finish; as f) {
+            <div class="finish">
+              <div class="field-label">{{ 'Finish step' | t }}</div>
+              <p class="small">{{ finishedText(f) }}</p>
+              @if (f.pullRequest) {
+                <div class="mono small wrap">{{ f.pullRequest }}</div>
+              }
+            </div>
+          } @else if (g.status === 'active' && g.review?.state === 'approved') {
+            <div class="finish">
+              <div class="field-label">{{ 'Finish step' | t }}</div>
+              <p class="small">
+                {{ finishStep() }}
+                {{ 'Then the lead closes the goal with its report.' | t }}
+              </p>
+            </div>
+          }
           @if (g.report) {
             <div class="card report">
               <div class="field-label">{{ 'Report' | t }}</div>
@@ -282,6 +417,19 @@ export function goalTone(g: TeamGoal): string {
       .rule .stack {
         margin-top: 0.4rem;
       }
+      .final {
+        display: flex;
+        flex-direction: column;
+        gap: 0.35rem;
+      }
+      .final p,
+      .finish p,
+      .note {
+        margin: 0;
+      }
+      .warn-line {
+        color: var(--amber);
+      }
     `,
   ],
 })
@@ -333,6 +481,51 @@ export class GoalSheetComponent {
   protected readonly ruling = computed(
     () => !!(this.decided().trim() && this.why().trim() && this.cost().trim()),
   );
+  /** Its tasks (reviews aside) that have not ended. */
+  protected readonly underWay = computed(() =>
+    goalWorkUnderWay(this.goal()?.id ?? -1, this.allTasks()),
+  );
+  /** Your verdict in its final review may be given now. */
+  protected readonly finalYours = computed(() => {
+    const g = this.goal();
+    return !!g && finalVerdictIsYours(g, this.allTasks());
+  });
+  /** Who gives the verdict at its final review's stage. */
+  protected readonly finalWho = computed(() => {
+    const s = this.goal()?.review?.at;
+    return s ? reviewerWords(this.team(), s) : '';
+  });
+  /** The review task open at its final review's stage. */
+  protected readonly finalChild = computed(() => {
+    const id = this.goal()?.review?.at.child;
+    return id === undefined ? undefined : this.allTasks().find((t) => t.id === id);
+  });
+  /** A verdict begun is for this round at this stage. */
+  protected readonly finalKey = computed(() => {
+    const g = this.goal();
+    const r = g?.review;
+    return `${g?.id}|${r?.openedAt}|${r?.state}|${r?.at.stage}`;
+  });
+  /** Its whole change can be read: its plan was approved where Mother
+   * Claude kept the commit, or its final review opened. */
+  protected readonly showsWork = computed(() => {
+    const g = this.goal();
+    return !!g && g.status !== 'planning' && (!!g.base || !!g.review);
+  });
+  /** Where the change is: a new round, or the goal closing, reads it again. */
+  protected readonly workVersion = computed(() => {
+    const g = this.goal();
+    return g ? `${g.status}|${g.review?.openedAt ?? ''}|${g.review?.head ?? ''}` : '';
+  });
+  /** What the lead does once the final review approved the goal. */
+  protected readonly finishStep = computed(() => finishWords(this.team().integration));
+
+  /** Your verdict, given in the goal's final review as it is now. */
+  protected readonly sendVerdict = async (draft: VerdictDraft): Promise<void> => {
+    const g = this.goal();
+    if (!g) return;
+    this.changed.emit(await this.api.reviewTeamGoal(this.team().id, g.id, draft));
+  };
 
   constructor() {
     // The rulings, read again when the sheet opens or the goal changes.
@@ -372,9 +565,11 @@ export class GoalSheetComponent {
   }
 
   protected statusLabel(g: TeamGoal): string {
-    if (g.status === 'planning' && g.askedAt) return tr('Waits for your approval');
-    const known = GOAL_STATUS_LABELS[g.status];
-    return known ? tr(known) : g.status;
+    return goalStatusLabel(g);
+  }
+
+  protected finishedText(f: GoalFinished): string {
+    return finishedWords(f);
   }
 
   protected taskStatus(t: TeamTask): string {

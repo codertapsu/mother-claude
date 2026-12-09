@@ -23,6 +23,7 @@ import { ProjectInfo } from '../../core/models';
 import { folderAbove, folderExample, folderPathProblem, samePath } from '../../core/paths';
 import {
   Approver,
+  CommandToConfirm,
   FolderBinding,
   FolderSlot,
   PROJECT_NAME_MAX,
@@ -36,8 +37,10 @@ import {
   machineWords,
   needsDangerous,
   projectNameProblem,
+  runsGateUnasked,
 } from '../../core/teams';
 import { SheetComponent } from '../../shared/sheet.component';
+import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component';
 
 /** Start a team: a template on a project — a known one, any folder of the
  * desktop, or a new one made here — the template's other folders (on this
@@ -45,7 +48,7 @@ import { SheetComponent } from '../../shared/sheet.component';
  * changes, an account per role among them. */
 @Component({
   selector: 'mc-start-team-sheet',
-  imports: [FormsModule, SheetComponent, TPipe],
+  imports: [FormsModule, GateConfirmComponent, SheetComponent, TPipe],
   template: `
     <mc-sheet [open]="open()" [title]="'Start a team' | t" (closed)="closed.emit()">
       <form class="stack form" (ngSubmit)="start()">
@@ -301,6 +304,33 @@ import { SheetComponent } from '../../shared/sheet.component';
           }}</span>
         </fieldset>
 
+        <fieldset class="approver">
+          <legend class="field-label">{{ "Each goal's final review" | t }}</legend>
+          <div class="row">
+            <label class="check">
+              <input
+                type="radio"
+                name="finish-approver"
+                value="user"
+                [checked]="finisher() === 'user'"
+                (change)="finisher.set('user')"
+              />
+              <span>{{ 'Ask me' | t }}</span>
+            </label>
+            <label class="check">
+              <input
+                type="radio"
+                name="finish-approver"
+                value="lead"
+                [checked]="finisher() === 'lead'"
+                (change)="finisher.set('lead')"
+              />
+              <span>{{ 'Go ahead' | t }}</span>
+            </label>
+          </div>
+          <span class="field-hint">{{ finishHint() }}</span>
+        </fieldset>
+
         @if (template(); as t) {
           <fieldset class="roles">
             <legend class="field-label">{{ 'Roles' | t }}</legend>
@@ -462,16 +492,40 @@ import { SheetComponent } from '../../shared/sheet.component';
             }
           </p>
         }
+        @if (gateUnasked() && !command()) {
+          <p class="notice warn">
+            {{
+              'Mother Claude runs this team’s gate itself after every task a worker finishes: you confirm its command before the team starts.'
+                | t
+            }}
+            @if (!auth.canDangerous()) {
+              {{
+                'Only your {computer}, or a device allowed dangerous actions, can start this team.'
+                  | t: { computer: computer() }
+              }}
+            }
+          </p>
+        }
         @if (error()) {
           <p class="notice error" role="alert">{{ error() }}</p>
         }
-        <div class="row">
-          <span class="spacer"></span>
-          <button class="btn" type="button" (click)="closed.emit()">{{ 'Cancel' | t }}</button>
-          <button class="btn primary" type="submit" [disabled]="!canStart()">
-            {{ busy() ? ('Starting…' | t) : ('Start the team' | t) }}
-          </button>
-        </div>
+        @if (command(); as c) {
+          <mc-gate-confirm
+            [command]="c"
+            [label]="'Run it and start the team' | t"
+            [busy]="busy()"
+            (confirmed)="start($event)"
+            (cancelled)="command.set(null)"
+          />
+        } @else {
+          <div class="row">
+            <span class="spacer"></span>
+            <button class="btn" type="button" (click)="closed.emit()">{{ 'Cancel' | t }}</button>
+            <button class="btn primary" type="submit" [disabled]="!canStart()">
+              {{ busy() ? ('Starting…' | t) : ('Start the team' | t) }}
+            </button>
+          </div>
+        }
       </form>
     </mc-sheet>
   `,
@@ -583,6 +637,17 @@ export class StartTeamSheetComponent {
   protected readonly approver = linkedSignal<Approver>(
     () => this.template()?.approvals?.plan ?? 'lead',
   );
+  /** Who gives a goal's final verdict in this team: the template's choice
+   * until the person picks. */
+  protected readonly finisher = linkedSignal<Approver>(
+    () => this.template()?.approvals?.finish ?? 'lead',
+  );
+  /** The gate command to confirm before the team starts, once the server
+   * asked (`409 confirm_command`); another template forgets it. */
+  protected readonly command = linkedSignal<string | undefined, CommandToConfirm | null>({
+    source: () => this.template()?.id,
+    computation: () => null,
+  });
   protected readonly overrides = signal<Record<string, RoleOverride>>({});
   /** Where each of the template's folders is, by its id. */
   protected readonly folders = signal<Record<string, FolderBinding>>({});
@@ -659,14 +724,39 @@ export class StartTeamSheetComponent {
     const t = this.template();
     return !!t && needsDangerous(applyOverrides(t.roles, this.overrides()));
   });
+  /** Mother Claude runs its gate unasked: the start confirms the command,
+   * and needs the dangerous right. */
+  protected readonly gateUnasked = computed(() => {
+    const t = this.template();
+    return !!t && runsGateUnasked(t);
+  });
   protected readonly canStart = computed(
     () =>
       !this.busy() &&
       !!this.project().trim() &&
       !!this.template() &&
       !this.missing().length &&
-      !(this.dangerous() && !this.auth.canDangerous()),
+      !((this.dangerous() || this.gateUnasked()) && !this.auth.canDangerous()),
   );
+  /** What the final review choice means for this template. */
+  protected readonly finishHint = computed(() => {
+    const t = this.template();
+    const reviews = !!t?.review?.stages?.length || t?.integration?.review !== false;
+    if (this.finisher() === 'user') {
+      return reviews
+        ? tr(
+            'Once a goal’s tasks are done, the team reviews its whole change, then you do, here or on your phone, before the lead finishes it.',
+          )
+        : tr(
+            'Once a goal’s tasks are done, you review its whole change, here or on your phone, before the lead finishes it.',
+          );
+    }
+    return reviews
+      ? tr(
+          'Once a goal’s tasks are done, the team reviews its whole change and the lead finishes it.',
+        )
+      : tr('Once a goal’s tasks are done, the lead finishes it.');
+  });
 
   constructor() {
     effect(() => {
@@ -860,7 +950,9 @@ export class StartTeamSheetComponent {
     });
   }
 
-  protected async start(): Promise<void> {
+  /** Start the team; `acceptCommand`: the SHA-256 of the gate command the
+   * person confirmed. */
+  protected async start(acceptCommand?: string): Promise<void> {
     const t = this.template();
     if (!this.canStart() || !t) return;
     this.busy.set(true);
@@ -883,17 +975,23 @@ export class StartTeamSheetComponent {
         ...(Object.keys(overrides).length ? { overrides } : {}),
         ...(Object.keys(folders).length ? { folders } : {}),
         ...(this.brief().trim() ? { brief: this.brief().trim() } : {}),
-        // Only a choice other than the template's own.
-        ...(this.approver() !== (t.approvals?.plan ?? 'lead')
-          ? { approvals: { ...t.approvals, plan: this.approver() } }
+        // Only choices other than the template's own: the template's
+        // approvals with them, which the team keeps in their place.
+        ...(this.approver() !== (t.approvals?.plan ?? 'lead') ||
+        this.finisher() !== (t.approvals?.finish ?? 'lead')
+          ? { approvals: { ...t.approvals, plan: this.approver(), finish: this.finisher() } }
           : {}),
+        ...(acceptCommand ? { acceptCommand } : {}),
       });
       this.brief.set('');
       this.overrides.set({});
       this.folders.set({});
+      this.command.set(null);
       this.started.emit(team);
     } catch (e) {
-      this.error.set(describeError(e).text);
+      const ask = acceptCommand ? null : commandToConfirm(e);
+      this.command.set(ask);
+      if (!ask) this.error.set(describeError(e).text);
     } finally {
       this.busy.set(false);
     }

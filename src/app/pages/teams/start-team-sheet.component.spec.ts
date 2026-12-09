@@ -331,10 +331,11 @@ describe('StartTeamSheetComponent', () => {
     expect(radio('lead').checked).toBe(true);
     submit().click();
     await settle();
+    // The template's approvals with the choices, which replace them.
     expect(backend.bodyOf('POST /teams')).toEqual({
       project: '/Users/me/dev/shop',
       template: 'careful',
-      approvals: { plan: 'lead' },
+      approvals: { plan: 'lead', finish: 'lead' },
     });
     // And the other way round.
     await choose('template', 'Research');
@@ -346,7 +347,125 @@ describe('StartTeamSheetComponent', () => {
     expect(backend.bodyOf('POST /teams')).toEqual({
       project: '/Users/me/dev/shop',
       template: 'research',
-      approvals: { plan: 'user' },
+      approvals: { plan: 'user', finish: 'lead' },
     });
+  });
+
+  it("asks for each goal's final verdict as the template does, unless the person chooses", async () => {
+    // As the built-ins do: both wait for you.
+    const asks: TemplateEntry = {
+      ...plain,
+      id: 'asks',
+      name: 'Asks',
+      approvals: { plan: 'user', finish: 'user' },
+    };
+    asDesktop();
+    await render([asks, { ...plain, integration: { review: false } }]);
+    await choose('project', 'shop');
+    const radio = (who: string) =>
+      el().querySelector(`input[name="finish-approver"][value="${who}"]`) as HTMLInputElement;
+    const hint = () => text(el().querySelectorAll('.approver .field-hint')[1]);
+    expect(radio('user').checked).toBe(true);
+    expect(hint()).toBe(
+      'Once a goal’s tasks are done, the team reviews its whole change, then you do, here or on your phone, before the lead finishes it.',
+    );
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toEqual({
+      project: '/Users/me/dev/shop',
+      template: 'asks',
+    });
+    radio('lead').click();
+    await settle();
+    expect(hint()).toBe(
+      'Once a goal’s tasks are done, the team reviews its whole change and the lead finishes it.',
+    );
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toEqual({
+      project: '/Users/me/dev/shop',
+      template: 'asks',
+      approvals: { plan: 'user', finish: 'lead' },
+    });
+    // A team that does not review: only you, or nobody.
+    await choose('template', 'Research');
+    expect(radio('lead').checked).toBe(true);
+    expect(hint()).toBe('Once a goal’s tasks are done, the lead finishes it.');
+    radio('user').click();
+    await settle();
+    expect(hint()).toBe(
+      'Once a goal’s tasks are done, you review its whole change, here or on your phone, before the lead finishes it.',
+    );
+  });
+
+  it("shows the gate's command to confirm before a team runs it unasked", async () => {
+    const SHA = 'b'.repeat(64);
+    const gated: TemplateEntry = {
+      ...plain,
+      id: 'gated',
+      name: 'Gated',
+      builtin: false,
+      integration: { gate: 'npm test', gateRunner: 'auto' },
+    };
+    backend.routes.set('/teams', (_m, body) =>
+      (body as { acceptCommand?: string }).acceptCommand === SHA
+        ? { status: 201, body: { id: 'tm_aaaaaaaaaaaa' } as TeamView }
+        : {
+            status: 409,
+            body: {
+              error: {
+                code: 'confirm_command',
+                message: 'Read the command, and confirm it only if you trust it.',
+                command: 'npm test',
+                sha256: SHA,
+              },
+            },
+          },
+    );
+    // A phone without the dangerous right cannot start it.
+    await render([gated]);
+    await choose('project', 'shop');
+    const warn = () => text(el().querySelector('.notice.warn'));
+    expect(warn()).toContain(
+      'Mother Claude runs this team’s gate itself after every task a worker finishes: you confirm its command before the team starts.',
+    );
+    expect(warn()).toContain('can start this team.');
+    expect(submit().disabled).toBe(true);
+
+    asDesktop();
+    await settle();
+    expect(warn()).not.toContain('can start this team.');
+    expect(submit().disabled).toBe(false);
+    const started: TeamView[] = [];
+    fixture.componentInstance.started.subscribe((t) => started.push(t));
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toEqual({
+      project: '/Users/me/dev/shop',
+      template: 'gated',
+    });
+    // The command, in place of the buttons; no error.
+    const box = () => el().querySelector('mc-gate-confirm') as HTMLElement;
+    expect(text(box().querySelector('pre.cmd'))).toBe('npm test');
+    expect(submit()).toBeNull();
+    expect(el().querySelector('.notice.error')).toBeNull();
+    expect(started).toEqual([]);
+    // Not now: back to the form.
+    (
+      [...box().querySelectorAll('button')].find((b) => text(b) === 'Cancel') as HTMLButtonElement
+    ).click();
+    await settle();
+    expect(box()).toBeNull();
+    submit().click();
+    await settle();
+    button('Run it and start the team').click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toEqual({
+      project: '/Users/me/dev/shop',
+      template: 'gated',
+      acceptCommand: SHA,
+    });
+    expect(started.map((t) => t.id)).toEqual(['tm_aaaaaaaaaaaa']);
+    expect(box()).toBeNull();
   });
 });

@@ -17,10 +17,12 @@ interface Patch {
 }
 
 /**
- * What a task's work changed, as Mother Claude recorded it: nothing is read
- * until it is asked for; then the summary (the files, the lines, the
- * commits), and a file's patch once that file is opened. A task with a
- * verdict may show what changed since the last one instead.
+ * What a task's work changed, as Mother Claude recorded it — or a goal's
+ * whole change, from where its plan was approved to the tip of the team's
+ * branch: nothing is read until it is asked for; then the summary (the
+ * files, the lines, the commits), and a file's patch once that file is
+ * opened. A task with a verdict may show what changed since the last one
+ * instead.
  */
 @Component({
   selector: 'mc-work-diff',
@@ -203,8 +205,10 @@ export class WorkDiffComponent {
 
   /** The team's id. */
   readonly team = input.required<string>();
-  /** The task whose work it shows. */
-  readonly task = input.required<number>();
+  /** The task whose work it shows… */
+  readonly task = input<number | undefined>(undefined);
+  /** …or the goal whose whole change it shows. */
+  readonly goal = input<number | undefined>(undefined);
   /** Changes when the work does (where it ended): what was read is read
    * again. */
   readonly version = input('');
@@ -220,7 +224,7 @@ export class WorkDiffComponent {
   protected readonly patches = signal<Readonly<Record<string, Patch>>>({});
   /** What the answers being read are for: an older one is dropped. */
   private readonly key = computed(
-    () => `${this.team()}|${this.task()}|${this.version()}|${this.sinceReview()}`,
+    () => `${this.team()}|${this.task()}|${this.goal()}|${this.version()}|${this.sinceReview()}`,
   );
   private shown = false;
 
@@ -252,8 +256,13 @@ export class WorkDiffComponent {
     return n === 1 ? tr('1 file') : tr('{n} files', { n });
   }
 
-  private query(extra: DiffQuery): DiffQuery {
-    return { ...(this.sinceReview() ? { from: 'lastReview' as const } : {}), ...extra };
+  /** The goal's change, else the task's work (since its last verdict when
+   * asked). */
+  private read(extra: DiffQuery): Promise<WorkDiff> {
+    const goal = this.goal();
+    if (goal !== undefined) return this.api.getGoalDiff(this.team(), goal, extra);
+    const q = { ...(this.sinceReview() ? { from: 'lastReview' as const } : {}), ...extra };
+    return this.api.getTaskDiff(this.team(), this.task() ?? 0, q);
   }
 
   /** The summary: the files, the lines, the commits. */
@@ -263,7 +272,7 @@ export class WorkDiffComponent {
     this.loading.set(true);
     this.error.set('');
     try {
-      const d = await this.api.getTaskDiff(this.team(), this.task(), this.query({ max: 0 }));
+      const d = await this.read({ max: 0 });
       if (key === this.key()) this.diff.set(d);
     } catch (e) {
       if (key === this.key()) this.error.set(describeError(e).text);
@@ -292,7 +301,7 @@ export class WorkDiffComponent {
     };
     set({ loading: true, error: '', rows: [], cut: false });
     try {
-      const d = await this.api.getTaskDiff(this.team(), this.task(), this.query({ file: f.path }));
+      const d = await this.read({ file: f.path });
       const file = d.files?.find((x) => x.path === f.path);
       set({
         loading: false,

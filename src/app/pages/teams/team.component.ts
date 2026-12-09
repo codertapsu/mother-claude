@@ -7,6 +7,7 @@ import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { RealtimeService } from '../../core/realtime.service';
 import {
+  CommandToConfirm,
   RoleView,
   TeamGoal,
   TeamMessage,
@@ -19,6 +20,7 @@ import {
 } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
 import { PageHeadComponent, PageState } from '../../shared/page-head.component';
+import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component';
 import { TeamBoardComponent } from './team-board.component';
 import { RoleTaken, TeamRosterComponent } from './team-roster.component';
 import { TeamThreadComponent } from './team-thread.component';
@@ -33,6 +35,7 @@ import { TeamThreadComponent } from './team-thread.component';
   selector: 'mc-team',
   imports: [
     RouterLink,
+    GateConfirmComponent,
     IconComponent,
     PageHeadComponent,
     TPipe,
@@ -71,6 +74,16 @@ import { TeamThreadComponent } from './team-thread.component';
             <summary class="muted small">{{ "The lead's brief" | t }}</summary>
             <p class="small">{{ t.brief }}</p>
           </details>
+        }
+        @if (command(); as c) {
+          <mc-gate-confirm
+            class="confirm"
+            [command]="c"
+            [label]="'Run it and resume the team' | t"
+            [busy]="busy()"
+            (confirmed)="resume($event)"
+            (cancelled)="command.set(null)"
+          />
         }
         @if (error()) {
           <p class="notice error" role="alert">{{ error() }}</p>
@@ -120,6 +133,9 @@ import { TeamThreadComponent } from './team-thread.component';
       .brief p {
         white-space: pre-wrap;
       }
+      .confirm {
+        margin-bottom: 0.75rem;
+      }
     `,
   ],
 })
@@ -144,6 +160,8 @@ export class TeamComponent {
     this.team()?.stopped ? { tone: 'warn', text: tr('stopped') } : null,
   );
   protected readonly error = signal('');
+  /** The gate command a resume must confirm first (`409 confirm_command`). */
+  protected readonly command = signal<CommandToConfirm | null>(null);
 
   constructor() {
     void this.load();
@@ -208,8 +226,21 @@ export class TeamComponent {
     void this.act(() => this.api.stopTeam(this.id));
   }
 
-  protected resume(): void {
-    void this.act(() => this.api.resumeTeam(this.id));
+  /** Resume the team; `acceptCommand`: the SHA-256 of the gate command the
+   * person confirmed, for a team whose gate Mother Claude runs. */
+  protected resume(acceptCommand?: string): void {
+    void this.act(async () => {
+      try {
+        const view = await this.api.resumeTeam(this.id, acceptCommand);
+        this.command.set(null);
+        return view;
+      } catch (e) {
+        const ask = acceptCommand ? null : commandToConfirm(e);
+        if (!ask) throw e;
+        this.command.set(ask);
+        return undefined;
+      }
+    });
   }
 
   protected remove(): void {

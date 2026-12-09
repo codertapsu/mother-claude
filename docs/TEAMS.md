@@ -64,7 +64,7 @@ role's session (*A session takes a role*).
   "flow": [
     {"from": "scout", "to": "frontend", "note": "what the code already does"}
   ],
-  "approvals": {"plan": "user"},
+  "approvals": {"plan": "user", "finish": "user"},
   "idleStopMinutes": 30
 }
 ```
@@ -154,8 +154,10 @@ scriptwriter, designer, producer, QA, publisher), **Research & analysis**
 (operator, read-only verifier) and **Documentation** (editor, read-only
 librarian, writer in a worktree). Their path globs are guesses at a common
 layout: duplicate the template and set your project's. Each asks you to
-approve a goal's plan (`"approvals": {"plan": "user"}`, *Goals*); a team's
-start may let its lead go ahead instead. The first three review in two
+approve a goal's plan and to give the last verdict in its final review
+(`"approvals": {"plan": "user", "finish": "user"}`, *Goals*, *Finishing a
+goal*); a team's start may leave either to the team instead. The first
+three review in two
 stages (*Review stages*): first their reviewer — read-only, asking first
 (`default`), on Opus at high effort, never a weaker model or less effort
 than the roles it reviews — for the tasks of class `implement`, `test`,
@@ -212,13 +214,24 @@ template's, this one, a paired computer, or any of an OS — and, under
   is available (a token account's token on this machine), and the
   dangerous right when a role would run without permission prompts. One
   team per project; a stopped team is resumed, not started again.
-* **Who approves a goal's plan** is the template's (`approvals`; the
-  built-ins ask you) unless the start says otherwise (`"approvals":
-  {"plan": "lead"}` or `{"plan": "user"}` on `POST /api/teams`; *Goals*).
-  The team keeps it with its copy of the template, so a team started before
-  the built-ins asked goes on as it was. The start sheet asks it as *Each
-  goal's plan* — *Ask me* or *Go ahead*, the template's choice first — and
-  sends `approvals` only when the choice differs from the template's.
+* **Who approves a goal's plan, and who gives its final review the last
+  verdict,** are the template's (`approvals`; the built-ins ask you both)
+  unless the start says otherwise (`"approvals": {"plan": "lead",
+  "finish": "user"}` on `POST /api/teams`; *Goals*, *Finishing a goal*).
+  The start's `approvals` takes the place of the template's as a whole: a
+  start that names `plan` alone leaves the final verdict to the team. The
+  team keeps them with its copy of the template, so a team started before
+  the built-ins asked goes on as it was. The start sheet asks them as
+  *Each goal's plan* and *Each goal's final review* — *Ask me* or *Go
+  ahead*, the template's choice first — and sends `approvals` (the
+  template's, with both choices) only when a choice differs from the
+  template's.
+* **A gate Mother Claude runs** (*The gate*) is said on the start sheet
+  before the team starts, and only the desktop or a device with the
+  dangerous right may start it. Starting asks for the command first: the
+  sheet shows it in place of its buttons, and *Run it and start the team*
+  sends its SHA-256 back; *Resume* on the team's page does the same (*Run
+  it and resume the team*).
 
 ## Several folders
 
@@ -480,7 +493,15 @@ finished with some. A phone does all of it.
   the lead asked, send it back with *What to change (to send it back)*.
   *Record a ruling* takes what was decided, why, and what it costs if it
   is wrong; *Cancel the goal* asks first, since its open tasks end with it.
-  The lead closes a goal, with its report; one that ended is only read.
+  Once its plan was approved it shows its whole change (the files first, a
+  patch when one opens), and once its work ended its **final review**: the
+  stage it is at and who gives the verdict there, the stage's review task,
+  the verdicts so far, and your verdict while it may be given (*Finishing
+  a goal*), then its **finish step**: what the lead does next, and how the
+  goal was closed. Its lane on the board says *Waits for your final
+  verdict* at your stage, *In its final review* at another, and *Approved:
+  the lead finishes it*. The lead closes a goal, with its report; one that
+  ended is only read.
 * **A task's sheet** shows the goal it is for, who proposed it and from
   which task, what it builds on and where each of those stands, and why it
   waits; then its packet, its result with the holder's *Concerns* and
@@ -966,16 +987,16 @@ board keeps both on the goal (`review`, `finish`), never a prompt.
   them done (reviews aside), Mother Claude opens its final review on the
   whole change: from the goal's `base` (where the team's branch was when
   its plan was approved) to the tip of the team's branch then (`head`) —
-  `task_diff {"goal": 1}` reads it. Work that starts in the goal meanwhile
-  (a fix, a task the lead adds) holds it: an open review task is
-  cancelled, and once that work has ended the stage reads the change
-  again. The loop checks every pass, so a review lost to a restart or a
-  cancel comes back.
+  `task_diff {"goal": 1}` and `GET …/goals/1/diff` read it. Work that
+  starts in the goal meanwhile (a fix, a task the lead adds) holds it: an
+  open review task is cancelled, and once that work has ended the stage
+  reads the change again. The loop checks every pass, so a review lost to
+  a restart or a cancel comes back.
 * **Its stages** are the template's review stages, each on the whole
   change whatever classes it takes for a task — the lead's when the team
   reviews without stages — then yours last when the team asks you
-  (`approvals.finish: "user"`; a stage of yours among the template's gives
-  way to it). At a stage a role or a kind reviews, Mother Claude opens a
+  (`approvals.finish: "user"`, as every built-in does; a stage of yours
+  among the template's gives way to it). At a stage a role or a kind reviews, Mother Claude opens a
   **review task** (class `review`, `reviewOfGoal`, the priority of the
   goal's most urgent task) that no role which did the goal's work takes (a
   stage that would be one of them is the lead's), started like any task —
@@ -986,7 +1007,9 @@ board keeps both on the goal (`review`, `finish`), never a prompt.
   works too), as on a task (*Review stages*): from the holder of the
   stage's review task, from the lead at its own stage or when a ruling is
   due; yours at any stage, on the goal's sheet (`POST
-  /api/teams/{id}/goals/{n}/review`). *Approve* moves it to the next stage,
+  /api/teams/{id}/goals/{n}/review`: at another's stage it counts in their
+  place, and none is taken while the goal's work is under way again).
+  *Approve* moves it to the next stage,
   or approves the goal. *Changes* goes to the lead with the findings: it
   writes the fix tasks (`task_create` with the goal), and once they have
   ended the stage that asked reads the change again, a round on. A role
@@ -994,7 +1017,8 @@ board keeps both on the goal (`review`, `finish`), never a prompt.
   with one, or asks for changes with one and writes the fixes. Once
   changes were asked for, the lead may also rule that none is needed — its
   approval, with a ruling — except where you asked for them: those are
-  yours to take back (approve it as it is).
+  yours to take back (*Approve it as it is*, the one verdict the goal's
+  sheet offers you once changes were asked for).
 * **Who hears what.** The lead is started for what asks something of it:
   its stage, the fixes, a ruling, the finish step. A round that opens at a
   role's stage or yours, and a stage passed on to either, reach it only

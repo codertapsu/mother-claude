@@ -13,6 +13,8 @@ import {
   TeamMessage,
   TeamTask,
   TeamView,
+  VerdictDraft,
+  WorkDiff,
 } from '../../core/teams';
 import { ViewportService } from '../../core/viewport.service';
 import { TeamComponent } from './team.component';
@@ -1240,6 +1242,314 @@ describe('TeamComponent', () => {
         dependsOn: [2, 3],
       });
       expect(badge(card(el, 9), 'any implementer')).toBeDefined();
+    });
+
+    describe("a goal's final review, its finish, and the gate's command", () => {
+      const BASE3 = '2c26b46b68ffc68ff99b453c1d30413413422d70';
+      const HEAD3 = 'e7f6c011776e8db7cd330b54174fd76f7d0216b6';
+      const atStage = (over: Partial<NonNullable<TeamGoal['review']>> = {}): TeamGoal =>
+        goal(3, {
+          title: 'Sign out everywhere',
+          base: BASE3,
+          review: {
+            at: { stage: 'user', reviewer: 'user', round: 1 },
+            state: 'open',
+            base: BASE3,
+            head: HEAD3,
+            openedAt: 5,
+            verdicts: [
+              {
+                at: 3,
+                by: 'reviewer',
+                stage: 'reviewer',
+                round: 1,
+                verdict: 'approve',
+                spec: 'ok',
+                summary: 'Every session ends.',
+              },
+              { at: 4, by: 'lead', stage: 'lead', round: 1, verdict: 'approve', spec: 'ok' },
+            ],
+            ...over,
+          },
+        });
+      const asking: TeamView = {
+        ...team,
+        approvals: { plan: 'user', finish: 'user' },
+        integration: { branch: 'main' },
+      };
+      const openGoal = async (el: HTMLElement) => {
+        (el.querySelector('section.lane .goal-title') as HTMLButtonElement).click();
+        await settle();
+        return goalSheet(el);
+      };
+
+      beforeEach(() => {
+        backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: asking }));
+      });
+
+      it('takes your verdict on its whole change, then an approval of it as it is', async () => {
+        goals = [atStage()];
+        tasks = [task(10, 'done', { goalId: 3 })];
+        const asked: string[] = [];
+        backend.routes.set(`/teams/${team.id}/goals/3/diff`, (_m, _b, url) => {
+          asked.push(url?.search ?? '');
+          const body: WorkDiff = {
+            goal: 3,
+            git: true,
+            base: BASE3,
+            head: HEAD3,
+            commits: 2,
+            files: [{ path: 'src/logout.ts', change: 'modified', added: 7, removed: 1 }],
+            filesTotal: 1,
+            added: 7,
+            removed: 1,
+          };
+          return { status: 200, body };
+        });
+        backend.routes.set(`/teams/${team.id}/goals/3/review`, (_m, body) => {
+          const d = body as VerdictDraft;
+          const r = goals[0].review!;
+          goals[0] = {
+            ...goals[0],
+            review: {
+              ...r,
+              state: d.verdict === 'approve' ? 'approved' : 'changes',
+              ...(d.verdict === 'approve' ? { approvedAt: Date.now() } : {}),
+              verdicts: [
+                ...(r.verdicts ?? []),
+                {
+                  at: 8 + (r.verdicts?.length ?? 0),
+                  by: 'user (desktop)',
+                  stage: 'user',
+                  round: 1,
+                  verdict: d.verdict,
+                  spec: d.spec ?? 'ok',
+                  findings: d.findings,
+                },
+              ],
+            },
+            updatedAt: goals[0].updatedAt + 1,
+          };
+          return { status: 200, body: goals[0] };
+        });
+        const el = await render();
+        expect(laneHead(lanes(el)[0])).toContain('Waits for your final verdict');
+        const sheet = await openGoal(el);
+        const final = sheet.querySelector('.final') as HTMLElement;
+        expect(final.getAttribute('data-final')).toBe('open');
+        expect(text(final)).toContain('At review stage user, with you · round 1');
+        // The verdicts the earlier stages gave, newest first.
+        expect([...final.querySelectorAll('.verdict .vhead .muted')].map(text)).toEqual([
+          'lead',
+          'reviewer',
+        ]);
+        expect(text(final)).toContain('Every session ends.');
+
+        // Its whole change, read when asked for.
+        const diff = sheet.querySelector('mc-work-diff') as HTMLElement;
+        expect(asked).toEqual([]);
+        (button(diff, 'Show what it changed') as HTMLButtonElement).click();
+        await settle();
+        expect(asked).toEqual(['?max=0']);
+        expect(text(diff.querySelector('.summary'))).toContain('1 file +7 −1 2 commits');
+        // A goal's change has no "since the last verdict".
+        expect(button(diff, 'Since the last verdict')).toBeUndefined();
+
+        // Changes say what to change.
+        const form = sheet.querySelector('mc-verdict-form') as HTMLElement;
+        expect(form.querySelector('.note')).toBeNull();
+        // In the words of a goal, not a task.
+        const spec = form.querySelector('select[name="spec"]') as HTMLSelectElement;
+        expect(text(spec.closest('label')?.querySelector('.field-label'))).toBe(
+          'Does it do what its goal asks?',
+        );
+        expect([...spec.options].map(text)).toEqual([
+          'Does what its goal asks',
+          'Misses something its goal asks',
+          'Does more than its goal asks',
+        ]);
+        const changes = button(form, 'Ask for changes') as HTMLButtonElement;
+        expect(changes.disabled).toBe(true);
+        expect(text(form.querySelector('[role="status"]'))).toBe(
+          'To ask for changes, add a critical or important finding, or say the change misses or exceeds its goal.',
+        );
+        (button(form, 'Add a finding') as HTMLButtonElement).click();
+        fixture.detectChanges();
+        type(form.querySelector('input[name="text-0"]') as HTMLInputElement, 'Ask first.');
+        await settle();
+        changes.click();
+        await settle();
+        expect(backend.bodyOf(`POST /teams/${team.id}/goals/3/review`)).toEqual({
+          verdict: 'changes',
+          spec: 'ok',
+          findings: [{ severity: 'important', text: 'Ask first.' }],
+        });
+        expect(final.getAttribute('data-final')).toBe('changes');
+        expect(text(final)).toContain(
+          'Changes asked at stage user: the lead writes the fix tasks, and that stage reads the change again once they have ended.',
+        );
+
+        // Then only an approval of the change as it is.
+        const again = sheet.querySelector('mc-verdict-form') as HTMLElement;
+        expect(text(again.querySelector('.note'))).toBe(
+          'Changes were asked for: the lead writes the fixes. Or approve the change as it is.',
+        );
+        expect(button(again, 'Ask for changes')).toBeUndefined();
+        expect(again.querySelector('select[name="spec"]')).toBeNull();
+        type(again.querySelector('textarea[name="summary"]') as HTMLTextAreaElement, ' Fine. ');
+        (button(again, 'Approve it as it is') as HTMLButtonElement).click();
+        await settle();
+        expect(backend.bodyOf(`POST /teams/${team.id}/goals/3/review`)).toEqual({
+          verdict: 'approve',
+          summary: 'Fine.',
+        });
+        expect(final.getAttribute('data-final')).toBe('approved');
+        expect(text(final)).toContain('Every stage approved its whole change.');
+        expect(sheet.querySelector('mc-verdict-form')).toBeNull();
+        expect(text(sheet.querySelector('.finish p'))).toBe(
+          'It stays on main. Then the lead closes the goal with its report.',
+        );
+        expect(laneHead(lanes(el)[0])).toContain('Approved: the lead finishes it');
+      });
+
+      it("stands in at another stage's place, never while its work goes on", async () => {
+        goals = [
+          atStage({
+            at: { stage: 'reviewer', reviewer: 'role', by: 'frontend', round: 2, child: 11 },
+            verdicts: [],
+          }),
+        ];
+        tasks = [
+          task(10, 'done', { goalId: 3 }),
+          task(11, 'in_progress', { goalId: 3, class: 'review', reviewOfGoal: 3 }),
+        ];
+        const el = await render();
+        expect(laneHead(lanes(el)[0])).toContain('In its final review');
+        const sheet = await openGoal(el);
+        const final = sheet.querySelector('.final') as HTMLElement;
+        expect(text(final)).toContain('At review stage reviewer, with Frontend · round 2');
+        expect(text(final)).toContain('#11 its review task · In progress');
+        expect(text(sheet.querySelector('mc-verdict-form .note'))).toBe(
+          'It waits for Frontend at this stage; your verdict counts in their place.',
+        );
+        (final.querySelector('button.link') as HTMLButtonElement).click();
+        await settle();
+        expect(text(taskSheet(el).querySelector('.title'))).toBe('#11 Task 11');
+      });
+
+      it('holds your verdict while its work is under way again', async () => {
+        goals = [atStage()];
+        tasks = [task(10, 'done', { goalId: 3 }), task(12, 'in_progress', { goalId: 3 })];
+        const el = await render();
+        const sheet = await openGoal(el);
+        expect(text(sheet.querySelector('.final'))).toContain(
+          'Its work is under way again: its review goes on once that has ended.',
+        );
+        expect(sheet.querySelector('mc-verdict-form')).toBeNull();
+      });
+
+      it('says how a goal was finished', async () => {
+        goals = [
+          goal(4, {
+            title: 'Last sign-in',
+            status: 'done',
+            endedAt: 9,
+            base: BASE3,
+            report: 'It shows the last sign-in.',
+            review: { ...atStage().review!, state: 'approved', approvedAt: 7 },
+            finish: {
+              step: 'merge',
+              merged: true,
+              target: 'main',
+              commit: HEAD3,
+              at: 8,
+              by: 'lead',
+            },
+          }),
+          goal(5, {
+            title: 'Onboarding',
+            status: 'done',
+            endedAt: 10,
+            finish: {
+              step: 'pr',
+              target: 'main',
+              pullRequest: 'https://github.com/o/r/pull/7',
+              at: 9,
+              by: 'lead',
+            },
+          }),
+        ];
+        const el = await render();
+        const titles = [...el.querySelectorAll('section.lane .goal-title')] as HTMLButtonElement[];
+        // Ended goals come newest first.
+        expect(titles.map(text)).toEqual(['#5 Onboarding', '#4 Last sign-in']);
+        titles[1].click();
+        await settle();
+        expect(text(goalSheet(el).querySelector('.finish p'))).toBe(
+          `Merged into main at ${HEAD3.slice(0, 12)}: Mother Claude found it there.`,
+        );
+        expect(text(goalSheet(el).querySelector('.report'))).toContain(
+          'It shows the last sign-in.',
+        );
+        titles[0].click();
+        await settle();
+        expect(text(goalSheet(el).querySelector('.finish p'))).toBe(
+          'A pull request against main, as the lead named it:',
+        );
+        expect(text(goalSheet(el).querySelector('.finish .mono'))).toBe(
+          'https://github.com/o/r/pull/7',
+        );
+        // Its plan was approved before Mother Claude kept the commit: no change to read.
+        expect(goalSheet(el).querySelector('mc-work-diff')).toBeNull();
+      });
+
+      it('resumes a team whose gate Mother Claude runs once you confirm its command', async () => {
+        const SHA = 'a'.repeat(64);
+        let view: TeamView = {
+          ...team,
+          stopped: true,
+          integration: { gate: 'npm test', gateRunner: 'auto' },
+        };
+        backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: view }));
+        backend.routes.set(`/teams/${team.id}/resume`, (_m, body) => {
+          if ((body as { acceptCommand?: string }).acceptCommand !== SHA) {
+            return {
+              status: 409,
+              body: {
+                error: {
+                  code: 'confirm_command',
+                  message: 'Read the command, and confirm it only if you trust it.',
+                  command: 'npm test',
+                  sha256: SHA,
+                },
+              },
+            };
+          }
+          view = { ...view, stopped: false };
+          return { status: 200, body: view };
+        });
+        asDesktop();
+        const el = await render();
+        await settle();
+        (button(el, 'Resume') as HTMLButtonElement).click();
+        await settle();
+        expect(backend.bodyOf(`POST /teams/${team.id}/resume`)).toEqual({});
+        const confirmBox = el.querySelector('mc-gate-confirm') as HTMLElement;
+        expect(text(confirmBox.querySelector('pre.cmd'))).toBe('npm test');
+        expect(el.querySelector('.notice.error')).toBeNull();
+        // Cancelled: nothing is sent; confirmed: its SHA-256 goes back.
+        (button(confirmBox, 'Cancel') as HTMLButtonElement).click();
+        await settle();
+        expect(el.querySelector('mc-gate-confirm')).toBeNull();
+        (button(el, 'Resume') as HTMLButtonElement).click();
+        await settle();
+        const box = el.querySelector('mc-gate-confirm') as HTMLElement;
+        (button(box, 'Run it and resume the team') as HTMLButtonElement).click();
+        await settle();
+        expect(backend.bodyOf(`POST /teams/${team.id}/resume`)).toEqual({ acceptCommand: SHA });
+        expect(el.querySelector('mc-gate-confirm')).toBeNull();
+        expect(button(el, 'Stop the team')).toBeDefined();
+      });
     });
   });
 });

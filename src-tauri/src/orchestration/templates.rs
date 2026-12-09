@@ -1799,11 +1799,13 @@ fn documentation() -> Template {
 }
 
 /// The built-in templates' approvals: each goal's plan waits for the user
-/// (docs/TEAMS.md "Goals"); a team's start may let its lead go ahead
+/// (docs/TEAMS.md "Goals"), and its final review ends with theirs
+/// ("Finishing a goal"); a team's start may leave either to the team
 /// (`approvals` on `POST /api/teams`).
 fn asks_user() -> Approvals {
     Approvals {
         plan: Approver::User,
+        finish: Approver::User,
         ..Default::default()
     }
 }
@@ -2136,8 +2138,8 @@ mod tests {
                 "{}: the editor shows how work moves",
                 t.id
             );
-            // You approve each goal's plan.
-            assert!(t.plans_by_user(), "{}", t.id);
+            // You approve each goal's plan, and give its final verdict.
+            assert!(t.plans_by_user() && t.finish_by_user(), "{}", t.id);
             for role in &t.roles {
                 assert!(!role.charter.is_empty(), "{}/{}", t.id, role.id);
                 assert!(
@@ -2421,12 +2423,12 @@ mod tests {
     }
 
     #[test]
-    fn every_builtin_template_asks_the_user_to_approve_a_goals_plan() {
+    fn every_builtin_template_asks_the_user_for_a_goals_plan_and_final_verdict() {
         for t in builtins() {
-            assert!(t.plans_by_user(), "{}", t.id);
+            assert!(t.plans_by_user() && t.finish_by_user(), "{}", t.id);
             // Written as it is read, so a duplicate keeps asking.
             let copy = parse(&serde_json::to_string(&t).unwrap()).unwrap();
-            assert!(copy.plans_by_user(), "{}", t.id);
+            assert!(copy.plans_by_user() && copy.finish_by_user(), "{}", t.id);
         }
     }
 
@@ -2972,9 +2974,11 @@ mod tests {
         v["integration"]["finish"] = "squash".into();
         let future: Template = serde_json::from_value(v).unwrap();
         assert_eq!(future.finish_step(), FinishStep::Keep);
+        // The built-ins keep the work on the team's branch, once you gave
+        // the final verdict.
         for b in builtins() {
             assert_eq!(b.finish_step(), FinishStep::Keep, "{}", b.id);
-            assert!(!b.finish_by_user(), "{}", b.id);
+            assert!(b.finish_by_user(), "{}", b.id);
         }
         let paths =
             |r: &Report| -> Vec<String> { r.errors.iter().map(|i| i.path.clone()).collect() };

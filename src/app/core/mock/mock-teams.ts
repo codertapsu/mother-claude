@@ -5,13 +5,16 @@
 // for you), tasks that wait for others, a proposal, a question for you and
 // a result with concerns and evidence, a task at its reviewer's stage (its
 // gate passed, a verdict that sent it back once, its review task) and one
-// at the lead's (your verdict), a ruling and a thread, and every
+// at the lead's (your verdict), a goal whose final review waits for your
+// verdict and one finished, a ruling and a thread, and every
 // `/api/team-templates*` and `/api/teams*` route with the server's refusals
-// and `teams` frames. Never bundled in production builds.
+// (the gate's command to confirm among them) and `teams` frames. Never
+// bundled in production builds.
 
 import { ProjectInfo, SessionSummary } from '../models';
 import {
   Decision,
+  GoalReview,
   GoalStatus,
   ObservedEvent,
   DANGEROUS_MODES,
@@ -44,8 +47,10 @@ import {
   WorkDiff,
   gatePending,
   goalEnded,
+  goalWorkUnderWay,
   goalsInOrder,
   isReview,
+  runsGateUnasked,
   verdictProblem,
 } from '../teams';
 
@@ -56,6 +61,14 @@ const M = 60_000;
 const BASE = '9fceb02d0ae598e95dc970b74767f19372d61af8';
 const ROUND_1 = '5d41402abc4b2a76b9719d911017c592ae7d1f3a';
 const HEAD = 'c3a1e5f04b2d6e8f9a0b1c2d3e4f5a6b7c8d9e0f';
+
+/** Goal 3's whole change: where its plan was approved, and the tip of the
+ * team's branch when its final review opened. */
+const GOAL3_BASE = '2c26b46b68ffc68ff99b453c1d30413413422d70';
+const GOAL3_HEAD = 'e7f6c011776e8db7cd330b54174fd76f7d0216b6';
+/** Goal 4's: the commit its final review approved. */
+const GOAL4_BASE = '7b52009b64fd0a2a49e6d8a939753077792b0554';
+const GOAL4_HEAD = 'b6589fc6ab0dc82cf12099d1c2d40ab994e8410c';
 
 /** What the demo's gate printed last. */
 const GATE_TAIL = ` ✓ src/server/auth/login.test.ts (9 tests) 48ms
@@ -142,6 +155,56 @@ index 0000000..77ab0f2
   },
 };
 
+/** Goal 3's change (signing out everywhere), by file. */
+const SIGN_OUT: Record<string, DiffFile> = {
+  'src/server/auth/logout.ts': {
+    path: 'src/server/auth/logout.ts',
+    change: 'modified',
+    added: 7,
+    removed: 1,
+    patch: `diff --git a/src/server/auth/logout.ts b/src/server/auth/logout.ts
+index 41c2d07..b83e5f1 100644
+--- a/src/server/auth/logout.ts
++++ b/src/server/auth/logout.ts
+@@ -4,5 +4,11 @@ import { sessions } from './sessions';
+ export async function logout(req: Request): Promise<Response> {
+   const session = await sessions.of(req);
+-  if (session) await sessions.end(session.id);
++  if (!session) return new Response(null, { status: 204, headers: clear() });
++  const everywhere = new URL(req.url).searchParams.get('everywhere') === '1';
++  if (everywhere) {
++    await sessions.endAll(session.userId);
++  } else {
++    await sessions.end(session.id);
++  }
+   return new Response(null, { status: 204, headers: clear() });
+ }
+`,
+  },
+  'src/server/auth/logout.test.ts': {
+    path: 'src/server/auth/logout.test.ts',
+    change: 'added',
+    added: 9,
+    removed: 0,
+    patch: `diff --git a/src/server/auth/logout.test.ts b/src/server/auth/logout.test.ts
+new file mode 100644
+index 0000000..5e0b8a2
+--- /dev/null
++++ b/src/server/auth/logout.test.ts
+@@ -0,0 +1,9 @@
++import { logout } from './logout';
++
++describe('logout', () => {
++  it('ends every session of the account with ?everywhere=1', async () => {
++    const [a, b] = await twoDevices('a@b.c');
++    await logout(post('/api/logout?everywhere=1', a));
++    expect(await sessions.of(b)).toBeNull();
++  });
++});
+`,
+  },
+};
+
 type Body = Record<string, unknown>;
 
 /** What the teams mock needs from the fixture backend. */
@@ -187,10 +250,11 @@ const reviewerThenLead = (): TemplateReview => ({
 /** The seven built-ins, as the server lists them (charters shortened). */
 function builtins(): TemplateEntry[] {
   const ok = { errors: [], warnings: [] };
-  // Each built-in asks you to approve a goal's plan, as the server's do.
+  // Each built-in asks you to approve a goal's plan and to give the last
+  // verdict on its whole change, as the server's do.
   const t = (template: TeamTemplate): TemplateEntry => ({
     ...template,
-    approvals: { plan: 'user' },
+    approvals: { plan: 'user', finish: 'user' },
     builtin: true,
     report: ok,
   });
@@ -784,6 +848,12 @@ export class MockTeams {
       );
     }
     if (rest === 'resume' && method === 'POST') {
+      const unconfirmed = this.confirmGate(
+        team,
+        b,
+        'Resuming a team whose gate Mother Claude runs',
+      );
+      if (unconfirmed) return unconfirmed;
       return json(this.update(team, (t) => (t.stopped = false)));
     }
     const rm = /^roles\/([^/]+)\/(start|stop|take)$/.exec(rest);
@@ -817,11 +887,13 @@ export class MockTeams {
       return json({ goals: goalsInOrder(this.goals.get(team.id) ?? []) });
     }
     if (rest === 'goals' && method === 'POST') return this.createGoal(team, b);
-    const gm = /^goals\/(\d+)(?:\/(send-back))?$/.exec(rest);
+    const gm = /^goals\/(\d+)(?:\/(send-back|diff|review))?$/.exec(rest);
     if (gm) {
       const goal = (this.goals.get(team.id) ?? []).find((g) => g.id === Number(gm[1]));
       if (!goal) return fail(404, 'goal_not_found', `No goal ${gm[1]} on this board.`);
-      if (gm[2] && method === 'POST') return this.sendBack(team, goal, b);
+      if (gm[2] === 'send-back' && method === 'POST') return this.sendBack(team, goal, b);
+      if (gm[2] === 'diff' && method === 'GET') return this.goalDiff(team, goal, q);
+      if (gm[2] === 'review' && method === 'POST') return this.reviewGoal(team, goal, b);
       if (!gm[2] && method === 'GET') return json(goal);
       if (!gm[2] && method === 'PATCH') return this.patchGoal(team, goal, b);
     }
@@ -977,6 +1049,12 @@ export class MockTeams {
         'Starting a team with a role that runs without permission prompts is restricted to the Mother Claude desktop app.',
       );
     }
+    const unconfirmed = this.confirmGate(
+      template,
+      b,
+      'Starting a team whose gate Mother Claude runs',
+    );
+    if (unconfirmed) return unconfirmed;
     const label = project.split('/').filter(Boolean).pop() ?? 'project';
     const now = Date.now();
     const team: TeamView = {
@@ -1645,6 +1723,240 @@ export class MockTeams {
     );
   }
 
+  /** The stages of a goal's final review, in order
+   * (`ReviewRule::final_stages`): its template's, each on the whole change —
+   * else the lead's, when the team reviews — then yours last, when the team
+   * asks you (`approvals.finish`). */
+  private finalStages(team: TeamView): { id: string; by: string }[] {
+    const template = [...builtins(), ...this.user.values()].find((t) => t.id === team.templateId);
+    const yours = team.approvals?.finish === 'user';
+    const out = (template?.review?.stages ?? [])
+      .filter((s) => !(yours && s.by.trim() === 'user'))
+      .map((s) => ({ id: s.id, by: s.by }));
+    if (!out.length && team.reviews) out.push({ id: 'lead', by: 'lead' });
+    if (yours) {
+      let id = 'user';
+      for (let n = 2; out.some((s) => s.id === id); n++) id = `user-${n}`;
+      out.push({ id, by: 'user' });
+    }
+    return out;
+  }
+
+  /** `GET /teams/{id}/goals/{goal}/diff`: its whole change, from where its
+   * plan was approved to the tip of the team's branch (`work::goal_diff`). */
+  private goalDiff(team: TeamView, goal: TeamGoal, q?: URLSearchParams): Response {
+    if (q?.get('from') === 'lastReview') {
+      return fail(
+        422,
+        'invalid_diff',
+        "from=lastReview is a task's: a goal's diff starts where its plan was approved.",
+      );
+    }
+    if (!goal.base) {
+      return fail(
+        409,
+        'diff_not_recorded',
+        `Mother Claude has no record of where goal ${goal.id}'s work started: it records where the team's branch is when a goal's plan is approved, and this one's ${goal.status === 'planning' ? 'is not approved yet' : 'was approved before it kept one'}.`,
+      );
+    }
+    const file = q?.get('file') ?? undefined;
+    const max = Number(q?.get('max') ?? NaN);
+    // Goal 1's change is its login work, goal 3's and 4's their own; a goal
+    // approved here has changed nothing yet.
+    const files = Object.values(
+      goal.id === 1 ? PATCHES : goal.id === 3 || goal.id === 4 ? SIGN_OUT : {},
+    );
+    const head =
+      goal.id === 1 ? HEAD : goal.id === 3 ? GOAL3_HEAD : goal.id === 4 ? GOAL4_HEAD : goal.base;
+    const branch = team.integration.branch?.trim();
+    const out: WorkDiff = {
+      goal: goal.id,
+      title: goal.title,
+      status: goal.status,
+      git: true,
+      base: goal.base,
+      head,
+      commits: files.length ? files.length + 2 : 0,
+      linear: true,
+      files: files.map((f) => ({
+        ...f,
+        patch: max === 0 || (file !== undefined && f.path !== file) ? undefined : f.patch,
+      })),
+      filesTotal: files.length,
+      added: files.reduce((n, f) => n + (f.added ?? 0), 0),
+      removed: files.reduce((n, f) => n + (f.removed ?? 0), 0),
+      budget: max === 0 ? 0 : 60_000,
+      ...(branch ? { branch } : {}),
+    };
+    if (file !== undefined && !files.some((f) => f.path === file)) out.notChanged = [file];
+    return json(out);
+  }
+
+  /** `POST /teams/{id}/goals/{goal}/review`: your verdict on a goal's whole
+   * change, as `Board::review_goal` takes the user's — at whichever stage
+   * it waits, in place of who gives it there, and once it asked for
+   * changes only an approval of the change as it is. */
+  private reviewGoal(team: TeamView, goal: TeamGoal, b: Body): Response {
+    const g = goal.id;
+    if (goal.status !== 'active') {
+      return fail(
+        409,
+        'goal_conflict',
+        `Goal ${g} is ${goal.status}: it has no final review to give a verdict in.`,
+      );
+    }
+    const review = goal.review;
+    if (!review) {
+      return fail(
+        409,
+        'goal_conflict',
+        `Goal ${g}'s final review has not opened: Mother Claude opens it once the goal's tasks have ended, one of them done.`,
+      );
+    }
+    const busy = goalWorkUnderWay(g, this.tasks.get(team.id) ?? []).map((t) => t.id);
+    if (busy.length) {
+      return fail(
+        409,
+        'goal_conflict',
+        `Goal ${g} has work under way (task ${busy.join(', ')}): its final review goes on once it has ended.`,
+      );
+    }
+    if (review.state === 'approved') {
+      return fail(
+        409,
+        'goal_conflict',
+        `Goal ${g}'s final review approved it already: its finish step is the lead's.`,
+      );
+    }
+    const draft = b as unknown as VerdictDraft;
+    if (review.state === 'changes' && draft.verdict !== 'approve') {
+      return fail(
+        422,
+        'invalid_goal',
+        `Goal ${g}'s final review asked for changes: the lead writes the fix tasks, and the review reads the change again at stage ${review.at.stage} once they have ended. To accept the change as it is, approve it.`,
+      );
+    }
+    if (draft.verdict !== 'approve' && draft.verdict !== 'changes') {
+      return fail(
+        422,
+        'invalid_goal',
+        `"${String(draft.verdict)}" is not a verdict: approve or changes.`,
+      );
+    }
+    const problem = verdictProblem(draft);
+    if (problem) return fail(422, 'invalid_goal', problem);
+    const now = Date.now();
+    const by = this.by();
+    const at = review.at;
+    const stages = this.finalStages(team);
+    const i = stages.findIndex((s) => s.id === at.stage);
+    const after = i >= 0 ? stages[i + 1] : undefined;
+    const next: TeamGoal = structuredClone(goal);
+    const r = next.review as GoalReview;
+    const log = (who: string, action: string, detail: string) => {
+      next.history = [...(next.history ?? []), { at: now, by: who, action, detail }];
+    };
+    r.verdicts = [
+      ...(r.verdicts ?? []),
+      {
+        at: now,
+        by,
+        stage: at.stage,
+        round: at.round,
+        verdict: draft.verdict,
+        spec: draft.spec ?? 'ok',
+        ...(draft.summary ? { summary: draft.summary } : {}),
+        ...(draft.findings?.length ? { findings: draft.findings } : {}),
+        ...(draft.cannotVerify?.length ? { cannotVerify: draft.cannotVerify } : {}),
+        ...(r.head ? { head: r.head } : {}),
+      },
+    ].slice(-8);
+    log(by, 'verdict', `${draft.verdict} at stage ${at.stage}`);
+    if (draft.verdict === 'approve' && after) {
+      // The next stage; Mother Claude opens a role's review task there.
+      const reviewer: ReviewState['reviewer'] =
+        after.by === 'lead'
+          ? 'lead'
+          : after.by === 'user'
+            ? 'user'
+            : team.roles.some((x) => x.id === after.by)
+              ? 'role'
+              : 'kind';
+      r.at = {
+        stage: after.id,
+        reviewer,
+        ...(reviewer === 'role' || reviewer === 'kind' ? { by: after.by } : {}),
+        round: at.round,
+      };
+      r.state = 'open';
+      const who =
+        reviewer === 'role'
+          ? `the ${after.by} role`
+          : reviewer === 'kind'
+            ? `any ${after.by}`
+            : `the ${reviewer}`;
+      log('Mother Claude', 'final review', `${after.id}, by ${who}`);
+    } else if (draft.verdict === 'approve') {
+      r.state = 'approved';
+      r.approvedAt = now;
+      r.at = { ...r.at, child: undefined, needsRuling: undefined };
+      log('Mother Claude', 'final review', "approved: the finish step is the lead's");
+    } else {
+      r.state = 'changes';
+      r.at = { ...r.at, child: undefined, needsRuling: undefined };
+      log(
+        'Mother Claude',
+        'final review',
+        `changes asked for at stage ${at.stage}: the lead writes the fix tasks`,
+      );
+    }
+    next.updatedAt = now;
+    this.saveGoal(team, next);
+    // The review task of the stage it left, open still, is cancelled.
+    const child = at.child;
+    const open = (this.tasks.get(team.id) ?? []).find((t) => t.id === child);
+    if (open && !['done', 'failed', 'cancelled'].includes(open.status)) {
+      this.withTask(team, open.id, (t) => {
+        t.status = 'cancelled';
+        t.claimedBy = undefined;
+        t.endedAt = now;
+      });
+    }
+    if (draft.ruling) this.rule(team, draft.ruling, now, () => undefined, undefined, g);
+    this.update(team, () => undefined);
+    return json(next);
+  }
+
+  /** A team whose gate Mother Claude runs starts and resumes only for the
+   * dangerous right, once that very command was confirmed (`confirm_gate`:
+   * `409 confirm_command` with the command and its SHA-256). */
+  private confirmGate(
+    t: Pick<TeamTemplate, 'integration'>,
+    b: Body,
+    what: string,
+  ): Response | null {
+    if (!runsGateUnasked(t)) return null;
+    if (!this.host.desktop) {
+      return fail(
+        403,
+        'dangerous_blocked',
+        `${what} is restricted to the Mother Claude desktop app.`,
+      );
+    }
+    const command = t.integration?.gate?.trim() ?? '';
+    const sha256 = fakeSha256(command);
+    const accept = typeof b['acceptCommand'] === 'string' ? b['acceptCommand'].trim() : '';
+    if (accept.toLowerCase() !== sha256) {
+      return failWith(
+        409,
+        'confirm_command',
+        "Mother Claude runs this team's gate itself, in each worker's worktree after every task it finishes: code nobody approves at each run. Read the command, and confirm it only if you trust it.",
+        { command, sha256 },
+      );
+    }
+    return null;
+  }
+
   /** A review task of `work` at its stage, on the board. */
   private openReview(team: TeamView, work: TeamTask, now: number): TeamTask {
     const id = this.nextTask.get(team.id) ?? 1;
@@ -2111,7 +2423,7 @@ export class MockTeams {
       integration: { ...(sd.integration ?? {}), gateRunner: 'auto' },
       idleStopMinutes: 30,
       reviews: true,
-      approvals: { plan: 'user' },
+      approvals: { plan: 'user', finish: 'user' },
       roles,
       counts: {},
       brief: 'Add sign-in with a password and a remember-me option.',
@@ -2149,6 +2461,129 @@ export class MockTeams {
         history: [
           { at: now - 14 * M, by: lead, action: 'created' },
           { at: now - 5 * M, by: lead, action: 'asked' },
+        ],
+      },
+      // Its work done, its final review waits at your stage, the last.
+      {
+        id: 3,
+        title: 'Sign out everywhere',
+        brief: 'A button on the account page that signs the account out on every device.',
+        status: 'active',
+        base: GOAL3_BASE,
+        review: {
+          at: { stage: 'user', reviewer: 'user', round: 1 },
+          state: 'open',
+          base: GOAL3_BASE,
+          head: GOAL3_HEAD,
+          openedAt: now - 16 * M,
+          verdicts: [
+            {
+              at: now - 7 * M,
+              by: 'reviewer',
+              stage: 'reviewer',
+              round: 1,
+              verdict: 'approve',
+              spec: 'ok',
+              summary:
+                'Every session of the account ends; its test covers two devices. The button asks before it signs you out.',
+              findings: [
+                {
+                  severity: 'minor',
+                  file: 'src/server/auth/logout.ts',
+                  line: 8,
+                  text: 'The query parameter could be a body field: POST bodies are not logged.',
+                },
+              ],
+              head: GOAL3_HEAD,
+            },
+            {
+              at: now - 4 * M,
+              by: 'lead',
+              stage: 'lead',
+              round: 1,
+              verdict: 'approve',
+              spec: 'ok',
+              summary: 'It fits the plan; the query parameter stays, as the other routes do.',
+              head: GOAL3_HEAD,
+            },
+          ],
+        },
+        createdBy: lead,
+        createdAt: now - 34 * M,
+        updatedAt: now - 4 * M,
+        history: [
+          { at: now - 34 * M, by: lead, action: 'created' },
+          { at: now - 33 * M, by: lead, action: 'asked' },
+          { at: now - 31 * M, by: 'user (desktop)', action: 'status', detail: 'planning → active' },
+          {
+            at: now - 16 * M,
+            by: 'Mother Claude',
+            action: 'final review',
+            detail: 'reviewer, by the reviewer role',
+          },
+          {
+            at: now - 7 * M,
+            by: 'reviewer',
+            action: 'verdict',
+            detail: 'approve at stage reviewer',
+          },
+          {
+            at: now - 7 * M,
+            by: 'Mother Claude',
+            action: 'final review',
+            detail: 'lead, by the lead',
+          },
+          { at: now - 4 * M, by: 'lead', action: 'verdict', detail: 'approve at stage lead' },
+          {
+            at: now - 4 * M,
+            by: 'Mother Claude',
+            action: 'final review',
+            detail: 'user, by the user',
+          },
+        ],
+      },
+      // Approved, kept on the team's branch, closed with its report.
+      {
+        id: 4,
+        title: 'Show the last sign-in',
+        brief: 'The account page says when and from where the account last signed in.',
+        status: 'done',
+        base: GOAL4_BASE,
+        report:
+          'The account page shows the last sign-in (time, browser, city). Task 12 did it; its final review approved it at every stage. Rulings: none.',
+        review: {
+          at: { stage: 'user', reviewer: 'user', round: 1 },
+          state: 'approved',
+          base: GOAL4_BASE,
+          head: GOAL4_HEAD,
+          openedAt: now - 27 * M,
+          approvedAt: now - 21 * M,
+          verdicts: [
+            {
+              at: now - 21 * M,
+              by: 'user (desktop)',
+              stage: 'user',
+              round: 1,
+              verdict: 'approve',
+              spec: 'ok',
+              head: GOAL4_HEAD,
+            },
+          ],
+        },
+        finish: { step: 'keep', commit: GOAL4_HEAD, at: now - 19 * M, by: 'lead' },
+        createdBy: lead,
+        createdAt: now - 42 * M,
+        updatedAt: now - 19 * M,
+        endedAt: now - 19 * M,
+        history: [
+          { at: now - 42 * M, by: lead, action: 'created' },
+          {
+            at: now - 21 * M,
+            by: 'user (desktop)',
+            action: 'verdict',
+            detail: 'approve at stage user',
+          },
+          { at: now - 19 * M, by: lead, action: 'status', detail: 'active → done' },
         ],
       },
     ]);
@@ -2322,10 +2757,40 @@ export class MockTeams {
         review: { stage: 'lead', reviewer: 'lead', round: 1 },
         model: { model: 'haiku', effort: 'low' },
       }),
+      task(10, 'Sign out of every device', 'backend', 'done', {
+        class: 'implement',
+        goalId: 3,
+        goal: 'POST /api/logout?everywhere=1 ends every session of the account.',
+        work: { base: GOAL3_BASE, head: GOAL3_HEAD },
+        endedAt: now - 17 * M,
+        result: {
+          summary: 'sessions.endAll, the query parameter and a test with two devices.',
+          changedFiles: ['src/server/auth/logout.ts', 'src/server/auth/logout.test.ts'],
+        },
+        model: { model: 'sonnet', effort: 'medium' },
+      }),
+      task(11, 'Final review of goal 3: Sign out everywhere', 'reviewer', 'done', {
+        class: 'review',
+        priority: 1,
+        goalId: 3,
+        reviewOfGoal: 3,
+        createdBy: 'Mother Claude',
+        goal: 'Review the whole change of goal 3 at stage reviewer: does it do what the goal\'s brief asks, and is it right as a whole? Give your verdict with task_review {"goal": 3}.',
+        endedAt: now - 7 * M,
+        result: { summary: 'approve: every session of the account ends.' },
+        model: { model: 'opus', effort: 'high' },
+      }),
+      task(12, 'Last sign-in on the account page', 'frontend', 'done', {
+        class: 'implement',
+        goalId: 4,
+        endedAt: now - 28 * M,
+        result: { summary: 'A line under the email: when, which browser, which city.' },
+        model: { model: 'sonnet', effort: 'medium' },
+      }),
     ];
     this.teams.set(team.id, team);
     this.tasks.set(team.id, tasks);
-    this.nextTask.set(team.id, 10);
+    this.nextTask.set(team.id, 13);
     this.recount(team);
     const said = (
       id: number,
@@ -2440,4 +2905,30 @@ function json(body: unknown, status = 200): Response {
 
 function fail(status: number, code: string, message: string): Response {
   return json({ error: { code, message } }, status);
+}
+
+/** A refusal whose error object carries more (`confirm_command`'s command
+ * and its SHA-256). */
+function failWith(
+  status: number,
+  code: string,
+  message: string,
+  extra: Record<string, unknown>,
+): Response {
+  return json({ error: { code, message, ...extra } }, status);
+}
+
+/** A stand-in for a command's SHA-256: 64 hex digits that are always the
+ * same for the same text (the client only sends back what it was given). */
+function fakeSha256(text: string): string {
+  let out = '';
+  for (let seed = 0; seed < 8; seed++) {
+    let h = 0x811c9dc5 ^ seed;
+    for (let i = 0; i < text.length; i++) {
+      h ^= text.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    out += (h >>> 0).toString(16).padStart(8, '0');
+  }
+  return out;
 }

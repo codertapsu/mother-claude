@@ -58,13 +58,16 @@ export const GOAL_STATUS_LABELS: Readonly<Record<GoalStatus, string>> = {
   cancelled: 'Cancelled',
 };
 
-/** Who approves a goal's plan: the lead by itself, or the user. */
+/** Who approves a goal's plan, or gives its final verdict: the lead (the
+ * team) by itself, or the user. */
 export type Approver = 'lead' | 'user';
 
 /** What in a team's work waits for an approval, and whose
- * (`Template.approvals`; the lead's when absent). */
+ * (`Template.approvals`; the lead's when absent): a goal's plan, and the
+ * last verdict of its final review. */
 export interface Approvals {
   plan?: Approver;
+  finish?: Approver;
 }
 
 /** What a holder needs to go on (`board::NEEDS`). */
@@ -147,11 +150,19 @@ export interface Integration {
   gateRunner?: GateRunner;
   /** How long Mother Claude gives the gate, in minutes (30 when absent). */
   gateMinutes?: number;
+  /** What the lead does with a goal's work once its final review approved
+   * it: leave it on the team's branch (absent), merge it into `target`, or
+   * push it and open a pull request against `target`. */
+  finish?: FinishStep;
+  target?: string;
   [extra: string]: unknown;
 }
 
 /** Who runs a team's gate on a worker's finished task. */
 export type GateRunner = 'lead' | 'auto';
+
+/** A goal's finish step (`templates::FinishStep`). */
+export type FinishStep = 'keep' | 'merge' | 'pr';
 
 /** One stage of a template's review: who reviews a worker's finished task
  * there, and what they look at. Never the role that did the work. */
@@ -348,6 +359,10 @@ export interface TeamGoal {
   askedAt?: number;
   /** The commit its work started from. */
   base?: string;
+  /** Its final review, once Mother Claude opened it. */
+  review?: GoalReview;
+  /** How it was closed as done. */
+  finish?: GoalFinished;
   createdBy: string;
   createdAt: number;
   updatedAt: number;
@@ -451,6 +466,42 @@ export interface Verdict {
   cannotVerify?: string[];
   /** Where its work ended when the verdict was given. */
   head?: string;
+}
+
+/** Where a goal's final review stands (`board::FinalState`): it waits at its
+ * stage, a verdict asked for changes (the lead writes the fixes), or every
+ * stage approved it (the finish step is the lead's). */
+export type FinalState = 'open' | 'changes' | 'approved';
+
+/** A goal's final review on its whole change (`board::GoalReview`). */
+export interface GoalReview {
+  /** The stage it is at, as a task's review keeps one. */
+  at: ReviewState;
+  state: FinalState;
+  /** The change it reviews: where the goal's work started, and the tip of
+   * the team's branch when this round opened. */
+  base?: string;
+  head?: string;
+  openedAt: number;
+  approvedAt?: number;
+  verdicts?: Verdict[];
+}
+
+/** How a goal was closed as done: its finish step, as Mother Claude found
+ * it (`board::Finished`). */
+export interface GoalFinished {
+  step: FinishStep;
+  /** The commit its final review approved, else the team's branch tip. */
+  commit?: string;
+  /** The branch it was merged into, or its pull request is against. */
+  target?: string;
+  /** That branch's tip, when Mother Claude found the merge. */
+  targetTip?: string;
+  merged?: boolean;
+  /** Its pull request, as the lead gave it (not checked). */
+  pullRequest?: string;
+  at: number;
+  by: string;
 }
 
 /** A verdict as you give it (`POST …/tasks/{task}/review`, and a goal's). */
@@ -769,6 +820,16 @@ export interface StartTeamBody {
   /** What waits for whose approval in this team, in place of what the
    * template says. */
   approvals?: Approvals;
+  /** The SHA-256 of the gate command the person confirmed: a team whose
+   * gate Mother Claude runs starts only with it (`409 confirm_command`). */
+  acceptCommand?: string;
+}
+
+/** `409 confirm_command`'s details: the command Mother Claude would run
+ * unasked, and its SHA-256 to send back once the person confirmed it. */
+export interface CommandToConfirm {
+  command: string;
+  sha256: string;
 }
 
 /** `POST /api/teams/projects`: a new project folder (the desktop only). */
@@ -1183,6 +1244,23 @@ export const SPEC_LABELS: Readonly<Record<SpecVerdict, string>> = {
   extra: 'Does more than its task asks',
 };
 
+/** Whether a goal's whole change does what the goal asks, as a verdict in
+ * its final review says it. */
+export const GOAL_SPEC_LABELS: Readonly<Record<SpecVerdict, string>> = {
+  ok: 'Does what its goal asks',
+  missing: 'Misses something its goal asks',
+  extra: 'Does more than its goal asks',
+};
+
+/** What a verdict is on: a task's work, or a goal's whole change. */
+export type VerdictSubject = 'task' | 'goal';
+
+/** How a verdict on `subject` says whether it does what it was asked. */
+export function specLabel(s: SpecVerdict, subject: VerdictSubject = 'task'): string {
+  const labels = subject === 'goal' ? GOAL_SPEC_LABELS : SPEC_LABELS;
+  return tr(labels[s] ?? s);
+}
+
 export const FILE_CHANGE_LABELS: Readonly<Record<FileChange, string>> = {
   added: 'added',
   modified: 'changed',
@@ -1193,7 +1271,7 @@ export const FILE_CHANGE_LABELS: Readonly<Record<FileChange, string>> = {
 };
 
 /** Why a verdict would be refused (the server's checks), else ''. */
-export function verdictProblem(d: VerdictDraft): string {
+export function verdictProblem(d: VerdictDraft, subject: VerdictSubject = 'task'): string {
   const findings = d.findings ?? [];
   if (findings.length > MAX_FINDINGS) {
     return tr('At most {n} findings: give the ones that matter most.', { n: MAX_FINDINGS });
@@ -1209,15 +1287,21 @@ export function verdictProblem(d: VerdictDraft): string {
   const critical = findings.some((f) => f.severity === 'critical');
   const important = findings.some((f) => f.severity === 'important');
   if (d.verdict === 'changes' && !critical && !important && spec === 'ok') {
-    return tr(
-      'To ask for changes, add a critical or important finding, or say the work misses or exceeds its task.',
-    );
+    return subject === 'goal'
+      ? tr(
+          'To ask for changes, add a critical or important finding, or say the change misses or exceeds its goal.',
+        )
+      : tr(
+          'To ask for changes, add a critical or important finding, or say the work misses or exceeds its task.',
+        );
   }
   if (d.verdict === 'approve' && critical) {
     return tr('A critical finding must be fixed: ask for changes.');
   }
   if (d.verdict === 'approve' && spec !== 'ok') {
-    return tr('Work that misses or exceeds its task goes back: ask for changes.');
+    return subject === 'goal'
+      ? tr('A change that misses or exceeds its goal goes back: ask for changes.')
+      : tr('Work that misses or exceeds its task goes back: ask for changes.');
   }
   return '';
 }
@@ -1225,6 +1309,78 @@ export function verdictProblem(d: VerdictDraft): string {
 /** A commit's id as the page shows it. */
 export function shortCommit(id: string | undefined): string {
   return (id ?? '').slice(0, 12);
+}
+
+/** Whether Mother Claude runs a template's gate itself, on every worker's
+ * finished task with nobody's approval: starting or resuming its team needs
+ * the dangerous right and the command confirmed (`runs_unasked`). */
+export function runsGateUnasked(t: Pick<TeamTemplate, 'integration'>): boolean {
+  return t.integration?.gateRunner === 'auto' && !!t.integration.gate?.trim();
+}
+
+/** Whether a task has ended: done, failed or cancelled. */
+export function taskEnded(t: TeamTask): boolean {
+  return t.status === 'done' || t.status === 'failed' || t.status === 'cancelled';
+}
+
+/** A goal's work under way: its tasks (reviews aside) that have not ended.
+ * Its final review goes on once they have. */
+export function goalWorkUnderWay(goal: number, tasks: readonly TeamTask[]): TeamTask[] {
+  return tasks.filter((t) => t.goalId === goal && !isReview(t) && !taskEnded(t));
+}
+
+/** Whether your verdict on a goal's whole change may be given now: its final
+ * review waits at a stage (yours counts at any of them) or asked for
+ * changes (yours may approve the change as it is), and none of its work is
+ * under way (`board::review_goal`). */
+export function finalVerdictIsYours(g: TeamGoal, tasks: readonly TeamTask[]): boolean {
+  const r = g.review;
+  return (
+    g.status === 'active' && !!r && r.state !== 'approved' && !goalWorkUnderWay(g.id, tasks).length
+  );
+}
+
+/** What the lead does with a goal's work once its final review approved it
+ * (`integration.finish`), in the user's words. */
+export function finishWords(i: Integration | undefined): string {
+  const target = i?.target?.trim() || tr('its target branch');
+  switch (i?.finish) {
+    case 'merge':
+      return tr('The lead merges it into {target}.', { target });
+    case 'pr':
+      return tr('The lead pushes it and opens a pull request against {target}.', { target });
+    default: {
+      const branch = i?.branch?.trim();
+      return branch
+        ? tr('It stays on {branch}.', { branch })
+        : tr('It stays on the team’s branch.');
+    }
+  }
+}
+
+/** How a goal was finished, as Mother Claude found it (`board::finish_line`);
+ * a pull request's address is shown beside it. */
+export function finishedWords(f: GoalFinished): string {
+  const target = f.target || tr('its target branch');
+  const commit = shortCommit(f.commit);
+  if (f.merged) {
+    return commit
+      ? tr('Merged into {target} at {commit}: Mother Claude found it there.', { target, commit })
+      : tr('Merged into {target}: Mother Claude found it there.', { target });
+  }
+  if (f.pullRequest) {
+    return tr('A pull request against {target}, as the lead named it:', { target });
+  }
+  switch (f.step) {
+    case 'merge':
+      return tr('Closed without a merge into {target} that Mother Claude found.', { target });
+    case 'pr':
+      return tr('Closed without a pull request named.');
+    default:
+      return commit
+        ? tr('Its work stays on the team’s branch at {commit}.', { commit })
+        : tr('Its work stays on the team’s branch.');
+  }
 }
 
 /** A thread with `message` added or replaced, oldest first, the last

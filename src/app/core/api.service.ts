@@ -1591,8 +1591,10 @@ export class ApiService {
     return this.post<TeamView>(`/teams/${enc(id)}/stop`, {});
   }
 
-  resumeTeam(id: string): Promise<TeamView> {
-    return this.post<TeamView>(`/teams/${enc(id)}/resume`, {});
+  /** Start a stopped team again; one whose gate Mother Claude runs needs the
+   * SHA-256 of the command the person confirmed (`409 confirm_command`). */
+  resumeTeam(id: string, acceptCommand?: string): Promise<TeamView> {
+    return this.post<TeamView>(`/teams/${enc(id)}/resume`, acceptCommand ? { acceptCommand } : {});
   }
 
   async removeTeam(id: string): Promise<void> {
@@ -1684,6 +1686,18 @@ export class ApiService {
    * change. */
   sendBackTeamGoal(id: string, goal: number, note: string): Promise<TeamGoal> {
     return this.post<TeamGoal>(`/teams/${enc(id)}/goals/${goal}/send-back`, { note });
+  }
+
+  /** What a goal's work changed as a whole: from where its plan was
+   * approved to the tip of the team's branch (`max: 0`: the summary only;
+   * `file`: that file's patch). */
+  getGoalDiff(id: string, goal: number, q: DiffQuery = {}): Promise<WorkDiff> {
+    return this.req<WorkDiff>(`/teams/${enc(id)}/goals/${goal}/diff${diffQuery(q)}`);
+  }
+
+  /** Your verdict in a goal's final review, at whatever stage it waits. */
+  reviewTeamGoal(id: string, goal: number, draft: VerdictDraft): Promise<TeamGoal> {
+    return this.post<TeamGoal>(`/teams/${enc(id)}/goals/${goal}/review`, draft);
   }
 
   /** The rulings recorded on a team's board, oldest first: those on a goal

@@ -3,6 +3,7 @@ import {
   Decision,
   MessageSent,
   TeamGoal,
+  WorkDiff,
   TeamMessage,
   TeamTask,
   TeamView,
@@ -208,12 +209,14 @@ describe('MockTeams', () => {
 
   it('keeps goals, waits and rulings as the server does', async () => {
     const team = (await call('/teams')).body.teams[0] as TeamView;
-    expect(team.approvals).toEqual({ plan: 'user' });
+    expect(team.approvals).toEqual({ plan: 'user', finish: 'user' });
     expect(team.briefGoal).toBe(1);
     const goals = (await call(`/teams/${team.id}/goals`)).body.goals as TeamGoal[];
     expect(goals.map((g) => [g.id, g.status, !!g.askedAt])).toEqual([
       [1, 'active', false],
       [2, 'planning', true],
+      [3, 'active', false],
+      [4, 'done', false],
     ]);
     const task = async (id: number) =>
       ((await call(`/teams/${team.id}/tasks`)).body.tasks as TeamTask[]).find(
@@ -274,6 +277,96 @@ describe('MockTeams', () => {
     ]);
     expect(await decisions('task=2')).toEqual(['bcrypt with a cost of 10 for the password hashes']);
     expect(await decisions('goal=2')).toEqual([]);
+  });
+
+  it("reads a goal's whole change and takes your verdict in its final review", async () => {
+    const team = (await call('/teams')).body.teams[0] as TeamView;
+    const goal = (n: number) => `/teams/${team.id}/goals/${n}`;
+    const diff = async (n: number, query: string) => {
+      const r = mock.route(`${goal(n)}/diff`, 'GET', undefined, new URLSearchParams(query));
+      const res = r as Response;
+      return { status: res.status, body: await res.json() };
+    };
+    // From where its plan was approved; the patches only when asked.
+    const whole = (await diff(3, 'max=0')).body as WorkDiff;
+    expect(whole.goal).toBe(3);
+    expect(whole.git).toBe(true);
+    expect(whole.base).toBe('2c26b46b68ffc68ff99b453c1d30413413422d70');
+    expect(whole.branch).toBe('main');
+    expect(whole.files?.map((f) => [f.path, !!f.patch])).toEqual([
+      ['src/server/auth/logout.ts', false],
+      ['src/server/auth/logout.test.ts', false],
+    ]);
+    expect((await diff(3, 'from=lastReview')).status).toBe(422);
+    const unapproved = await diff(2, '');
+    expect(unapproved.status).toBe(409);
+    expect(unapproved.body.error.code).toBe('diff_not_recorded');
+
+    // Goal 3 waits at your stage; goal 1 has no final review yet.
+    const three = (await call(goal(3))).body as TeamGoal;
+    expect(three.review?.at).toEqual({ stage: 'user', reviewer: 'user', round: 1 });
+    expect(three.review?.verdicts?.map((v) => v.by)).toEqual(['reviewer', 'lead']);
+    const verdict = (n: number, body: unknown) => call(`${goal(n)}/review`, 'POST', body);
+    expect((await verdict(1, { verdict: 'approve' })).body.error.code).toBe('goal_conflict');
+    expect((await verdict(4, { verdict: 'approve' })).status).toBe(409);
+    // Changes say what to change.
+    expect((await verdict(3, { verdict: 'changes', spec: 'ok' })).status).toBe(422);
+    frames.length = 0;
+    const changes = await verdict(3, {
+      verdict: 'changes',
+      spec: 'ok',
+      findings: [{ severity: 'important', text: 'Ask before signing out.' }],
+    });
+    expect(changes.status).toBe(200);
+    expect(changes.body.review.state).toBe('changes');
+    expect(changes.body.review.verdicts.at(-1)).toEqual(
+      expect.objectContaining({ by: 'user (desktop)', stage: 'user', verdict: 'changes' }),
+    );
+    expect(frames.some((f) => f.goal?.id === 3 && f.teamId === team.id)).toBe(true);
+    // Then yours may only approve the change as it is.
+    const again = await verdict(3, {
+      verdict: 'changes',
+      findings: [{ severity: 'important', text: 'x' }],
+    });
+    expect(again.status).toBe(422);
+    expect(again.body.error.message).toContain('approve it');
+    const approved = await verdict(3, { verdict: 'approve', summary: 'Fine as it is.' });
+    expect(approved.body.review.state).toBe('approved');
+    expect(approved.body.review.approvedAt).toBeGreaterThan(0);
+    expect(approved.body.history.at(-1).detail).toBe("approved: the finish step is the lead's");
+    expect((await verdict(3, { verdict: 'approve' })).status).toBe(409);
+  });
+
+  it("asks to confirm the gate's command before a team runs it unasked", async () => {
+    const team = (await call('/teams')).body.teams[0] as TeamView;
+    expect(team.integration.gateRunner).toBe('auto');
+    // Resuming the demo team: the command first, then its SHA-256 back.
+    const asked = await call(`/teams/${team.id}/resume`, 'POST', {});
+    expect(asked.status).toBe(409);
+    expect(asked.body.error.code).toBe('confirm_command');
+    expect(asked.body.error.command).toBe('npm test');
+    expect(asked.body.error.sha256).toMatch(/^[0-9a-f]{64}$/);
+    const resumed = await call(`/teams/${team.id}/resume`, 'POST', {
+      acceptCommand: asked.body.error.sha256,
+    });
+    expect(resumed.status).toBe(200);
+    expect(
+      (await call(`/teams/${team.id}/resume`, 'POST', { acceptCommand: '0'.repeat(64) })).status,
+    ).toBe(409);
+    // Only with the dangerous right.
+    desktop = false;
+    expect((await call(`/teams/${team.id}/resume`, 'POST', {})).status).toBe(403);
+    desktop = true;
+    // A start on a template whose gate Mother Claude runs.
+    const copy = (await call('/team-templates/software-delivery/duplicate', 'POST', {})).body;
+    const auto = { ...copy, integration: { ...copy.integration, gateRunner: 'auto' } };
+    expect((await call(`/team-templates/${copy.id}`, 'PUT', auto)).status).toBe(200);
+    const start = (body: object) =>
+      call('/teams', 'POST', { project: '/Users/marcus/dev/shop', template: copy.id, ...body });
+    const first = await start({});
+    expect(first.body.error.code).toBe('confirm_command');
+    const started = await start({ acceptCommand: first.body.error.sha256 });
+    expect(started.status).toBe(201);
   });
 
   it("keeps built-ins fixed and validates the user's templates", async () => {
