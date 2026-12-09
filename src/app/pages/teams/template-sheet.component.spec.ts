@@ -3,7 +3,7 @@ import { provideRouter } from '@angular/router';
 
 import { FakeBackend, flush, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
-import { MERGE_NODE, TeamTemplate, TemplateEntry } from '../../core/teams';
+import { MERGE_NODE, REVIEW_NODE, TeamTemplate, TemplateEntry } from '../../core/teams';
 import { TemplateEditor } from './template-editor';
 import { GRID } from './template-graph';
 import { TemplateSheetComponent, TemplateSheetMode } from './template-sheet.component';
@@ -543,6 +543,190 @@ describe('TemplateSheetComponent', () => {
     ed().select({ kind: 'role', id: 'planner' });
     await settle();
     expect(el().querySelector('input[name="role-kind"]')).toBeNull();
+  });
+
+  it('reviews in stages: a Review node before Merge, a stage drawn from a dot, its panel', async () => {
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    await render(entry());
+    const choose = async (name: string, value: string) => {
+      const s = el().querySelector(`select[name="${name}"]`) as HTMLSelectElement;
+      s.value = value;
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+    };
+    // No stages: no Review node, and Merge offers them.
+    expect(keys()).toEqual(['planner', 'writer', 'qa', MERGE_NODE]);
+    ed().select({ kind: 'merge' });
+    await settle();
+    expect(el().querySelector('input[name="merge-review"]')).not.toBeNull();
+    (el().querySelector('button[name="add-review"]') as HTMLButtonElement).click();
+    await settle();
+    // QA changes nothing: it reviews first.
+    expect(ed().template().review).toEqual({ stages: [{ id: 'qa', by: 'qa' }] });
+    expect(ed().selection()).toEqual({ kind: 'review' });
+    expect(keys()).toEqual(['planner', 'writer', 'qa', REVIEW_NODE, MERGE_NODE]);
+    expect(text(node(REVIEW_NODE))).toContain('QA');
+    expect(text(node(REVIEW_NODE))).toContain('1 stage');
+    expect(el().querySelector('[data-edge="r:0:qa"]')).not.toBeNull();
+    expect(text(el().querySelector('.legend'))).toContain('reviews');
+    const pos = ed().positions();
+    expect(pos[REVIEW_NODE].x).toBeGreaterThan(pos['qa'].x);
+    expect(pos[MERGE_NODE].x).toBeGreaterThan(pos[REVIEW_NODE].x);
+    // Merge says so, and leads there.
+    ed().select({ kind: 'merge' });
+    await settle();
+    expect(el().querySelector('input[name="merge-review"]')).toBeNull();
+    expect(text(el().querySelector('.staged'))).toBe('In stages: QA');
+    (el().querySelector('button[name="open-review"]') as HTMLButtonElement).click();
+    await settle();
+    expect(ed().selection()).toEqual({ kind: 'review' });
+
+    // The lead's stage, drawn from its dot onto Review; not twice.
+    const dot = node('planner').querySelector('[data-handle]') as HTMLElement;
+    const drag = () => {
+      pointer(dot, 'pointerdown', centre(dot));
+      pointer(viewport(), 'pointermove', centre(node(REVIEW_NODE)));
+      pointer(viewport(), 'pointerup', centre(node(REVIEW_NODE)));
+    };
+    drag();
+    await settle();
+    expect(
+      ed()
+        .template()
+        .review?.stages.map((s) => s.by),
+    ).toEqual(['qa', 'lead']);
+    expect(text(node(REVIEW_NODE))).toContain('QA → The lead');
+    expect(el().querySelector('[data-edge="r:1:planner"]')).not.toBeNull();
+    const before = ed().template();
+    drag();
+    await settle();
+    expect(ed().template()).toBe(before);
+
+    // The panel: who reviews, what it looks at, which tasks.
+    ed().select({ kind: 'review' });
+    await settle();
+    expect(
+      [...el().querySelectorAll('select[name="stage-by-0"] option')].map((o) => text(o)),
+    ).toEqual(['Writer', 'QA', 'Planner, the lead', 'You']);
+    await choose('stage-by-1', 'user');
+    expect(ed().template().review?.stages[1]).toEqual({ id: 'lead', by: 'user' });
+    await type(
+      el().querySelector('textarea[name="stage-focus-0"]') as HTMLTextAreaElement,
+      'Does it match the script?',
+    );
+    (el().querySelector('input[name="stage-class-0-fix"]') as HTMLInputElement).click();
+    await settle();
+    expect(ed().template().review?.stages[0]).toEqual({
+      id: 'qa',
+      by: 'qa',
+      focus: 'Does it match the script?',
+      classes: ['fix'],
+    });
+    // Some tasks only: the lead's review of the others is here now.
+    const rest = el().querySelector('input[name="merge-review"]') as HTMLInputElement;
+    expect(rest.checked).toBe(true);
+    rest.click();
+    await settle();
+    expect(ed().template().integration?.review).toBe(false);
+    // In another order, with fewer rounds.
+    (el().querySelector('button[aria-label="Move stage 2 up"]') as HTMLButtonElement).click();
+    await settle();
+    expect(
+      ed()
+        .template()
+        .review?.stages.map((s) => s.id),
+    ).toEqual(['lead', 'qa']);
+    const rounds = el().querySelector('input[name="max-rounds"]') as HTMLInputElement;
+    rounds.value = '2';
+    rounds.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(ed().template().review?.maxRounds).toBe(2);
+    expect(text(node(REVIEW_NODE))).toContain('up to 2 rounds');
+
+    // Problems with a stage show on it, and on the Review node.
+    await type(el().querySelector('input[name="stage-id-1"]') as HTMLInputElement, 'lead');
+    expect(text(el().querySelector('li[data-stage="1"] .notice'))).toBe(
+      'Two stages are called lead.',
+    );
+    expect(text(node(REVIEW_NODE).querySelector('.count'))).toBe('1');
+    expect(text(el().querySelector('.issue'))).toBe('Review, stage 2: Two stages are called lead.');
+
+    // Removing the last stage asks first; Review goes, the rounds stay.
+    (el().querySelector('button[aria-label="Remove stage 2"]') as HTMLButtonElement).click();
+    await settle();
+    expect(ask).not.toHaveBeenCalled();
+    (el().querySelector('button[aria-label="Remove stage 1"]') as HTMLButtonElement).click();
+    await settle();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ed().template().review).toEqual({ maxRounds: 2 });
+    expect(keys()).toEqual(['planner', 'writer', 'qa', MERGE_NODE]);
+    expect(ed().selection()).toEqual({ kind: 'merge' });
+  });
+
+  it('says who runs the gate, for how long, and what the lead does with a goal’s work', async () => {
+    await render(entry({ integration: { branch: 'main', gate: 'npm test' } }));
+    const choose = async (name: string, value: string) => {
+      const s = el().querySelector(`select[name="${name}"]`) as HTMLSelectElement;
+      s.value = value;
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+    };
+    ed().select({ kind: 'merge' });
+    await settle();
+    expect(el().querySelector('input[name="gate-minutes"]')).toBeNull();
+    expect(node(MERGE_NODE).querySelector('.auto')).toBeNull();
+    await choose('gate-runner', 'auto');
+    expect(ed().template().integration).toEqual({
+      branch: 'main',
+      gate: 'npm test',
+      gateRunner: 'auto',
+    });
+    expect(text(el().querySelector('mc-template-panel .notice.warn'))).toContain(
+      'Mother Claude runs this command unasked',
+    );
+    const minutes = el().querySelector('input[name="gate-minutes"]') as HTMLInputElement;
+    expect(minutes.placeholder).toBe('30');
+    minutes.value = '45';
+    minutes.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(ed().template().integration?.gateMinutes).toBe(45);
+    expect(node(MERGE_NODE).querySelector('.auto')).not.toBeNull();
+    // Back to the lead: the time limit goes with it.
+    await choose('gate-runner', 'lead');
+    expect(ed().template().integration).toEqual({ branch: 'main', gate: 'npm test' });
+    expect(el().querySelector('input[name="gate-minutes"]')).toBeNull();
+
+    // A goal's work merged into another branch, which Mother Claude checks.
+    expect(el().querySelector('input[name="finish-target"]')).toBeNull();
+    await choose('finish-step', 'merge');
+    await type(el().querySelector('input[name="finish-target"]') as HTMLInputElement, ' release ');
+    expect(ed().template().integration).toEqual({
+      branch: 'main',
+      gate: 'npm test',
+      finish: 'merge',
+      target: 'release',
+    });
+    const hint = el().querySelector('select[name="finish-step"]')?.nextElementSibling;
+    expect(text(hint)).toBe(
+      'The lead merges it into release. Mother Claude finds the merge there before the goal closes.',
+    );
+    expect(text(node(MERGE_NODE))).toContain('into main · then into release');
+    await choose('finish-step', 'pr');
+    expect(text(node(MERGE_NODE))).toContain('then a pull request to release');
+    // Kept on the team's branch: no target.
+    await choose('finish-step', 'keep');
+    expect(ed().template().integration).toEqual({ branch: 'main', gate: 'npm test' });
+
+    // Who gives a goal's final verdict, beside who approves its plan.
+    ed().select(null);
+    await settle();
+    const finisher = el().querySelector('select[name="finish-approver"]') as HTMLSelectElement;
+    expect(finisher.value).toBe('lead');
+    await choose('finish-approver', 'user');
+    expect(ed().template().approvals).toEqual({ finish: 'user' });
+    expect(text(finisher.closest('label'))).toContain('then you do');
+    await choose('finish-approver', 'lead');
+    expect(ed().template().approvals).toBeUndefined();
   });
 
   it('starts a new template from a skeleton whose id follows its name', async () => {

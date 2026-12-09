@@ -8,6 +8,8 @@
 
 import { tr } from '../../core/i18n/i18n';
 import {
+  BY_LEAD,
+  BY_USER,
   FOLDER_DESCRIPTION_MAX,
   FOLDER_ID_MAX,
   FOLDER_TITLE_MAX,
@@ -17,12 +19,17 @@ import {
   Handoff,
   Integration,
   MAX_FOLDERS,
+  MAX_STAGES,
   MERGE_NODE,
   NodePosition,
+  REVIEW_NODE,
   ROLE_ID_MAX,
+  ReviewStage,
   RoleDef,
+  STAGE_ID_MAX,
   TeamTemplate,
   TemplateIssue,
+  TemplateReview,
 } from '../../core/teams';
 
 /** The grid nodes snap to. */
@@ -49,14 +56,16 @@ export interface Box {
 export type Selection =
   | { kind: 'role'; id: string }
   | { kind: 'merge' }
+  | { kind: 'review' }
   | { kind: 'handoff'; from: string; to: string }
   | null;
 
-/** What a problem is about. */
+/** What a problem is about: a review stage's by its place (`stage`). */
 export type IssueTarget =
   | { kind: 'role'; id: string; field?: string }
   | { kind: 'handoff'; from: string; to: string; field?: string }
   | { kind: 'merge'; field?: string }
+  | { kind: 'review'; stage?: number; field?: string }
   | { kind: 'template'; field?: string };
 
 /** An edge's curve, its arrowhead, its middle (where its note goes) and how
@@ -141,6 +150,74 @@ function integrationOf(t: TeamTemplate): Integration {
   return isObject(t.integration) ? (t.integration as Integration) : {};
 }
 
+/** The template's review, when it has one. */
+function reviewOf(t: TeamTemplate): TemplateReview | undefined {
+  return isObject(t.review) ? (t.review as TemplateReview) : undefined;
+}
+
+/** The review stages as they are, in order, whatever each is (a stage typed
+ * as JSON may be anything: the panel shows it as an empty one). */
+export function stagesOf(t: TeamTemplate): ReviewStage[] {
+  const s = reviewOf(t)?.stages;
+  return Array.isArray(s)
+    ? s.map((x) => (isObject(x) ? (x as ReviewStage) : ({} as ReviewStage)))
+    : [];
+}
+
+/** Whether the template reviews in stages (and so has the review node). */
+export function hasStages(t: TeamTemplate): boolean {
+  return stagesOf(t).length > 0;
+}
+
+/** The kinds its roles name (never the lead's). */
+export function kindsOf(t: TeamTemplate): string[] {
+  const out: string[] = [];
+  for (const r of rolesOf(t)) {
+    const k = typeof r.kind === 'string' ? r.kind.trim() : '';
+    if (k && r.lead !== true && !out.includes(k)) out.push(k);
+  }
+  return out;
+}
+
+/** Who reviews at a stage, in words: a role's title, any role of a kind,
+ * the lead, you. */
+export function stageWho(t: TeamTemplate, by: unknown): string {
+  const b = typeof by === 'string' ? by.trim() : '';
+  if (b === BY_LEAD) return tr('The lead');
+  if (b === BY_USER) return tr('You');
+  if (roleOf(t, b)) return titleOf(t, b);
+  if (kindsOf(t).includes(b)) return tr('Any {kind}', { kind: b });
+  return b;
+}
+
+/** The roles a stage's `by` names: the role, the roles of the kind, the
+ * lead; none for you. */
+export function reviewersOf(t: TeamTemplate, by: unknown): string[] {
+  const b = typeof by === 'string' ? by.trim() : '';
+  if (!b || b === BY_USER) return [];
+  if (b === BY_LEAD) {
+    const lead = leadOf(t);
+    return lead ? [lead.id] : [];
+  }
+  if (roleOf(t, b)) return [b];
+  return rolesOf(t)
+    .filter((r) => r.lead !== true && typeof r.kind === 'string' && r.kind.trim() === b)
+    .map((r) => r.id);
+}
+
+/** What a role reviews as, as a stage's `by`: the lead as `lead`, any
+ * other role by its id. */
+export function stageByOf(t: TeamTemplate, role: string): string {
+  return leadOf(t)?.id === role ? BY_LEAD : role;
+}
+
+/** "Reviewer → Lead → You": who reviews, stage after stage. */
+export function stagesSummary(t: TeamTemplate): string {
+  return stagesOf(t)
+    .map((s) => stageWho(t, s.by) || '?')
+    .join(' → ');
+}
+
 /** The role that merges: `integration.mergeBy` when set (`explicit`), else
  * the lead. */
 export function mergerOf(t: TeamTemplate): { id: string; explicit: boolean } | null {
@@ -219,17 +296,19 @@ export function bounds(boxes: readonly Box[]): Box {
   return { x, y, w: right - x, h: bottom - y };
 }
 
-/** The nodes: every role, then the merge node. */
+/** The nodes: every role, the review node while there are review stages,
+ * then the merge node. */
 export function nodeKeys(t: TeamTemplate): string[] {
-  return [...rolesOf(t).map((r) => r.id), MERGE_NODE];
+  return [...rolesOf(t).map((r) => r.id), ...(hasStages(t) ? [REVIEW_NODE] : []), MERGE_NODE];
 }
 
 /**
  * Where every node goes when nothing placed it: layers from left to right by
  * the flow — the lead first, each role after the roles that hand work to it
  * (a cycle is broken where it closes; work handed back to the lead does not
- * move it), the merge node last — each layer centred, its roles in the
- * template's order and then near the roles they get work from.
+ * move it), the review node (with review stages) and the merge node last —
+ * each layer centred, its roles in the template's order and then near the
+ * roles they get work from.
  */
 export function autoLayout(t: TeamTemplate): Record<string, NodePosition> {
   const ids = rolesOf(t).map((r) => r.id);
@@ -291,7 +370,9 @@ export function autoLayout(t: TeamTemplate): Record<string, NodePosition> {
       out[id] = { x: column(i), y: snap(slot(j) - NODE_H / 2) };
     });
   });
-  out[MERGE_NODE] = { x: column(depth + 1), y: snap(middle - NODE_H / 2) };
+  const last = hasStages(t) ? depth + 2 : depth + 1;
+  if (hasStages(t)) out[REVIEW_NODE] = { x: column(depth + 1), y: snap(middle - NODE_H / 2) };
+  out[MERGE_NODE] = { x: column(last), y: snap(middle - NODE_H / 2) };
   return out;
 }
 
@@ -556,10 +637,10 @@ export function canRemove(t: TeamTemplate, id: string): boolean {
   return !(r.lead === true && rolesOf(t).filter((x) => x.lead === true).length === 1);
 }
 
-/** Role `id` gone, with its handoffs, its place, and `mergeBy` when it named
- * it (the lead merges then). */
+/** Role `id` gone, with its handoffs, the review stages it gave, its place,
+ * and `mergeBy` when it named it (the lead merges then). */
 export function removeRole(t: TeamTemplate, id: string): TeamTemplate {
-  const next: TeamTemplate = {
+  let next: TeamTemplate = {
     ...t,
     roles: rolesList(t).filter((r) => !(isObject(r) && r.id === id)) as RoleDef[],
   };
@@ -570,6 +651,12 @@ export function removeRole(t: TeamTemplate, id: string): TeamTemplate {
     next.integration = without(t.integration as Integration, 'mergeBy');
   }
   if (isObject(t.layout) && id in t.layout) next.layout = without(t.layout, id);
+  if (id !== BY_LEAD && id !== BY_USER && stagesOf(t).some((s) => s.by === id)) {
+    next = withStages(
+      next,
+      stagesList(t).filter((s) => !(isObject(s) && s['by'] === id)),
+    );
+  }
   return next;
 }
 
@@ -598,8 +685,9 @@ function toHome(r: RoleDef): RoleDef {
   return rest.length ? { ...n, addFolders: rest } : without(n, 'addFolders');
 }
 
-/** Role `from` renamed `to`, and every handoff, `mergeBy` and the layout
- * with it. Unchanged when `to` is taken or `from` missing. */
+/** Role `from` renamed `to`, and every handoff, review stage, `mergeBy` and
+ * the layout with it (a stage by `lead` stays the lead's). Unchanged when
+ * `to` is taken or `from` missing. */
 export function renameRole(t: TeamTemplate, from: string, to: string): TeamTemplate {
   if (from === to || !roleOf(t, from) || rolesOf(t).some((r) => r.id === to)) return t;
   const next: TeamTemplate = {
@@ -624,6 +712,12 @@ export function renameRole(t: TeamTemplate, from: string, to: string): TeamTempl
     next.layout = Object.fromEntries(
       Object.entries(t.layout).map(([k, v]) => [k === from ? to : k, v]),
     ) as Record<string, NodePosition>;
+  }
+  if (from !== BY_LEAD && from !== BY_USER && stagesOf(t).some((s) => s.by === from)) {
+    return withStages(
+      next,
+      stagesList(t).map((s) => (isObject(s) && s['by'] === from ? { ...s, by: to } : s)),
+    );
   }
   return next;
 }
@@ -786,17 +880,25 @@ export function hasHandoff(t: TeamTemplate, from: string, to: string): boolean {
   return flowOf(t).some((h) => h.from === from && h.to === to);
 }
 
-/** Whether role `from` can hand its work to `to` (a role, or the merge node:
- * it merges then). */
+/** Whether role `from` can hand its work to `to` (a role; the merge node:
+ * it merges then; the review node: it reviews in a stage of its own, when
+ * none is its yet and there is room for one). */
 export function canConnect(t: TeamTemplate, from: string, to: string): boolean {
   if (!roleOf(t, from)) return false;
   if (to === MERGE_NODE) return true;
+  if (to === REVIEW_NODE) {
+    const by = stageByOf(t, from);
+    const stages = stagesOf(t);
+    return stages.length < MAX_STAGES && !stages.some((s) => s.by === by);
+  }
   return from !== to && !!roleOf(t, to) && !hasHandoff(t, from, to);
 }
 
-/** `from` → `to` added to the flow; to the merge node, `from` merges. */
+/** `from` → `to` added to the flow; to the merge node, `from` merges; to the
+ * review node, `from` reviews in a new last stage. */
 export function connect(t: TeamTemplate, from: string, to: string): TeamTemplate {
   if (to === MERGE_NODE) return roleOf(t, from) ? setMergeBy(t, from) : t;
+  if (to === REVIEW_NODE) return canConnect(t, from, to) ? addStage(t, stageByOf(t, from)) : t;
   if (!canConnect(t, from, to)) return t;
   const base = withLayout(t);
   const flow = Array.isArray(t.flow) ? t.flow : [];
@@ -834,6 +936,90 @@ export function setMergeBy(t: TeamTemplate, id: string | undefined): TeamTemplat
   return updateIntegration(t, { mergeBy: id });
 }
 
+// ───────────────────────────────────────────────────────────── review
+
+/** The stages as they are, whatever each is. */
+function stagesList(t: TeamTemplate): unknown[] {
+  const s = reviewOf(t)?.stages;
+  return Array.isArray(s) ? s : [];
+}
+
+/** `t` with `stages` as its review stages: without any, `review` keeps its
+ * other fields (`maxRounds` counts the gate's failures too), and goes when
+ * it has none left. */
+function withStages(t: TeamTemplate, stages: unknown[]): TeamTemplate {
+  const rest: Fields = { ...(reviewOf(t) ?? {}) };
+  delete rest['stages'];
+  if (stages.length) return { ...t, review: { ...rest, stages } as TemplateReview };
+  return Object.keys(rest).length
+    ? { ...t, review: rest as unknown as TemplateReview }
+    : without(t, 'review');
+}
+
+/** A stage id from `by` (`reviewer`, `lead`, else `stage`), or it with `-2`,
+ * `-3`… — the first no stage has (at most 32). */
+export function newStageId(t: TeamTemplate, by: string): string {
+  const taken = new Set(stagesOf(t).map((s) => s.id));
+  const clean = isSlug(by, STAGE_ID_MAX) ? by : 'stage';
+  if (!taken.has(clean)) return clean;
+  for (let n = 2; ; n++) {
+    const suffix = `-${n}`;
+    const id = clean.slice(0, STAGE_ID_MAX - suffix.length).replace(/-+$/, '') + suffix;
+    if (!taken.has(id)) return id;
+  }
+}
+
+/** A new last stage reviewed by `by` (a role's id, a kind, `lead` or
+ * `user`), when there is room for one. */
+export function addStage(t: TeamTemplate, by: string): TeamTemplate {
+  const stages = stagesList(t);
+  if (stages.length >= MAX_STAGES) return t;
+  return withStages(t, [...stages, { id: newStageId(t, by), by }]);
+}
+
+/** The stage at `index` with `patch` (a field set to `undefined` is
+ * removed). */
+export function updateStage(
+  t: TeamTemplate,
+  index: number,
+  patch: Partial<ReviewStage>,
+): TeamTemplate {
+  const stages = stagesList(t);
+  if (index < 0 || index >= stages.length) return t;
+  return withStages(
+    t,
+    stages.map((s, i) => (i === index ? withFields(isObject(s) ? s : {}, patch) : s)),
+  );
+}
+
+/** The stage at `index` gone. */
+export function removeStage(t: TeamTemplate, index: number): TeamTemplate {
+  const stages = stagesList(t);
+  if (index < 0 || index >= stages.length) return t;
+  return withStages(
+    t,
+    stages.filter((_, i) => i !== index),
+  );
+}
+
+/** The stage at `index` one place earlier (`-1`) or later (`1`). */
+export function moveStage(t: TeamTemplate, index: number, by: -1 | 1): TeamTemplate {
+  const stages = [...stagesList(t)];
+  const to = index + by;
+  if (index < 0 || index >= stages.length || to < 0 || to >= stages.length) return t;
+  [stages[index], stages[to]] = [stages[to], stages[index]];
+  return withStages(t, stages);
+}
+
+/** The rounds a task's work gets from its role's conversation
+ * (`review.maxRounds`; the default when `undefined`). */
+export function setMaxRounds(t: TeamTemplate, n: number | undefined): TeamTemplate {
+  const review = reviewOf(t);
+  if (!review && n === undefined) return t;
+  const next = withFields(review ?? ({} as TemplateReview), { maxRounds: n });
+  return Object.keys(next).length ? { ...t, review: next } : without(t, 'review');
+}
+
 /** "Planner → Writer → QA": the flow as chains of role titles, joined by
  * " · " when it branches. Empty without a flow. */
 export function flowSummary(t: TeamTemplate): string {
@@ -869,7 +1055,8 @@ export function flowSummary(t: TeamTemplate): string {
 
 /** What the editor sees at once, before the server's check: the template's
  * id and name, one lead, role ids, titles, the lead's computer, the flow's
- * ends and notes, and whom `mergeBy` names. */
+ * ends and notes, whom `mergeBy` names, and the review stages' ids and who
+ * reviews them. */
 export function localIssues(t: TeamTemplate): TemplateIssue[] {
   const out: TemplateIssue[] = [];
   const add = (path: string, message: string) => out.push({ path, message });
@@ -927,8 +1114,37 @@ export function localIssues(t: TeamTemplate): TemplateIssue[] {
   if (m !== undefined && !seen.has(m)) {
     add('integration.mergeBy', tr('No role is called "{id}".', { id: String(m) }));
   }
+  stageIssues(t, add);
   folderIssues(t, add);
   return out;
+}
+
+/** The checks the server makes on the review stages' ids and who reviews
+ * them. */
+function stageIssues(t: TeamTemplate, add: (path: string, message: string) => void): void {
+  const stages = stagesOf(t);
+  if (stages.length > MAX_STAGES)
+    add('review.stages', tr('At most {n} stages.', { n: MAX_STAGES }));
+  const ids = new Set<string>();
+  const kinds = kindsOf(t);
+  stages.forEach((s, i) => {
+    const id = typeof s.id === 'string' ? s.id : '';
+    if (!isSlug(id, STAGE_ID_MAX)) {
+      add(
+        `review.stages[${i}].id`,
+        tr('Use lower case letters, digits and - (at most {n}).', { n: STAGE_ID_MAX }),
+      );
+    } else if (ids.has(id)) {
+      add(`review.stages[${i}].id`, tr('Two stages are called {id}.', { id }));
+    }
+    ids.add(id);
+    const by = typeof s.by === 'string' ? s.by.trim() : '';
+    if (!by) {
+      add(`review.stages[${i}].by`, tr('Say who reviews here.'));
+    } else if (by !== BY_LEAD && by !== BY_USER && !roleOf(t, by) && !kinds.includes(by)) {
+      add(`review.stages[${i}].by`, tr('No role or kind is called "{id}".', { id: by }));
+    }
+  });
 }
 
 /** The checks the server makes on a template's folders and the roles'
@@ -1020,6 +1236,18 @@ export function issueTarget(t: TeamTemplate, path: string): IssueTarget {
     const field = path.slice('integration.'.length);
     return field && path !== 'integration' ? { kind: 'merge', field } : { kind: 'merge' };
   }
+  const stage = /^review\.stages\[(\d+)\](?:\.(\w+))?/.exec(path);
+  if (stage) {
+    return {
+      kind: 'review',
+      stage: Number(stage[1]),
+      ...(stage[2] ? { field: stage[2] } : {}),
+    };
+  }
+  if (path === 'review' || path.startsWith('review.')) {
+    const field = path.slice('review.'.length);
+    return field && path !== 'review' ? { kind: 'review', field } : { kind: 'review' };
+  }
   if (path === 'idleStopMinutes') return { kind: 'merge', field: path };
   const field = path.split(/[.[]/)[0];
   return field ? { kind: 'template', field } : { kind: 'template' };
@@ -1034,6 +1262,8 @@ export function selectionOf(target: IssueTarget): Selection {
       return { kind: 'handoff', from: target.from, to: target.to };
     case 'merge':
       return { kind: 'merge' };
+    case 'review':
+      return { kind: 'review' };
     default:
       return null;
   }

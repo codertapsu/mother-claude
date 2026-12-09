@@ -34,6 +34,7 @@ import {
   TeamView,
   TemplateEntry,
   applyOverrides,
+  finalReviewWords,
   machineWords,
   needsDangerous,
   projectNameProblem,
@@ -739,24 +740,9 @@ export class StartTeamSheetComponent {
       !((this.dangerous() || this.gateUnasked()) && !this.auth.canDangerous()),
   );
   /** What the final review choice means for this template. */
-  protected readonly finishHint = computed(() => {
-    const t = this.template();
-    const reviews = !!t?.review?.stages?.length || t?.integration?.review !== false;
-    if (this.finisher() === 'user') {
-      return reviews
-        ? tr(
-            'Once a goal’s tasks are done, the team reviews its whole change, then you do, here or on your phone, before the lead finishes it.',
-          )
-        : tr(
-            'Once a goal’s tasks are done, you review its whole change, here or on your phone, before the lead finishes it.',
-          );
-    }
-    return reviews
-      ? tr(
-          'Once a goal’s tasks are done, the team reviews its whole change and the lead finishes it.',
-        )
-      : tr('Once a goal’s tasks are done, the lead finishes it.');
-  });
+  protected readonly finishHint = computed(() =>
+    finalReviewWords(this.template(), this.finisher()),
+  );
 
   constructor() {
     effect(() => {

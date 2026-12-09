@@ -6,9 +6,9 @@ import { NODE_H, NODE_W } from './template-graph';
 
 /** What one node of the template canvas shows. */
 export interface NodeView {
-  /** The role's id, or `MERGE_NODE`. */
+  /** The role's id, `MERGE_NODE` or `REVIEW_NODE`. */
   key: string;
-  kind: 'role' | 'merge';
+  kind: 'role' | 'merge' | 'review';
   x: number;
   y: number;
   title: string;
@@ -26,11 +26,23 @@ export interface NodeView {
   /** The folder it works in: its title ('' for the home folder). */
   folder: string;
   where: string;
-  /** The merge node: the branch, the gate, review on, who merges. */
+  /** The merge node: the branch, the gate (`gateAuto`: Mother Claude runs
+   * it), review on (`staged`: in stages, on the review node), who merges,
+   * and what the lead does with a goal's work (`finish`, in words: `then`
+   * short, '' when it stays on the branch). */
   branch: string;
   gate: string;
+  gateAuto: boolean;
   review: boolean;
+  staged: boolean;
   merger: string;
+  then: string;
+  finish: string;
+  /** The review node: who reviews, stage after stage, how many stages, and
+   * the rounds a task gets from its role's conversation. */
+  stages: string;
+  stageCount: number;
+  rounds: number;
   errors: string[];
   warnings: string[];
   selected: boolean;
@@ -48,8 +60,8 @@ export interface NodeView {
 /**
  * One node of the template canvas (`TemplateCanvasComponent` places it and
  * handles its pointer and keys): a role — title, id, lead, model and effort,
- * permission mode, worktree, read-only and computer, its problems — or the
- * merge node.
+ * permission mode, worktree, read-only and computer, its problems — the
+ * review node or the merge node.
  */
 @Component({
   selector: 'mc-template-node',
@@ -76,6 +88,7 @@ export interface NodeView {
       class="card"
       [class.lead]="v().lead"
       [class.merge]="v().kind === 'merge'"
+      [class.review]="v().kind === 'review'"
       [class.bad]="v().errors.length"
       [class.warned]="!v().errors.length && v().warnings.length"
       [style.animation-delay.ms]="v().delay"
@@ -83,6 +96,8 @@ export interface NodeView {
       <div class="top">
         @if (v().kind === 'merge') {
           <mc-icon class="merge-ico" name="branch" [size]="14" />
+        } @else if (v().kind === 'review') {
+          <mc-icon class="review-ico" name="check" [size]="14" />
         }
         <strong class="title">{{ v().title }}</strong>
         @if (v().lead) {
@@ -103,22 +118,44 @@ export interface NodeView {
         }
       </div>
       @if (v().kind === 'merge') {
-        <div class="line">
+        <div class="line" [title]="v().finish">
           {{
             v().branch
               ? ('into {branch}' | t: { branch: v().branch })
               : ('into the checked-out branch' | t)
           }}
+          @if (v().then) {
+            · {{ v().then }}
+          }
         </div>
-        <div class="line mono" [title]="v().gate">
+        <div
+          class="line mono"
+          [title]="v().gateAuto ? ('Mother Claude runs it after each finished task' | t) : v().gate"
+        >
+          @if (v().gateAuto) {
+            <mc-icon class="auto" name="zap" [size]="11" />
+          }
           {{ v().gate ? ('gate: {command}' | t: { command: v().gate }) : ('no gate' | t) }}
         </div>
         <div class="line">
-          @if (v().merger) {
-            {{ 'by {role}' | t: { role: v().merger } }} ·
+          @if (v().staged) {
+            <!-- The review node before it says how tasks are reviewed. -->
+            {{ v().merger ? ('by {role}' | t: { role: v().merger }) : '' }}
+          } @else {
+            @if (v().merger) {
+              {{ 'by {role}' | t: { role: v().merger } }} ·
+            }
+            {{ v().review ? ('tasks reviewed' | t) : ('no review' | t) }}
           }
-          {{ v().review ? ('tasks reviewed' | t) : ('no review' | t) }}
         </div>
+      } @else if (v().kind === 'review') {
+        <div class="line who" [title]="v().stages">{{ v().stages }}</div>
+        <div class="line">
+          {{ v().stageCount === 1 ? ('1 stage' | t) : ('{n} stages' | t: { n: v().stageCount }) }}
+          ·
+          {{ v().rounds === 1 ? ('1 round' | t) : ('up to {n} rounds' | t: { n: v().rounds }) }}
+        </div>
+        <div class="line faint">{{ 'never by its own role' | t }}</div>
       } @else {
         <div class="line id">
           <span class="mono key">{{ v().key }}</span>
@@ -208,6 +245,10 @@ export interface NodeView {
         border-color: var(--green-border);
         border-left: 4px solid var(--green);
       }
+      .card.review {
+        border-color: var(--blue-border);
+        border-left: 4px solid var(--blue);
+      }
       .card.warned {
         border-color: var(--amber-border);
       }
@@ -263,6 +304,20 @@ export interface NodeView {
       }
       .merge-ico {
         color: var(--green);
+      }
+      .review-ico {
+        color: var(--blue);
+      }
+      .auto {
+        color: var(--amber);
+        vertical-align: -1px;
+      }
+      .line.who {
+        color: var(--text);
+      }
+      .line.faint {
+        color: var(--faint);
+        font-size: 0.72rem;
       }
       .pill,
       .count,

@@ -115,8 +115,8 @@ work builds on. Every built-in
 but Spec-driven delivery, whose implementers share one queue, has one
 (Content production: planner → scriptwriter → designer → producer → QA →
 publisher). `layout` is where the visual editor placed each node
-(role ids, `@merge` for the merge node): kept as written, never read by a
-team.
+(role ids, `@merge` for the merge node, `@review` for the review node):
+kept as written, never read by a team.
 
 Parsing is tolerant — unknown fields are kept, missing ones default — and
 validation reports every problem at once (errors block saving and starting,
@@ -132,9 +132,12 @@ one checkout at once, neither with a worktree of its own), review stages
 `focus` at most 500 characters; a warning for the class `review`, which is
 never reviewed itself, and for a class that is none; `maxRounds` from 1 to
 9, a warning when there is nothing to count: no stage, and no gate Mother
-Claude runs), the gate (`gateRunner: "auto"` needs a `gate`; `gateMinutes`
-from 1 to 240; a warning for each worker without a worktree of its own,
-whose tasks the lead's gate stays with), the finish step (`branch` and
+Claude runs; with stages, a warning on each worker that writes in a
+checkout it shares — no worktree of its own, not on another computer —
+whose task's diff may hold other roles' commits: *A task's diff*), the
+gate (`gateRunner: "auto"` needs a `gate`; `gateMinutes` from 1 to 240; a
+warning for each worker that writes without a worktree of its own, whose
+tasks the lead's gate stays with), the finish step (`branch` and
 `target` written as branch names; `merge` and `pr` need the team's
 `branch` and a `target` that is another branch; a `target` with `keep` is
 a warning). A `machine` no
@@ -183,13 +186,40 @@ them; the lead always works in the home folder) and which others it also
 uses (`addFolders`), and its node names the folder. A worker's panel gives
 it a *Kind* (*Several roles of one kind*), and the template's own fields
 say *Who approves a goal’s plan* (`approvals.plan`: *The lead*, or *You
-(the team asks you)*). The editor checks as
-you type (one lead, ids, the flow's ends, the folders and the roles that
-name them) and shows the server's **Check** on the node or step it
-concerns. Positions are saved in `layout`
-once something moves; a template without one (every built-in) is arranged
-by the flow, lead first and Merge last. A built-in opens read-only, with
-*Duplicate to edit*.
+(the team asks you)*) and *Who gives a goal’s final verdict*
+(`approvals.finish`: *The team*, or *You*; *Finishing a goal*).
+
+Merge's panel holds the rest of `integration`: who merges, the team's
+branch, the gate and *Who runs the gate* (*The lead, before it merges*,
+or *Mother Claude, after each finished task*: `gateRunner: "auto"`, with
+its *Time limit* and a warning that the command then runs unasked and
+that starting or resuming the team confirms it; *The gate*), and *Once a
+goal is approved* (`finish`: its work stays on the team's branch, the
+lead merges it into another branch, or opens a pull request, with the
+*Target branch*; *Finishing a goal*). Its node shows the gate Mother
+Claude runs with a mark, and where a goal's work goes after the branch.
+**Review stages** (*Review stages*) are a **Review** node between the
+roles and Merge, drawn only while the template has some: *Review in
+stages* on Merge adds the first (by a worker that changes nothing, else
+the lead), and dragging from a role's dot to Review adds a stage that
+role reviews (the lead's as `lead`; one stage per role from there). A
+blue edge runs from each role a stage names — the role, every role of a
+kind, the lead — into Review, labelled with its stage. Review's panel
+lists the stages in order: who reviews (a worker, *Any* role of a kind,
+the lead, *You*), *What it looks at* (`focus`), *Tasks it reviews*
+(`classes`; none ticked: every task) and its id, moved up or down or
+removed (the last one asks: Review goes with it, and tasks are reviewed
+as Merge says again); with a stage that takes some classes only, whether
+the lead reviews the tasks no stage takes (`integration.review`); and
+*Rounds before a new session* (`maxRounds`). Renaming a role renames it
+in the stages too (a stage by `lead` stays the lead's), and deleting one
+deletes the stages it gave. The editor checks as you type (one lead,
+ids, the flow's ends, the folders and the roles that name them, the
+stages' ids and who reviews them) and shows the server's **Check** on
+the node or step it concerns. Positions are saved in `layout` once
+something moves; a template without one (every built-in) is arranged by
+the flow, lead first, then Review, and Merge last. A built-in opens
+read-only, with *Duplicate to edit*.
 
 ## Starting a team
 

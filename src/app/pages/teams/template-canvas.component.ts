@@ -16,10 +16,14 @@ import { TPipe } from '../../core/i18n/t.pipe';
 import { storageGet, storageSet } from '../../core/platform';
 import {
   DANGEROUS_MODES,
+  DEFAULT_MAX_ROUNDS,
   Integration,
   MAX_ROLES,
   MERGE_NODE,
   NodePosition,
+  REVIEW_NODE,
+  ROUNDS_MAX,
+  finishWords,
   machineWords,
 } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
@@ -38,20 +42,25 @@ import {
   edgePath,
   folderTitleOf,
   freeSpot,
+  hasStages,
   leadOf,
   linkPath,
   mergerOf,
   moveNode,
+  reviewersOf,
   rolesOf,
   routeEdge,
+  stagesOf,
+  stagesSummary,
   titleOf,
 } from './template-graph';
 import { NodeView, TemplateNodeComponent } from './template-node.component';
 
-/** One edge: the lead assigning tasks, a handoff, or who merges. */
+/** One edge: the lead assigning tasks, a handoff, who reviews in a stage,
+ * or who merges. */
 interface EdgeView {
   key: string;
-  kind: 'assign' | 'handoff' | 'merge';
+  kind: 'assign' | 'handoff' | 'review' | 'merge';
   d: string;
   head: string;
   mid: NodePosition;
@@ -91,6 +100,36 @@ const reducedMotion = () =>
   typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 let nextId = 0;
 
+/** What a node selects: Merge, Review or its role. */
+function selectionFor(key: string): NonNullable<Selection> {
+  if (key === MERGE_NODE) return { kind: 'merge' };
+  if (key === REVIEW_NODE) return { kind: 'review' };
+  return { kind: 'role', id: key };
+}
+
+/** The rounds a task gets from its role's conversation: the template's, when
+ * it may give that many, else the default. */
+function roundsOf(n: unknown): number {
+  return typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= ROUNDS_MAX
+    ? n
+    : DEFAULT_MAX_ROUNDS;
+}
+
+/** A node's fields that only Merge and Review fill. */
+const NO_MERGE = {
+  branch: '',
+  gate: '',
+  gateAuto: false,
+  review: false,
+  staged: false,
+  merger: '',
+  then: '',
+  finish: '',
+  stages: '',
+  stageCount: 0,
+  rounds: 0,
+} as const;
+
 function problemsText(n: number): string {
   if (!n) return '';
   return n === 1 ? tr('1 problem') : tr('{n} problems', { n });
@@ -126,10 +165,17 @@ function modeHint(mode: string): string {
     @if (showHint()) {
       <p class="hint" [id]="hintId">
         <mc-icon name="info" [size]="15" />
-        <span>{{
-          'Drag a role to move it. Drag from the dot on its right edge to another role to send its finished work there next, or to Merge to choose who merges.'
-            | t
-        }}</span>
+        @if (staged()) {
+          <span>{{
+            'Drag a role to move it. Drag from the dot on its right edge to another role to send its finished work there next, to Review to add a stage it reviews, or to Merge to choose who merges.'
+              | t
+          }}</span>
+        } @else {
+          <span>{{
+            'Drag a role to move it. Drag from the dot on its right edge to another role to send its finished work there next, or to Merge to choose who merges.'
+              | t
+          }}</span>
+        }
         <button
           class="btn ghost small icon-only"
           type="button"
@@ -177,6 +223,7 @@ function modeHint(mode: string): string {
                 class="edge"
                 [class.assign]="e.kind === 'assign'"
                 [class.handoff]="e.kind === 'handoff'"
+                [class.review]="e.kind === 'review'"
                 [class.merge]="e.kind === 'merge'"
                 [class.lit]="e.lit"
                 [class.selected]="e.selected"
@@ -209,6 +256,7 @@ function modeHint(mode: string): string {
           @for (e of labels(); track e.key) {
             <span
               class="label"
+              [class.review]="e.kind === 'review'"
               [class.selected]="e.selected"
               [attr.data-edge]="e.key"
               [title]="e.title"
@@ -320,6 +368,12 @@ function modeHint(mode: string): string {
           ><svg width="22" height="8"><path class="lg-handoff" d="M1 4h20" /></svg
           >{{ 'hands its work on' | t }}</span
         >
+        @if (staged()) {
+          <span
+            ><svg width="22" height="8"><path class="lg-review" d="M1 4h20" /></svg
+            >{{ 'reviews' | t }}</span
+          >
+        }
         <span
           ><svg width="22" height="8"><path class="lg-merge" d="M1 4h20" /></svg
           >{{ 'merges' | t }}</span
@@ -442,6 +496,12 @@ function modeHint(mode: string): string {
         stroke-dasharray: 6 5;
         opacity: 0.7;
       }
+      .review .line {
+        stroke: var(--blue);
+      }
+      .review .head {
+        fill: var(--blue);
+      }
       .bad .line {
         stroke: var(--red);
       }
@@ -473,6 +533,9 @@ function modeHint(mode: string): string {
       }
       .merge.lit .line {
         filter: drop-shadow(0 0 3px var(--green));
+      }
+      .review.lit .line {
+        filter: drop-shadow(0 0 3px var(--blue));
       }
       .selected .line {
         stroke-width: 3.2;
@@ -518,6 +581,14 @@ function modeHint(mode: string): string {
       .label.selected {
         background: var(--accent);
         color: var(--on-accent);
+      }
+      .label.review {
+        border-color: var(--blue-border);
+        color: var(--blue);
+      }
+      .label.review.selected {
+        background: var(--blue);
+        color: var(--panel);
       }
       .edge-x {
         position: absolute;
@@ -609,6 +680,9 @@ function modeHint(mode: string): string {
       .lg-merge {
         stroke: var(--green);
       }
+      .lg-review {
+        stroke: var(--blue);
+      }
       .empty {
         position: absolute;
         inset: 0;
@@ -698,6 +772,8 @@ export class TemplateCanvasComponent {
   private frame = 0;
 
   protected readonly showHint = computed(() => this.ed.editable() && !this.hintHidden());
+  /** The template reviews in stages: the review node and its edges show. */
+  protected readonly staged = computed(() => hasStages(this.ed.template()));
   protected readonly worldTransform = computed(
     () => `translate(${this.pan().x}px, ${this.pan().y}px) scale(${this.zoom()})`,
   );
@@ -724,10 +800,12 @@ export class TemplateCanvasComponent {
     return d ? { ...out, [d.key]: { x: d.x, y: d.y } } : out;
   });
 
-  /** Each node's problems: a role's, Merge's, and a handoff's that has no
-   * edge to show on (one of its ends is missing, or it points to itself). */
+  /** Each node's problems: a role's, Merge's, the review's (on Merge while
+   * there is no review node), and a handoff's that has no edge to show on
+   * (one of its ends is missing, or it points to itself). */
   private readonly problems = computed(() => {
     const t = this.ed.template();
+    const review = this.staged() ? REVIEW_NODE : MERGE_NODE;
     const ids = new Set(rolesOf(t).map((r) => r.id));
     const drawn = new Set(drawnFlow(t).map((h) => `${h.from}\u0000${h.to}`));
     const out = new Map<string, { errors: string[]; warnings: string[] }>();
@@ -740,6 +818,7 @@ export class TemplateCanvasComponent {
       const g = i.target;
       if (g.kind === 'role' && ids.has(g.id)) add(g.id, i);
       else if (g.kind === 'merge') add(MERGE_NODE, i);
+      else if (g.kind === 'review') add(review, i);
       else if (g.kind === 'handoff' && !drawn.has(`${g.from}\u0000${g.to}`)) {
         if (ids.has(g.from)) add(g.from, i);
         else if (ids.has(g.to)) add(g.to, i);
@@ -787,10 +866,7 @@ export class TemplateCanvasComponent {
         computer: machineShort(str(r.machine)),
         where: machineWords(str(r.machine)),
         folder: str(r.folder).trim() && !lead ? folderTitleOf(t, str(r.folder).trim()) : '',
-        branch: '',
-        gate: '',
-        review: false,
-        merger: '',
+        ...NO_MERGE,
         errors: p.errors,
         warnings: p.warnings,
         selected: sel?.kind === 'role' && sel.id === r.id,
@@ -809,14 +885,7 @@ export class TemplateCanvasComponent {
     });
     const integ: Integration =
       t.integration && typeof t.integration === 'object' ? t.integration : {};
-    const m = mergerOf(t);
-    const merger = m ? titleOf(t, m.id) : '';
-    const p = problems.get(MERGE_NODE) ?? none;
-    views.push({
-      key: MERGE_NODE,
-      kind: 'merge',
-      ...pos[MERGE_NODE],
-      title: tr('Merge'),
+    const plain = {
       lead: false,
       model: '',
       mode: '',
@@ -827,17 +896,64 @@ export class TemplateCanvasComponent {
       computer: '',
       where: '',
       folder: '',
+      handle: false,
+    };
+    const staged = this.staged();
+    if (staged) {
+      const r = problems.get(REVIEW_NODE) ?? none;
+      const stages = stagesSummary(t);
+      const count = stagesOf(t).length;
+      views.push({
+        key: REVIEW_NODE,
+        kind: 'review',
+        ...pos[REVIEW_NODE],
+        title: tr('Review'),
+        ...plain,
+        ...NO_MERGE,
+        stages,
+        stageCount: count,
+        rounds: roundsOf(t.review?.maxRounds),
+        errors: r.errors,
+        warnings: r.warnings,
+        selected: sel?.kind === 'review',
+        link: linkState(REVIEW_NODE),
+        dragging: drag?.key === REVIEW_NODE,
+        delay: stagger ? Math.min(roles.length * 45, 450) : 0,
+        label: [tr('Review'), stages, problemsText(r.errors.length + r.warnings.length)]
+          .filter(Boolean)
+          .join(', '),
+      });
+    }
+    const m = mergerOf(t);
+    const merger = m ? titleOf(t, m.id) : '';
+    const p = problems.get(MERGE_NODE) ?? none;
+    const target = str(integ.target).trim() || tr('its target branch');
+    views.push({
+      key: MERGE_NODE,
+      kind: 'merge',
+      ...pos[MERGE_NODE],
+      title: tr('Merge'),
+      ...plain,
+      ...NO_MERGE,
       branch: str(integ.branch),
       gate: str(integ.gate),
+      gateAuto: integ.gateRunner === 'auto',
       review: integ.review !== false,
+      staged,
       merger,
+      then:
+        integ.finish === 'merge'
+          ? tr('then into {target}', { target })
+          : integ.finish === 'pr'
+            ? tr('then a pull request to {target}', { target })
+            : '',
+      finish: tr('Once a goal is approved: {what}', { what: finishWords(integ) }),
       errors: p.errors,
       warnings: p.warnings,
       selected: sel?.kind === 'merge',
       link: linkState(MERGE_NODE),
       dragging: drag?.key === MERGE_NODE,
-      handle: false,
-      delay: stagger ? Math.min(roles.length * 45, 450) : 0,
+      delay: stagger ? Math.min((roles.length + (staged ? 1 : 0)) * 45, 450) : 0,
       label: [
         tr('Merge'),
         merger ? tr('by {role}', { role: merger }) : '',
@@ -912,6 +1028,26 @@ export class TemplateCanvasComponent {
         bad: wrong.length > 0,
       });
     }
+    if (box(REVIEW_NODE)) {
+      const selected = sel?.kind === 'review';
+      stagesOf(t).forEach((s, i) => {
+        for (const id of reviewersOf(t, s.by)) {
+          if (!box(id)) continue;
+          out.push({
+            key: `r:${i}:${id}`,
+            kind: 'review',
+            ...route(id, REVIEW_NODE, 'below', 32),
+            note: tr('stage {n}', { n: i + 1 }),
+            title: tr('{role} reviews in stage {n}', { role: titleOf(t, id), n: i + 1 }),
+            sel: { kind: 'review' },
+            selected,
+            lit: selected || touches(id, REVIEW_NODE),
+            dflt: false,
+            bad: false,
+          });
+        }
+      });
+    }
     const m = mergerOf(t);
     if (m && box(m.id) && box(MERGE_NODE)) {
       const selected = sel?.kind === 'merge';
@@ -932,7 +1068,7 @@ export class TemplateCanvasComponent {
   });
 
   protected readonly labels = computed(() =>
-    this.edges().filter((e) => e.kind === 'handoff' && e.note),
+    this.edges().filter((e) => (e.kind === 'handoff' || e.kind === 'review') && e.note),
   );
   /** The selected handoff, with its ✕ (editable only). */
   protected readonly removable = computed(() =>
@@ -1096,14 +1232,16 @@ export class TemplateCanvasComponent {
   // ─────────────────────────────────────────────────────────── selecting
 
   private pick(key: string, el?: HTMLElement): void {
-    this.ed.select(key === MERGE_NODE ? { kind: 'merge' } : { kind: 'role', id: key });
+    this.ed.select(selectionFor(key));
     el?.focus({ preventScroll: true });
   }
 
   /** A node reached with Tab is selected. */
   protected focused(key: string): void {
     const s = this.ed.selection();
-    const already = key === MERGE_NODE ? s?.kind === 'merge' : s?.kind === 'role' && s.id === key;
+    const want = selectionFor(key);
+    const already =
+      s?.kind === want.kind && (s.kind !== 'role' || (want.kind === 'role' && s.id === want.id));
     if (!already) this.pick(key);
   }
 
@@ -1169,7 +1307,9 @@ export class TemplateCanvasComponent {
     }
     if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault();
-      if (key !== MERGE_NODE && this.ed.deleteRole(key)) this.focusViewport();
+      if (key !== MERGE_NODE && key !== REVIEW_NODE && this.ed.deleteRole(key)) {
+        this.focusViewport();
+      }
       return;
     }
     if (e.key === 'Enter' || e.key === ' ') {

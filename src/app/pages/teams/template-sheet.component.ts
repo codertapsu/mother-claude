@@ -421,6 +421,8 @@ export class TemplateSheetComponent {
         return `${titleOf(t, g.from)} → ${titleOf(t, g.to)}`;
       case 'merge':
         return tr('Merge');
+      case 'review':
+        return g.stage === undefined ? tr('Review') : tr('Review, stage {n}', { n: g.stage + 1 });
       default:
         return i.path;
     }

@@ -763,6 +763,113 @@ export function validateTemplate(t: Partial<TeamTemplate>): TemplateIssue[] {
   if (merger !== undefined && !ids.has(merger)) {
     out.push({ path: 'integration.mergeBy', message: `No role is called "${merger}".` });
   }
+  // Review stages (the server's words, `validate_stages`).
+  const stages = Array.isArray(t.review?.stages) ? t.review.stages : [];
+  if (stages.length > 4) out.push({ path: 'review.stages', message: 'At most 4 stages.' });
+  const kinds = roles.map((r) => (typeof r.kind === 'string' ? r.kind.trim() : ''));
+  const stageIds = new Set<string>();
+  stages.forEach((s, i) => {
+    const sid = typeof s?.id === 'string' ? s.id : '';
+    if (!id.test(sid) || sid.length > 32) {
+      out.push({
+        path: `review.stages[${i}].id`,
+        message: 'Use lower case letters, digits and - (at most 32).',
+      });
+    } else if (stageIds.has(sid)) {
+      out.push({ path: `review.stages[${i}].id`, message: `Two stages are called "${sid}".` });
+    }
+    stageIds.add(sid);
+    const by = typeof s?.by === 'string' ? s.by.trim() : '';
+    if (!by) {
+      out.push({
+        path: `review.stages[${i}].by`,
+        message: 'Say who reviews here: a role, a kind, "lead" or "user".',
+      });
+    } else if (by !== 'lead' && by !== 'user' && !ids.has(by) && !kinds.includes(by)) {
+      out.push({
+        path: `review.stages[${i}].by`,
+        message: `No role or kind is called "${by}" (or write "lead" or "user").`,
+      });
+    }
+  });
+  // The gate and a goal's finish step (`validate_gate`, `validate_finish`).
+  const i = t.integration ?? {};
+  if (i.gateMinutes !== undefined && !(i.gateMinutes >= 1 && i.gateMinutes <= 240)) {
+    out.push({ path: 'integration.gateMinutes', message: 'From 1 to 240 minutes.' });
+  }
+  if (i.gateRunner === 'auto' && !i.gate?.trim()) {
+    out.push({
+      path: 'integration.gateRunner',
+      message: 'Mother Claude runs the gate only when there is one: write its command (gate).',
+    });
+  }
+  if (i.finish === 'merge' || i.finish === 'pr') {
+    const branch = i.branch?.trim();
+    const target = i.target?.trim();
+    if (!branch) {
+      out.push({
+        path: 'integration.finish',
+        message:
+          "Name the branch the team integrates into (branch): it is what a goal's work is merged from, or pushed.",
+      });
+    }
+    if (!target) {
+      out.push({
+        path: 'integration.target',
+        message:
+          i.finish === 'merge'
+            ? "Say which branch a goal's work is merged into (target)."
+            : "Say which branch a goal's pull request is opened against (target).",
+      });
+    } else if (target === branch) {
+      out.push({
+        path: 'integration.target',
+        message: "The team's own branch cannot take its work: name another branch.",
+      });
+    }
+  }
+  return out;
+}
+
+/** What the server warns about (`validate`): a writer in a shared checkout
+ * whose tasks are reviewed in stages, a gate Mother Claude runs where it
+ * cannot, a target a kept goal never uses. */
+export function templateWarnings(t: Partial<TeamTemplate>): TemplateIssue[] {
+  const out: TemplateIssue[] = [];
+  const roles = Array.isArray(t.roles) ? t.roles : [];
+  if (Array.isArray(t.review?.stages) && t.review.stages.length) {
+    roles.forEach((r, i) => {
+      if (!r.lead && !r.readOnly && !r.worktree && !r.machine?.trim()) {
+        out.push({
+          path: `roles[${i}].worktree`,
+          message:
+            "Its tasks are reviewed on their diff: in a checkout it shares, that diff may hold other roles' commits too. Give it a worktree of its own.",
+        });
+      }
+    });
+  }
+  const i = t.integration ?? {};
+  if (i.gateRunner === 'auto' && i.gate?.trim()) {
+    const shared = roles.filter((r) => !r.lead && !r.worktree && !r.readOnly).map((r) => r.id);
+    if (roles.every((r) => r.lead || !r.worktree)) {
+      out.push({
+        path: 'integration.gateRunner',
+        message:
+          'No role works in a worktree of its own: Mother Claude runs the gate only there, so the lead runs it as before.',
+      });
+    } else if (shared.length) {
+      out.push({
+        path: 'integration.gateRunner',
+        message: `Mother Claude runs the gate only in a role's own worktree: the lead runs it for the tasks of ${shared.join(', ')}.`,
+      });
+    }
+  }
+  if ((i.finish ?? 'keep') === 'keep' && i.target?.trim()) {
+    out.push({
+      path: 'integration.target',
+      message: "It is used only when a goal's work is merged or goes to a pull request (finish).",
+    });
+  }
   return out;
 }
 
@@ -794,7 +901,7 @@ export class MockTeams {
     if (path === '/team-templates/validate' && method === 'POST') {
       const t = (b['template'] ?? b) as Partial<TeamTemplate>;
       const errors = validateTemplate(t);
-      return json({ ok: !errors.length, errors, warnings: [] });
+      return json({ ok: !errors.length, errors, warnings: templateWarnings(t) });
     }
     if (path === '/team-templates' && method === 'POST') return this.saveTemplate(b, true);
     const tm = /^\/team-templates\/([^/]+)(?:\/(duplicate))?$/.exec(path);
@@ -933,7 +1040,11 @@ export class MockTeams {
     if (!create && !this.user.has(t.id)) {
       return fail(404, 'template_not_found', `No template "${t.id}".`);
     }
-    this.user.set(t.id, { ...t, builtin: false, report: { errors: [], warnings: [] } });
+    this.user.set(t.id, {
+      ...t,
+      builtin: false,
+      report: { errors: [], warnings: templateWarnings(t) },
+    });
     this.host.broadcast({ t: 'teams', templates: true });
     return json(t, create ? 201 : 200);
   }

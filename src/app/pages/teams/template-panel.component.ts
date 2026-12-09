@@ -3,20 +3,28 @@ import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@a
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
+  Approver,
+  DEFAULT_GATE_MINUTES,
   FOLDER_DESCRIPTION_MAX,
   FOLDER_ID_MAX,
   FOLDER_TITLE_MAX,
+  FinishStep,
   FolderSlot,
+  GATE_MINUTES_MAX,
   HANDOFF_NOTE_MAX,
   Integration,
   MAX_FOLDERS,
   TeamTemplate,
+  finalReviewWords,
+  finishWords,
 } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
 import { RolePanelComponent } from './role-panel.component';
 import { TemplateEditor } from './template-editor';
+import { TemplateReviewPanelComponent } from './template-review-panel.component';
 import {
   addFolder,
+  addStage,
   drawnFlow,
   flowOf,
   folderIdProblem,
@@ -33,6 +41,7 @@ import {
   setHandoffNote,
   setMergeBy,
   slugId,
+  stagesSummary,
   titleOf,
   updateIntegration,
   updateTemplate,
@@ -44,17 +53,21 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
 
 /**
  * The template sheet's panel, beside the canvas (below it on a phone): what
- * is selected — a role, a handoff, Merge — or, with nothing selected, the
- * template itself. Every drag on the canvas has its way here too.
+ * is selected — a role, a handoff, Review, Merge — or, with nothing
+ * selected, the template itself. Every drag on the canvas has its way here
+ * too.
  */
 @Component({
   selector: 'mc-template-panel',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, RolePanelComponent, TPipe],
+  imports: [IconComponent, RolePanelComponent, TemplateReviewPanelComponent, TPipe],
   template: `
     @switch (ed.selection()?.kind) {
       @case ('role') {
         <mc-role-panel />
+      }
+      @case ('review') {
+        <mc-template-review-panel />
       }
       @case ('merge') {
         <div class="head">
@@ -125,17 +138,128 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             'A command that must pass before the work is merged.' | t
           }}</span>
         </label>
-        <label class="check">
-          <input
-            type="checkbox"
-            name="merge-review"
-            [checked]="integ().review !== false"
+        <label class="field">
+          <span class="lbl">{{ 'Who runs the gate' | t }}</span>
+          <select
+            name="gate-runner"
             [disabled]="!ed.editable()"
-            (change)="integrate({ review: checked($event) })"
-          />
-          <span>{{ 'The lead reviews each finished task' | t }}</span>
+            (change)="setRunner(value($event))"
+          >
+            <option value="lead" [selected]="!gateAuto()">
+              {{ 'The lead, before it merges' | t }}
+            </option>
+            <option value="auto" [selected]="gateAuto()">
+              {{ 'Mother Claude, after each finished task' | t }}
+            </option>
+          </select>
+          <span class="field-hint">{{
+            gateAuto()
+              ? ('In the role’s own worktree on this computer, one run at a time: a failure sends the task back with the output, a pass opens its review. For a role elsewhere or without a worktree of its own, the lead runs it.'
+                | t)
+              : ('As the lead’s charter says, in its own session.' | t)
+          }}</span>
         </label>
-        <span class="field-hint">{{ 'Off: a role’s finished task is done at once.' | t }}</span>
+        @if (gateAuto()) {
+          <p class="notice warn small">
+            {{
+              'Mother Claude runs this command unasked, on code a role just wrote. Starting or resuming a team asks for the dangerous right and for the command to be confirmed.'
+                | t
+            }}
+          </p>
+          <label class="field">
+            <span class="lbl">{{ 'Time limit (minutes)' | t }}</span>
+            <input
+              type="number"
+              name="gate-minutes"
+              min="1"
+              [attr.max]="gateMax"
+              step="1"
+              [placeholder]="gateDefault"
+              [value]="gateMinutes()"
+              [readOnly]="!ed.editable()"
+              (change)="setGateMinutes(value($event))"
+            />
+            <span class="field-hint">{{ 'A run that takes longer stops and fails.' | t }}</span>
+          </label>
+        }
+        @if (staged()) {
+          <div class="field">
+            <span class="lbl">{{ 'Review' | t }}</span>
+            <span class="staged">{{ 'In stages: {who}' | t: { who: staged() } }}</span>
+            <div class="row">
+              <button
+                class="btn small"
+                type="button"
+                name="open-review"
+                (click)="ed.select({ kind: 'review' })"
+              >
+                {{ 'The review stages' | t }}
+              </button>
+            </div>
+          </div>
+        } @else {
+          <label class="check">
+            <input
+              type="checkbox"
+              name="merge-review"
+              [checked]="integ().review !== false"
+              [disabled]="!ed.editable()"
+              (change)="integrate({ review: checked($event) })"
+            />
+            <span>{{ 'The lead reviews each finished task' | t }}</span>
+          </label>
+          <span class="field-hint">{{ 'Off: a role’s finished task is done at once.' | t }}</span>
+          @if (ed.editable()) {
+            <div class="row">
+              <button class="btn small" type="button" name="add-review" (click)="addReview()">
+                <mc-icon name="plus" [size]="13" /> {{ 'Review in stages' | t }}
+              </button>
+            </div>
+            <span class="field-hint">{{
+              'A reviewer role, the lead or you check each finished task in turn, on its diff; the team cannot skip a stage.'
+                | t
+            }}</span>
+          }
+        }
+        <label class="field">
+          <span class="lbl">{{ 'Once a goal is approved' | t }}</span>
+          <select
+            name="finish-step"
+            [disabled]="!ed.editable()"
+            (change)="setFinish(value($event))"
+          >
+            <option value="keep" [selected]="finish() === 'keep'">
+              {{ 'Its work stays on the team’s branch' | t }}
+            </option>
+            <option value="merge" [selected]="finish() === 'merge'">
+              {{ 'The lead merges it into another branch' | t }}
+            </option>
+            <option value="pr" [selected]="finish() === 'pr'">
+              {{ 'The lead opens a pull request' | t }}
+            </option>
+          </select>
+          <span class="field-hint">{{ finishHint() }}</span>
+        </label>
+        @if (finish() !== 'keep') {
+          <label class="field">
+            <span class="lbl">{{ 'Target branch' | t }}</span>
+            <input
+              class="mono"
+              name="finish-target"
+              spellcheck="false"
+              autocapitalize="off"
+              placeholder="main"
+              [value]="str(integ().target)"
+              [readOnly]="!ed.editable()"
+              (input)="integrate({ target: value($event).trim() || undefined })"
+            />
+            <span class="field-hint">{{
+              finish() === 'merge'
+                ? ('The branch a goal’s work is merged into, not the team’s own.' | t)
+                : ('The branch its pull request is opened against, not the team’s own.' | t)
+            }}</span>
+          </label>
+        }
         <label class="field">
           <span class="lbl">{{ 'Stop an idle role after (minutes)' | t }}</span>
           <input
@@ -261,7 +385,7 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
           <select
             name="plan-approver"
             [disabled]="!ed.editable()"
-            (change)="setApprover(value($event))"
+            (change)="setApproval('plan', value($event))"
           >
             <option value="lead" [selected]="approver() !== 'user'">{{ 'The lead' | t }}</option>
             <option value="user" [selected]="approver() === 'user'">
@@ -272,6 +396,22 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             'A goal’s tasks wait until its plan is approved. Whoever starts a team may choose otherwise.'
               | t
           }}</span>
+        </label>
+        <label class="field">
+          <span class="lbl">{{ 'Who gives a goal’s final verdict' | t }}</span>
+          <select
+            name="finish-approver"
+            [disabled]="!ed.editable()"
+            (change)="setApproval('finish', value($event))"
+          >
+            <option value="lead" [selected]="finisher() !== 'user'">{{ 'The team' | t }}</option>
+            <option value="user" [selected]="finisher() === 'user'">
+              {{ 'You (the team asks you)' | t }}
+            </option>
+          </select>
+          <span class="field-hint"
+            >{{ finalHint() }} {{ 'Whoever starts a team may choose otherwise.' | t }}</span
+          >
         </label>
         <section class="folders">
           <div class="head">
@@ -365,7 +505,13 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
           }
         </section>
         <p class="muted small">{{ summary() }}</p>
-        <p class="muted small">{{ 'Select a role, an arrow or Merge to see it here.' | t }}</p>
+        <p class="muted small">
+          {{
+            staged()
+              ? ('Select a role, an arrow, Review or Merge to see it here.' | t)
+              : ('Select a role, an arrow or Merge to see it here.' | t)
+          }}
+        </p>
       }
     }
   `,
@@ -443,6 +589,10 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
         font-size: 0.8rem;
         color: var(--red);
       }
+      .staged {
+        font-size: 0.88rem;
+        overflow-wrap: anywhere;
+      }
     `,
   ],
 })
@@ -453,6 +603,8 @@ export class TemplatePanelComponent {
   protected readonly idMax = FOLDER_ID_MAX;
   protected readonly titleMax = FOLDER_TITLE_MAX;
   protected readonly aboutMax = FOLDER_DESCRIPTION_MAX;
+  protected readonly gateMax = GATE_MINUTES_MAX;
+  protected readonly gateDefault = String(DEFAULT_GATE_MINUTES);
   protected readonly str = str;
   protected readonly value = value;
   protected readonly checked = checked;
@@ -470,11 +622,35 @@ export class TemplatePanelComponent {
     const lead = leadOf(this.t());
     return lead ? titleOf(this.t(), lead.id) : '';
   });
-  /** Who approves a goal's plan (the lead's when the template says
-   * nothing). */
+  /** Who approves a goal's plan, and who gives its final verdict (the
+   * lead's when the template says nothing). */
   protected readonly approver = computed(() => {
     const a = this.t().approvals;
     return a && typeof a === 'object' ? a.plan : undefined;
+  });
+  protected readonly finisher = computed<Approver>(() => {
+    const a = this.t().approvals;
+    return a && typeof a === 'object' && a.finish === 'user' ? 'user' : 'lead';
+  });
+  protected readonly finalHint = computed(() => finalReviewWords(this.t(), this.finisher()));
+  /** Mother Claude runs the gate. */
+  protected readonly gateAuto = computed(() => this.integ().gateRunner === 'auto');
+  protected readonly gateMinutes = computed(() => {
+    const m = this.integ().gateMinutes;
+    return typeof m === 'number' ? String(m) : '';
+  });
+  /** Who reviews, stage after stage ('' without stages). */
+  protected readonly staged = computed(() => stagesSummary(this.t()));
+  /** What the lead does with a goal's work once it is approved. */
+  protected readonly finish = computed<FinishStep>(() => {
+    const f = this.integ().finish;
+    return f === 'merge' || f === 'pr' ? f : 'keep';
+  });
+  protected readonly finishHint = computed(() => {
+    const words = finishWords(this.integ());
+    return this.finish() === 'merge'
+      ? `${words} ${tr('Mother Claude finds the merge there before the goal closes.')}`
+      : words;
   });
   protected readonly idle = computed(() => {
     const m = this.t().idleStopMinutes;
@@ -595,18 +771,49 @@ export class TemplatePanelComponent {
     this.ed.apply(updateIntegration(this.t(), p));
   }
 
-  /** The approver of a goal's plan: `user`, or the lead's (the default,
-   * left out unless the template keeps other approvals). */
-  protected setApprover(v: string): void {
+  /** Who approves a goal's plan (`plan`), or gives its final verdict
+   * (`finish`): `user`, or the lead's (the default, left out unless the
+   * template keeps other approvals). */
+  protected setApproval(key: 'plan' | 'finish', v: string): void {
     const a = this.t().approvals;
     const rest: Record<string, unknown> = a && typeof a === 'object' ? { ...a } : {};
-    delete rest['plan'];
-    const approvals = v === 'user' ? { ...rest, plan: 'user' as const } : rest;
+    delete rest[key];
+    const approvals = v === 'user' ? { ...rest, [key]: 'user' } : rest;
     this.ed.apply(
       updateTemplate(this.t(), {
         approvals: Object.keys(approvals).length ? approvals : undefined,
       }),
     );
+  }
+
+  /** Who runs the gate: Mother Claude (`auto`), or the lead (the default,
+   * left out; its time limit goes with it). */
+  protected setRunner(v: string): void {
+    this.integrate(
+      v === 'auto' ? { gateRunner: 'auto' } : { gateRunner: undefined, gateMinutes: undefined },
+    );
+  }
+
+  protected setGateMinutes(v: string): void {
+    const n = v.trim() === '' ? NaN : Number(v);
+    this.integrate({ gateMinutes: Number.isFinite(n) ? Math.round(n) : undefined });
+  }
+
+  /** What the lead does with a goal's work: kept on the branch (the
+   * default, left out, and no target with it), merged or a pull request. */
+  protected setFinish(v: string): void {
+    this.integrate(
+      v === 'merge' || v === 'pr' ? { finish: v } : { finish: undefined, target: undefined },
+    );
+  }
+
+  /** The first review stage — by a worker that changes nothing, else the
+   * lead — and the review node selected. */
+  protected addReview(): void {
+    const t = this.t();
+    const reader = rolesOf(t).find((r) => r.lead !== true && r.readOnly === true);
+    this.ed.apply(addStage(t, reader?.id ?? 'lead'));
+    this.ed.select({ kind: 'review' });
   }
 
   protected setIdle(v: string): void {

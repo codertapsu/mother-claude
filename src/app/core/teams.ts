@@ -219,14 +219,18 @@ export interface TeamTemplate {
   approvals?: Approvals;
   /** The review stages its teams cannot skip. */
   review?: TemplateReview;
-  /** The editor's node positions: by role id, and `MERGE_NODE` for the
-   * merge node (role ids never contain `@`). */
+  /** The editor's node positions: by role id, `MERGE_NODE` for the merge
+   * node and `REVIEW_NODE` for the review node (role ids never contain
+   * `@`). */
   layout?: Record<string, NodePosition>;
   [extra: string]: unknown;
 }
 
 /** The merge node's key in a template's `layout`. */
 export const MERGE_NODE = '@merge';
+/** The review node's key in a template's `layout`: drawn while the template
+ * has review stages. */
+export const REVIEW_NODE = '@review';
 /** The longest note on a handoff. */
 export const HANDOFF_NOTE_MAX = 200;
 /** The longest role id (it names the role's worktree). */
@@ -243,6 +247,23 @@ export const FOLDER_DESCRIPTION_MAX = 300;
 /** The home folder's name where a role names folders (`addFolders`): the
  * project the team is started on. Never a folder's id. */
 export const HOME_FOLDER = 'home';
+
+/** The most review stages a template may name (`templates::MAX_STAGES`). */
+export const MAX_STAGES = 4;
+/** The longest stage id, and the longest focus a stage gives its reviewer. */
+export const STAGE_ID_MAX = 32;
+export const STAGE_FOCUS_MAX = 500;
+/** Who reviews a stage besides a role or a kind: the lead, or the user. */
+export const BY_LEAD = 'lead';
+export const BY_USER = 'user';
+/** The rounds of review a task gets from its role's conversation when the
+ * template does not say, and the most it may give (`review.maxRounds`). */
+export const DEFAULT_MAX_ROUNDS = 3;
+export const ROUNDS_MAX = 9;
+/** How long Mother Claude gives the gate when the template does not say,
+ * and the longest it may give (`integration.gateMinutes`). */
+export const DEFAULT_GATE_MINUTES = 30;
+export const GATE_MINUTES_MAX = 240;
 
 /** The effort levels a role may name (the server's `EFFORT_LEVELS`). */
 export const ROLE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -1338,6 +1359,29 @@ export function finalVerdictIsYours(g: TeamGoal, tasks: readonly TeamTask[]): bo
   return (
     g.status === 'active' && !!r && r.state !== 'approved' && !goalWorkUnderWay(g.id, tasks).length
   );
+}
+
+/** What happens once a goal's tasks are done, with `finisher` giving its
+ * final verdict: the team's review (its stages, or the lead's) and yours. */
+export function finalReviewWords(
+  t: Pick<TeamTemplate, 'review' | 'integration'> | null | undefined,
+  finisher: Approver,
+): string {
+  const reviews = !!t?.review?.stages?.length || t?.integration?.review !== false;
+  if (finisher === 'user') {
+    return reviews
+      ? tr(
+          'Once a goal’s tasks are done, the team reviews its whole change, then you do, here or on your phone, before the lead finishes it.',
+        )
+      : tr(
+          'Once a goal’s tasks are done, you review its whole change, here or on your phone, before the lead finishes it.',
+        );
+  }
+  return reviews
+    ? tr(
+        'Once a goal’s tasks are done, the team reviews its whole change and the lead finishes it.',
+      )
+    : tr('Once a goal’s tasks are done, the lead finishes it.');
 }
 
 /** What the lead does with a goal's work once its final review approved it

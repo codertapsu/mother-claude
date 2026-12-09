@@ -1056,11 +1056,12 @@ fn validate_gate(t: &Template, r: &mut Report) {
         );
         return;
     }
-    // Mother Claude runs it in a role's own worktree only.
+    // Mother Claude runs it in a role's own worktree only; a role that
+    // changes nothing has no work to gate.
     let shared: Vec<&str> = t
         .roles
         .iter()
-        .filter(|x| !x.lead && !x.worktree)
+        .filter(|x| !x.lead && !x.worktree && !x.read_only)
         .map(|x| x.id.as_str())
         .collect();
     if t.roles.iter().all(|x| x.lead || !x.worktree) {
@@ -1086,6 +1087,20 @@ fn validate_stages(t: &Template, r: &mut Report) {
     let stages = t.stages();
     if stages.len() > MAX_STAGES {
         r.error("review.stages", format!("At most {MAX_STAGES} stages."));
+    }
+    // A worker that writes in a checkout it shares: the range of its task's
+    // work there may hold other roles' commits, which its review reads as
+    // the task's (docs/TEAMS.md "A task's diff").
+    if !stages.is_empty() {
+        for (i, x) in t.roles.iter().enumerate() {
+            if !x.lead && !x.read_only && !x.worktree && x.machine_spec().is_none() {
+                r.warn(
+                    format!("roles[{i}].worktree"),
+                    "Its tasks are reviewed on their diff: in a checkout it shares, that diff \
+                     may hold other roles' commits too. Give it a worktree of its own.",
+                );
+            }
+        }
     }
     match t.review.as_ref().and_then(|v| v.max_rounds) {
         Some(n) if !(1..=ROUNDS_MAX).contains(&n) => r.error(
@@ -2423,6 +2438,51 @@ mod tests {
     }
 
     #[test]
+    fn review_stages_warn_about_a_writer_in_a_shared_checkout() {
+        let shared = "Its tasks are reviewed on their diff: in a checkout it shares, that diff \
+                      may hold other roles' commits too. Give it a worktree of its own.";
+        let mut t = parse(
+            &json!({
+                "id": "staged", "name": "Staged",
+                "roles": [
+                    {"id": "boss", "title": "Boss", "lead": true},
+                    {"id": "dev", "title": "Dev"},
+                    {"id": "own", "title": "Own", "worktree": true},
+                    {"id": "reader", "title": "Reader", "readOnly": true},
+                    {"id": "far", "title": "Far", "machine": "os:windows"}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        // Without stages a shared checkout is as before.
+        assert!(
+            validate(&t).warnings.is_empty(),
+            "{:?}",
+            validate(&t).warnings
+        );
+        t.review = Some(Review {
+            stages: vec![Stage {
+                id: "reader".into(),
+                by: "reader".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let r = validate(&t);
+        assert!(r.ok(), "{:?}", r.errors);
+        // Only the worker that writes in a checkout it shares: never the
+        // lead, one with a worktree, one that changes nothing, nor one on
+        // another computer (its own copy there).
+        let warned: Vec<(&str, &str)> = r
+            .warnings
+            .iter()
+            .map(|i| (i.path.as_str(), i.message.as_str()))
+            .collect();
+        assert_eq!(warned, vec![("roles[1].worktree", shared)]);
+    }
+
+    #[test]
     fn every_builtin_template_asks_the_user_for_a_goals_plan_and_final_verdict() {
         for t in builtins() {
             assert!(t.plans_by_user() && t.finish_by_user(), "{}", t.id);
@@ -2911,8 +2971,16 @@ mod tests {
             assert_eq!(paths(&validate(&long)), ["integration.gateMinutes"]);
             assert_eq!(long.gate_minutes(), DEFAULT_GATE_MINUTES);
         }
-        // Only in a role's own worktree: the lead runs it for the others.
+        // Only in a role's own worktree: the lead runs it for the others
+        // (a role that changes nothing has no work to gate).
         let mut shared = t.clone();
+        shared.roles.push(RoleDef {
+            id: "scout".into(),
+            title: "Scout".into(),
+            read_only: true,
+            ..Default::default()
+        });
+        assert!(validate(&shared).warnings.is_empty());
         shared.roles.push(RoleDef {
             id: "docs".into(),
             title: "Docs".into(),

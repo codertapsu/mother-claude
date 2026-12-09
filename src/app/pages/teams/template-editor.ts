@@ -6,6 +6,7 @@ import {
   MAX_ROLES,
   MERGE_NODE,
   NodePosition,
+  REVIEW_NODE,
   TeamTemplate,
   TemplateIssue,
   TemplateReport,
@@ -228,11 +229,14 @@ export class TemplateEditor {
     return '';
   }
 
-  /** `from` hands its work to `to` (to the merge node: it merges), and the
-   * new handoff is selected (to note what passes along). */
+  /** `from` hands its work to `to` (to the merge node: it merges; to the
+   * review node: it reviews in a new stage), and what changed is selected
+   * (a new handoff: to note what passes along). */
   connect(from: string, to: string): void {
     this.apply(connect(this.template(), from, to));
-    this.select(to === MERGE_NODE ? { kind: 'merge' } : { kind: 'handoff', from, to });
+    if (to === MERGE_NODE) this.select({ kind: 'merge' });
+    else if (to === REVIEW_NODE) this.select({ kind: 'review' });
+    else this.select({ kind: 'handoff', from, to });
   }
 
   disconnect(from: string, to: string): void {

@@ -6,11 +6,12 @@ import {
   WorkDiff,
   TeamMessage,
   TeamTask,
+  TeamTemplate,
   TeamView,
   TeamsFrame,
   TemplateEntry,
 } from '../teams';
-import { MockTeams, validateTemplate } from './mock-teams';
+import { MockTeams, templateWarnings, validateTemplate } from './mock-teams';
 
 describe('MockTeams', () => {
   let frames: TeamsFrame[];
@@ -387,6 +388,54 @@ describe('MockTeams', () => {
     ).toContain('lead');
     expect((await call(`/team-templates/${copy.body.id}`, 'DELETE')).status).toBe(204);
     expect(frames.filter((f) => f.templates).length).toBe(2);
+  });
+
+  it('checks review stages, the gate and the finish step as the server does', async () => {
+    const roles = [
+      { id: 'lead', title: 'Lead', lead: true },
+      { id: 'dev', title: 'Dev' },
+      { id: 'own', title: 'Own', worktree: true },
+      { id: 'reader', title: 'Reader', readOnly: true },
+    ];
+    const paths = (t: Partial<TeamTemplate>) => validateTemplate(t).map((i) => i.path);
+    expect(
+      paths({
+        id: 'a',
+        name: 'A',
+        roles,
+        review: {
+          stages: [
+            { id: 'x', by: 'ghost' },
+            { id: 'x', by: 'user' },
+          ],
+        },
+        integration: { gateRunner: 'auto', gateMinutes: 500, finish: 'merge', target: 'main' },
+      }),
+    ).toEqual([
+      'review.stages[0].by',
+      'review.stages[1].id',
+      'integration.gateMinutes',
+      'integration.gateRunner',
+      'integration.finish',
+    ]);
+    const staged: Partial<TeamTemplate> = {
+      id: 'a',
+      name: 'A',
+      roles,
+      review: { stages: [{ id: 'reader', by: 'reader' }] },
+      integration: { branch: 'work', gate: 'npm test', gateRunner: 'auto', target: 'main' },
+    };
+    expect(validateTemplate(staged)).toEqual([]);
+    // A writer in the shared checkout, the lead's gate for it, an unused
+    // target: warnings, and the check answers them.
+    expect(templateWarnings(staged).map((i) => i.path)).toEqual([
+      'roles[1].worktree',
+      'integration.gateRunner',
+      'integration.target',
+    ]);
+    const v = await call('/team-templates/validate', 'POST', staged);
+    expect(v.body.ok).toBe(true);
+    expect(v.body.warnings).toHaveLength(3);
   });
 
   it('reports a flow that names no role, a role to itself, twice, a long note', async () => {

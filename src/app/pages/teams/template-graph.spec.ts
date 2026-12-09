@@ -1,10 +1,11 @@
-import { MERGE_NODE, NodePosition, TeamTemplate } from '../../core/teams';
+import { MERGE_NODE, NodePosition, REVIEW_NODE, TeamTemplate } from '../../core/teams';
 import {
   GRID,
   NODE_H,
   NODE_W,
   addFolder,
   addRole,
+  addStage,
   arrange,
   autoLayout,
   boxOf,
@@ -25,25 +26,34 @@ import {
   makeLead,
   mergerOf,
   moveNode,
+  moveStage,
   newFolderId,
   newRole,
   newRoleId,
+  nodeKeys,
   removeFolder,
   removeRole,
+  removeStage,
   renameFolder,
   renameRole,
   resolvedLayout,
+  reviewersOf,
   roleIdProblem,
   routeEdge,
   selectionOf,
   setHandoffNote,
+  setMaxRounds,
   setMergeBy,
   setRoleFolder,
   slugId,
+  stageWho,
+  stagesOf,
+  stagesSummary,
   uniqueRoleId,
   updateFolder,
   updateIntegration,
   updateRole,
+  updateStage,
   withLayout,
 } from './template-graph';
 
@@ -448,6 +458,160 @@ describe('template graph', () => {
     });
   });
 
+  describe('review stages', () => {
+    /** The template, its writer and designer of one kind, reviewed by QA,
+     * then the lead, then you; a field this version does not know. */
+    const staged = (): TeamTemplate => {
+      const t = template();
+      t.roles[1].kind = 'maker';
+      t.roles[2].kind = 'maker';
+      return {
+        ...t,
+        review: {
+          stages: [
+            { id: 'qa', by: 'qa', focus: 'Does it do what it asks?', classes: ['implement'] },
+            { id: 'lead', by: 'lead' },
+            { id: 'you', by: 'user' },
+          ],
+          maxRounds: 4,
+          later: true,
+        },
+      };
+    };
+
+    it('says who reviews at each stage, and which roles draw an edge to Review', () => {
+      const t = staged();
+      expect(stagesOf(t).map((s) => s.id)).toEqual(['qa', 'lead', 'you']);
+      expect(stagesSummary(t)).toBe('QA → The lead → You');
+      expect(stageWho(t, 'maker')).toBe('Any maker');
+      expect(stageWho(t, 'nobody')).toBe('nobody');
+      expect(reviewersOf(t, 'qa')).toEqual(['qa']);
+      expect(reviewersOf(t, 'lead')).toEqual(['planner']);
+      expect(reviewersOf(t, 'maker')).toEqual(['writer', 'designer']);
+      expect(reviewersOf(t, 'user')).toEqual([]);
+      expect(stagesSummary(template())).toBe('');
+    });
+
+    it('puts Review between the roles and Merge, only while there are stages', () => {
+      expect(nodeKeys(template())).toEqual(['planner', 'writer', 'designer', 'qa', MERGE_NODE]);
+      const t = staged();
+      expect(nodeKeys(t)).toEqual(['planner', 'writer', 'designer', 'qa', REVIEW_NODE, MERGE_NODE]);
+      const pos = autoLayout(t);
+      expect(pos[REVIEW_NODE].x).toBeGreaterThan(pos['qa'].x);
+      expect(pos[MERGE_NODE].x).toBeGreaterThan(pos[REVIEW_NODE].x);
+      expect(pos[REVIEW_NODE].y).toBe(pos[MERGE_NODE].y);
+      // A stored layout without it: placed clear of the others.
+      const placed = withLayout(template());
+      const later = resolvedLayout({ ...placed, review: staged().review });
+      for (const k of Object.keys(placed.layout ?? {})) {
+        expect(overlaps(later[REVIEW_NODE], later[k])).toBe(false);
+      }
+    });
+
+    it('adds, changes, moves and removes stages, keeping what it does not know', () => {
+      let t = addStage(template(), 'qa');
+      expect(t.review).toEqual({ stages: [{ id: 'qa', by: 'qa' }] });
+      t = addStage(t, 'qa');
+      t = addStage(t, 'lead');
+      t = addStage(t, 'user');
+      expect(stagesOf(t).map((s) => s.id)).toEqual(['qa', 'qa-2', 'lead', 'user']);
+      // At most four.
+      expect(addStage(t, 'writer')).toBe(t);
+      t = updateStage(t, 1, { by: 'writer', focus: 'Tests?', classes: ['test'] });
+      expect(stagesOf(t)[1]).toEqual({
+        id: 'qa-2',
+        by: 'writer',
+        focus: 'Tests?',
+        classes: ['test'],
+      });
+      t = updateStage(t, 1, { focus: undefined });
+      expect('focus' in stagesOf(t)[1]).toBe(false);
+      t = moveStage(t, 1, -1);
+      expect(stagesOf(t).map((s) => s.id)).toEqual(['qa-2', 'qa', 'lead', 'user']);
+      expect(moveStage(t, 0, -1)).toBe(t);
+      expect(moveStage(t, 3, 1)).toBe(t);
+      t = setMaxRounds(t, 2);
+      t = removeStage(t, 3);
+      expect(stagesOf(t).map((s) => s.id)).toEqual(['qa-2', 'qa', 'lead']);
+
+      // Without stages, the rounds stay (they count a gate's failures too),
+      // and the review goes once nothing is left.
+      const s = staged();
+      let bare = removeStage(removeStage(removeStage(s, 0), 0), 0);
+      expect(bare.review).toEqual({ maxRounds: 4, later: true });
+      bare = setMaxRounds(
+        { ...bare, review: { maxRounds: 4 } as TeamTemplate['review'] },
+        undefined,
+      );
+      expect('review' in bare).toBe(false);
+      expect(setMaxRounds(template(), undefined)).toEqual(template());
+      expect(setMaxRounds(template(), 5).review).toEqual({ maxRounds: 5 });
+      expect(staged().review?.['later']).toBe(true);
+    });
+
+    it('draws a stage from a role’s dot to Review, one per role', () => {
+      let t = template();
+      expect(canConnect(t, 'qa', REVIEW_NODE)).toBe(true);
+      t = connect(t, 'qa', REVIEW_NODE);
+      t = connect(t, 'planner', REVIEW_NODE);
+      // The lead reviews as the lead.
+      expect(t.review?.stages).toEqual([
+        { id: 'qa', by: 'qa' },
+        { id: 'lead', by: 'lead' },
+      ]);
+      expect(canConnect(t, 'qa', REVIEW_NODE)).toBe(false);
+      expect(connect(t, 'qa', REVIEW_NODE)).toBe(t);
+      t = connect(connect(t, 'writer', REVIEW_NODE), 'designer', REVIEW_NODE);
+      expect(canConnect(t, 'writer', REVIEW_NODE)).toBe(false);
+      expect(stagesOf(t)).toHaveLength(4);
+      expect(canConnect(template(), 'nobody', REVIEW_NODE)).toBe(false);
+    });
+
+    it('follows a role renamed or removed; the lead’s stage stays the lead’s', () => {
+      const t = staged();
+      const renamed = renameRole(t, 'qa', 'checker');
+      expect(stagesOf(renamed).map((s) => s.by)).toEqual(['checker', 'lead', 'user']);
+      expect(renamed.review?.['later']).toBe(true);
+      // A lead whose id is "lead" renamed: its stage still says the lead.
+      const led = renameRole(renameRole(t, 'planner', 'lead'), 'lead', 'boss');
+      expect(stagesOf(led).map((s) => s.by)).toEqual(['qa', 'lead', 'user']);
+      const removed = removeRole(t, 'qa');
+      expect(stagesOf(removed).map((s) => s.id)).toEqual(['lead', 'you']);
+      // The last stage gone with its role: the review keeps the rest.
+      const only = removeRole(
+        { ...template(), review: { stages: [{ id: 'qa', by: 'qa' }] } },
+        'qa',
+      );
+      expect('review' in only).toBe(false);
+    });
+
+    it('checks at once the stages’ ids and who reviews them, and leads a problem to Review', () => {
+      const t = staged();
+      t.review!.stages.push({ id: 'Bad id', by: '' }, { id: 'qa', by: 'ghost' });
+      const said = localIssues(t).filter((i) => i.path.startsWith('review'));
+      expect(said).toEqual([
+        { path: 'review.stages', message: 'At most 4 stages.' },
+        {
+          path: 'review.stages[3].id',
+          message: 'Use lower case letters, digits and - (at most 32).',
+        },
+        { path: 'review.stages[3].by', message: 'Say who reviews here.' },
+        { path: 'review.stages[4].id', message: 'Two stages are called qa.' },
+        { path: 'review.stages[4].by', message: 'No role or kind is called "ghost".' },
+      ]);
+      expect(localIssues(staged()).filter((i) => i.path.startsWith('review'))).toEqual([]);
+      expect(issueTarget(t, 'review.stages[1].by')).toEqual({
+        kind: 'review',
+        stage: 1,
+        field: 'by',
+      });
+      expect(issueTarget(t, 'review.stages[2]')).toEqual({ kind: 'review', stage: 2 });
+      expect(issueTarget(t, 'review.maxRounds')).toEqual({ kind: 'review', field: 'maxRounds' });
+      expect(issueTarget(t, 'review')).toEqual({ kind: 'review' });
+      expect(selectionOf(issueTarget(t, 'review.stages[0].id'))).toEqual({ kind: 'review' });
+    });
+  });
+
   describe('problems', () => {
     it('finds at once what the server would refuse in the structure', () => {
       const t = template();
@@ -569,6 +733,17 @@ describe('template graph', () => {
       removeFolder(odd, 'api');
       setRoleFolder(odd, 'a', 'api');
       localIssues({ ...odd, folders: 'nope' } as unknown as TeamTemplate);
+      const strange = {
+        ...odd,
+        review: { stages: [null, 'x', { by: 3 }] },
+      } as unknown as TeamTemplate;
+      localIssues(strange);
+      stagesSummary(strange);
+      resolvedLayout(strange);
+      updateStage(strange, 0, { id: 'a', by: 'lead' });
+      removeStage(strange, 2);
+      connect(odd, 'a', REVIEW_NODE);
+      setMaxRounds({ ...odd, review: 'x' } as unknown as TeamTemplate, 2);
     }).not.toThrow();
     expect(foldersOf(odd).map((f) => f.id)).toEqual(['api']);
     expect(Object.keys(resolvedLayout(odd))).toEqual(['a', MERGE_NODE]);

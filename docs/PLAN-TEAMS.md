@@ -888,12 +888,12 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 10. `feat(plugin): the playbooks as skills in Mother Claude's own copy`
 - [x] 11. `feat(teams): stop a role session whose team tools did not load`
 - [x] 12. `feat(teams): a reviewer in Software delivery, and two new built-in templates`
-- [ ] 13. `feat(ui): reviews, diffs, the gate and finishing`, made as four commits (*Changes to this plan*):
+- [x] 13. `feat(ui): reviews, diffs, the gate and finishing`, made as four commits (*Changes to this plan*):
   - [x] 13a. `feat(teams): leave review tasks out of the board's counts`
   - [x] 13b. `feat(ui): a task's review, its diff and the gate on the task sheet`
   - [x] 13c. `feat(ui): a goal's final review and finish step; confirm the gate's command`
   - [x] 13c′. `fix(teams): a goal that is done shows the change it closed with` (an extra commit: *Changes to this plan*)
-  - [ ] 13d. `feat(ui): review stages, the gate and the finish step in the template editor`
+  - [x] 13d. `feat(ui): review stages, the gate and the finish step in the template editor`
 - [ ] 14. `docs(teams): reviews, the gate, finishing, playbooks`
 - [ ] End to end on both computers; released
 
@@ -1084,3 +1084,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-10 | M3 commit 12: Spec-driven delivery has no flow (its implementers share one queue; its stages say how work moves on), and Several projects names a required `api` folder and an optional `library` one, a worker in a worktree in each and no gate. A template of yours whose id a built-in took goes on under the first free `<id>-2`, `<id>-3`…, written to its new file and the old one removed. | The projects' commands differ, so the lead runs each project's checks. Renaming the file once keeps its name and its id the same at the next start. |
 | 2026-12-10 | M3 commit 13 is made as four: review tasks leave the board's counts on the server (13a), so the Teams list and `team_status` agree with the board, which shows a review under its task; the task sheet's review, diff and gate (13b); the goal sheet's final review, diff and finish step, the start sheet's choice of who gives the final verdict and the gate's confirmation, the built-ins then asking you for a goal's final review (13c); review stages, the gate and the finish step in the template editor (13d). | One commit would change three screens, the mock and the server's counts at once; each part is reviewed and tested on its own, and the built-ins ask you for the final review only once the goal sheet can take your verdict. |
 | 2026-12-10 | M3 commit 13c′ (added): a done goal's diff (`task_diff {"goal": N}`, `GET …/goals/{n}/diff`) ends where its work ended when it closed (`Finished::commit`: the commit its final review approved, else the branch's tip then), with a note saying so, instead of the tip of the team's branch now. | The goal sheet shows a finished goal's change from 13c on, and the team's branch goes on with its later goals: their work would read as this goal's. |
+| 2026-12-10 | M3 commit 13d: the warning about a worker in a shared checkout is the server's (`validate_stages`: with stages, each worker that writes with no worktree of its own and not on another computer), so the editor shows it through *Check* on the role it names; the gate runner's warning (commit 6) now leaves read-only roles out. Review stages are a **Review** node of their own between the roles and Merge, drawn only while a template has some. | A warning the server gives reaches the editor, the start sheet and a template saved as a file alike; a role that changes nothing has no diff to blur and no work a gate could fail on. A node of its own keeps the stages' order readable, which edges into Merge would not, and a template without stages looks as it did. |
