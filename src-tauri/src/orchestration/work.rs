@@ -145,11 +145,14 @@ pub fn commit_first(s: &HeadState) -> String {
 }
 
 /// What [`task_diff`] and [`goal_diff`] are asked: the files whose patches
-/// are wanted (every file's when none) and the patches' byte budget.
+/// are wanted (every file's when none), the patches' byte budget, and — a
+/// task's — whether it runs from where its work was at its last verdict
+/// (`from: lastReview`) rather than where it started.
 #[derive(Debug, Clone, Default)]
 pub struct Asked {
     pub files: Vec<String>,
     pub max: Option<usize>,
+    pub since_review: bool,
 }
 
 impl Asked {
@@ -262,6 +265,10 @@ pub async fn task_diff(
         .boards
         .read(&team.project, |b| b.get(id).cloned())
         .ok_or(DiffError::NoTask(id))?;
+    let since = match asked.since_review {
+        true => Some(last_review(&task)?),
+        false => None,
+    };
     let role = task.role.as_deref().and_then(|r| team.role(r));
     // Its work stays in a folder of another computer: read there. The task
     // says so once its role finished it there; until then its role does.
@@ -270,7 +277,7 @@ pub async fn task_diff(
         None => role.is_some_and(|r| team.in_place_on(r).is_some()),
     };
     if in_place {
-        return in_place_diff(state, team, &task, &files, asked.max).await;
+        return in_place_diff(state, team, &task, since, &files, asked.max).await;
     }
     let repo = PathBuf::from(match role {
         Some(r) => team.project_of(&r.id),
@@ -278,7 +285,8 @@ pub async fn task_diff(
     });
     let elsewhere = task.remote.is_some() || role.is_some_and(|r| team.runs_elsewhere(r));
     let work = task.work.clone().unwrap_or_default();
-    let Some(base) = work.base.clone() else {
+    let reviewed = since.is_some();
+    let Some(base) = since.or_else(|| work.base.clone()) else {
         if !is_repository(state, &repo).await {
             return Ok(no_git_task(&task));
         }
@@ -327,8 +335,45 @@ pub async fn task_diff(
             out["branch"] = json!(b);
         }
     }
-    let notes = flags(&mut out, &task, &work, now, "");
+    let mut notes = flags(&mut out, &task, &work, now, "");
+    if reviewed {
+        notes.insert(0, from_review(&mut out, &task));
+    }
     Ok(merge(out, diff, &files, notes))
+}
+
+/// Where task `id`'s work was at its last verdict: where its diff starts
+/// with `from: lastReview`.
+fn last_review(task: &Task) -> Result<String, DiffError> {
+    let id = task.id;
+    let v = task.verdicts.last().ok_or_else(|| {
+        DiffError::NotRecorded(format!(
+            "Task {id} has no verdict yet: its diff starts where its work started (from: base)."
+        ))
+    })?;
+    v.head.clone().filter(|h| code::is_oid(h)).ok_or_else(|| {
+        DiffError::NotRecorded(format!(
+            "Where task {id}'s work was at its last verdict is not recorded: ask for its whole \
+             diff (from: base)."
+        ))
+    })
+}
+
+/// A diff from the last verdict: `from` set on `out`, and its note.
+fn from_review(out: &mut Value, task: &Task) -> String {
+    out["from"] = json!("lastReview");
+    let at = task
+        .verdicts
+        .last()
+        .map(|v| match v.stage.as_str() {
+            "" => String::new(),
+            s => format!(" (stage {s}, round {})", v.round),
+        })
+        .unwrap_or_default();
+    format!(
+        "This runs from where task {}'s work was at its last verdict{at}: what changed since.",
+        task.id
+    )
 }
 
 /// [`task_diff`] of a task whose work stays in a folder of another
@@ -340,6 +385,7 @@ async fn in_place_diff(
     state: &AppState,
     team: &Team,
     task: &Task,
+    since: Option<String>,
     files: &[String],
     max: Option<usize>,
 ) -> Result<Value, DiffError> {
@@ -355,7 +401,8 @@ async fn in_place_diff(
             .unwrap_or_else(|| "another computer".to_string()),
     };
     let work = task.work.clone().unwrap_or_default();
-    let Some(base) = work.base.clone() else {
+    let reviewed = since.is_some();
+    let Some(base) = since.or_else(|| work.base.clone()) else {
         if remote.is_some_and(|w| w.no_git) {
             return Ok(no_git_task(task));
         }
@@ -394,7 +441,10 @@ async fn in_place_diff(
             out["branch"] = json!(b);
         }
     }
-    let notes = flags(&mut out, task, &work, now, &format!(" on {computer}"));
+    let mut notes = flags(&mut out, task, &work, now, &format!(" on {computer}"));
+    if reviewed {
+        notes.insert(0, from_review(&mut out, task));
+    }
     Ok(merge(out, diff, files, notes))
 }
 
@@ -659,13 +709,13 @@ mod tests {
                 "".into(),
                 "b.md".into(),
             ],
-            max: None,
+            ..Default::default()
         };
         assert_eq!(asked.checked().unwrap(), ["src/a.rs", "b.md"]);
         for bad in ["../x", "/etc/passwd", "a/../../b"] {
             let e = Asked {
                 files: vec![bad.into()],
-                max: None,
+                ..Default::default()
             }
             .checked()
             .unwrap_err();
@@ -673,7 +723,7 @@ mod tests {
         }
         let many = Asked {
             files: (0..=MAX_ASKED).map(|i| format!("f{i}")).collect(),
-            max: None,
+            ..Default::default()
         };
         assert!(many
             .checked()

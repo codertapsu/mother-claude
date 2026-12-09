@@ -62,8 +62,8 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::board::{
-    need_words, Change, ChangeKind, Goal, GoalChange, GoalChangeKind, GoalStatus, PlanRule,
-    TaskStatus, WaitKind,
+    need_words, stage_line, verdict_line, Change, ChangeKind, Goal, GoalChange, GoalChangeKind,
+    GoalStatus, PlanRule, ReviewState, Reviewer, TaskStatus, WaitKind,
 };
 use super::events::TeamsFrame;
 use super::metrics::{self, TaskOutcome, TaskResult};
@@ -387,7 +387,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             "{head}, which {proposer} proposed, was declined by {who}."
         ));
     }
-    if change.is(ChangeKind::Review) {
+    if change.is(ChangeKind::Review) && !change.is(ChangeKind::Reviewed) {
         let mut extra = Vec::new();
         let mut concerns = String::new();
         if let Some(r) = &t.result {
@@ -417,12 +417,28 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         } else {
             format!(" ({})", extra.join(", "))
         };
-        to_lead = Some(format!(
-            "{head} is ready for review{extra}: «{summary}».{concerns} Review it, then \
-             task_update {{\"id\": {}, \"status\": \"done\"}} — or send it back with status \
-             \"todo\" and a note.",
-            t.id
-        ));
+        let id = t.id;
+        to_lead = Some(match t.stage() {
+            None => format!(
+                "{head} is ready for review{extra}: «{summary}».{concerns} Review it, then \
+                 task_update {{\"id\": {id}, \"status\": \"done\"}} — or send it back with \
+                 status \"todo\" and a note."
+            ),
+            Some(st) if st.reviewer == Reviewer::Lead => format!(
+                "{head} is ready for your review{extra}: «{summary}».{concerns} {}",
+                your_review(id, st)
+            ),
+            Some(st) if st.reviewer == Reviewer::User => format!(
+                "{head} is finished{extra}: «{summary}».{concerns} It waits for your user's \
+                 review (stage {}); you hear when it is done.",
+                st.stage
+            ),
+            Some(st) => format!(
+                "{head} is finished{extra}: «{summary}».{concerns} It is reviewed first (stage \
+                 {}); you hear when it needs you or is done.",
+                stage_line(st)
+            ),
+        });
     }
     if change.is(ChangeKind::Done) && by_worker {
         to_lead = Some(format!("{head} is done: «{summary}»."));
@@ -432,6 +448,47 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
     }
     if change.is(ChangeKind::Failed) && by_worker {
         to_lead = Some(format!("{head} failed: «{summary}»."));
+    }
+    // A verdict: the stage the work passed, its end, or a send-back.
+    if let Some(v) = t
+        .verdicts
+        .last()
+        .filter(|_| change.is(ChangeKind::Reviewed))
+    {
+        let said = match v.summary.as_str() {
+            "" => String::new(),
+            s => format!(": «{}»", quote(s)),
+        };
+        let at = match v.stage.as_str() {
+            "" => String::new(),
+            s => format!(" at stage {s}"),
+        };
+        to_lead = Some(if change.is(ChangeKind::Done) {
+            format!("{head} was approved{at} by {who}{said}. It is done: «{summary}».")
+        } else if change.is(ChangeKind::Reopened) {
+            format!(
+                "{head} was sent back by {who} — {}{said}. Mother Claude hands it back to {role} \
+                 with the findings.",
+                verdict_line(v)
+            )
+        } else {
+            let passed = format!("{head} passed stage {} ({who}){said}.", v.stage);
+            match t.stage() {
+                Some(st) if st.reviewer == Reviewer::Lead => {
+                    format!("{passed} {}", your_review(t.id, st))
+                }
+                Some(st) if st.reviewer == Reviewer::User => format!(
+                    "{passed} It waits for your user's review now (stage {}); you hear when it \
+                     is done.",
+                    st.stage
+                ),
+                Some(st) => format!(
+                    "{passed} Now at stage {}; you hear when it needs you or is done.",
+                    stage_line(st)
+                ),
+                None => passed,
+            }
+        });
     }
     if change.is(ChangeKind::Blocked) && by_worker {
         let question = quote(t.blocked.as_deref().unwrap_or_default());
@@ -547,11 +604,47 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             });
         }
     }
+    // A review task is Mother Claude's: the lead hears of the verdict on
+    // its task, never of the review task's own start or end.
+    if t.review_of.is_some() && (change.ended() || change.is(ChangeKind::Created)) {
+        to_lead = None;
+    }
     // The lead never hears about what it did itself.
     if by_lead {
         to_lead = None;
     }
     (to_lead, to_holder)
+}
+
+/// The lead's part at a stage it reviews: what to read, how to answer.
+fn your_review(id: u64, st: &ReviewState) -> String {
+    let round = match st.round {
+        0 | 1 => String::new(),
+        r => format!(" (round {r})"),
+    };
+    format!(
+        "It is at stage {}{round}, yours: read what changed (task_diff {{\"id\": {id}}}), then \
+         give your verdict with task_review {{\"id\": {id}, \"verdict\": \"approve\"}} — or \
+         \"changes\", with findings, and it goes back to its role.",
+        st.stage
+    )
+}
+
+/// Whether the lead hears of `change` only while its session runs: a step
+/// of a review Mother Claude takes on by itself (to a stage a role, a kind
+/// or the user reviews; a verdict that sends the work back), which asks
+/// nothing of the lead and so never starts it.
+pub fn lead_may_sleep(change: &Change) -> bool {
+    if change.is(ChangeKind::Done) || change.is(ChangeKind::Ruled) {
+        return false;
+    }
+    let sent_back = change.is(ChangeKind::Reviewed) && change.is(ChangeKind::Reopened);
+    let elsewhere = change.is(ChangeKind::Review)
+        && change
+            .task
+            .stage()
+            .is_some_and(|s| s.reviewer != Reviewer::Lead);
+    sent_back || elsewhere
 }
 
 /// The ruling a change recorded, as its history's last `ruling` line says
@@ -659,6 +752,7 @@ fn outcome_of(team: &Team, change: &Change, now: i64) -> Option<TaskOutcome> {
         result,
         gate_passed,
         escalations: t.escalations,
+        review_round: t.review.as_ref().map(|r| r.round).filter(|r| *r > 0),
     })
 }
 
@@ -709,8 +803,11 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
     if !tell_lead {
         to_lead = None;
     }
-    // A finished task: the lead writes the next role's task from it.
-    if change.is(ChangeKind::Review) || change.is(ChangeKind::Done) {
+    // A finished task (accepted, or for the lead's review without stages):
+    // the lead writes the next role's task from it.
+    let finished = change.is(ChangeKind::Done)
+        || change.is(ChangeKind::Review) && change.task.stage().is_none();
+    if finished && change.task.review_of.is_none() {
         let next = change
             .task
             .role
@@ -721,7 +818,11 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
         }
     }
     if let (Some(text), Some(lead)) = (to_lead, team.lead()) {
-        deliver(state, &team, &lead.id, &text).await;
+        if lead_may_sleep(&change) {
+            deliver_live(state, &team, &lead.id, &text, Carry::Notice).await;
+        } else {
+            deliver(state, &team, &lead.id, &text).await;
+        }
     }
     if let (Some(text), Some(holder)) = (to_holder, change.held_by.as_deref()) {
         if let Some(role) = team.role_of(holder) {
@@ -752,11 +853,16 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
             None,
         );
     }
+    // A review a role or a kind gives is no news until its verdict; nor is
+    // a review task's own end.
+    let reviewed_by_role = t
+        .stage()
+        .is_some_and(|s| matches!(s.reviewer, Reviewer::Role | Reviewer::Kind));
     let kind = if change.is(ChangeKind::AskedUser) {
         Some(PushKind::TaskQuestion)
-    } else if change.is(ChangeKind::Review) {
+    } else if change.is(ChangeKind::Review) && !reviewed_by_role {
         Some(PushKind::TaskReview)
-    } else if change.is(ChangeKind::Done) {
+    } else if change.is(ChangeKind::Done) && t.review_of.is_none() {
         Some(PushKind::TaskDone)
     } else if change.is(ChangeKind::Failed) {
         Some(PushKind::TaskFailed)
@@ -2498,6 +2604,177 @@ mod tests {
         let got = parts(&most, RELAY_FIT_BYTES);
         assert_eq!(got.len(), 2);
         assert!(got.iter().all(|p| p.len() <= RELAY_FIT_BYTES));
+    }
+
+    #[test]
+    fn the_lead_hears_of_review_stages_where_it_acts_and_outcomes_keep_the_round() {
+        use crate::orchestration::board::{FindingDraft, ReviewRule, VerdictDraft};
+        let t = team();
+        let stage = |id: &str, by: &str| crate::orchestration::templates::Stage {
+            id: id.into(),
+            by: by.into(),
+            ..Default::default()
+        };
+        let rule = ReviewRule {
+            reviews: true,
+            stages: vec![stage("check", "scout"), stage("final", "lead")],
+            roles: roles(),
+            lead: Some("lead".into()),
+        };
+        let scout = Actor::Session {
+            session: "s-scout".into(),
+            role: "scout".into(),
+            lead: false,
+        };
+        let report = || TaskReport {
+            summary: "Form done".into(),
+            ..Default::default()
+        };
+        let mut b = Board::new("/w/app");
+        b.create(
+            TaskDraft {
+                title: "Login".into(),
+                role: Some("frontend".into()),
+                ..Default::default()
+            },
+            &lead(),
+            &roles(),
+            1,
+        )
+        .unwrap();
+        b.assign(1, "s-fe", &role_ref("frontend"), 2).unwrap();
+        let c = b
+            .finish_with(1, report(), Outcome::Done, &rule, &worker(), 3)
+            .unwrap();
+        // At the scout's stage the lead is told only while it runs.
+        assert_eq!(
+            notices(&c),
+            (
+                Some(
+                    "[Mother Claude · board] Task 1 (frontend) is finished: «Form done». It is \
+                     reviewed first (stage check, by the scout role); you hear when it needs you \
+                     or is done."
+                        .into()
+                ),
+                None
+            )
+        );
+        assert!(lead_may_sleep(&c));
+        assert!(outcome_of(&t, &c, 3).is_none(), "no round ended");
+        // Its review task is Mother Claude's: nothing of its start or end.
+        let opened = b.open_review(1, &rule, 4);
+        assert_eq!(notices(&opened[0]), (None, None));
+        let child = opened[0].task.id;
+        b.claim(child, &scout, &roles(), 4).unwrap();
+        let changes = VerdictDraft {
+            verdict: "changes".into(),
+            summary: "No retry".into(),
+            findings: vec![FindingDraft {
+                severity: "important".into(),
+                text: "The retry is missing".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let out = b.review(child, changes, &scout, &rule, 5).unwrap();
+        assert_eq!(notices(&out[0]), (None, None), "the review task's end");
+        // Sent back: told while it runs; its role hears it from its packet.
+        assert_eq!(
+            notices(&out[1]),
+            (
+                Some(
+                    "[Mother Claude · board] Task 1 (frontend) was sent back by scout — changes \
+                     at stage check (1 finding, 1 important): «No retry». Mother Claude hands it \
+                     back to frontend with the findings."
+                        .into()
+                ),
+                None
+            )
+        );
+        assert!(lead_may_sleep(&out[1]));
+        // The scheduler: the round failed its gate, in review round 1; the
+        // review task is a round of its own, done, in no review round.
+        let o = outcome_of(&t, &out[1], 5).unwrap();
+        assert_eq!(
+            (o.result, o.gate_passed, o.review_round),
+            (TaskResult::Failed, Some(false), Some(1))
+        );
+        let o = outcome_of(&t, &out[0], 5).unwrap();
+        assert_eq!(
+            (o.result, o.review_round, o.session_id.as_deref()),
+            (TaskResult::Done, None, Some("s-scout"))
+        );
+        assert!(o.task_id.ends_with(&format!("#{child}")));
+        // Approved there, at the lead's own stage: told, and started for it.
+        b.assign(1, "s-fe", &role_ref("frontend"), 6).unwrap();
+        b.finish_with(1, report(), Outcome::Done, &rule, &worker(), 7)
+            .unwrap();
+        let child = b.open_review(1, &rule, 8)[0].task.id;
+        b.claim(child, &scout, &roles(), 8).unwrap();
+        let approve = |summary: &str| VerdictDraft {
+            verdict: "approve".into(),
+            summary: summary.into(),
+            ..Default::default()
+        };
+        let out = b
+            .review(child, approve("Good now"), &scout, &rule, 9)
+            .unwrap();
+        assert_eq!(
+            notices(&out[1]).0.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend) passed stage check (scout): «Good \
+                 now». It is at stage final (round 2), yours: read what changed (task_diff \
+                 {\"id\": 1}), then give your verdict with task_review {\"id\": 1, \"verdict\": \
+                 \"approve\"} — or \"changes\", with findings, and it goes back to its role."
+            )
+        );
+        assert!(!lead_may_sleep(&out[1]));
+        // The user's verdict there ends it, and the lead hears.
+        let user = Actor::User("phone".into());
+        let out = b.review(1, approve(""), &user, &rule, 10).unwrap();
+        assert_eq!(
+            notices(&out[0]).0.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend) was approved at stage final by user \
+                 (phone). It is done: «Form done»."
+            )
+        );
+        assert!(!lead_may_sleep(&out[0]));
+        let o = outcome_of(&t, &out[0], 10).unwrap();
+        assert_eq!((o.result, o.review_round), (TaskResult::Done, Some(2)));
+        // Without stages nothing of this: today's notice, no review round.
+        let mut plain = Board::new("/w/app");
+        plain
+            .create(
+                TaskDraft {
+                    title: "Login".into(),
+                    role: Some("frontend".into()),
+                    ..Default::default()
+                },
+                &lead(),
+                &roles(),
+                1,
+            )
+            .unwrap();
+        plain.assign(1, "s-fe", &role_ref("frontend"), 2).unwrap();
+        let c = plain
+            .finish(1, report(), Outcome::Done, true, &worker(), 3)
+            .unwrap();
+        assert!(!lead_may_sleep(&c));
+        assert!(notices(&c).0.unwrap().contains("is ready for review"));
+        let c = plain
+            .update(
+                1,
+                TaskPatch {
+                    status: Some(TaskStatus::Done),
+                    ..Default::default()
+                },
+                &lead(),
+                &roles(),
+                4,
+            )
+            .unwrap();
+        assert_eq!(outcome_of(&t, &c, 4).unwrap().review_round, None);
     }
 
     #[test]

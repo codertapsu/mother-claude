@@ -192,7 +192,15 @@ computer is read there and its diff too (`host::diff`, `POST
 `machines::code::range_diff`: `--no-ext-diff --no-textconv`, the
 repository's filters off for a status, and a path a session asks for
 matched literally after `--`; never a ref, an id or an option a session
-wrote. **Who approves a goal's plan**
+wrote. **Review stages** (`Template.review`) are the board's, never a
+prompt's: at a role's or a kind's stage Mother Claude opens a review task
+(class `review`, `Task.review_of`) that is never handed to or claimed by
+the role that did the work (`board::may_take`; a stage that would be is
+the lead's); the verdict is `task_review` (the user's `POST
+/api/teams/{id}/tasks/{task}/review`), a send-back returns the task to its
+role with the findings and resumes it at that stage, a role whose task is
+in review takes only reviews, and with stages the lead accepts only at its
+own last stage. **Who approves a goal's plan**
 (`Template.approvals`: the lead, or the user) is the team's own setting
 and a state on the board (`Goal.asked_at`), never an approval card. A task
 waits for its goal's plan and for the tasks it depends on (`Task.wait`,

@@ -319,6 +319,17 @@ impl Team {
             .collect()
     }
 
+    /// How its board reviews a worker's finished task: the template's
+    /// stages, `integration.review`, and the roles that can run.
+    pub fn review_rule(&self) -> super::board::ReviewRule {
+        super::board::ReviewRule {
+            reviews: self.template.reviews(),
+            stages: self.template.stages().to_vec(),
+            roles: self.roster(),
+            lead: self.lead().map(|l| l.id.clone()),
+        }
+    }
+
     /// Why a role never starts in this team: its folder was left out when
     /// the team was started. `None`: it has one.
     pub fn no_folder(&self, role: &RoleDef) -> Option<String> {

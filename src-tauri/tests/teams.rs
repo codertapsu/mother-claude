@@ -5693,3 +5693,296 @@ async fn the_lead_and_the_user_record_rulings_the_board_keeps() {
         "{out}"
     );
 }
+
+/// The outcomes recorded for task `id` of the fixture's one board, as
+/// written.
+fn outcomes_of(f: &Fixture, id: u64) -> Vec<Value> {
+    std::fs::read_to_string(f.data.join("outcomes.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|r| {
+            r["taskId"]
+                .as_str()
+                .is_some_and(|t| t.ends_with(&format!("#{id}")))
+        })
+        .collect()
+}
+
+/// Tick the loop until `f` holds (a turn may still run somewhere).
+async fn tick_until<F: FnMut() -> bool>(st: &AppState, what: &str, mut f: F) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        launcher::tick(st).await;
+        if f() {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_task_goes_through_review_stages_never_to_the_role_that_did_it() {
+    let f = boot().await;
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "reviewed",
+                "name": "Reviewed",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "impl-a", "title": "Implementer A", "kind": "implementer",
+                     "worktree": true, "model": "sonnet"},
+                    {"id": "impl-b", "title": "Implementer B", "kind": "implementer",
+                     "worktree": true, "model": "sonnet"}
+                ],
+                "review": { "stages": [
+                    {"id": "peer", "by": "implementer", "focus": "error handling"},
+                    {"id": "final", "by": "lead"}
+                ]}
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    assert_eq!(t["review"]["stages"][0]["by"], "implementer", "{t}");
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({ "project": f.project(), "template": "reviewed" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let board = || f.st.teams.boards.read(&project, |b| b.tasks.clone());
+    let task = |id: u64| board().into_iter().find(|t| t.id == id);
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's launch", || !f.argv_of(&lead).is_empty()).await;
+
+    // impl-a does the work.
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "Login API", "goal": "POST /login.", "role": "impl-a" }),
+        )
+        .await;
+    assert_eq!(json_of(&out)["task"]["id"], 1);
+    launcher::tick(&f.st).await;
+    let a = f.role_session(&team_id, "impl-a").expect("impl-a started");
+    wait_for("impl-a's packet", || {
+        f.messages(&a)
+            .iter()
+            .any(|m| m.starts_with("[Mother Claude · assignment] Task 1:"))
+    })
+    .await;
+    let done = json_of(
+        &f.tool(
+            Some(&a),
+            "task_done",
+            json!({ "id": 1, "summary": "The API is in." }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["status"], "review", "{done}");
+    assert_eq!(done["task"]["review"]["stage"], "peer");
+    assert!(
+        done["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("It goes to review: stage peer, by any implementer"),
+        "{done}"
+    );
+
+    // Its review task goes to the other implementer, never to impl-a.
+    tick_until(&f.st, "the review task", || {
+        task(2).is_some_and(|r| r.claimed_by.is_some())
+    })
+    .await;
+    let review = task(2).unwrap();
+    assert_eq!(review.review_of, Some(1));
+    assert_eq!(review.class.as_deref(), Some("review"));
+    assert_eq!(review.role.as_deref(), Some("impl-b"));
+    let b = f.role_session(&team_id, "impl-b").expect("impl-b started");
+    assert_eq!(review.claimed_by.as_deref(), Some(b.as_str()));
+    wait_for("impl-b's review packet", || {
+        f.messages(&b).iter().any(|m| {
+            m.starts_with("[Mother Claude · review] Task 2: Review task 1: Login API")
+                && m.contains("It looks at: error handling.")
+                && m.contains("task_diff {\"id\": 1}")
+        })
+    })
+    .await;
+    // At the peer stage the user cannot give the verdict for it.
+    let (status, body) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/tasks/1/review"),
+            &f.desktop(),
+            Some(json!({ "verdict": "approve" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("its verdict decides"),
+        "{body}"
+    );
+
+    // impl-b sends it back; it returns to impl-a with the findings.
+    let sent = json_of(
+        &f.tool(
+            Some(&b),
+            "task_review",
+            json!({
+                "id": 2,
+                "verdict": "changes",
+                "summary": "Not yet",
+                "findings": [{ "severity": "critical", "file": "src/api.rs", "line": 3,
+                               "text": "An empty password crashes it" }],
+            }),
+        )
+        .await,
+    );
+    assert_eq!(sent["task"]["status"], "todo", "{sent}");
+    assert_eq!(sent["verdict"]["by"], "impl-b");
+    assert!(
+        sent["next"]
+            .as_str()
+            .unwrap()
+            .ends_with("Wait for Mother Claude's next message."),
+        "{sent}"
+    );
+    assert_eq!(task(2).unwrap().status.as_str(), "done");
+    tick_until(&f.st, "task 1 back with impl-a", || {
+        task(1).is_some_and(|t| t.status.held() && t.claimed_by.as_deref() == Some(a.as_str()))
+    })
+    .await;
+    wait_for("the findings", || {
+        f.messages(&a).iter().any(|m| {
+            m.starts_with("[Mother Claude · assignment] Task 1:")
+                && m.contains(
+                    "Sent back from review by impl-b (stage peer): «Not yet».\n1. [critical] \
+                     src/api.rs:3 — An empty password crashes it\n",
+                )
+        })
+    })
+    .await;
+
+    // Done again: the same stage, round 2, and the review sees what was said.
+    json_of(
+        &f.tool(
+            Some(&a),
+            "task_done",
+            json!({ "id": 1, "summary": "Fixed: an empty password is refused." }),
+        )
+        .await,
+    );
+    assert_eq!(task(1).unwrap().stage().unwrap().round, 2);
+    tick_until(&f.st, "the second review task", || {
+        task(3).is_some_and(|r| r.claimed_by.as_deref() == Some(b.as_str()))
+    })
+    .await;
+    wait_for("the second review packet", || {
+        f.messages(&b).iter().any(|m| {
+            m.starts_with("[Mother Claude · review] Task 3:")
+                && m.contains("at stage peer, round 2")
+                && m.contains(
+                    "Verdicts on it so far:\n- changes at stage peer (1 finding, 1 critical), \
+                     by impl-b: «Not yet»",
+                )
+        })
+    })
+    .await;
+    assert!(
+        !f.messages(&a)
+            .iter()
+            .any(|m| m.contains("[Mother Claude · review]")),
+        "the role that did the work never reviews it"
+    );
+
+    // Approved by its peer, it waits for the lead's stage; the lead hears.
+    let passed = json_of(
+        &f.tool(
+            Some(&b),
+            "task_review",
+            json!({ "id": 3, "verdict": "approve", "summary": "Good" }),
+        )
+        .await,
+    );
+    assert_eq!(passed["task"]["review"]["stage"], "final", "{passed}");
+    wait_for("the lead's notice", || {
+        f.messages(&lead).iter().any(|m| {
+            m.contains(
+                "[Mother Claude · board] Task 1 (impl-a) passed stage peer (impl-b): «Good». It \
+                 is at stage final (round 2), yours:",
+            )
+        })
+    })
+    .await;
+    // The user gives the verdict at the lead's stage.
+    let (status, body) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/tasks/1/review"),
+            &f.desktop(),
+            Some(json!({ "verdict": "approve", "summary": "Ship it" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "done", "{body}");
+    let verdicts: Vec<(String, String)> = body["verdicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            (
+                v["stage"].as_str().unwrap().to_string(),
+                v["verdict"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        verdicts,
+        [
+            ("peer", "changes"),
+            ("peer", "approve"),
+            ("final", "approve")
+        ]
+        .map(|(s, v)| (s.to_string(), v.to_string()))
+    );
+
+    // The scheduler heard each round: sent back in round 1, done in round
+    // 2; each review a task of its own.
+    let work = outcomes_of(&f, 1);
+    assert!(
+        work.iter()
+            .any(|r| r["result"] == "failed" && r["gatePassed"] == false && r["reviewRound"] == 1),
+        "{work:?}"
+    );
+    assert!(
+        work.iter()
+            .any(|r| r["result"] == "done" && r["reviewRound"] == 2),
+        "{work:?}"
+    );
+    for id in [2, 3] {
+        let r = outcomes_of(&f, id);
+        assert!(
+            r.iter().any(|r| r["result"] == "done"
+                && r["class"] == "review"
+                && r["role"] == "impl-b"
+                && r.get("reviewRound").is_none()),
+            "{id}: {r:?}"
+        );
+    }
+}

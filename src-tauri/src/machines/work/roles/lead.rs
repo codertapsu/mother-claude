@@ -2137,9 +2137,14 @@ async fn land_for_done(state: &AppState, team_id: &str, role: &str, r: &RemoteSl
         Ok(Ok(Ok(w))) => w,
         Ok(Ok(Err(why))) => pending(why),
         Ok(Err(e)) => pending(e.to_string()),
-        Err(_) => pending(format!(
-            "Its work is still on its way from {name}: the task records its branch once it is here."
-        )),
+        // Still on its way: the task's review waits a while for it.
+        Err(_) => RemoteWork {
+            pending: true,
+            ..pending(format!(
+                "Its work is still on its way from {name}: the task records its branch once it \
+                 is here."
+            ))
+        },
     }
 }
 

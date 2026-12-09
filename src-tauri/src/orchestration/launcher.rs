@@ -34,7 +34,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::board::{Board, Goal, GoalStatus, Task, TaskStatus};
+use super::board::{
+    self, verdict_line, Board, Goal, GoalStatus, Reviewer, Task, TaskStatus, Verdict, VerdictKind,
+};
 use super::capacity::{self, Admission, RunningWorker, StartRequest};
 use super::router::{self, ModelChoice, TaskClass, TaskFacts};
 use super::teams::{liveness, RoleSlot, Team, Waiting};
@@ -69,6 +71,9 @@ pub use super::charter::{charter, charter_for};
 /// task — which also keeps a planning skill a user installed from sending
 /// the worker back to plan it again.
 pub fn packet(task: &Task, board: &Board) -> String {
+    if let Some(work) = task.review_of.and_then(|id| board.get(id)) {
+        return review_packet(task, work);
+    }
     let mut out = format!(
         "[Mother Claude · assignment] Task {}: {}\n",
         task.id, task.title
@@ -138,6 +143,14 @@ pub fn packet(task: &Task, board: &Board) -> String {
     if let Some(note) = task.progress.last() {
         out.push_str(&format!("\nLast note ({}): {}\n", note.by, note.text));
     }
+    // Sent back from its review: what to fix.
+    if let Some(v) = task
+        .verdicts
+        .last()
+        .filter(|v| v.verdict == VerdictKind::Changes && !task.status.ended())
+    {
+        out.push_str(&sent_back(v));
+    }
     out.push_str(&format!(
         "\nThis packet is the approved plan for this task. Priority P{}{}. It is claimed for \
          you: report with task_update {{\"id\": {}}} and finish with task_done {{\"id\": {}, \
@@ -152,6 +165,153 @@ pub fn packet(task: &Task, board: &Board) -> String {
     ));
     out
 }
+
+/// The first message of a session started (or woken) for a review task:
+/// the work it reviews, the verdicts given on it before, and how to answer
+/// (docs/TEAMS.md "Review stages").
+fn review_packet(task: &Task, work: &Task) -> String {
+    let w = work.id;
+    let mut out = format!(
+        "[Mother Claude · review] Task {}: {}\n",
+        task.id, task.title
+    );
+    if !task.goal.is_empty() {
+        out.push_str(&format!("\n{}\n", task.goal));
+    }
+    let who = work.for_whom().unwrap_or_else(|| "no role".into());
+    out.push_str(&format!("\nThe work: task {w}, {} ({who}).", work.title));
+    if let Some(r) = &work.result {
+        let summary = excerpt(&r.summary, PACKET_RESULT_MAX);
+        if !summary.is_empty() {
+            out.push_str(&format!(" Its report: «{summary}»."));
+        }
+        if !r.concerns.is_empty() {
+            let list: Vec<String> = r
+                .concerns
+                .iter()
+                .map(|c| format!("«{}»", excerpt(c, PACKET_RESULT_MAX)))
+                .collect();
+            out.push_str(&format!(" With concerns: {}.", list.join("; ")));
+        }
+        match r.evidence.len() {
+            0 => {}
+            1 => out.push_str(" It ran 1 command as evidence (task_get shows it): its claim."),
+            n => out.push_str(&format!(
+                " It ran {n} commands as evidence (task_get shows them): its claim."
+            )),
+        }
+        if let Some(b) = r.branch.as_deref().filter(|b| !b.trim().is_empty()) {
+            out.push_str(&format!(" Branch: {b}."));
+        }
+    }
+    out.push_str(&format!(
+        "\n\nDo not trust the report: read the packet it was given (task_get {{\"id\": {w}}}) \
+         and what changed (task_diff {{\"id\": {w}}}), then check the code itself — first \
+         whether it does what its packet asks, then whether it is right.\n"
+    ));
+    if let Some((last, earlier)) = work.verdicts.split_last() {
+        out.push_str("\nVerdicts on it so far:\n");
+        for v in earlier {
+            out.push_str(&format!("- {}\n", verdict_head(v)));
+        }
+        out.push_str(&format!("- {}\n{}", verdict_head(last), verdict_body(last)));
+        if last.head.is_some() {
+            out.push_str(&format!(
+                "What changed since that verdict: task_diff {{\"id\": {w}, \"from\": \
+                 \"lastReview\"}}.\n"
+            ));
+        }
+    }
+    out.push_str(&format!(
+        "\nGive your verdict with task_review {{\"id\": {w}, \"verdict\": \"approve\" or \
+         \"changes\", \"spec\": \"ok\", \"missing\" or \"extra\", \"summary\": …, \
+         \"findings\": [{{\"severity\": \"critical\", \"important\" or \"minor\", \"file\": …, \
+         \"line\": …, \"text\": …}}], \"cannotVerify\": […]}}. Approve only when it does what \
+         its packet asks and nothing critical is left; changes needs a critical or important \
+         finding, or a spec that is not ok. Your verdict ends this review: no task_done. \
+         Priority P{}, class review.",
+        task.priority
+    ));
+    out
+}
+
+/// A verdict in one line: what it says, who gave it, in which round.
+fn verdict_head(v: &Verdict) -> String {
+    let round = match v.round {
+        0 | 1 => String::new(),
+        r => format!(", round {r}"),
+    };
+    let said = match excerpt(&v.summary, PACKET_RESULT_MAX) {
+        s if s.is_empty() => String::new(),
+        s => format!(": «{s}»"),
+    };
+    format!("{}, by {}{round}{said}", verdict_line(v), v.by)
+}
+
+/// What a worker's packet says of the verdict that sent its task back:
+/// who, where, what it found, and what to do.
+fn sent_back(v: &Verdict) -> String {
+    let at = match v.stage.as_str() {
+        "" => String::new(),
+        s => format!(" (stage {s})"),
+    };
+    let said = match excerpt(&v.summary, PACKET_RESULT_MAX) {
+        s if s.is_empty() => ".".to_string(),
+        s => format!(": «{s}»."),
+    };
+    let spec = match v.spec {
+        board::Spec::Ok => "",
+        board::Spec::Missing => " Something its packet asks is missing.",
+        board::Spec::Extra => " It does more than its packet asks.",
+    };
+    format!(
+        "\nSent back from review by {}{at}{said}{spec}\n{}Fix what it found (a minor finding at \
+         your judgement), commit, run what covers the change, and finish again with task_done: \
+         its review goes on from that stage.\n",
+        v.by,
+        verdict_body(v)
+    )
+}
+
+/// A verdict's findings, one a line, and what it could not check; past
+/// [`PACKET_FINDINGS_MAX`] the rest are counted (task_get has them all).
+fn verdict_body(v: &Verdict) -> String {
+    let mut out = String::new();
+    let mut left = v.findings.len();
+    for (i, f) in v.findings.iter().enumerate() {
+        let severity = match f.severity {
+            board::Severity::Critical => "critical",
+            board::Severity::Important => "important",
+            board::Severity::Minor => "minor",
+        };
+        let at = match (&f.file, f.line) {
+            (Some(file), Some(line)) => format!(" {file}:{line} —"),
+            (Some(file), None) => format!(" {file} —"),
+            _ => String::new(),
+        };
+        let line = format!("{}. [{severity}]{at} {}\n", i + 1, f.text);
+        if out.len() + line.len() > PACKET_FINDINGS_MAX {
+            break;
+        }
+        out.push_str(&line);
+        left -= 1;
+    }
+    if left > 0 {
+        out.push_str(&format!(
+            "… and {left} more (task_get has every finding).\n"
+        ));
+    }
+    if !v.cannot_verify.is_empty() {
+        out.push_str(&format!(
+            "It could not check: {}.\n",
+            v.cannot_verify.join("; ")
+        ));
+    }
+    out
+}
+
+/// How much of a verdict's findings a packet gives.
+const PACKET_FINDINGS_MAX: usize = 8_000;
 
 /// How much of a goal's brief a packet quotes (task_get and task_list
 /// have it whole).
@@ -962,7 +1122,9 @@ pub(super) async fn launch(
     let now = now_ms();
     // Where its work starts, read before its session can change anything.
     let start = match task {
-        Some(t) if t.status == TaskStatus::Todo => super::work::start_of(state, team, role).await,
+        Some(t) if t.status == TaskStatus::Todo && t.review_of.is_none() => {
+            super::work::start_of(state, team, role).await
+        }
         _ => None,
     };
     // The task is its before it starts, so its first task_get sees it.
@@ -1397,8 +1559,12 @@ async fn dispatch(state: &AppState, team: &Team, role: &RoleDef, session: &str, 
     let me = role.role_ref();
     let choice = decision.choice.clone();
     let reason = decision.reason.clone();
-    // Where its work starts, read before the packet reaches the session.
-    let start = super::work::start_of(state, team, role).await;
+    // Where its work starts, read before the packet reaches the session (a
+    // review makes none).
+    let start = match task.review_of {
+        None => super::work::start_of(state, team, role).await,
+        Some(_) => None,
+    };
     let Ok((change, text)) = state.teams.boards.mutate(&team.project, |b| {
         let mut c = b.assign(tid, &sid, &me, now)?;
         b.set_model(tid, choice, &reason, now);
@@ -1425,6 +1591,24 @@ async fn dispatch(state: &AppState, team: &Team, role: &RoleDef, session: &str, 
             ))
         });
     }
+}
+
+/// How long a review waits for the work of a role on another computer that
+/// is still on its way here before it opens on what is here.
+const LANDING_GRACE_MS: i64 = 10 * 60_000;
+
+/// Whether `task` waits for a review task to be opened: in review at a
+/// stage a role or a kind gives, none open for it, and its work here to
+/// read (or waited for long enough).
+fn review_due(task: &Task, now: i64) -> bool {
+    let at_stage = task.stage().is_some_and(|s| {
+        matches!(s.reviewer, Reviewer::Role | Reviewer::Kind) && s.child.is_none()
+    });
+    let on_its_way = task
+        .remote
+        .as_ref()
+        .is_some_and(|r| r.pending && !r.in_place && now - r.at < LANDING_GRACE_MS);
+    at_stage && !on_its_way
 }
 
 /// The idle-stop rule (docs/TEAMS.md "How a team runs", 5): a session that
@@ -1512,7 +1696,32 @@ struct Want {
 async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<RunningWorker>) {
     // What waits in the thread for a session that takes messages now.
     super::delegation::flush_waiting(state, team).await;
-    let tasks: Vec<Task> = state.teams.boards.read(&team.project, |b| b.tasks.clone());
+    let mut tasks: Vec<Task> = state.teams.boards.read(&team.project, |b| b.tasks.clone());
+    // A task in review at a stage a role or a kind gives gets its review
+    // task here, so one lost to a restart or a cancel comes back.
+    let due: Vec<u64> = tasks
+        .iter()
+        .filter(|t| review_due(t, now))
+        .map(|t| t.id)
+        .collect();
+    if !due.is_empty() {
+        let rule = team.review_rule();
+        let opened = state
+            .teams
+            .boards
+            .mutate(&team.project, |b| {
+                Ok::<_, board::BoardError>(
+                    due.iter()
+                        .flat_map(|id| b.open_review(*id, &rule, now))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap_or_default();
+        if !opened.is_empty() {
+            super::delegation::on_changes(state, &team.id, opened).await;
+            tasks = state.teams.boards.read(&team.project, |b| b.tasks.clone());
+        }
+    }
     let open = tasks.iter().any(|t| !t.status.ended());
     let mut wants: Vec<Want> = Vec::new();
     let mut changed = false;
@@ -1547,11 +1756,18 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
                 .cloned()
         });
         let me = role.role_ref();
+        // While its task is in review it takes only reviews: its next
+        // commits would blur that task's diff.
+        let in_review = tasks
+            .iter()
+            .any(|t| t.stage().is_some() && t.role.as_deref() == Some(role.id.as_str()));
         let next = tasks
             .iter()
             .filter(|t| {
                 t.status == TaskStatus::Todo
                     && t.is_for(&me)
+                    && board::may_take(&tasks, t, &role.id)
+                    && (!in_review || t.review_of.is_some())
                     && !t.waits()
                     && !handed.contains(&t.id)
             })
@@ -2256,7 +2472,7 @@ mod tests {
         // The team tools by exact name, one comma-joined value.
         let allowed = &a[pos("--allowedTools") + 1];
         assert!(allowed.starts_with("mcp__plugin_mother-claude_mc__task_create,"));
-        assert_eq!(allowed.split(',').count(), 13);
+        assert_eq!(allowed.split(',').count(), 14);
         assert!(!allowed
             .split(',')
             .any(|t| t == "mcp__plugin_mother-claude_mc"));
@@ -2477,6 +2693,143 @@ mod tests {
             "for each goal, once its tasks are done, close it with what came of it (team_goal \
              {\"id\": …, \"status\": \"done\", \"report\": \"…\"})."
         ));
+    }
+
+    #[test]
+    fn a_review_packet_gives_the_work_and_its_verdicts_and_a_sent_back_one_the_findings() {
+        use super::super::board::{
+            Actor, Evidence, FindingDraft, Outcome, ReviewRule, TaskDraft, TaskReport, VerdictDraft,
+        };
+        let t = team();
+        let roles = t.roster();
+        let lead = Actor::Session {
+            session: "s-lead".into(),
+            role: "lead".into(),
+            lead: true,
+        };
+        let rule = ReviewRule {
+            reviews: true,
+            stages: vec![super::super::templates::Stage {
+                id: "check".into(),
+                by: "scout".into(),
+                focus: "error handling".into(),
+                ..Default::default()
+            }],
+            roles: roles.clone(),
+            lead: Some("lead".into()),
+        };
+        let mut b = Board::new(&t.project);
+        b.create(
+            TaskDraft {
+                title: "The API".into(),
+                goal: "POST /login".into(),
+                role: Some("backend".into()),
+                ..Default::default()
+            },
+            &lead,
+            &roles,
+            1,
+        )
+        .unwrap();
+        let be = t.role("backend").unwrap().role_ref();
+        b.assign(1, "s-be", &be, 2).unwrap();
+        let backend = Actor::Session {
+            session: "s-be".into(),
+            role: "backend".into(),
+            lead: false,
+        };
+        let report = || TaskReport {
+            summary: "The API is in".into(),
+            concerns: vec!["No rate limit yet".into()],
+            evidence: vec![Evidence {
+                cmd: "cargo test".into(),
+                exit: Some(0),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        b.finish_with(1, report(), Outcome::Done, &rule, &backend, 3)
+            .unwrap();
+        let child = b.open_review(1, &rule, 4)[0].task.id;
+        assert_eq!(
+            packet(b.get(child).unwrap(), &b),
+            "[Mother Claude · review] Task 2: Review task 1: The API\n\nReview the work of task \
+             1 (backend) at stage check: does it do what its packet asks, and is it right? It \
+             looks at: error handling. Give your verdict with task_review.\n\nThe work: task 1, \
+             The API (backend). Its report: «The API is in». With concerns: «No rate limit \
+             yet». It ran 1 command as evidence (task_get shows it): its claim.\n\nDo not trust \
+             the report: read the packet it was given (task_get {\"id\": 1}) and what changed \
+             (task_diff {\"id\": 1}), then check the code itself — first whether it does what \
+             its packet asks, then whether it is right.\n\nGive your verdict with task_review \
+             {\"id\": 1, \"verdict\": \"approve\" or \"changes\", \"spec\": \"ok\", \"missing\" \
+             or \"extra\", \"summary\": …, \"findings\": [{\"severity\": \"critical\", \
+             \"important\" or \"minor\", \"file\": …, \"line\": …, \"text\": …}], \
+             \"cannotVerify\": […]}. Approve only when it does what its packet asks and nothing \
+             critical is left; changes needs a critical or important finding, or a spec that is \
+             not ok. Your verdict ends this review: no task_done. Priority P2, class review."
+        );
+        // Sent back: its next packet carries what was found.
+        let scout = Actor::Session {
+            session: "s-scout".into(),
+            role: "scout".into(),
+            lead: false,
+        };
+        b.claim(child, &scout, &roles, 5).unwrap();
+        let found = VerdictDraft {
+            verdict: "changes".into(),
+            spec: Some("missing".into()),
+            summary: "Needs a limit".into(),
+            findings: vec![
+                FindingDraft {
+                    severity: "important".into(),
+                    file: Some("src/login.rs".into()),
+                    line: Some(40),
+                    text: "No rate limit on POST /login".into(),
+                },
+                FindingDraft {
+                    severity: "minor".into(),
+                    text: "A typo in the log line".into(),
+                    ..Default::default()
+                },
+            ],
+            cannot_verify: vec!["The load test".into()],
+            ..Default::default()
+        };
+        b.review(child, found, &scout, &rule, 6).unwrap();
+        let p = packet(b.get(1).unwrap(), &b);
+        assert!(
+            p.contains(
+                "\nSent back from review by scout (stage check): «Needs a limit». Something its \
+                 packet asks is missing.\n1. [important] src/login.rs:40 — No rate limit on POST \
+                 /login\n2. [minor] A typo in the log line\nIt could not check: The load test.\n\
+                 Fix what it found (a minor finding at your judgement), commit, run what covers \
+                 the change, and finish again with task_done: its review goes on from that \
+                 stage.\n\nThis packet is the approved plan for this task."
+            ),
+            "{p}"
+        );
+        // The next review reads what was said before.
+        b.assign(1, "s-be", &be, 7).unwrap();
+        b.finish_with(1, report(), Outcome::Done, &rule, &backend, 8)
+            .unwrap();
+        let again = b.open_review(1, &rule, 9)[0].task.id;
+        let p = packet(b.get(again).unwrap(), &b);
+        assert!(
+            p.contains("at stage check, round 2: does it do what"),
+            "{p}"
+        );
+        assert!(
+            p.contains(
+                "\n\nVerdicts on it so far:\n- changes at stage check (2 findings, 1 important); \
+                 something it asks is missing, by scout: «Needs a limit»\n1. [important] \
+                 src/login.rs:40 — No rate limit on POST /login\n"
+            ),
+            "{p}"
+        );
+        // Done, it no longer says it was sent back.
+        let mut done = b.get(1).unwrap().clone();
+        done.status = TaskStatus::Done;
+        assert!(!packet(&done, &b).contains("Sent back"));
     }
 
     #[test]

@@ -450,6 +450,7 @@ mod tests {
             result,
             gate_passed: gate,
             escalations: 0,
+            review_round: None,
         }
     }
 

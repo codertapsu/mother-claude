@@ -89,7 +89,10 @@ one it is started on. `integration`: `branch`, `mergeBy` (a role), `gate` (the
 command the lead runs before merging), `review` (a worker's finished task
 waits for the lead; default on). `approvals`: who approves a goal's plan
 before its tasks start (`plan`: `lead`, the default, or `user`; *Goals*).
-`idleStopMinutes`: 0 never stops an idle role.
+`idleStopMinutes`: 0 never stops an idle role. `review`: the stages a
+worker's finished task goes through before it is accepted (`stages`: `id`,
+`by` — a role, a kind, `lead` or `user` —, `focus`, `classes`; *Review
+stages*).
 
 `flow` says how work usually moves on between the roles: each step names
 two different roles (`from`, `to`; the lead too) and, at most 200
@@ -112,7 +115,11 @@ relative path globs, budgets, `mergeBy` naming a role, a flow's steps
 id of at most 64 characters, or one of the three `os:`; an error on the
 lead), `kind` (written as an id, no role's id, never on the lead, and one
 folder for every role of a kind; a warning when two of them would change
-one checkout at once, neither with a worktree of its own). A `machine` no
+one checkout at once, neither with a worktree of its own), review stages
+(at most four; ids, each once; `by` naming a role, a kind, `lead` or
+`user`, and an error when a role or a kind is called `lead` or `user`;
+`focus` at most 500 characters; a warning for the class `review`, which is
+never reviewed itself, and for a class that is none). A `machine` no
 paired computer matches is a warning on the template and a refusal when a
 team starts with it (`422 machine_unknown`).
 
@@ -338,7 +345,7 @@ the team's block of `SpawnOptions` and argv:
 | `--max-budget-usd <n>` | only when the account pays per token (the scheduler decides, with your billing setting on Teams › Capacity): the role's `budgetUsd`, else the cap for role sessions on Teams › Capacity ($5 unless you changed or switched it off) |
 | `--fallback-model <a,b>` | the routing policy's fallbacks for the chosen model's family (by default Opus → Sonnet, Fable → Opus), tried when the model is overloaded or unavailable; never the model it runs on (Claude Code refuses that) |
 | `--disallowed-tools Edit,Write,MultiEdit,NotebookEdit` | a read-only role |
-| `--allowedTools mcp__plugin_mother-claude_mc__task_create,…` | the thirteen team tools by exact name, one comma-joined value (as the Agent SDK passes it): Mother Claude decides each call itself, so none raises a permission card. Never the server's name, which would allow its other tools too (the browser's) |
+| `--allowedTools mcp__plugin_mother-claude_mc__task_create,…` | the fourteen team tools by exact name, one comma-joined value (as the Agent SDK passes it): Mother Claude decides each call itself, so none raises a permission card. Never the server's name, which would allow its other tools too (the browser's) |
 | `--model`, `--effort`, `--permission-mode` | from the router and the role, as for every owned session |
 | `initialize.hooks` | the guard's `PreToolUse` callback (below) |
 
@@ -386,8 +393,8 @@ team update]` block that says what changed — once.
 | `todo` | written, nobody holds it | the lead or the user (also: sending back, reopening, giving back) |
 | `claimed` | a session holds it | Mother Claude when it hands it over; `task_claim` |
 | `in_progress` | the holder works on it | the holder |
-| `review` | finished by a worker, waits for the lead | the holder, through `task_done` (when the team reviews, or it finished with concerns) |
-| `done` | finished | the lead or the user accepting it; the holder when the team does not review and it has no concerns |
+| `review` | finished by a worker, waits for its review: the lead's, or the stages its template names (*Review stages*) | the holder, through `task_done` (when the team reviews, or it finished with concerns) |
+| `done` | finished | the lead or the user accepting it; the verdict at its last review stage; the holder when the team does not review and it has no concerns |
 | `failed` | could not be done | the holder (`task_done` outcome `failed`), the lead or the user |
 | `cancelled` | dropped | the lead or the user |
 
@@ -738,6 +745,76 @@ would have Mother Claude run a program of its choosing. A path asked for
 is a relative path with no `..`, follows `--` and is matched literally. At
 most 16 MiB of patches is read; git is stopped there.
 
+### Review stages
+
+A template may name the stages a worker's finished task goes through
+before it is accepted (`review.stages`, at most four, in order):
+
+```json
+"review": {"stages": [
+  {"id": "peer", "by": "implementer", "focus": "error handling"},
+  {"id": "final", "by": "lead"}
+]}
+```
+
+`by` is who reviews there: a role, a kind (any role of it), `lead` or
+`user`; `focus` (at most 500 characters) is what the reviewer looks at;
+`classes` the task classes the stage reviews (none: every class). A task
+no stage takes is reviewed as on a team without stages
+(`integration.review`), and the lead's own tasks go through none. The
+board enforces them (`orchestration::board`), never a prompt:
+
+* **A review is a task.** At a stage a role or a kind gives, Mother Claude
+  opens a review task (class `review`, `reviewOf` the task, the stage's
+  role or kind, the task's goal and priority), which the launcher starts,
+  wakes, resumes and idle-stops like any other, and which the router gives
+  its model for reviews. The loop checks every pass, so one cancelled or
+  lost to a restart is opened again; for a role on another computer whose
+  work is still on its way here, it waits up to ten minutes for it.
+* **Never the role that did the work.** A review task is never handed to,
+  nor claimed by, the role whose work it reviews (`denied`). A stage that
+  would be that role, a kind with no other role that can run, or a role
+  that cannot run (its folder left out) is the lead's.
+* **A role whose task is in review takes only reviews** until the verdict:
+  its next commits would land in that task's diff. Without stages it goes
+  on, as before.
+* **The verdict**: `task_review` for the review task's holder; for the
+  lead at the lead's stage, and on a team without stages; for you at the
+  user's stage and at the lead's (`POST /api/teams/{id}/tasks/{task}/review`,
+  the task's sheet). It is `approve` or `changes`, with `spec` (`ok`,
+  `missing` or `extra`: does the work do what its packet asks), a summary,
+  up to 30 findings (`severity` `critical`, `important` or `minor`, `file`,
+  `line`, `text`) and up to 10 things it could not check (`cannotVerify`).
+  Changes needs a critical or important finding, or a spec that is not
+  met; an approval never comes with a critical finding or an unmet spec. A
+  ruling may go with the lead's or your verdict (*Rulings*). The verdict
+  ends the review task (its result says it) and stays on the task
+  (`verdicts`, the last eight), with the commit its work was at:
+  `task_diff {"id": …, "from": "lastReview"}` reads what changed since.
+* **Approved**, the task goes on to the next stage, or is done after the
+  last. **Changes** sends it back to its role (`todo`, nobody holding it;
+  recorded as a failed gate), and its next packet carries the findings;
+  done again, it resumes at the stage that sent it back, its `round` one
+  higher. Reopened once it was done, it goes through every stage again.
+* **With stages the lead accepts only at its own last stage**: its `done`
+  is its approval there (recorded as a verdict) and refused elsewhere, as
+  is its `done` on a task a worker still holds. You may accept a task at
+  any stage (`done`), which ends its open review task, or send it back
+  (`todo`).
+* **A review task is Mother Claude's**: its role, kind, class, goal and
+  what it depends on can't be changed; only its verdict ends it as done
+  (`task_done` is refused on it, and so are `done` and `failed` by hand).
+  Cancelled, its stage gets a new one; one whose task no longer waits for
+  it (sent back, accepted, cancelled) is cancelled, and its holder told.
+
+The lead hears of a review where it acts: a task at its own stage (with
+what to read and how to answer), a task approved and done, what you rule.
+A task at a role's, a kind's or your stage, and a send-back, reach it only
+while it runs: they never start it. A review task's own start and end are
+no news. The phone hears of a task waiting at your stage or the lead's,
+and of every task done. Each round's end goes to the scheduler with its
+`reviewRound` (*How delegation works*).
+
 ## Tools
 
 The team's sessions reach the board through Mother Claude's MCP server
@@ -761,7 +838,8 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 | `task_claim` | a worker, a task of its role or kind | rarely needed: handed tasks are claimed |
 | `task_update` | the holder (notes, `in_progress`, blocked with what it needs, give back); the lead (also priority, role or kind, packet, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, record a ruling, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
 | `task_done` | the holder (or the lead) | summary, branch, changed files, evidence; outcome `doneWithConcerns` with concerns, or `failed`; a worker commits what it changed in its own worktree first (*A task's diff*) |
-| `task_diff` | everyone, read-only | what a task's work changed, or a goal's as a whole: every file, then patches within a byte budget (*A task's diff*) |
+| `task_diff` | everyone, read-only | what a task's work changed, or a goal's as a whole: every file, then patches within a byte budget (*A task's diff*); `from: "lastReview"`, what changed since its last verdict |
+| `task_review` | a review task's holder; the lead at its own stage, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's) (*Review stages*) |
 | `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals |
 | `team_goal` | lead | set a goal, read one with its tasks and rulings, or change one: active (approving its plan, or asking you to), done with a report, cancelled, a ruling (*Goals*, *Rulings*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
@@ -782,8 +860,9 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
   they have a question.
 * **Mother Claude tells the sessions what changed on the board**, in short
   messages that start with `[Mother Claude · board]`: the lead hears about a
-  task ready for review (with its concerns), done, failed, blocked or in
-  need of something, a worker's proposal, and the user's own changes to
+  task ready for review (with its concerns) or at its own review stage
+  (the other stages only while it runs: *Review stages*), done, failed,
+  blocked or in need of something, a worker's proposal, and the user's own changes to
   tasks and goals, answers to what a task needs and rulings; a worker
   hears when its task is cancelled, given to another role, unblocked,
   annotated or ruled on, when what it needs went to the user, and what
@@ -795,7 +874,9 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
   failed gate) or escalated — is recorded with `metrics::record_outcome`
   (task id `<board key>#<number>`), each round from the assignment that
   began it (`roundStartedAt`), so a task sent back and done again never
-  counts the rounds before it twice.
+  counts the rounds before it twice. With review stages each carries the
+  review round it ended in (`reviewRound`), and each review task is a task
+  of its own (class `review`).
 * **The phone** hears about tasks done, ready for review, failed or blocked,
   and about a role waiting long for capacity (on the *finished* and *failed*
   notification settings), and about a task that needs your answer (on

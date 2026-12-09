@@ -380,6 +380,7 @@ mod tests {
                 result,
                 gate_passed: gate,
                 escalations: 0,
+                review_round: None,
             },
             recorded_at: 2_000,
             account: Some("default".into()),

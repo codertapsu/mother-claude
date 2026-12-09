@@ -48,6 +48,17 @@ pub const FOLDER_ID_MAX: usize = 32;
 /// project the team is started on. Never a slot's id.
 pub const HOME_FOLDER: &str = "home";
 
+/// Review stages a template may name.
+pub const MAX_STAGES: usize = 4;
+/// Longest stage id.
+pub const STAGE_ID_MAX: usize = 32;
+/// The longest focus a stage gives its reviewer.
+pub const STAGE_FOCUS_MAX: usize = 500;
+/// A stage the lead reviews (`by`).
+pub const BY_LEAD: &str = "lead";
+/// A stage the user reviews (`by`).
+pub const BY_USER: &str = "user";
+
 /// The task classes the router knows (`router::TaskClass`, camelCase).
 pub const TASK_CLASSES: [&str; 11] = [
     "plan",
@@ -282,6 +293,46 @@ impl Approvals {
     }
 }
 
+/// One stage of a team's review (docs/TEAMS.md "Review stages"): who reviews
+/// a worker's finished task there, and what they look at. Never the role
+/// that did the work: a stage that would be is the lead's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Stage {
+    pub id: String,
+    /// A role's id, a kind (any role of it but the one that did the work),
+    /// `lead` or `user`.
+    pub by: String,
+    /// What the reviewer looks at there ("does it do what its packet asks").
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub focus: String,
+    /// The task classes it reviews; empty: every class.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub classes: Vec<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Stage {
+    /// Whether it reviews a task of `class`.
+    pub fn covers(&self, class: Option<&str>) -> bool {
+        self.classes.is_empty() || class.is_some_and(|c| self.classes.iter().any(|x| x == c))
+    }
+}
+
+/// How a team reviews a worker's finished task in stages that the team
+/// cannot skip (docs/TEAMS.md "Review stages"). A task no stage takes is
+/// reviewed as `integration.review` says.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Review {
+    /// In order: a task goes on to the next once the one before approves
+    /// it.
+    pub stages: Vec<Stage>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
 /// A workflow template.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -308,6 +359,10 @@ pub struct Template {
     /// What waits for an approval, and whose (the lead's when absent).
     #[serde(skip_serializing_if = "Approvals::is_default")]
     pub approvals: Approvals,
+    /// The stages a worker's finished task is reviewed in (absent: the lead
+    /// reviews it, as `integration.review` says).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<Review>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -334,6 +389,11 @@ impl Template {
     /// Workers' finished tasks wait for review.
     pub fn reviews(&self) -> bool {
         self.integration.review.unwrap_or(true)
+    }
+
+    /// Its review stages, in order (none: the lead reviews).
+    pub fn stages(&self) -> &[Stage] {
+        self.review.as_ref().map_or(&[], |r| r.stages.as_slice())
     }
 
     /// The user approves a goal's plan before its tasks start (else the
@@ -718,6 +778,7 @@ pub fn validate(t: &Template) -> Report {
     if t.idle_stop_minutes.is_some_and(|m| m > 24 * 60) {
         r.error("idleStopMinutes", "At most 1440 (a day); 0 never stops.");
     }
+    validate_stages(t, &mut r);
     let mut steps: Vec<(&str, &str)> = Vec::new();
     for (i, h) in t.flow.iter().enumerate() {
         let at = |f: &str| format!("flow[{i}].{f}");
@@ -749,6 +810,80 @@ pub fn validate(t: &Template) -> Report {
         }
     }
     r
+}
+
+/// The problems of a template's review stages.
+fn validate_stages(t: &Template, r: &mut Report) {
+    let stages = t.stages();
+    if stages.len() > MAX_STAGES {
+        r.error("review.stages", format!("At most {MAX_STAGES} stages."));
+    }
+    let kinds: Vec<&str> = t.roles.iter().filter_map(RoleDef::kind_name).collect();
+    // A word a stage gives the lead or the user that also names one of the
+    // roles (but the lead) or a kind would say two things.
+    let taken = |word: &str| {
+        t.roles
+            .iter()
+            .any(|x| (x.id == word && !x.lead) || x.kind_name() == Some(word))
+    };
+    let mut ids: Vec<&str> = Vec::new();
+    for (i, s) in stages.iter().enumerate() {
+        let at = |f: &str| format!("review.stages[{i}].{f}");
+        if !is_id(&s.id, STAGE_ID_MAX) {
+            r.error(
+                at("id"),
+                format!("Use lower case letters, digits and - (at most {STAGE_ID_MAX})."),
+            );
+        } else if ids.contains(&s.id.as_str()) {
+            r.error(at("id"), format!("Two stages are called {:?}.", s.id));
+        }
+        ids.push(&s.id);
+        let by = s.by.trim();
+        if by.is_empty() {
+            r.error(
+                at("by"),
+                "Say who reviews here: a role, a kind, \"lead\" or \"user\".",
+            );
+        } else if by == BY_LEAD || by == BY_USER {
+            if taken(by) {
+                r.error(
+                    at("by"),
+                    format!(
+                        "A role or a kind is called {by:?}, which here means {}: rename it.",
+                        if by == BY_LEAD { "the lead" } else { "you" }
+                    ),
+                );
+            }
+        } else if !t.roles.iter().any(|x| x.id == by) && !kinds.contains(&by) {
+            r.error(
+                at("by"),
+                format!("No role or kind is called {by:?} (or write \"lead\" or \"user\")."),
+            );
+        }
+        if s.focus.chars().count() > STAGE_FOCUS_MAX {
+            r.error(
+                at("focus"),
+                format!("At most {STAGE_FOCUS_MAX} characters."),
+            );
+        }
+        for (j, c) in s.classes.iter().enumerate() {
+            let at = format!("review.stages[{i}].classes[{j}]");
+            if c == "review" {
+                r.warn(
+                    at,
+                    "A review is never reviewed itself: this class is ignored.",
+                );
+            } else if !TASK_CLASSES.contains(&c.as_str()) {
+                r.warn(
+                    at,
+                    format!(
+                        "{c:?} is not a task class ({}); it is ignored.",
+                        TASK_CLASSES.join(", ")
+                    ),
+                );
+            }
+        }
+    }
 }
 
 /// Warnings about the computers its roles name (a template-time warning; a
@@ -1518,6 +1653,95 @@ mod tests {
         let t = parse(&newer.to_string()).unwrap();
         assert!(t.plans_by_user());
         assert_eq!(t.approvals.extra["finish"], "user");
+    }
+
+    #[test]
+    fn a_template_names_its_review_stages_and_who_reviews_at_each() {
+        let base = json!({
+            "id": "staged", "name": "Staged",
+            "roles": [
+                {"id": "boss", "title": "Boss", "lead": true},
+                {"id": "dev", "title": "Dev", "kind": "implementer"},
+                {"id": "dev-2", "title": "Dev 2", "kind": "implementer"},
+                {"id": "checker", "title": "Checker", "readOnly": true}
+            ]
+        });
+        // Without stages nothing is written, and the lead reviews.
+        let t = parse(&base.to_string()).unwrap();
+        assert!(t.stages().is_empty());
+        assert!(serde_json::to_value(&t).unwrap().get("review").is_none());
+        let mut staged = base.clone();
+        staged["review"] = json!({
+            "stages": [
+                {"id": "spec", "by": "checker", "focus": "Does it do what its packet asks?",
+                 "classes": ["implement", "fix"]},
+                {"id": "peer", "by": "implementer"},
+                {"id": "final", "by": "lead"},
+                {"id": "you", "by": "user"}
+            ],
+            "future": 1
+        });
+        let t = parse(&staged.to_string()).unwrap();
+        assert!(validate(&t).ok(), "{:?}", validate(&t));
+        assert_eq!(t.stages().len(), 4);
+        assert!(t.stages()[0].covers(Some("fix")));
+        assert!(!t.stages()[0].covers(Some("test")) && !t.stages()[0].covers(None));
+        assert!(t.stages()[1].covers(None), "no classes: every class");
+        // Written as it is read, what a newer version added kept.
+        let back = serde_json::to_value(&t).unwrap();
+        assert_eq!(back["review"]["future"], 1);
+        assert_eq!(
+            back["review"]["stages"][2],
+            json!({"id": "final", "by": "lead"})
+        );
+
+        // Every problem at once.
+        let mut bad = base.clone();
+        bad["roles"][2]["id"] = json!("user");
+        bad["review"] = json!({
+            "stages": [
+                {"id": "Spec!", "by": "nobody", "focus": "x".repeat(501)},
+                {"id": "peer", "by": ""},
+                {"id": "peer", "by": "user", "classes": ["review", "dance"]},
+                {"id": "four", "by": "lead"},
+                {"id": "five", "by": "lead"}
+            ]
+        });
+        let r = validate(&parse(&bad.to_string()).unwrap());
+        let errors: Vec<&str> = r.errors.iter().map(|i| i.path.as_str()).collect();
+        for want in [
+            "review.stages",
+            "review.stages[0].id",
+            "review.stages[0].by",
+            "review.stages[0].focus",
+            "review.stages[1].by",
+            "review.stages[2].id",
+            "review.stages[2].by",
+        ] {
+            assert!(errors.contains(&want), "missing {want} in {errors:?}");
+        }
+        let said = |path: &str| {
+            r.errors
+                .iter()
+                .find(|i| i.path == path)
+                .map(|i| i.message.clone())
+                .unwrap_or_default()
+        };
+        assert!(said("review.stages[2].by").contains("which here means you"));
+        assert!(said("review.stages[0].by").contains("No role or kind is called \"nobody\""));
+        let warned: Vec<&str> = r.warnings.iter().map(|i| i.path.as_str()).collect();
+        assert!(warned.contains(&"review.stages[2].classes[0]"));
+        assert!(warned.contains(&"review.stages[2].classes[1]"));
+        // The lead's own id names the lead; a kind named "lead" would not.
+        let mut lead_kind = base;
+        lead_kind["roles"][1]["kind"] = json!("lead");
+        lead_kind["roles"][2]["kind"] = json!("lead");
+        lead_kind["review"] =
+            json!({ "stages": [{"id": "a", "by": "boss"}, {"id": "b", "by": "lead"}] });
+        let r = validate(&parse(&lead_kind.to_string()).unwrap());
+        let errors: Vec<&str> = r.errors.iter().map(|i| i.path.as_str()).collect();
+        assert!(!errors.contains(&"review.stages[0].by"), "{errors:?}");
+        assert!(errors.contains(&"review.stages[1].by"), "{errors:?}");
     }
 
     #[test]

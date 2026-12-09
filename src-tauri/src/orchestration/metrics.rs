@@ -58,6 +58,10 @@ pub struct TaskOutcome {
     pub gate_passed: Option<bool>,
     #[serde(default)]
     pub escalations: u8,
+    /// The review round it ended in, when its team reviews in stages: 1
+    /// for its first review, one more each time it was sent back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_round: Option<u8>,
 }
 
 /// How long after a task's end its usage is read (the transcript's last
@@ -292,6 +296,7 @@ mod tests {
             result: TaskResult::Done,
             gate_passed: None,
             escalations: 0,
+            review_round: None,
         };
         let s = sanitize(&o, 5_000);
         assert_eq!(s.task_id.len(), ID_MAX);

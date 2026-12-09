@@ -77,6 +77,14 @@ pub const MAX_EVIDENCE: usize = 5;
 pub const EVIDENCE_TAIL_MAX: usize = 2000;
 /// The rulings a board keeps: the oldest go first beyond it.
 pub const MAX_DECISIONS: usize = 200;
+/// The verdicts a task keeps: the last ones given.
+pub const MAX_VERDICTS: usize = 8;
+/// The findings one verdict may give.
+pub const MAX_FINDINGS: usize = 30;
+/// What a reviewer could not verify, at most (items).
+pub const MAX_CANNOT_VERIFY: usize = 10;
+/// The longest file a finding names.
+const FILE_REF_MAX: usize = 300;
 const CMD_MAX: usize = 500;
 /// What a task's holder may say it needs to go on ([`Wait::need`]): context
 /// it lacks, a decision that is not its own, or access (to a system, an
@@ -324,6 +332,10 @@ pub struct RemoteWork {
     /// here, changed here).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Its work is still on its way here: the task records it once it
+    /// lands (its review waits for it a while).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub pending: bool,
     pub at: i64,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -358,6 +370,362 @@ pub struct Work {
     pub shared: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// Who reviews a task at its stage (docs/TEAMS.md "Review stages").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Reviewer {
+    /// A role ([`ReviewState::by`]) holds a review task of it.
+    Role,
+    /// Any role of a kind ([`ReviewState::by`]) but the one that did the
+    /// work holds a review task of it.
+    Kind,
+    /// The lead gives the verdict itself.
+    Lead,
+    /// The user does. (A reviewer a newer version writes reads as this: it
+    /// asks rather than goes ahead.)
+    #[default]
+    #[serde(other)]
+    User,
+}
+
+/// Where a worker's finished task stands in its team's review stages
+/// (docs/TEAMS.md "Review stages"). Kept for the task's life: sent back, it
+/// resumes at the stage that sent it, its round one higher.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReviewState {
+    /// The stage it is at (its id in the template's review).
+    pub stage: String,
+    pub reviewer: Reviewer,
+    /// The role or the kind that reviews there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// 1 for its first review; one more each time it comes back to review
+    /// after it was sent back.
+    pub round: u8,
+    /// The review task open for this stage (a role's or a kind's).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child: Option<u64>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl ReviewState {
+    /// Who reviews, as a notice names them ("the checker role", "any
+    /// implementer", "the lead", "the user").
+    pub fn who(&self) -> String {
+        let by = self.by.as_deref().unwrap_or_default();
+        match self.reviewer {
+            Reviewer::Role => format!("the {by} role"),
+            Reviewer::Kind => format!("any {by}"),
+            Reviewer::Lead => "the lead".into(),
+            Reviewer::User => "the user".into(),
+        }
+    }
+}
+
+/// A verdict on a task's work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum VerdictKind {
+    Approve,
+    /// It goes back to its role with the findings. (A verdict a newer
+    /// version writes reads as this.)
+    #[default]
+    #[serde(other)]
+    Changes,
+}
+
+/// Whether the work does what its packet asks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Spec {
+    #[default]
+    Ok,
+    /// It does more than the packet asks.
+    Extra,
+    /// Something the packet asks is not done. (A value a newer version
+    /// writes reads as this.)
+    #[serde(other)]
+    Missing,
+}
+
+/// How much a finding matters.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Severity {
+    /// Wrong or unsafe: it must be fixed.
+    Critical,
+    /// Worth knowing.
+    Minor,
+    /// It should be fixed before the work is accepted. (A value a newer
+    /// version writes reads as this.)
+    #[default]
+    #[serde(other)]
+    Important,
+}
+
+/// What a reviewer found.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Finding {
+    pub severity: Severity,
+    /// The file, as the reviewer named it (shown, never read).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    pub text: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// A reviewer's verdict on a task's work at one stage.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Verdict {
+    pub at: i64,
+    /// Who gave it, as the history names them.
+    pub by: String,
+    /// The stage (empty: the lead's review of a team without stages).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub stage: String,
+    /// Its round (0: a team without stages).
+    #[serde(skip_serializing_if = "is_zero_u8")]
+    pub round: u8,
+    pub verdict: VerdictKind,
+    pub spec: Spec,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub summary: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<Finding>,
+    /// What the reviewer could not check.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cannot_verify: Vec<String>,
+    /// Where its work ended as the board kept it when the verdict was given
+    /// ([`Work::head`]): where `task_diff`'s `from: lastReview` starts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Verdict {
+    /// Its findings that are critical, and those that are important.
+    pub fn weight(&self) -> (usize, usize) {
+        let n = |s: Severity| self.findings.iter().filter(|f| f.severity == s).count();
+        (n(Severity::Critical), n(Severity::Important))
+    }
+}
+
+fn is_zero_u8(n: &u8) -> bool {
+    *n == 0
+}
+
+/// A verdict as a reviewer gives it (`task_review`, the review route):
+/// every value is checked before anything changes.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VerdictDraft {
+    /// `approve` or `changes`.
+    pub verdict: String,
+    /// `ok` (the default), `missing` or `extra`.
+    pub spec: Option<String>,
+    pub summary: String,
+    pub findings: Vec<FindingDraft>,
+    pub cannot_verify: Vec<String>,
+    /// What the lead or the user decided with it ([`Decision`]).
+    pub ruling: Option<Ruling>,
+}
+
+/// A finding as a reviewer gives it.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FindingDraft {
+    /// `critical`, `important` or `minor`.
+    pub severity: String,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub text: String,
+}
+
+impl VerdictDraft {
+    /// The verdict it gives, checked: refused when a value is not one the
+    /// tool names, when changes asks for nothing (no critical or important
+    /// finding, the spec met), or when an approval comes with a critical
+    /// finding or an unmet spec.
+    fn checked(&self) -> Result<(VerdictKind, Spec, Vec<Finding>, Vec<String>), BoardError> {
+        let verdict = match self.verdict.trim() {
+            "approve" => VerdictKind::Approve,
+            "changes" => VerdictKind::Changes,
+            v => {
+                return Err(BoardError::Invalid(format!(
+                    "{v:?} is not a verdict: approve or changes."
+                )))
+            }
+        };
+        let spec = match self.spec.as_deref().map(str::trim) {
+            None | Some("ok") => Spec::Ok,
+            Some("missing") => Spec::Missing,
+            Some("extra") => Spec::Extra,
+            Some(s) => {
+                return Err(BoardError::Invalid(format!(
+                    "{s:?} is not a spec verdict: ok, missing or extra."
+                )))
+            }
+        };
+        if self.findings.len() > MAX_FINDINGS {
+            return Err(BoardError::Invalid(format!(
+                "At most {MAX_FINDINGS} findings: give the ones that matter most."
+            )));
+        }
+        let mut findings = Vec::new();
+        for f in &self.findings {
+            let severity = match f.severity.trim() {
+                "critical" => Severity::Critical,
+                "important" => Severity::Important,
+                "minor" => Severity::Minor,
+                s => {
+                    return Err(BoardError::Invalid(format!(
+                        "{s:?} is not a finding's severity: critical, important or minor."
+                    )))
+                }
+            };
+            let text = clean(&f.text, ITEM_MAX);
+            if text.is_empty() {
+                return Err(BoardError::Invalid(
+                    "Say what is wrong in each finding (text).".into(),
+                ));
+            }
+            if f.line == Some(0) {
+                return Err(BoardError::Invalid(
+                    "A finding's line counts from 1.".into(),
+                ));
+            }
+            let file = f
+                .file
+                .as_deref()
+                .map(|p| clean(p, FILE_REF_MAX).replace(['\n', '\t'], " "))
+                .filter(|p| !p.is_empty());
+            findings.push(Finding {
+                severity,
+                line: f.line.filter(|_| file.is_some()),
+                file,
+                text,
+                extra: BTreeMap::new(),
+            });
+        }
+        if self.cannot_verify.len() > MAX_CANNOT_VERIFY {
+            return Err(BoardError::Invalid(format!(
+                "Say what you could not check in at most {MAX_CANNOT_VERIFY} items."
+            )));
+        }
+        let cannot_verify = clean_list(&self.cannot_verify, MAX_CANNOT_VERIFY, ITEM_MAX);
+        let critical = findings.iter().any(|f| f.severity == Severity::Critical);
+        let important = findings.iter().any(|f| f.severity == Severity::Important);
+        match verdict {
+            VerdictKind::Changes if !critical && !important && spec == Spec::Ok => {
+                return Err(BoardError::Invalid(
+                    "Changes needs a finding that is critical or important, or a spec that is \
+                     not met (spec: missing or extra): say what must change. Minor findings \
+                     alone go with approve."
+                        .into(),
+                ))
+            }
+            VerdictKind::Approve if critical => {
+                return Err(BoardError::Invalid(
+                    "A critical finding must be fixed: send the work back (verdict: changes)."
+                        .into(),
+                ))
+            }
+            VerdictKind::Approve if spec != Spec::Ok => {
+                return Err(BoardError::Invalid(
+                    "Approve says the work does what its packet asks: with spec missing or \
+                     extra, send it back (verdict: changes)."
+                        .into(),
+                ))
+            }
+            _ => {}
+        }
+        Ok((verdict, spec, findings, cannot_verify))
+    }
+}
+
+/// How the board's team reviews a worker's finished task (docs/TEAMS.md
+/// "Review stages"): its template's stages, `integration.review` for a task
+/// no stage takes, and the roles that can run (`Team::roster`) with the
+/// lead's id — a stage is never given to the role that did the work.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ReviewRule {
+    /// A task no stage takes waits for the lead's review.
+    pub reviews: bool,
+    pub stages: Vec<super::templates::Stage>,
+    pub roles: Vec<RoleRef>,
+    pub lead: Option<String>,
+}
+
+impl ReviewRule {
+    /// A team without stages: the lead reviews when `reviews`.
+    pub fn plain(reviews: bool) -> Self {
+        Self {
+            reviews,
+            ..Default::default()
+        }
+    }
+
+    /// The stages that take `task`, in order: none for a review task, or
+    /// the lead's own.
+    pub fn stages_for(&self, task: &Task) -> Vec<&super::templates::Stage> {
+        if task.review_of.is_some() || task.role.is_some() && task.role == self.lead {
+            return Vec::new();
+        }
+        self.stages
+            .iter()
+            .filter(|s| s.covers(task.class.as_deref()))
+            .collect()
+    }
+
+    /// Who reviews `task` at `stage`: its role, or any role of its kind —
+    /// but never the role that did the work: a stage it would be (or a kind
+    /// with no other role that can run, or a role that cannot run) is the
+    /// lead's.
+    fn reviewer(&self, stage: &super::templates::Stage, task: &Task) -> (Reviewer, Option<String>) {
+        use super::templates::{BY_LEAD, BY_USER};
+        let by = stage.by.trim();
+        let did = task.role.as_deref();
+        match by {
+            BY_USER => (Reviewer::User, None),
+            BY_LEAD => (Reviewer::Lead, None),
+            _ if Some(by) == self.lead.as_deref() => (Reviewer::Lead, None),
+            _ if self.roles.iter().any(|r| r.id == by) => match Some(by) == did {
+                true => (Reviewer::Lead, None),
+                false => (Reviewer::Role, Some(by.to_string())),
+            },
+            _ if self
+                .roles
+                .iter()
+                .any(|r| r.kind.as_deref() == Some(by) && Some(r.id.as_str()) != did) =>
+            {
+                (Reviewer::Kind, Some(by.to_string()))
+            }
+            _ => (Reviewer::Lead, None),
+        }
+    }
+
+    /// The review state `task` takes at `stage`, in `round`.
+    fn state(&self, stage: &super::templates::Stage, task: &Task, round: u8) -> ReviewState {
+        let (reviewer, by) = self.reviewer(stage, task);
+        ReviewState {
+            stage: stage.id.clone(),
+            reviewer,
+            by,
+            round,
+            child: None,
+            extra: BTreeMap::new(),
+        }
+    }
 }
 
 /// Why a task that nobody holds must not start yet, or why the session that
@@ -665,6 +1033,64 @@ fn set_wait(task: &mut Task, want: Option<Wait>, now: i64) -> bool {
 /// How the board's history names Mother Claude.
 const SYSTEM: &str = "Mother Claude";
 
+/// How a history line names a review stage and who reviews there.
+pub fn stage_line(s: &ReviewState) -> String {
+    match s.round {
+        0 | 1 => format!("{}, by {}", s.stage, s.who()),
+        r => format!("{}, by {} (round {r})", s.stage, s.who()),
+    }
+}
+
+/// How a history line (and a notice) says a verdict.
+pub fn verdict_line(v: &Verdict) -> String {
+    let what = match v.verdict {
+        VerdictKind::Approve => "approve",
+        VerdictKind::Changes => "changes",
+    };
+    let at = match v.stage.as_str() {
+        "" => String::new(),
+        s => format!(" at stage {s}"),
+    };
+    let (critical, important) = v.weight();
+    let found = match v.findings.len() {
+        0 => String::new(),
+        n => format!(
+            " ({n} finding{}{})",
+            if n == 1 { "" } else { "s" },
+            match (critical, important) {
+                (0, 0) => String::new(),
+                (0, i) => format!(", {i} important"),
+                (c, 0) => format!(", {c} critical"),
+                (c, i) => format!(", {c} critical, {i} important"),
+            }
+        ),
+    };
+    let spec = match v.spec {
+        Spec::Ok => "",
+        Spec::Missing => "; something it asks is missing",
+        Spec::Extra => "; it does more than it asks",
+    };
+    format!("{what}{at}{found}{spec}")
+}
+
+/// A review task's result: its verdict in a sentence.
+fn verdict_summary(v: &Verdict) -> String {
+    let said = match v.summary.as_str() {
+        "" => String::new(),
+        s => format!(": {s}"),
+    };
+    format!("Verdict: {}{said}", verdict_line(v))
+}
+
+/// Keep a verdict on its task, the last [`MAX_VERDICTS`].
+fn keep_verdict(task: &mut Task, v: Verdict) {
+    task.verdicts.push(v);
+    if task.verdicts.len() > MAX_VERDICTS {
+        let excess = task.verdicts.len() - MAX_VERDICTS;
+        task.verdicts.drain(..excess);
+    }
+}
+
 /// A role's proposals waiting for the lead or the user at once, at most.
 pub const MAX_OPEN_PROPOSALS: usize = 5;
 
@@ -845,6 +1271,17 @@ pub struct Task {
     /// Where its work starts and ends in its role's repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work: Option<Work>,
+    /// Where it stands in its team's review stages, once a worker finished
+    /// it in a team that reviews in stages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewState>,
+    /// A review task: the task whose work it reviews (Mother Claude's; its
+    /// verdict is given with `task_review`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_of: Option<u64>,
+    /// The verdicts its work got, the last [`MAX_VERDICTS`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub verdicts: Vec<Verdict>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -888,6 +1325,13 @@ impl Task {
             .is_some_and(|w| w.kind == WaitKind::Proposal)
     }
 
+    /// The review stage it waits at, while it is in review in stages.
+    pub fn stage(&self) -> Option<&ReviewState> {
+        self.review
+            .as_ref()
+            .filter(|_| self.status == TaskStatus::Review)
+    }
+
     /// Whether Mother Claude may hand it to `role`: it is for that role, or
     /// for that role's kind and no role took it yet.
     pub fn is_for(&self, role: &RoleRef) -> bool {
@@ -924,8 +1368,21 @@ impl Task {
             claimed_by: self.claimed_by.clone(),
             blocked: self.blocked.clone(),
             escalations: self.escalations,
+            review_of: self.review_of,
+            stage: self.stage().map(|s| s.stage.clone()),
             updated_at: self.updated_at,
         }
+    }
+}
+
+/// Whether `role` may take `task`: never a review of the work its own role
+/// did (`tasks`: the board's, the work task among them).
+pub fn may_take(tasks: &[Task], task: &Task, role: &str) -> bool {
+    match task.review_of {
+        Some(of) => !tasks
+            .iter()
+            .any(|w| w.id == of && w.role.as_deref() == Some(role)),
+        None => true,
     }
 }
 
@@ -954,6 +1411,12 @@ pub struct TaskRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub blocked: Option<String>,
     pub escalations: u8,
+    /// A review task: the task whose work it reviews.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_of: Option<u64>,
+    /// In review in stages: the stage it waits at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
     pub updated_at: i64,
 }
 
@@ -1203,6 +1666,11 @@ pub enum ChangeKind {
     /// The lead or the user recorded a ruling on it (its history's last
     /// `ruling` line).
     Ruled,
+    /// A reviewer gave a verdict on its work (its last [`Verdict`]): with
+    /// [`ChangeKind::Review`] it went on to the next stage, with
+    /// [`ChangeKind::Done`] it is done, with [`ChangeKind::Reopened`] it
+    /// went back to its role.
+    Reviewed,
     Review,
     Done,
     Failed,
@@ -1519,13 +1987,13 @@ impl Board {
     }
 
     /// The task a role should take next: `todo`, for that role or for its
-    /// kind ([`Task::is_for`]), neither blocked nor waiting, highest
-    /// priority first, then oldest.
+    /// kind ([`Task::is_for`]), neither blocked nor waiting, never a review
+    /// of its own work ([`may_take`]), highest priority first, then oldest.
     pub fn next_for(&self, role: &RoleRef) -> Option<&Task> {
         self.tasks
             .iter()
             .filter(|t| t.status == TaskStatus::Todo && t.is_for(role))
-            .filter(|t| !t.waits())
+            .filter(|t| !t.waits() && may_take(&self.tasks, t, &role.id))
             .min_by_key(|t| (t.priority, t.id))
     }
 
@@ -1553,8 +2021,8 @@ impl Board {
     /// waits now (and `stuck` when a task it depends on ended without being
     /// done since), `unblocked` when one nobody holds may start.
     pub fn settle(&mut self, now: i64) -> Vec<Change> {
+        let mut out = self.settle_reviews(now);
         let facts = self.wait_facts();
-        let mut out = Vec::new();
         for task in &mut self.tasks {
             let had: Vec<u64> = task
                 .wait
@@ -1788,6 +2256,18 @@ impl Board {
                 ))
             }
         };
+        let own_work = self
+            .get(id)
+            .is_some_and(|t| !may_take(&self.tasks, t, &role));
+        // While a task of its role is in review, a role takes only reviews.
+        let in_review = match self.get(id).and_then(|t| t.review_of) {
+            Some(_) => None,
+            None => self
+                .tasks
+                .iter()
+                .find(|t| t.id != id && t.stage().is_some() && t.role.as_deref() == Some(&role))
+                .map(|t| t.id),
+        };
         let task = self.get_mut(id)?;
         if task.status.held() && task.claimed_by.as_deref() == Some(session.as_str()) {
             return Ok(Change {
@@ -1822,6 +2302,17 @@ impl Board {
                 )));
             }
             _ => {}
+        }
+        if own_work {
+            return Err(BoardError::Denied(format!(
+                "Task {id} reviews work your role did: a role never reviews its own work."
+            )));
+        }
+        if let Some(w) = in_review {
+            return Err(BoardError::Conflict(format!(
+                "Task {w} of your role is in review: you take no new task until its verdict \
+                 (your next commits would land in its diff), only a review."
+            )));
         }
         if task.waits() {
             return Err(BoardError::Conflict(format!(
@@ -1864,11 +2355,20 @@ impl Board {
         role: &RoleRef,
         now: i64,
     ) -> Result<Change, BoardError> {
+        let own_work = self
+            .get(id)
+            .is_some_and(|t| !may_take(&self.tasks, t, &role.id));
         let task = self.get_mut(id)?;
         if task.status != TaskStatus::Todo {
             return Err(BoardError::Conflict(format!(
                 "Task {id} is {}, not todo.",
                 task.status.as_str()
+            )));
+        }
+        if own_work {
+            return Err(BoardError::Conflict(format!(
+                "Task {id} reviews the {} role's own work: never handed to it.",
+                role.id
             )));
         }
         let anyone = task.role.is_none() && task.kind.is_none();
@@ -2015,7 +2515,8 @@ impl Board {
         let task = self.get_mut(id).ok()?;
         let first = task.started_at.is_some() && task.started_at == task.round_started_at;
         let holds = task.status.held() && task.claimed_by.as_deref() == Some(session);
-        if !first || !holds || task.work.is_some() {
+        // A review reads another task's work and makes none.
+        if !first || !holds || task.work.is_some() || task.review_of.is_some() {
             return None;
         }
         let base = base.filter(|b| is_oid(b))?;
@@ -2047,14 +2548,30 @@ impl Board {
         Some(task.clone())
     }
 
-    /// Change a task. Everything that may refuse is asked first: a change
-    /// that is refused changes nothing.
+    /// Change a task in a team without review stages ([`Self::update_with`]).
     pub fn update(
         &mut self,
         id: u64,
         patch: TaskPatch,
         actor: &Actor,
         roles: &[RoleRef],
+        now: i64,
+    ) -> Result<Change, BoardError> {
+        self.update_with(id, patch, actor, roles, &ReviewRule::plain(true), now)
+    }
+
+    /// Change a task. Everything that may refuse is asked first: a change
+    /// that is refused changes nothing. With review stages (`rule`), a
+    /// worker's task is done through them: the lead's own `done` only at
+    /// the lead's stage when it is the last one, which is its approval; a
+    /// review task ends only with its verdict (or cancelled).
+    pub fn update_with(
+        &mut self,
+        id: u64,
+        patch: TaskPatch,
+        actor: &Actor,
+        roles: &[RoleRef],
+        rule: &ReviewRule,
         now: i64,
     ) -> Result<Change, BoardError> {
         let manages = actor.manages();
@@ -2119,6 +2636,28 @@ impl Board {
                 "Task {id} is not yours: only the session that holds it, the lead or the user \
                  can change it."
             )));
+        }
+        // A review task is Mother Claude's: it follows its task's stage.
+        if let Some(of) = task.review_of {
+            if patch.role.is_some()
+                || patch.kind.is_some()
+                || patch.class.is_some()
+                || patch.goal_id.is_some()
+                || patch.depends_on.is_some()
+            {
+                return Err(BoardError::Denied(format!(
+                    "Task {id} reviews task {of}: Mother Claude keeps who reviews it and for what. \
+                     Change task {of}, or cancel this one (its stage then gets a new review task)."
+                )));
+            }
+            if task.status != TaskStatus::Done
+                && matches!(patch.status, Some(TaskStatus::Done | TaskStatus::Failed))
+            {
+                return Err(BoardError::Conflict(format!(
+                    "Task {id} is a review of task {of}: it ends with its verdict (task_review \
+                     {{\"id\": {of}, \"verdict\": …}}), or cancel it."
+                )));
+            }
         }
         let by = actor.label();
         let mut kinds = Vec::new();
@@ -2238,6 +2777,39 @@ impl Board {
                 "Escalate goes with sending the task back (status todo).".into(),
             ));
         }
+        // With stages, the lead accepts a worker's task only as the last of
+        // them: its own `done` is then its approval.
+        let lead_approves = lead
+            && to == Some(TaskStatus::Done)
+            && task.review_of.is_none()
+            && match (rule.stages_for(task).last(), task.stage()) {
+                (None, _) => false,
+                (Some(last), Some(st)) if st.reviewer == Reviewer::Lead && last.id == st.stage => {
+                    true
+                }
+                (Some(_), Some(st)) => {
+                    let how = match st.reviewer {
+                        Reviewer::Lead => format!(
+                            "approve it with task_review {{\"id\": {id}, \"verdict\": \"approve\"}}: \
+                             it goes on to its next stage"
+                        ),
+                        _ => "its verdict decides. You can send it back (status todo) or cancel it"
+                            .to_string(),
+                    };
+                    return Err(BoardError::Denied(format!(
+                        "Task {id} is in review at stage {} ({}): {how}.",
+                        st.stage,
+                        st.who()
+                    )));
+                }
+                (Some(_), None) => {
+                    return Err(BoardError::Denied(format!(
+                        "Task {id} is reviewed in stages: its holder finishes it with task_done, \
+                         and it goes through them. You can send it back (status todo) or cancel \
+                         it."
+                    )))
+                }
+            };
         // Nothing is refused from here on. A proposal unblocked is accepted;
         // one that ends is declined.
         let accepting = proposal && manages && unblock && to.is_none();
@@ -2421,6 +2993,17 @@ impl Board {
                     if from.ended() || from == TaskStatus::Review {
                         kinds.push(ChangeKind::Reopened);
                     }
+                    // Sent back from its review, done again it resumes at
+                    // the stage that sent it (a round on); reopened once it
+                    // ended, it goes through every stage again.
+                    if let Some(st) = task.review.as_mut() {
+                        if from == TaskStatus::Review || from.ended() {
+                            st.child = None;
+                        }
+                        if from.ended() {
+                            st.stage.clear();
+                        }
+                    }
                     if patch.escalate {
                         task.escalations = task.escalations.saturating_add(1);
                         task.log(
@@ -2436,6 +3019,26 @@ impl Board {
                     task.ended_at = Some(now);
                     task.blocked = None;
                     kinds.push(ChangeKind::Done);
+                    if lead_approves {
+                        let st = task.review.clone().unwrap_or_default();
+                        let v = Verdict {
+                            at: now,
+                            by: by.clone(),
+                            stage: st.stage,
+                            round: st.round,
+                            verdict: VerdictKind::Approve,
+                            summary: patch
+                                .note
+                                .as_deref()
+                                .map(|n| clean(n, NOTE_MAX))
+                                .unwrap_or_default(),
+                            head: task.work.as_ref().and_then(|w| w.head.clone()),
+                            ..Default::default()
+                        };
+                        task.log(now, &by, "verdict", Some(verdict_line(&v)));
+                        keep_verdict(task, v);
+                        kinds.push(ChangeKind::Reviewed);
+                    }
                 }
                 TaskStatus::Failed => {
                     task.ended_at = Some(now);
@@ -2493,8 +3096,9 @@ impl Board {
             .collect()
     }
 
-    /// The holder (or the lead) finishes a task: `review` when the team
-    /// reviews and a worker finished it, else `done`; or `failed`.
+    /// The holder (or the lead) finishes a task in a team without review
+    /// stages ([`Self::finish_with`]): `review` when the team reviews and a
+    /// worker finished it, else `done`; or `failed`.
     pub fn finish(
         &mut self,
         id: u64,
@@ -2504,7 +3108,31 @@ impl Board {
         actor: &Actor,
         now: i64,
     ) -> Result<Change, BoardError> {
+        self.finish_with(id, report, outcome, &ReviewRule::plain(review), actor, now)
+    }
+
+    /// The holder (or the lead) finishes a task: `failed`, or `review` —
+    /// in the first stage that takes it (`rule`), or back in the stage that
+    /// sent it back; a worker's done with concerns, or done in a team that
+    /// reviews without stages, waits for the lead — else `done`. A review
+    /// task is never finished: its verdict ends it ([`Self::review`]).
+    pub fn finish_with(
+        &mut self,
+        id: u64,
+        report: TaskReport,
+        outcome: Outcome,
+        rule: &ReviewRule,
+        actor: &Actor,
+        now: i64,
+    ) -> Result<Change, BoardError> {
         let task = self.get_mut(id)?;
+        if let Some(of) = task.review_of {
+            return Err(BoardError::Conflict(format!(
+                "Task {id} is a review of task {of}: give your verdict with task_review \
+                 {{\"id\": {of}, \"verdict\": \"approve\"}} — or \"changes\", with your \
+                 findings — instead."
+            )));
+        }
         let before = task.status;
         let held_by = task.claimed_by.clone();
         let holder = actor.session().is_some() && actor.session() == task.claimed_by.as_deref();
@@ -2545,12 +3173,17 @@ impl Board {
         if evidence.len() > MAX_EVIDENCE {
             evidence.drain(..evidence.len() - MAX_EVIDENCE);
         }
+        // The stages that take it: none for the lead's own task.
+        let stages = rule.stages_for(task);
         let to = match outcome {
             Outcome::Failed => TaskStatus::Failed,
+            // A worker's task goes through the stages, also when the lead
+            // finishes it.
+            _ if !stages.is_empty() => TaskStatus::Review,
             // A worker's concerns are reviewed, whether or not the team
             // reviews.
             Outcome::DoneWithConcerns if !lead => TaskStatus::Review,
-            Outcome::Done if review && !lead => TaskStatus::Review,
+            Outcome::Done if rule.reviews && !lead => TaskStatus::Review,
             Outcome::Done | Outcome::DoneWithConcerns => TaskStatus::Done,
         };
         let with = match outcome {
@@ -2578,6 +3211,21 @@ impl Board {
         task.status = to;
         task.blocked = None;
         set_wait(task, None, now);
+        if to == TaskStatus::Review && !stages.is_empty() {
+            // Sent back before, it resumes at the stage that sent it.
+            let at = task
+                .review
+                .as_ref()
+                .and_then(|st| stages.iter().position(|s| s.id == st.stage))
+                .unwrap_or(0);
+            let round = task
+                .review
+                .as_ref()
+                .map_or(1, |st| st.round.saturating_add(1));
+            let state = rule.state(stages[at], task, round);
+            task.log(now, SYSTEM, "stage", Some(stage_line(&state)));
+            task.review = Some(state);
+        }
         let kind = match to {
             TaskStatus::Review => ChangeKind::Review,
             TaskStatus::Failed => {
@@ -2596,6 +3244,380 @@ impl Board {
             before,
             held_by,
         })
+    }
+
+    /// Mother Claude opens the review task of task `id`'s stage, when a
+    /// role or a kind reviews there and none is open (docs/TEAMS.md "Review
+    /// stages"): a task of class `review` for that role or kind, in the
+    /// task's goal and at its priority, saying what the stage looks at. The
+    /// changes: the review task, then the task that names it — none when
+    /// there is nothing to open.
+    pub fn open_review(&mut self, id: u64, rule: &ReviewRule, now: i64) -> Vec<Change> {
+        let Some(work) = self.get(id) else {
+            return Vec::new();
+        };
+        let Some(st) = work
+            .stage()
+            .filter(|s| matches!(s.reviewer, Reviewer::Role | Reviewer::Kind) && s.child.is_none())
+            .cloned()
+        else {
+            return Vec::new();
+        };
+        let Some(by) = st.by.clone() else {
+            return Vec::new();
+        };
+        let focus = rule
+            .stages
+            .iter()
+            .find(|s| s.id == st.stage)
+            .map(|s| clean(&s.focus, super::templates::STAGE_FOCUS_MAX))
+            .filter(|f| !f.is_empty())
+            .map(|f| match f.ends_with(['.', '!', '?']) {
+                true => format!(" It looks at: {f}"),
+                false => format!(" It looks at: {f}."),
+            })
+            .unwrap_or_default();
+        let whose = work
+            .for_whom()
+            .map(|w| format!(" ({w})"))
+            .unwrap_or_default();
+        let round = match st.round {
+            0 | 1 => String::new(),
+            r => format!(", round {r}"),
+        };
+        let child_id = self.next_id.max(1);
+        let mut child = Task {
+            id: child_id,
+            title: clean(&format!("Review task {id}: {}", work.title), TITLE_MAX),
+            goal: format!(
+                "Review the work of task {id}{whose} at stage {}{round}: does it do what its \
+                 packet asks, and is it right?{focus} Give your verdict with task_review.",
+                st.stage
+            ),
+            role: (st.reviewer == Reviewer::Role).then(|| by.clone()),
+            kind: (st.reviewer == Reviewer::Kind).then(|| by.clone()),
+            class: Some("review".into()),
+            goal_id: work.goal_id,
+            priority: work.priority,
+            status: TaskStatus::Todo,
+            review_of: Some(id),
+            created_at: now,
+            updated_at: now,
+            created_by: SYSTEM.to_string(),
+            ..Default::default()
+        };
+        child.log(
+            now,
+            SYSTEM,
+            "created",
+            Some(format!(
+                "for {}, to review task {id} at stage {}",
+                child.for_whom().unwrap_or_default(),
+                st.stage
+            )),
+        );
+        let want = self.wait_facts().wanted(&child);
+        set_wait(&mut child, want, now);
+        self.next_id = child_id + 1;
+        self.tasks.push(child.clone());
+        let Ok(work) = self.get_mut(id) else {
+            return Vec::new();
+        };
+        if let Some(s) = work.review.as_mut() {
+            s.child = Some(child_id);
+        }
+        work.updated_at = now;
+        let work = Change {
+            task: work.clone(),
+            kinds: Vec::new(),
+            actor: Actor::System,
+            before: TaskStatus::Review,
+            held_by: None,
+        };
+        self.prune();
+        vec![
+            Change {
+                task: child,
+                kinds: vec![ChangeKind::Created],
+                actor: Actor::System,
+                before: TaskStatus::Todo,
+                held_by: None,
+            },
+            work,
+        ]
+    }
+
+    /// A verdict on the work of task `id` (the task, or a review task of
+    /// it) at the stage it waits at (docs/TEAMS.md "Review stages"): from
+    /// the session that holds its open review task, from the lead at the
+    /// lead's stage, from the user at the lead's or the user's — and, in a
+    /// team without stages, from the lead or the user. Approve: the next
+    /// stage that takes it, or done. Changes: back to its role with the
+    /// findings, one round more; done again, it resumes at this stage. Each
+    /// verdict is kept with where its work ended ([`Verdict::head`]). The
+    /// changes: the review task its holder closed, then the task.
+    pub fn review(
+        &mut self,
+        id: u64,
+        draft: VerdictDraft,
+        actor: &Actor,
+        rule: &ReviewRule,
+        now: i64,
+    ) -> Result<Vec<Change>, BoardError> {
+        let named = self.get(id).ok_or(BoardError::NotFound(id))?;
+        let wid = named.review_of.unwrap_or(id);
+        let work = self.get(wid).ok_or(BoardError::NotFound(wid))?.clone();
+        if work.status != TaskStatus::Review {
+            return Err(BoardError::Conflict(format!(
+                "Task {wid} is {}: it does not wait for a review.",
+                work.status.as_str()
+            )));
+        }
+        let lead = matches!(actor, Actor::Session { lead: true, .. });
+        let user = matches!(actor, Actor::User(_));
+        let state = work.review.clone();
+        let child = state
+            .as_ref()
+            .and_then(|s| s.child)
+            .and_then(|c| self.get(c))
+            .filter(|c| !c.status.ended())
+            .cloned();
+        // Who may give it.
+        let mut closes = None;
+        match &state {
+            Some(st) if matches!(st.reviewer, Reviewer::Role | Reviewer::Kind) => {
+                let holds = child.as_ref().is_some_and(|c| {
+                    c.status.held()
+                        && actor.session().is_some()
+                        && c.claimed_by.as_deref() == actor.session()
+                });
+                if !holds {
+                    return Err(BoardError::Denied(match &child {
+                        Some(c) if lead || user => format!(
+                            "Task {wid} is at review stage {} with {} (review task {}): its \
+                             verdict decides. You can send the task back (status todo){} or \
+                             cancel it.",
+                            st.stage,
+                            st.who(),
+                            c.id,
+                            if user {
+                                ", accept it outright (status done)"
+                            } else {
+                                ""
+                            }
+                        ),
+                        Some(c) => format!(
+                            "Task {wid}'s review at stage {} is task {}, which you do not hold.",
+                            st.stage, c.id
+                        ),
+                        None => format!(
+                            "Task {wid} waits for its review task at stage {} ({}): Mother \
+                             Claude opens it.",
+                            st.stage,
+                            st.who()
+                        ),
+                    }));
+                }
+                closes = child;
+            }
+            Some(st) if st.reviewer == Reviewer::Lead => {
+                if !lead && !user {
+                    return Err(BoardError::Denied(format!(
+                        "Task {wid} waits for the lead's review at stage {}.",
+                        st.stage
+                    )));
+                }
+            }
+            Some(st) => {
+                if !user {
+                    return Err(BoardError::Denied(format!(
+                        "Task {wid} waits for your user's review at stage {}: they give the \
+                         verdict on the board.",
+                        st.stage
+                    )));
+                }
+            }
+            None => {
+                if !lead && !user {
+                    return Err(BoardError::Denied(format!(
+                        "Task {wid} waits for the lead's review."
+                    )));
+                }
+            }
+        }
+        let (verdict, spec, findings, cannot_verify) = draft.checked()?;
+        let ruling = match &draft.ruling {
+            Some(r) => {
+                may_rule(actor)?;
+                Some(r.cleaned()?)
+            }
+            None => None,
+        };
+        // Nothing is refused from here on.
+        let by = actor.label();
+        let stages = rule.stages_for(&work);
+        let next = state.as_ref().and_then(|st| {
+            let at = stages.iter().position(|s| s.id == st.stage)?;
+            stages.get(at + 1).map(|s| rule.state(s, &work, st.round))
+        });
+        let v = Verdict {
+            at: now,
+            by: by.clone(),
+            stage: state.as_ref().map(|s| s.stage.clone()).unwrap_or_default(),
+            round: state.as_ref().map_or(0, |s| s.round),
+            verdict,
+            spec,
+            summary: clean(&draft.summary, NOTE_MAX),
+            findings,
+            cannot_verify,
+            head: work.work.as_ref().and_then(|w| w.head.clone()),
+            extra: BTreeMap::new(),
+        };
+        let mut out = Vec::new();
+        if let Some(c) = closes {
+            let ct = self.get_mut(c.id)?;
+            let before = ct.status;
+            ct.status = TaskStatus::Done;
+            ct.ended_at = Some(now);
+            ct.blocked = None;
+            ct.result = Some(TaskReport {
+                summary: verdict_summary(&v),
+                ..Default::default()
+            });
+            ct.log(
+                now,
+                &by,
+                "status",
+                Some(format!("{} → done", before.as_str())),
+            );
+            set_wait(ct, None, now);
+            out.push(Change {
+                task: ct.clone(),
+                kinds: vec![ChangeKind::Done],
+                actor: actor.clone(),
+                before,
+                held_by: c.claimed_by.clone(),
+            });
+        }
+        let facts = self.wait_facts();
+        let task = self.get_mut(wid)?;
+        let before = task.status;
+        let held_by = task.claimed_by.clone();
+        task.log(now, &by, "verdict", Some(verdict_line(&v)));
+        keep_verdict(task, v);
+        let mut kinds = vec![ChangeKind::Reviewed];
+        match (verdict, next) {
+            (VerdictKind::Approve, Some(st)) => {
+                task.log(now, SYSTEM, "stage", Some(stage_line(&st)));
+                task.review = Some(st);
+                kinds.push(ChangeKind::Review);
+            }
+            (VerdictKind::Approve, None) => {
+                task.status = TaskStatus::Done;
+                task.ended_at = Some(now);
+                task.blocked = None;
+                if let Some(s) = task.review.as_mut() {
+                    s.child = None;
+                }
+                task.log(now, &by, "status", Some("review → done".into()));
+                kinds.push(ChangeKind::Done);
+            }
+            (VerdictKind::Changes, _) => {
+                task.status = TaskStatus::Todo;
+                task.claimed_by = None;
+                task.ended_at = None;
+                if let Some(s) = task.review.as_mut() {
+                    s.child = None;
+                }
+                task.log(now, &by, "status", Some("review → todo".into()));
+                kinds.push(ChangeKind::Reopened);
+            }
+        }
+        let want = facts.wanted(task);
+        set_wait(task, want, now);
+        let decision = ruling.map(|r| {
+            task.log(now, &by, "ruling", Some(r.line()));
+            kinds.push(ChangeKind::Ruled);
+            Decision::of(r, now, &by, Some(wid), task.goal_id)
+        });
+        out.push(Change {
+            task: task.clone(),
+            kinds,
+            actor: actor.clone(),
+            before,
+            held_by,
+        });
+        if let Some(d) = decision {
+            self.record(d);
+        }
+        Ok(out)
+    }
+
+    /// The review tasks in line with the tasks they review: an open one its
+    /// task no longer names (the task was sent back, accepted, cancelled or
+    /// given to another role meanwhile) is cancelled, and a task whose
+    /// review task ended without its verdict (cancelled, pruned) forgets it,
+    /// so that Mother Claude opens another.
+    fn settle_reviews(&mut self, now: i64) -> Vec<Change> {
+        let named: HashMap<u64, Option<u64>> = self
+            .tasks
+            .iter()
+            .filter_map(|t| t.stage().map(|s| (t.id, s.child)))
+            .collect();
+        let open: HashSet<u64> = self
+            .tasks
+            .iter()
+            .filter(|t| t.review_of.is_some() && !t.status.ended())
+            .map(|t| t.id)
+            .collect();
+        let mut out = Vec::new();
+        for task in &mut self.tasks {
+            if let Some(of) = task.review_of {
+                if task.status.ended() || named.get(&of).copied().flatten() == Some(task.id) {
+                    continue;
+                }
+                let before = task.status;
+                let held_by = task.claimed_by.take();
+                task.status = TaskStatus::Cancelled;
+                task.ended_at = Some(now);
+                task.log(
+                    now,
+                    SYSTEM,
+                    "status",
+                    Some(format!(
+                        "{} → cancelled (task {of} no longer waits for this review)",
+                        before.as_str()
+                    )),
+                );
+                set_wait(task, None, now);
+                out.push(Change {
+                    task: task.clone(),
+                    kinds: vec![ChangeKind::Cancelled],
+                    actor: Actor::System,
+                    before,
+                    held_by,
+                });
+                continue;
+            }
+            if task.status != TaskStatus::Review {
+                continue;
+            }
+            let Some(st) = task.review.as_mut() else {
+                continue;
+            };
+            if st.child.is_some_and(|c| !open.contains(&c)) {
+                st.child = None;
+                task.updated_at = now;
+                out.push(Change {
+                    task: task.clone(),
+                    kinds: Vec::new(),
+                    actor: Actor::System,
+                    before: TaskStatus::Review,
+                    held_by: None,
+                });
+            }
+        }
+        out
     }
 
     /// Tasks a session held go back to `todo` (its process ended without
@@ -5780,6 +6802,713 @@ mod tests {
         let plain = serde_json::to_string(board.get(bare).unwrap()).unwrap();
         assert!(!plain.contains("\"work\""), "{plain}");
         assert!(plain.contains(r#""noGit":true"#), "{plain}");
+    }
+
+    // ─────────────────────────────── review stages ───────────────────────────────
+
+    /// A lead, two implementers of one kind, a checker and docs.
+    fn crew() -> Vec<RoleRef> {
+        vec![
+            RoleRef::new("lead", None),
+            RoleRef::new("impl-a", Some("implementer")),
+            RoleRef::new("impl-b", Some("implementer")),
+            RoleRef::new("checker", None),
+            RoleRef::new("docs", None),
+        ]
+    }
+
+    /// The review of a team with `stages` (an id, who reviews there).
+    fn staged(stages: &[(&str, &str)]) -> ReviewRule {
+        ReviewRule {
+            reviews: true,
+            stages: stages
+                .iter()
+                .map(|(id, by)| crate::orchestration::templates::Stage {
+                    id: id.to_string(),
+                    by: by.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            roles: crew(),
+            lead: Some("lead".into()),
+        }
+    }
+
+    /// A board whose task 1, for `role`, its session (`s-<role>`) finished
+    /// under `rule`.
+    fn finished(rule: &ReviewRule, role: &str) -> Board {
+        let mut b = Board::new("/p");
+        b.create(draft("Parser", role), &lead(), &crew(), 1)
+            .unwrap();
+        let w = worker(&format!("s-{role}"), role);
+        b.claim(1, &w, &crew(), 2).unwrap();
+        b.finish_with(1, report(&[]), Outcome::Done, rule, &w, 3)
+            .unwrap();
+        b
+    }
+
+    fn verdict(v: &str) -> VerdictDraft {
+        VerdictDraft {
+            verdict: v.into(),
+            summary: "Read the diff".into(),
+            ..Default::default()
+        }
+    }
+
+    fn finding(severity: &str, text: &str) -> FindingDraft {
+        FindingDraft {
+            severity: severity.into(),
+            file: Some("src/parse.rs".into()),
+            line: Some(12),
+            text: text.into(),
+        }
+    }
+
+    fn changes(severity: &str, text: &str) -> VerdictDraft {
+        VerdictDraft {
+            findings: vec![finding(severity, text)],
+            ..verdict("changes")
+        }
+    }
+
+    #[test]
+    fn a_finished_task_goes_through_its_stages_and_never_to_its_own_role() {
+        let rule = staged(&[("peer", "implementer"), ("final", "lead")]);
+        let mut b = finished(&rule, "impl-a");
+        let (a, bee) = (worker("s-impl-a", "impl-a"), worker("s-impl-b", "impl-b"));
+        let t = b.get(1).unwrap().clone();
+        assert_eq!(t.status, TaskStatus::Review);
+        let st = t.stage().unwrap();
+        assert_eq!(
+            (
+                st.stage.as_str(),
+                st.reviewer,
+                st.by.as_deref(),
+                st.round,
+                st.child
+            ),
+            ("peer", Reviewer::Kind, Some("implementer"), 1, None)
+        );
+        assert!(logged(&t, "stage", "peer, by any implementer"));
+        assert_eq!(t.row().stage.as_deref(), Some("peer"));
+        // Mother Claude opens its review task, once.
+        let opened = b.open_review(1, &rule, 4);
+        assert_eq!(opened.len(), 2);
+        assert!(opened[0].is(ChangeKind::Created));
+        let r = &opened[0].task;
+        assert_eq!(r.id, 2);
+        assert_eq!(
+            (r.role.as_deref(), r.kind.as_deref()),
+            (None, Some("implementer"))
+        );
+        assert_eq!(r.class.as_deref(), Some("review"));
+        assert_eq!((r.review_of, r.row().review_of), (Some(1), Some(1)));
+        assert_eq!(r.title, "Review task 1: Parser");
+        assert!(r.goal.contains("at stage peer"), "{}", r.goal);
+        assert_eq!(r.created_by, "Mother Claude");
+        assert_eq!(b.get(1).unwrap().stage().unwrap().child, Some(2));
+        assert!(b.open_review(1, &rule, 4).is_empty(), "one at a time");
+        // Never the role that did the work: not claimed, not handed to it.
+        assert!(!may_take(&b.tasks, b.get(2).unwrap(), "impl-a"));
+        assert!(may_take(&b.tasks, b.get(2).unwrap(), "impl-b"));
+        let e = b.claim(2, &a, &crew(), 5).unwrap_err();
+        assert_eq!(e.code(), "denied");
+        assert!(e.to_string().contains("never reviews its own work"), "{e}");
+        assert_eq!(
+            b.assign(2, "s-impl-a", &crew()[1], 5).unwrap_err().code(),
+            "conflict"
+        );
+        // While its task is in review, its role takes only reviews.
+        b.create(draft("Lexer", "impl-a"), &lead(), &crew(), 5)
+            .unwrap();
+        let e = b.claim(3, &a, &crew(), 5).unwrap_err();
+        assert_eq!(e.code(), "conflict");
+        assert!(
+            e.to_string().contains("Task 1 of your role is in review"),
+            "{e}"
+        );
+        // Until its review task is claimed nobody gives the verdict; then
+        // its holder alone — not the lead, not the user.
+        assert_eq!(
+            b.review(1, verdict("approve"), &bee, &rule, 5)
+                .unwrap_err()
+                .code(),
+            "denied"
+        );
+        let c = b.claim(2, &bee, &crew(), 6).unwrap();
+        assert_eq!(c.task.role.as_deref(), Some("impl-b"));
+        let e = b
+            .review(1, verdict("approve"), &lead(), &rule, 6)
+            .unwrap_err();
+        assert_eq!(e.code(), "denied");
+        assert!(e.to_string().contains("its verdict decides"), "{e}");
+        let e = b
+            .review(1, verdict("approve"), &user(), &rule, 6)
+            .unwrap_err();
+        assert!(e.to_string().contains("accept it outright"), "{e}");
+        // A review ends with its verdict, never task_done.
+        let e = b
+            .finish_with(2, report(&[]), Outcome::Done, &rule, &bee, 6)
+            .unwrap_err();
+        assert_eq!(e.code(), "conflict");
+        assert!(e.to_string().contains("task_review"), "{e}");
+        // Sent back: the review task is done, the work goes back to its role.
+        let out = b
+            .review(
+                2,
+                changes("critical", "Drops the last line"),
+                &bee,
+                &rule,
+                7,
+            )
+            .unwrap();
+        assert_eq!(out.len(), 2);
+        let (closed, work) = (&out[0].task, &out[1]);
+        assert_eq!((closed.id, closed.status), (2, TaskStatus::Done));
+        assert_eq!(
+            closed.result.as_ref().unwrap().summary,
+            "Verdict: changes at stage peer (1 finding, 1 critical): Read the diff"
+        );
+        assert!(work.is(ChangeKind::Reviewed) && work.is(ChangeKind::Reopened));
+        assert_eq!(work.before, TaskStatus::Review);
+        assert_eq!(work.held_by.as_deref(), Some("s-impl-a"));
+        let w = &work.task;
+        assert_eq!(
+            (w.status, w.claimed_by.as_deref(), w.role.as_deref()),
+            (TaskStatus::Todo, None, Some("impl-a"))
+        );
+        let v = w.verdicts.last().unwrap();
+        assert_eq!(
+            (v.by.as_str(), v.stage.as_str(), v.round, v.verdict),
+            ("impl-b", "peer", 1, VerdictKind::Changes)
+        );
+        assert_eq!(v.findings[0].severity, Severity::Critical);
+        assert_eq!(
+            (v.findings[0].file.as_deref(), v.findings[0].line),
+            (Some("src/parse.rs"), Some(12))
+        );
+        let kept = w.review.as_ref().unwrap();
+        assert_eq!(
+            (kept.stage.as_str(), kept.round, kept.child),
+            ("peer", 1, None)
+        );
+        assert_eq!(w.stage(), None, "a stage only while in review");
+        // Done again: the same stage, a round on.
+        b.claim(1, &a, &crew(), 8).unwrap();
+        b.finish_with(1, report(&[]), Outcome::Done, &rule, &a, 9)
+            .unwrap();
+        let st = b.get(1).unwrap().stage().unwrap().clone();
+        assert_eq!((st.stage.as_str(), st.round), ("peer", 2));
+        assert!(logged(
+            b.get(1).unwrap(),
+            "stage",
+            "peer, by any implementer (round 2)"
+        ));
+        // Approved there, it goes on to the lead's stage.
+        let child = b.open_review(1, &rule, 10)[0].task.id;
+        assert_eq!(child, 4);
+        b.claim(child, &bee, &crew(), 10).unwrap();
+        let out = b.review(1, verdict("approve"), &bee, &rule, 11).unwrap();
+        let work = out.last().unwrap();
+        assert!(work.is(ChangeKind::Reviewed) && work.is(ChangeKind::Review));
+        let st = work.task.stage().unwrap();
+        assert_eq!(
+            (st.stage.as_str(), st.reviewer, st.round),
+            ("final", Reviewer::Lead, 2)
+        );
+        assert!(
+            b.open_review(1, &rule, 11).is_empty(),
+            "the lead's stage has no review task"
+        );
+        // The lead's verdict ends it.
+        let out = b.review(1, verdict("approve"), &lead(), &rule, 12).unwrap();
+        assert_eq!(out.len(), 1);
+        assert!(out[0].is(ChangeKind::Reviewed) && out[0].is(ChangeKind::Done));
+        let w = b.get(1).unwrap();
+        assert_eq!(w.status, TaskStatus::Done);
+        let rounds: Vec<u8> = w.verdicts.iter().map(|v| v.round).collect();
+        assert_eq!(rounds, vec![1, 2, 2]);
+        // Its role takes new work again.
+        b.claim(3, &a, &crew(), 13).unwrap();
+    }
+
+    #[test]
+    fn the_lead_accepts_only_at_its_own_last_stage_and_the_user_may_override() {
+        let rule = staged(&[("check", "checker"), ("final", "lead")]);
+        let mut b = finished(&rule, "impl-a");
+        let done = |note: &str| TaskPatch {
+            status: Some(TaskStatus::Done),
+            note: Some(note.into()),
+            ..Default::default()
+        };
+        // At the checker's stage the lead's done is refused…
+        let e = b
+            .update_with(1, done("fine"), &lead(), &crew(), &rule, 4)
+            .unwrap_err();
+        assert_eq!(e.code(), "denied");
+        assert!(
+            e.to_string()
+                .contains("is in review at stage check (the checker role)"),
+            "{e}"
+        );
+        // …and so is its done on a task a worker holds: it goes through the
+        // stages.
+        let docs = worker("s-docs", "docs");
+        b.create(draft("Docs", "docs"), &lead(), &crew(), 4)
+            .unwrap();
+        b.claim(2, &docs, &crew(), 4).unwrap();
+        let e = b
+            .update_with(2, done("fine"), &lead(), &crew(), &rule, 5)
+            .unwrap_err();
+        assert!(e.to_string().contains("reviewed in stages"), "{e}");
+        // The checker approves; at its own last stage the lead's done is
+        // its approval.
+        let checker = worker("s-checker", "checker");
+        let child = b.open_review(1, &rule, 5)[0].task.id;
+        b.claim(child, &checker, &crew(), 5).unwrap();
+        b.review(child, verdict("approve"), &checker, &rule, 6)
+            .unwrap();
+        let c = b
+            .update_with(1, done("Looks right"), &lead(), &crew(), &rule, 7)
+            .unwrap();
+        assert!(c.is(ChangeKind::Done) && c.is(ChangeKind::Reviewed));
+        let v = c.task.verdicts.last().unwrap();
+        assert_eq!(
+            (v.by.as_str(), v.stage.as_str(), v.round, v.verdict),
+            ("lead (lead)", "final", 1, VerdictKind::Approve)
+        );
+        assert_eq!(v.summary, "Looks right");
+        // The user accepts outright at any stage, and its open review task
+        // ends.
+        b.finish_with(2, report(&[]), Outcome::Done, &rule, &docs, 8)
+            .unwrap();
+        let child = b.open_review(2, &rule, 8)[0].task.id;
+        b.claim(child, &checker, &crew(), 8).unwrap();
+        let c = b
+            .update_with(2, done("Good enough"), &user(), &crew(), &rule, 9)
+            .unwrap();
+        assert!(c.is(ChangeKind::Done) && !c.is(ChangeKind::Reviewed));
+        let settled = b.settle(10);
+        let cancelled = settled.iter().find(|c| c.task.id == child).unwrap();
+        assert!(cancelled.is(ChangeKind::Cancelled));
+        assert_eq!(cancelled.held_by.as_deref(), Some("s-checker"));
+        assert_eq!(cancelled.actor, Actor::System);
+        assert!(b.settle(11).is_empty());
+    }
+
+    #[test]
+    fn a_stage_that_would_be_the_workers_own_is_the_leads_and_classes_choose_stages() {
+        let reviewer = |rule: &ReviewRule, role: &str| {
+            finished(rule, role)
+                .get(1)
+                .unwrap()
+                .stage()
+                .unwrap()
+                .reviewer
+        };
+        // The checker's own work at the checker's stage: the lead's.
+        assert_eq!(
+            reviewer(&staged(&[("c", "checker")]), "checker"),
+            Reviewer::Lead
+        );
+        assert_eq!(
+            reviewer(&staged(&[("c", "checker")]), "docs"),
+            Reviewer::Role
+        );
+        // A kind with no other role that can run, a role that cannot run:
+        // the lead's too.
+        let mut alone = staged(&[("peer", "implementer")]);
+        assert_eq!(reviewer(&alone, "impl-a"), Reviewer::Kind);
+        alone.roles.retain(|r| r.id != "impl-b");
+        assert_eq!(reviewer(&alone, "impl-a"), Reviewer::Lead);
+        let mut gone = staged(&[("c", "checker")]);
+        gone.roles.retain(|r| r.id != "checker");
+        assert_eq!(reviewer(&gone, "docs"), Reviewer::Lead);
+        assert_eq!(reviewer(&staged(&[("l", "lead")]), "docs"), Reviewer::Lead);
+        assert_eq!(reviewer(&staged(&[("u", "user")]), "docs"), Reviewer::User);
+        // A stage reviews the classes it names.
+        let mut rule = staged(&[("ui", "checker"), ("final", "lead")]);
+        rule.stages[0].classes = vec!["implement".into()];
+        let mut b = Board::new("/p");
+        let ui = TaskDraft {
+            class: Some("implement".into()),
+            ..draft("Form", "impl-a")
+        };
+        let fix = TaskDraft {
+            class: Some("fix".into()),
+            ..draft("Crash", "impl-b")
+        };
+        b.create(ui, &lead(), &crew(), 1).unwrap();
+        b.create(fix, &lead(), &crew(), 1).unwrap();
+        for (id, role) in [(1, "impl-a"), (2, "impl-b")] {
+            let w = worker(&format!("s-{role}"), role);
+            b.claim(id, &w, &crew(), 2).unwrap();
+            b.finish_with(id, report(&[]), Outcome::Done, &rule, &w, 3)
+                .unwrap();
+        }
+        assert_eq!(b.get(1).unwrap().stage().unwrap().stage, "ui");
+        assert_eq!(b.get(2).unwrap().stage().unwrap().stage, "final");
+        // A task no stage takes waits for the lead's review as without
+        // stages (`integration.review`), or is done.
+        rule.stages.truncate(1);
+        let docs = worker("s-docs", "docs");
+        for (id, reviews, to) in [(3, true, TaskStatus::Review), (4, false, TaskStatus::Done)] {
+            rule.reviews = reviews;
+            let d = TaskDraft {
+                class: Some("fix".into()),
+                ..draft("Typos", "docs")
+            };
+            b.create(d, &lead(), &crew(), 4).unwrap();
+            b.claim(id, &docs, &crew(), 4).unwrap();
+            let c = b
+                .finish_with(id, report(&[]), Outcome::Done, &rule, &docs, 5)
+                .unwrap();
+            assert_eq!((c.task.status, c.task.stage()), (to, None));
+        }
+        // The lead's own task goes through none.
+        b.create(draft("Plan", "lead"), &lead(), &crew(), 6)
+            .unwrap();
+        let c = b
+            .finish_with(5, report(&[]), Outcome::Done, &rule, &lead(), 7)
+            .unwrap();
+        assert_eq!(c.task.status, TaskStatus::Done);
+    }
+
+    #[test]
+    fn a_verdict_is_checked_before_anything_changes() {
+        let rule = staged(&[("final", "lead")]);
+        let mut b = finished(&rule, "impl-a");
+        let before = serde_json::to_value(&b).unwrap();
+        let many: Vec<FindingDraft> = (0..31)
+            .map(|i| finding("minor", &format!("n{i}")))
+            .collect();
+        let bad: Vec<(VerdictDraft, &str)> = vec![
+            (verdict("maybe"), "not a verdict"),
+            (
+                VerdictDraft {
+                    spec: Some("half".into()),
+                    ..verdict("approve")
+                },
+                "not a spec verdict",
+            ),
+            (changes("bad", "x"), "not a finding's severity"),
+            (changes("critical", "  "), "Say what is wrong"),
+            (
+                VerdictDraft {
+                    findings: vec![FindingDraft {
+                        line: Some(0),
+                        ..finding("critical", "x")
+                    }],
+                    ..verdict("changes")
+                },
+                "counts from 1",
+            ),
+            (
+                VerdictDraft {
+                    findings: many,
+                    ..verdict("approve")
+                },
+                "At most 30 findings",
+            ),
+            (
+                VerdictDraft {
+                    cannot_verify: vec!["x".into(); 11],
+                    ..verdict("approve")
+                },
+                "at most 10 items",
+            ),
+            (changes("minor", "A nit"), "Changes needs"),
+            (
+                VerdictDraft {
+                    findings: vec![finding("critical", "Unsafe")],
+                    ..verdict("approve")
+                },
+                "must be fixed",
+            ),
+            (
+                VerdictDraft {
+                    spec: Some("missing".into()),
+                    ..verdict("approve")
+                },
+                "Approve says",
+            ),
+        ];
+        for (d, says) in bad {
+            let e = b.review(1, d, &lead(), &rule, 4).unwrap_err();
+            assert_eq!(e.code(), "invalid_arguments");
+            assert!(e.to_string().contains(says), "{says}: {e}");
+        }
+        assert_eq!(
+            serde_json::to_value(&b).unwrap(),
+            before,
+            "a refused verdict changes nothing"
+        );
+        // A file on one line; a line only with a file; an unmet spec alone
+        // sends the work back.
+        let d = VerdictDraft {
+            spec: Some("missing".into()),
+            findings: vec![
+                FindingDraft {
+                    file: Some("src/a\nb.rs".into()),
+                    ..finding("minor", "Odd name")
+                },
+                FindingDraft {
+                    file: None,
+                    line: Some(3),
+                    ..finding("minor", "No test")
+                },
+            ],
+            cannot_verify: vec!["Windows paths".into()],
+            ..verdict("changes")
+        };
+        let out = b.review(1, d, &lead(), &rule, 5).unwrap();
+        let v = out[0].task.verdicts.last().unwrap();
+        assert_eq!((v.verdict, v.spec), (VerdictKind::Changes, Spec::Missing));
+        assert_eq!(v.findings[0].file.as_deref(), Some("src/a b.rs"));
+        assert_eq!(
+            (v.findings[1].file.as_deref(), v.findings[1].line),
+            (None, None)
+        );
+        assert_eq!(v.cannot_verify, vec!["Windows paths".to_string()]);
+        assert_eq!(v.weight(), (0, 0));
+        // Minor findings go with an approval.
+        let a = worker("s-impl-a", "impl-a");
+        b.claim(1, &a, &crew(), 6).unwrap();
+        b.finish_with(1, report(&[]), Outcome::Done, &rule, &a, 7)
+            .unwrap();
+        let d = VerdictDraft {
+            findings: vec![finding("minor", "A nit")],
+            ..verdict("approve")
+        };
+        assert!(b.review(1, d, &lead(), &rule, 8).unwrap()[0].is(ChangeKind::Done));
+    }
+
+    #[test]
+    fn the_user_reviews_at_their_stage_and_a_team_without_stages_takes_verdicts_too() {
+        let rule = staged(&[("peer", "implementer"), ("you", "user")]);
+        let mut b = finished(&rule, "impl-a");
+        let bee = worker("s-impl-b", "impl-b");
+        let child = b.open_review(1, &rule, 4)[0].task.id;
+        b.claim(child, &bee, &crew(), 4).unwrap();
+        b.review(child, verdict("approve"), &bee, &rule, 5).unwrap();
+        let st = b.get(1).unwrap().stage().unwrap().clone();
+        assert_eq!((st.stage.as_str(), st.reviewer), ("you", Reviewer::User));
+        assert!(b.open_review(1, &rule, 5).is_empty());
+        let e = b
+            .review(1, verdict("approve"), &lead(), &rule, 6)
+            .unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("waits for your user's review at stage you"),
+            "{e}"
+        );
+        let out = b.review(1, verdict("approve"), &user(), &rule, 6).unwrap();
+        assert!(out[0].is(ChangeKind::Done));
+        assert_eq!(out[0].task.verdicts.last().unwrap().by, "user (desktop)");
+
+        // Without stages the lead or the user may give a verdict as well as
+        // accept it.
+        let plain = ReviewRule {
+            roles: crew(),
+            lead: Some("lead".into()),
+            ..ReviewRule::plain(true)
+        };
+        let mut b = finished(&plain, "impl-a");
+        let a = worker("s-impl-a", "impl-a");
+        assert_eq!(
+            (b.get(1).unwrap().status, b.get(1).unwrap().stage()),
+            (TaskStatus::Review, None)
+        );
+        assert!(b.open_review(1, &plain, 4).is_empty());
+        let e = b.review(1, verdict("approve"), &a, &plain, 4).unwrap_err();
+        assert!(e.to_string().contains("waits for the lead's review"), "{e}");
+        let out = b
+            .review(1, changes("important", "No test"), &lead(), &plain, 5)
+            .unwrap();
+        assert!(out[0].is(ChangeKind::Reviewed) && out[0].is(ChangeKind::Reopened));
+        let w = &out[0].task;
+        assert_eq!((w.status, w.review.as_ref()), (TaskStatus::Todo, None));
+        let v = serde_json::to_value(w.verdicts.last().unwrap()).unwrap();
+        assert!(v.get("stage").is_none() && v.get("round").is_none(), "{v}");
+        // Its role goes on meanwhile: without stages nothing holds it.
+        b.claim(1, &a, &crew(), 6).unwrap();
+        b.finish_with(1, report(&[]), Outcome::Done, &plain, &a, 7)
+            .unwrap();
+        b.create(draft("Next", "impl-a"), &lead(), &crew(), 7)
+            .unwrap();
+        b.claim(2, &a, &crew(), 8).unwrap();
+        let out = b.review(1, verdict("approve"), &user(), &plain, 9).unwrap();
+        assert!(out[0].is(ChangeKind::Reviewed) && out[0].is(ChangeKind::Done));
+    }
+
+    #[test]
+    fn a_review_task_follows_its_task_and_one_cancelled_comes_back() {
+        let rule = staged(&[("check", "checker")]);
+        let mut b = finished(&rule, "impl-a");
+        let checker = worker("s-checker", "checker");
+        let child = b.open_review(1, &rule, 4)[0].task.id;
+        b.claim(child, &checker, &crew(), 4).unwrap();
+        // Who reviews it and for what are Mother Claude's.
+        for p in [
+            TaskPatch {
+                role: Some("docs".into()),
+                ..Default::default()
+            },
+            TaskPatch {
+                kind: Some("implementer".into()),
+                ..Default::default()
+            },
+            TaskPatch {
+                class: Some("fix".into()),
+                ..Default::default()
+            },
+            TaskPatch {
+                goal_id: Some(1),
+                ..Default::default()
+            },
+            TaskPatch {
+                depends_on: Some(vec![1]),
+                ..Default::default()
+            },
+        ] {
+            let e = b
+                .update_with(child, p, &lead(), &crew(), &rule, 5)
+                .unwrap_err();
+            assert_eq!(e.code(), "denied");
+        }
+        for s in [TaskStatus::Done, TaskStatus::Failed] {
+            let e = b
+                .update_with(child, status(s), &user(), &crew(), &rule, 5)
+                .unwrap_err();
+            assert_eq!(e.code(), "conflict");
+            assert!(e.to_string().contains("ends with its verdict"), "{e}");
+        }
+        // Cancelled, its stage gets a new one.
+        let c = b
+            .update_with(
+                child,
+                status(TaskStatus::Cancelled),
+                &user(),
+                &crew(),
+                &rule,
+                6,
+            )
+            .unwrap();
+        assert_eq!(c.held_by.as_deref(), Some("s-checker"));
+        let settled = b.settle(7);
+        assert!(settled.iter().any(|c| c.task.id == 1 && c.kinds.is_empty()));
+        assert_eq!(b.get(1).unwrap().stage().unwrap().child, None);
+        let again = b.open_review(1, &rule, 8)[0].task.id;
+        assert_ne!(again, child);
+        // The work sent back meanwhile: its review task is cancelled.
+        b.claim(again, &checker, &crew(), 8).unwrap();
+        let c = b
+            .update_with(1, status(TaskStatus::Todo), &lead(), &crew(), &rule, 9)
+            .unwrap();
+        assert!(c.is(ChangeKind::Reopened));
+        let settled = b.settle(10);
+        let gone = settled.iter().find(|c| c.task.id == again).unwrap();
+        assert!(gone.is(ChangeKind::Cancelled));
+        assert_eq!(gone.held_by.as_deref(), Some("s-checker"));
+        assert!(logged(
+            &gone.task,
+            "status",
+            "claimed → cancelled (task 1 no longer waits for this review)"
+        ));
+    }
+
+    #[test]
+    fn a_task_reopened_after_its_review_goes_through_every_stage_again() {
+        let rule = staged(&[("check", "checker"), ("final", "lead")]);
+        let mut b = finished(&rule, "impl-a");
+        let (a, checker) = (worker("s-impl-a", "impl-a"), worker("s-checker", "checker"));
+        let child = b.open_review(1, &rule, 4)[0].task.id;
+        b.claim(child, &checker, &crew(), 4).unwrap();
+        b.review(child, verdict("approve"), &checker, &rule, 5)
+            .unwrap();
+        // Sent back at the lead's stage, done again it comes back there.
+        b.review(1, changes("important", "Needs a test"), &lead(), &rule, 6)
+            .unwrap();
+        b.claim(1, &a, &crew(), 7).unwrap();
+        b.finish_with(1, report(&[]), Outcome::Done, &rule, &a, 8)
+            .unwrap();
+        let st = b.get(1).unwrap().stage().unwrap().clone();
+        assert_eq!((st.stage.as_str(), st.round), ("final", 2));
+        b.review(1, verdict("approve"), &lead(), &rule, 9).unwrap();
+        // Opened again once done: from the first stage, a round on.
+        b.update_with(1, status(TaskStatus::Todo), &lead(), &crew(), &rule, 10)
+            .unwrap();
+        b.claim(1, &a, &crew(), 11).unwrap();
+        b.finish_with(1, report(&[]), Outcome::Done, &rule, &a, 12)
+            .unwrap();
+        let st = b.get(1).unwrap().stage().unwrap().clone();
+        assert_eq!((st.stage.as_str(), st.round), ("check", 3));
+    }
+
+    #[test]
+    fn a_ruling_goes_with_a_verdict_of_the_lead_or_the_user() {
+        let rule = staged(&[("check", "checker"), ("final", "lead")]);
+        let mut b = finished(&rule, "impl-a");
+        let checker = worker("s-checker", "checker");
+        let child = b.open_review(1, &rule, 4)[0].task.id;
+        b.claim(child, &checker, &crew(), 4).unwrap();
+        let ruled = VerdictDraft {
+            ruling: Some(ruling("Keep the old parser")),
+            ..verdict("approve")
+        };
+        let e = b
+            .review(child, ruled.clone(), &checker, &rule, 5)
+            .unwrap_err();
+        assert_eq!(e.code(), "denied");
+        assert!(e.to_string().contains("records a ruling"), "{e}");
+        b.review(child, verdict("approve"), &checker, &rule, 5)
+            .unwrap();
+        let out = b.review(1, ruled, &lead(), &rule, 6).unwrap();
+        assert!(out[0].is(ChangeKind::Ruled) && out[0].is(ChangeKind::Done));
+        let d = b.decisions_for(None, Some(1));
+        assert_eq!(d.len(), 1);
+        assert_eq!(
+            (d[0].decided.as_str(), d[0].by.as_str()),
+            ("Keep the old parser", "lead (lead)")
+        );
+    }
+
+    #[test]
+    fn a_task_without_review_stages_is_written_as_before() {
+        let mut b = Board::new("/p");
+        b.create(draft("Login form", "frontend"), &lead(), &roles(), 1)
+            .unwrap();
+        let w = worker("w1", "frontend");
+        b.claim(1, &w, &roles(), 2).unwrap();
+        b.finish(1, report(&[]), Outcome::Done, true, &w, 3)
+            .unwrap();
+        let json = serde_json::to_value(b.get(1).unwrap()).unwrap();
+        for key in ["review", "reviewOf", "verdicts"] {
+            assert!(json.get(key).is_none(), "{key}: {json}");
+        }
+        let row = serde_json::to_value(b.get(1).unwrap().row()).unwrap();
+        assert!(
+            row.get("reviewOf").is_none() && row.get("stage").is_none(),
+            "{row}"
+        );
+        // What a newer version writes is read with care: an unknown
+        // reviewer asks, an unknown verdict sends back, an unknown spec or
+        // severity weighs more; unknown fields are kept.
+        let t: Task = serde_json::from_value(serde_json::json!({
+            "id": 9, "title": "x", "status": "review",
+            "review": { "stage": "s", "reviewer": "robot", "round": 2, "future": 1 },
+            "verdicts": [{ "verdict": "maybe", "spec": "partly",
+                           "findings": [{ "severity": "blocker", "text": "t" }] }],
+        }))
+        .unwrap();
+        let st = t.stage().unwrap();
+        assert_eq!((st.reviewer, st.round), (Reviewer::User, 2));
+        assert_eq!(st.extra.get("future"), Some(&serde_json::json!(1)));
+        let v = &t.verdicts[0];
+        assert_eq!(
+            (v.verdict, v.spec, v.findings[0].severity),
+            (VerdictKind::Changes, Spec::Missing, Severity::Important)
+        );
     }
 
     #[test]

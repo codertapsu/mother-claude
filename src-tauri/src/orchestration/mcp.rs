@@ -25,7 +25,7 @@ use serde_json::{json, Value};
 use super::board::{
     tasks_named, Actor, BoardError, Evidence, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus,
     Outcome, RemoteWork, Ruling, Task, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait,
-    WaitKind, MAX_CONCERNS, MAX_EVIDENCE, NEEDS,
+    WaitKind, MAX_CANNOT_VERIFY, MAX_CONCERNS, MAX_EVIDENCE, MAX_FINDINGS, NEEDS,
 };
 use super::teams::{Binding, Team};
 use super::templates::{RoleDef, TASK_CLASSES};
@@ -458,6 +458,7 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     }
     let who = actor(&m);
     let roles = m.team.roster();
+    let rule = m.team.review_rule();
     // A task done, ended or opened again may let others start, or stop them.
     let (change, settled) = state
         .teams
@@ -477,7 +478,7 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
                         .into(),
                 ));
             }
-            board.update(id, patch, &who, &roles, now_ms())
+            board.update_with(id, patch, &who, &roles, &rule, now_ms())
         })
         .map_err(board_error)?;
     audit(state, &m, "update", id);
@@ -516,7 +517,7 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         a
     })?;
     let who = actor(&m);
-    let review = m.team.template.reviews();
+    let rule = m.team.review_rule();
     // Where its work ended: the checkout here of the role it is for (a
     // role elsewhere brought its commit back: `set_remote`). The holder of
     // a task in its own worktree commits its work first: its review reads
@@ -565,7 +566,7 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         .teams
         .boards
         .mutate_settled(&m.team.project, |board| {
-            let mut c = board.finish(id, report, a.outcome, review, &who, now_ms())?;
+            let mut c = board.finish_with(id, report, a.outcome, &rule, &who, now_ms())?;
             if let Some(super::work::End::Read { state: s, own }) = &end {
                 if let Some(t) = board.end_work(id, s.head.clone(), s.is_dirty(), !own) {
                     c.task = t;
@@ -583,11 +584,18 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     let task = change.task.clone();
     super::delegation::on_change(state, &m.team.id, change).await;
     super::delegation::on_changes(state, &m.team.id, settled).await;
-    let next = if task.status == TaskStatus::Review {
-        "It waits for the lead's review. Wait for Mother Claude's next message; do not start \
-         other work on your own."
-    } else {
-        "Wait for Mother Claude's next message."
+    let next = match (task.status, task.stage()) {
+        (TaskStatus::Review, Some(st)) => format!(
+            "It goes to review: stage {}, by {}; sent back, it comes back to you with the \
+             findings. Wait for Mother Claude's next message; do not start other work on your \
+             own.",
+            st.stage,
+            st.who()
+        ),
+        (TaskStatus::Review, None) => "It waits for the lead's review. Wait for Mother Claude's \
+             next message; do not start other work on your own."
+            .to_string(),
+        _ => "Wait for Mother Claude's next message.".to_string(),
     };
     let mut out = json!({ "task": task, "next": next });
     if let Some(w) = &task.remote {
@@ -643,11 +651,29 @@ async fn task_diff(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         files: Vec<String>,
         #[serde(default)]
         max: Option<usize>,
+        #[serde(default)]
+        from: Option<String>,
     }
     let a: Args = parse(args.clone())?;
+    let since_review = match a.from.as_deref() {
+        None | Some("base") => false,
+        Some("lastReview") => true,
+        Some(other) => {
+            return Err(ToolError::invalid(format!(
+                "{other:?} is not where a diff starts: base (where the task's work started) or \
+                 lastReview (where its work was at its last verdict)."
+            )))
+        }
+    };
+    if since_review && a.goal.is_some() {
+        return Err(ToolError::invalid(
+            "lastReview is a task's: a goal's diff starts where its plan was approved.",
+        ));
+    }
     let asked = super::work::Asked {
         files: a.files,
         max: a.max,
+        since_review,
     };
     let out = match (&a.id, &a.goal) {
         (Some(_), None) => super::work::task_diff(state, &m.team, task_id(&args)?, &asked).await,
@@ -663,6 +689,62 @@ async fn task_diff(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     }
     .map_err(|e| ToolError::new(e.tool_code(), e.to_string()))?;
     Ok(ToolOutput::json(out))
+}
+
+/// A verdict on a finished task's work at its review stage (docs/TEAMS.md
+/// "Review stages"): the board decides who may give it (`Board::review`).
+async fn task_review(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
+    let id = task_id(&args)?;
+    let draft: super::board::VerdictDraft = parse({
+        let mut a = args.clone();
+        if let Some(o) = a.as_object_mut() {
+            o.remove("id");
+        }
+        a
+    })?;
+    let who = actor(&m);
+    let rule = m.team.review_rule();
+    let (changes, settled) = state
+        .teams
+        .boards
+        .mutate_settled(&m.team.project, |board| {
+            board.review(id, draft, &who, &rule, now_ms())
+        })
+        .map_err(board_error)?;
+    let task = changes
+        .last()
+        .map(|c| c.task.clone())
+        .ok_or_else(|| board_error(BoardError::NotFound(id)))?;
+    audit(state, &m, "review", task.id);
+    super::delegation::on_changes(state, &m.team.id, changes).await;
+    super::delegation::on_changes(state, &m.team.id, settled).await;
+    let next = match (task.status, task.stage()) {
+        (TaskStatus::Done, _) => format!("Task {} is done.", task.id),
+        (TaskStatus::Todo, _) if task.review.is_some() => format!(
+            "Task {} goes back to its role with your findings; its review resumes at this stage \
+             when it is done again.",
+            task.id
+        ),
+        (TaskStatus::Todo, _) => {
+            format!("Task {} goes back to its role with your findings.", task.id)
+        }
+        (_, Some(st)) => format!(
+            "Task {} goes on to stage {}, by {}.",
+            task.id,
+            st.stage,
+            st.who()
+        ),
+        _ => String::new(),
+    };
+    let next = match m.binding.lead {
+        true => next,
+        false => format!("{next} Wait for Mother Claude's next message."),
+    };
+    Ok(ToolOutput::json(json!({
+        "task": task,
+        "verdict": task.verdicts.last(),
+        "next": next.trim(),
+    })))
 }
 
 async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOutput, ToolError> {
@@ -1116,6 +1198,7 @@ async fn dispatch(
         "task_update" => task_update(state, m, args).await,
         "task_done" => task_done(state, m, args).await,
         "task_diff" => task_diff(state, m, args).await,
+        "task_review" => task_review(state, m, args).await,
         "team_roles" => team_roles(state, m, args).await,
         "team_status" => team_status(state, m, args).await,
         "team_goal" => team_goal(state, m, args).await,
@@ -1446,11 +1529,62 @@ pub fn definitions() -> Vec<ToolDef> {
                     "id": id_property(),
                     "goal": { "type": ["integer", "string"], "description": "A goal's number instead of a task's (team_status lists them)." },
                     "files": { "type": "array", "items": { "type": "string" }, "maxItems": code::MAX_ASKED, "description": "Only these files' patches." },
-                    "max": { "type": "integer", "minimum": 0, "maximum": code::MAX_BUDGET, "description": "The patches' byte budget." }
+                    "max": { "type": "integer", "minimum": 0, "maximum": code::MAX_BUDGET, "description": "The patches' byte budget." },
+                    "from": { "type": "string", "enum": ["base", "lastReview"], "description": "Where a task's diff starts: base (where its work started, the default) or lastReview (where its work was at its last verdict: what changed since)." }
                 },
                 "additionalProperties": false
             }),
             annotations: read_only(),
+        },
+        ToolDef {
+            name: "task_review".into(),
+            title: Some("Give a review's verdict".into()),
+            description: "Give your verdict on a finished task's work at the review stage it \
+                waits at: as the holder of its review task (Mother Claude hands you one: id is \
+                the task under review, or your review task), as the lead at the lead's stage, \
+                or as the lead of a team that reviews without stages. Read its packet \
+                (task_get) and what its work changed (task_diff) first, and do not take its \
+                report on trust. verdict approve: it does what its packet asks and is right — \
+                it goes on to its next stage, or it is done. changes: it goes back to its role \
+                with your findings, and its review resumes at this stage once it is done \
+                again; changes needs a critical or important finding, or spec missing or \
+                extra. Approve with a critical finding, or with spec missing or extra, is \
+                refused. spec: does it do what its packet asks — ok, missing (something asked \
+                is not done) or extra (it does more than asked). Each finding: severity \
+                (critical: wrong or unsafe, must be fixed; important: to fix before it is \
+                accepted; minor: worth knowing), the file and line when there is one, and what \
+                is wrong. cannotVerify: what you could not check, and why. A role never reviews \
+                its own work."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": ["integer", "string"], "description": "The task under review (or the review task you hold)." },
+                    "verdict": { "type": "string", "enum": ["approve", "changes"] },
+                    "spec": { "type": "string", "enum": ["ok", "missing", "extra"], "description": "Does it do what its packet asks (ok when left out)." },
+                    "summary": { "type": "string", "description": "Your verdict in a few sentences." },
+                    "findings": {
+                        "type": "array",
+                        "maxItems": MAX_FINDINGS,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "severity": { "type": "string", "enum": ["critical", "important", "minor"] },
+                                "file": { "type": "string", "description": "The file, relative to its role's folder." },
+                                "line": { "type": "integer", "minimum": 1 },
+                                "text": { "type": "string", "description": "What is wrong, and what would fix it." }
+                            },
+                            "required": ["severity", "text"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "cannotVerify": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_CANNOT_VERIFY, "description": "What you could not check, and why." },
+                    "ruling": ruling_property()
+                },
+                "required": ["id", "verdict"],
+                "additionalProperties": false
+            }),
+            annotations: writes(),
         },
         ToolDef {
             name: "team_roles".into(),
@@ -1594,6 +1728,7 @@ pub fn register(r: &mut Registry) {
             "task_update" => "task_update",
             "task_done" => "task_done",
             "task_diff" => "task_diff",
+            "task_review" => "task_review",
             "team_roles" => "team_roles",
             "team_status" => "team_status",
             "team_goal" => "team_goal",
@@ -1627,6 +1762,7 @@ mod tests {
                 "task_update",
                 "task_done",
                 "task_diff",
+                "task_review",
                 "team_roles",
                 "team_status",
                 "team_goal",
@@ -1642,7 +1778,7 @@ mod tests {
         }
         let mut r = Registry::default();
         register(&mut r);
-        assert_eq!(r.len(), 13);
+        assert_eq!(r.len(), 14);
     }
 
     #[test]

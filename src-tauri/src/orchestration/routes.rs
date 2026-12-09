@@ -92,6 +92,10 @@ pub fn router() -> axum::Router<AppState> {
         )
         .route("/teams/{id}/tasks/{task}/diff", get(task_diff))
         .route(
+            "/teams/{id}/tasks/{task}/review",
+            post(review_task).layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
+        )
+        .route(
             "/teams/{id}/goals",
             get(list_goals)
                 .post(create_goal)
@@ -1375,7 +1379,8 @@ pub async fn get_task(
 }
 
 /// What a diff route is asked: `file` (repeated) for those files'
-/// patches, `max` for their byte budget.
+/// patches, `max` for their byte budget, `from=lastReview` (a task's) for
+/// what changed since its last verdict.
 fn diff_asked(query: Option<String>) -> ApiResult<super::work::Asked> {
     let mut asked = super::work::Asked::default();
     for (k, v) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
@@ -1386,14 +1391,26 @@ fn diff_asked(query: Option<String>) -> ApiResult<super::work::Asked> {
                     ApiError::unprocessable("invalid_diff", "max is a number of bytes.")
                 })?)
             }
+            "from" => {
+                asked.since_review = match v.as_ref() {
+                    "base" => false,
+                    "lastReview" => true,
+                    _ => {
+                        return Err(ApiError::unprocessable(
+                            "invalid_diff",
+                            "from is base or lastReview.",
+                        ))
+                    }
+                }
+            }
             _ => {}
         }
     }
     Ok(asked)
 }
 
-/// `GET /api/teams/{id}/tasks/{task}/diff?file=&max=` → what the task's
-/// work changed (`work::task_diff`).
+/// `GET /api/teams/{id}/tasks/{task}/diff?file=&max=&from=` → what the
+/// task's work changed (`work::task_diff`).
 pub async fn task_diff(
     Authed(_ctx): Authed,
     State(state): State<AppState>,
@@ -1418,6 +1435,12 @@ pub async fn goal_diff(
 ) -> ApiResult<Json<Value>> {
     let team = team_of(&state, &id)?;
     let asked = diff_asked(query)?;
+    if asked.since_review {
+        return Err(ApiError::unprocessable(
+            "invalid_diff",
+            "from=lastReview is a task's: a goal's diff starts where its plan was approved.",
+        ));
+    }
     super::work::goal_diff(&state, &team, goal, &asked)
         .await
         .map(Json)
@@ -1476,12 +1499,13 @@ pub async fn patch_task(
     }
     let actor = Actor::User(who(&state, &ctx));
     let roles = team.roster();
+    let rule = team.review_rule();
     // A task done, ended or opened again may let others start, or stop them.
     let (change, settled) = state
         .teams
         .boards
         .mutate_settled(&team.project, |b| {
-            b.update(task, patch, &actor, &roles, now_ms())
+            b.update_with(task, patch, &actor, &roles, &rule, now_ms())
         })
         .map_err(board_error)?;
     let out = change.task.clone();
@@ -1499,6 +1523,50 @@ pub async fn patch_task(
     if !change.kinds.is_empty() {
         super::delegation::on_change(&state, &id, change).await;
     }
+    super::delegation::on_changes(&state, &id, settled).await;
+    Ok(Json(out))
+}
+
+/// `POST /api/teams/{id}/tasks/{task}/review` (a verdict: `verdict`,
+/// `spec`, `summary`, `findings`, `cannotVerify`, `ruling`) → the task: the
+/// user's verdict at a stage that is theirs or the lead's, or on a task the
+/// lead reviews without stages (`Board::review`).
+pub async fn review_task(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, task)): Path<(String, u64)>,
+    Body(draft): Body<super::board::VerdictDraft>,
+) -> ApiResult<Json<super::board::Task>> {
+    let team = team_of(&state, &id)?;
+    let actor = Actor::User(who(&state, &ctx));
+    let rule = team.review_rule();
+    let (changes, settled) = state
+        .teams
+        .boards
+        .mutate_settled(&team.project, |b| {
+            b.review(task, draft, &actor, &rule, now_ms())
+        })
+        .map_err(board_error)?;
+    let out = changes
+        .last()
+        .map(|c| c.task.clone())
+        .ok_or_else(|| board_error(BoardError::NotFound(task)))?;
+    let verdict = out.verdicts.last().map(|v| v.verdict);
+    audit(
+        &state,
+        &ctx,
+        "team.task.review",
+        json!({ "team": id, "task": out.id, "verdict": verdict }),
+    );
+    note_device_action(
+        &state,
+        &ctx,
+        &format!(
+            "gave a verdict on task {} of the team on {}",
+            out.id, team.label
+        ),
+    );
+    super::delegation::on_changes(&state, &id, changes).await;
     super::delegation::on_changes(&state, &id, settled).await;
     Ok(Json(out))
 }
