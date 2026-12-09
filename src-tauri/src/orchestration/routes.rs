@@ -112,6 +112,7 @@ pub fn router() -> axum::Router<AppState> {
                 .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
         )
         .route("/teams/{id}/goals/{goal}/send-back", post(send_back_goal))
+        .route("/teams/{id}/goals/{goal}/review", post(review_goal))
         .route("/teams/{id}/goals/{goal}/diff", get(goal_diff))
         .route("/teams/{id}/decisions", get(list_decisions))
         .route(
@@ -962,7 +963,7 @@ pub async fn start_team(
                 status: None,
             };
             let actor = Actor::User(starter.clone());
-            let rule = super::board::PlanRule::default();
+            let rule = super::board::GoalRule::default();
             let made = state.teams.boards.mutate(&project, |board| {
                 board.create_goal(draft, &actor, &rule, now_ms())
             });
@@ -1750,7 +1751,8 @@ pub async fn patch_task(
 /// `POST /api/teams/{id}/tasks/{task}/review` (a verdict: `verdict`,
 /// `spec`, `summary`, `findings`, `cannotVerify`, `ruling`) → the task: the
 /// user's verdict at a stage that is theirs or the lead's, or on a task the
-/// lead reviews without stages (`Board::review`).
+/// lead reviews without stages (`Board::review`). A goal's final review
+/// task takes it as its goal's (`POST …/goals/{goal}/review`).
 pub async fn review_task(
     Authed(ctx): Authed,
     State(state): State<AppState>,
@@ -1758,6 +1760,19 @@ pub async fn review_task(
     Body(draft): Body<super::board::VerdictDraft>,
 ) -> ApiResult<Json<super::board::Task>> {
     let team = team_of(&state, &id)?;
+    if let Some(g) = state
+        .teams
+        .boards
+        .read(&team.project, |b| b.reviewed_goal(task))
+    {
+        goal_verdict(&state, &ctx, &team, g, draft).await?;
+        return state
+            .teams
+            .boards
+            .read(&team.project, |b| b.get(task).cloned())
+            .map(Json)
+            .ok_or_else(|| board_error(BoardError::NotFound(task)));
+    }
     let actor = Actor::User(who(&state, &ctx));
     let rule = team.review_rule();
     let (changes, settled) = state
@@ -1789,6 +1804,65 @@ pub async fn review_task(
     super::delegation::on_changes(&state, &id, changes).await;
     super::delegation::on_changes(&state, &id, settled).await;
     Ok(Json(out))
+}
+
+/// `POST /api/teams/{id}/goals/{goal}/review` (a verdict, as on a task) →
+/// the goal: the user's verdict on the goal's whole change at any stage of
+/// its final review (`Board::review_goal`; docs/TEAMS.md "Finishing a
+/// goal").
+pub async fn review_goal(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, goal)): Path<(String, u64)>,
+    Body(draft): Body<super::board::VerdictDraft>,
+) -> ApiResult<Json<Goal>> {
+    let team = team_of(&state, &id)?;
+    goal_verdict(&state, &ctx, &team, goal, draft)
+        .await
+        .map(Json)
+}
+
+/// The user's verdict in goal `g`'s final review: recorded, audited, and
+/// what it sets off.
+async fn goal_verdict(
+    state: &AppState,
+    ctx: &ClientContext,
+    team: &Team,
+    g: u64,
+    draft: super::board::VerdictDraft,
+) -> ApiResult<Goal> {
+    let actor = Actor::User(who(state, ctx));
+    let rule = team.review_rule();
+    let (change, settled) = state
+        .teams
+        .boards
+        .mutate_settled(&team.project, |b| {
+            b.review_goal(g, draft, &actor, &rule, now_ms())
+        })
+        .map_err(goal_error)?;
+    let out = change.goal.clone();
+    let verdict = out
+        .review
+        .as_ref()
+        .and_then(|r| r.verdicts.last())
+        .map(|v| v.verdict);
+    audit(
+        state,
+        ctx,
+        "team.goal.review",
+        json!({ "team": team.id, "goal": g, "verdict": verdict }),
+    );
+    note_device_action(
+        state,
+        ctx,
+        &format!(
+            "gave a verdict in the final review of goal {g} of the team on {}",
+            team.label
+        ),
+    );
+    super::delegation::on_goal_change(state, &team.id, change).await;
+    super::delegation::on_changes(state, &team.id, settled).await;
+    Ok(out)
 }
 
 // ─────────────────────────────── goals ───────────────────────────────
@@ -1837,8 +1911,7 @@ pub async fn create_goal(
         .map_err(|e| ApiError::unprocessable("invalid_goal", e.to_string()))?;
     let actor = Actor::User(who(&state, &ctx));
     // A goal the user sets active has its plan approved from the start.
-    let rule =
-        super::delegation::plan_rule(&state, &team, draft.status == Some(GoalStatus::Active)).await;
+    let rule = super::delegation::goal_rule(&state, &team, None, draft.status).await;
     let change = state
         .teams
         .boards
@@ -1863,9 +1936,11 @@ pub async fn create_goal(
 }
 
 /// `PATCH /api/teams/{id}/goals/{goal} {title?, brief?, status?, planRef?,
-/// report?}` → the goal: edit it, approve its plan (status active, from
-/// planning: its tasks start), close it (done, with a report) or cancel it
-/// (its open tasks with it).
+/// report?, pullRequest?, ruling?}` → the goal: edit it, approve its plan
+/// (status active, from planning: its tasks start), close it (done, with a
+/// report — the user may whatever its final review and finish step say;
+/// its finish is recorded as Mother Claude finds it) or cancel it (its open
+/// tasks with it).
 pub async fn patch_goal(
     Authed(ctx): Authed,
     State(state): State<AppState>,
@@ -1878,8 +1953,7 @@ pub async fn patch_goal(
     let patch: GoalPatch = serde_json::from_value(body)
         .map_err(|e| ApiError::unprocessable("invalid_goal", e.to_string()))?;
     let actor = Actor::User(who(&state, &ctx));
-    let rule =
-        super::delegation::plan_rule(&state, &team, patch.status == Some(GoalStatus::Active)).await;
+    let rule = super::delegation::goal_rule(&state, &team, Some(goal), patch.status).await;
     let (change, settled) = state
         .teams
         .boards
@@ -1891,11 +1965,14 @@ pub async fn patch_goal(
     let approved = change.is(GoalChangeKind::Status)
         && change.before == GoalStatus::Planning
         && out.status == GoalStatus::Active;
+    let closed = change.is(GoalChangeKind::Status) && out.status == GoalStatus::Done;
     audit(
         &state,
         &ctx,
         if approved {
             "team.goal.approve"
+        } else if closed {
+            "team.goal.done"
         } else {
             "team.goal.update"
         },

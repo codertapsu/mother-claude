@@ -260,8 +260,47 @@ pub struct Integration {
     /// ([`DEFAULT_GATE_MINUTES`] when absent).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_minutes: Option<u32>,
+    /// What the lead does with a goal's work once its final review
+    /// approved it (docs/TEAMS.md "Finishing a goal"): leave it on the
+    /// team's branch (absent), merge it into `target`, or push it and open
+    /// a pull request against `target`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finish: Option<FinishStep>,
+    /// The branch a goal's work is merged into, or its pull request is
+    /// opened against (`finish`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// What the lead does with a goal's work once its final review approved it
+/// (`integration.finish`, docs/TEAMS.md "Finishing a goal").
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FinishStep {
+    /// Merge the team's branch into `target` (`git merge`): Mother Claude
+    /// checks that the target holds the approved commit before the goal
+    /// closes.
+    Merge,
+    /// Push the team's branch and open a pull request against `target`:
+    /// kept as the lead gives it, which Mother Claude does not check.
+    Pr,
+    /// Leave it on the team's branch. (A step a newer version writes reads
+    /// as this: Mother Claude never asks for a step it does not know.)
+    #[default]
+    #[serde(other)]
+    Keep,
+}
+
+impl FinishStep {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Keep => "keep",
+            Self::Merge => "merge",
+            Self::Pr => "pr",
+        }
+    }
 }
 
 /// Who runs a team's gate (`integration.gateRunner`).
@@ -309,6 +348,12 @@ pub enum Approver {
     User,
 }
 
+impl Approver {
+    fn is_lead(&self) -> bool {
+        *self == Self::Lead
+    }
+}
+
 /// The steps of a team's work that wait for an approval (docs/TEAMS.md
 /// "Goals"), and who gives it.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -318,6 +363,10 @@ pub struct Approvals {
     /// approves its own by setting the goal active; with `user`, that asks
     /// the user.
     pub plan: Approver,
+    /// A goal's final review: with `user`, its last stage is the user's
+    /// (docs/TEAMS.md "Finishing a goal"), after the team's own.
+    #[serde(skip_serializing_if = "Approver::is_lead")]
+    pub finish: Approver,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -454,6 +503,38 @@ impl Template {
     /// lead does, by setting the goal active).
     pub fn plans_by_user(&self) -> bool {
         self.approvals.plan == Approver::User
+    }
+
+    /// The user gives a goal's final review its last verdict
+    /// (`approvals.finish`).
+    pub fn finish_by_user(&self) -> bool {
+        self.approvals.finish == Approver::User
+    }
+
+    /// What the lead does with a goal's work once its final review
+    /// approved it (`integration.finish`).
+    pub fn finish_step(&self) -> FinishStep {
+        self.integration.finish.unwrap_or_default()
+    }
+
+    /// The branch the lead integrates into (`integration.branch`), when it
+    /// names one.
+    pub fn team_branch(&self) -> Option<&str> {
+        self.integration
+            .branch
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+    }
+
+    /// The branch a goal's work is merged into or its pull request is
+    /// opened against (`integration.target`), when it names one.
+    pub fn finish_target(&self) -> Option<&str> {
+        self.integration
+            .target
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
     }
 
     /// Whether starting it needs the dangerous right: a role that runs
@@ -838,15 +919,14 @@ pub fn validate(t: &Template) -> Report {
             r.error("integration.mergeBy", format!("No role is called {m:?}."));
         }
     }
-    if let Some(b) = &t.integration.branch {
-        let ok = !b.trim().is_empty()
-            && b.len() <= 200
-            && !b.starts_with('-')
-            && !b.chars().any(|c| c.is_whitespace() || c.is_control());
-        if !ok {
-            r.error("integration.branch", "Not a branch name.");
-        }
+    if t.integration
+        .branch
+        .as_deref()
+        .is_some_and(|b| !is_branch_name(b))
+    {
+        r.error("integration.branch", "Not a branch name.");
     }
+    validate_finish(t, &mut r);
     if t.integration
         .gate
         .as_deref()
@@ -892,7 +972,60 @@ pub fn validate(t: &Template) -> Report {
     r
 }
 
-/// The problems of a template's review stages.
+/// Whether `b` may be written as a branch's name in a template: one word,
+/// never read as an option.
+fn is_branch_name(b: &str) -> bool {
+    !b.trim().is_empty()
+        && b.len() <= 200
+        && !b.starts_with('-')
+        && !b.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// What the lead does with a goal's work: a merge or a pull request needs
+/// the team's branch and another branch to take it.
+fn validate_finish(t: &Template, r: &mut Report) {
+    if t.integration
+        .target
+        .as_deref()
+        .is_some_and(|b| !is_branch_name(b))
+    {
+        r.error("integration.target", "Not a branch name.");
+        return;
+    }
+    let step = t.finish_step();
+    if step == FinishStep::Keep {
+        if t.finish_target().is_some() {
+            r.warn(
+                "integration.target",
+                "It is used only when a goal's work is merged or goes to a pull request \
+                 (finish).",
+            );
+        }
+        return;
+    }
+    if t.team_branch().is_none() {
+        r.error(
+            "integration.finish",
+            "Name the branch the team integrates into (branch): it is what a goal's work is \
+             merged from, or pushed.",
+        );
+    }
+    match t.finish_target() {
+        None => r.error(
+            "integration.target",
+            match step {
+                FinishStep::Merge => "Say which branch a goal's work is merged into (target).",
+                _ => "Say which branch a goal's pull request is opened against (target).",
+            },
+        ),
+        Some(target) if Some(target) == t.team_branch() => r.error(
+            "integration.target",
+            "The team's own branch cannot take its work: name another branch.",
+        ),
+        Some(_) => {}
+    }
+}
+
 /// Who runs the gate, and for how long.
 fn validate_gate(t: &Template, r: &mut Report) {
     let i = &t.integration;
@@ -939,6 +1072,7 @@ fn validate_gate(t: &Template, r: &mut Report) {
     }
 }
 
+/// The problems of a template's review stages.
 fn validate_stages(t: &Template, r: &mut Report) {
     let stages = t.stages();
     if stages.len() > MAX_STAGES {
@@ -1787,10 +1921,11 @@ mod tests {
         // A newer version's approver asks rather than goes ahead; what else
         // it says is kept.
         let mut newer = lead;
-        newer["approvals"] = json!({ "plan": "committee", "finish": "user" });
+        newer["approvals"] =
+            json!({ "plan": "committee", "finish": "committee", "deploy": "user" });
         let t = parse(&newer.to_string()).unwrap();
-        assert!(t.plans_by_user());
-        assert_eq!(t.approvals.extra["finish"], "user");
+        assert!(t.plans_by_user() && t.finish_by_user());
+        assert_eq!(t.approvals.extra["deploy"], "user");
     }
 
     #[test]
@@ -2418,6 +2553,70 @@ mod tests {
             "{:?}",
             r.warnings
         );
+    }
+
+    #[test]
+    fn a_goals_finish_step_needs_the_teams_branch_and_another_to_take_it() {
+        let t = parse(
+            &json!({
+                "id": "merging",
+                "name": "Merging",
+                "integration": {"branch": "team/login", "finish": "merge", "target": "main"},
+                "approvals": {"plan": "user", "finish": "user"},
+                "roles": [{"id": "lead", "title": "Lead", "lead": true}]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let r = validate(&t);
+        assert!(r.ok(), "{:?}", r.errors);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert_eq!(t.finish_step(), FinishStep::Merge);
+        assert_eq!(t.team_branch(), Some("team/login"));
+        assert_eq!(t.finish_target(), Some("main"));
+        assert!(t.finish_by_user() && t.plans_by_user());
+        let back = serde_json::to_value(&t).unwrap();
+        assert_eq!(back["integration"]["finish"], "merge");
+        assert_eq!(back["approvals"], json!({"plan": "user", "finish": "user"}));
+        // The lead's (the default) is left out, as before this.
+        let mut lead = t.clone();
+        lead.approvals.finish = Approver::Lead;
+        let v = serde_json::to_value(&lead).unwrap();
+        assert_eq!(v["approvals"], json!({"plan": "user"}));
+        // A step a newer version knows reads as keep; the built-ins keep.
+        let mut v = back.clone();
+        v["integration"]["finish"] = "squash".into();
+        let future: Template = serde_json::from_value(v).unwrap();
+        assert_eq!(future.finish_step(), FinishStep::Keep);
+        for b in builtins() {
+            assert_eq!(b.finish_step(), FinishStep::Keep, "{}", b.id);
+            assert!(!b.finish_by_user(), "{}", b.id);
+        }
+        let paths =
+            |r: &Report| -> Vec<String> { r.errors.iter().map(|i| i.path.clone()).collect() };
+        // A pull request too needs both branches, and two of them.
+        let mut pr = t.clone();
+        pr.integration.finish = Some(FinishStep::Pr);
+        pr.integration.target = None;
+        let r = validate(&pr);
+        assert_eq!(paths(&r), ["integration.target"]);
+        assert!(r.errors[0]
+            .message
+            .contains("pull request is opened against"));
+        pr.integration.target = Some("team/login".into());
+        assert_eq!(paths(&validate(&pr)), ["integration.target"]);
+        pr.integration.branch = None;
+        pr.integration.target = Some("main".into());
+        assert_eq!(paths(&validate(&pr)), ["integration.finish"]);
+        pr.integration.target = Some("-main".into());
+        assert_eq!(paths(&validate(&pr)), ["integration.target"]);
+        // Keeping the work needs neither: a target is then only a warning.
+        let mut keep = t.clone();
+        keep.integration.finish = None;
+        let r = validate(&keep);
+        assert!(r.ok(), "{:?}", r.errors);
+        assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+        assert_eq!(r.warnings[0].path, "integration.target");
     }
 
     #[test]

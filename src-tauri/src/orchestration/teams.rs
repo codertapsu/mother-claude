@@ -334,6 +334,7 @@ impl Team {
             lead: self.lead().map(|l| l.id.clone()),
             max_rounds: self.template.max_rounds(),
             gate: self.gate_rule(),
+            finish_by_user: self.template.finish_by_user(),
         }
     }
 

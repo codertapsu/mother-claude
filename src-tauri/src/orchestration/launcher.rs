@@ -75,6 +75,9 @@ pub fn packet(task: &Task, board: &Board) -> String {
     if let Some(work) = task.review_of.and_then(|id| board.get(id)) {
         return review_packet(task, work);
     }
+    if let Some(goal) = task.review_of_goal.and_then(|g| board.goal(g)) {
+        return final_review_packet(task, goal, board);
+    }
     let mut out = format!(
         "[Mother Claude · assignment] Task {}: {}\n",
         task.id, task.title
@@ -250,6 +253,86 @@ fn review_packet(task: &Task, work: &Task) -> String {
     out
 }
 
+/// The first message of a session started (or woken) for a goal's final
+/// review: the goal and its plan, the tasks that did its work, the
+/// verdicts given before, and how to answer (docs/TEAMS.md "Finishing a
+/// goal").
+fn final_review_packet(task: &Task, goal: &Goal, board: &Board) -> String {
+    let g = goal.id;
+    let mut out = format!(
+        "[Mother Claude · final review] Task {}: {}\n",
+        task.id, task.title
+    );
+    if !task.goal.is_empty() {
+        out.push_str(&format!("\n{}\n", task.goal));
+    }
+    let plan = goal
+        .plan_ref
+        .as_deref()
+        .map(|p| format!(" Its plan: {p}."))
+        .unwrap_or_default();
+    out.push_str(&format!("\nGoal {g}: {}.{plan}\n", goal.title));
+    let brief = excerpt(&goal.brief, PACKET_BRIEF_MAX);
+    if !brief.is_empty() {
+        out.push_str(&format!("«{brief}»\n"));
+    }
+    let work: Vec<&Task> = board
+        .tasks
+        .iter()
+        .filter(|t| t.goal_id == Some(g) && !t.is_review())
+        .collect();
+    if !work.is_empty() {
+        out.push_str("\nIts tasks:\n");
+        for t in work.iter().take(PACKET_GOAL_TASKS) {
+            let who = t.for_whom().unwrap_or_else(|| "no role".into());
+            out.push_str(&format!(
+                "- Task {}, {} ({who}, {})",
+                t.id,
+                t.title,
+                t.status.as_str()
+            ));
+            if let Some(r) = &t.result {
+                let summary = excerpt(&r.summary, PACKET_RESULT_MAX);
+                if !summary.is_empty() {
+                    out.push_str(&format!(": «{summary}»"));
+                }
+            }
+            out.push('\n');
+        }
+        if work.len() > PACKET_GOAL_TASKS {
+            out.push_str(&format!(
+                "… and {} more (task_list {{\"goal\": {g}}}).\n",
+                work.len() - PACKET_GOAL_TASKS
+            ));
+        }
+    }
+    out.push_str(&format!(
+        "\nDo not trust the reports: read the goal's whole change (task_diff {{\"goal\": {g}}}: \
+         from where its work started to where the team's branch is now) and check the code \
+         itself — first whether it does what the goal's brief and plan ask, then whether it is \
+         right as a whole: how its parts fit together, and what each task's own review could \
+         not see.\n"
+    ));
+    if let Some((last, earlier)) = goal.review.as_ref().and_then(|r| r.verdicts.split_last()) {
+        out.push_str("\nVerdicts in its final review so far:\n");
+        for v in earlier {
+            out.push_str(&format!("- {}\n", verdict_head(v)));
+        }
+        out.push_str(&format!("- {}\n{}", verdict_head(last), verdict_body(last)));
+    }
+    out.push_str(&format!(
+        "\nGive your verdict with task_review {{\"goal\": {g}, \"verdict\": \"approve\" or \
+         \"changes\", \"spec\": \"ok\", \"missing\" or \"extra\", \"summary\": …, \
+         \"findings\": [{{\"severity\": \"critical\", \"important\" or \"minor\", \"file\": …, \
+         \"line\": …, \"text\": …}}], \"cannotVerify\": […]}}. Approve only when the goal is \
+         done as its brief says and nothing critical is left; changes needs a critical or \
+         important finding, or a spec that is not ok — the lead then writes the fix tasks. Your \
+         verdict ends this review: no task_done. Priority P{}, class review.",
+        task.priority
+    ));
+    out
+}
+
 /// A verdict in one line: what it says, who gave it, in which round.
 fn verdict_head(v: &Verdict) -> String {
     let round = match v.round {
@@ -311,7 +394,7 @@ fn gate_failed(g: &GateRun) -> String {
 
 /// A verdict's findings, one a line, and what it could not check; past
 /// [`PACKET_FINDINGS_MAX`] the rest are counted (task_get has them all).
-fn verdict_body(v: &Verdict) -> String {
+pub(super) fn verdict_body(v: &Verdict) -> String {
     let mut out = String::new();
     let mut left = v.findings.len();
     for (i, f) in v.findings.iter().enumerate() {
@@ -352,6 +435,8 @@ const PACKET_FINDINGS_MAX: usize = 8_000;
 /// How much of a goal's brief a packet quotes (task_get and task_list
 /// have it whole).
 const PACKET_BRIEF_MAX: usize = 600;
+/// How many of a goal's tasks its final review's packet lists.
+const PACKET_GOAL_TASKS: usize = 30;
 /// How much of each result a task builds on a packet quotes.
 const PACKET_RESULT_MAX: usize = 400;
 
@@ -446,6 +531,11 @@ pub fn goals_text(team: &Team, goals: &[Goal], told: Told) -> Option<String> {
         let block = match body {
             Some(b) => format!("{head}\n\n{b}"),
             None => head,
+        };
+        // Where its final review stands, when it is in one.
+        let block = match super::delegation::final_line(team, g) {
+            Some(line) => format!("{block}\n\n{line}"),
+            None => block,
         };
         if used > 0 && used + block.len() > GOALS_TEXT_BYTES {
             by_title.push(g);
@@ -637,15 +727,24 @@ pub fn choose(
 /// so that session runs on a stronger model than the role's conversation
 /// would.
 fn escalation_of(state: &AppState, team: &Team, task: &Task) -> u8 {
-    let earned = task.escalations.max(router::escalation_for(
+    let mut earned = task.escalations.max(router::escalation_for(
         state,
         &super::delegation::outcome_id(&team.project, task.id),
     ));
+    // A goal's final review reads the whole change: one step up from a
+    // task's review (docs/TEAMS.md "Finishing a goal").
+    if task.review_of_goal.is_some() {
+        earned = earned.max(FINAL_REVIEW_STEP);
+    }
     match task.wants_fresh() {
         true => earned.saturating_add(1).min(super::outcomes::LEVEL_MAX),
         false => earned,
     }
 }
+
+/// The escalation a goal's final review runs at, at least: the policy's
+/// next step above a task's review (opus at xhigh by default).
+const FINAL_REVIEW_STEP: u8 = 1;
 
 /// A new session of a role took `task` after it was sent back past the
 /// role's rounds: the board keeps the escalation it runs at as the task's
@@ -1182,7 +1281,7 @@ pub(super) async fn launch(
     let now = now_ms();
     // Where its work starts, read before its session can change anything.
     let start = match task {
-        Some(t) if t.status == TaskStatus::Todo && t.review_of.is_none() => {
+        Some(t) if t.status == TaskStatus::Todo && !t.is_review() => {
             super::work::start_of(state, team, role).await
         }
         _ => None,
@@ -1624,9 +1723,9 @@ async fn dispatch(state: &AppState, team: &Team, role: &RoleDef, session: &str, 
     let reason = decision.reason.clone();
     // Where its work starts, read before the packet reaches the session (a
     // review makes none).
-    let start = match task.review_of {
-        None => super::work::start_of(state, team, role).await,
-        Some(_) => None,
+    let start = match task.is_review() {
+        false => super::work::start_of(state, team, role).await,
+        true => None,
     };
     let Ok((change, text)) = state.teams.boards.mutate(&team.project, |b| {
         let mut c = b.assign(tid, &sid, &me, now)?;
@@ -1740,7 +1839,7 @@ async fn brief_to_goal(state: &AppState, team: &Team) {
         b.create_goal(
             draft,
             &super::board::Actor::System,
-            &super::board::PlanRule::default(),
+            &super::board::GoalRule::default(),
             now_ms(),
         )
     });
@@ -1793,6 +1892,27 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
             tasks = state.teams.boards.read(&team.project, |b| b.tasks.clone());
         }
     }
+    // A goal whose work has ended gets its final review here — a round, or
+    // its stage's review task again — so one lost to a restart comes back
+    // (docs/TEAMS.md "Finishing a goal").
+    let rule = team.review_rule();
+    let goals = state
+        .teams
+        .boards
+        .read(&team.project, |b| b.final_reviews_due(&rule));
+    if !goals.is_empty() {
+        for g in goals {
+            // The change it reads ends where the team's branch is now.
+            let head = super::delegation::branch_tip(state, team).await;
+            let opened = state.teams.boards.mutate(&team.project, |b| {
+                Ok::<_, board::BoardError>(b.open_final_review(g, &rule, head, now_ms()))
+            });
+            if let Ok(Some(change)) = opened {
+                super::delegation::on_goal_change(state, &team.id, change).await;
+            }
+        }
+        tasks = state.teams.boards.read(&team.project, |b| b.tasks.clone());
+    }
     let open = tasks.iter().any(|t| !t.status.ended());
     let mut wants: Vec<Want> = Vec::new();
     let mut changed = false;
@@ -1843,7 +1963,7 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
                 t.status == TaskStatus::Todo
                     && t.is_for(&me)
                     && board::may_take(&tasks, t, &role.id)
-                    && (!in_review || t.review_of.is_some())
+                    && (!in_review || t.is_review())
                     && !gating
                     && !t.waits()
                     && !handed.contains(&t.id)
@@ -2684,6 +2804,8 @@ mod tests {
             updated_at: 1,
             ended_at: None,
             history: Vec::new(),
+            review: None,
+            finish: None,
             extra: BTreeMap::new(),
         }
     }
@@ -3109,7 +3231,7 @@ mod tests {
                 status: Some(GoalStatus::Active),
             },
             &lead,
-            &super::super::board::PlanRule::default(),
+            &super::super::board::GoalRule::default(),
             1,
         )
         .unwrap();
@@ -3231,5 +3353,150 @@ mod tests {
             "subagents inherit the mode"
         );
         assert_eq!(a.as_object().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn a_goals_final_review_reads_the_whole_change_one_step_up_the_ladder() {
+        use super::super::board::{
+            Actor, FindingDraft, GoalDraft, GoalRule, Outcome, ReviewRule, TaskDraft, TaskReport,
+            VerdictDraft,
+        };
+        let st = test_state();
+        let t = team();
+        let roles = t.roster();
+        let lead = Actor::Session {
+            session: "s-lead".into(),
+            role: "lead".into(),
+            lead: true,
+        };
+        let backend = Actor::Session {
+            session: "s-be".into(),
+            role: "backend".into(),
+            lead: false,
+        };
+        let scout = Actor::Session {
+            session: "s-scout".into(),
+            role: "scout".into(),
+            lead: false,
+        };
+        let rule = ReviewRule {
+            reviews: true,
+            stages: vec![super::super::templates::Stage {
+                id: "check".into(),
+                by: "scout".into(),
+                focus: "error handling".into(),
+                classes: vec!["implement".into()],
+                ..Default::default()
+            }],
+            roles: roles.clone(),
+            lead: Some("lead".into()),
+            ..Default::default()
+        };
+        let mut b = Board::new(&t.project);
+        let goal = GoalDraft {
+            title: "Login".into(),
+            brief: "Sign in and out.".into(),
+            plan_ref: Some("docs/plans/login.md".into()),
+            status: Some(GoalStatus::Active),
+        };
+        b.create_goal(goal, &lead, &GoalRule::default(), 1).unwrap();
+        let be = t.role("backend").unwrap().role_ref();
+        let work = |b: &mut Board, title: &str, at: i64| {
+            let id = b
+                .create(
+                    TaskDraft {
+                        title: title.into(),
+                        role: Some("backend".into()),
+                        goal_id: Some(1),
+                        ..Default::default()
+                    },
+                    &lead,
+                    &roles,
+                    at,
+                )
+                .unwrap()
+                .task
+                .id;
+            b.assign(id, "s-be", &be, at).unwrap();
+            let report = TaskReport {
+                summary: format!("{title}: in"),
+                ..Default::default()
+            };
+            b.finish(id, report, Outcome::Done, false, &backend, at + 1)
+                .unwrap();
+        };
+        work(&mut b, "The API", 2);
+        let child = b.open_final_review(1, &rule, None, 4).unwrap().tasks[0]
+            .task
+            .id;
+        let task = b.get(child).unwrap().clone();
+        assert_eq!(
+            packet(&task, &b),
+            "[Mother Claude · final review] Task 2: Final review of goal 1: Login\n\nReview the \
+             whole change of goal 1 at stage check: does it do what the goal's brief asks, and is \
+             it right as a whole? It looks at: error handling. Give your verdict with task_review \
+             {\"goal\": 1}.\n\nGoal 1: Login. Its plan: docs/plans/login.md.\n«Sign in and \
+             out.»\n\nIts tasks:\n- Task 1, The API (backend, done): «The API: in»\n\nDo not \
+             trust the reports: read the goal's whole change (task_diff {\"goal\": 1}: from where \
+             its work started to where the team's branch is now) and check the code itself — \
+             first whether it does what the goal's brief and plan ask, then whether it is right \
+             as a whole: how its parts fit together, and what each task's own review could not \
+             see.\n\nGive your verdict with task_review {\"goal\": 1, \"verdict\": \"approve\" or \
+             \"changes\", \"spec\": \"ok\", \"missing\" or \"extra\", \"summary\": …, \
+             \"findings\": [{\"severity\": \"critical\", \"important\" or \"minor\", \"file\": …, \
+             \"line\": …, \"text\": …}], \"cannotVerify\": […]}. Approve only when the goal is \
+             done as its brief says and nothing critical is left; changes needs a critical or \
+             important finding, or a spec that is not ok — the lead then writes the fix tasks. \
+             Your verdict ends this review: no task_done. Priority P2, class review."
+        );
+        // One step above a task's review on the policy's ladder.
+        let scout_role = t.role("scout").unwrap().clone();
+        let of_a_task = Task {
+            review_of: Some(1),
+            review_of_goal: None,
+            ..task.clone()
+        };
+        let a_task = choose(&st, &t, &scout_role, Some(&of_a_task));
+        assert_eq!(a_task.reason, "the policy for review tasks");
+        let whole = choose(&st, &t, &scout_role, Some(&task));
+        assert_ne!(whole.choice, a_task.choice);
+        assert!(
+            whole.reason.starts_with("escalated 1 step from"),
+            "{}",
+            whole.reason
+        );
+        // Its next round's packet gives the verdicts before.
+        b.claim(child, &scout, &roles, 5).unwrap();
+        let changes = VerdictDraft {
+            verdict: "changes".into(),
+            summary: "Half done".into(),
+            findings: vec![FindingDraft {
+                severity: "important".into(),
+                file: Some("src/login.rs".into()),
+                line: Some(9),
+                text: "No sign-out".into(),
+            }],
+            ..Default::default()
+        };
+        b.review_goal(1, changes, &scout, &rule, 6).unwrap();
+        work(&mut b, "Sign-out", 7);
+        let again = b.open_final_review(1, &rule, None, 9).unwrap().tasks[0]
+            .task
+            .clone();
+        let p = packet(&again, &b);
+        assert!(p.contains("at stage check, round 2:"), "{p}");
+        assert!(
+            p.contains("- Task 3, Sign-out (backend, done): «Sign-out: in»\n"),
+            "{p}"
+        );
+        assert!(
+            p.contains(
+                "\nVerdicts in its final review so far:\n- changes at stage check (1 finding, 1 \
+                 important), by scout: «Half done»\n1. [important] src/login.rs:9 — No \
+                 sign-out\n"
+            ),
+            "{p}"
+        );
+        assert!(!p.contains("review task"), "reviews are not its tasks: {p}");
     }
 }

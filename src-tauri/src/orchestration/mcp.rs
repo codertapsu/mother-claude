@@ -710,14 +710,42 @@ async fn task_diff(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
 /// A verdict on a finished task's work at its review stage (docs/TEAMS.md
 /// "Review stages"): the board decides who may give it (`Board::review`).
 async fn task_review(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
-    let id = task_id(&args)?;
+    let named = |k: &str| !matches!(args.get(k), None | Some(Value::Null));
+    let goal =
+        match args.get("goal") {
+            Some(g) if named("goal") => Some(task_id(&json!({ "id": g })).map_err(|_| {
+                ToolError::invalid("`goal` is the goal's number (see team_status).")
+            })?),
+            _ => None,
+        };
+    if goal.is_some() && named("id") {
+        return Err(ToolError::invalid(
+            "Name the task under review (id) or the goal whose whole change you review (goal): \
+             one of them.",
+        ));
+    }
+    let id = match goal {
+        Some(_) => 0,
+        None => task_id(&args)?,
+    };
     let draft: super::board::VerdictDraft = parse({
         let mut a = args.clone();
         if let Some(o) = a.as_object_mut() {
             o.remove("id");
+            o.remove("goal");
         }
         a
     })?;
+    // A goal's final review task stands for its goal.
+    let goal = goal.or_else(|| {
+        state
+            .teams
+            .boards
+            .read(&m.team.project, |b| b.reviewed_goal(id))
+    });
+    if let Some(g) = goal {
+        return goal_review(state, m, g, draft).await;
+    }
     let who = actor(&m);
     let rule = m.team.review_rule();
     let (changes, settled) = state
@@ -771,6 +799,35 @@ async fn task_review(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         "task": task,
         "verdict": task.verdicts.last(),
         "next": next.trim(),
+    })))
+}
+
+/// `task_review` on a goal: a verdict on its whole change at the stage its
+/// final review waits at (docs/TEAMS.md "Finishing a goal").
+async fn goal_review(
+    state: &AppState,
+    m: Member,
+    g: u64,
+    draft: super::board::VerdictDraft,
+) -> Result<ToolOutput, ToolError> {
+    let who = actor(&m);
+    let rule = m.team.review_rule();
+    let (change, settled) = state
+        .teams
+        .boards
+        .mutate_settled(&m.team.project, |b| {
+            b.review_goal(g, draft, &who, &rule, now_ms())
+        })
+        .map_err(board_error)?;
+    let goal = change.goal.clone();
+    audit_goal(state, &m, "review", g);
+    super::delegation::on_goal_change(state, &m.team.id, change).await;
+    super::delegation::on_changes(state, &m.team.id, settled).await;
+    let next = super::delegation::final_next(&m.team, &goal, m.binding.lead);
+    Ok(ToolOutput::json(json!({
+        "goal": goal.id,
+        "verdict": goal.review.as_ref().and_then(|r| r.verdicts.last()),
+        "next": next,
     })))
 }
 
@@ -875,6 +932,7 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         plan_ref: Option<String>,
         report: Option<String>,
         ruling: Option<Ruling>,
+        pull_request: Option<String>,
     }
     let id = match args.get("id") {
         None | Some(Value::Null) => None,
@@ -903,6 +961,11 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
                  ruling with its id.",
             ));
         }
+        if a.pull_request.is_some() {
+            return Err(ToolError::invalid(
+                "A pull request is named when the goal is closed (status done).",
+            ));
+        }
         let draft = GoalDraft {
             title: a.title.unwrap_or_default(),
             brief: a.brief.unwrap_or_default(),
@@ -910,7 +973,7 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             status: a.status,
         };
         let asked_active = a.status == Some(GoalStatus::Active);
-        let rule = super::delegation::plan_rule(state, &m.team, asked_active).await;
+        let rule = super::delegation::goal_rule(state, &m.team, None, a.status).await;
         let change = state
             .teams
             .boards
@@ -938,6 +1001,7 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         plan_ref: a.plan_ref,
         report: a.report,
         ruling: a.ruling,
+        pull_request: a.pull_request,
     };
     if patch == GoalPatch::default() {
         // Only an id: the goal, its tasks and its rulings.
@@ -964,7 +1028,7 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         return Ok(ToolOutput::json(out));
     }
     let asked_active = patch.status == Some(GoalStatus::Active);
-    let rule = super::delegation::plan_rule(state, &m.team, asked_active).await;
+    let rule = super::delegation::goal_rule(state, &m.team, Some(id), patch.status).await;
     let (change, settled) = state
         .teams
         .boards
@@ -977,12 +1041,15 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     let approved = change.is(GoalChangeKind::Status)
         && change.before == GoalStatus::Planning
         && goal.status == GoalStatus::Active;
+    let closed = change.is(GoalChangeKind::Status) && goal.status == GoalStatus::Done;
     heard(id);
     audit_goal(
         state,
         &m,
         if approved {
             "approve"
+        } else if closed {
+            "done"
         } else if change.is(GoalChangeKind::Asked) {
             "ask"
         } else {
@@ -995,6 +1062,18 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     let mut out = json!({ "goal": goal });
     if !cancelled.is_empty() {
         out["cancelledTasks"] = json!(cancelled);
+    }
+    if closed {
+        // Its report goes with the rulings given on it and its tasks.
+        let rulings: Vec<_> = state.teams.boards.read(&project, |b| {
+            b.decisions_for(Some(id), None)
+                .into_iter()
+                .cloned()
+                .collect()
+        });
+        if !rulings.is_empty() {
+            out["rulings"] = json!(rulings);
+        }
     }
     if asked_active && goal.status == GoalStatus::Planning {
         out["note"] = json!(match goal.asked_at {
@@ -1585,12 +1664,20 @@ pub fn definitions() -> Vec<ToolDef> {
                 its own work. A task sent back in its role's last round (the team's maxRounds, \
                 three by default) goes to a new session of its role on a stronger model for two \
                 rounds more; sent back after those, it waits for the lead's ruling, and the \
-                lead's verdict then carries one."
+                lead's verdict then carries one. goal instead of id: your verdict on a goal's \
+                whole change (task_diff {goal}) in its final review, which Mother Claude opens \
+                once the goal's tasks have ended — as the holder of its review task, as the lead \
+                at the lead's stage or when a ruling is due. approve: its next stage, or the \
+                goal is approved and the lead does its finish step; changes: the lead writes \
+                the fix tasks and the review reads the change again once they have ended — \
+                asked a second time, it waits for the lead's ruling. Once changes were asked \
+                for, the lead may rule that none is needed: approve, with a ruling."
                 .into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": ["integer", "string"], "description": "The task under review (or the review task you hold)." },
+                    "goal": { "type": ["integer", "string"], "description": "A goal's number instead: your verdict in its final review." },
                     "verdict": { "type": "string", "enum": ["approve", "changes"] },
                     "spec": { "type": "string", "enum": ["ok", "missing", "extra"], "description": "Does it do what its packet asks (ok when left out)." },
                     "summary": { "type": "string", "description": "Your verdict in a few sentences." },
@@ -1612,7 +1699,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     "cannotVerify": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_CANNOT_VERIFY, "description": "What you could not check, and why." },
                     "ruling": ruling_property()
                 },
-                "required": ["id", "verdict"],
+                "required": ["verdict"],
                 "additionalProperties": false
             }),
             annotations: writes(),
@@ -1649,11 +1736,13 @@ pub fn definitions() -> Vec<ToolDef> {
                 With only id, read a goal, its tasks and its rulings. With id and what \
                 changes, change it: status active once its task packets are written (each names it with goalId; \
                 its tasks wait until then, and when your user approves the team's plans this \
-                asks them: they approve it or send it back), done once its tasks are done \
-                (report: what came of it, required), cancelled when it is dropped (its open \
-                tasks are cancelled with it), planning to rework its plan; ruling records what \
-                you decided about it (decided, why, costIfWrong). team_status lists the \
-                goals."
+                asks them: they approve it or send it back), done once its tasks have ended \
+                (report: what came of it, required) — when some are done, in a team that \
+                reviews goals once its final review approved it, and after its finish step: a \
+                merge into the target, which Mother Claude checks, or a pull request you name \
+                (pullRequest) — cancelled when it is dropped (its open tasks are cancelled with it), planning \
+                to rework its plan; ruling records what you decided about it (decided, why, \
+                costIfWrong). team_status lists the goals."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -1664,6 +1753,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     "status": { "type": "string", "enum": ["planning", "active", "done", "cancelled"] },
                     "planRef": { "type": "string", "description": "Where its plan is written: a path in the repository." },
                     "report": { "type": "string", "description": "What came of it: a goal is closed as done with one." },
+                    "pullRequest": { "type": "string", "description": "With status done, when the team's work goes to a pull request: its address (https://…)." },
                     "ruling": ruling_property()
                 },
                 "additionalProperties": false

@@ -189,7 +189,8 @@ fn short_line(e: &PushEvent) -> String {
         | PushKind::TaskBlocked
         | PushKind::RoleWaiting
         | PushKind::GoalPlan
-        | PushKind::TaskQuestion => {
+        | PushKind::TaskQuestion
+        | PushKind::GoalReview => {
             let what = match e.kind {
                 PushKind::TaskDone => "Task done",
                 PushKind::TaskReview => "Task ready for review",
@@ -197,6 +198,7 @@ fn short_line(e: &PushEvent) -> String {
                 PushKind::TaskBlocked => "Task blocked",
                 PushKind::GoalPlan => "A plan waits for your approval",
                 PushKind::TaskQuestion => "A task needs your answer",
+                PushKind::GoalReview => "A goal waits for your final review",
                 _ => "A role waits for capacity",
             };
             match safe_label(e.label.as_deref()) {
@@ -671,9 +673,15 @@ pub(crate) mod tests {
         assert_eq!(n.body, "A plan waits for your approval · Goal 3");
         assert!(n.renotify);
         assert_eq!(
-            render(None, &e.session_id, &[plan], true).body,
+            render(None, &e.session_id, &[plan.clone()], true).body,
             "A plan waits for your approval · Goal 3 · Checkout in one step"
         );
+        // A goal's final review that waits for the user: as its plan.
+        let mut review = plan;
+        review.kind = PushKind::GoalReview;
+        let n = render(None, &e.session_id, std::slice::from_ref(&review), false);
+        assert_eq!(n.body, "A goal waits for your final review · Goal 3");
+        assert!(n.renotify);
         // What only the user can answer: the role, the task's title only
         // with details, and it asks for someone.
         let mut question = e.clone();

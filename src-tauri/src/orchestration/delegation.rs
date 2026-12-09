@@ -62,8 +62,9 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::board::{
-    need_words, stage_line, times, verdict_line, Change, ChangeKind, GateState, Goal, GoalChange,
-    GoalChangeKind, GoalStatus, PlanRule, ReviewState, Reviewer, TaskStatus, WaitKind,
+    need_words, short_commit, stage_line, times, verdict_line, Change, ChangeKind, FinalState,
+    GateState, Goal, GoalChange, GoalChangeKind, GoalRule, GoalStatus, MergeCheck, ReviewState,
+    Reviewer, TaskStatus, WaitKind,
 };
 use super::events::TeamsFrame;
 use super::metrics::{self, TaskOutcome, TaskResult};
@@ -684,8 +685,8 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         }
     }
     // A review task is Mother Claude's: the lead hears of the verdict on
-    // its task, never of the review task's own start or end.
-    if t.review_of.is_some() && (change.ended() || change.is(ChangeKind::Created)) {
+    // its task (or its goal), never of the review task's own start or end.
+    if t.is_review() && (change.ended() || change.is(ChangeKind::Created)) {
         to_lead = None;
     }
     // The lead never hears about what it did itself.
@@ -890,7 +891,7 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
     // the lead writes the next role's task from it.
     let finished = change.is(ChangeKind::Done)
         || change.is(ChangeKind::Review) && change.task.stage().is_none();
-    if finished && change.task.review_of.is_none() {
+    if finished && !change.task.is_review() {
         let next = change
             .task
             .role
@@ -945,7 +946,7 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
         Some(PushKind::TaskQuestion)
     } else if change.is(ChangeKind::Review) && !reviewed_by_role && !t.gate_pending() {
         Some(PushKind::TaskReview)
-    } else if change.is(ChangeKind::Done) && t.review_of.is_none() {
+    } else if change.is(ChangeKind::Done) && !t.is_review() {
         Some(PushKind::TaskDone)
     } else if change.is(ChangeKind::Failed) {
         Some(PushKind::TaskFailed)
@@ -972,17 +973,299 @@ pub async fn on_changes(state: &AppState, team_id: &str, changes: Vec<Change>) {
 
 // ─────────────────────────────── goals ───────────────────────────────
 
-/// What approving a goal's plan takes on `team`, and what an approval
-/// records: the tip of the team's branch, read only when the change may
-/// approve one (`approving`: a status of active).
-pub async fn plan_rule(state: &AppState, team: &Team, approving: bool) -> PlanRule {
-    PlanRule {
-        by_user: team.template.plans_by_user(),
-        base: match approving {
-            true => branch_tip(state, team).await,
-            false => None,
-        },
+/// What a change to goal `goal` (none: a new one) takes on `team`, `to`
+/// the status it asks for: who approves its plan, and the tip of the
+/// team's branch an approval records (read only for active); whether a
+/// final review stands before the lead closes it, its finish step — and,
+/// for done in a team that merges, whether the target holds its work
+/// (docs/TEAMS.md "Finishing a goal").
+pub async fn goal_rule(
+    state: &AppState,
+    team: &Team,
+    goal: Option<u64>,
+    to: Option<GoalStatus>,
+) -> GoalRule {
+    use super::templates::FinishStep;
+    let t = &team.template;
+    let mut rule = GoalRule {
+        by_user: t.plans_by_user(),
+        base: None,
+        final_review: !team.review_rule().final_stages().is_empty(),
+        finish: t.finish_step(),
+        branch: t.team_branch().map(str::to_string),
+        target: t.finish_target().map(str::to_string),
+        merged: None,
+    };
+    match (to, goal) {
+        (Some(GoalStatus::Active), _) => rule.base = branch_tip(state, team).await,
+        (Some(GoalStatus::Done), Some(g)) if rule.finish == FinishStep::Merge => {
+            rule.merged = merge_check(state, team, g).await;
+        }
+        _ => {}
     }
+    rule
+}
+
+/// What the lead does once goal `g`'s final review approved it: its
+/// team's finish step (`integration.finish`), then close the goal with its
+/// report (docs/TEAMS.md "Finishing a goal").
+pub fn finish_words(team: &Team, g: &Goal) -> String {
+    use super::templates::FinishStep;
+    let id = g.id;
+    let t = &team.template;
+    let branch = t.team_branch().unwrap_or("the team's branch");
+    let target = t.finish_target().unwrap_or("its target");
+    let close = format!("team_goal {{\"id\": {id}, \"status\": \"done\", \"report\": …");
+    match t.finish_step() {
+        FinishStep::Keep => format!(
+            "Close it with its report — what came of it: {close}}}. Its work stays where it is."
+        ),
+        FinishStep::Merge => {
+            let commit = g
+                .review
+                .as_ref()
+                .filter(|r| r.state == FinalState::Approved)
+                .and_then(|r| r.head.as_deref())
+                .map(|h| format!(" (at {}, the commit its review approved)", short_commit(h)))
+                .unwrap_or_default();
+            format!(
+                "Merge {branch}{commit} into {target} in the team's home folder — git merge, \
+                 each git command its own Bash call — then close it with its report: \
+                 {close}}}. Mother Claude checks that {target} holds it."
+            )
+        }
+        FinishStep::Pr => format!(
+            "Push {branch} and open a pull request against {target} — git push, then gh pr \
+             create, each its own Bash call — then close it with its report and the pull \
+             request's address: {close}, \"pullRequest\": \"https://…\"}}."
+        ),
+    }
+}
+
+/// What the one who gave a verdict in goal `g`'s final review is told
+/// comes next (`task_review {goal}`'s answer): the lead, what is its to do.
+pub fn final_next(team: &Team, g: &Goal, lead: bool) -> String {
+    let id = g.id;
+    let Some(r) = &g.review else {
+        return String::new();
+    };
+    let next = match r.state {
+        FinalState::Approved if lead => format!(
+            "Goal {id}'s final review approved it. {}",
+            finish_words(team, g)
+        ),
+        FinalState::Approved => {
+            format!("Goal {id}'s final review approved it: its finish step is the lead's.")
+        }
+        FinalState::Changes if lead => format!(
+            "Write the fix tasks goal {id} needs (task_create with goalId {id}); its final review \
+             reads the change again at stage {} once they have ended.",
+            r.at.stage
+        ),
+        FinalState::Changes => format!(
+            "The lead writes the fix tasks goal {id} needs; its final review reads the change \
+             again at stage {} once they have ended.",
+            r.at.stage
+        ),
+        FinalState::Open if r.at.needs_ruling => format!(
+            "Goal {id} waits for the lead's ruling: its final review asked for changes again \
+             (round {}).",
+            r.at.round
+        ),
+        FinalState::Open => format!(
+            "Goal {id}'s final review goes on to stage {}.",
+            stage_line(&r.at)
+        ),
+    };
+    match lead {
+        true => next,
+        false => format!("{next} Wait for Mother Claude's next message."),
+    }
+}
+
+/// Where goal `g`'s final review stands, for a lead that hears of the goal
+/// whole (its conversation is new, or had not heard of it).
+pub fn final_line(team: &Team, g: &Goal) -> Option<String> {
+    let r = g
+        .review
+        .as_ref()
+        .filter(|_| g.status == GoalStatus::Active)?;
+    let id = g.id;
+    let st = &r.at;
+    Some(match r.state {
+        FinalState::Approved => format!("Its final review approved it. {}", finish_words(team, g)),
+        FinalState::Changes => format!(
+            "Its final review asked for changes at stage {}: the fix tasks are yours to write \
+             (team_goal {{\"id\": {id}}} has its findings).",
+            st.stage
+        ),
+        FinalState::Open if st.needs_ruling => format!(
+            "Its final review asked for changes again and waits for your ruling: task_review \
+             {{\"goal\": {id}, \"verdict\": …, \"ruling\": …}}."
+        ),
+        FinalState::Open if st.reviewer == Reviewer::Lead => format!(
+            "Its final review waits for your verdict at stage {}: read task_diff {{\"goal\": \
+             {id}}}, then give it with task_review {{\"goal\": {id}, …}}.",
+            st.stage
+        ),
+        FinalState::Open => format!("It is in its final review, at stage {}.", stage_line(st)),
+    })
+}
+
+/// What the lead hears of a step in a goal's final review, and whether it
+/// starts the lead's session for it (docs/TEAMS.md "Finishing a goal"): a
+/// step that asks something of the lead does — its verdict, the fix tasks,
+/// a ruling, the finish step; one that goes on elsewhere reaches it only
+/// while it runs. None for the lead's own verdicts (its answer says what
+/// comes next) and for a stage's review task opened again.
+pub fn final_notice(team: &Team, change: &GoalChange) -> Option<(String, bool)> {
+    use super::board::Actor;
+    if matches!(change.actor, Actor::Session { lead: true, .. }) {
+        return None;
+    }
+    let g = &change.goal;
+    let r = g.review.as_ref()?;
+    let id = g.id;
+    let head = format!("[Mother Claude · board] Goal {id} ({})", g.title);
+    let who = change.actor.label();
+    let st = &r.at;
+    let yours = format!(
+        "Its final review is yours now, at stage {}: read the whole change (task_diff \
+         {{\"goal\": {id}}}) against the goal's brief, then give your verdict with task_review \
+         {{\"goal\": {id}, \"verdict\": \"approve\"}} — or \"changes\", with findings, and you \
+         write the fix tasks.",
+        stage_line(st)
+    );
+    let verdict = r
+        .verdicts
+        .last()
+        .filter(|_| change.is(GoalChangeKind::Verdict));
+    let (text, wakes) = if let Some(v) = verdict {
+        let said = match v.summary.as_str() {
+            "" => String::new(),
+            s => format!(": «{}»", quote(s)),
+        };
+        let gave = format!("{head}: {who} gave {}{said}.", verdict_line(v));
+        if change.is(GoalChangeKind::Approved) {
+            (
+                format!(
+                    "{gave} Its final review approved it. {}",
+                    finish_words(team, g)
+                ),
+                true,
+            )
+        } else if change.is(GoalChangeKind::RulingDue) {
+            (
+                format!(
+                    "{gave} Its final review asked for changes again (round {}), so it waits for \
+                     your ruling: give your verdict with one — task_review {{\"goal\": {id}, \
+                     \"verdict\": \"approve\" (it is right as it is) or \"changes\" (you write \
+                     the fix tasks), \"ruling\": {{\"decided\": …, \"why\": …, \"costIfWrong\": \
+                     …}}}}. team_goal {{\"id\": {id}}} has every finding.",
+                    st.round
+                ),
+                true,
+            )
+        } else if change.is(GoalChangeKind::FixesAsked) {
+            (
+                format!(
+                    "{gave}\n{}Write the fix tasks it needs (task_create with goalId {id}, each \
+                     for the role that should do it); its final review reads the change again \
+                     at stage {} once they have ended. Or, when none is needed, rule so: \
+                     task_review {{\"goal\": {id}, \"verdict\": \"approve\", \"ruling\": \
+                     {{\"decided\": …, \"why\": …, \"costIfWrong\": …}}}}.",
+                    super::launcher::verdict_body(v),
+                    st.stage
+                ),
+                true,
+            )
+        } else {
+            // On to its next stage.
+            match st.reviewer {
+                Reviewer::Lead => (format!("{gave} {yours}"), true),
+                Reviewer::User => (
+                    format!(
+                        "{gave} It waits for your user's verdict now (stage {}); you hear when \
+                         they give it.",
+                        st.stage
+                    ),
+                    false,
+                ),
+                _ => (
+                    format!(
+                        "{gave} Now at stage {}; you hear when it needs you.",
+                        stage_line(st)
+                    ),
+                    false,
+                ),
+            }
+        }
+    } else if change.is(GoalChangeKind::FinalReview) {
+        let opened = match r.verdicts.is_empty() {
+            true => "its tasks have ended: its final review opened",
+            false => "its work has ended again: its final review reads the change once more",
+        };
+        match st.reviewer {
+            Reviewer::Lead => (format!("{head}: {opened}. {yours}"), true),
+            Reviewer::User => (
+                format!(
+                    "{head}: {opened}, at stage {}: it waits for your user's verdict; you hear \
+                     when they give it.",
+                    st.stage
+                ),
+                false,
+            ),
+            _ => (
+                format!(
+                    "{head}: {opened}, at stage {}; you hear when it needs you.",
+                    stage_line(st)
+                ),
+                false,
+            ),
+        }
+    } else {
+        return None;
+    };
+    let text = match ruling_of(change.is(GoalChangeKind::Ruled), &g.history) {
+        Some(line) => format!("{text} {who} ruled: «{line}»."),
+        None => text,
+    };
+    Some((text, wakes))
+}
+
+/// Whether the branch a goal's work is merged into (`integration.target`)
+/// holds goal `g`'s work here: the commit its final review approved, else
+/// the tip of the team's branch now. None when either could not be read.
+async fn merge_check(state: &AppState, team: &Team, g: u64) -> Option<MergeCheck> {
+    use crate::machines::code;
+    let target = format!("refs/heads/{}", team.template.finish_target()?);
+    let approved = state.teams.boards.read(&team.project, |b| {
+        b.goal(g)
+            .and_then(|x| x.review.as_ref())
+            .filter(|r| r.state == FinalState::Approved)
+            .and_then(|r| r.head.clone())
+    });
+    let commit = match approved {
+        Some(c) => c,
+        None => branch_tip(state, team).await?,
+    };
+    let git = state.machines.moves.git();
+    let repo = std::path::PathBuf::from(&team.project);
+    tokio::task::spawn_blocking(move || {
+        let tip = code::tip_of(&git, &repo, &target).ok()?;
+        let holds = match &tip {
+            Some(t) => code::contains(&git, &repo, &commit, t).ok()?,
+            None => false,
+        };
+        Some(MergeCheck {
+            commit,
+            target_tip: tip,
+            holds,
+        })
+    })
+    .await
+    .ok()
+    .flatten()
 }
 
 /// The tip of the branch the team integrates into (`integration.branch`) in
@@ -994,11 +1277,7 @@ pub async fn branch_tip(state: &AppState, team: &Team) -> Option<String> {
     let repo = std::path::PathBuf::from(&team.project);
     let branch = team
         .template
-        .integration
-        .branch
-        .as_deref()
-        .map(str::trim)
-        .filter(|b| !b.is_empty())
+        .team_branch()
         .map(|b| format!("refs/heads/{b}"));
     tokio::task::spawn_blocking(move || {
         branch
@@ -1115,12 +1394,46 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
             None,
         );
     }
+    // Its final review waits for the user: the phone and the desktop hear.
+    let for_user = change.is(GoalChangeKind::FinalReview)
+        && change
+            .goal
+            .review
+            .as_ref()
+            .is_some_and(|r| r.state == FinalState::Open && r.at.reviewer == Reviewer::User);
+    if for_user {
+        let g = &change.goal;
+        crate::server::push::on_team_event(
+            state,
+            team_id,
+            crate::server::push::PushKind::GoalReview,
+            &format!("Goal {}", g.id),
+            &g.title,
+        );
+        crate::server::ws::publish_notice(
+            state,
+            crate::claude::model::NoticeLevel::Info,
+            format!(
+                "Goal {} of {} waits for your final review: {}",
+                g.id, team.label, g.title
+            ),
+            None,
+        );
+    }
     // The lead hears of a change only to a goal it heard of: one it has not
     // reaches it whole, as it is by then.
     let lead = team
         .lead()
         .filter(|l| team.slot(&l.id).goals_told.contains(&change.goal.id));
-    let notice = lead.and_then(|_| goal_notice(&change));
+    // A step of its final review: some ask the lead (and start it), the
+    // others reach it only while it runs.
+    let final_step = change.is(GoalChangeKind::FinalReview) || change.is(GoalChangeKind::Verdict);
+    let (notice, wakes) = match final_step {
+        true => lead
+            .and_then(|_| final_notice(&team, &change))
+            .map_or((None, false), |(text, wakes)| (Some(text), wakes)),
+        false => (lead.and_then(|_| goal_notice(&change)), true),
+    };
     // The tasks it cancelled: their holders are told, and the lead unless
     // the goal's notice names them.
     let named = notice.is_some();
@@ -1128,7 +1441,11 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
         on_change_with(state, team_id, c, !named).await;
     }
     if let (Some(text), Some(lead)) = (notice, lead) {
-        deliver(state, &team, &lead.id, &text).await;
+        if wakes {
+            deliver(state, &team, &lead.id, &text).await;
+        } else {
+            deliver_live(state, &team, &lead.id, &text, Carry::Notice).await;
+        }
     }
     // A new goal waits for the lead: the loop tells it, or starts it.
     state.teams.nudge();
@@ -1891,7 +2208,7 @@ mod tests {
     fn the_lead_hears_what_somebody_else_did_to_a_goal() {
         use crate::orchestration::board::{GoalDraft, GoalPatch};
         let user = Actor::User("Pixel".into());
-        let rule = PlanRule::default();
+        let rule = GoalRule::default();
         let mut b = Board::new("/w/app");
         let draft = GoalDraft {
             title: "Login".into(),
@@ -1937,9 +2254,10 @@ mod tests {
         );
         // The user approves the team's plans: the lead asks (its own doing,
         // no notice), the user sends it back, then approves it.
-        let asks = PlanRule {
+        let asks = GoalRule {
             by_user: true,
             base: Some("c0ffee".into()),
+            ..Default::default()
         };
         let asked = b
             .update_goal(1, patch(Some(GoalStatus::Active), None), &lead(), &asks, 4)
@@ -2304,7 +2622,7 @@ mod tests {
     #[test]
     fn a_ruling_reaches_the_lead_and_the_session_that_holds_its_task() {
         use crate::orchestration::board::{GoalDraft, GoalPatch, Ruling};
-        let rule = PlanRule::default();
+        let rule = GoalRule::default();
         let user = Actor::User("phone".into());
         let mut b = Board::new("/w/app");
         b.create(
@@ -2705,6 +3023,7 @@ mod tests {
             lead: Some("lead".into()),
             max_rounds: 1,
             gate: None,
+            finish_by_user: false,
         };
         let scout = Actor::Session {
             session: "s-scout".into(),
@@ -3240,5 +3559,226 @@ mod tests {
         assert_eq!(outcome_id("/w/app", 12), outcome_id("/w/app", 12));
         assert_ne!(outcome_id("/w/app", 12), outcome_id("/w/other", 12));
         assert!(outcome_id("/w/app", 12).ends_with("#12"));
+    }
+
+    #[test]
+    fn the_lead_hears_each_step_of_a_goals_final_review_and_what_finishing_takes() {
+        use crate::orchestration::board::{FindingDraft, GoalDraft, ReviewRule, VerdictDraft};
+        use crate::orchestration::templates::{FinishStep, Stage};
+        let mut t = team();
+        t.template.integration.branch = Some("team/login".into());
+        t.template.integration.target = Some("main".into());
+        t.template.integration.finish = Some(FinishStep::Merge);
+        let stage = |id: &str, by: &str| Stage {
+            id: id.into(),
+            by: by.into(),
+            ..Default::default()
+        };
+        let rule = ReviewRule {
+            reviews: true,
+            stages: vec![stage("check", "scout"), stage("final", "lead")],
+            roles: roles(),
+            lead: Some("lead".into()),
+            max_rounds: 0,
+            gate: None,
+            finish_by_user: true,
+        };
+        let user = Actor::User("Pixel".into());
+        let scout = Actor::Session {
+            session: "s-scout".into(),
+            role: "scout".into(),
+            lead: false,
+        };
+        let say = |verdict: &str, summary: &str| VerdictDraft {
+            verdict: verdict.into(),
+            summary: summary.into(),
+            ..Default::default()
+        };
+        // Goal 1, whose one task the frontend did.
+        let board = || {
+            let mut b = Board::new("/w/app");
+            let active = GoalDraft {
+                title: "Login".into(),
+                status: Some(GoalStatus::Active),
+                ..Default::default()
+            };
+            b.create_goal(active, &lead(), &GoalRule::default(), 1)
+                .unwrap();
+            let form = TaskDraft {
+                title: "Form".into(),
+                role: Some("frontend".into()),
+                goal_id: Some(1),
+                ..Default::default()
+            };
+            b.create(form, &lead(), &roles(), 1).unwrap();
+            b.assign(1, "s-fe", &role_ref("frontend"), 2).unwrap();
+            let report = TaskReport {
+                summary: "Form done".into(),
+                ..Default::default()
+            };
+            b.finish(1, report, Outcome::Done, false, &worker(), 3)
+                .unwrap();
+            b
+        };
+        let mut b = board();
+        let opened = b
+            .open_final_review(1, &rule, Some("a".repeat(40)), 4)
+            .unwrap();
+        // Mother Claude's step at a stage a role reviews: the lead hears of
+        // it while it runs.
+        assert_eq!(
+            final_notice(&t, &opened),
+            Some((
+                "[Mother Claude · board] Goal 1 (Login): its tasks have ended: its final review \
+                 opened, at stage check, by the scout role; you hear when it needs you."
+                    .to_string(),
+                false
+            ))
+        );
+        // The scout passes it on to the lead's stage: that starts the lead.
+        b.claim(2, &scout, &roles(), 5).unwrap();
+        let passed = b
+            .review_goal(1, say("approve", "Reads well"), &scout, &rule, 6)
+            .unwrap();
+        assert_eq!(
+            final_notice(&t, &passed),
+            Some((
+                "[Mother Claude · board] Goal 1 (Login): scout gave approve at stage check: \
+                 «Reads well». Its final review is yours now, at stage final, by the lead: read \
+                 the whole change (task_diff {\"goal\": 1}) against the goal's brief, then give \
+                 your verdict with task_review {\"goal\": 1, \"verdict\": \"approve\"} — or \
+                 \"changes\", with findings, and you write the fix tasks."
+                    .to_string(),
+                true
+            ))
+        );
+        // Its own verdict: nothing (its answer says what is next).
+        let own = b
+            .review_goal(1, say("approve", ""), &lead(), &rule, 7)
+            .unwrap();
+        assert_eq!(final_notice(&t, &own), None);
+        assert_eq!(
+            final_next(&t, &own.goal, true),
+            "Goal 1's final review goes on to stage user, by the user."
+        );
+        // The user approves it: the finish step is the lead's.
+        let approved = b
+            .review_goal(1, say("approve", ""), &user, &rule, 8)
+            .unwrap();
+        let finish = "Merge team/login (at aaaaaaaaaaaa, the commit its review approved) into \
+                      main in the team's home folder — git merge, each git command its own Bash \
+                      call — then close it with its report: team_goal {\"id\": 1, \"status\": \
+                      \"done\", \"report\": …}. Mother Claude checks that main holds it.";
+        assert_eq!(
+            final_notice(&t, &approved),
+            Some((
+                format!(
+                    "[Mother Claude · board] Goal 1 (Login): user (Pixel) gave approve at stage \
+                     user. Its final review approved it. {finish}"
+                ),
+                true
+            ))
+        );
+        assert_eq!(
+            final_next(&t, &approved.goal, true),
+            format!("Goal 1's final review approved it. {finish}")
+        );
+        assert_eq!(
+            final_next(&t, &approved.goal, false),
+            "Goal 1's final review approved it: its finish step is the lead's. Wait for Mother \
+             Claude's next message."
+        );
+        // A lead that hears of the goal whole hears where its review stands.
+        assert_eq!(
+            final_line(&t, &approved.goal),
+            Some(format!("Its final review approved it. {finish}"))
+        );
+        // The other finish steps.
+        t.template.integration.finish = Some(FinishStep::Pr);
+        assert_eq!(
+            finish_words(&t, &approved.goal),
+            "Push team/login and open a pull request against main — git push, then gh pr \
+             create, each its own Bash call — then close it with its report and the pull \
+             request's address: team_goal {\"id\": 1, \"status\": \"done\", \"report\": …, \
+             \"pullRequest\": \"https://…\"}."
+        );
+        t.template.integration.finish = None;
+        assert_eq!(
+            finish_words(&t, &approved.goal),
+            "Close it with its report — what came of it: team_goal {\"id\": 1, \"status\": \
+             \"done\", \"report\": …}. Its work stays where it is."
+        );
+        // Changes from the reviewer: the lead writes the fixes (and may
+        // rule that none is needed); asked again, a ruling is due.
+        let mut b = board();
+        b.open_final_review(1, &rule, None, 4).unwrap();
+        b.claim(2, &scout, &roles(), 5).unwrap();
+        let changes = VerdictDraft {
+            findings: vec![FindingDraft {
+                severity: "important".into(),
+                file: Some("src/login.ts".into()),
+                line: Some(9),
+                text: "No sign-out".into(),
+            }],
+            ..say("changes", "Half done")
+        };
+        let asked = b.review_goal(1, changes.clone(), &scout, &rule, 6).unwrap();
+        let (text, wakes) = final_notice(&t, &asked).unwrap();
+        assert!(wakes);
+        assert_eq!(
+            text,
+            "[Mother Claude · board] Goal 1 (Login): scout gave changes at stage check (1 \
+             finding, 1 important): «Half done».\n1. [important] src/login.ts:9 — No sign-out\n\
+             Write the fix tasks it needs (task_create with goalId 1, each for the role that \
+             should do it); its final review reads the change again at stage check once they \
+             have ended. Or, when none is needed, rule so: task_review {\"goal\": 1, \
+             \"verdict\": \"approve\", \"ruling\": {\"decided\": …, \"why\": …, \"costIfWrong\": \
+             …}}."
+        );
+        assert_eq!(
+            final_line(&t, &asked.goal).as_deref(),
+            Some(
+                "Its final review asked for changes at stage check: the fix tasks are yours to \
+                 write (team_goal {\"id\": 1} has its findings)."
+            )
+        );
+        let fix = TaskDraft {
+            title: "Sign out".into(),
+            role: Some("frontend".into()),
+            goal_id: Some(1),
+            ..Default::default()
+        };
+        b.create(fix, &lead(), &roles(), 7).unwrap();
+        b.assign(3, "s-fe", &role_ref("frontend"), 7).unwrap();
+        let report = TaskReport {
+            summary: "Sign-out done".into(),
+            ..Default::default()
+        };
+        b.finish(3, report, Outcome::Done, false, &worker(), 8)
+            .unwrap();
+        let again = b.open_final_review(1, &rule, None, 9).unwrap();
+        assert_eq!(
+            final_notice(&t, &again),
+            Some((
+                "[Mother Claude · board] Goal 1 (Login): its work has ended again: its final \
+                 review reads the change once more, at stage check, by the scout role (round 2); \
+                 you hear when it needs you."
+                    .to_string(),
+                false
+            ))
+        );
+        b.claim(4, &scout, &roles(), 10).unwrap();
+        let due = b.review_goal(1, changes, &scout, &rule, 11).unwrap();
+        let (text, wakes) = final_notice(&t, &due).unwrap();
+        assert!(wakes);
+        assert!(
+            text.contains("asked for changes again (round 2), so it waits for your ruling"),
+            "{text}"
+        );
+        assert_eq!(
+            final_next(&t, &due.goal, false),
+            "Goal 1 waits for the lead's ruling: its final review asked for changes again (round \
+             2). Wait for Mother Claude's next message."
+        );
     }
 }

@@ -6836,3 +6836,401 @@ async fn a_gate_out_of_time_cancelled_or_cut_off_and_run_again() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["gate"]["note"], "by Phone");
 }
+
+/// A goal's final review (docs/TEAMS.md "Finishing a goal"): Mother Claude
+/// opens it once the goal's work has ended, a role that did none of it
+/// reads the whole change one step up the ladder, its changes come back to
+/// the lead as fix tasks and the review reads the change again, the user
+/// gives the last verdict, and the goal closes only once the target branch
+/// really holds the approved commit (real git).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_goal_closes_after_its_final_review_and_a_merge_mother_claude_finds() {
+    let f = boot().await;
+    let first = repository(&f.project);
+    git(&f.project, &["checkout", "-q", "-b", "team/login"]);
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "finishing",
+                "name": "Finishing",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "dev", "title": "Developer", "model": "sonnet"},
+                    {"id": "checker", "title": "Checker", "model": "opus"}
+                ],
+                "review": { "stages": [
+                    {"id": "check", "by": "checker", "classes": ["audit"],
+                     "focus": "the whole login flow"}
+                ]},
+                "integration": { "review": false, "branch": "team/login",
+                                 "finish": "merge", "target": "main" }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    assert_eq!(t["integration"]["finish"], "merge", "{t}");
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({
+                "project": f.project(),
+                "template": "finishing",
+                "brief": "Build the login page.",
+                "approvals": { "plan": "lead", "finish": "user" }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    assert_eq!(
+        team["approvals"],
+        json!({ "plan": "lead", "finish": "user" }),
+        "{team}"
+    );
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let goal = || {
+        f.st.teams
+            .boards
+            .read(&project, |b| b.goal(1).cloned())
+            .unwrap()
+    };
+    let task = |id: u64| f.st.teams.boards.read(&project, |b| b.get(id).cloned());
+    let short = |c: &str| c[..12].to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's brief", || {
+        f.messages(&lead)
+            .iter()
+            .any(|m| m.contains("Build the login page."))
+    })
+    .await;
+    // The lead goes ahead with its plan: the goal's work starts where the
+    // team's branch is.
+    let out = json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+    assert_eq!(out["goal"]["base"], first.as_str(), "{out}");
+    // A pull request is named when a goal closes, never before.
+    let out = f
+        .tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "title": "More", "pullRequest": "https://example.com/pr/1" }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains("named when the goal is closed"),
+        "{}",
+        error_of(&out)
+    );
+
+    // ── the developer's work, on the team's branch ──
+    let packet = |title: &str| {
+        json!({ "title": title, "goal": format!("{title}, done."), "role": "dev",
+                "goalId": 1, "class": "implement" })
+    };
+    let out = json_of(
+        &f.tool(Some(&lead), "task_create", packet("Login form"))
+            .await,
+    );
+    let form = out["task"]["id"].as_u64().unwrap();
+    launcher::tick(&f.st).await;
+    let dev = f
+        .role_session(&team_id, "dev")
+        .expect("the developer started");
+    wait_for("the developer's packet", || {
+        f.messages(&dev).iter().any(|m| m.contains("Login form"))
+    })
+    .await;
+    let c1 = commit_in(
+        &f.project,
+        &[("src/app/login.ts", "export const login = 2;\n")],
+        "the form",
+    );
+    let done = json_of(
+        &f.tool(
+            Some(&dev),
+            "task_done",
+            json!({ "id": form, "summary": "The form is in." }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["status"], "done", "{done}");
+
+    // ── Mother Claude opens the final review: the checker reads the whole
+    // change, on a stronger model than a task's review ──
+    tick_until(&f.st, "the final review's task", || {
+        task(2).is_some_and(|r| r.claimed_by.is_some())
+    })
+    .await;
+    let review = task(2).unwrap();
+    assert_eq!(
+        (
+            review.review_of_goal,
+            review.role.as_deref(),
+            review.class.as_deref()
+        ),
+        (Some(1), Some("checker"), Some("review"))
+    );
+    let g = goal();
+    let r = g.review.as_ref().unwrap();
+    assert_eq!(
+        (r.at.stage.as_str(), r.base.as_deref(), r.head.as_deref()),
+        ("check", Some(first.as_str()), Some(c1.as_str()))
+    );
+    let checker = f
+        .role_session(&team_id, "checker")
+        .expect("the checker started");
+    assert_eq!(review.claimed_by.as_deref(), Some(checker.as_str()));
+    wait_for("the checker's packet", || {
+        f.messages(&checker).iter().any(|m| {
+            m.starts_with("[Mother Claude · final review] Task 2: Final review of goal 1:")
+                && m.contains("It looks at: the whole login flow.")
+                && m.contains("task_diff {\"goal\": 1}")
+        })
+    })
+    .await;
+    let argv = f.argv_of(&checker);
+    assert_eq!(flag(&argv, "--model").as_deref(), Some("opus"));
+    assert_eq!(flag(&argv, "--effort").as_deref(), Some("xhigh"));
+    let diff = json_of(
+        &f.tool(Some(&checker), "task_diff", json!({ "goal": 1 }))
+            .await,
+    );
+    assert_eq!(paths_in(&diff), ["src/app/login.ts"], "{diff}");
+    wait_for("the lead hears the review opened", || {
+        f.messages(&lead).iter().any(|m| {
+            m.contains("its tasks have ended: its final review opened, at stage check, by the checker role")
+        })
+    })
+    .await;
+
+    // ── changes: the lead writes the fix, the review reads it again ──
+    let out = json_of(
+        &f.tool(
+            Some(&checker),
+            "task_review",
+            json!({
+                "goal": 1, "verdict": "changes", "summary": "No way out.",
+                "findings": [{ "severity": "important", "file": "src/app/login.ts",
+                               "line": 1, "text": "There is no sign-out." }]
+            }),
+        )
+        .await,
+    );
+    assert_eq!(out["goal"], 1, "{out}");
+    assert_eq!(out["verdict"]["verdict"], "changes", "{out}");
+    assert!(
+        out["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("The lead writes the fix tasks goal 1 needs"),
+        "{out}"
+    );
+    assert_eq!(
+        task(2).unwrap().status,
+        mother_claude_lib::orchestration::board::TaskStatus::Done
+    );
+    wait_for("the lead hears the findings", || {
+        f.messages(&lead).iter().any(|m| {
+            m.contains("checker gave changes at stage check")
+                && m.contains("1. [important] src/app/login.ts:1 — There is no sign-out.")
+                && m.contains("Write the fix tasks it needs")
+        })
+    })
+    .await;
+    let out = f
+        .tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "done", "report": "Done." }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains("asked for changes: write the fix tasks"),
+        "{}",
+        error_of(&out)
+    );
+    let out = json_of(&f.tool(Some(&lead), "task_create", packet("Sign-out")).await);
+    let fix = out["task"]["id"].as_u64().unwrap();
+    tick_until(&f.st, "the fix reaches the developer", || {
+        task(fix).is_some_and(|t| t.claimed_by.is_some())
+    })
+    .await;
+    let dev = task(fix).unwrap().claimed_by.unwrap();
+    let c2 = commit_in(
+        &f.project,
+        &[("src/app/logout.ts", "export const logout = 1;\n")],
+        "sign-out",
+    );
+    json_of(
+        &f.tool(
+            Some(&dev),
+            "task_done",
+            json!({ "id": fix, "summary": "Sign-out is in." }),
+        )
+        .await,
+    );
+    tick_until(&f.st, "the second round's review task", || {
+        task(fix + 1).is_some_and(|r| r.claimed_by.is_some())
+    })
+    .await;
+    let again = task(fix + 1).unwrap();
+    assert_eq!(again.review_of_goal, Some(1));
+    assert!(again.goal.contains("round 2"), "{}", again.goal);
+    let checker = again.claimed_by.clone().unwrap();
+    wait_for("its packet gives the verdict before", || {
+        f.messages(&checker).iter().any(|m| {
+            m.contains("Verdicts in its final review so far:")
+                && m.contains("There is no sign-out.")
+        })
+    })
+    .await;
+    assert_eq!(goal().review.unwrap().head.as_deref(), Some(c2.as_str()));
+    // The checker approves through its review task: on to the user.
+    let mut bus = f.st.bus.subscribe();
+    let out = json_of(
+        &f.tool(
+            Some(&checker),
+            "task_review",
+            json!({ "id": fix + 1, "verdict": "approve", "summary": "Both ways work." }),
+        )
+        .await,
+    );
+    assert_eq!(out["goal"], 1, "{out}");
+    assert!(
+        out["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Goal 1's final review goes on to stage user, by the user (round 2)."),
+        "{out}"
+    );
+    let said = notices(&mut bus);
+    assert!(
+        said.iter()
+            .any(|n| n.starts_with("Goal 1 of ") && n.contains("waits for your final review")),
+        "{said:?}"
+    );
+
+    // ── the user's stage: theirs alone ──
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_review",
+            json!({ "goal": 1, "verdict": "approve" }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains("your user's verdict"),
+        "{}",
+        error_of(&out)
+    );
+    let (status, body) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/goals/1/review"),
+            &f.desktop(),
+            Some(json!({ "verdict": "approve", "summary": "Looks right." })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["review"]["state"], "approved", "{body}");
+    let merge = format!(
+        "Merge team/login (at {}, the commit its review approved) into main",
+        short(&c2)
+    );
+    wait_for("the lead hears it may merge", || {
+        f.messages(&lead).iter().any(|m| m.contains(&merge))
+    })
+    .await;
+    let (status, body) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/goals/1/review"),
+            &f.desktop(),
+            Some(json!({ "verdict": "approve" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+
+    // ── the finish step: closed only once main holds the approved commit ──
+    let close = json!({ "id": 1, "status": "done", "report": "The login page is in." });
+    let out = f.tool(Some(&lead), "team_goal", close.clone()).await;
+    assert!(
+        error_of(&out).contains(&format!(
+            "main (at {}) does not hold the approved commit ({}) yet",
+            short(&first),
+            short(&c2)
+        )),
+        "{}",
+        error_of(&out)
+    );
+    git(&f.project, &["checkout", "-q", "main"]);
+    git(
+        &f.project,
+        &[
+            "merge",
+            "-q",
+            "--no-ff",
+            "-m",
+            "Merge team/login",
+            "team/login",
+        ],
+    );
+    let tip = git(&f.project, &["rev-parse", "HEAD"]);
+    let out = json_of(&f.tool(Some(&lead), "team_goal", close).await);
+    assert_eq!(out["goal"]["status"], "done", "{out}");
+    let fin = &out["goal"]["finish"];
+    assert_eq!(
+        (
+            fin["step"].as_str(),
+            fin["merged"].as_bool(),
+            fin["target"].as_str(),
+            fin["commit"].as_str(),
+            fin["targetTip"].as_str()
+        ),
+        (
+            Some("merge"),
+            Some(true),
+            Some("main"),
+            Some(c2.as_str()),
+            Some(tip.as_str())
+        ),
+        "{out}"
+    );
+    let line = format!(
+        "merged into main at {}, which Mother Claude checked",
+        short(&c2)
+    );
+    assert!(goal()
+        .history
+        .iter()
+        .any(|h| h.action == "finish" && h.detail.as_deref() == Some(line.as_str())));
+    // The final review's tasks are reviews: out of the goal's counts.
+    let status = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
+    let row = &status["goals"][0];
+    assert_eq!(
+        (
+            row["id"].as_u64(),
+            row["tasks"].as_u64(),
+            row["done"].as_u64()
+        ),
+        (Some(1), Some(2), Some(2)),
+        "{status}"
+    );
+    let audit = f.st.devices.audit.recent(500);
+    let count = |action: &str| audit.iter().filter(|e| e.action == action).count();
+    assert_eq!(count("team.goal.review"), 3);
+    assert_eq!(count("team.goal.done"), 1);
+}

@@ -89,8 +89,13 @@ command a task's work must pass: the lead runs it before merging, or
 Mother Claude on every task a worker finishes with `gateRunner: "auto"`;
 `gateMinutes`, 1 to 240 and 30 by default, is how long that run may take:
 *The gate*), `review` (a worker's finished task
-waits for the lead; default on). `approvals`: who approves a goal's plan
-before its tasks start (`plan`: `lead`, the default, or `user`; *Goals*).
+waits for the lead; default on), `finish` (what the lead does with a
+goal's work once its final review approved it: `keep`, the default,
+`merge` or `pr`) and `target` (the branch it is merged into or its pull
+request is opened against; *Finishing a goal*). `approvals`: who approves
+a goal's plan before its tasks start (`plan`: `lead`, the default, or
+`user`; *Goals*), and who gives a goal's final review its last verdict
+(`finish`: `lead`, the default, or `user`; *Finishing a goal*).
 `idleStopMinutes`: 0 never stops an idle role. `review`: the stages a
 worker's finished task goes through before it is accepted (`stages`: `id`,
 `by` — a role, a kind, `lead` or `user` —, `focus`, `classes`) and the
@@ -128,7 +133,10 @@ never reviewed itself, and for a class that is none; `maxRounds` from 1 to
 9, a warning when there is nothing to count: no stage, and no gate Mother
 Claude runs), the gate (`gateRunner: "auto"` needs a `gate`; `gateMinutes`
 from 1 to 240; a warning for each worker without a worktree of its own,
-whose tasks the lead's gate stays with). A `machine` no
+whose tasks the lead's gate stays with), the finish step (`branch` and
+`target` written as branch names; `merge` and `pr` need the team's
+`branch` and a `target` that is another branch; a `target` with `keep` is
+a warning). A `machine` no
 paired computer matches is a warning on the template and a refusal when a
 team starts with it (`422 machine_unknown`).
 
@@ -474,7 +482,7 @@ the team page or a phone (`/api/teams/{id}/goals`).
 |---|---|---|
 | `planning` | set; its plan is being written (the default), and its tasks wait | the lead or the user; back to it to rework the plan |
 | `active` | its plan is approved: its tasks start as capacity allows | the lead (unless you approve the team's plans) or the user |
-| `done` | finished, with a report of what came of it; only once none of its tasks is open | the lead or the user |
+| `done` | finished, with a report of what came of it; only once none of its tasks is open — and the lead's, in a team that reviews, once its final review approved it and its finish step is done (*Finishing a goal*) | the lead or the user |
 | `cancelled` | dropped; its tasks that had not ended are cancelled with it (their holders are told) | the lead or the user |
 
 * **Your brief is a goal.** A team started with a brief puts it on the
@@ -912,6 +920,81 @@ of a gate once it ended: a pass that ends the task, a failure that goes
 back (only while it runs), one that stays for it or for its ruling, and a
 review it gives after a run that did not finish.
 
+### Finishing a goal
+
+A goal is done when its whole change is right, not only each of its
+tasks. A team that reviews — its review stages, `integration.review`
+(the default), or you giving the last verdict (`approvals.finish:
+"user"`) — gives every goal a **final review** before the lead closes it,
+then the **finish step** its template names (`integration.finish`). The
+board keeps both on the goal (`review`, `finish`), never a prompt.
+
+* **When it opens.** Once every task of an active goal has ended, one of
+  them done (reviews aside), Mother Claude opens its final review on the
+  whole change: from the goal's `base` (where the team's branch was when
+  its plan was approved) to the tip of the team's branch then (`head`) —
+  `task_diff {"goal": 1}` reads it. Work that starts in the goal meanwhile
+  (a fix, a task the lead adds) holds it: an open review task is
+  cancelled, and once that work has ended the stage reads the change
+  again. The loop checks every pass, so a review lost to a restart or a
+  cancel comes back.
+* **Its stages** are the template's review stages, each on the whole
+  change whatever classes it takes for a task — the lead's when the team
+  reviews without stages — then yours last when the team asks you
+  (`approvals.finish: "user"`; a stage of yours among the template's gives
+  way to it). At a stage a role or a kind reviews, Mother Claude opens a
+  **review task** (class `review`, `reviewOfGoal`, the priority of the
+  goal's most urgent task) that no role which did the goal's work takes (a
+  stage that would be one of them is the lead's), started like any task —
+  one step up the policy's ladder from a task's review (Opus at `xhigh` by
+  default): it reads more. Its packet gives the goal, its plan, its tasks
+  with their reports, and the verdicts so far.
+* **The verdict** is `task_review {"goal": 1, …}` (the review task's id
+  works too), as on a task (*Review stages*): from the holder of the
+  stage's review task, from the lead at its own stage or when a ruling is
+  due; yours at any stage, on the goal's sheet (`POST
+  /api/teams/{id}/goals/{n}/review`). *Approve* moves it to the next stage,
+  or approves the goal. *Changes* goes to the lead with the findings: it
+  writes the fix tasks (`task_create` with the goal), and once they have
+  ended the stage that asked reads the change again, a round on. A role
+  asking again waits for the lead's ruling (*Rulings*): the lead approves
+  with one, or asks for changes with one and writes the fixes. Once
+  changes were asked for, the lead may also rule that none is needed — its
+  approval, with a ruling — except where you asked for them: those are
+  yours to take back (approve it as it is).
+* **Who hears what.** The lead is started for what asks something of it:
+  its stage, the fixes, a ruling, the finish step. A round that opens at a
+  role's stage or yours, and a stage passed on to either, reach it only
+  while it runs. Your stage is a notice on the desktop and a push (*A goal
+  waits for your final review*, under *Plans*).
+* **The finish step** is the lead's, once the final review approved the
+  goal, each git or gh command its own Bash call under its own permission
+  mode (in the gated modes, a card *Allow for…* can remember): Mother
+  Claude orders the steps and checks the result, and never merges or
+  pushes itself (its own git runs without your hooks).
+
+  | `integration.finish` | The lead | When the lead closes the goal |
+  |---|---|---|
+  | `keep` (the default) | closes the goal with its report | its work stays where it is |
+  | `merge` | merges `integration.branch` into `integration.target` in the home folder (`git merge`), then closes the goal | Mother Claude checks with git that the target holds the commit the review approved; until it does, `team_goal` says what is missing |
+  | `pr` | pushes the branch and opens a pull request against the target (`git push`, `gh pr create`), then closes the goal with its address (`pullRequest`, `https://…`) | the address is kept as named: Mother Claude does not check it |
+
+* **Closing.** The lead's `team_goal {"id": 1, "status": "done",
+  "report": …}` is refused until the final review approved the goal — work
+  that ended after that is reviewed first — and the finish step is done;
+  its answer lists the goal's rulings. A goal none of whose tasks is done
+  changed nothing: the lead closes it with its report alone (why nothing
+  was needed), with no final review, no finish step and no `finish`. You
+  may close a goal whatever its final review and finish step say. Either way the goal keeps how it
+  closed (`finish`: the step, the approved commit, the target and its tip,
+  whether Mother Claude found it merged, the pull request, who closed it),
+  and its history says it (*merged into main at 3f2a9c1d0b4e, which Mother
+  Claude checked*). Opened again, a goal has not ended: its `finish` goes,
+  and its review reads any new work.
+* A team that reviews nothing (`integration.review: false`, no stages,
+  `approvals.finish` the lead's) closes its goals as before. A review task
+  of a goal is out of the goal's counts (`team_status`, the board).
+
 ## Tools
 
 The team's sessions reach the board through Mother Claude's MCP server
@@ -936,9 +1019,9 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 | `task_update` | the holder (notes, `in_progress`, blocked with what it needs, give back); the lead (also priority, role or kind, packet, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, record a ruling, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
 | `task_done` | the holder (or the lead) | summary, branch, changed files, evidence; outcome `doneWithConcerns` with concerns, or `failed`; a worker commits what it changed in its own worktree first (*A task's diff*), and the gate Mother Claude runs comes before anything else (*The gate*) |
 | `task_diff` | everyone, read-only | what a task's work changed, or a goal's as a whole: every file, then patches within a byte budget (*A task's diff*); `from: "lastReview"`, what changed since its last verdict |
-| `task_review` | a review task's holder; the lead at its own stage, when a ruling is due, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's; required when one is due) (*Review stages*) |
+| `task_review` | a review task's holder; the lead at its own stage, when a ruling is due, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's; required when one is due) (*Review stages*); with `goal`, a verdict in a goal's final review (*Finishing a goal*) |
 | `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals |
-| `team_goal` | lead | set a goal, read one with its tasks and rulings, or change one: active (approving its plan, or asking you to), done with a report, cancelled, a ruling (*Goals*, *Rulings*) |
+| `team_goal` | lead | set a goal, read one with its tasks and rulings, or change one: active (approving its plan, or asking you to), done with a report (after its final review and finish step; `pullRequest` for a pull request), cancelled, a ruling (*Goals*, *Rulings*, *Finishing a goal*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
 | `team_send` | everyone (`to: "all"`: the lead) | write to another role, to the lead or to every role (*Team messages*) |
 | `session_summary` | lead, read-only | what a role's session is doing: activity, task, last prompt and message, cost |
@@ -1457,7 +1540,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; starting or resuming a team with a role without permission prompts needs the dangerous right |
 | `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right |
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts and cancels; what a task depends on is checked (`422 invalid_task`), and a wait ends by what it waits for, never by hand (`409 task_conflict`) |
-| `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`), `…/goals/{n}/send-back` (`POST`) | any authenticated caller, as the tasks: a phone sets, edits, approves (`status: active`), sends back, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found`, a send-back with no plan waiting `409 goal_conflict` |
+| `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`), `…/goals/{n}/send-back` (`POST`), `…/goals/{n}/review` (`POST`) | any authenticated caller, as the tasks: a phone sets, edits, approves (`status: active`), sends back, gives a final review's verdict, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found`, a send-back with no plan waiting or a verdict with no final review waiting for it `409 goal_conflict` |
 | `…/decisions` (`GET`, `?goal=`, `?task=`) | any authenticated caller: the rulings on the board; a ruling is given with `PATCH` on its task or goal (`422 invalid_task`, `invalid_goal` when a part is missing) |
 | `…/tasks/{n}/diff`, `…/goals/{n}/diff` (`GET`, `?file=` repeated, `?max=`) | any authenticated caller: what the work changed (*A task's diff*); `404 task_not_found`/`goal_not_found`, `409 diff_not_recorded` when where it starts or ends was not recorded, `409 diff_elsewhere` for work in a folder of another computer that can't be reached or does not read it yet, `422 invalid_diff` for a path that is not a relative path in the project, `422 git_failed` |
 | `…/tasks/{n}/gate` (`GET`, `POST`, `DELETE`) | any authenticated caller reads a task's gate and its log (`404 gate_not_run`) and cancels it (`409 gate_not_running`); running it again needs the dangerous right (`409 gate_not_ours` when Mother Claude does not run that task's gate, `409 gate_not_now` while it runs or outside review). Starting or resuming a team whose gate Mother Claude runs needs the dangerous right and the command confirmed (`409 confirm_command`, `422 gate_dangerous`) |
