@@ -2847,9 +2847,14 @@ mod tests {
         assert!(lead.contains("task_create"));
         assert!(lead.contains("Frontend (\"frontend\")"));
         assert!(lead.contains("team_send (to: its id, or \"all\" for every role)"));
+        // Its tasks go to the reviewer, then to the lead, who runs the gate
+        // and merges.
         assert!(lead.contains(
-            "Run the gate (`npm test`) on it and merge it into main, then approve it with \
-             task_review"
+            "\"reviewer\" by \"reviewer\" (class implement, test, fix, other), then \"lead\" by \
+             you"
+        ));
+        assert!(lead.contains(
+            "Once a task is done, run the gate (`npm test`) on it and merge it into main."
         ));
         assert!(lead.contains("[Mother Claude · board]"));
         let fe = charter(&t, t.role("frontend").unwrap());
@@ -3511,7 +3516,7 @@ mod tests {
             a["lead"].get("permissionMode").is_none(),
             "subagents inherit the mode"
         );
-        assert_eq!(a.as_object().unwrap().len(), 4);
+        assert_eq!(a.as_object().unwrap().len(), 5);
     }
 
     #[test]

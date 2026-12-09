@@ -263,7 +263,7 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
     assert_eq!(status, StatusCode::CREATED, "{team}");
     let team_id = team["id"].as_str().unwrap().to_string();
     assert_eq!(team["label"], "shop");
-    assert_eq!(team["roles"].as_array().unwrap().len(), 4);
+    assert_eq!(team["roles"].as_array().unwrap().len(), 5);
     // One team per project.
     let (status, again) = f
         .call(
@@ -547,7 +547,7 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
         .clone();
     assert_eq!(fe_view["guardDenials"], 2);
 
-    // ── the frontend finishes: review; the lead hears and accepts ──
+    // ── the frontend finishes: its reviewer reads it, then the lead ──
     json_of(
         &f.tool(
             Some(&fe),
@@ -570,16 +570,57 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
         .await,
     );
     assert_eq!(done["task"]["status"], "review");
+    assert_eq!(done["task"]["review"]["stage"], "reviewer", "{done}");
     // Its folder is no git repository: nothing was read there, and its
     // diff is the files it named.
     assert!(done["task"].get("work").is_none(), "{}", done["task"]);
     let diff = json_of(&f.tool(Some(&lead), "task_diff", json!({ "id": t1 })).await);
     assert_eq!(diff["git"], false, "{diff}");
     assert_eq!(diff["changedFiles"], json!(["src/app/login.ts"]));
+    // Mother Claude starts the reviewer with its review task: read-only,
+    // asking first, on the lead's model.
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let review_of = |t: u64| {
+        f.st.teams.boards.read(&project, |b| {
+            b.tasks
+                .iter()
+                .find(|r| r.review_of == Some(t))
+                .map(|r| r.id)
+        })
+    };
+    tick_until(&f.st, "the review task", || {
+        f.role_session(&team_id, "reviewer").is_some()
+    })
+    .await;
+    let reviewer = f.role_session(&team_id, "reviewer").unwrap();
+    let r1 = review_of(t1).expect("its review task");
+    wait_for("the reviewer's packet", || {
+        f.messages(&reviewer).iter().any(|m| {
+            m.starts_with(&format!(
+                "[Mother Claude · review] Task {r1}: Review task {t1}: Login form"
+            ))
+        })
+    })
+    .await;
+    let argv = f.argv_of(&reviewer);
+    assert_eq!(flag(&argv, "--model").as_deref(), Some("opus"));
+    assert_eq!(flag(&argv, "--permission-mode").as_deref(), Some("default"));
+    assert!(flags(&argv, "--disallowed-tools")
+        .iter()
+        .any(|t| t.contains("Edit")));
+    let passed = json_of(
+        &f.tool(
+            Some(&reviewer),
+            "task_review",
+            json!({ "id": r1, "verdict": "approve", "spec": "ok", "summary": "As asked" }),
+        )
+        .await,
+    );
+    assert_eq!(passed["task"]["review"]["stage"], "lead", "{passed}");
     wait_for("the lead's review notice", || {
         f.messages(&lead).iter().any(|m| {
             m.starts_with(&format!(
-                "[Mother Claude · board] Task {t1} (frontend) is ready for review"
+                "[Mother Claude · board] Task {t1} (frontend) passed stage reviewer (reviewer)"
             ))
         })
     })
@@ -615,7 +656,7 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
     );
     assert_eq!(summary["running"], true);
     let status = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
-    assert_eq!(status["board"]["done"], 1);
+    assert_eq!(status["board"]["done"], 2, "the task and its review");
     assert_eq!(status["board"]["failed"], 1);
 
     // ── a phone follows and steers the board ──
@@ -805,7 +846,7 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
         .await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(view["stopped"], true);
-    for id in [&lead, &fe, &be] {
+    for id in [&lead, &fe, &be, &reviewer] {
         wait_for("a role session to stop", || !f.st.control.controls(id)).await;
     }
     launcher::tick(&f.st).await;
@@ -1496,6 +1537,36 @@ async fn task_for(f: &Fixture, team: &str, lead: &str, role: &str, title: &str) 
     (id, session)
 }
 
+/// Software delivery's reviewer passes task `id`: Mother Claude starts it
+/// with the task's review, and its verdict takes the task on to the lead's
+/// stage. The reviewer's session.
+async fn reviewer_passes(f: &Fixture, team: &str, id: u64) -> String {
+    let project = f.st.teams.get(team).unwrap().project;
+    let review = || {
+        f.st.teams.boards.read(&project, |b| {
+            b.tasks
+                .iter()
+                .find(|r| r.review_of == Some(id) && r.status.held())
+                .map(|r| (r.id, r.claimed_by.clone().unwrap_or_default()))
+        })
+    };
+    tick_until(&f.st, "the reviewer holds the review", || {
+        review().is_some()
+    })
+    .await;
+    let (r, reviewer) = review().unwrap();
+    let out = json_of(
+        &f.tool(
+            Some(&reviewer),
+            "task_review",
+            json!({ "id": r, "verdict": "approve", "spec": "ok", "summary": "As asked" }),
+        )
+        .await,
+    );
+    assert_eq!(out["task"]["review"]["stage"], "lead", "{out}");
+    reviewer
+}
+
 fn git(cwd: &Path, args: &[&str]) -> String {
     let op = GitRunner::new().isolated().begin().unwrap();
     op.git(cwd, args)
@@ -1702,6 +1773,7 @@ async fn a_tasks_diff_runs_from_where_its_work_started_to_where_it_ended() {
 
     // ── its next task starts where its worktree is; a failure is never
     // refused, and says what it left ──
+    reviewer_passes(&f, &team_id, t1).await;
     json_of(
         &f.tool(
             Some(&lead),
@@ -1960,7 +2032,7 @@ async fn roles_write_to_each_other_through_the_team_thread() {
     assert!(e.contains("your own role"), "{e}");
     let e = refused("nobody", "Hello".into(), None).await;
     assert!(
-        e.contains("No role \"nobody\"") && e.contains("lead, frontend, backend, scout"),
+        e.contains("No role \"nobody\"") && e.contains("lead, frontend, backend, scout, reviewer"),
         "{e}"
     );
     let e = refused("lead", "  \n ".into(), None).await;
@@ -1995,6 +2067,7 @@ async fn roles_write_to_each_other_through_the_team_thread() {
     );
     assert_eq!(sent["sent"]["to"], "all");
     assert_eq!(sent["delivered"], json!(["frontend", "backend", "scout"]));
+    assert_eq!(sent["waiting"][0]["role"], "reviewer", "{sent}");
     let to_all = told(
         "From the Lead role (\"lead\", the lead), to every role",
         standup,
@@ -2005,6 +2078,18 @@ async fn roles_write_to_each_other_through_the_team_thread() {
         })
         .await;
     }
+    // The reviewer, which has had no work yet, is started by it as capacity
+    // allows: three role sessions run already, so it waits.
+    assert!(
+        sent["waiting"][0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("Mother Claude starts it as capacity allows"),
+        "{sent}"
+    );
+    launcher::tick(&f.st).await;
+    assert!(f.role_session(&team_id, "reviewer").is_none());
+    assert_eq!(f.st.teams.threads.waiting_roles(&team_id), ["reviewer"]);
     assert!(!f.messages(&lead).contains(&to_all), "never to its sender");
     let sent = json_of(
         &f.tool(
@@ -2102,10 +2187,14 @@ async fn roles_write_to_each_other_through_the_team_thread() {
     assert_eq!(messages[0]["text"], question);
     assert_eq!(messages[0]["task"], t1);
     assert_eq!(messages[3]["to"], "all");
+    assert_eq!(messages[3]["waiting"], json!(["reviewer"]), "{list}");
     assert_eq!(messages[6]["by"], "Phone");
     assert!(
-        messages.iter().all(|m| m.get("waiting").is_none()),
-        "every one reached its roles: {list}"
+        messages
+            .iter()
+            .enumerate()
+            .all(|(i, m)| i == 3 || m.get("waiting").is_none()),
+        "every other one reached its roles: {list}"
     );
     let (s, _) = f.call("GET", &url, &f.st.auth.script_token, None).await;
     assert_eq!(s, StatusCode::OK, "a local script may read the thread");
@@ -4897,6 +4986,13 @@ async fn a_task_starts_once_what_it_depends_on_is_done() {
         f.role_session(&team_id, "frontend").is_none(),
         "in review is not done"
     );
+    // Its reviewer passes it on to the lead: still in review.
+    reviewer_passes(&f, &team_id, api_id).await;
+    launcher::tick(&f.st).await;
+    assert!(
+        f.role_session(&team_id, "frontend").is_none(),
+        "the lead's stage is still review"
+    );
 
     // ── accepted, the form starts by itself ──
     let accepted = json_of(
@@ -5537,7 +5633,8 @@ async fn a_worker_says_what_it_needs_and_the_user_answers_what_only_they_can() {
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
 
-    // ── finished with concerns: the lead reviews them ──
+    // ── finished with concerns: its reviewer reads them first, and the lead
+    // hears them ──
     let done = json_of(
         &f.tool(
             Some(&fe),
@@ -5553,12 +5650,26 @@ async fn a_worker_says_what_it_needs_and_the_user_answers_what_only_they_can() {
         done["task"]["result"]["concerns"],
         json!(["No rate limit yet"])
     );
-    wait_for("the lead reviews it with its concerns", || {
+    wait_for("the lead hears it with its concerns", || {
         f.messages(&lead).iter().any(|m| {
             m.starts_with(&format!(
-                "[Mother Claude · board] Task {t1} (frontend) is ready for review (1 command run \
-                 as evidence): «Form with validation». With concerns: «No rate limit yet»."
+                "[Mother Claude · board] Task {t1} (frontend) is finished (1 command run as \
+                 evidence): «Form with validation». With concerns: «No rate limit yet». It is \
+                 reviewed first (stage reviewer, by the reviewer role)"
             ))
+        })
+    })
+    .await;
+    tick_until(&f.st, "the reviewer starts", || {
+        f.role_session(&team_id, "reviewer").is_some()
+    })
+    .await;
+    let reviewer = f.role_session(&team_id, "reviewer").unwrap();
+    wait_for("the reviewer reads its concerns", || {
+        f.messages(&reviewer).iter().any(|m| {
+            m.starts_with("[Mother Claude · review]")
+                && m.contains("With concerns: «No rate limit yet».")
+                && m.contains("It ran 1 command as evidence")
         })
     })
     .await;

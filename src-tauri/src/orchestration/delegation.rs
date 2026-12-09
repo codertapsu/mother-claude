@@ -2920,9 +2920,12 @@ mod tests {
         // Every other role: the lead's (and the user's).
         let (to, roles) = addressees(&t, "lead", "all", true).unwrap();
         assert_eq!(to, thread::ALL);
-        assert_eq!(ids(roles), ["frontend", "backend", "scout"]);
+        assert_eq!(ids(roles), ["frontend", "backend", "scout", "reviewer"]);
         let (_, roles) = addressees(&t, thread::USER, "ALL", true).unwrap();
-        assert_eq!(ids(roles), ["lead", "frontend", "backend", "scout"]);
+        assert_eq!(
+            ids(roles),
+            ["lead", "frontend", "backend", "scout", "reviewer"]
+        );
         assert!(matches!(
             addressees(&t, "frontend", "all", false),
             Err(SendError::Denied(_))
@@ -2935,8 +2938,8 @@ mod tests {
         let none = addressees(&t, "frontend", "qa", false).unwrap_err();
         assert_eq!(
             none.to_string(),
-            "No role \"qa\" in this team (roles: lead, frontend, backend, scout; \"lead\" is \
-             the lead)."
+            "No role \"qa\" in this team (roles: lead, frontend, backend, scout, reviewer; \
+             \"lead\" is the lead)."
         );
         // A role whose folder was left out is not part of the team.
         let mut several = t.clone();
@@ -2956,7 +2959,7 @@ mod tests {
             .to_string()
             .contains("is not part of this team"));
         let (_, roles) = addressees(&several, "lead", "all", true).unwrap();
-        assert_eq!(ids(roles), ["frontend", "backend"]);
+        assert_eq!(ids(roles), ["frontend", "backend", "reviewer"]);
     }
 
     #[test]

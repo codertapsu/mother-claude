@@ -1609,7 +1609,7 @@ mod tests {
         assert_eq!(of("scout"), None);
 
         // Work goes only to the roles that have a folder.
-        assert_eq!(t.role_ids(), ["lead", "frontend", "backend"]);
+        assert_eq!(t.role_ids(), ["lead", "frontend", "backend", "reviewer"]);
         assert_eq!(t.no_folder(t.role("backend").unwrap()), None);
         assert_eq!(
             t.no_folder(t.role("scout").unwrap()).as_deref(),

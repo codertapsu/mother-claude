@@ -23,7 +23,7 @@ Everything marked **verified** was checked against Claude Code 2.1.319 on
 
 | | What it is | Where it lives |
 |---|---|---|
-| Template | Roles and how their work comes together; data, not code | `<app data dir>/workflows/<id>.json` (0600), plus five built-ins |
+| Template | Roles and how their work comes together; data, not code | `<app data dir>/workflows/<id>.json` (0600), plus seven built-ins |
 | Team | A template applied to a project folder (its **home folder**), the other folders the template names (*Several folders*), an account (a role may have its own: *An account per role*) and per-role overrides; a folder is in one team at a time | `<app data dir>/teams.json` (0600) |
 | Role | A template's role: charter, model, effort, permission mode, worktree, path globs, read-only, budget, autostart | inside the team (a snapshot of the template as started) |
 | Role session | The role's Claude Code session: an **owned** one Mother Claude launched, or a **foreign** live session that took the role | the usual session store; named `<project>/<role>` |
@@ -112,8 +112,9 @@ scout → frontend (what the code already does)"), and the lead writes a
 goal's tasks at once, each with the tasks it builds on in `dependsOn`; a
 worker's charter says where its finished work usually goes and what its
 work builds on. Every built-in
-has one (Content production: planner → scriptwriter → designer → producer
-→ QA → publisher). `layout` is where the visual editor placed each node
+but Spec-driven delivery, whose implementers share one queue, has one
+(Content production: planner → scriptwriter → designer → producer → QA →
+publisher). `layout` is where the visual editor placed each node
 (role ids, `@merge` for the merge node): kept as written, never read by a
 team.
 
@@ -141,14 +142,27 @@ paired computer matches is a warning on the template and a refusal when a
 team starts with it (`422 machine_unknown`).
 
 Built-ins (fixed; duplicate one to change it): **Software delivery** (lead,
-frontend and backend in worktrees, read-only scout), **Content production**
-(planner, scriptwriter, designer, producer, QA, publisher), **Research &
-analysis** (lead, researcher, synthesiser, fact-checker), **Browser
-operations** (operator, read-only verifier) and **Documentation** (editor,
-read-only librarian, writer in a worktree). Their path globs are guesses at a
-common layout: duplicate the template and set your project's. Each asks you
-to approve a goal's plan (`"approvals": {"plan": "user"}`, *Goals*); a
-team's start may let its lead go ahead instead.
+frontend and backend in worktrees, read-only scout, reviewer), **Spec-driven
+delivery** (a lead who writes the spec under `specs/` and the plan, two
+implementers of the kind `implementer` in worktrees of their own, test
+first, and a reviewer), **Several projects** (the folders `api` and, if
+there is one, `library` beside the home folder, the app: a worker in each,
+in a worktree there, and a lead and a reviewer who see all three; the
+flow is library → API → app), **Content production** (planner,
+scriptwriter, designer, producer, QA, publisher), **Research & analysis**
+(lead, researcher, synthesiser, fact-checker), **Browser operations**
+(operator, read-only verifier) and **Documentation** (editor, read-only
+librarian, writer in a worktree). Their path globs are guesses at a common
+layout: duplicate the template and set your project's. Each asks you to
+approve a goal's plan (`"approvals": {"plan": "user"}`, *Goals*); a team's
+start may let its lead go ahead instead. The first three review in two
+stages (*Review stages*): first their reviewer — read-only, asking first
+(`default`), on Opus at high effort, never a weaker model or less effort
+than the roles it reviews — for the tasks of class `implement`, `test`,
+`fix` and `other` (a task the classifier could not tell), then the lead
+for every task; a goal's final review goes through both. A template of
+yours whose id a built-in has taken since you saved it goes on under the
+first free `<id>-2`, `<id>-3`…, its file renamed with it.
 
 **Teams › Templates** edits a template in a visual editor
 (`pages/teams/template-*`), with its JSON on a second tab kept in step:
@@ -794,7 +808,8 @@ before it is accepted (`review.stages`, at most four, in order):
 
 `by` is who reviews there: a role, a kind (any role of it), `lead` or
 `user`; `focus` (at most 500 characters) is what the reviewer looks at;
-`classes` the task classes the stage reviews (none: every class). A task
+`classes` the task classes the stage reviews (none: every class; `other`
+takes a task without a class too, as the router has it). A task
 no stage takes is reviewed as on a team without stages
 (`integration.review`), and the lead's own tasks go through none. The
 board enforces them (`orchestration::board`), never a prompt:

@@ -390,7 +390,8 @@ pub struct Stage {
     /// What the reviewer looks at there ("does it do what its packet asks").
     #[serde(skip_serializing_if = "String::is_empty")]
     pub focus: String,
-    /// The task classes it reviews; empty: every class.
+    /// The task classes it reviews; empty: every class. `other` takes a
+    /// task without a class too.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<String>,
     #[serde(flatten)]
@@ -398,11 +399,19 @@ pub struct Stage {
 }
 
 impl Stage {
-    /// Whether it reviews a task of `class`.
+    /// Whether it reviews a task of `class`. A task without one is of class
+    /// `other`, as the router has it: the classifier found none.
     pub fn covers(&self, class: Option<&str>) -> bool {
-        self.classes.is_empty() || class.is_some_and(|c| self.classes.iter().any(|x| x == c))
+        let class = class
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .unwrap_or(OTHER_CLASS);
+        self.classes.is_empty() || self.classes.iter().any(|x| x == class)
     }
 }
+
+/// The class of a task the classifier could not tell.
+pub const OTHER_CLASS: &str = "other";
 
 /// How a team reviews a worker's finished task in stages that the team
 /// cannot skip (docs/TEAMS.md "Review stages"). A task no stage takes is
@@ -1234,7 +1243,7 @@ fn software_delivery() -> Template {
         "Lead",
         "Plans the work, writes task packets, reviews and integrates.",
         "You run the delivery of features on this project. Break each request into tasks one \
-         role can finish alone, write a packet for each, review what comes back and merge it.",
+         role can finish alone, write a packet for each, and merge the work its review passed.",
         "opus",
         "high",
         "default",
@@ -1298,14 +1307,19 @@ fn software_delivery() -> Template {
     );
     scout.read_only = true;
     scout.classes = classes(&["search", "summarize", "classify"]);
+    let reviewer = reviewer(
+        "Reads the workers' changes before the lead does; changes nothing.",
+        "You review the changes the frontend and the backend make, before the lead accepts \
+         them. You change nothing.",
+    );
     Template {
         id: "software-delivery".into(),
         name: "Software delivery".into(),
-        description: "A lead with frontend and backend workers in their own worktrees, and a \
-                      read-only scout. Adjust the paths to your project's layout (duplicate it \
-                      first)."
+        description: "A lead with frontend and backend workers in their own worktrees, a \
+                      read-only scout, and a reviewer who reads the workers' changes before the \
+                      lead does. Adjust the paths to your project's layout (duplicate it first)."
             .into(),
-        roles: vec![lead, frontend, backend, scout],
+        roles: vec![lead, frontend, backend, scout, reviewer],
         flow: vec![
             handoff("scout", "frontend", "what the code already does"),
             handoff("scout", "backend", "what the code already does"),
@@ -1319,6 +1333,189 @@ fn software_delivery() -> Template {
         },
         idle_stop_minutes: Some(30),
         approvals: asks_user(),
+        review: reviewer_then_lead(),
+        ..Default::default()
+    }
+}
+
+/// A lead who writes the spec and a plan the user approves, two
+/// implementers of one kind who share its queue, each in a worktree of its
+/// own, and a reviewer who checks their changes against the spec.
+fn spec_driven_delivery() -> Template {
+    let mut lead = role(
+        "lead",
+        "Lead",
+        "Writes the spec and the plan, and accepts the work against them.",
+        "You write a spec before any code: agree the design with the user, commit it under \
+         specs/, then split it into small tasks, each with the files it touches and the check \
+         that proves it. Accept work only against the spec.",
+        "opus",
+        "high",
+        "default",
+        &["specs/**", "docs/**", "*.md"],
+    );
+    lead.lead = true;
+    lead.autostart = true;
+    lead.classes = classes(&["plan", "architecture", "review"]);
+    let implementer = |n: u8| {
+        let mut r = role(
+            &format!("implementer-{n}"),
+            &format!("Implementer {n}"),
+            "Implements tasks of the approved plan, test first.",
+            &format!(
+                "You implement one task of the approved spec at a time: first a test that \
+                 fails, then the code that makes it pass, then the checks the task names. \
+                 {WORKER_HABITS}"
+            ),
+            "sonnet",
+            "medium",
+            "acceptEdits",
+            &[],
+        );
+        r.kind = Some("implementer".into());
+        r.worktree = true;
+        r.budget_usd = Some(5.0);
+        r.classes = classes(&["implement", "test", "fix"]);
+        r
+    };
+    let reviewer = reviewer(
+        "Checks the implementers' changes against the spec, then their quality; changes \
+         nothing.",
+        "You check the implementers' changes against the spec and their tasks before the lead \
+         accepts them. You change nothing.",
+    );
+    Template {
+        id: "spec-driven-delivery".into(),
+        name: "Spec-driven delivery".into(),
+        description: "A lead who writes the spec and a plan you approve, two implementers who \
+                      share one queue, each in its own worktree, and a reviewer who checks their \
+                      changes against the spec."
+            .into(),
+        roles: vec![lead, implementer(1), implementer(2), reviewer],
+        integration: Integration {
+            branch: Some("main".into()),
+            merge_by: Some("lead".into()),
+            gate: Some("npm test".into()),
+            review: Some(true),
+            ..Default::default()
+        },
+        idle_stop_minutes: Some(30),
+        approvals: asks_user(),
+        review: reviewer_then_lead(),
+        ..Default::default()
+    }
+}
+
+/// One team across projects: the app it is started on, the API the app
+/// talks to and, when there is one, a library both use — a worker in each,
+/// in its own worktree there — and a reviewer who reads their changes.
+fn several_projects() -> Template {
+    let mut lead = role(
+        "lead",
+        "Lead",
+        "Plans work that spans the projects, and accepts it.",
+        "You plan work that spans several projects: first the contract between them (what one \
+         asks of the other, and what it answers), then a task for each project in the order \
+         they must land. Accept each against the contract.",
+        "opus",
+        "high",
+        "default",
+        &["docs/**", "*.md"],
+    );
+    lead.lead = true;
+    lead.autostart = true;
+    lead.classes = classes(&["plan", "architecture", "review"]);
+    lead.add_folders = vec!["api".into(), "library".into()];
+    let worker = |id: &str, title: &str, description: &str, charter: &str, folder: Option<&str>| {
+        let mut r = role(
+            id,
+            title,
+            description,
+            &format!("{charter} {WORKER_HABITS}"),
+            "sonnet",
+            "medium",
+            "acceptEdits",
+            &[],
+        );
+        r.folder = folder.map(str::to_string);
+        r.worktree = true;
+        r.budget_usd = Some(5.0);
+        r.classes = classes(&["implement", "test", "fix"]);
+        r
+    };
+    let mut app = worker(
+        "app",
+        "App",
+        "Works on the app, the project the team is started on.",
+        "You build the app, the project this team was started on.",
+        None,
+    );
+    // What the app calls, and what it uses, to read.
+    app.add_folders = vec!["api".into(), "library".into()];
+    let mut api = worker(
+        "api",
+        "API",
+        "Works on the API, in its own project.",
+        "You build the API the app talks to, in its own project.",
+        Some("api"),
+    );
+    api.add_folders = vec!["library".into()];
+    let library = worker(
+        "library",
+        "Library",
+        "Works on the library the app and the API share.",
+        "You build the library the app and the API share, in its own project.",
+        Some("library"),
+    );
+    let mut reviewer = reviewer(
+        "Reads the workers' changes in each project before the lead does; changes nothing.",
+        "You review the changes made in each of the projects before the lead accepts them. You \
+         change nothing.",
+    );
+    reviewer.add_folders = vec!["api".into(), "library".into()];
+    let slot = |id: &str, title: &str, description: &str, optional: bool| FolderSlot {
+        id: id.into(),
+        title: title.into(),
+        description: description.into(),
+        optional,
+        ..Default::default()
+    };
+    Template {
+        id: "several-projects".into(),
+        name: "Several projects".into(),
+        description: "One team across projects: the app it is started on, the API the app talks \
+                      to and, if there is one, a library both use, each with a worker of its \
+                      own; a reviewer reads their changes."
+            .into(),
+        folders: vec![
+            slot(
+                "api",
+                "API",
+                "The project of the service the app talks to.",
+                false,
+            ),
+            slot(
+                "library",
+                "Library",
+                "A library the app and the API share, if there is one.",
+                true,
+            ),
+        ],
+        roles: vec![lead, app, api, library, reviewer],
+        flow: vec![
+            handoff("library", "api", "the library it changed"),
+            handoff("library", "app", "the library it changed"),
+            handoff("api", "app", "the API it changed"),
+        ],
+        integration: Integration {
+            branch: Some("main".into()),
+            merge_by: Some("lead".into()),
+            review: Some(true),
+            ..Default::default()
+        },
+        idle_stop_minutes: Some(30),
+        approvals: asks_user(),
+        review: reviewer_then_lead(),
         ..Default::default()
     }
 }
@@ -1611,6 +1808,55 @@ fn asks_user() -> Approvals {
     }
 }
 
+/// The built-ins' reviewer: read-only, on the strongest model the
+/// built-ins use and never below the roles it reviews (a cheap reviewer
+/// misses what it is there to catch), in the default mode, so what it runs
+/// asks first.
+fn reviewer(description: &str, charter: &str) -> RoleDef {
+    let mut r = role(
+        "reviewer",
+        "Reviewer",
+        description,
+        charter,
+        "opus",
+        "high",
+        "default",
+        &[],
+    );
+    r.read_only = true;
+    r.classes = classes(&["review"]);
+    r
+}
+
+/// The built-ins' review stages: the reviewer's for the work that changes
+/// code, then the lead's for everything.
+fn reviewer_then_lead() -> Option<Review> {
+    let stage = |id: &str, focus: &str, list: &[&str]| Stage {
+        id: id.into(),
+        by: id.into(),
+        focus: focus.into(),
+        classes: classes(list),
+        ..Default::default()
+    };
+    Some(Review {
+        stages: vec![
+            // What changes code, and what the classifier could not tell.
+            stage(
+                "reviewer",
+                "Does the change do what its task asks, and nothing more? Then: is it well \
+                 made?",
+                &["implement", "test", "fix", OTHER_CLASS],
+            ),
+            stage(
+                "lead",
+                "Does it fit the plan and the rest of the code?",
+                &[],
+            ),
+        ],
+        ..Default::default()
+    })
+}
+
 /// A built-in template's handoff.
 fn handoff(from: &str, to: &str, note: &str) -> Handoff {
     Handoff {
@@ -1625,6 +1871,8 @@ fn handoff(from: &str, to: &str, note: &str) -> Handoff {
 pub fn builtins() -> Vec<Template> {
     vec![
         software_delivery(),
+        spec_driven_delivery(),
+        several_projects(),
         content_production(),
         research(),
         browser_operations(),
@@ -1635,6 +1883,19 @@ pub fn builtins() -> Vec<Template> {
 /// Whether an id is a built-in template's.
 pub fn is_builtin(id: &str) -> bool {
     builtins().iter().any(|t| t.id == id)
+}
+
+/// The first of `<id>-2`, `<id>-3`… that is not `taken`, within the
+/// longest id.
+fn free_id(id: &str, taken: impl Fn(&str) -> bool) -> String {
+    (2u32..)
+        .map(|n| {
+            let suffix = format!("-{n}");
+            let base: String = id.chars().take(TEMPLATE_ID_MAX - suffix.len()).collect();
+            format!("{}{suffix}", base.trim_end_matches('-'))
+        })
+        .find(|candidate| !taken(candidate))
+        .unwrap_or_default()
 }
 
 // ─────────────────────────────── the store ───────────────────────────────
@@ -1688,10 +1949,13 @@ pub struct TemplateStore {
 
 impl TemplateStore {
     /// Read the user's templates (an unreadable file is skipped and logged).
+    /// One whose id a built-in took since it was saved goes on under the
+    /// first free `<id>-2`, `<id>-3`…, its file with it.
     pub fn load(data_dir: Option<&Path>) -> Self {
         let dir = data_dir.map(|d| d.join("workflows"));
         let mut user = BTreeMap::new();
         if let Some(dir) = &dir {
+            let mut found: Vec<(PathBuf, Template)> = Vec::new();
             if let Ok(entries) = std::fs::read_dir(dir) {
                 for e in entries.flatten() {
                     let path = e.path();
@@ -1702,17 +1966,41 @@ impl TemplateStore {
                         continue;
                     };
                     match parse(&text) {
-                        Ok(t) if is_id(&t.id, TEMPLATE_ID_MAX) && !is_builtin(&t.id) => {
-                            user.insert(t.id.clone(), t);
-                        }
+                        Ok(t) if is_id(&t.id, TEMPLATE_ID_MAX) => found.push((path, t)),
                         Ok(_) => {
-                            tracing::warn!(path = %path.display(), "template with a bad or built-in id ignored")
+                            tracing::warn!(path = %path.display(), "template with a bad id ignored")
                         }
                         Err(e) => {
                             tracing::warn!(path = %path.display(), error = %e, "unreadable template ignored")
                         }
                     }
                 }
+            }
+            found.sort_by(|a, b| a.0.cmp(&b.0));
+            let (built_in, own): (Vec<_>, Vec<_>) =
+                found.into_iter().partition(|(_, t)| is_builtin(&t.id));
+            for (_, t) in own {
+                user.insert(t.id.clone(), t);
+            }
+            for (path, mut t) in built_in {
+                let id = free_id(&t.id, |id| {
+                    is_builtin(id)
+                        || user.contains_key(id)
+                        || dir.join(format!("{id}.json")).exists()
+                });
+                tracing::info!(from = %t.id, to = %id, "a template whose id is a built-in's now goes on under another");
+                t.id = id;
+                match crate::persist::write_json_private(&dir.join(format!("{}.json", t.id)), &t) {
+                    Ok(()) => {
+                        if let Err(e) = std::fs::remove_file(&path) {
+                            tracing::warn!(path = %path.display(), error = %e, "a renamed template's old file stays");
+                        }
+                    }
+                    Err(e) => {
+                        tracing::warn!(path = %path.display(), error = %e, "a renamed template is kept in memory only")
+                    }
+                }
+                user.insert(t.id.clone(), t);
             }
         }
         Self {
@@ -1835,34 +2123,124 @@ mod tests {
     #[test]
     fn every_builtin_is_valid_and_safe() {
         let all = builtins();
-        assert_eq!(all.len(), 5);
+        assert_eq!(all.len(), 7);
         for t in &all {
             let r = validate(t);
             assert!(r.ok(), "{}: {:?}", t.id, r.errors);
             assert!(r.warnings.is_empty(), "{}: {:?}", t.id, r.warnings);
             assert!(t.lead().is_some(), "{}", t.id);
             assert!(!t.needs_dangerous(), "{}: built-ins never bypass", t.id);
+            assert!(!t.runs_unasked(), "{}: the lead runs the gate", t.id);
             assert!(
-                !t.flow.is_empty(),
+                !t.flow.is_empty() || !t.stages().is_empty(),
                 "{}: the editor shows how work moves",
                 t.id
             );
+            // You approve each goal's plan.
+            assert!(t.plans_by_user(), "{}", t.id);
             for role in &t.roles {
                 assert!(!role.charter.is_empty(), "{}/{}", t.id, role.id);
-                assert!(role.model.is_some());
+                assert!(
+                    role.model
+                        .as_deref()
+                        .is_some_and(super::super::policy::valid_model),
+                    "{}/{}: every role names a model",
+                    t.id,
+                    role.id
+                );
+                assert!(role.effort.is_some(), "{}/{}", t.id, role.id);
             }
+            no_reviewer_below_its_work(t);
         }
         let ids: Vec<&str> = all.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(
             ids,
             [
                 "software-delivery",
+                "spec-driven-delivery",
+                "several-projects",
                 "content-production",
                 "research",
                 "browser-operations",
                 "documentation"
             ]
         );
+        // Software delivery's work goes to its reviewer, then to the lead.
+        let sd = &all[0];
+        let stages: Vec<(&str, &str)> = sd
+            .stages()
+            .iter()
+            .map(|s| (s.id.as_str(), s.by.as_str()))
+            .collect();
+        assert_eq!(stages, [("reviewer", "reviewer"), ("lead", "lead")]);
+        let reviewer = sd.role("reviewer").unwrap();
+        assert!(reviewer.read_only && reviewer.mode() == "default");
+        // Two implementers share one queue, each in a worktree of its own.
+        let spec = &all[1];
+        let kind: Vec<&str> = spec
+            .roles
+            .iter()
+            .filter(|r| r.kind_name() == Some("implementer"))
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(kind, ["implementer-1", "implementer-2"]);
+        assert!(spec
+            .roles
+            .iter()
+            .filter(|r| r.kind.is_some())
+            .all(|r| r.worktree));
+        // A worker in each project, and an optional one.
+        let several = &all[2];
+        let folders: Vec<(&str, bool)> = several
+            .folders
+            .iter()
+            .map(|f| (f.id.as_str(), f.optional))
+            .collect();
+        assert_eq!(folders, [("api", false), ("library", true)]);
+        assert_eq!(several.role("api").unwrap().folder_slot(), Some("api"));
+    }
+
+    /// A stage's reviewer is never a weaker model, or less effort, than the
+    /// roles whose work that stage reviews: a cheap reviewer misses what it
+    /// is there to catch.
+    fn no_reviewer_below_its_work(t: &Template) {
+        use super::super::policy::rank;
+        use super::super::router::ModelChoice;
+        let rank_of = |r: &RoleDef| {
+            rank(&ModelChoice::new(
+                r.model.as_deref().unwrap_or_default(),
+                r.effort.as_deref(),
+            ))
+        };
+        for stage in t.stages() {
+            let reviewers: Vec<&RoleDef> = match stage.by.as_str() {
+                BY_USER => continue,
+                BY_LEAD => t.lead().into_iter().collect(),
+                by => t
+                    .roles
+                    .iter()
+                    .filter(|r| r.id == by || r.kind_name() == Some(by))
+                    .collect(),
+            };
+            assert!(!reviewers.is_empty(), "{}: {}", t.id, stage.id);
+            let reviewed = t.roles.iter().filter(|r| {
+                !r.lead
+                    && !reviewers.iter().any(|x| x.id == r.id)
+                    && (stage.classes.is_empty() || r.classes.iter().any(|c| stage.covers(Some(c))))
+            });
+            for work in reviewed {
+                for reviewer in &reviewers {
+                    assert!(
+                        rank_of(reviewer) >= rank_of(work),
+                        "{}: {} reviews {} at the stage {}",
+                        t.id,
+                        reviewer.id,
+                        work.id,
+                        stage.id
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -1963,6 +2341,11 @@ mod tests {
         assert!(t.stages()[0].covers(Some("fix")));
         assert!(!t.stages()[0].covers(Some("test")) && !t.stages()[0].covers(None));
         assert!(t.stages()[1].covers(None), "no classes: every class");
+        // A task without a class is of class other.
+        let mut other = t.stages()[0].clone();
+        other.classes.push("other".into());
+        assert!(other.covers(None) && other.covers(Some(" ")) && other.covers(Some("other")));
+        assert!(!other.covers(Some("search")));
         // Written as it is read, what a newer version added kept.
         let back = serde_json::to_value(&t).unwrap();
         assert_eq!(back["review"]["future"], 1);
@@ -2383,8 +2766,9 @@ mod tests {
         assert_eq!(back["roles"][1]["folder"], "api");
         assert_eq!(back["roles"][1]["addFolders"][0], "home");
         assert!(back["folders"][0].get("optional").is_none());
-        for b in builtins() {
-            let v = serde_json::to_value(&b).unwrap();
+        // Only Several projects names folders.
+        for b in builtins().iter().filter(|b| b.id != "several-projects") {
+            let v = serde_json::to_value(b).unwrap();
             assert!(v.get("folders").is_none(), "{}", b.id);
             assert!(v["roles"]
                 .as_array()
@@ -2623,7 +3007,7 @@ mod tests {
     fn the_store_keeps_user_templates_private_and_builtins_fixed() {
         let dir = tempfile::tempdir().unwrap();
         let store = TemplateStore::load(Some(dir.path()));
-        assert_eq!(store.all().len(), 5);
+        assert_eq!(store.all().len(), 7);
         assert_eq!(
             store.save(software_delivery(), true).unwrap_err().code(),
             "builtin_template"
@@ -2658,7 +3042,7 @@ mod tests {
             reread.get("software-delivery-copy").unwrap().0.name,
             "Renamed"
         );
-        assert_eq!(reread.all().len(), 7);
+        assert_eq!(reread.all().len(), 9);
         reread.remove("software-delivery-copy").unwrap();
         assert!(!file.exists());
         assert_eq!(
@@ -2672,6 +3056,55 @@ mod tests {
         // Without a data dir nothing touches the disk.
         let mem = TemplateStore::load(None);
         mem.duplicate("research", None).unwrap();
-        assert_eq!(mem.all().len(), 6);
+        assert_eq!(mem.all().len(), 8);
+    }
+
+    /// A template of the user's whose id a built-in took since it was saved
+    /// goes on under the first free `<id>-2`, `<id>-3`…, its file with it;
+    /// nothing of the user's is overwritten or dropped.
+    #[test]
+    fn a_users_template_whose_id_a_builtin_took_goes_on_under_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let workflows = dir.path().join("workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        let mine = |id: &str, name: &str| {
+            json!({ "id": id, "name": name,
+                    "roles": [{"id": "boss", "title": "Boss", "lead": true}] })
+            .to_string()
+        };
+        // Theirs, and two of theirs that hold the next ids: one by its id,
+        // one by its file's name.
+        std::fs::write(
+            workflows.join("several-projects.json"),
+            mine("several-projects", "Ours"),
+        )
+        .unwrap();
+        std::fs::write(
+            workflows.join("several-projects-2.json"),
+            mine("several-projects-2", "Two"),
+        )
+        .unwrap();
+        std::fs::write(
+            workflows.join("several-projects-3.json"),
+            mine("three", "Three"),
+        )
+        .unwrap();
+        let store = TemplateStore::load(Some(dir.path()));
+        let (moved, builtin) = store.get("several-projects-4").expect("goes on");
+        assert!(!builtin);
+        assert_eq!(moved.name, "Ours");
+        assert!(store.get("several-projects").unwrap().1, "the built-in");
+        assert_eq!(store.get("several-projects-2").unwrap().0.name, "Two");
+        assert_eq!(store.get("three").unwrap().0.name, "Three");
+        assert!(!workflows.join("several-projects.json").exists());
+        let file = std::fs::read_to_string(workflows.join("several-projects-4.json")).unwrap();
+        assert_eq!(parse(&file).unwrap().id, "several-projects-4");
+        // Read again, it stays as it is.
+        let again = TemplateStore::load(Some(dir.path()));
+        assert_eq!(again.all().len(), store.all().len());
+        // The longest id stays within its limit.
+        let long = "a".repeat(TEMPLATE_ID_MAX);
+        assert_eq!(free_id(&long, |_| false).len(), TEMPLATE_ID_MAX);
+        assert!(free_id(&long, |_| false).ends_with("a-2"));
     }
 }

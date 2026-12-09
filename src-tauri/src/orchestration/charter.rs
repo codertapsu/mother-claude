@@ -1443,6 +1443,24 @@ mod tests {
         }
     }
 
+    /// A team of `template` with each folder it names where a start puts
+    /// it, `/w/shop-<slot>`.
+    fn started(template: Template) -> Team {
+        let slots: Vec<String> = template.folders.iter().map(|f| f.id.clone()).collect();
+        let mut team = team_of(template);
+        for id in slots {
+            let path = format!("/w/shop-{id}");
+            team.folders.insert(
+                id,
+                TeamFolder {
+                    path,
+                    ..Default::default()
+                },
+            );
+        }
+        team
+    }
+
     /// Software delivery across two repositories: the backend works in the
     /// API's, the scout in a docs folder this team left out.
     fn several_folders() -> Team {
@@ -1607,7 +1625,7 @@ mod tests {
         assert!(
             told.contains(
                 "- You have a new tool, team_send, for writing to another role (to: its id — \
-                 lead, backend, scout — or \"lead\"; message; task:"
+                 lead, backend, scout, reviewer — or \"lead\"; message; task:"
             ),
             "{told}"
         );
@@ -1617,7 +1635,9 @@ mod tests {
         );
         let told = update_for(&team, lead, FIRST_CHARTER_REV, None).unwrap();
         assert!(
-            told.contains("(to: its id — frontend, backend, scout — or \"all\" for every role;"),
+            told.contains(
+                "(to: its id — frontend, backend, scout, reviewer — or \"all\" for every role;"
+            ),
             "{told}"
         );
         // Revision 3: the lead hears of team_goal and of proposals, a worker
@@ -1658,7 +1678,7 @@ mod tests {
         let there = place(true);
         let told = update_for(&cross, backend, FIRST_CHARTER_REV, Some(&there)).unwrap();
         assert!(
-            told.contains("(to: its id — lead, frontend, scout — or \"lead\";"),
+            told.contains("(to: its id — lead, frontend, scout, reviewer — or \"lead\";"),
             "{told}"
         );
         assert!(
@@ -1734,6 +1754,20 @@ mod tests {
             ),
             "{told}"
         );
+        // The built-in's: its reviewer reads the work that changes code
+        // first, and each goal's whole change.
+        assert!(
+            told.contains(
+                "reviewed in the team's stages: \"reviewer\" by \"reviewer\" (class implement, \
+                 test, fix, other), then \"lead\" by you"
+            ),
+            "{told}"
+        );
+        assert!(told.contains("in the same stages: at yours"), "{told}");
+        // Without stages the lead reviews, and a goal's whole change.
+        let mut plain = team.clone();
+        plain.template.review = None;
+        let told = update_for(&plain, plain.role("lead").unwrap(), 4, None).unwrap();
         assert!(
             told.contains("Review each finished task (status review):"),
             "{told}"
@@ -1991,16 +2025,11 @@ mod tests {
         team
     }
 
-    /// Software delivery with a reviewer: a read-only role that reviews
-    /// each finished task before the lead does, Mother Claude's gate, and
-    /// each goal merged into main once the user approved it.
+    /// Software delivery whose reviewer reads every finished task, at a
+    /// stage of another name, before the lead does; Mother Claude's gate,
+    /// and each goal merged into main once the user approved it.
     fn reviews() -> Team {
         let mut t = templates::builtins().remove(0);
-        let mut reviewer = t.roles.iter().find(|r| r.id == "scout").unwrap().clone();
-        reviewer.id = "reviewer".into();
-        reviewer.title = "Reviewer".into();
-        reviewer.charter = "You review the other roles' work.".into();
-        t.roles.push(reviewer);
         t.review = Some(templates::Review {
             stages: vec![stage("code", "reviewer", &[]), stage("lead", "lead", &[])],
             ..Default::default()
@@ -2027,7 +2056,7 @@ mod tests {
     /// where it may run: here, and on another computer with team messages,
     /// with the older board, and with neither (the lead only here).
     fn every_charter() -> Vec<(String, Team, RoleDef, Option<Place>)> {
-        let mut teams: Vec<Team> = templates::builtins().into_iter().map(team_of).collect();
+        let mut teams: Vec<Team> = templates::builtins().into_iter().map(started).collect();
         teams.push(reviews());
         teams.push(twelve_roles());
         let places = |lead: bool| -> Vec<(&'static str, Option<Place>)> {
@@ -2179,7 +2208,7 @@ mod tests {
         };
         // Every role of every built-in template, on the team's computer.
         for template in templates::builtins() {
-            let team = team_of(template);
+            let team = started(template);
             for role in &team.template.roles {
                 pin(
                     format!("{}.{}", team.template.id, role.id),
