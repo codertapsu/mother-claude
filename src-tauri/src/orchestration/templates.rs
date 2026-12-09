@@ -66,6 +66,11 @@ pub const ROUNDS_MAX: u8 = 9;
 /// The rounds a new session of the role gets after them, before the lead
 /// rules (docs/TEAMS.md "Review stages").
 pub const FRESH_ROUNDS: u8 = 2;
+/// How long Mother Claude gives the gate when the template does not say
+/// (`integration.gateMinutes`).
+pub const DEFAULT_GATE_MINUTES: u32 = 30;
+/// The longest `integration.gateMinutes` may give.
+pub const GATE_MINUTES_MAX: u32 = 240;
 
 /// The task classes the router knows (`router::TaskClass`, camelCase).
 pub const TASK_CLASSES: [&str; 11] = [
@@ -247,8 +252,30 @@ pub struct Integration {
     /// before it is done. Default: on.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<bool>,
+    /// Who runs the gate on a worker's finished task: the lead (absent),
+    /// or Mother Claude (`auto`, docs/TEAMS.md "The gate").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_runner: Option<GateRunner>,
+    /// How long Mother Claude gives the gate, in minutes
+    /// ([`DEFAULT_GATE_MINUTES`] when absent).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate_minutes: Option<u32>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// Who runs a team's gate (`integration.gateRunner`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GateRunner {
+    /// Mother Claude, after a worker's `task_done`, in the role's own
+    /// worktree on this computer; the lead still runs it for the others.
+    Auto,
+    /// The lead, as its charter says. (A runner a newer version writes
+    /// reads as this: Mother Claude never runs what it does not know.)
+    #[default]
+    #[serde(other)]
+    Lead,
 }
 
 /// One step of a template's flow (the arrows of the visual editor): when a
@@ -341,7 +368,9 @@ pub struct Review {
     /// conversation (default [`DEFAULT_MAX_ROUNDS`], at most
     /// [`ROUNDS_MAX`]): sent back in the last of them, a new session of the
     /// role takes it on a stronger model, for [`FRESH_ROUNDS`] rounds; sent
-    /// back after those, it waits for the lead's ruling.
+    /// back after those, it waits for the lead's ruling. Without stages,
+    /// the failures in a row of the gate Mother Claude runs before the
+    /// task stays in review for the lead.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_rounds: Option<u8>,
     #[serde(flatten)]
@@ -433,6 +462,31 @@ impl Template {
         self.roles
             .iter()
             .any(|r| crate::claude::owned::is_dangerous_mode(Some(r.mode())))
+    }
+
+    /// Its gate's command, when it has one.
+    pub fn gate_command(&self) -> Option<&str> {
+        self.integration
+            .gate
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+    }
+
+    /// Whether Mother Claude runs code of its own accord for it: its gate,
+    /// on every worker's finished task, approved by nobody at each run —
+    /// so starting or resuming it needs the dangerous right and the
+    /// command confirmed (docs/TEAMS.md "The gate").
+    pub fn runs_unasked(&self) -> bool {
+        self.integration.gate_runner == Some(GateRunner::Auto) && self.gate_command().is_some()
+    }
+
+    /// How long Mother Claude gives the gate ([`Integration::gate_minutes`]).
+    pub fn gate_minutes(&self) -> u32 {
+        self.integration
+            .gate_minutes
+            .filter(|m| (1..=GATE_MINUTES_MAX).contains(m))
+            .unwrap_or(DEFAULT_GATE_MINUTES)
     }
 }
 
@@ -800,6 +854,7 @@ pub fn validate(t: &Template) -> Report {
     {
         r.error("integration.gate", "At most 2000 characters.");
     }
+    validate_gate(t, &mut r);
     if t.idle_stop_minutes.is_some_and(|m| m > 24 * 60) {
         r.error("idleStopMinutes", "At most 1440 (a day); 0 never stops.");
     }
@@ -838,6 +893,52 @@ pub fn validate(t: &Template) -> Report {
 }
 
 /// The problems of a template's review stages.
+/// Who runs the gate, and for how long.
+fn validate_gate(t: &Template, r: &mut Report) {
+    let i = &t.integration;
+    if i.gate_minutes
+        .is_some_and(|m| !(1..=GATE_MINUTES_MAX).contains(&m))
+    {
+        r.error(
+            "integration.gateMinutes",
+            format!("From 1 to {GATE_MINUTES_MAX} minutes."),
+        );
+    }
+    if i.gate_runner != Some(GateRunner::Auto) {
+        return;
+    }
+    if t.gate_command().is_none() {
+        r.error(
+            "integration.gateRunner",
+            "Mother Claude runs the gate only when there is one: write its command (gate).",
+        );
+        return;
+    }
+    // Mother Claude runs it in a role's own worktree only.
+    let shared: Vec<&str> = t
+        .roles
+        .iter()
+        .filter(|x| !x.lead && !x.worktree)
+        .map(|x| x.id.as_str())
+        .collect();
+    if t.roles.iter().all(|x| x.lead || !x.worktree) {
+        r.warn(
+            "integration.gateRunner",
+            "No role works in a worktree of its own: Mother Claude runs the gate only there, so \
+             the lead runs it as before.",
+        );
+    } else if !shared.is_empty() {
+        r.warn(
+            "integration.gateRunner",
+            format!(
+                "Mother Claude runs the gate only in a role's own worktree: the lead runs it for \
+                 the tasks of {}.",
+                shared.join(", ")
+            ),
+        );
+    }
+}
+
 fn validate_stages(t: &Template, r: &mut Report) {
     let stages = t.stages();
     if stages.len() > MAX_STAGES {
@@ -848,9 +949,10 @@ fn validate_stages(t: &Template, r: &mut Report) {
             "review.maxRounds",
             format!("From 1 to {ROUNDS_MAX} rounds."),
         ),
-        Some(_) if stages.is_empty() => r.warn(
+        Some(_) if stages.is_empty() && !t.runs_unasked() => r.warn(
             "review.maxRounds",
-            "It counts the rounds of review stages: without stages it is ignored.",
+            "It counts the rounds of review stages, or the failures in a row of the gate Mother \
+             Claude runs: without either it is ignored.",
         ),
         _ => {}
     }
@@ -2227,6 +2329,95 @@ mod tests {
         let r = validate(&many);
         let errors: Vec<&str> = r.errors.iter().map(|i| i.path.as_str()).collect();
         assert_eq!(errors, ["folders", "roles[0].addFolders"], "{:?}", r.errors);
+    }
+
+    #[test]
+    fn mother_claude_runs_the_gate_only_when_there_is_one_and_in_a_worktree() {
+        let t = parse(
+            &json!({
+                "id": "gated",
+                "name": "Gated",
+                "integration": {"gate": "  npm test  ", "gateRunner": "auto",
+                                "gateMinutes": 45, "future": true},
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true},
+                    {"id": "dev", "title": "Dev", "worktree": true, "paths": ["src/**"]}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let r = validate(&t);
+        assert!(r.ok(), "{:?}", r.errors);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        assert_eq!(t.gate_command(), Some("npm test"));
+        assert!(t.runs_unasked());
+        assert_eq!(t.gate_minutes(), 45);
+        let back = serde_json::to_value(&t).unwrap();
+        assert_eq!(back["integration"]["gateRunner"], "auto");
+        assert_eq!(back["integration"]["gateMinutes"], 45);
+        assert_eq!(back["integration"]["future"], true);
+        // The built-ins leave the gate with the lead.
+        for b in builtins() {
+            assert!(!b.runs_unasked(), "{}", b.id);
+            assert_eq!(b.gate_minutes(), DEFAULT_GATE_MINUTES);
+            let v = serde_json::to_value(&b).unwrap();
+            assert!(v["integration"].get("gateRunner").is_none(), "{}", b.id);
+            assert!(v["integration"].get("gateMinutes").is_none(), "{}", b.id);
+        }
+        // So do "lead" and a runner a newer version knows.
+        for runner in ["lead", "robot"] {
+            let mut v = back.clone();
+            v["integration"]["gateRunner"] = runner.into();
+            let t: Template = serde_json::from_value(v).unwrap();
+            assert_eq!(t.integration.gate_runner, Some(GateRunner::Lead));
+            assert!(!t.runs_unasked());
+            assert!(validate(&t).ok());
+        }
+        let paths =
+            |r: &Report| -> Vec<String> { r.errors.iter().map(|i| i.path.clone()).collect() };
+        // Without a command there is nothing to run.
+        let mut none = t.clone();
+        none.integration.gate = Some(" ".into());
+        assert!(!none.runs_unasked());
+        let r = validate(&none);
+        assert_eq!(paths(&r), ["integration.gateRunner"]);
+        assert!(r.errors[0].message.contains("write its command (gate)"));
+        // Minutes out of range: refused, and the default meanwhile.
+        for m in [0, GATE_MINUTES_MAX + 1] {
+            let mut long = t.clone();
+            long.integration.gate_minutes = Some(m);
+            assert_eq!(paths(&validate(&long)), ["integration.gateMinutes"]);
+            assert_eq!(long.gate_minutes(), DEFAULT_GATE_MINUTES);
+        }
+        // Only in a role's own worktree: the lead runs it for the others.
+        let mut shared = t.clone();
+        shared.roles.push(RoleDef {
+            id: "docs".into(),
+            title: "Docs".into(),
+            ..Default::default()
+        });
+        let r = validate(&shared);
+        assert!(r.ok(), "{:?}", r.errors);
+        assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+        assert_eq!(r.warnings[0].path, "integration.gateRunner");
+        assert!(
+            r.warnings[0]
+                .message
+                .ends_with("the lead runs it for the tasks of docs."),
+            "{:?}",
+            r.warnings
+        );
+        shared.roles[1].worktree = false;
+        let r = validate(&shared);
+        assert!(r.ok(), "{:?}", r.errors);
+        assert!(
+            r.warnings[0]
+                .message
+                .starts_with("No role works in a worktree of its own"),
+            "{:?}",
+            r.warnings
+        );
     }
 
     #[test]

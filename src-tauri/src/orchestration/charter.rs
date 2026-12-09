@@ -1033,6 +1033,7 @@ mod tests {
             roles: BTreeMap::new(),
             brief: None,
             brief_goal: None,
+            gate_sha256: None,
             extra: BTreeMap::new(),
         }
     }

@@ -6242,3 +6242,597 @@ async fn a_task_sent_back_past_its_rounds_goes_to_a_new_session_then_waits_for_a
         "{work:?}"
     );
 }
+
+/// The gate of the tests' teams Mother Claude runs: slow while there is a
+/// `slow` file, and passing once there is an `ok.txt`.
+const GATE: &str = "if [ -f slow ]; then sleep 30; fi; if [ -f ok.txt ]; then echo all good; \
+                    else echo missing ok.txt; exit 3; fi";
+
+/// `files` written in `wt` (an empty text: removed) and committed: the
+/// commit.
+fn commit_in(wt: &Path, files: &[(&str, &str)], message: &str) -> String {
+    for (name, text) in files {
+        match *text {
+            "" => std::fs::remove_file(wt.join(name)).unwrap(),
+            t => std::fs::write(wt.join(name), t).unwrap(),
+        }
+    }
+    git(wt, &["add", "-A"]);
+    git(wt, &["commit", "-q", "-m", message]);
+    git(wt, &["rev-parse", "HEAD"])
+}
+
+/// The worktree Claude Code makes for `role` (the fake one does not).
+fn worktree_for(f: &Fixture, role: &str) -> PathBuf {
+    let wt = f.project.join(".claude/worktrees").join(role);
+    let branch = format!("worktree-{role}");
+    git(
+        &f.project,
+        &["worktree", "add", "-q", "-b", &branch, wt.to_str().unwrap()],
+    );
+    wt
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mother_claude_runs_the_gate_in_the_workers_worktree_before_its_review() {
+    let f = boot().await;
+    repository(&f.project);
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "gated",
+                "name": "Gated",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "dev", "title": "Developer", "worktree": true, "model": "sonnet"},
+                    {"id": "checker", "title": "Checker", "model": "opus"}
+                ],
+                "integration": { "gate": GATE, "gateRunner": "auto" },
+                "review": { "stages": [{"id": "check", "by": "checker"}] }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    let start = |accept: Value| json!({ "project": f.project(), "template": "gated", "acceptCommand": accept });
+
+    // ── starting it: the dangerous right, and the command confirmed ──
+    std::fs::write(
+        f.st.home.claude_json(),
+        json!({ "projects": { f.project(): { "hasTrustDialogAccepted": true } } }).to_string(),
+    )
+    .unwrap();
+    let phone = f.phone();
+    let (status, e) = f
+        .call("POST", "/teams", &phone, Some(start(Value::Null)))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{e}");
+    assert_eq!(e["error"]["code"], "dangerous_blocked");
+    let (status, e) = f
+        .call("POST", "/teams", &f.desktop(), Some(start(Value::Null)))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "confirm_command");
+    assert_eq!(e["error"]["command"], GATE);
+    let sha = e["error"]["sha256"].as_str().unwrap().to_string();
+    assert_eq!(
+        sha,
+        mother_claude_lib::claude::secrets::sha256_hex(GATE.as_bytes())
+    );
+    let (status, e) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(start(json!("0".repeat(64)))),
+        )
+        .await;
+    assert_eq!(
+        (status, e["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("confirm_command"))
+    );
+    assert!(f.st.teams.all().is_empty());
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(start(json!(sha.to_uppercase()))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let saved = f.st.teams.get(&team_id).unwrap();
+    assert_eq!(saved.gate_sha256.as_deref(), Some(sha.as_str()));
+    let project = saved.project.clone();
+    let task = |id: u64| f.st.teams.boards.read(&project, |b| b.get(id).cloned());
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's launch", || !f.argv_of(&lead).is_empty()).await;
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "Login API", "goal": "POST /login.", "role": "dev" }),
+        )
+        .await;
+    assert_eq!(json_of(&out)["task"]["id"], 1);
+    launcher::tick(&f.st).await;
+    let dev = f.role_session(&team_id, "dev").expect("dev started");
+    wait_for("dev's packet", || {
+        f.messages(&dev)
+            .iter()
+            .any(|m| m.starts_with("[Mother Claude · assignment] Task 1:"))
+    })
+    .await;
+
+    // ── done without ok.txt: the gate fails in its worktree ──
+    let wt = worktree_for(&f, "dev");
+    let head = commit_in(&wt, &[("api.ts", "export const api = 1;\n")], "the api");
+    let done = json_of(
+        &f.tool(
+            Some(&dev),
+            "task_done",
+            json!({ "id": 1, "summary": "The API is in.", "gatePassed": true }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["status"], "review", "{done}");
+    assert_eq!(done["task"]["gate"]["state"], "queued", "{done}");
+    assert!(
+        done["task"]["result"].get("gatePassed").is_none(),
+        "Mother Claude's run decides: {done}"
+    );
+    let next = done["next"].as_str().unwrap();
+    assert!(
+        next.starts_with(&format!(
+            "Mother Claude runs the gate (`{GATE}`) in your worktree first: a failure comes \
+             back to you with its output; once it passes, it goes to review: stage check, by the \
+             checker role."
+        )),
+        "{next}"
+    );
+    launcher::tick(&f.st).await;
+    wait_for("the gate's failure", || {
+        task(1).is_some_and(|t| t.status.as_str() == "todo")
+    })
+    .await;
+    let t1 = task(1).unwrap();
+    let g = t1.gate.clone().unwrap();
+    assert_eq!(
+        (g.run, g.state.as_str(), g.exit, g.commit.as_deref()),
+        (1, "failed", Some(3), Some(head.as_str()))
+    );
+    assert_eq!(g.tail.trim(), "missing ok.txt");
+    assert_eq!(t1.result.unwrap().gate_passed, Some(false));
+    assert!(task(2).is_none(), "no review while it fails");
+    // Back with dev, the output in its packet; the lead hears of it.
+    tick_until(&f.st, "task 1 back with dev", || {
+        task(1).is_some_and(|t| t.status.held() && t.claimed_by.as_deref() == Some(dev.as_str()))
+    })
+    .await;
+    let sent_back = format!(
+        "Sent back by the gate: Mother Claude ran `{GATE}` in your worktree at commit {}, and it \
+         failed with exit code 3. Its output ends:\n```\nmissing ok.txt\n```\nFix what fails, \
+         commit, and finish again with task_done",
+        &head[..12]
+    );
+    wait_for("the gate's output", || {
+        f.messages(&dev).iter().any(|m| {
+            m.starts_with("[Mother Claude · assignment] Task 1:") && m.contains(&sent_back)
+        })
+    })
+    .await;
+    wait_for("the lead's notice", || {
+        f.messages(&lead).iter().any(|m| {
+            m.contains(&format!(
+                "Task 1 (dev): Mother Claude's gate (`{GATE}`) failed with exit code 3. Mother \
+                 Claude hands it back to dev with the output."
+            ))
+        })
+    })
+    .await;
+
+    // ── fixed: the second run passes, and its review opens ──
+    commit_in(&wt, &[("ok.txt", "ok\n")], "ok");
+    json_of(
+        &f.tool(
+            Some(&dev),
+            "task_done",
+            json!({ "id": 1, "summary": "Fixed: ok.txt is there." }),
+        )
+        .await,
+    );
+    tick_until(&f.st, "the review task", || {
+        task(2).is_some_and(|r| r.claimed_by.is_some())
+    })
+    .await;
+    let t1 = task(1).unwrap();
+    let g = t1.gate.clone().unwrap();
+    assert_eq!((g.run, g.state.as_str(), g.failed_before), (2, "passed", 1));
+    let r = t1.result.clone().unwrap();
+    assert_eq!(r.gate_passed, Some(true));
+    let e = r.evidence.last().unwrap();
+    assert!(
+        e.verified && e.cmd == GATE && e.exit == Some(0) && e.tail.contains("all good"),
+        "{e:?}"
+    );
+    let review = task(2).unwrap();
+    assert_eq!(
+        (review.review_of, review.role.as_deref()),
+        (Some(1), Some("checker"))
+    );
+    let checker = f
+        .role_session(&team_id, "checker")
+        .expect("checker started");
+    wait_for("the review packet", || {
+        f.messages(&checker).iter().any(|m| {
+            m.starts_with("[Mother Claude · review] Task 2:")
+                && m.contains(&format!(
+                    "Mother Claude ran the gate on it (`{GATE}`): it passed."
+                ))
+        })
+    })
+    .await;
+
+    // ── its log, its audit ──
+    let (status, body) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/1/gate"),
+            &phone,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (body["gate"]["run"].clone(), body["gate"]["state"].clone()),
+        (json!(2), json!("passed"))
+    );
+    assert_eq!(body["log"]["text"].as_str().unwrap().trim(), "all good");
+    let (status, body) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/2/gate"),
+            &phone,
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"]["code"].clone()),
+        (StatusCode::NOT_FOUND, json!("gate_not_run"))
+    );
+    let logs = f.data.join("gates").join(&team_id);
+    for run in [1, 2] {
+        let log = logs.join(format!("1-{run}.log"));
+        assert!(log.is_file(), "{}", log.display());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&log).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+    let audit = f.st.devices.audit.recent(500);
+    let runs: Vec<Value> = audit
+        .iter()
+        .filter(|e| e.action == "team.gate")
+        .filter_map(|e| e.detail.clone())
+        .collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    for (d, state) in runs.iter().zip(["failed", "passed"]) {
+        assert_eq!(
+            (d["team"].clone(), d["task"].clone(), d["state"].clone()),
+            (json!(team_id), json!(1), json!(state)),
+            "{d}"
+        );
+        assert_eq!(d["commandSha256"], sha.as_str());
+    }
+    let start = audit
+        .iter()
+        .find(|e| e.action == "team.start")
+        .and_then(|e| e.detail.clone())
+        .unwrap();
+    assert_eq!(start["gateCommandSha256"], sha.as_str());
+    assert!(
+        !serde_json::to_string(&audit)
+            .unwrap()
+            .contains("echo missing ok.txt"),
+        "never the command"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_gate_out_of_time_cancelled_or_cut_off_and_run_again() {
+    use mother_claude_lib::orchestration::board::BoardError;
+    let f = boot().await;
+    repository(&f.project);
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "quick",
+                "name": "Quick",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "dev", "title": "Developer", "worktree": true, "model": "sonnet"}
+                ],
+                "integration": { "gate": GATE, "gateRunner": "auto", "review": false }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    let sha = mother_claude_lib::claude::secrets::sha256_hex(GATE.as_bytes());
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({ "project": f.project(), "template": "quick", "acceptCommand": sha })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let task = |id: u64| f.st.teams.boards.read(&project, |b| b.get(id).cloned());
+    let gate_of = |id: u64| task(id).and_then(|t| t.gate).unwrap();
+    let logged = |id: u64, detail: &str| {
+        task(id).is_some_and(|t| {
+            t.history
+                .iter()
+                .any(|h| h.action == "gate" && h.detail.as_deref() == Some(detail))
+        })
+    };
+    f.st.teams.gates.set_timeout(Some(Duration::from_secs(2)));
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's launch", || !f.argv_of(&lead).is_empty()).await;
+    let (t1, dev) = task_for(&f, &team_id, &lead, "dev", "Login API").await;
+    let wt = worktree_for(&f, "dev");
+
+    // ── out of time: a failure, back to its role ──
+    commit_in(&wt, &[("slow", "1\n"), ("ok.txt", "ok\n")], "slow");
+    let done = json_of(
+        &f.tool(
+            Some(&dev),
+            "task_done",
+            json!({ "id": t1, "summary": "The API is in." }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["gate"]["thenDone"], true, "{done}");
+    assert!(
+        done["next"]
+            .as_str()
+            .unwrap()
+            .contains("once it passes, it is done."),
+        "{done}"
+    );
+    launcher::tick(&f.st).await;
+    wait_for("the gate out of time", || {
+        task(t1).is_some_and(|t| t.status.as_str() == "todo")
+    })
+    .await;
+    let g = gate_of(t1);
+    assert_eq!(
+        (g.state.as_str(), g.exit, g.note.as_deref()),
+        ("timedOut", None, Some("within 2 s"))
+    );
+    tick_until(&f.st, "task 1 back with dev", || {
+        task(t1).is_some_and(|t| t.claimed_by.as_deref() == Some(dev.as_str()))
+    })
+    .await;
+    wait_for("what it says", || {
+        f.messages(&dev).iter().any(|m| {
+            m.contains("in your worktree at commit")
+                && m.contains("and it did not finish within 2 s. It printed nothing.")
+        })
+    })
+    .await;
+
+    // ── cancelled while it runs: it waits for the lead instead ──
+    json_of(
+        &f.tool(
+            Some(&dev),
+            "task_done",
+            json!({ "id": t1, "summary": "Again." }),
+        )
+        .await,
+    );
+    assert_eq!(gate_of(t1).failed_before, 1);
+    launcher::tick(&f.st).await;
+    wait_for("run 2 running", || gate_of(t1).state.as_str() == "running").await;
+    assert!(f.st.teams.gates.current().is_some());
+    let (status, body) = f
+        .call(
+            "DELETE",
+            &format!("/teams/{team_id}/tasks/{t1}/gate"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "review", "{body}");
+    assert_eq!(
+        (body["gate"]["state"].clone(), body["gate"]["note"].clone()),
+        (json!("cancelled"), json!("by desktop"))
+    );
+    assert!(f.st.teams.gates.current().is_none(), "its process is gone");
+    let (status, body) = f
+        .call(
+            "DELETE",
+            &format!("/teams/{team_id}/tasks/{t1}/gate"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, body["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("gate_not_running"))
+    );
+    wait_for("the lead's notice", || {
+        f.messages(&lead).iter().any(|m| {
+            m.contains(
+                "Task 1 (dev) is ready for review (Mother Claude's gate was cancelled by \
+                 desktop): «Again.»",
+            )
+        })
+    })
+    .await;
+
+    // ── run again: the dangerous right ──
+    commit_in(&wt, &[("slow", "")], "fast");
+    let phone = f.phone();
+    let again = format!("/teams/{team_id}/tasks/{t1}/gate");
+    let (status, e) = f.call("POST", &again, &phone, None).await;
+    assert_eq!(
+        (status, e["error"]["code"].clone()),
+        (StatusCode::FORBIDDEN, json!("dangerous_blocked"))
+    );
+    let (status, body) = f.call("POST", &again, &f.desktop(), None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    assert_eq!(
+        (
+            body["gate"]["run"].clone(),
+            body["gate"]["state"].clone(),
+            body["gate"]["thenDone"].clone(),
+            body["gate"]["failedBefore"].clone()
+        ),
+        (json!(3), json!("queued"), json!(true), json!(1))
+    );
+    let (status, e) = f.call("POST", &again, &f.desktop(), None).await;
+    assert_eq!(
+        (status, e["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("gate_not_now"))
+    );
+
+    // ── Mother Claude stopped while it ran: it runs again, and passes ──
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    f.st.teams
+        .boards
+        .mutate(&project, |b| {
+            Ok::<_, BoardError>(b.gate_started(t1, 3, None, now))
+        })
+        .unwrap()
+        .expect("run 3 marked as running");
+    launcher::tick(&f.st).await;
+    assert!(logged(
+        t1,
+        "run 3 was cut (Mother Claude stopped): it runs again"
+    ));
+    wait_for("task 1 done", || {
+        task(t1).is_some_and(|t| t.status.as_str() == "done")
+    })
+    .await;
+    assert!(logged(t1, "run 3 passed"));
+    let r = task(t1).unwrap().result.unwrap();
+    assert_eq!(r.gate_passed, Some(true));
+    assert!(r.evidence.last().unwrap().verified);
+    wait_for("the lead's notice", || {
+        f.messages(&lead).iter().any(|m| {
+            m.contains(
+                "Task 1 (dev) is done: «Again.». Mother Claude ran the gate on it: it passed.",
+            )
+        })
+    })
+    .await;
+    let outcomes = outcomes_of(&f, t1);
+    assert!(
+        outcomes
+            .iter()
+            .any(|o| o["result"] == "failed" && o["gatePassed"] == false),
+        "{outcomes:?}"
+    );
+    assert!(
+        outcomes
+            .iter()
+            .any(|o| o["result"] == "done" && o["gatePassed"] == true),
+        "{outcomes:?}"
+    );
+
+    // ── its team stopped while it ran: cut, and it waits for the resume ──
+    let (t2, _) = task_for(&f, &team_id, &lead, "dev", "Logout API").await;
+    commit_in(&wt, &[("slow", "1\n")], "slow again");
+    json_of(
+        &f.tool(
+            Some(&dev),
+            "task_done",
+            json!({ "id": t2, "summary": "Logout." }),
+        )
+        .await,
+    );
+    launcher::tick(&f.st).await;
+    wait_for("task 2's gate running", || {
+        gate_of(t2).state.as_str() == "running"
+    })
+    .await;
+    let (status, body) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/stop"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    launcher::tick(&f.st).await;
+    wait_for("the run cut", || {
+        logged(t2, "run 1 was cut (its team was stopped): it runs again")
+    })
+    .await;
+    assert_eq!(gate_of(t2).state.as_str(), "queued");
+    launcher::tick(&f.st).await;
+    assert!(
+        f.st.teams.gates.current().is_none(),
+        "a stopped team's gate waits"
+    );
+    // Resumed, the command is confirmed again.
+    let resume = format!("/teams/{team_id}/resume");
+    let (status, e) = f.call("POST", &resume, &phone, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{e}");
+    let (status, e) = f.call("POST", &resume, &f.desktop(), Some(json!({}))).await;
+    assert_eq!(
+        (status, e["error"]["command"].clone()),
+        (StatusCode::CONFLICT, json!(GATE)),
+        "{e}"
+    );
+    assert!(f.st.teams.get(&team_id).unwrap().stopped);
+    let (status, body) = f
+        .call(
+            "POST",
+            &resume,
+            &f.desktop(),
+            Some(json!({ "acceptCommand": sha })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        f.st.teams.get(&team_id).unwrap().gate_sha256.as_deref(),
+        Some(sha.as_str())
+    );
+    launcher::tick(&f.st).await;
+    wait_for("task 2's gate again", || {
+        gate_of(t2).state.as_str() == "running"
+    })
+    .await;
+    assert_eq!(gate_of(t2).run, 1, "the same run");
+    let (status, body) = f
+        .call(
+            "DELETE",
+            &format!("/teams/{team_id}/tasks/{t2}/gate"),
+            &phone,
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["gate"]["note"], "by Phone");
+}

@@ -585,6 +585,22 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     super::delegation::on_change(state, &m.team.id, change).await;
     super::delegation::on_changes(state, &m.team.id, settled).await;
     let next = match (task.status, task.stage()) {
+        (TaskStatus::Review, st) if task.gate_pending() => {
+            let then = match (st, task.gate.as_ref().is_some_and(|g| g.then_done)) {
+                (_, true) => "it is done".to_string(),
+                (Some(st), _) => format!("it goes to review: stage {}, by {}", st.stage, st.who()),
+                (None, _) => "it waits for the lead's review".to_string(),
+            };
+            format!(
+                "Mother Claude runs the gate ({}) in your worktree first: a failure comes back to \
+                 you with its output; once it passes, {then}. Wait for Mother Claude's next \
+                 message; do not start other work on your own, nor change your worktree.",
+                task.gate
+                    .as_ref()
+                    .map(|g| format!("`{}`", g.cmd))
+                    .unwrap_or_default()
+            )
+        }
         (TaskStatus::Review, Some(st)) => format!(
             "It goes to review: stage {}, by {}; sent back, it comes back to you with the \
              findings. Wait for Mother Claude's next message; do not start other work on your \
@@ -1485,8 +1501,9 @@ pub fn definitions() -> Vec<ToolDef> {
                 you ran the integration gate. outcome \"doneWithConcerns\" with your concerns \
                 when something is not right or you are not sure of it (the task then goes to \
                 review), \"failed\" when you could not do it — say why. A worker's finished \
-                task goes to the lead's review when the team reviews. Then wait for Mother \
-                Claude's next message."
+                task goes to the lead's review when the team reviews; when Mother Claude runs \
+                the team's gate, it runs it in your worktree first, and a failure comes back \
+                to you with its output. Then wait for Mother Claude's next message."
                 .into(),
             input_schema: json!({
                 "type": "object",

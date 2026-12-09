@@ -202,7 +202,17 @@ role with the findings and resumes it at that stage — after the template's
 rounds (`Review.max_rounds`) in a new session of the role, never its
 conversation resumed (`ReviewState::fresh`), then only on the lead's ruling
 (`needs_ruling`) — a role whose task is in review takes only reviews, and
-with stages the lead accepts only at its own last stage. **Who approves
+with stages the lead accepts only at its own last stage. **A gate Mother
+Claude runs** (`integration.gateRunner: auto`, `orchestration::gate`) is
+code nobody approves at each run: starting or resuming such a team needs
+the dangerous right and that very command confirmed (`409
+confirm_command` until `acceptCommand` is its SHA-256, kept as
+`Team::gate_sha256`; nothing else runs), and a command
+`pending::sensitive_command` flags never runs. It runs only in a worker's
+own worktree on this computer (else the lead runs the gate), one at a
+time, between its `task_done` and the review (`Board::gate_ended`: a pass
+is the only verified evidence; a failure sends the task back with the
+output, a round of its review). **Who approves
 a goal's plan** (`Template.approvals`: the lead, or the user) is the
 team's own setting and a state on the board (`Goal.asked_at`), never an
 approval card. A task waits for its goal's plan and for the tasks it

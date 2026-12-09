@@ -92,6 +92,10 @@ pub fn router() -> axum::Router<AppState> {
         )
         .route("/teams/{id}/tasks/{task}/diff", get(task_diff))
         .route(
+            "/teams/{id}/tasks/{task}/gate",
+            get(get_gate).post(run_gate).delete(cancel_gate),
+        )
+        .route(
             "/teams/{id}/tasks/{task}/review",
             post(review_task).layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
         )
@@ -381,6 +385,64 @@ pub struct StartBody {
     /// What waits for whose approval in this team, in place of what the
     /// template says.
     pub approvals: Option<templates::Approvals>,
+    /// The SHA-256 of the gate's command, as the person was shown it: a
+    /// team whose gate Mother Claude runs starts only with it
+    /// (`409 confirm_command`).
+    pub accept_command: Option<String>,
+}
+
+/// What a resume may carry.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ResumeBody {
+    /// As [`StartBody::accept_command`].
+    pub accept_command: Option<String>,
+}
+
+/// A team whose gate Mother Claude runs (`Template::runs_unasked`, docs/
+/// TEAMS.md "The gate"): run on every worker's finished task with nobody's
+/// approval, so it starts (`what`) only for a caller with the dangerous
+/// right, on a command the classifier lets through where it would run
+/// (`folder`), and once the person confirmed that very command — its
+/// SHA-256 as `acceptCommand`, else `409 confirm_command {command,
+/// sha256}`. The SHA-256 the team keeps; `None` for any other team.
+fn confirm_gate(
+    ctx: &ClientContext,
+    template: &Template,
+    folder: &str,
+    accept: Option<&str>,
+    what: &str,
+) -> ApiResult<Option<String>> {
+    if !template.runs_unasked() {
+        return Ok(None);
+    }
+    if !ctx.may_dangerous() {
+        require_dangerous(ctx, what)?;
+    }
+    let cmd = template.gate_command().unwrap_or_default();
+    let env = crate::pending::DangerEnv::current(Some(folder));
+    if let Some(why) = crate::pending::sensitive_command(cmd, &env) {
+        return Err(ApiError::unprocessable(
+            "gate_dangerous",
+            format!(
+                "Mother Claude does not run this gate itself: the command {why}. Have the lead \
+                 run it (gateRunner \"lead\"), or change it."
+            ),
+        ));
+    }
+    let sha = crate::claude::secrets::sha256_hex(cmd.as_bytes());
+    if !accept.is_some_and(|a| a.trim().eq_ignore_ascii_case(&sha)) {
+        return Err(ApiError::conflict(
+            "confirm_command",
+            "Mother Claude runs this team's gate itself, in each worker's worktree after every \
+             task it finishes: code nobody approves at each run. Read the command, and confirm it \
+             only if you trust it.",
+        )
+        .with("command", json!(cmd))
+        .with("sha256", json!(sha)));
+    }
+    require_dangerous(ctx, what)?;
+    Ok(Some(sha))
 }
 
 /// Where one of a team's folders is, as a start names it.
@@ -875,6 +937,14 @@ pub async fn start_team(
             .with("role", role.id.clone()));
         }
     }
+    // Last, once nothing else is refused: what its gate runs, confirmed.
+    let gate_sha256 = confirm_gate(
+        &ctx,
+        &template,
+        &project,
+        body.accept_command.as_deref(),
+        "Starting a team whose gate Mother Claude runs",
+    )?;
     let brief = body
         .brief
         .as_deref()
@@ -920,6 +990,7 @@ pub async fn start_team(
         roles: BTreeMap::new(),
         brief,
         brief_goal: brief_goal.as_ref().map(|c| c.goal.id),
+        gate_sha256,
         extra: BTreeMap::new(),
     };
     let id = team.id.clone();
@@ -934,6 +1005,7 @@ pub async fn start_team(
             "template": team.template_id,
             "folders": team.folders.len(),
             "goal": team.brief_goal,
+            "gateCommandSha256": team.gate_sha256,
         }),
     );
     note_device_action(
@@ -992,12 +1064,15 @@ pub async fn stop_team(
     Ok(Json(teams::view(&state, &team).await))
 }
 
-/// `POST /api/teams/{id}/resume`: a stopped team runs again (its lead and
-/// the roles with work start as capacity allows).
+/// `POST /api/teams/{id}/resume {acceptCommand?}`: a stopped team runs
+/// again (its lead and the roles with work start as capacity allows). One
+/// whose gate Mother Claude runs asks for its command to be confirmed
+/// again (`409 confirm_command`).
 pub async fn resume_team(
     Authed(ctx): Authed,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Body(body): Body<ResumeBody>,
 ) -> ApiResult<Json<teams::TeamView>> {
     let team = team_of(&state, &id)?;
     if team.template.needs_dangerous() {
@@ -1006,8 +1081,23 @@ pub async fn resume_team(
             "Resuming a team with a role that runs without permission prompts",
         )?;
     }
-    state.teams.update(&id, |t| t.stopped = false);
-    audit(&state, &ctx, "team.resume", json!({ "team": id }));
+    let gate_sha256 = confirm_gate(
+        &ctx,
+        &team.template,
+        &team.project,
+        body.accept_command.as_deref(),
+        "Resuming a team whose gate Mother Claude runs",
+    )?;
+    state.teams.update(&id, |t| {
+        t.stopped = false;
+        t.gate_sha256 = gate_sha256.clone();
+    });
+    audit(
+        &state,
+        &ctx,
+        "team.resume",
+        json!({ "team": id, "gateCommandSha256": gate_sha256 }),
+    );
     note_device_action(&state, &ctx, &format!("resumed the team on {}", team.label));
     state.teams.nudge();
     super::delegation::publish_team(&state, &id).await;
@@ -1059,8 +1149,10 @@ pub async fn delete_team(
         });
     }
     state.teams.remove(&id);
-    // Its thread goes with it (the board stays with the project).
+    // Its thread and its gate's logs go with it (the board stays with the
+    // project).
     state.teams.threads.remove(&id);
+    super::gate::forget_team(&state, &id);
     audit(&state, &ctx, "team.remove", json!({ "team": id }));
     note_device_action(&state, &ctx, &format!("removed the team on {}", team.label));
     super::delegation::publish_removed(&state, &id);
@@ -1370,6 +1462,134 @@ pub async fn get_task(
     Path((id, task)): Path<(String, u64)>,
 ) -> ApiResult<Json<super::board::Task>> {
     let team = team_of(&state, &id)?;
+    state
+        .teams
+        .boards
+        .read(&team.project, |b| b.get(task).cloned())
+        .map(Json)
+        .ok_or_else(|| board_error(BoardError::NotFound(task)))
+}
+
+/// `GET /api/teams/{id}/tasks/{task}/gate?from=&max=` → the task's last
+/// gate run and a page of its log (`from`: a byte, from the end when
+/// negative; the last 64 KiB by default).
+pub async fn get_gate(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, task)): Path<(String, u64)>,
+    Query(q): Query<GateQuery>,
+) -> ApiResult<Json<Value>> {
+    let team = team_of(&state, &id)?;
+    let gate = state
+        .teams
+        .boards
+        .read(&team.project, |b| b.get(task).map(|t| t.gate.clone()))
+        .ok_or_else(|| board_error(BoardError::NotFound(task)))?
+        .ok_or_else(|| {
+            ApiError::not_found("gate_not_run", format!("Task {task}'s gate never ran."))
+        })?;
+    let page = super::gate::log_path(&state, &team.id, task, gate.run).and_then(|p| {
+        crate::machines::work::output::read_page(
+            &p,
+            q.from.unwrap_or(-(GATE_PAGE as i64)),
+            q.max.unwrap_or(GATE_PAGE),
+        )
+        .ok()
+    });
+    Ok(Json(json!({ "gate": gate, "log": page })))
+}
+
+/// A page of a gate's log, by default.
+const GATE_PAGE: usize = 64 * 1024;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct GateQuery {
+    from: Option<i64>,
+    max: Option<usize>,
+}
+
+/// `POST /api/teams/{id}/tasks/{task}/gate` → `202` the task: its gate
+/// runs again (a task in review whose gate does not run; the dangerous
+/// right — it runs code nobody approves at each run).
+pub async fn run_gate(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, task)): Path<(String, u64)>,
+) -> ApiResult<Response> {
+    let team = team_of(&state, &id)?;
+    let held = state
+        .teams
+        .boards
+        .read(&team.project, |b| b.get(task).cloned())
+        .ok_or_else(|| board_error(BoardError::NotFound(task)))?;
+    let rule = team.review_rule();
+    let Some(gate) = rule.gates(&held) else {
+        return Err(ApiError::conflict(
+            "gate_not_ours",
+            match team.template.runs_unasked() {
+                true => format!(
+                    "Mother Claude runs this team's gate only in a worker's own worktree on this \
+                     computer: the lead runs it for task {task}."
+                ),
+                false => "Mother Claude does not run this team's gate: the lead runs it.".into(),
+            },
+        ));
+    };
+    require_dangerous(&ctx, "Running a team's gate")?;
+    let by = Actor::User(who(&state, &ctx));
+    let change = state
+        .teams
+        .boards
+        .mutate_settled(&team.project, |b| {
+            b.gate_again(task, &gate.cmd, &by, now_ms())
+        })
+        .map_err(|e| match e {
+            BoardError::Conflict(m) => ApiError::conflict("gate_not_now", m),
+            e => board_error(e),
+        })?;
+    let (change, settled) = change;
+    audit(
+        &state,
+        &ctx,
+        "team.gate.again",
+        json!({ "team": id, "task": task, "run": change.task.gate.as_ref().map(|g| g.run) }),
+    );
+    let out = change.task.clone();
+    super::delegation::on_change(&state, &id, change).await;
+    super::delegation::on_changes(&state, &id, settled).await;
+    Ok((StatusCode::ACCEPTED, Json(out)).into_response())
+}
+
+/// `DELETE /api/teams/{id}/tasks/{task}/gate` → the task: its gate stops
+/// (one that waits ends at once, one that runs has its processes ended),
+/// and its review goes on without it.
+pub async fn cancel_gate(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, task)): Path<(String, u64)>,
+) -> ApiResult<Json<super::board::Task>> {
+    let team = team_of(&state, &id)?;
+    if !state
+        .teams
+        .boards
+        .read(&team.project, |b| b.get(task).is_some())
+    {
+        return Err(board_error(BoardError::NotFound(task)));
+    }
+    let by = who(&state, &ctx);
+    if !super::gate::cancel(&state, &team, task, &by).await {
+        return Err(ApiError::conflict(
+            "gate_not_running",
+            format!("Task {task}'s gate does not run, nor wait to."),
+        ));
+    }
+    audit(
+        &state,
+        &ctx,
+        "team.gate.cancel",
+        json!({ "team": id, "task": task }),
+    );
     state
         .teams
         .boards

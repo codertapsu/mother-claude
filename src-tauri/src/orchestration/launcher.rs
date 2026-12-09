@@ -35,7 +35,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::board::{
-    self, verdict_line, Board, Goal, GoalStatus, Reviewer, Task, TaskStatus, Verdict, VerdictKind,
+    self, verdict_line, Board, GateRun, Goal, GoalStatus, Reviewer, Task, TaskStatus, Verdict,
+    VerdictKind,
 };
 use super::capacity::{self, Admission, RunningWorker, StartRequest};
 use super::router::{self, ModelChoice, TaskClass, TaskFacts};
@@ -143,9 +144,12 @@ pub fn packet(task: &Task, board: &Board) -> String {
     if let Some(note) = task.progress.last() {
         out.push_str(&format!("\nLast note ({}): {}\n", note.by, note.text));
     }
-    // Sent back from its review: what to fix — and, past its role's
-    // rounds, that this session takes it over.
-    if let Some(v) = task
+    // Sent back from its review — by a reviewer, or by the gate since —
+    // what to fix, and, past its role's rounds, that this session takes it
+    // over.
+    if let Some(g) = task.gate_sent_back() {
+        out.push_str(&gate_failed(g));
+    } else if let Some(v) = task
         .verdicts
         .last()
         .filter(|v| v.verdict == VerdictKind::Changes && !task.status.ended())
@@ -204,7 +208,7 @@ fn review_packet(task: &Task, work: &Task) -> String {
                 .collect();
             out.push_str(&format!(" With concerns: {}.", list.join("; ")));
         }
-        match r.evidence.len() {
+        match r.evidence.iter().filter(|e| !e.verified).count() {
             0 => {}
             1 => out.push_str(" It ran 1 command as evidence (task_get shows it): its claim."),
             n => out.push_str(&format!(
@@ -281,6 +285,27 @@ fn sent_back(v: &Verdict) -> String {
          its review goes on from that stage.\n",
         v.by,
         verdict_body(v)
+    )
+}
+
+/// What a worker's packet says of the gate run that sent its task back:
+/// what ran where, how it ended, the end of its output, and what to do.
+fn gate_failed(g: &GateRun) -> String {
+    let at = g
+        .commit
+        .as_deref()
+        .map(|c| format!(" at commit {}", &c[..12.min(c.len())]))
+        .unwrap_or_default();
+    let tail = match g.tail.trim() {
+        "" => "It printed nothing.".to_string(),
+        t => format!("Its output ends:\n```\n{t}\n```"),
+    };
+    format!(
+        "\nSent back by the gate: Mother Claude ran `{}` in your worktree{at}, and it {}. \
+         {tail}\nFix what fails, commit, and finish again with task_done: Mother Claude runs the \
+         gate again before anything else.\n",
+        g.cmd,
+        g.line()
     )
 }
 
@@ -1651,7 +1676,7 @@ fn review_due(task: &Task, now: i64) -> bool {
         .remote
         .as_ref()
         .is_some_and(|r| r.pending && !r.in_place && now - r.at < LANDING_GRACE_MS);
-    at_stage && !on_its_way
+    at_stage && !on_its_way && !task.gate_pending()
 }
 
 /// The idle-stop rule (docs/TEAMS.md "How a team runs", 5): a session that
@@ -1685,6 +1710,9 @@ pub async fn tick(state: &AppState) {
     }
     crate::machines::work::tasks::stop_idle(state, now).await;
     crate::machines::work::roles::host::stop_unattended(state, now).await;
+    // The gate Mother Claude runs: the next one starts, a cut one waits
+    // again (docs/TEAMS.md "The gate").
+    super::gate::pump(state).await;
 }
 
 /// The brief of a team started before goals becomes a goal of its board,
@@ -1800,10 +1828,15 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
         });
         let me = role.role_ref();
         // While its task is in review it takes only reviews: its next
-        // commits would blur that task's diff.
+        // commits would blur that task's diff. While Mother Claude's gate
+        // runs in its worktree it takes nothing, and is not stopped as
+        // idle: the gate's failure comes back to it.
         let in_review = tasks
             .iter()
             .any(|t| t.stage().is_some() && t.role.as_deref() == Some(role.id.as_str()));
+        let gating = tasks
+            .iter()
+            .any(|t| t.gate_pending() && t.role.as_deref() == Some(role.id.as_str()));
         let next = tasks
             .iter()
             .filter(|t| {
@@ -1811,6 +1844,7 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
                     && t.is_for(&me)
                     && board::may_take(&tasks, t, &role.id)
                     && (!in_review || t.review_of.is_some())
+                    && !gating
                     && !t.waits()
                     && !handed.contains(&t.id)
             })
@@ -1939,7 +1973,7 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
         let nothing = if role.lead {
             !open && workers_up == 0
         } else {
-            held.is_none() && next.is_none()
+            held.is_none() && next.is_none() && !gating
         };
         if !nothing || slot.wanted || slot.foreign {
             if rt.idle_since.is_some() {
@@ -2074,6 +2108,7 @@ mod tests {
             roles: BTreeMap::new(),
             brief: Some("Add a login page.".into()),
             brief_goal: None,
+            gate_sha256: None,
             extra: BTreeMap::new(),
         }
     }
@@ -2921,6 +2956,134 @@ mod tests {
         let mut done = b.get(1).unwrap().clone();
         done.status = TaskStatus::Done;
         assert!(!packet(&done, &b).contains("Sent back"));
+    }
+
+    #[test]
+    fn a_packet_says_what_the_gate_printed_when_it_sent_the_task_back() {
+        use super::super::board::{
+            Actor, FindingDraft, GateEnd, GateRule, GateState, Outcome, ReviewRule, TaskDraft,
+            TaskReport, VerdictDraft,
+        };
+        let t = team();
+        let roles = t.roster();
+        let lead = Actor::Session {
+            session: "s-lead".into(),
+            role: "lead".into(),
+            lead: true,
+        };
+        let rule = ReviewRule {
+            reviews: true,
+            stages: vec![super::super::templates::Stage {
+                id: "check".into(),
+                by: "scout".into(),
+                ..Default::default()
+            }],
+            roles: roles.clone(),
+            lead: Some("lead".into()),
+            gate: Some(GateRule {
+                cmd: "npm test".into(),
+                roles: vec!["backend".into()],
+            }),
+            ..Default::default()
+        };
+        let mut b = Board::new(&t.project);
+        let draft = TaskDraft {
+            title: "The API".into(),
+            goal: "POST /login".into(),
+            role: Some("backend".into()),
+            ..Default::default()
+        };
+        b.create(draft, &lead, &roles, 1).unwrap();
+        let be = t.role("backend").unwrap().role_ref();
+        let backend = Actor::Session {
+            session: "s-be".into(),
+            role: "backend".into(),
+            lead: false,
+        };
+        let report = || TaskReport {
+            summary: "The API is in".into(),
+            ..Default::default()
+        };
+        b.assign(1, "s-be", &be, 2).unwrap();
+        b.finish_with(1, report(), Outcome::Done, &rule, &backend, 3)
+            .unwrap();
+        let oid = "89abcdef0123456789abcdef0123456789abcdef";
+        b.gate_started(1, 1, Some(oid.into()), 4).unwrap();
+        let end = GateEnd {
+            state: GateState::Failed,
+            exit: Some(1),
+            tail: "FAIL login.test.ts\n  x rejects a bad password".into(),
+            note: None,
+        };
+        b.gate_ended(1, 1, end, &rule, 5).unwrap();
+        let p = packet(b.get(1).unwrap(), &b);
+        assert!(
+            p.contains(
+                "\nSent back by the gate: Mother Claude ran `npm test` in your worktree at commit \
+                 89abcdef0123, and it failed with exit code 1. Its output ends:\n```\nFAIL \
+                 login.test.ts\n  x rejects a bad password\n```\nFix what fails, commit, and \
+                 finish again with task_done: Mother Claude runs the gate again before anything \
+                 else.\n\nThis packet is the approved plan for this task."
+            ),
+            "{p}"
+        );
+        assert!(!p.contains("Sent back from review"), "{p}");
+        let mut quiet = b.get(1).unwrap().clone();
+        if let Some(g) = quiet.gate.as_mut() {
+            (g.tail, g.commit) = (String::new(), None);
+        }
+        assert!(
+            packet(&quiet, &b).contains(
+                "in your worktree, and it failed with exit code 1. It printed nothing.\nFix"
+            ),
+            "{}",
+            packet(&quiet, &b)
+        );
+        // The next run passes: its review says so, and counts no claim.
+        b.assign(1, "s-be", &be, 6).unwrap();
+        b.finish_with(1, report(), Outcome::Done, &rule, &backend, 7)
+            .unwrap();
+        b.gate_started(1, 2, None, 8).unwrap();
+        let passed = GateEnd {
+            state: GateState::Passed,
+            exit: Some(0),
+            ..Default::default()
+        };
+        b.gate_ended(1, 2, passed, &rule, 9).unwrap();
+        let child = b.open_review(1, &rule, 10)[0].task.id;
+        let rp = packet(b.get(child).unwrap(), &b);
+        assert!(
+            rp.contains(
+                "Mother Claude ran the gate on it (`npm test`): it passed. Give your verdict with \
+                 task_review."
+            ),
+            "{rp}"
+        );
+        assert!(!rp.contains("as evidence"), "{rp}");
+        // Sent back by its reviewer: the packet says the verdict.
+        let scout = Actor::Session {
+            session: "s-scout".into(),
+            role: "scout".into(),
+            lead: false,
+        };
+        b.claim(child, &scout, &roles, 11).unwrap();
+        let found = VerdictDraft {
+            verdict: "changes".into(),
+            summary: "Needs a limit".into(),
+            findings: vec![FindingDraft {
+                severity: "important".into(),
+                text: "No rate limit".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        b.review(child, found, &scout, &rule, 12).unwrap();
+        let p = packet(b.get(1).unwrap(), &b);
+        assert!(
+            p.contains("\nSent back from review by scout (stage check): «Needs a limit»."),
+            "{p}"
+        );
+        assert!(!p.contains("Sent back by the gate"), "{p}");
     }
 
     #[test]

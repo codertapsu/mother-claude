@@ -13,9 +13,8 @@ the scheduler's (`orchestration/{router,capacity,metrics}.rs`); the teams
 side calls `router::choose`, `capacity::admit` and `metrics::record_outcome`
 and nothing else of it.
 
-What comes next (review stages, the gate, finishing a goal, managing a
-running team) is planned in [PLAN-TEAMS.md](PLAN-TEAMS.md), with its
-progress.
+What comes next (finishing a goal, playbooks, managing a running team) is
+planned in [PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
 
 Everything marked **verified** was checked against Claude Code 2.1.319 on
 2026-11-06 (the spike, at the end of this document).
@@ -86,14 +85,19 @@ never the lead's), `folder` and `addFolders` (the folder of the team it
 works in, and the others its session may use; see *Several folders*; never
 `folder` on the lead). `folders`: the folders the team works in besides the
 one it is started on. `integration`: `branch`, `mergeBy` (a role), `gate` (the
-command the lead runs before merging), `review` (a worker's finished task
+command a task's work must pass: the lead runs it before merging, or
+Mother Claude on every task a worker finishes with `gateRunner: "auto"`;
+`gateMinutes`, 1 to 240 and 30 by default, is how long that run may take:
+*The gate*), `review` (a worker's finished task
 waits for the lead; default on). `approvals`: who approves a goal's plan
 before its tasks start (`plan`: `lead`, the default, or `user`; *Goals*).
 `idleStopMinutes`: 0 never stops an idle role. `review`: the stages a
 worker's finished task goes through before it is accepted (`stages`: `id`,
 `by` — a role, a kind, `lead` or `user` —, `focus`, `classes`) and the
 rounds its role's conversation gets before a new session takes the task
-(`maxRounds`, 3 by default; *Review stages*).
+(`maxRounds`, 3 by default; *Review stages*; without stages, how often in
+a row the gate Mother Claude runs may fail before the task stays for the
+lead).
 
 `flow` says how work usually moves on between the roles: each step names
 two different roles (`from`, `to`; the lead too) and, at most 200
@@ -121,7 +125,10 @@ one checkout at once, neither with a worktree of its own), review stages
 `user`, and an error when a role or a kind is called `lead` or `user`;
 `focus` at most 500 characters; a warning for the class `review`, which is
 never reviewed itself, and for a class that is none; `maxRounds` from 1 to
-9, a warning when there is no stage to count). A `machine` no
+9, a warning when there is nothing to count: no stage, and no gate Mother
+Claude runs), the gate (`gateRunner: "auto"` needs a `gate`; `gateMinutes`
+from 1 to 240; a warning for each worker without a worktree of its own,
+whose tasks the lead's gate stays with). A `machine` no
 paired computer matches is a warning on the template and a refusal when a
 team starts with it (`422 machine_unknown`).
 
@@ -404,7 +411,8 @@ A task carries its packet (title, goal, acceptance criteria, files,
 constraints, priority 0–3, class, its role or kind), progress notes, a blocked question
 and what it needs (*Results and what a task needs*),
 its result (summary, branch, changed files, whether the gate passed, the
-holder's concerns and the evidence it gave), its
+holder's concerns and the evidence it gave), Mother Claude's last run of
+its gate (`gate`: *The gate*), its
 history, the model and effort it ran with and why, and how often it was sent
 back for a stronger model, the goal it is for (`goalId`), the tasks it
 builds on (`dependsOn`) and what it waits for before it may start (`wait`:
@@ -628,7 +636,9 @@ A worker reports on the board as before, with three more things to say:
   last 5 commands, each output's last 2,000 characters; nothing else a
   caller sends is kept). It is the worker's claim, shown as such: Mother
   Claude ran none of it. The lead hears how many commands came with the
-  task and reads them with `task_get`.
+  task and reads them with `task_get`. The one evidence Mother Claude
+  verified is its own run of the gate (`verified: true`, *The gate*); a
+  `verified` a caller sends is dropped.
 * **What it needs.** A worker that cannot go on says what it needs with its
   question: `task_update {"id": 4, "blocked": "Email or username?", "need":
   "decision"}` — `context` (something it does not know), `decision` (a
@@ -835,6 +845,73 @@ no news. The phone hears of a task waiting at your stage or the lead's,
 and of every task done. Each round's end goes to the scheduler with its
 `reviewRound` (*How delegation works*).
 
+### The gate
+
+`integration.gate` is the command a task's work must pass (`npm test &&
+cargo test`). The lead runs it before a merge, as its charter says
+(`gateRunner: "lead"`, the default and every built-in's) — or, with
+`gateRunner: "auto"`, **Mother Claude runs it** on every task a worker
+finishes (`orchestration::gate`), between its `task_done` and where the
+task goes next:
+
+* **Where and when.** In the role's own worktree on this computer
+  (`<folder>/.claude/worktrees/<role>`), at the commit it is at (the run
+  records it), through what runs another computer's commands
+  (`machines::work::shell`): this computer's shell (zsh on a Mac,
+  PowerShell on Windows: the command is written for it), a scrubbed
+  environment, the whole process tree ended on a cancel or a timeout. One
+  gate at a time on a computer, the one that waited longest first, for at
+  most `gateMinutes`. A worker without a worktree of its own, or one on
+  another computer, keeps the lead's gate (the template's validation
+  says so); a review task and the lead's own tasks have none.
+* **The task waits for it.** `task_done` answers at once: the task is in
+  review with its gate queued (`gate`: its `run`, `state`, the command,
+  when it was queued, started and ended, the commit, the exit code, the end
+  of its output, a note). Meanwhile its review does not open, nobody gives
+  a verdict, the lead does not accept it (you may, or cancel the gate), and
+  its role takes no other task: its worktree stays as the gate reads it.
+  What a role says of the gate (`gatePassed`) is not kept: the run decides.
+* **It passes**: the run is added to the task's evidence as verified, its
+  `gatePassed` is true, and the task goes where it was going — to its
+  review, whose task says the gate passed, or done when the team does not
+  review it.
+* **It fails, or runs out of time**: the task goes back to its role
+  (`todo`), its next packet carrying the command, the commit, how it ended
+  and the end of what it printed; the whole output is in `<app
+  data>/gates/<team>/<task>-<run>.log` (0600; a task's last three runs,
+  gone with the team). With review stages it is a round of the review (*A
+  bounded loop*: a new session of the role after its rounds, then the
+  lead's ruling); without them, the `maxRounds`th failure in a row (3 by
+  default) stays in review for the lead, who sends it back (`escalate` for
+  a stronger model), accepts it or cancels it. Each is a failed gate for
+  the scheduler.
+* **It could not run, or was cancelled** (its worktree is gone, its
+  command is not the one confirmed, the shell would not start; you
+  cancelled it): the task's review goes on without it, and says so. Such a
+  run neither ends a row of failures nor adds to one.
+* **A restart, or the team stopped, cuts a run**: it waits for its turn
+  again (*run 2 was cut (Mother Claude stopped): it runs again*) and runs
+  once the team runs. A task that left review meanwhile (sent back,
+  accepted, cancelled) has its gate cancelled.
+
+It is code a role just wrote, run with nobody's approval at each run. So
+**starting or resuming such a team** needs the dangerous right and answers
+`409 confirm_command` (with `command` and `sha256`) until the person
+starting it confirms that very command (`acceptCommand`: its SHA-256). The
+team keeps the hash (`gateSha256`), and a run whose command is not the one
+confirmed does not run: resuming the team confirms the template's again. A
+command the approval classifier flags (`pending::sensitive_command`, as
+for a command run on another computer) is refused (`422 gate_dangerous`)
+and never runs. The audit keeps the command's SHA-256 (`team.start`,
+`team.resume`, `team.gate`), never the command.
+
+A task's sheet shows its gate (`GET …/tasks/{n}/gate`: the last run and a
+page of its log), runs it again (`POST`, the dangerous right; a pass leads
+where the last run's would have) or cancels it (`DELETE`). The lead hears
+of a gate once it ended: a pass that ends the task, a failure that goes
+back (only while it runs), one that stays for it or for its ruling, and a
+review it gives after a run that did not finish.
+
 ## Tools
 
 The team's sessions reach the board through Mother Claude's MCP server
@@ -857,7 +934,7 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 | `task_list`, `task_get` | everyone | the board (by status, role, kind or goal), one task |
 | `task_claim` | a worker, a task of its role or kind | rarely needed: handed tasks are claimed |
 | `task_update` | the holder (notes, `in_progress`, blocked with what it needs, give back); the lead (also priority, role or kind, packet, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, record a ruling, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
-| `task_done` | the holder (or the lead) | summary, branch, changed files, evidence; outcome `doneWithConcerns` with concerns, or `failed`; a worker commits what it changed in its own worktree first (*A task's diff*) |
+| `task_done` | the holder (or the lead) | summary, branch, changed files, evidence; outcome `doneWithConcerns` with concerns, or `failed`; a worker commits what it changed in its own worktree first (*A task's diff*), and the gate Mother Claude runs comes before anything else (*The gate*) |
 | `task_diff` | everyone, read-only | what a task's work changed, or a goal's as a whole: every file, then patches within a byte budget (*A task's diff*); `from: "lastReview"`, what changed since its last verdict |
 | `task_review` | a review task's holder; the lead at its own stage, when a ruling is due, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's; required when one is due) (*Review stages*) |
 | `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals |
@@ -891,8 +968,9 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
   message path (queued behind a running turn); to a foreign one through the
   hooks relay (at most 8,000 bytes). A lead that is not running keeps its
   notices for its next start, which they bring about.
-* **Every end of a task** — done, failed, cancelled, sent back from review (a
-  failed gate) or escalated — is recorded with `metrics::record_outcome`
+* **Every end of a task** — done, failed, cancelled, sent back from review or
+  by the gate Mother Claude runs (a failed gate) or escalated — is recorded
+  with `metrics::record_outcome`
   (task id `<board key>#<number>`), each round from the assignment that
   began it (`roundStartedAt`), so a task sent back and done again never
   counts the rounds before it twice. With review stages each carries the
@@ -1128,7 +1206,8 @@ worktrees itself. Notes:
   worktree role in `default` mode can be approved from a phone. In
   `acceptEdits` its edits do not prompt at all (verified).
 * Workers commit in their worktree and never merge; the lead integrates
-  (`integration.mergeBy`) after the gate.
+  (`integration.mergeBy`) after the gate. The gate Mother Claude runs runs
+  in the worktree (*The gate*): a role with one keeps its own.
 
 ## A role on another computer
 
@@ -1381,6 +1460,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`), `…/goals/{n}/send-back` (`POST`) | any authenticated caller, as the tasks: a phone sets, edits, approves (`status: active`), sends back, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found`, a send-back with no plan waiting `409 goal_conflict` |
 | `…/decisions` (`GET`, `?goal=`, `?task=`) | any authenticated caller: the rulings on the board; a ruling is given with `PATCH` on its task or goal (`422 invalid_task`, `invalid_goal` when a part is missing) |
 | `…/tasks/{n}/diff`, `…/goals/{n}/diff` (`GET`, `?file=` repeated, `?max=`) | any authenticated caller: what the work changed (*A task's diff*); `404 task_not_found`/`goal_not_found`, `409 diff_not_recorded` when where it starts or ends was not recorded, `409 diff_elsewhere` for work in a folder of another computer that can't be reached or does not read it yet, `422 invalid_diff` for a path that is not a relative path in the project, `422 git_failed` |
+| `…/tasks/{n}/gate` (`GET`, `POST`, `DELETE`) | any authenticated caller reads a task's gate and its log (`404 gate_not_run`) and cancels it (`409 gate_not_running`); running it again needs the dangerous right (`409 gate_not_ours` when Mother Claude does not run that task's gate, `409 gate_not_now` while it runs or outside review). Starting or resuming a team whose gate Mother Claude runs needs the dangerous right and the command confirmed (`409 confirm_command`, `422 gate_dangerous`) |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
 | `GET /api/teams/events` | any authenticated caller |
@@ -1399,6 +1479,9 @@ Every change is audited (`team.*`) and a device's is told to the desktop.
   permission modes remain the security boundary).
 * `--max-budget-usd` is a client-side estimate and only applies to accounts
   that pay per token; on a plan the budget shows as *not applied*.
+* The gate Mother Claude runs runs only in a worker's own worktree on this
+  computer; for a role on another computer, or in a shared checkout, the
+  lead runs it as before.
 * Foreign sessions cannot be started, stopped or resumed by a team; a dead
   one's role is taken over by an owned session when work arrives.
 * A role on another computer is not reached by `SendMessage`

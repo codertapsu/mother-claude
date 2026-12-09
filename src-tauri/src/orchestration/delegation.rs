@@ -62,8 +62,8 @@ use serde::Serialize;
 use serde_json::json;
 
 use super::board::{
-    need_words, stage_line, verdict_line, Change, ChangeKind, Goal, GoalChange, GoalChangeKind,
-    GoalStatus, PlanRule, ReviewState, Reviewer, TaskStatus, WaitKind,
+    need_words, stage_line, times, verdict_line, Change, ChangeKind, GateState, Goal, GoalChange,
+    GoalChangeKind, GoalStatus, PlanRule, ReviewState, Reviewer, TaskStatus, WaitKind,
 };
 use super::events::TeamsFrame;
 use super::metrics::{self, TaskOutcome, TaskResult};
@@ -387,7 +387,13 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             "{head}, which {proposer} proposed, was declined by {who}."
         ));
     }
-    if change.is(ChangeKind::Review) && !change.is(ChangeKind::Reviewed) {
+    // A finished task whose gate Mother Claude runs is news once the gate
+    // let it through (or did not run).
+    if change.is(ChangeKind::Review)
+        && !change.is(ChangeKind::Reviewed)
+        && !change.is(ChangeKind::GateFailed)
+        && !t.gate_pending()
+    {
         let mut extra = Vec::new();
         let mut concerns = String::new();
         if let Some(r) = &t.result {
@@ -398,7 +404,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
                 extra.push(format!("{} files changed", r.changed_files.len()));
             }
             // What it ran is its claim: task_get shows each command.
-            match r.evidence.len() {
+            match r.evidence.iter().filter(|e| !e.verified).count() {
                 0 => {}
                 1 => extra.push("1 command run as evidence".into()),
                 n => extra.push(format!("{n} commands run as evidence")),
@@ -411,6 +417,12 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
                     .collect();
                 concerns = format!(" With concerns: {}.", list.join("; "));
             }
+        }
+        if let Some(g) = t.gate.as_ref().filter(|g| !g.state.pending()) {
+            extra.push(match g.state {
+                GateState::Passed => "the gate passed: Mother Claude ran it".into(),
+                _ => format!("Mother Claude's gate {}", g.line()),
+            });
         }
         let extra = if extra.is_empty() {
             String::new()
@@ -448,6 +460,54 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
     }
     if change.is(ChangeKind::Failed) && by_worker {
         to_lead = Some(format!("{head} failed: «{summary}»."));
+    }
+    // Mother Claude's gate on a worker's finished task: done once it
+    // passed, or back to its role (or the lead's ruling) when it failed.
+    if change.is(ChangeKind::GatePassed) && change.is(ChangeKind::Done) {
+        to_lead = Some(format!(
+            "{head} is done: «{summary}». Mother Claude ran the gate on it: it passed."
+        ));
+    }
+    if let Some(g) = t
+        .gate
+        .as_ref()
+        .filter(|_| change.is(ChangeKind::GateFailed))
+    {
+        let failed = format!("{head}: Mother Claude's gate (`{}`) {}.", g.cmd, g.line());
+        let round = t.review.as_ref().map_or(0, |r| r.round);
+        to_lead = Some(if change.is(ChangeKind::RulingDue) {
+            format!(
+                "{failed} Its review is in round {round}: its role's session and new sessions on \
+                 a stronger model did not get it through, so it waits for your ruling. Give your \
+                 verdict with one — task_review {{\"id\": {id}, \"verdict\": \"approve\" or \
+                 \"changes\", \"ruling\": {{\"decided\": …, \"why\": …, \"costIfWrong\": …}}}} \
+                 — to accept it as it is or send it back with what to do; or cancel it, split it \
+                 or give it to another role (task_update).",
+                id = t.id
+            )
+        } else if change.is(ChangeKind::Fresh) {
+            format!(
+                "{failed} That was round {round}: Mother Claude hands it to a new session of \
+                 {role}, on a stronger model, with the output."
+            )
+        } else if change.is(ChangeKind::Reopened) {
+            format!("{failed} Mother Claude hands it back to {role} with the output.")
+        } else {
+            // Without review stages, the rounds' last failure in a row.
+            let stays = match g.failed_before.saturating_add(1) {
+                1 => "It stays in review for you".to_string(),
+                n => format!(
+                    "It failed {} in a row, so it stays in review for you",
+                    times(n)
+                ),
+            };
+            format!(
+                "{failed} {stays}: send it back with what to change — task_update {{\"id\": \
+                 {id}, \"status\": \"todo\", \"note\": …}}, with \"escalate\": true for a \
+                 stronger model — accept it as it is (status \"done\") or cancel it.",
+                id = t.id
+            )
+        });
     }
     // A verdict: the stage the work passed, its end, or a send-back.
     if let Some(v) = t
@@ -660,7 +720,8 @@ pub fn lead_may_sleep(change: &Change) -> bool {
     {
         return false;
     }
-    let sent_back = change.is(ChangeKind::Reviewed) && change.is(ChangeKind::Reopened);
+    let sent_back = (change.is(ChangeKind::Reviewed) || change.is(ChangeKind::GateFailed))
+        && change.is(ChangeKind::Reopened);
     let elsewhere = change.is(ChangeKind::Review)
         && change
             .task
@@ -882,7 +943,7 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
         .is_some_and(|s| matches!(s.reviewer, Reviewer::Role | Reviewer::Kind));
     let kind = if change.is(ChangeKind::AskedUser) {
         Some(PushKind::TaskQuestion)
-    } else if change.is(ChangeKind::Review) && !reviewed_by_role {
+    } else if change.is(ChangeKind::Review) && !reviewed_by_role && !t.gate_pending() {
         Some(PushKind::TaskReview)
     } else if change.is(ChangeKind::Done) && t.review_of.is_none() {
         Some(PushKind::TaskDone)
@@ -1776,6 +1837,7 @@ mod tests {
             roles: BTreeMap::new(),
             brief: None,
             brief_goal: None,
+            gate_sha256: None,
             extra: BTreeMap::new(),
         }
     }
@@ -2642,6 +2704,7 @@ mod tests {
             roles: roles(),
             lead: Some("lead".into()),
             max_rounds: 1,
+            gate: None,
         };
         let scout = Actor::Session {
             session: "s-scout".into(),
@@ -2735,6 +2798,208 @@ mod tests {
         );
         assert!(!lead_may_sleep(&back[2]));
         assert!(outcome_of(&t, &back[2], 30).is_none());
+    }
+
+    #[test]
+    fn the_lead_hears_of_mother_claudes_gate_once_it_ended() {
+        use crate::orchestration::board::{GateEnd, GateRule, GateState, ReviewRule};
+        let t = team();
+        let gate = Some(GateRule {
+            cmd: "npm test".into(),
+            roles: vec!["frontend".into()],
+        });
+        let unstaged = |reviews: bool, max_rounds: u8| ReviewRule {
+            roles: roles(),
+            lead: Some("lead".into()),
+            max_rounds,
+            gate: gate.clone(),
+            ..ReviewRule::plain(reviews)
+        };
+        let staged = ReviewRule {
+            stages: vec![crate::orchestration::templates::Stage {
+                id: "check".into(),
+                by: "scout".into(),
+                ..Default::default()
+            }],
+            ..unstaged(true, 1)
+        };
+        let end = |state: GateState, exit: Option<i32>| GateEnd {
+            state,
+            exit,
+            tail: "1 failed".into(),
+            note: None,
+        };
+        let board = || {
+            let mut b = Board::new("/w/app");
+            let draft = TaskDraft {
+                title: "Login".into(),
+                role: Some("frontend".into()),
+                ..Default::default()
+            };
+            b.create(draft, &lead(), &roles(), 1).unwrap();
+            b
+        };
+        // `session` takes task 1 (a new session when it is due one) and
+        // finishes it.
+        let finish = |b: &mut Board, rule: &ReviewRule, session: &str, at: i64| {
+            b.assign(1, session, &role_ref("frontend"), at).unwrap();
+            if b.get(1).unwrap().review.as_ref().is_some_and(|r| r.fresh) {
+                b.took_fresh(1, session, Some(1), at).unwrap();
+            }
+            let w = Actor::Session {
+                session: session.into(),
+                role: "frontend".into(),
+                lead: false,
+            };
+            let report = TaskReport {
+                summary: "Form done".into(),
+                ..Default::default()
+            };
+            b.finish_with(1, report, Outcome::Done, rule, &w, at)
+                .unwrap()
+        };
+        // Nothing to tell while the gate waits or runs.
+        let rule = unstaged(false, 0);
+        let mut b = board();
+        let c = finish(&mut b, &rule, "s-fe", 2);
+        assert!(c.is(ChangeKind::GateQueued));
+        assert_eq!(notices(&c), (None, None));
+        assert!(outcome_of(&t, &c, 2).is_none());
+        let c = b.gate_started(1, 1, None, 3).unwrap();
+        assert_eq!(notices(&c), (None, None));
+        // A failure goes back to its role, told while the lead runs; a
+        // failed gate for the ladder.
+        let c = b
+            .gate_ended(1, 1, end(GateState::Failed, Some(1)), &rule, 4)
+            .unwrap();
+        assert_eq!(
+            notices(&c).0.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend): Mother Claude's gate (`npm test`) \
+                 failed with exit code 1. Mother Claude hands it back to frontend with the output."
+            )
+        );
+        assert!(lead_may_sleep(&c));
+        let o = outcome_of(&t, &c, 4).unwrap();
+        assert_eq!(
+            (o.result, o.gate_passed, o.session_id.as_deref()),
+            (TaskResult::Failed, Some(false), Some("s-fe"))
+        );
+        // A pass ends it.
+        finish(&mut b, &rule, "s-fe", 5);
+        b.gate_started(1, 2, None, 6).unwrap();
+        let c = b
+            .gate_ended(1, 2, end(GateState::Passed, Some(0)), &rule, 7)
+            .unwrap();
+        assert_eq!(
+            notices(&c).0.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend) is done: «Form done». Mother Claude \
+                 ran the gate on it: it passed."
+            )
+        );
+        assert!(!lead_may_sleep(&c));
+        let o = outcome_of(&t, &c, 7).unwrap();
+        assert_eq!((o.result, o.gate_passed), (TaskResult::Done, Some(true)));
+
+        // A gate that did not run: the lead accepts the task, told why.
+        let mut b = board();
+        finish(&mut b, &rule, "s-fe", 2);
+        let cancelled = GateEnd {
+            state: GateState::Cancelled,
+            note: Some("by desktop".into()),
+            ..Default::default()
+        };
+        let c = b.gate_ended(1, 1, cancelled, &rule, 3).unwrap();
+        assert_eq!(
+            notices(&c).0.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend) is ready for review (Mother Claude's \
+                 gate was cancelled by desktop): «Form done». Review it, then task_update \
+                 {\"id\": 1, \"status\": \"done\"} — or send it back with status \"todo\" and \
+                 a note."
+            )
+        );
+        assert!(!lead_may_sleep(&c));
+        assert!(outcome_of(&t, &c, 3).is_none());
+
+        // Without stages, the rounds' last failure in a row stays for the
+        // lead, whose decision ends the round.
+        let rule = unstaged(true, 1);
+        let mut b = board();
+        finish(&mut b, &rule, "s-fe", 2);
+        b.gate_started(1, 1, None, 3).unwrap();
+        let c = b
+            .gate_ended(1, 1, end(GateState::Failed, Some(2)), &rule, 4)
+            .unwrap();
+        assert_eq!(c.kinds, vec![ChangeKind::GateFailed, ChangeKind::Review]);
+        assert_eq!(
+            notices(&c).0.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend): Mother Claude's gate (`npm test`) \
+                 failed with exit code 2. It stays in review for you: send it back with what to \
+                 change — task_update {\"id\": 1, \"status\": \"todo\", \"note\": …}, with \
+                 \"escalate\": true for a stronger model — accept it as it is (status \"done\") \
+                 or cancel it."
+            )
+        );
+        assert!(!lead_may_sleep(&c));
+        assert!(outcome_of(&t, &c, 4).is_none());
+
+        // With stages: the review opens once the gate passed...
+        let mut b = board();
+        finish(&mut b, &staged, "s-fe", 2);
+        b.gate_started(1, 1, None, 3).unwrap();
+        let c = b
+            .gate_ended(1, 1, end(GateState::Passed, Some(0)), &staged, 4)
+            .unwrap();
+        assert_eq!(
+            notices(&c).0.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend) is finished (the gate passed: Mother \
+                 Claude ran it): «Form done». It is reviewed first (stage check, by the scout \
+                 role); you hear when it needs you or is done."
+            )
+        );
+        assert!(lead_may_sleep(&c));
+        // ...and its failures count the review's rounds.
+        let mut b = board();
+        let mut failed = Vec::new();
+        for (round, session) in [(1, "s-fe"), (2, "s-fe-2"), (3, "s-fe-3")] {
+            let at = i64::from(round) * 10;
+            finish(&mut b, &staged, session, at);
+            b.gate_started(1, round, None, at).unwrap();
+            let end = end(GateState::Failed, Some(1));
+            failed.push(b.gate_ended(1, round, end, &staged, at + 1).unwrap());
+        }
+        assert_eq!(
+            notices(&failed[0]).0.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend): Mother Claude's gate (`npm test`) \
+                 failed with exit code 1. That was round 1: Mother Claude hands it to a new \
+                 session of frontend, on a stronger model, with the output."
+            )
+        );
+        assert!(lead_may_sleep(&failed[0]) && lead_may_sleep(&failed[1]));
+        let o = outcome_of(&t, &failed[1], 21).unwrap();
+        assert_eq!(
+            (o.result, o.gate_passed, o.review_round),
+            (TaskResult::Failed, Some(false), Some(2))
+        );
+        assert_eq!(
+            notices(&failed[2]).0.as_deref(),
+            Some(
+                "[Mother Claude · board] Task 1 (frontend): Mother Claude's gate (`npm test`) \
+                 failed with exit code 1. Its review is in round 3: its role's session and new \
+                 sessions on a stronger model did not get it through, so it waits for your \
+                 ruling. Give your verdict with one — task_review {\"id\": 1, \"verdict\": \
+                 \"approve\" or \"changes\", \"ruling\": {\"decided\": …, \"why\": …, \
+                 \"costIfWrong\": …}} — to accept it as it is or send it back with what to do; \
+                 or cancel it, split it or give it to another role (task_update)."
+            )
+        );
+        assert!(!lead_may_sleep(&failed[2]));
+        assert!(outcome_of(&t, &failed[2], 31).is_none());
     }
 
     #[test]

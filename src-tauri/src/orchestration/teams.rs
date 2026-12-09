@@ -289,6 +289,11 @@ pub struct Team {
     /// the launcher's loop puts there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brief_goal: Option<u64>,
+    /// The SHA-256 of the gate's command as it was confirmed when the team
+    /// was started or last resumed (docs/TEAMS.md "The gate"): Mother
+    /// Claude runs that command and no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gate_sha256: Option<String>,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -328,7 +333,28 @@ impl Team {
             roles: self.roster(),
             lead: self.lead().map(|l| l.id.clone()),
             max_rounds: self.template.max_rounds(),
+            gate: self.gate_rule(),
         }
+    }
+
+    /// The gate Mother Claude runs on its workers' finished tasks: when the
+    /// template has it run it (`Template::runs_unasked`), on the tasks of
+    /// each worker in a worktree of its own on this computer (elsewhere, or
+    /// in a shared checkout, the lead runs it as before).
+    pub fn gate_rule(&self) -> Option<super::board::GateRule> {
+        if !self.template.runs_unasked() {
+            return None;
+        }
+        let cmd = self.template.gate_command()?.to_string();
+        let roles = self
+            .template
+            .roles
+            .iter()
+            .filter(|r| !r.lead && r.worktree && !self.runs_elsewhere(r))
+            .filter(|r| self.folder_of(r).is_some())
+            .map(|r| r.id.clone())
+            .collect();
+        Some(super::board::GateRule { cmd, roles })
     }
 
     /// Why a role never starts in this team: its folder was left out when
@@ -591,6 +617,9 @@ pub struct Teams {
     pub boards: BoardStore,
     /// What each team's roles and the user wrote to each other.
     pub threads: ThreadStore,
+    /// The gate Mother Claude runs on workers' finished tasks: one at a
+    /// time on this computer.
+    pub gates: super::gate::Gates,
     inner: Mutex<TeamsInner>,
     /// Nudges the launcher's loop (a board change, a start request).
     pub(crate) wake: std::sync::Arc<tokio::sync::Notify>,
@@ -618,6 +647,7 @@ impl Teams {
             templates: TemplateStore::load(data_dir),
             boards: BoardStore::new(data_dir),
             threads: ThreadStore::new(data_dir),
+            gates: super::gate::Gates::default(),
             inner: Mutex::new(inner),
             wake: std::sync::Arc::new(tokio::sync::Notify::new()),
             started: AtomicBool::new(false),
@@ -1308,6 +1338,7 @@ mod tests {
             roles: BTreeMap::new(),
             brief: None,
             brief_goal: None,
+            gate_sha256: None,
             extra: BTreeMap::new(),
         }
     }
