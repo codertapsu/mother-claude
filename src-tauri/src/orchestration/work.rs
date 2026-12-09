@@ -486,7 +486,10 @@ fn flags(out: &mut Value, task: &Task, work: &Work, now: bool, on: &str) -> Vec<
 }
 
 /// What goal `id`'s work changed as a whole: from where the team's branch
-/// was when its plan was approved to where it is now.
+/// was when its plan was approved to where it is now — for a goal that
+/// closed as done, to where its work ended then (`Finished::commit`: the
+/// commit its final review approved, else the branch's tip), since the
+/// branch goes on with the team's later goals.
 pub async fn goal_diff(
     state: &AppState,
     team: &Team,
@@ -538,11 +541,27 @@ pub async fn goal_diff(
             }
         )));
     };
-    let head = super::delegation::branch_tip(state, team)
-        .await
-        .ok_or_else(|| {
-            DiffError::Failed("Where the team's branch is now could not be read.".into())
-        })?;
+    let closed = goal
+        .finish
+        .as_ref()
+        .and_then(|f| f.commit.clone())
+        .filter(|_| goal.status == super::board::GoalStatus::Done);
+    let mut notes = Vec::new();
+    let head = match closed {
+        Some(commit) => {
+            notes.push(format!(
+                "Goal {id} is done: its change ends where its work ended when it closed ({}), \
+                 whatever the team's branch holds since.",
+                super::board::short_commit(&commit)
+            ));
+            commit
+        }
+        None => super::delegation::branch_tip(state, team)
+            .await
+            .ok_or_else(|| {
+                DiffError::Failed("Where the team's branch is now could not be read.".into())
+            })?,
+    };
     let diff = range(state, &repo, &base, &head, &files, asked.max).await?;
     let mut out = json!({
         "goal": id,
@@ -560,7 +579,7 @@ pub async fn goal_diff(
     {
         out["branch"] = json!(b);
     }
-    Ok(merge(out, diff, &files, Vec::new()))
+    Ok(merge(out, diff, &files, notes))
 }
 
 /// The answer of a task whose folder is no git repository.

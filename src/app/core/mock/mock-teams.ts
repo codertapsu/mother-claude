@@ -1743,7 +1743,8 @@ export class MockTeams {
   }
 
   /** `GET /teams/{id}/goals/{goal}/diff`: its whole change, from where its
-   * plan was approved to the tip of the team's branch (`work::goal_diff`). */
+   * plan was approved to the tip of the team's branch — once it is done, to
+   * where its work ended when it closed (`work::goal_diff`). */
   private goalDiff(team: TeamView, goal: TeamGoal, q?: URLSearchParams): Response {
     if (q?.get('from') === 'lastReview') {
       return fail(
@@ -1766,8 +1767,10 @@ export class MockTeams {
     const files = Object.values(
       goal.id === 1 ? PATCHES : goal.id === 3 || goal.id === 4 ? SIGN_OUT : {},
     );
+    const closed = goal.status === 'done' ? goal.finish?.commit : undefined;
     const head =
-      goal.id === 1 ? HEAD : goal.id === 3 ? GOAL3_HEAD : goal.id === 4 ? GOAL4_HEAD : goal.base;
+      closed ??
+      (goal.id === 1 ? HEAD : goal.id === 3 ? GOAL3_HEAD : goal.id === 4 ? GOAL4_HEAD : goal.base);
     const branch = team.integration.branch?.trim();
     const out: WorkDiff = {
       goal: goal.id,
@@ -1787,6 +1790,13 @@ export class MockTeams {
       removed: files.reduce((n, f) => n + (f.removed ?? 0), 0),
       budget: max === 0 ? 0 : 60_000,
       ...(branch ? { branch } : {}),
+      ...(closed
+        ? {
+            notes: [
+              `Goal ${goal.id} is done: its change ends where its work ended when it closed (${closed.slice(0, 12)}), whatever the team's branch holds since.`,
+            ],
+          }
+        : {}),
     };
     if (file !== undefined && !files.some((f) => f.path === file)) out.notChanged = [file];
     return json(out);

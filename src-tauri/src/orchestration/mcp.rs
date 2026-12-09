@@ -1661,7 +1661,8 @@ pub fn definitions() -> Vec<ToolDef> {
                 the list alone); patches that did not fit are named in omitted: ask for them \
                 with files (paths as the list gives them, at most 20). goal instead of id: the \
                 goal's whole change, from where the team's branch was when its plan was \
-                approved to where it is now. A folder that is not a git repository has no \
+                approved to where it is now (once the goal is done, to where its work ended \
+                when it closed). A folder that is not a git repository has no \
                 diff: you get the files its role said it changed. Read-only."
                 .into(),
             input_schema: json!({

@@ -298,6 +298,10 @@ describe('MockTeams', () => {
       ['src/server/auth/logout.test.ts', false],
     ]);
     expect((await diff(3, 'from=lastReview')).status).toBe(422);
+    // A goal that is done: its change ends where it closed.
+    const done = (await diff(4, 'max=0')).body as WorkDiff;
+    expect(done.head).toBe('b6589fc6ab0dc82cf12099d1c2d40ab994e8410c');
+    expect(done.notes?.[0]).toContain('Goal 4 is done');
     const unapproved = await diff(2, '');
     expect(unapproved.status).toBe(409);
     expect(unapproved.body.error.code).toBe('diff_not_recorded');

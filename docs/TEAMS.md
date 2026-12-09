@@ -804,7 +804,9 @@ comes back in `notChanged`. While the task is open the head is where its
 role's checkout is now (`now`). `notes` says in words what to keep in mind.
 `task_diff {"goal": 1}` and `GET …/goals/1/diff` give a goal's whole change:
 from where the team's branch was when its plan was approved (`Goal.base`)
-to where it is now.
+to where it is now — once the goal is done, to where its work ended when it
+closed (`finish.commit`: the commit its final review approved), since the
+branch goes on with the team's later goals.
 
 Git runs as for a move (argv only, an empty hooks folder, no optional
 locks), with `--no-ext-diff --no-textconv` and, for the status of a

@@ -7352,6 +7352,24 @@ async fn a_goal_closes_after_its_final_review_and_a_merge_mother_claude_finds() 
         .history
         .iter()
         .any(|h| h.action == "finish" && h.detail.as_deref() == Some(line.as_str())));
+    // The team's branch goes on with other work: the goal's change still
+    // ends where its work ended when it closed.
+    git(&f.project, &["checkout", "-q", "team/login"]);
+    std::fs::write(f.project.join("later.txt"), "the next goal\n").unwrap();
+    git(&f.project, &["add", "later.txt"]);
+    git(&f.project, &["commit", "-q", "-m", "the next goal"]);
+    let (status, d) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/goals/1/diff?max=0"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    assert_eq!(d["head"], c2.as_str(), "{d}");
+    assert!(!paths_in(&d).iter().any(|p| p == "later.txt"), "{d}");
+    assert!(d["notes"].to_string().contains("Goal 1 is done"), "{d}");
     // The final review's tasks are reviews: out of the goal's counts.
     let status = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
     let row = &status["goals"][0];
