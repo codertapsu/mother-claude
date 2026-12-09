@@ -1583,10 +1583,10 @@ mod tests {
 
     #[test]
     fn a_charter_names_exactly_the_tools_its_role_has() {
-        // Every role has each team tool (`mcp::allowed_tools`); task_diff
-        // and task_review it finds in its tool list, unnamed (a review's
-        // packet and the lead's notice say how to give a verdict).
-        let unnamed = ["task_diff", "task_review"];
+        // Every role has each team tool (`mcp::allowed_tools`); task_diff,
+        // task_review and team_playbook it finds in its tool list, unnamed (a
+        // review's packet and the lead's notice say how to give a verdict).
+        let unnamed = ["task_diff", "task_review", "team_playbook"];
         let all: Vec<String> = crate::orchestration::mcp::definitions()
             .into_iter()
             .map(|d| d.name)

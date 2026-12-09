@@ -1,0 +1,76 @@
+# Doing a task
+
+For a role that was handed a task. Its packet is the approved plan for it:
+do what it says, show that it works, and report what you did.
+
+## Before you start
+
+- Read the packet whole: the assignment message, and `task_get {"id": N}`
+  for the rest — its acceptance criteria, files and constraints, and the
+  results of the tasks it builds on. Read the goal's plan file when the
+  packet names one.
+- Something unclear, missing or contradictory? Ask now, before you write
+  anything: `team_send` to the lead, or `task_update` with `blocked` (what
+  you need) and `need` (`context`, `decision` or `access`). A guess costs a
+  round of review.
+
+## Do it
+
+- Do what the packet asks, in the files you may change, the way the
+  project already does such things. Nothing more: work you find on the way
+  (a bug elsewhere, a missing piece, a follow-up) you propose with
+  `task_create`, which waits for the lead, and never do on the side.
+- Where the project has tests, start with one: write it, run it, and see
+  it fail for the reason you expect; then write the code that makes it
+  pass, and run it again.
+- Keep the change small enough to review. When it grows beyond what the
+  packet meant, stop and say so: ask, or finish with your concerns.
+
+## Check it
+
+- Run what covers the change: the packet's acceptance commands, then the
+  tests of what you touched. Read what they print: a warning or a skipped
+  test is worth a look too.
+- Read your change as its reviewer will: `task_diff {"id": N}`. Is all
+  the packet asks there? Is anything there it did not ask for? Do the names
+  say what things do? Do the tests test behaviour?
+- In a worktree of your own, commit your work before you finish: Mother
+  Claude reads commits, and refuses a finish while tracked files are not
+  committed.
+
+## Report
+
+`task_done` with:
+
+- `summary`: what you changed, where and why, in a few sentences a
+  reviewer can check;
+- `evidence`: each command you ran to check it, with its exit code and the
+  end of what it printed (`tail`) — only what you ran for this task, and
+  only what it really printed. "Should pass" is not evidence;
+- `outcome`: `done`; `doneWithConcerns` with your `concerns` when something
+  is not right or you are not sure of it; `failed` when you cannot do it,
+  saying why.
+
+Then wait: the work is checked and reviewed, and Mother Claude hands you
+your next task.
+
+## When it comes back
+
+A task sent back carries its review's findings (`task_get` shows every
+verdict).
+
+- Read them all before you change anything, and check each against the
+  code: a reviewer can be wrong too.
+- Fix what is right, one finding at a time, testing each. Where a finding
+  is wrong, say why in your summary, with what shows it; never leave one
+  unanswered.
+- Report as before. `task_diff {"id": N, "from": "lastReview"}` shows what
+  you changed since the last verdict.
+
+## Never
+
+- Claim a check you did not run, or a result you did not read.
+- Change tests, settings, hooks or the build to make a check pass, unless
+  the packet asks for it.
+- Push or merge, or ask another session to review your work: your review
+  is arranged for you.

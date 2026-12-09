@@ -344,6 +344,10 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
     let stranger = uuid::Uuid::new_v4().to_string();
     let out = f.tool(Some(&stranger), "task_list", json!({})).await;
     assert!(error_of(&out).ends_with("(denied)"));
+    let out = f
+        .tool(Some(&stranger), "team_playbook", json!({ "step": "task" }))
+        .await;
+    assert!(error_of(&out).ends_with("(denied)"));
 
     // ── the lead writes the packets; Mother Claude starts the workers ──
     let out = f
@@ -464,6 +468,15 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
     let roles = json_of(&f.tool(Some(&fe), "team_roles", json!({})).await);
     assert_eq!(roles["you"]["sessionName"], "shop/frontend");
     assert_eq!(roles["roles"][0]["sessionName"], "shop/lead");
+    // Any member reads a step's checklist, as text.
+    let out = f
+        .tool(Some(&fe), "team_playbook", json!({ "step": "review" }))
+        .await;
+    assert!(!out.is_error && out.structured_content.is_none());
+    assert_eq!(
+        serde_json::to_value(&out.content).unwrap()[0]["text"],
+        mother_claude_lib::orchestration::playbook::Step::Review.text()
+    );
 
     // ── the guard: the PreToolUse callback, then can_use_tool ──
     let wt = f.project.join(".claude/worktrees/frontend");

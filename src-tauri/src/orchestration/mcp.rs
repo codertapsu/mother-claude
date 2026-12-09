@@ -1289,6 +1289,24 @@ async fn team_send(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     Ok(ToolOutput::json(out))
 }
 
+/// `team_playbook`: a step's checklist (read-only, any member), as Mother
+/// Claude ships it: the same text on every computer, read where the session
+/// runs.
+fn team_playbook(args: &Value) -> Result<ToolOutput, ToolError> {
+    use super::playbook::Step;
+    let asked = args.get("step").and_then(Value::as_str).unwrap_or_default();
+    match Step::parse(asked) {
+        Some(step) => Ok(ToolOutput::text(step.text())),
+        None => {
+            let steps: Vec<&str> = Step::ALL.iter().map(|s| s.as_str()).collect();
+            Err(ToolError::invalid(format!(
+                "{asked:?} is not a step with a playbook: {}.",
+                steps.join(", ")
+            )))
+        }
+    }
+}
+
 /// Runs team tool `tool` for `m` (its place in the team decided).
 async fn dispatch(
     state: &AppState,
@@ -1310,6 +1328,7 @@ async fn dispatch(
         "team_goal" => team_goal(state, m, args).await,
         "team_request_role" => team_request_role(state, m, args).await,
         "team_send" => team_send(state, m, args).await,
+        "team_playbook" => team_playbook(&args),
         "session_summary" => session_summary(state, m, args).await,
         other => Err(ToolError::new(
             "not_found",
@@ -1321,7 +1340,8 @@ async fn dispatch(
 /// A team tool called by a session on this computer: done here when it is
 /// a role session of a team here; done on the lead's board, through the
 /// peer link, when it is a role this computer runs for another computer's
-/// team (`machines::work::roles::host::relay`).
+/// team (`machines::work::roles::host::relay`) — but a playbook, which
+/// needs no board, is read here.
 async fn run(tool: &'static str, ctx: ToolCtx, args: Value) -> Result<ToolOutput, ToolError> {
     if let Some(h) = ctx
         .caller
@@ -1329,6 +1349,9 @@ async fn run(tool: &'static str, ctx: ToolCtx, args: Value) -> Result<ToolOutput
         .as_deref()
         .and_then(|s| ctx.state.machines.work.roles.of_session(s))
     {
+        if tool == "team_playbook" {
+            return team_playbook(&args);
+        }
         return crate::machines::work::roles::host::relay(&ctx.state, &h, tool, args).await;
     }
     let m = member(&ctx)?;
@@ -1366,7 +1389,18 @@ pub async fn run_remote(
         remote: Some(call),
     };
     let out = dispatch(state, m, tool, args).await?;
-    Ok(out.structured_content.unwrap_or(Value::Null))
+    // A text answer (a playbook's) travels as a string.
+    Ok(out.structured_content.unwrap_or_else(|| {
+        let text: Vec<&str> = out
+            .content
+            .iter()
+            .filter_map(|c| match c {
+                crate::mcp::Content::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        Value::String(text.join("\n"))
+    }))
 }
 
 /// Whether `name` is one of the team tools.
@@ -1728,6 +1762,26 @@ pub fn definitions() -> Vec<ToolDef> {
             annotations: read_only(),
         },
         ToolDef {
+            name: "team_playbook".into(),
+            title: Some("A step's checklist".into()),
+            description: "The checklist for a step of a team's work, as Mother Claude's teams \
+                do it: planning (the lead takes a goal from its brief to an approved plan), \
+                task (doing a task you were handed, through to task_done), review (giving a \
+                verdict on a task's work or a goal's whole change with task_review), finish \
+                (the lead integrates a goal's approved work and closes it). Read it as you \
+                start that step, and follow it."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "step": { "type": "string", "enum": ["planning", "task", "review", "finish"], "description": "The step you are starting." }
+                },
+                "required": ["step"],
+                "additionalProperties": false
+            }),
+            annotations: read_only(),
+        },
+        ToolDef {
             name: "team_goal".into(),
             title: Some("Set or change a goal".into()),
             description: "Lead only. The goals the board's work is for (the user's brief for \
@@ -1852,6 +1906,7 @@ pub fn register(r: &mut Registry) {
             "task_review" => "task_review",
             "team_roles" => "team_roles",
             "team_status" => "team_status",
+            "team_playbook" => "team_playbook",
             "team_goal" => "team_goal",
             "team_request_role" => "team_request_role",
             "team_send" => "team_send",
@@ -1886,6 +1941,7 @@ mod tests {
                 "task_review",
                 "team_roles",
                 "team_status",
+                "team_playbook",
                 "team_goal",
                 "team_request_role",
                 "team_send",
@@ -1899,7 +1955,38 @@ mod tests {
         }
         let mut r = Registry::default();
         register(&mut r);
-        assert_eq!(r.len(), 14);
+        assert_eq!(r.len(), 15);
+    }
+
+    #[test]
+    fn team_playbook_gives_a_steps_checklist() {
+        use super::super::playbook::Step;
+        let defs = definitions();
+        let def = defs.iter().find(|d| d.name == "team_playbook").unwrap();
+        assert_eq!(
+            def.input_schema["properties"]["step"]["enum"],
+            json!(Step::ALL.map(|s| s.as_str()))
+        );
+        assert_eq!(def.input_schema["required"], json!(["step"]));
+        assert!(is_read_only("team_playbook"));
+        // Text alone: a client may give the model only a structured answer.
+        for step in Step::ALL {
+            let out = team_playbook(&json!({ "step": step.as_str() })).unwrap();
+            assert!(out.structured_content.is_none() && !out.is_error);
+            assert_eq!(
+                serde_json::to_value(&out.content).unwrap(),
+                json!([{ "type": "text", "text": step.text() }])
+            );
+        }
+        for asked in [json!({ "step": "deploy" }), json!({}), json!({ "step": 2 })] {
+            let e = team_playbook(&asked).unwrap_err();
+            assert_eq!(e.code, "invalid_arguments", "{asked}");
+            assert!(
+                e.message.ends_with("planning, task, review, finish."),
+                "{}",
+                e.message
+            );
+        }
     }
 
     #[test]

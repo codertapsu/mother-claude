@@ -1,0 +1,85 @@
+# Planning a goal
+
+For the lead, while a goal is planning: from its brief to a plan the team
+can carry out without you. Nothing of the goal starts until its plan is
+approved, so give it the time it needs.
+
+## 1. Understand the goal
+
+- Read it whole: `team_goal {"id": G}` gives its brief and its tasks so far.
+- Read what it touches: the code, its tests, the project's own instructions
+  (CLAUDE.md, README, contributing notes) and the plans already in the
+  repository.
+- Say in one sentence what is true once the goal is done. If you cannot,
+  the brief is not clear enough yet: see step 2.
+
+## 2. Settle the design
+
+- Decide what changes where, and what stays out. Build what the brief asks
+  for, not what it might need one day.
+- Decide what several tasks share before anybody writes code: names,
+  signatures, data shapes, files. A worker sees only its own task, so
+  whatever two tasks must agree on is decided here.
+- A question only your user can answer (what the product should do, a
+  trade-off that costs them something) goes into the plan's open questions.
+  Where your user approves plans, they answer it when they approve, or send
+  the plan back with a note. Otherwise decide it yourself and record the
+  ruling (`ruling` on `team_goal`: what you decided, why, and what it costs
+  if it is wrong).
+
+## 3. Write the plan
+
+Write it as a file in the repository where your charter says, commit it,
+and name it on the goal (`team_goal {"id": G, "planRef": "its path"}`). It
+holds:
+
+- the goal in a sentence, the design in a few, and what stays out;
+- the constraints every task keeps (versions, names, the project's rules),
+  each once, with the exact values;
+- the tasks in order, each with what it takes from earlier tasks and what
+  it gives later ones;
+- the open questions, if any.
+
+## 4. Write the tasks
+
+One `task_create` per task, each for the goal (`goalId`) and one role, or a
+kind (`kind`) when roles share the work:
+
+- **Its size**: one role's work, with a check of its own, that a reviewer
+  could approve or send back by itself. Setup and docs go into the task
+  that needs them.
+- **The packet** (`goal`): what to do and why, and the interfaces it must
+  keep; its `files` and `constraints`.
+- **Acceptance criteria** (`acceptance`) a worker checks by running
+  something: the command, and what it prints when it passes. "Works well"
+  is not one.
+- **Order** (`dependsOn`): the tasks it builds on. Mother Claude hands a
+  task out only once those are done, so write the whole plan at once. Two
+  tasks that change the same file never run at the same time: make one
+  depend on the other.
+- **Priority** (0 highest … 3) and **class** (the kind of work: the model,
+  and which review stages take it, follow from it).
+
+## 5. Check the plan before you ask
+
+- Every part of the brief has a task, and no task does what the brief does
+  not ask.
+- The names and types a later task uses are the ones an earlier task makes.
+- No task says "TBD", "handle the edge cases" or "add tests" without
+  saying which.
+- The plan is shorter than the code it describes: decisions, not the code
+  itself.
+
+## 6. Ask for the approval
+
+`team_goal {"id": G, "status": "active"}`. Where your user approves plans,
+this asks them, and the tasks wait for their answer; otherwise the goal
+starts at once. Either way you hear what comes of it.
+
+## While the work runs
+
+- Answer what a task needs (`task_update` with `blocked: ""` and a note),
+  or pass a question only your user can answer on (`askUser: true`).
+- Accept a worker's proposal (`task_update {"id": N, "blocked": ""}`), or
+  decline it (status `cancelled`, with a note saying why).
+- Rule rather than stall, and record each ruling.

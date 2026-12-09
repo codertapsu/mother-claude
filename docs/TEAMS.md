@@ -362,7 +362,7 @@ the team's block of `SpawnOptions` and argv:
 | `--max-budget-usd <n>` | only when the account pays per token (the scheduler decides, with your billing setting on Teams › Capacity): the role's `budgetUsd`, else the cap for role sessions on Teams › Capacity ($5 unless you changed or switched it off) |
 | `--fallback-model <a,b>` | the routing policy's fallbacks for the chosen model's family (by default Opus → Sonnet, Fable → Opus), tried when the model is overloaded or unavailable; never the model it runs on (Claude Code refuses that) |
 | `--disallowed-tools Edit,Write,MultiEdit,NotebookEdit` | a read-only role |
-| `--allowedTools mcp__plugin_mother-claude_mc__task_create,…` | the fourteen team tools by exact name, one comma-joined value (as the Agent SDK passes it): Mother Claude decides each call itself, so none raises a permission card. Never the server's name, which would allow its other tools too (the browser's) |
+| `--allowedTools mcp__plugin_mother-claude_mc__task_create,…` | the fifteen team tools by exact name, one comma-joined value (as the Agent SDK passes it): Mother Claude decides each call itself, so none raises a permission card. Never the server's name, which would allow its other tools too (the browser's) |
 | `--model`, `--effort`, `--permission-mode` | from the router and the role, as for every owned session |
 | `initialize.hooks` | the guard's `PreToolUse` callback (below) |
 
@@ -995,6 +995,24 @@ board keeps both on the goal (`review`, `finish`), never a prompt.
   `approvals.finish` the lead's) closes its goals as before. A review task
   of a goal is out of the goal's counts (`team_status`, the board).
 
+### Playbooks
+
+How each step of a team's work is done well is written down once, in
+Mother Claude, so every role reads the same on every computer and under
+every account, whatever skills its user installed besides: four
+checklists (`src-tauri/assets/playbooks/`), each read whole with
+`team_playbook {"step": …}` as that step starts.
+
+| Step | For | What it holds |
+|---|---|---|
+| `planning` | the lead, a goal in planning | understand the goal; settle the design (what several tasks share is decided here, a question only you can answer goes in the plan); write the plan file; tasks a reviewer can judge one by one, with acceptance criteria a worker can run and what they build on; check the plan; ask for the approval |
+| `task` | the role that holds a task | read the packet and ask before guessing; only what it asks (follow-ups are proposals); a test first; run what covers the change and read the role's own diff; commit; report with evidence and an outcome; what to do with a send-back |
+| `review` | a review task's holder; the lead at its stage | the report is a claim; read the diff and stay read-only; the spec verdict, then findings by severity with file and line, and what could not be checked; when to approve and when to ask for changes |
+| `finish` | the lead, once a goal's work is approved | look before integrating; keep, merge (`--no-ff --no-commit`, the gate on the merged result before the commit) or a pull request, each command its own Bash call; never squash, rebase or force; the report |
+
+A playbook is read on the computer the session runs on: a role on another
+computer reads its own computer's, without a call to the lead's board.
+
 ## Tools
 
 The team's sessions reach the board through Mother Claude's MCP server
@@ -1021,6 +1039,7 @@ marked so (`readOnlyHint`), which keeps their calls out of the audit log.
 | `task_diff` | everyone, read-only | what a task's work changed, or a goal's as a whole: every file, then patches within a byte budget (*A task's diff*); `from: "lastReview"`, what changed since its last verdict |
 | `task_review` | a review task's holder; the lead at its own stage, when a ruling is due, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's; required when one is due) (*Review stages*); with `goal`, a verdict in a goal's final review (*Finishing a goal*) |
 | `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals |
+| `team_playbook` | everyone, read-only | a step's checklist: `planning`, `task`, `review` or `finish` (*Playbooks*) |
 | `team_goal` | lead | set a goal, read one with its tasks and rulings, or change one: active (approving its plan, or asking you to), done with a report (after its final review and finish step; `pullRequest` for a pull request), cancelled, a ruling (*Goals*, *Rulings*, *Finishing a goal*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
 | `team_send` | everyone (`to: "all"`: the lead) | write to another role, to the lead or to every role (*Team messages*) |

@@ -882,7 +882,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 5. `feat(teams): a fresh session on a stronger model after repeated send-backs`
 - [x] 6. `feat(teams): Mother Claude runs the gate`
 - [x] 7. `feat(teams): final review and finishing a goal`
-- [ ] 8. `feat(mcp): team_playbook returns a step's checklist`
+- [x] 8. `feat(mcp): team_playbook returns a step's checklist`
 - [ ] 9. `feat(teams): the reviewer's recipe; playbooks named in every charter`
 - [ ] 10. `feat(plugin): the playbooks as skills in Mother Claude's own copy`
 - [ ] 11. `feat(teams): stop a role session whose team tools did not load`
@@ -1056,3 +1056,6 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-09 | M3 commit 7: your stage is a desktop notice and a push (*A goal waits for your final review*) under the push settings' *Plans* switch. | It is the plan approval's twin: one switch for what a goal waits for from you. |
 | 2026-12-09 | M3 commit 7: the built-in templates keep the lead's final verdict and the `keep` step until commit 12, which changes them. There, the ones that ask you to approve a plan ask you for the final review too (decision 5). | One commit, one behaviour: commit 12 is where the built-ins change. |
 | 2026-12-09 | M3 commit 7: the charters do not change. The lead hears of a final review, its fixes, a ruling and the finish step in notices and in the goals its opening message lists, each with the call to make. `delegation::plan_rule` and `board::PlanRule` become `goal_rule` and `GoalRule`, which carry the final review and the finish step too. | One charter revision for the milestone, as for `task_diff` and `task_review`; commit 9's recipes name the final review. |
+| 2026-12-09 | M3 commit 8: the four texts live in `src-tauri/assets/playbooks/` and `orchestration/playbook.rs` embeds them (`include_str!`). | Markdown files are read and reviewed as what they are, and commit 10's skills are written from the same texts. |
+| 2026-12-09 | M3 commit 8: `team_playbook` answers in text alone, and a role on another computer reads its own computer's playbook without a call to the lead's board. A text answer that reaches the lead's board anyway travels as a string. | A client may give the model only a structured answer, and a checklist read as escaped JSON reads worse. A playbook needs no board, and it works while the lead's computer is out of reach. |
+| 2026-12-09 | M3 commit 8: the charters do not name `team_playbook` yet (fifteen team tools in `--allowedTools`); commit 9's recipes name it with the skills. | One charter revision for the milestone, as for `task_diff` and `task_review`. |

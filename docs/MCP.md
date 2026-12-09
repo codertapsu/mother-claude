@@ -216,7 +216,7 @@ Each area registers its own tools and documents them:
 |---|---|---|
 | `mc_ping`, `mc_session` | Mother Claude itself | `mcp/mod.rs`, `mcp/session_tool.rs` |
 | `browser_*` | the user's browser, through the extension | [BROWSER.md](BROWSER.md), [BROWSER-PROTOCOL.md](BROWSER-PROTOCOL.md) |
-| `task_*`, `team_*`, `session_summary` | a team's board and its goals (`team_goal`), what a task's work changed (`task_diff`), a verdict at a review stage (`task_review`), and its thread (`team_send`) | [TEAMS.md](TEAMS.md) "Tools", "A task's diff", "Review stages", "Team messages" |
+| `task_*`, `team_*`, `session_summary` | a team's board and its goals (`team_goal`), what a task's work changed (`task_diff`), a verdict at a review stage (`task_review`), its thread (`team_send`), and the checklist of a step of its work (`team_playbook`) | [TEAMS.md](TEAMS.md) "Tools", "A task's diff", "Review stages", "Team messages", "Playbooks" |
 | `machine_*` | the user's other computers | below |
 | `session_*` | the user's other sessions, here and on paired computers | below, "Sessions working together" |
 
