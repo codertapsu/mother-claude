@@ -12,6 +12,8 @@
 //! <app data>/claude-plugin/mother-claude/scripts/mc-mcp-headers   0755, POSIX sh
 //! <app data>/mcp-plugin/mother-claude/…              owned sessions' inline copy (the
 //!                                                    whole plugin, never registered)
+//! <app data>/mcp-plugin/mother-claude/skills/team-*/SKILL.md   the team playbooks as
+//!                                                    skills (that copy only)
 //! <app data>/mcp.token                               0600: `mcm_…`, new every launch
 //! ```
 //!
@@ -35,6 +37,13 @@
 //!   `--mcp-config` was not chosen: it would name the tools
 //!   `mcp__mc__<tool>` there, and duplicate the plugin's server wherever the
 //!   plugin is installed too.
+//! * **The team playbooks** (`orchestration::playbook`) are skills of owned
+//!   sessions' copy only ([`write_skills`]: `mother-claude:team-planning`,
+//!   `team-task`, `team-review`, `team-finish`). Role sessions are owned
+//!   ones; in the installed plugin the skills would be offered to every
+//!   session the user starts anywhere. A session without them — one
+//!   started elsewhere that took a role — reads the same text with
+//!   `team_playbook`, as its charter says.
 //!
 //! The helper is quoted in `.mcp.json` (`"\"${CLAUDE_PLUGIN_ROOT}/…\""`):
 //! Claude Code runs a `headersHelper` through a shell after substituting the
@@ -60,6 +69,7 @@ use std::sync::RwLock;
 #[cfg(any(not(windows), test))]
 use crate::claude::hooks::sh_single_quote;
 use crate::claude::hooks::{remove_if_present, PluginDir, PluginPaths, PLUGIN};
+use crate::orchestration::playbook::Step;
 use crate::state::AppState;
 
 /// The server's name in the plugin (tools: `mcp__plugin_mother-claude_mc__…`).
@@ -193,15 +203,50 @@ pub fn remove_entry(paths: &PluginPaths) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Where a plugin copy keeps its skills.
+const SKILLS: &str = "skills";
+
+/// Write the team playbooks into a plugin copy as skills
+/// (`skills/<name>/SKILL.md`, one a step), and take away a skill an earlier
+/// version wrote there that is gone now.
+pub fn write_skills(paths: &PluginPaths) -> std::io::Result<()> {
+    let dir = paths.plugin.root.join(SKILLS);
+    for step in Step::ALL {
+        write_file(
+            &dir.join(step.skill()).join("SKILL.md"),
+            &step.skill_file(),
+            0o644,
+        )?;
+    }
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let ours = Step::ALL.iter().any(|s| name.to_str() == Some(s.skill()));
+        if !ours && entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Take the skills out of a plugin copy (none there is fine).
+pub fn remove_skills(paths: &PluginPaths) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(paths.plugin.root.join(SKILLS)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Write the token file (0600) for the helper.
 pub fn write_token(data_dir: &Path, token: &str) -> std::io::Result<()> {
     crate::persist::write_private(&data_dir.join(TOKEN_FILE), format!("{token}\n").as_bytes())
 }
 
-/// Write a whole plugin folder with the MCP entry: what a session loads with
-/// `--plugin-dir <paths.plugin.root>` (owned sessions, the live test). On
-/// Windows without hooks: owned sessions' hooks exit at once, and there each
-/// would cost a PowerShell start first.
+/// Write a whole plugin folder with the MCP entry and the team playbooks as
+/// skills: what a session loads with `--plugin-dir <paths.plugin.root>`
+/// (owned sessions, the live tests). On Windows without hooks: owned
+/// sessions' hooks exit at once, and there each would cost a PowerShell
+/// start first.
 pub fn write_all(paths: &PluginPaths, port: u16, token: &str) -> std::io::Result<()> {
     write_token(&paths.data_dir, token)?;
     crate::claude::hooks::write_manifests(paths)?;
@@ -210,7 +255,8 @@ pub fn write_all(paths: &PluginPaths, port: u16, token: &str) -> std::io::Result
     } else {
         crate::claude::hooks::write_hooks(paths)?;
     }
-    write_entry(paths, port)
+    write_entry(paths, port)?;
+    write_skills(paths)
 }
 
 /// Where owned sessions' copy of the plugin lives: the same plugin in its
@@ -251,6 +297,10 @@ pub fn apply(state: &AppState) {
         set_owned_plugin_dir(None);
         if let Err(e) = remove_entry(&owned) {
             tracing::warn!(error = %e, "could not remove owned sessions' MCP entry");
+        }
+        // They name tools a session has no more.
+        if let Err(e) = remove_skills(&owned) {
+            tracing::warn!(error = %e, "could not remove owned sessions' skills");
         }
         remove_token(dir);
     }
@@ -517,9 +567,12 @@ mod tests {
         );
         let owned = owned_paths(&data);
         let installed = PluginPaths::new(&data);
-        // An earlier version's copy, hooks included.
+        // An earlier version's copy, hooks and a skill gone since included.
         std::fs::create_dir_all(owned.plugin.root.join("hooks")).unwrap();
         std::fs::write(owned.plugin.root.join("hooks/hooks.json"), "{}").unwrap();
+        let gone = owned.plugin.root.join("skills/team-old");
+        std::fs::create_dir_all(&gone).unwrap();
+        std::fs::write(gone.join("SKILL.md"), "---\nname: team-old\n---\n").unwrap();
 
         apply(&st);
         assert_eq!(
@@ -540,6 +593,17 @@ mod tests {
             .join(".claude-plugin/plugin.json")
             .is_file());
         assert!(owned.plugin.root.join("scripts").join(HELPER).is_file());
+        // The team playbooks, as skills; one gone since is taken away.
+        for step in Step::ALL {
+            let file = owned
+                .plugin
+                .root
+                .join("skills")
+                .join(step.skill())
+                .join("SKILL.md");
+            assert_eq!(std::fs::read_to_string(file).unwrap(), step.skill_file());
+        }
+        assert!(!gone.exists());
         // Hooks, except on Windows, where they would only cost a PowerShell
         // start each and exit.
         assert_eq!(owned.plugin.mc_hook.is_file(), !cfg!(windows));
@@ -559,10 +623,12 @@ mod tests {
         );
         assert!(!entry_written(&st));
 
-        // Once foreign control wrote its folder, the entry goes there too.
+        // Once foreign control wrote its folder, the entry goes there too —
+        // and no skill: they are for the sessions Mother Claude starts.
         crate::claude::hooks::write_plugin_files(&installed).unwrap();
         apply(&st);
         assert!(entry_written(&st));
+        assert!(!installed.plugin.root.join("skills").exists());
 
         // Off: no entries, no token, no inline plugin; the hooks stay.
         st.mcp.set_enabled(false).unwrap();
@@ -571,6 +637,7 @@ mod tests {
         assert!(!entry_written(&st));
         assert!(!owned.plugin.root.join(".mcp.json").exists());
         assert!(!owned.plugin.root.join("scripts").join(HELPER).exists());
+        assert!(!owned.plugin.root.join("skills").exists());
         assert!(!data.join(TOKEN_FILE).exists());
         assert!(installed.plugin.mc_hook.is_file());
     }
@@ -589,6 +656,10 @@ mod tests {
             0o755
         );
         assert_eq!(mode(&paths.plugin.root.join(".mcp.json")), 0o644);
+        assert_eq!(
+            mode(&paths.plugin.root.join("skills/team-task/SKILL.md")),
+            0o644
+        );
         // The whole plugin is there for `--plugin-dir`.
         assert!(paths
             .plugin
@@ -601,5 +672,8 @@ mod tests {
         assert!(!paths.plugin.root.join("scripts/mc-mcp-headers").exists());
         assert!(paths.plugin.mc_hook.is_file(), "the hooks stay");
         remove_entry(&paths).unwrap();
+        remove_skills(&paths).unwrap();
+        assert!(!paths.plugin.root.join("skills").exists());
+        remove_skills(&paths).unwrap();
     }
 }

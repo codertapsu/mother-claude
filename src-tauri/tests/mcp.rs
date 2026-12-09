@@ -1072,6 +1072,150 @@ async fn live_owned_session_gets_the_tools_inline() {
     assert!(call.owned);
 }
 
+/// A team playbook as a skill, on the real CLI: the plugin written as for
+/// owned sessions (`plugin::write_all`, its skills included), loaded with
+/// `--plugin-dir` into `claude -p` (haiku, $0.25 cap) in the `default`
+/// permission mode with no `--allowedTools`, and asked to load
+/// `mother-claude:team-task`. Checks that the skill is offered, loaded with
+/// no permission asked — a `-p` session without a prompt tool denies what
+/// would need one — and read.
+///
+/// ```sh
+/// cargo test --manifest-path src-tauri/Cargo.toml --test mcp live_a_playbook -- --ignored --nocapture
+/// ```
+#[tokio::test]
+#[ignore = "runs the real claude CLI and spends tokens (haiku, $0.25 cap)"]
+async fn live_a_playbook_skill_loads_without_a_prompt() {
+    use mother_claude_lib::claude::hooks::PluginPaths;
+    use mother_claude_lib::mcp::plugin;
+    use mother_claude_lib::orchestration::playbook::Step;
+
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::Builder::new()
+        .prefix("mc skill spike ")
+        .tempdir()
+        .unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let st = state_in(home.path());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    assert!(![6725, 6726, 5612].contains(&port));
+    let app = server::router(st.clone());
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let paths = PluginPaths::new(data.path());
+    plugin::write_all(&paths, port, st.mcp.token()).unwrap();
+    let skill = format!("mother-claude:{}", Step::Task.skill());
+
+    let mut cmd = tokio::process::Command::new(
+        std::env::var("MOTHER_CLAUDE_CLI").unwrap_or_else(|_| "claude".into()),
+    );
+    cmd.current_dir(cwd.path())
+        .args([
+            "-p",
+            &format!(
+                "Load the {skill} skill, then print exactly the first line of the checklist it \
+                 gives you."
+            ),
+        ])
+        .args(["--model", "haiku", "--max-budget-usd", "0.25"])
+        .args(["--output-format", "stream-json", "--verbose"])
+        .args(["--setting-sources", "project,local"])
+        .args(["--permission-mode", "default"])
+        .arg("--plugin-dir")
+        .arg(&paths.plugin.root)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+    for k in [
+        "CLAUDECODE",
+        "CLAUDE_CODE_ENTRYPOINT",
+        "CLAUDE_CODE_SESSION_ID",
+        "CLAUDE_CODE_MESSAGING_SOCKET",
+        "CLAUDE_CODE_MESSAGING_TOKEN",
+        "CLAUDE_CODE_CHILD_SESSION",
+        "CLAUDE_CODE_SSE_PORT",
+        "CLAUDE_CODE_SESSION_ATTENDED",
+        "CLAUDE_CODE_EXECPATH",
+        "CLAUDE_PID",
+        "CLAUDE_AGENT_SDK_VERSION",
+        "MOTHER_CLAUDE_TOKEN",
+        "MOTHER_CLAUDE_SESSION",
+    ] {
+        cmd.env_remove(k);
+    }
+    // The user's installed plugin (if its hooks load at all) stays quiet.
+    cmd.env("MOTHER_CLAUDE_OWNED", "1");
+    let child = cmd.spawn().expect("the claude CLI");
+    let out = tokio::time::timeout(Duration::from_secs(240), child.wait_with_output())
+        .await
+        .expect("claude finished")
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut offered = false;
+    let mut loaded = Vec::new();
+    let mut denied = Vec::new();
+    let mut result = String::new();
+    for line in stdout.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        match v["type"].as_str() {
+            Some("system") if v["subtype"] == "init" => {
+                // Wherever the session lists what it is offered.
+                offered = v.to_string().contains(&skill);
+                println!("plugins: {}", v["plugins"]);
+                println!("slash_commands: {}", v["slash_commands"]);
+            }
+            Some("assistant") => {
+                for b in v["message"]["content"].as_array().into_iter().flatten() {
+                    if b["type"] == "tool_use" && b["name"] == "Skill" {
+                        loaded.push(b["input"].to_string());
+                    }
+                }
+            }
+            Some("result") => {
+                result = v["result"].as_str().unwrap_or_default().to_string();
+                denied = v["permission_denials"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                println!("cost: {}", v["total_cost_usd"]);
+            }
+            _ => {}
+        }
+    }
+    println!("loaded: {loaded:?}\ndenied: {denied:?}\nresult: {result}");
+    println!("stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(offered, "the session was offered {skill}");
+    assert!(
+        loaded.iter().any(|input| input.contains(&skill)),
+        "the model loaded {skill}"
+    );
+    assert!(
+        denied.iter().all(|d| !d.to_string().contains("\"Skill\"")),
+        "no permission was asked: {denied:?}"
+    );
+    assert!(
+        result.contains(
+            Step::Task
+                .text()
+                .lines()
+                .next()
+                .unwrap()
+                .trim_start_matches("# ")
+        ),
+        "it read the checklist"
+    );
+}
+
 #[tokio::test]
 async fn a_session_that_lists_the_tools_is_remembered_across_restarts() {
     let f = boot().await;

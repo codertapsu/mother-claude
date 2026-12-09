@@ -84,6 +84,7 @@ only by installing foreign control.
 <app data>/claude-plugin/mother-claude/.mcp.json          the installed plugin's entry
 <app data>/claude-plugin/mother-claude/scripts/mc-mcp-headers   (Windows: mc-mcp-headers.ps1)
 <app data>/mcp-plugin/mother-claude/…                     owned sessions' copy (whole plugin; no hooks on Windows)
+<app data>/mcp-plugin/mother-claude/skills/team-*/SKILL.md   the team playbooks as skills (that copy only, docs/TEAMS.md "Playbooks")
 <app data>/mcp.token                                      0600, `mcm_…`, new every launch
 <app data>/mcp-settings.json                              0600, {"enabled": bool}
 ```

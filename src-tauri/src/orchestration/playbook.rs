@@ -3,7 +3,9 @@
 //! finishing a goal — that any member of a team reads with `team_playbook`.
 //! They ship with Mother Claude (`assets/playbooks/`), so a role reads the
 //! same text on every computer and under every account, whatever skills its
-//! user installed besides.
+//! user installed besides. Each is also a skill of Mother Claude's own copy
+//! of its plugin (`mcp::plugin::write_skills`), the same text under a
+//! frontmatter that says when it is for.
 
 /// A step of a team's work that has a playbook.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +47,53 @@ impl Step {
             Self::Finish => FINISH,
         }
     }
+
+    /// Its skill in Mother Claude's own copy of its plugin
+    /// (`skills/<this>/SKILL.md`), which a session names
+    /// `mother-claude:<this>`.
+    pub fn skill(self) -> &'static str {
+        match self {
+            Self::Planning => "team-planning",
+            Self::Task => "team-task",
+            Self::Review => "team-review",
+            Self::Finish => "team-finish",
+        }
+    }
+
+    /// When its skill is for: the description a session reads to decide
+    /// whether to load it. It says when, never how: a model follows a
+    /// description that sums up the steps instead of reading them.
+    pub fn when(self) -> &'static str {
+        match self {
+            Self::Planning => {
+                "Use when you lead a Mother Claude team and one of its goals is in planning, \
+                 before you write its plan or its tasks."
+            }
+            Self::Task => {
+                "Use when Mother Claude hands you a task from your team's board, before you start \
+                 on it and again before you finish it."
+            }
+            Self::Review => {
+                "Use when you give a verdict on a Mother Claude team's work, in a review task or \
+                 at your own review stage, before you read the work."
+            }
+            Self::Finish => {
+                "Use when you lead a Mother Claude team and a goal's work is done, before you \
+                 merge it, open its pull request or close the goal."
+            }
+        }
+    }
+
+    /// Its skill's file: the checklist under a frontmatter that names the
+    /// skill and says when it is for.
+    pub fn skill_file(self) -> String {
+        format!(
+            "---\nname: {}\ndescription: {}\n---\n\n{}",
+            self.skill(),
+            self.when(),
+            self.text()
+        )
+    }
 }
 
 const PLANNING: &str = include_str!("../../assets/playbooks/planning.md");
@@ -79,6 +128,44 @@ mod tests {
         for other in ["", "Planning", "plan", "tasks", "final"] {
             assert_eq!(Step::parse(other), None, "{other:?}");
         }
+    }
+
+    #[test]
+    fn each_step_is_a_skill_whose_description_says_when_never_how() {
+        let mut names = Vec::new();
+        for step in Step::ALL {
+            let name = step.skill();
+            assert!(
+                name.starts_with("team-")
+                    && name.chars().all(|c| c.is_ascii_lowercase() || c == '-'),
+                "{name}"
+            );
+            names.push(name);
+            let when = step.when();
+            // One sentence that says when …
+            assert!(
+                when.starts_with("Use when ") && when.ends_with('.'),
+                "{when}"
+            );
+            assert!(!when.contains(". "), "one sentence: {when}");
+            assert!(when.chars().count() <= 200, "{when}");
+            // … never how: no tool, which a step of the checklist would name.
+            assert!(!when.contains("task_") && !when.contains("team_"), "{when}");
+            // A plain YAML scalar: nothing that would make it another one.
+            for c in [':', '"', '#', '`', '\n'] {
+                assert!(!when.contains(c), "{c:?} in {when}");
+            }
+            assert_eq!(
+                step.skill_file(),
+                format!(
+                    "---\nname: {name}\ndescription: {when}\n---\n\n{}",
+                    step.text()
+                )
+            );
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), Step::ALL.len());
     }
 
     #[test]

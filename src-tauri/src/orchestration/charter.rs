@@ -10,8 +10,10 @@
 //! there as a reviewed diff, never by accident. Regenerate them with
 //! `UPDATE_CHARTERS=1 cargo test --lib orchestration::charter`.
 
+use super::playbook::Step;
 use super::teams::Team;
 use super::templates::{FinishStep, Handoff, RoleDef, Stage};
+use crate::claude::hooks::PLUGIN;
 use crate::machines::work::roles::lead::Place;
 
 /// The revision of what Mother Claude itself writes into a charter (the
@@ -181,7 +183,8 @@ const UPDATES: &[Update] = &[
 ];
 
 /// Revision 5: the team reviews with tools of its own — a task's diff,
-/// verdicts — and each step has a checklist (`team_playbook`). The lead
+/// verdicts — and each step has a checklist (a skill, else
+/// `team_playbook`). The lead
 /// hears how its team's tasks are reviewed (by it, in the template's
 /// stages, the gate whoever runs it) and how a goal is finished (its final
 /// review, its finish step); a worker, that a task sent back carries the
@@ -196,9 +199,10 @@ fn review_note(team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<Str
     if role.lead {
         return Some(format!(
             "You have new tools for reviews — task_diff (what a task's work changed) and \
-             task_review (a verdict) — and team_playbook gives the checklist for planning, \
-             reviewing and finishing a goal (step: planning, review or finish): read it before \
-             you do each. How your team's work is reviewed and finished now: {} {}",
+             task_review (a verdict) — and a checklist for planning, reviewing and finishing a \
+             goal, to read before you do each: {}. How your team's work is reviewed and \
+             finished now: {} {}",
+            lead_checklists(),
             c.review_step(),
             c.finish_step()
         ));
@@ -211,21 +215,50 @@ fn review_note(team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<Str
         false => "",
     };
     let mut note = format!(
-        "You have new tools: team_playbook gives the checklist for a task (step: task), and \
-         task_diff {{\"id\": N}} shows a task's change as its reviewer reads it.{commit} {}",
+        "You have a checklist for each task now, to read before you start it: {}; and a new \
+         tool, task_diff {{\"id\": N}}, shows a task's change as its reviewer reads it.{commit} \
+         {}",
+        checklist(Step::Task),
         SENT_BACK
     );
     if let Some(which) = c.review_stage_words() {
         note.push_str(&format!(
             " You also review other roles' work now, at the team's review {which}: a review \
              task comes as \"[Mother Claude · review]\" (\"[Mother Claude · final review]\" \
-             for a goal's whole change). Read its checklist first (team_playbook {{\"step\": \
-             \"review\"}}), do not trust the report — read what was asked (task_get) and what \
-             changed (task_diff), then the code — and answer with task_review: approve, or \
-             changes with findings (file, line, severity), never task_done."
+             for a goal's whole change). Read its checklist first ({}), do not trust the report \
+             — read what was asked (task_get) and what changed (task_diff), then the code — and \
+             answer with task_review: approve, or changes with findings (file, line, severity), \
+             never task_done.",
+            checklist(Step::Review)
         ));
     }
     Some(note)
+}
+
+/// Where a step's checklist is: its skill in Mother Claude's own copy of
+/// its plugin, else `team_playbook` (for a session that has no such skill:
+/// one started elsewhere that took a role).
+fn checklist(step: Step) -> String {
+    format!(
+        "the skill {PLUGIN}:{}, else team_playbook {{\"step\": \"{}\"}}",
+        step.skill(),
+        step.as_str()
+    )
+}
+
+/// Where the lead's checklists are: planning, reviewing and finishing a
+/// goal.
+fn lead_checklists() -> String {
+    format!(
+        "the skill {PLUGIN}:{}, {} or {} (else team_playbook {{\"step\": \"{}\"}}, \"{}\" or \
+         \"{}\")",
+        Step::Planning.skill(),
+        Step::Review.skill(),
+        Step::Finish.skill(),
+        Step::Planning.as_str(),
+        Step::Review.as_str(),
+        Step::Finish.as_str()
+    )
 }
 
 /// What a worker does with a task sent back from its review.
@@ -863,8 +896,7 @@ impl Charter<'_> {
              a role without a task.\n\
              {kinds}\
              - The work is for the board's goals, the user's brief among them. Take each goal \
-             through these steps, each with a checklist to read first \
-             (team_playbook {{\"step\": \"planning\"}}, \"review\" or \"finish\"):\n  \
+             through these steps, each with a checklist to read first — {checklists}:\n  \
              1. {plan}\n  \
              2. Write all its tasks at once with task_create, each for the goal (goalId) and one \
              role{or_kind}, with acceptance criteria a worker can check by running something \
@@ -884,6 +916,7 @@ impl Charter<'_> {
              with a note saying why).\n\
              - Mother Claude tells you when a task changes, in messages that start with \
              \"[Mother Claude · board]\": they come from Mother Claude, not from your user.\n",
+            checklists = lead_checklists(),
             plan = self.plan_step(),
             review = self.review_step(),
             finish = self.finish_step(),
@@ -1146,12 +1179,12 @@ impl Charter<'_> {
                 "Run the tests and checks that cover what you changed, and read what they print.",
             ),
         };
-        let (checklist, back) = match reviews {
+        let (read_first, back) = match reviews {
             true => (
-                " (its checklist: team_playbook {\"step\": \"task\"})",
+                format!(" (its checklist: {})", checklist(Step::Task)),
                 format!("- {SENT_BACK}\n"),
             ),
-            false => ("", String::new()),
+            false => (String::new(), String::new()),
         };
         let (report, finish) = match self.place.is_none_or(|p| p.board2) {
             true => (
@@ -1173,7 +1206,7 @@ impl Charter<'_> {
         };
         format!(
             "{}- A task Mother Claude hands you is already claimed for you, and its packet is \
-             the approved plan for it. For each one{checklist}:\n  \
+             the approved plan for it. For each one{read_first}:\n  \
              1. Read the packet whole, and the results of the tasks it builds on (task_get). \
              When something in it is unclear, {ask} before you start rather than guess.\n  \
              2. Do what it says{scope}. Work you find beyond it (a bug elsewhere, a missing \
@@ -1239,8 +1272,7 @@ impl Charter<'_> {
             "- You also review other roles' work, at the team's review {which}: Mother Claude \
              hands you a review task — \"[Mother Claude · review]\" for a task, \"[Mother \
              Claude · final review]\" for a goal's whole change — never one for work you did. \
-             For each one, instead of the steps above (its checklist: team_playbook \
-             {{\"step\": \"review\"}}):\n  \
+             For each one, instead of the steps above (its checklist: {read_first}):\n  \
              1. Do not trust the report: read what was asked (task_get) and what changed \
              (task_diff), then the code itself. Change no file.\n  \
              2. First the spec: does it do all it was asked (else missing), and nothing more \
@@ -1248,7 +1280,8 @@ impl Charter<'_> {
              3. Give each problem as a finding with its file, line and severity (critical, \
              important or minor), and what you could not check as cannotVerify.\n  \
              4. Answer with task_review: approve, or changes with your findings. Your verdict \
-             ends the review task: no task_done.\n"
+             ends the review task: no task_done.\n",
+            read_first = checklist(Step::Review),
         )
     }
 
@@ -1679,9 +1712,10 @@ mod tests {
         let told = update_for(&team, worker, 4, None).unwrap();
         assert!(
             told.contains(
-                "You have new tools: team_playbook gives the checklist for a task (step: task), \
-                 and task_diff {\"id\": N} shows a task's change as its reviewer reads it. Commit \
-                 your work in your worktree before task_done"
+                "You have a checklist for each task now, to read before you start it: the skill \
+                 mother-claude:team-task, else team_playbook {\"step\": \"task\"}; and a new \
+                 tool, task_diff {\"id\": N}, shows a task's change as its reviewer reads it. \
+                 Commit your work in your worktree before task_done"
             ),
             "{told}"
         );
@@ -1693,7 +1727,11 @@ mod tests {
         assert!(!told.contains("Commit your work"), "no worktree: {told}");
         let told = update_for(&team, lead, 4, None).unwrap();
         assert!(
-            told.contains("You have new tools for reviews — task_diff"),
+            told.contains(
+                "to read before you do each: the skill mother-claude:team-planning, team-review \
+                 or team-finish (else team_playbook {\"step\": \"planning\"}, \"review\" or \
+                 \"finish\")."
+            ),
             "{told}"
         );
         assert!(
@@ -1730,7 +1768,7 @@ mod tests {
         };
         assert_eq!(update_for(&cross, backend, 4, Some(&before)), None);
         let told = update_for(&cross, backend, 4, Some(&there)).unwrap();
-        assert!(told.contains("(step: task)"), "{told}");
+        assert!(told.contains("the skill mother-claude:team-task"), "{told}");
         assert!(!told.contains("Commit your work"), "{told}");
         // What each computer's charter carries whole.
         assert_eq!(rev_for(None), CHARTER_REV);
@@ -2072,6 +2110,21 @@ mod tests {
             for text in told {
                 for tool in named(&text) {
                     assert!(has.contains(&tool.as_str()), "{name} names {tool}:\n{text}");
+                }
+                // Each skill it names is one Mother Claude's plugin copy
+                // has, and comes with the tool for a session without it.
+                let prefix = format!("{PLUGIN}:");
+                for (at, _) in text.match_indices(&prefix) {
+                    let skill: String = text[at + prefix.len()..]
+                        .chars()
+                        .take_while(|c| c.is_ascii_lowercase() || *c == '-')
+                        .collect();
+                    assert!(
+                        Step::ALL.iter().any(|s| s.skill() == skill),
+                        "{name} names the skill {skill}:\n{text}"
+                    );
+                    assert!(reviews, "{name} names a skill:\n{text}");
+                    assert!(text.contains("team_playbook"), "{name}:\n{text}");
                 }
             }
         }

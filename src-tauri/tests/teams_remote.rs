@@ -2171,7 +2171,12 @@ async fn a_computer_without_the_review_tools_tells_its_role_of_them_after_its_up
         told.contains("task_done, team_roles, team_status and team_send.\n"),
         "{told}"
     );
-    for newer in ["task_diff", "task_review", "team_playbook"] {
+    for newer in [
+        "task_diff",
+        "task_review",
+        "team_playbook",
+        "mother-claude:team-",
+    ] {
         assert!(!told.contains(newer), "{newer}: {told}");
     }
     assert!(
@@ -2197,8 +2202,9 @@ async fn a_computer_without_the_review_tools_tells_its_role_of_them_after_its_up
         .expect("what changed, then what it was doing");
     assert!(
         update.contains(
-            "You have new tools: team_playbook gives the checklist for a task (step: task), \
-             and task_diff {\"id\": N} shows a task's change as its reviewer reads it."
+            "You have a checklist for each task now, to read before you start it: the skill \
+             mother-claude:team-task, else team_playbook {\"step\": \"task\"}; and a new tool, \
+             task_diff {\"id\": N}, shows a task's change as its reviewer reads it."
         ),
         "{update}"
     );
