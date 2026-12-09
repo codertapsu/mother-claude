@@ -23,6 +23,7 @@ import {
   TeamTask,
   TeamView,
   isProposal,
+  isReview,
   messageAuthor,
   messageRecipient,
   parseDepends,
@@ -33,19 +34,33 @@ import {
 } from '../../core/teams';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
+import { TaskGateComponent } from './task-gate.component';
+import { TaskReviewComponent, verdictIsYours } from './task-review.component';
+import { WorkDiffComponent } from './work-diff.component';
 
 /** The role select's value for "any role of this kind". */
 const KIND = 'kind:';
 
 /** One task: its goal, what it builds on and waits for, its packet,
  * progress, the team's messages about it, its result (with the concerns and
- * the evidence its holder reported) and history, and what the user can do
- * with it (reprioritise, reassign, change what it builds on, note, answer
- * what its holder needs, accept or decline a proposal, accept, send back,
- * cancel, reopen). */
+ * the evidence its holder reported), the gate Mother Claude ran on it, its
+ * review and what its work changed, and its history; and what the user can
+ * do with it (reprioritise, reassign, change what it builds on, note,
+ * answer what its holder needs, accept or decline a proposal, give a
+ * verdict, accept, send back, cancel, reopen). A review task names the task
+ * it reviews. */
 @Component({
   selector: 'mc-task-sheet',
-  imports: [FormsModule, RouterLink, SheetComponent, TimeAgoComponent, TPipe],
+  imports: [
+    FormsModule,
+    RouterLink,
+    SheetComponent,
+    TaskGateComponent,
+    TaskReviewComponent,
+    TimeAgoComponent,
+    TPipe,
+    WorkDiffComponent,
+  ],
   template: `
     <mc-sheet [open]="open()" [title]="heading()" (closed)="closed.emit()">
       @if (task(); as t) {
@@ -69,6 +84,21 @@ const KIND = 'kind:';
               }}</a>
             }
           </div>
+          @if (t.reviewOf !== undefined) {
+            <div class="small reviews">
+              {{ 'Reviews' | t }}
+              <button class="link" type="button" (click)="openTask.emit(t.reviewOf)">
+                <span class="faint">#{{ t.reviewOf }}</span> {{ titleOf(t.reviewOf) }}
+              </button>
+            </div>
+          } @else if (t.reviewOfGoal !== undefined) {
+            <div class="small reviews">
+              {{ 'The final review of the goal' | t }}
+              <button class="link" type="button" (click)="openGoal.emit(t.reviewOfGoal)">
+                <span class="faint">#{{ t.reviewOfGoal }}</span> {{ goalTitle(t.reviewOfGoal) }}
+              </button>
+            </div>
+          }
           @if (goalOf(t); as g) {
             <div class="small">
               {{ 'For the goal' | t }}
@@ -231,6 +261,26 @@ const KIND = 'kind:';
               }
             </div>
           }
+          @if (t.gate) {
+            <mc-task-gate [team]="team()" [task]="t" (changed)="changed.emit($event)" />
+          }
+          @if (!review()) {
+            <mc-task-review
+              [team]="team()"
+              [task]="t"
+              [tasks]="tasks()"
+              (changed)="changed.emit($event)"
+              (openTask)="openTask.emit($event)"
+            />
+          }
+          @if (showsWork()) {
+            <mc-work-diff
+              [team]="team().id"
+              [task]="t.id"
+              [version]="workVersion()"
+              [reviewed]="reviewed()"
+            />
+          }
           @if (t.progress?.length) {
             <div>
               <div class="field-label">{{ 'Progress' | t }}</div>
@@ -274,7 +324,7 @@ const KIND = 'kind:';
             <label class="field">
               <span class="field-label">{{ 'Role' | t }}</span>
               <select
-                [disabled]="busy() || ended()"
+                [disabled]="busy() || ended() || review()"
                 [ngModel]="roleValue(t)"
                 (ngModelChange)="reassign($event)"
               >
@@ -291,7 +341,7 @@ const KIND = 'kind:';
               <input
                 name="depends-on"
                 inputmode="numeric"
-                [disabled]="busy() || ended()"
+                [disabled]="busy() || ended() || review()"
                 [attr.aria-invalid]="!!depends().problem"
                 [ngModel]="dependsText()"
                 (ngModelChange)="dependsText.set($event)"
@@ -308,7 +358,7 @@ const KIND = 'kind:';
             }}</span>
             <textarea rows="2" [ngModel]="note()" (ngModelChange)="note.set($event)"></textarea>
           </label>
-          @if (t.status === 'review') {
+          @if (t.status === 'review' && !verdictHere()) {
             <label class="check small">
               <input
                 type="checkbox"
@@ -363,7 +413,7 @@ const KIND = 'kind:';
                 {{ 'Accept the proposal' | t }}
               </button>
             }
-            @if (t.status === 'review') {
+            @if (t.status === 'review' && !verdictHere()) {
               <button class="btn small" type="button" [disabled]="busy()" (click)="sendBack()">
                 {{ 'Send back' | t }}
               </button>
@@ -371,9 +421,10 @@ const KIND = 'kind:';
                 class="btn small ok"
                 type="button"
                 [disabled]="busy()"
+                [attr.title]="t.review ? ('It ends its review at every stage.' | t) : null"
                 (click)="patch({ status: 'done' })"
               >
-                {{ 'Accept' | t }}
+                {{ t.review ? ('Accept outright' | t) : ('Accept' | t) }}
               </button>
             }
             @if (ended()) {
@@ -575,6 +626,30 @@ export class TaskSheetComponent {
     return !!t && t.wait?.kind === 'need' && !!t.blocked;
   });
   protected readonly kinds = computed(() => teamKinds(this.team()));
+  /** It is a review task: Mother Claude keeps who reviews it and for what. */
+  protected readonly review = computed(() => {
+    const t = this.task();
+    return !!t && isReview(t);
+  });
+  /** Its verdict is yours to give here: the review's form takes it, not
+   * Accept and Send back. */
+  protected readonly verdictHere = computed(() => {
+    const t = this.task();
+    return !!t && verdictIsYours(t);
+  });
+  /** Its work can be read: Mother Claude recorded where it started, or its
+   * role reported a result. */
+  protected readonly showsWork = computed(() => {
+    const t = this.task();
+    return !!t && !isReview(t) && (!!t.work || !!t.result);
+  });
+  /** Where its work is: a new end reads it again. */
+  protected readonly workVersion = computed(() => {
+    const t = this.task();
+    return t ? `${t.work?.head ?? ''}|${t.status}` : '';
+  });
+  /** It has a verdict that recorded where its work was. */
+  protected readonly reviewed = computed(() => !!this.task()?.verdicts?.some((v) => !!v.head));
   /** The thread's messages about this task, oldest first. */
   protected readonly about = computed(() => {
     const id = this.task()?.id;
@@ -596,6 +671,15 @@ export class TaskSheetComponent {
 
   protected statusOf(t: TeamTask): string {
     return this.statusLabel(t);
+  }
+
+  /** A task's title, when the board has it. */
+  protected titleOf(id: number): string {
+    return this.tasks().find((t) => t.id === id)?.title ?? '';
+  }
+
+  protected goalTitle(id: number): string {
+    return this.goals().find((g) => g.id === id)?.title ?? '';
   }
 
   protected goalOf(t: TeamTask): TeamGoal | undefined {

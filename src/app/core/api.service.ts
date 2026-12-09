@@ -114,6 +114,8 @@ import {
 } from './moves';
 import type {
   Decision,
+  DiffQuery,
+  GateView,
   GoalDraft,
   GoalPatch,
   MessageSent,
@@ -132,6 +134,8 @@ import type {
   TeamView,
   TemplateEntry,
   TemplateReport,
+  VerdictDraft,
+  WorkDiff,
 } from './teams';
 import {
   AccountDefaults,
@@ -1628,6 +1632,34 @@ export class ApiService {
     });
   }
 
+  /** What a task's work changed: the summary alone (`max: 0`), a file's
+   * patch (`file`), or what changed since its last verdict (`from`). */
+  getTaskDiff(id: string, task: number, q: DiffQuery = {}): Promise<WorkDiff> {
+    return this.req<WorkDiff>(`/teams/${enc(id)}/tasks/${task}/diff${diffQuery(q)}`);
+  }
+
+  /** A task's last run of the team's gate, and the end of its log. */
+  getTaskGate(id: string, task: number): Promise<GateView> {
+    return this.req<GateView>(`/teams/${enc(id)}/tasks/${task}/gate`);
+  }
+
+  /** Run the team's gate on a task in review again (the dangerous right:
+   * it runs code nobody approves at each run). */
+  runTaskGate(id: string, task: number): Promise<TeamTask> {
+    return this.post<TeamTask>(`/teams/${enc(id)}/tasks/${task}/gate`, {});
+  }
+
+  /** Stop a task's gate: its review goes on without it. */
+  cancelTaskGate(id: string, task: number): Promise<TeamTask> {
+    return this.req<TeamTask>(`/teams/${enc(id)}/tasks/${task}/gate`, { method: 'DELETE' });
+  }
+
+  /** Your verdict on a task's work, at a stage that is yours or the
+   * lead's (or on a task the lead reviews without stages). */
+  reviewTeamTask(id: string, task: number, draft: VerdictDraft): Promise<TeamTask> {
+    return this.post<TeamTask>(`/teams/${enc(id)}/tasks/${task}/review`, draft);
+  }
+
   /** The goals of a team's board: the open ones oldest first, then the
    * ended ones newest first. */
   getTeamGoals(id: string): Promise<{ goals: TeamGoal[] }> {
@@ -2465,6 +2497,16 @@ export function describeError(e: unknown): DescribedError {
 
 function enc(v: string): string {
   return encodeURIComponent(v);
+}
+
+/** A diff route's query: `file`, `from`, `max`, else nothing. */
+function diffQuery(q: DiffQuery): string {
+  const p = new URLSearchParams();
+  if (q.file !== undefined) p.set('file', q.file);
+  if (q.from) p.set('from', q.from);
+  if (q.max !== undefined) p.set('max', String(q.max));
+  const s = p.toString();
+  return s ? `?${s}` : '';
 }
 
 /** `?machine=<id>` for another computer's session, else nothing. */

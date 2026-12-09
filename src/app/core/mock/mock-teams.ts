@@ -3,7 +3,9 @@
 // in every state (running, idle, waiting for capacity with the reasons, not
 // started), a board in every column with two goals (one whose plan waits
 // for you), tasks that wait for others, a proposal, a question for you and
-// a result with concerns and evidence, a ruling and a thread, and every
+// a result with concerns and evidence, a task at its reviewer's stage (its
+// gate passed, a verdict that sent it back once, its review task) and one
+// at the lead's (your verdict), a ruling and a thread, and every
 // `/api/team-templates*` and `/api/teams*` route with the server's refusals
 // and `teams` frames. Never bundled in production builds.
 
@@ -34,12 +36,111 @@ import {
   TeamsFrame,
   TemplateEntry,
   TemplateIssue,
+  TemplateReview,
   TASK_STATUSES,
+  DiffFile,
+  ReviewState,
+  VerdictDraft,
+  WorkDiff,
+  gatePending,
   goalEnded,
   goalsInOrder,
+  isReview,
+  verdictProblem,
 } from '../teams';
 
 const M = 60_000;
+
+/** The commits of the demo's work: where the backend's task started, where
+ * it was at its first verdict, and where it ended. */
+const BASE = '9fceb02d0ae598e95dc970b74767f19372d61af8';
+const ROUND_1 = '5d41402abc4b2a76b9719d911017c592ae7d1f3a';
+const HEAD = 'c3a1e5f04b2d6e8f9a0b1c2d3e4f5a6b7c8d9e0f';
+
+/** What the demo's gate printed last. */
+const GATE_TAIL = ` ✓ src/server/auth/login.test.ts (9 tests) 48ms
+ ✓ src/server/auth/password.test.ts (4 tests) 112ms
+
+ Test Files  2 passed (2)
+      Tests  13 passed (13)
+   Duration  1.31s`;
+
+/** The demo's changes, by file: its numbers and its patch. */
+const PATCHES: Record<string, DiffFile> = {
+  'src/server/auth/login.ts': {
+    path: 'src/server/auth/login.ts',
+    change: 'modified',
+    added: 11,
+    removed: 3,
+    patch: `diff --git a/src/server/auth/login.ts b/src/server/auth/login.ts
+index 3b18e51..9c2d1aa 100644
+--- a/src/server/auth/login.ts
++++ b/src/server/auth/login.ts
+@@ -38,6 +38,14 @@ export async function login(req: Request): Promise<Response> {
+   const { email, password } = await req.json();
+   const user = await users.byEmail(email);
+-  if (!user || !(await verify(password, user.hash))) {
+-    return new Response(null, { status: 401 });
+-  }
++  if (!user || !(await verify(password, user.hash))) {
++    return problem(401, 'bad_credentials', 'Wrong email or password.');
++  }
++  if (user.lockedUntil && user.lockedUntil > Date.now()) {
++    return problem(423, 'account_locked', 'Too many tries: try again later.');
++  }
++  const session = await sessions.start(user.id);
++  return new Response(null, {
++    status: 204,
++    headers: { 'set-cookie': cookie(session) },
++  });
+ }
+`,
+  },
+  'src/server/auth/login.test.ts': {
+    path: 'src/server/auth/login.test.ts',
+    change: 'added',
+    added: 12,
+    removed: 0,
+    patch: `diff --git a/src/server/auth/login.test.ts b/src/server/auth/login.test.ts
+new file mode 100644
+index 0000000..a1f0c3e
+--- /dev/null
++++ b/src/server/auth/login.test.ts
+@@ -0,0 +1,12 @@
++import { login } from './login';
++
++describe('login', () => {
++  it('answers 401 for a wrong password', async () => {
++    const res = await login(post({ email: 'a@b.c', password: 'nope' }));
++    expect(res.status).toBe(401);
++  });
++  it('answers 423 for a locked account', async () => {
++    const res = await login(post({ email: 'locked@b.c', password: 'right' }));
++    expect(res.status).toBe(423);
++  });
++});
+`,
+  },
+  'src/server/auth/password.ts': {
+    path: 'src/server/auth/password.ts',
+    change: 'added',
+    added: 6,
+    removed: 0,
+    patch: `diff --git a/src/server/auth/password.ts b/src/server/auth/password.ts
+new file mode 100644
+index 0000000..77ab0f2
+--- /dev/null
++++ b/src/server/auth/password.ts
+@@ -0,0 +1,6 @@
++import bcrypt from 'bcryptjs';
++
++/** Whether the password is the one the hash was made from. */
++export function verify(password: string, hash: string): Promise<boolean> {
++  return bcrypt.compare(password, hash);
++}
+`,
+  },
+};
 
 type Body = Record<string, unknown>;
 
@@ -56,7 +157,34 @@ const role = (r: Partial<RoleDef> & { id: string; title: string }): RoleDef => (
   ...r,
 });
 
-/** The five built-ins, as the server lists them (charters shortened). */
+/** A built-in's reviewer: read-only, asking first, on the strongest model
+ * the built-ins use (the server's `reviewer`). */
+const reviewer = (description: string, charter: string): RoleDef =>
+  role({
+    id: 'reviewer',
+    title: 'Reviewer',
+    description,
+    charter,
+    model: 'opus',
+    effort: 'high',
+    readOnly: true,
+    classes: ['review'],
+  });
+
+/** The reviewer's stage, then the lead's (the server's `reviewer_then_lead`). */
+const reviewerThenLead = (): TemplateReview => ({
+  stages: [
+    {
+      id: 'reviewer',
+      by: 'reviewer',
+      focus: 'Does the change do what its task asks, and nothing more? Then: is it well made?',
+      classes: ['implement', 'test', 'fix', 'other'],
+    },
+    { id: 'lead', by: 'lead', focus: 'Does it fit the plan and the rest of the code?' },
+  ],
+});
+
+/** The seven built-ins, as the server lists them (charters shortened). */
 function builtins(): TemplateEntry[] {
   const ok = { errors: [], warnings: [] };
   // Each built-in asks you to approve a goal's plan, as the server's do.
@@ -71,7 +199,7 @@ function builtins(): TemplateEntry[] {
       id: 'software-delivery',
       name: 'Software delivery',
       description:
-        'A lead with frontend and backend workers in their own worktrees, and a read-only scout.',
+        "A lead with frontend and backend workers in their own worktrees, a read-only scout, and a reviewer who reads the workers' changes before the lead does. Adjust the paths to your project's layout (duplicate it first).",
       roles: [
         role({
           id: 'lead',
@@ -114,6 +242,10 @@ function builtins(): TemplateEntry[] {
           readOnly: true,
           charter: 'You answer questions about the code base.',
         }),
+        reviewer(
+          "Reads the workers' changes before the lead does; changes nothing.",
+          'You review the changes the frontend and the backend make, before the lead accepts them. You change nothing.',
+        ),
       ],
       flow: [
         { from: 'scout', to: 'frontend', note: 'what the code already does' },
@@ -121,6 +253,109 @@ function builtins(): TemplateEntry[] {
       ],
       integration: { branch: 'main', mergeBy: 'lead', gate: 'npm test', review: true },
       idleStopMinutes: 30,
+      review: reviewerThenLead(),
+    }),
+    t({
+      id: 'spec-driven-delivery',
+      name: 'Spec-driven delivery',
+      description:
+        'A lead who writes the spec and a plan you approve, two implementers who share one queue, each in its own worktree, and a reviewer who checks their changes against the spec.',
+      roles: [
+        role({
+          id: 'lead',
+          title: 'Lead',
+          lead: true,
+          model: 'opus',
+          effort: 'high',
+          paths: ['specs/**', 'docs/**', '*.md'],
+          classes: ['plan', 'architecture', 'review'],
+          autostart: true,
+          charter: 'You write a spec before any code, then split it into small tasks.',
+        }),
+        ...[1, 2].map((n) =>
+          role({
+            id: `implementer-${n}`,
+            title: `Implementer ${n}`,
+            kind: 'implementer',
+            model: 'sonnet',
+            effort: 'medium',
+            permissionMode: 'acceptEdits',
+            worktree: true,
+            budgetUsd: 5,
+            classes: ['implement', 'test', 'fix'],
+            charter: 'You implement one task of the approved spec at a time, test first.',
+          }),
+        ),
+        reviewer(
+          "Checks the implementers' changes against the spec, then their quality; changes nothing.",
+          "You check the implementers' changes against the spec and their tasks before the lead accepts them. You change nothing.",
+        ),
+      ],
+      integration: { branch: 'main', mergeBy: 'lead', gate: 'npm test', review: true },
+      idleStopMinutes: 30,
+      review: reviewerThenLead(),
+    }),
+    t({
+      id: 'several-projects',
+      name: 'Several projects',
+      description:
+        'One team across projects: the app it is started on, the API the app talks to and, if there is one, a library both use, each with a worker of its own; a reviewer reads their changes.',
+      folders: [
+        { id: 'api', title: 'API', description: 'The project of the service the app talks to.' },
+        {
+          id: 'library',
+          title: 'Library',
+          description: 'A library the app and the API share, if there is one.',
+          optional: true,
+        },
+      ],
+      roles: [
+        role({
+          id: 'lead',
+          title: 'Lead',
+          lead: true,
+          model: 'opus',
+          effort: 'high',
+          paths: ['docs/**', '*.md'],
+          classes: ['plan', 'architecture', 'review'],
+          addFolders: ['api', 'library'],
+          autostart: true,
+          charter: 'You plan work that spans several projects: first the contract between them.',
+        }),
+        ...[
+          { id: 'app', title: 'App', add: ['api', 'library'] },
+          { id: 'api', title: 'API', folder: 'api', add: ['library'] },
+          { id: 'library', title: 'Library', folder: 'library', add: [] },
+        ].map((w) =>
+          role({
+            id: w.id,
+            title: w.title,
+            ...(w.folder ? { folder: w.folder } : {}),
+            ...(w.add.length ? { addFolders: w.add } : {}),
+            model: 'sonnet',
+            effort: 'medium',
+            permissionMode: 'acceptEdits',
+            worktree: true,
+            budgetUsd: 5,
+            classes: ['implement', 'test', 'fix'],
+          }),
+        ),
+        {
+          ...reviewer(
+            "Reads the workers' changes in each project before the lead does; changes nothing.",
+            'You review the changes made in each of the projects before the lead accepts them. You change nothing.',
+          ),
+          addFolders: ['api', 'library'],
+        },
+      ],
+      flow: [
+        { from: 'library', to: 'api', note: 'the library it changed' },
+        { from: 'library', to: 'app', note: 'the library it changed' },
+        { from: 'api', to: 'app', note: 'the API it changed' },
+      ],
+      integration: { branch: 'main', mergeBy: 'lead', review: true },
+      idleStopMinutes: 30,
+      review: reviewerThenLead(),
     }),
     t({
       id: 'content-production',
@@ -561,6 +796,16 @@ export class MockTeams {
     }
     if (rest === 'messages' && method === 'POST') return this.postMessage(team, b);
     if (rest === 'tasks' && method === 'POST') return this.createTask(team, b);
+    const wm = /^tasks\/(\d+)\/(diff|gate|review)$/.exec(rest);
+    if (wm) {
+      const task = (this.tasks.get(team.id) ?? []).find((t) => t.id === Number(wm[1]));
+      if (!task) return fail(404, 'task_not_found', `No task ${wm[1]} on this board.`);
+      if (wm[2] === 'diff' && method === 'GET') return this.diff(task, q);
+      if (wm[2] === 'gate' && method === 'GET') return this.gateView(task);
+      if (wm[2] === 'gate' && method === 'POST') return this.gateAgain(team, task);
+      if (wm[2] === 'gate' && method === 'DELETE') return this.gateCancel(team, task);
+      if (wm[2] === 'review' && method === 'POST') return this.review(team, task, b);
+    }
     const km = /^tasks\/(\d+)$/.exec(rest);
     if (km) {
       const task = (this.tasks.get(team.id) ?? []).find((t) => t.id === Number(km[1]));
@@ -946,8 +1191,10 @@ export class MockTeams {
 
   private recount(t: TeamView): void {
     const tasks = this.tasks.get(t.id) ?? [];
+    // A review is part of its task's review: out of the counts.
+    const work = tasks.filter((x) => !isReview(x));
     t.counts = Object.fromEntries(
-      TASK_STATUSES.map((s) => [s, tasks.filter((x) => x.status === s).length]),
+      TASK_STATUSES.map((s) => [s, work.filter((x) => x.status === s).length]),
     ) as Record<TaskStatus, number>;
     for (const r of t.roles) {
       r.queuedTasks = tasks.filter((x) => x.status === 'todo' && x.role === r.id).length;
@@ -1142,6 +1389,304 @@ export class MockTeams {
   // ───────────────────────────────────────────────────────────── goals
 
   /** Who a change of the dashboard's is by, as the board writes it. */
+  // ─────────────────────────────────────────── reviews, diffs, the gate
+
+  /** `GET /teams/{id}/tasks/{task}/diff?file=&from=&max=`, as the server
+   * reads it: the demo's work for a task with recorded work, the files its
+   * role named otherwise. */
+  private diff(task: TeamTask, q?: URLSearchParams): Response {
+    const w = task.work;
+    if (!w?.base) {
+      if (task.result) {
+        return json({
+          task: task.id,
+          title: task.title,
+          status: task.status,
+          git: false,
+          changedFiles: task.result.changedFiles ?? [],
+          notes: [
+            'Its folder is not a git repository: these are the files its role said it changed.',
+          ],
+        });
+      }
+      return fail(
+        409,
+        'diff_not_recorded',
+        `Task ${task.id} has not been handed out yet: it has no work to read.`,
+      );
+    }
+    const since = q?.get('from') === 'lastReview';
+    const last = task.verdicts?.[task.verdicts.length - 1];
+    if (since && !last?.head) {
+      return fail(
+        409,
+        'diff_not_recorded',
+        `Task ${task.id} has no verdict yet: its diff starts where its work started (from: base).`,
+      );
+    }
+    const file = q?.get('file') ?? undefined;
+    const max = Number(q?.get('max') ?? NaN);
+    // Its own work changed these; since the last verdict, only the first.
+    const all = w.head === w.base ? [] : Object.values(PATCHES);
+    const files = since ? all.slice(0, 1) : all;
+    const out: WorkDiff = {
+      task: task.id,
+      title: task.title,
+      status: task.status,
+      git: true,
+      base: since ? last?.head : w.base,
+      head: w.head ?? HEAD,
+      commits: since ? 1 : files.length ? 3 : 0,
+      linear: true,
+      files: files.map((f) => ({
+        ...f,
+        patch: max === 0 || (file !== undefined && f.path !== file) ? undefined : f.patch,
+      })),
+      filesTotal: files.length,
+      added: files.reduce((n, f) => n + (f.added ?? 0), 0),
+      removed: files.reduce((n, f) => n + (f.removed ?? 0), 0),
+      budget: max === 0 ? 0 : 60_000,
+    };
+    if (since) {
+      out.from = 'lastReview';
+      out.notes = [
+        `This runs from where task ${task.id}'s work was at its last verdict (stage ${last?.stage}, round ${last?.round}): what changed since.`,
+      ];
+    }
+    if (file !== undefined && !files.some((f) => f.path === file)) out.notChanged = [file];
+    return json(out);
+  }
+
+  /** `GET /teams/{id}/tasks/{task}/gate`: its last run and its whole log. */
+  private gateView(task: TeamTask): Response {
+    const g = task.gate;
+    if (!g) return fail(404, 'gate_not_run', `Task ${task.id}'s gate never ran.`);
+    const text = `> storefront@1.4.0 test\n> vitest run\n\n RUN  v3.2.4 /Users/marcus/dev/storefront\n\n${g.tail ?? ''}\n`;
+    return json({
+      gate: g,
+      log: { from: 0, to: text.length, size: text.length, text, more: false },
+    });
+  }
+
+  /** `POST /teams/{id}/tasks/{task}/gate`: it runs again, and passes a
+   * moment later. */
+  private gateAgain(team: TeamView, task: TeamTask): Response {
+    if (team.integration.gateRunner !== 'auto') {
+      return fail(
+        409,
+        'gate_not_ours',
+        "Mother Claude does not run this team's gate: the lead runs it.",
+      );
+    }
+    if (task.status !== 'review' || gatePending(task.gate)) {
+      return fail(
+        409,
+        'gate_not_now',
+        `Task ${task.id}'s gate runs again only while it waits in review, and not while it runs.`,
+      );
+    }
+    if (!this.host.desktop) {
+      return fail(
+        403,
+        'dangerous_blocked',
+        "Running a team's gate needs the dangerous right: this device has not been given it.",
+      );
+    }
+    const now = Date.now();
+    const run = (task.gate?.run ?? 0) + 1;
+    const next = this.withTask(team, task.id, (t) => {
+      t.gate = {
+        run,
+        state: 'running',
+        cmd: team.integration.gate ?? 'npm test',
+        queuedAt: now,
+        startedAt: now,
+        commit: t.work?.head,
+      };
+      t.history = [
+        ...(t.history ?? []),
+        { at: now, by: this.by(), action: 'gate', detail: `run ${run} queued` },
+      ];
+    });
+    setTimeout(() => {
+      this.withTask(team, task.id, (t) => {
+        if (t.gate?.run !== run || t.gate.state !== 'running') return;
+        t.gate = { ...t.gate, state: 'passed', endedAt: Date.now(), exit: 0, tail: GATE_TAIL };
+      });
+    }, 2500);
+    return json(next, 202);
+  }
+
+  /** `DELETE /teams/{id}/tasks/{task}/gate`: it stops; its review goes on. */
+  private gateCancel(team: TeamView, task: TeamTask): Response {
+    if (!gatePending(task.gate)) {
+      return fail(409, 'gate_not_running', `Task ${task.id}'s gate does not run, nor wait to.`);
+    }
+    const by = this.by();
+    return json(
+      this.withTask(team, task.id, (t) => {
+        if (t.gate)
+          t.gate = {
+            ...t.gate,
+            state: 'cancelled',
+            endedAt: Date.now(),
+            note: `cancelled by ${by}`,
+          };
+      }),
+    );
+  }
+
+  /** `POST /teams/{id}/tasks/{task}/review`: your verdict at a stage that
+   * is yours or the lead's (or without stages), as `Board::review` takes it. */
+  private review(team: TeamView, task: TeamTask, b: Body): Response {
+    if (task.reviewOfGoal !== undefined) {
+      return fail(
+        409,
+        'task_conflict',
+        `Task ${task.id} is goal ${task.reviewOfGoal}'s final review: give the verdict on the goal.`,
+      );
+    }
+    const wid = task.reviewOf ?? task.id;
+    const work = (this.tasks.get(team.id) ?? []).find((t) => t.id === wid);
+    if (!work) return fail(404, 'task_not_found', `No task ${wid} on this board.`);
+    if (work.status !== 'review') {
+      return fail(
+        409,
+        'task_conflict',
+        `Task ${wid} is ${work.status}: it does not wait for a review.`,
+      );
+    }
+    if (gatePending(work.gate)) {
+      return fail(409, 'task_conflict', `Task ${wid}'s gate runs: its verdict waits for it.`);
+    }
+    const s = work.review;
+    if (s && (s.reviewer === 'role' || s.reviewer === 'kind')) {
+      return fail(
+        403,
+        'task_denied',
+        `Task ${wid} is at review stage ${s.stage} with the ${s.by} role (review task ${s.child}): its verdict decides. You can send the task back (status todo), accept it outright (status done) or cancel it.`,
+      );
+    }
+    const draft = b as unknown as VerdictDraft;
+    if (draft.verdict !== 'approve' && draft.verdict !== 'changes') {
+      return fail(
+        422,
+        'invalid_task',
+        `"${String(draft.verdict)}" is not a verdict: approve or changes.`,
+      );
+    }
+    const problem = verdictProblem(draft);
+    if (problem) return fail(422, 'invalid_task', problem);
+    const now = Date.now();
+    const by = this.by();
+    const stages = this.stagesFor(team, work);
+    const at = s ? stages.findIndex((x) => x.id === s.stage) : -1;
+    const next = s && at >= 0 ? stages[at + 1] : undefined;
+    let opened: TeamTask | undefined;
+    const out = this.withTask(team, wid, (t) => {
+      t.verdicts = [
+        ...(t.verdicts ?? []),
+        {
+          at: now,
+          by,
+          ...(s ? { stage: s.stage, round: s.round } : {}),
+          verdict: draft.verdict,
+          spec: draft.spec ?? 'ok',
+          ...(draft.summary ? { summary: draft.summary } : {}),
+          ...(draft.findings?.length ? { findings: draft.findings } : {}),
+          ...(draft.cannotVerify?.length ? { cannotVerify: draft.cannotVerify } : {}),
+          ...(t.work?.head ? { head: t.work.head } : {}),
+        },
+      ].slice(-8);
+      t.history = [...(t.history ?? []), { at: now, by, action: 'verdict', detail: draft.verdict }];
+      if (draft.verdict === 'approve' && next && s) {
+        const reviewer: ReviewState['reviewer'] =
+          next.by === 'lead'
+            ? 'lead'
+            : next.by === 'user'
+              ? 'user'
+              : team.roles.some((r) => r.id === next.by)
+                ? 'role'
+                : 'kind';
+        t.review = {
+          stage: next.id,
+          reviewer,
+          ...(reviewer === 'role' || reviewer === 'kind' ? { by: next.by } : {}),
+          round: s.round,
+        };
+        if (reviewer === 'role' || reviewer === 'kind') {
+          opened = this.openReview(team, t, now);
+          t.review.child = opened.id;
+        }
+      } else if (draft.verdict === 'approve') {
+        t.status = 'done';
+        t.endedAt = now;
+        if (t.review) t.review = { ...t.review, child: undefined };
+      } else {
+        t.status = 'todo';
+        t.claimedBy = undefined;
+        t.endedAt = undefined;
+        if (t.review) t.review = { ...t.review, child: undefined };
+      }
+    });
+    if (opened) this.host.broadcast({ t: 'teams', teamId: team.id, task: opened });
+    if (draft.ruling) this.rule(team, draft.ruling, now, () => undefined, wid, work.goalId);
+    this.settle(team, now);
+    this.update(team, () => undefined);
+    return json(out);
+  }
+
+  /** The stages of its template that review `task` (its class's). */
+  private stagesFor(team: TeamView, task: TeamTask) {
+    const template = [...builtins(), ...this.user.values()].find((t) => t.id === team.templateId);
+    const cls = task.class || 'other';
+    return (template?.review?.stages ?? []).filter(
+      (s) => !s.classes?.length || s.classes.includes(cls),
+    );
+  }
+
+  /** A review task of `work` at its stage, on the board. */
+  private openReview(team: TeamView, work: TeamTask, now: number): TeamTask {
+    const id = this.nextTask.get(team.id) ?? 1;
+    this.nextTask.set(team.id, id + 1);
+    const s = work.review as ReviewState;
+    const r: TeamTask = {
+      id,
+      title: `Review task ${work.id}: ${work.title}`,
+      goal: `Review the work of task ${work.id} at stage ${s.stage}, round ${s.round}.`,
+      ...(s.reviewer === 'kind' ? { kind: s.by } : { role: s.by }),
+      class: 'review',
+      reviewOf: work.id,
+      ...(work.goalId !== undefined ? { goalId: work.goalId } : {}),
+      priority: work.priority,
+      status: 'todo',
+      escalations: 0,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: 'Mother Claude',
+      history: [
+        { at: now, by: 'Mother Claude', action: 'created', detail: `review of task ${work.id}` },
+      ],
+    };
+    this.tasks.set(team.id, [...(this.tasks.get(team.id) ?? []), r]);
+    return r;
+  }
+
+  /** Change task `id` on the board and publish it. */
+  private withTask(team: TeamView, id: number, f: (t: TeamTask) => void): TeamTask {
+    const tasks = this.tasks.get(team.id) ?? [];
+    const i = tasks.findIndex((t) => t.id === id);
+    const next = structuredClone(tasks[i]);
+    f(next);
+    next.updatedAt = Date.now();
+    this.tasks.set(
+      team.id,
+      tasks.map((t, j) => (j === i ? next : t)),
+    );
+    this.host.broadcast({ t: 'teams', teamId: team.id, task: next });
+    return next;
+  }
+
   private by(): string {
     return this.host.desktop ? 'user (desktop)' : 'user (phone)';
   }
@@ -1521,6 +2066,8 @@ export class MockTeams {
     const ids = {
       lead: 'b2c3d4e5-0000-4000-8000-00000000a001',
       frontend: 'b2c3d4e5-0000-4000-8000-00000000a002',
+      scout: 'b2c3d4e5-0000-4000-8000-00000000a004',
+      reviewer: 'b2c3d4e5-0000-4000-8000-00000000a005',
     };
     const roles = sd.roles.map((r) => this.roleView(label, r, 'notStarted'));
     const set = (id: string, v: Partial<RoleView>) =>
@@ -1537,6 +2084,20 @@ export class MockTeams {
       waitReasons: ['3 role sessions run already (the limit is 3)', 'Opus weekly usage at 91%'],
       waitingSince: now - 12 * M,
     });
+    // Its search is with the lead: stopped after its idle minutes, its
+    // conversation kept for the next task.
+    set('scout', {
+      state: 'stopped',
+      sessionId: ids.scout,
+      startedAt: now - 75 * M,
+      model: 'haiku',
+    });
+    set('reviewer', {
+      state: 'running',
+      sessionId: ids.reviewer,
+      startedAt: now - 9 * M,
+      model: 'opus',
+    });
     const team: TeamView = {
       id: 'tm_demo00000001',
       project,
@@ -1546,7 +2107,8 @@ export class MockTeams {
       account: 'default',
       stopped: false,
       createdAt: now - 45 * M,
-      integration: sd.integration ?? {},
+      // Started with Mother Claude running the gate.
+      integration: { ...(sd.integration ?? {}), gateRunner: 'auto' },
       idleStopMinutes: 30,
       reviews: true,
       approvals: { plan: 'user' },
@@ -1638,6 +2200,46 @@ export class MockTeams {
         dependsOn: [1],
         goal: 'POST /api/login checks the password and sets the session cookie.',
         acceptance: ['Wrong password answers 401', 'Tests cover both cases'],
+        work: { base: BASE, head: HEAD },
+        gate: {
+          run: 2,
+          state: 'passed',
+          cmd: 'npm test',
+          queuedAt: now - 11 * M,
+          startedAt: now - 11 * M,
+          endedAt: now - 10 * M,
+          commit: HEAD,
+          exit: 0,
+          tail: GATE_TAIL,
+          failedBefore: 1,
+        },
+        review: { stage: 'reviewer', reviewer: 'role', by: 'reviewer', round: 2, child: 8 },
+        verdicts: [
+          {
+            at: now - 18 * M,
+            by: 'reviewer',
+            stage: 'reviewer',
+            round: 1,
+            verdict: 'changes',
+            spec: 'missing',
+            summary: 'A wrong password answers 401; a locked account is not handled.',
+            findings: [
+              {
+                severity: 'important',
+                file: 'src/server/auth/login.ts',
+                line: 42,
+                text: 'A locked account answers 200 and gets the session cookie.',
+              },
+              {
+                severity: 'minor',
+                file: 'src/server/auth/login.test.ts',
+                text: 'Its tests are named "should …"; the folder\'s others are not.',
+              },
+            ],
+            cannotVerify: ['How the cookie behaves behind the proxy.'],
+            head: ROUND_1,
+          },
+        ],
         result: {
           summary: 'Endpoint and tests; bcrypt for the hash.',
           branch: 'worktree-backend',
@@ -1696,10 +2298,34 @@ export class MockTeams {
         blocked: 'Proposed: waits for the lead or the user to accept it.',
         wait: { kind: 'proposal' },
       }),
+      task(8, 'Review task 2: Login API', 'reviewer', 'in_progress', {
+        class: 'review',
+        priority: 1,
+        goalId: 1,
+        reviewOf: 2,
+        createdBy: 'Mother Claude',
+        goal: 'Review the work of task 2 (backend) at stage reviewer, round 2: its diff (task_diff), then your verdict (task_review). It looks at: Does the change do what its task asks, and nothing more? Then: is it well made?',
+        claimedBy: ids.reviewer,
+        startedAt: now - 9 * M,
+        model: { model: 'opus', effort: 'high' },
+      }),
+      task(9, 'Where do sessions expire?', 'scout', 'review', {
+        class: 'search',
+        goalId: 1,
+        goal: 'Find where a session ends today, and what clears its cookie.',
+        work: { base: BASE, head: BASE },
+        result: {
+          summary:
+            'Sessions end after 30 days (src/server/auth/session.ts, MAX_AGE); logout clears the cookie in src/server/auth/logout.ts. Nothing ends them earlier.',
+        },
+        // A search goes to the lead's stage alone (the reviewer's takes code).
+        review: { stage: 'lead', reviewer: 'lead', round: 1 },
+        model: { model: 'haiku', effort: 'low' },
+      }),
     ];
     this.teams.set(team.id, team);
     this.tasks.set(team.id, tasks);
-    this.nextTask.set(team.id, 8);
+    this.nextTask.set(team.id, 10);
     this.recount(team);
     const said = (
       id: number,

@@ -45,6 +45,8 @@ describe('MockTeams', () => {
     const list = body.templates as TemplateEntry[];
     expect(list.map((t) => t.id)).toEqual([
       'software-delivery',
+      'spec-driven-delivery',
+      'several-projects',
       'content-production',
       'research',
       'browser-operations',
@@ -54,19 +56,22 @@ describe('MockTeams', () => {
     ]);
     // Built-ins with the server's flows (arranged by the editor), yours
     // placed by it.
-    expect(list.slice(0, 5).map((t) => t.flow?.length)).toEqual([2, 5, 2, 1, 1]);
-    expect(list[1].flow?.[0]).toEqual({ from: 'planner', to: 'scriptwriter', note: 'the outline' });
-    expect(list[1].layout).toBeUndefined();
-    expect(list[5].builtin).toBe(false);
-    expect(Object.keys(list[5].layout ?? {})).toContain('@merge');
-    expect(validateTemplate(list[5])).toEqual([]);
+    expect(list.slice(0, 7).map((t) => t.flow?.length)).toEqual([2, undefined, 3, 5, 2, 1, 1]);
+    expect(list[3].flow?.[0]).toEqual({ from: 'planner', to: 'scriptwriter', note: 'the outline' });
+    expect(list[3].layout).toBeUndefined();
+    // Software delivery's work goes to its reviewer, then to the lead.
+    expect(list[0].review?.stages.map((s) => s.by)).toEqual(['reviewer', 'lead']);
+    expect(list.slice(0, 7).every((t) => validateTemplate(t).length === 0)).toBe(true);
+    expect(list[7].builtin).toBe(false);
+    expect(Object.keys(list[7].layout ?? {})).toContain('@merge');
+    expect(validateTemplate(list[7])).toEqual([]);
     // One with folders besides the project.
-    expect(list[6].folders?.map((f) => f.id)).toEqual(['api', 'docs']);
-    expect(list[6].roles.find((r) => r.id === 'backend')?.folder).toBe('api');
+    expect(list[8].folders?.map((f) => f.id)).toEqual(['api', 'docs']);
+    expect(list[8].roles.find((r) => r.id === 'backend')?.folder).toBe('api');
     const teams = (await call('/teams')).body.teams as TeamView[];
     expect(teams.length).toBe(1);
     const states = teams[0].roles.map((r) => r.state);
-    expect(states).toEqual(['idle', 'running', 'waiting', 'notStarted']);
+    expect(states).toEqual(['idle', 'running', 'waiting', 'stopped', 'running']);
     expect(teams[0].roles[2].waitReasons?.length).toBe(2);
     const tasks = (await call(`/teams/${teams[0].id}/tasks`)).body.tasks as TeamTask[];
     expect(new Set(tasks.map((t) => t.status)).size).toBeGreaterThan(4);
@@ -186,7 +191,7 @@ describe('MockTeams', () => {
     const all = (await call(`/teams/${team.id}/messages`, 'POST', { to: 'all', text: 'Hi' }))
       .body as MessageSent;
     expect(all.message.to).toBe('all');
-    expect(all.delivered).toEqual(['lead', 'frontend']);
+    expect(all.delivered).toEqual(['lead', 'frontend', 'reviewer']);
     expect(all.waiting?.map((w) => w.role)).toEqual(['backend', 'scout']);
     expect(all.waiting?.[0].why).toContain('not running');
     expect(all.message.waiting).toEqual(['backend', 'scout']);

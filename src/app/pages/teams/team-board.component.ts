@@ -15,10 +15,12 @@ import {
   TeamTask,
   TeamView,
   columns,
+  gatePending,
   goalEnded,
   goalLanes,
   goalProgress,
   needWords,
+  reviewerWords,
 } from '../../core/teams';
 import { ViewportService } from '../../core/viewport.service';
 import { IconComponent } from '../../shared/icon.component';
@@ -38,6 +40,8 @@ interface Chip {
  * The team page's board: the tasks in a column per status on a wide
  * screen, one status at a time on a phone — in a lane per goal, with how
  * far each goal is, once the board has goals (an ended goal's lane folded).
+ * A review task is under the task it reviews (a goal's final review in its
+ * lane's head), never a card of its own nor in a count.
  * A task opens in its sheet (with the thread's messages about it), a goal in
  * its own; *New goal* and *New task* write one. What a sheet changes goes to
  * the page, which keeps the tasks and the goals (`changed`, `goalChanged`).
@@ -111,6 +115,16 @@ interface Chip {
                   <span class="muted small">{{ 'No tasks yet' | t }}</span>
                 }
               }
+              @if (finalReviewOf(g); as r) {
+                <button
+                  class="badge info review-chip"
+                  type="button"
+                  [attr.data-review]="r.id"
+                  (click)="selectedId.set(r.id)"
+                >
+                  {{ 'final review #{id}' | t: { id: r.id } }} · {{ statusLabel(r.status) }}
+                </button>
+              }
             } @else {
               <h3 class="small other">{{ 'Tasks of no goal' | t }}</h3>
               <span class="faint small">{{ lane.tasks.length }}</span>
@@ -151,25 +165,43 @@ interface Chip {
       }
     </ng-template>
     <ng-template #card let-task>
-      <button class="card task" type="button" (click)="selectedId.set(task.id)">
-        <span class="small"
-          ><span class="faint">#{{ task.id }}</span> {{ task.title }}</span
-        >
-        <span class="row chips">
-          @if (task.role) {
-            <span class="badge">{{ task.role }}</span>
-          } @else if (task.kind) {
-            <span class="badge">{{ 'any {kind}' | t: { kind: task.kind } }}</span>
-          }
-          <span class="badge" [class.warn]="task.priority <= 1">P{{ task.priority }}</span>
-          @for (c of chips(task); track $index) {
-            <span [class]="'badge ' + c.tone" [attr.title]="c.title ?? null">{{ c.text }}</span>
-          }
-          @if (task.escalations) {
-            <span class="badge info">{{ 'escalated {n}' | t: { n: task.escalations } }}</span>
-          }
-        </span>
-      </button>
+      <div class="task-wrap">
+        <button class="card task" type="button" (click)="selectedId.set(task.id)">
+          <span class="small"
+            ><span class="faint">#{{ task.id }}</span> {{ task.title }}</span
+          >
+          <span class="row chips">
+            @if (task.role) {
+              <span class="badge">{{ task.role }}</span>
+            } @else if (task.kind) {
+              <span class="badge">{{ 'any {kind}' | t: { kind: task.kind } }}</span>
+            }
+            <span class="badge" [class.warn]="task.priority <= 1">P{{ task.priority }}</span>
+            @for (c of chips(task); track $index) {
+              <span [class]="'badge ' + c.tone" [attr.title]="c.title ?? null">{{ c.text }}</span>
+            }
+            @if (task.escalations) {
+              <span class="badge info">{{ 'escalated {n}' | t: { n: task.escalations } }}</span>
+            }
+          </span>
+        </button>
+        @for (r of reviewsOf(task); track r.id) {
+          <button
+            class="card review-task"
+            type="button"
+            [attr.data-review]="r.id"
+            (click)="selectedId.set(r.id)"
+          >
+            <span class="small"
+              ><span class="faint">#{{ r.id }}</span> {{ 'its review' | t }} ·
+              {{ reviewHolder(r) }}</span
+            >{{ ' ' }}
+            <span [class]="'badge ' + (r.status === 'todo' ? '' : 'working')">{{
+              statusLabel(r.status)
+            }}</span>
+          </button>
+        }
+      </div>
     </ng-template>
     <mc-new-goal-sheet
       [open]="newGoalOpen()"
@@ -309,6 +341,34 @@ interface Chip {
       .chips {
         gap: 0.25rem;
       }
+      .task-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 0.2rem;
+      }
+      .review-task {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.35rem;
+        margin: 0 0 0 0.9rem;
+        padding: 0.3rem 0.5rem;
+        text-align: left;
+        cursor: pointer;
+        color: inherit;
+        font: inherit;
+        border-style: dashed;
+        overflow-wrap: anywhere;
+      }
+      .review-task:hover,
+      .review-chip:hover {
+        border-color: var(--accent);
+      }
+      .review-chip {
+        cursor: pointer;
+        font: inherit;
+        font-size: 0.75rem;
+      }
     `,
   ],
 })
@@ -421,7 +481,54 @@ export class TeamBoardComponent {
       out.push({ text: tr('blocked'), tone: 'warn', title: t.blocked });
     }
     if (t.result?.concerns?.length) out.push({ text: tr('concerns'), tone: 'warn' });
+    const g = t.gate;
+    if (gatePending(g)) {
+      out.push({ text: tr('gate runs'), tone: 'working', title: g?.cmd });
+    } else if (g && t.status !== 'done' && ['failed', 'timedOut'].includes(g.state)) {
+      out.push({ text: tr('gate failed'), tone: 'danger', title: g.cmd });
+    }
+    const s = t.review;
+    if (s && t.status === 'review') {
+      if (s.needsRuling) {
+        out.push({ text: tr('ruling due'), tone: 'warn' });
+      } else if (s.reviewer === 'user') {
+        out.push({ text: tr('needs your review'), tone: 'warn' });
+      } else {
+        out.push({
+          text: tr('stage {stage}', { stage: s.stage }),
+          tone: 'info',
+          title: reviewerWords(this.team(), s),
+        });
+      }
+    } else if (s && t.status === 'todo') {
+      out.push({
+        text: tr('sent back'),
+        tone: 'warn',
+        title: tr('stage {stage}', { stage: s.stage }),
+      });
+    }
     return out;
+  }
+
+  /** The open review of a task: under its card. */
+  protected reviewsOf(t: TeamTask): TeamTask[] {
+    return this.tasks().filter(
+      (r) => r.reviewOf === t.id && !['done', 'failed', 'cancelled'].includes(r.status),
+    );
+  }
+
+  /** The open final review of a goal: in its lane's head. */
+  protected finalReviewOf(g: TeamGoal): TeamTask | undefined {
+    return this.tasks().find(
+      (r) => r.reviewOfGoal === g.id && !['done', 'failed', 'cancelled'].includes(r.status),
+    );
+  }
+
+  /** Who holds (or will hold) a review task: its role, else any of its
+   * kind. */
+  protected reviewHolder(r: TeamTask): string {
+    if (r.role) return this.team().roles.find((x) => x.id === r.role)?.title ?? r.role;
+    return r.kind ? tr('any {kind}', { kind: r.kind }) : '';
   }
 
   /** A task of a goal, or one a goal's ruling was given on, was clicked. */

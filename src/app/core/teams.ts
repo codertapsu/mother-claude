@@ -142,6 +142,38 @@ export interface Integration {
   mergeBy?: string;
   gate?: string;
   review?: boolean;
+  /** Who runs the gate on a worker's finished task: the lead (absent), or
+   * Mother Claude (`auto`). */
+  gateRunner?: GateRunner;
+  /** How long Mother Claude gives the gate, in minutes (30 when absent). */
+  gateMinutes?: number;
+  [extra: string]: unknown;
+}
+
+/** Who runs a team's gate on a worker's finished task. */
+export type GateRunner = 'lead' | 'auto';
+
+/** One stage of a template's review: who reviews a worker's finished task
+ * there, and what they look at. Never the role that did the work. */
+export interface ReviewStage {
+  id: string;
+  /** A role's id, a kind (any role of it but the one that did the work),
+   * `lead` or `user`. */
+  by: string;
+  /** What the reviewer looks at there. */
+  focus?: string;
+  /** The task classes it reviews; empty: every class (`other` takes a task
+   * without a class too). */
+  classes?: string[];
+  [extra: string]: unknown;
+}
+
+/** The review stages a template's teams cannot skip. */
+export interface TemplateReview {
+  stages: ReviewStage[];
+  /** Rounds with its role's conversation before a new session takes a
+   * task sent back (3 when absent). */
+  maxRounds?: number;
   [extra: string]: unknown;
 }
 
@@ -174,6 +206,8 @@ export interface TeamTemplate {
   flow?: Handoff[];
   /** What waits for whose approval (the lead's when absent). */
   approvals?: Approvals;
+  /** The review stages its teams cannot skip. */
+  review?: TemplateReview;
   /** The editor's node positions: by role id, and `MERGE_NODE` for the
    * merge node (role ids never contain `@`). */
   layout?: Record<string, NodePosition>;
@@ -245,13 +279,15 @@ export interface TaskHistoryEntry {
   detail?: string;
 }
 
-/** A command a role ran to check its work, as it reported it: its claim,
- * never a run of Mother Claude's. */
+/** A command run to check a task's work: as its role reported it (its
+ * claim), or Mother Claude's own run of the team's gate (`verified`). */
 export interface Evidence {
   cmd: string;
   exit?: number;
   /** The end of what it printed. */
   tail?: string;
+  /** Mother Claude ran it (the gate), not the role. */
+  verified?: boolean;
 }
 
 export interface TaskResult {
@@ -358,6 +394,193 @@ export interface RemoteWork {
   folder?: string;
 }
 
+/** Who gives a task's verdict at its review stage (`board::Reviewer`): a
+ * role, any role of a kind but the one that did the work, the lead, you. */
+export type Reviewer = 'role' | 'kind' | 'lead' | 'user';
+
+/** Where a finished task's review is (`board::ReviewState`). */
+export interface ReviewState {
+  /** The stage (its id in the template's review). */
+  stage: string;
+  reviewer: Reviewer;
+  /** The role or the kind that reviews there. */
+  by?: string;
+  /** 1 for its first review, one more each time it came back to review. */
+  round: number;
+  /** The review task open at this stage. */
+  child?: number;
+  /** Sent back past its role's rounds: a new session of the role takes it,
+   * on a stronger model. */
+  fresh?: boolean;
+  /** Sent back past those rounds too: it waits for a ruling. */
+  needsRuling?: boolean;
+}
+
+/** How much a review finding matters. */
+export type Severity = 'critical' | 'important' | 'minor';
+export const SEVERITIES: readonly Severity[] = ['critical', 'important', 'minor'];
+/** Whether a task's work does what its packet asks. */
+export type SpecVerdict = 'ok' | 'missing' | 'extra';
+export const SPEC_VERDICTS: readonly SpecVerdict[] = ['ok', 'missing', 'extra'];
+/** The most findings a verdict carries, and things it could not check. */
+export const MAX_FINDINGS = 30;
+export const MAX_CANNOT_VERIFY = 10;
+
+/** One problem a reviewer found. */
+export interface Finding {
+  severity: Severity;
+  /** The file, as the reviewer named it. */
+  file?: string;
+  line?: number;
+  text: string;
+}
+
+/** A verdict on a task's work at one stage of its review. */
+export interface Verdict {
+  at: number;
+  /** Who gave it, as the history names them. */
+  by: string;
+  /** Its stage; absent: the lead's review on a team without stages. */
+  stage?: string;
+  round?: number;
+  verdict: 'approve' | 'changes';
+  spec: SpecVerdict;
+  summary?: string;
+  findings?: Finding[];
+  /** What the reviewer could not check. */
+  cannotVerify?: string[];
+  /** Where its work ended when the verdict was given. */
+  head?: string;
+}
+
+/** A verdict as you give it (`POST …/tasks/{task}/review`, and a goal's). */
+export interface VerdictDraft {
+  verdict: 'approve' | 'changes';
+  spec?: SpecVerdict;
+  summary?: string;
+  findings?: Finding[];
+  cannotVerify?: string[];
+  ruling?: Ruling;
+}
+
+/** Where a task's work starts and ends, as Mother Claude read them
+ * (`board::Work`). */
+export interface TaskWork {
+  base?: string;
+  head?: string;
+  /** Tracked files were changed and not committed at its last task_done. */
+  dirty?: boolean;
+  /** Its role shares a checkout: the range may hold other roles' commits. */
+  shared?: boolean;
+}
+
+/** Where Mother Claude's run of a team's gate is. */
+export type GateState =
+  'queued' | 'running' | 'passed' | 'failed' | 'timedOut' | 'cancelled' | 'error';
+
+/** Mother Claude's run of the team's gate on a worker's finished task. */
+export interface GateRun {
+  /** 1 for the task's first run, one more for each after it. */
+  run: number;
+  state: GateState;
+  /** The command, as the team was started with it. */
+  cmd: string;
+  queuedAt: number;
+  startedAt?: number;
+  endedAt?: number;
+  /** The commit the worktree was at when it started. */
+  commit?: string;
+  exit?: number;
+  /** The end of what it printed. */
+  tail?: string;
+  /** Why it did not run or finish. */
+  note?: string;
+  /** A pass ends the task: nothing reviews it. */
+  thenDone?: boolean;
+  failedBefore?: number;
+}
+
+/** A page of a gate run's log. */
+export interface LogPage {
+  from: number;
+  to: number;
+  size: number;
+  text: string;
+  more: boolean;
+}
+
+/** `GET …/tasks/{task}/gate`: its last run and the end of its log. */
+export interface GateView {
+  gate: GateRun;
+  log?: LogPage | null;
+}
+
+/** How a file changed between where a task's work started and ended. */
+export type FileChange = 'added' | 'modified' | 'deleted' | 'renamed' | 'typeChanged' | 'other';
+
+/** One file a task's (or a goal's) work changed. */
+export interface DiffFile {
+  path: string;
+  /** Its path before, when it was renamed. */
+  from?: string;
+  change: FileChange;
+  /** Lines added and removed; none for a binary file. */
+  added?: number;
+  removed?: number;
+  /** Its patch, when it was asked for and fit. */
+  patch?: string;
+  /** The patch was cut at the budget. */
+  cut?: boolean;
+}
+
+/** `GET …/tasks/{task}/diff` (and a goal's): what its work changed. Without
+ * git, only the files its roles said they changed. */
+export interface WorkDiff {
+  task?: number;
+  goal?: number;
+  title?: string;
+  status?: string;
+  git: boolean;
+  changedFiles?: string[];
+  base?: string;
+  head?: string;
+  /** The commits from where it started to where it ended. */
+  commits?: number;
+  linear?: boolean;
+  files?: DiffFile[];
+  filesTotal?: number;
+  added?: number;
+  removed?: number;
+  /** Files whose patch did not fit. */
+  omitted?: string[];
+  /** Files asked for that it did not change. */
+  notChanged?: string[];
+  /** The byte budget the patches were held to. */
+  budget?: number;
+  /** It runs from where the work was at its last verdict. */
+  from?: 'lastReview';
+  /** Its work's end was not recorded: up to where its checkout is now. */
+  now?: boolean;
+  /** Its role shares a checkout: the range may hold other roles' commits. */
+  shared?: boolean;
+  /** Its role left tracked files uncommitted: they are not in it. */
+  uncommitted?: boolean;
+  /** What to know about it (a shared checkout, uncommitted work, …). */
+  notes?: string[];
+  /** The computer it was read on, and its branch there. */
+  computer?: string;
+  branch?: string;
+  folder?: string;
+}
+
+/** What a diff is asked for: one file's patch (`file`), since its last
+ * verdict (`from: lastReview`), a larger budget (`max`). */
+export interface DiffQuery {
+  file?: string;
+  from?: 'base' | 'lastReview';
+  max?: number;
+}
+
 export interface TeamTask {
   id: number;
   title: string;
@@ -399,6 +622,18 @@ export interface TeamTask {
   endedAt?: number;
   /** A role on another computer finished it: its work as a branch here. */
   remote?: RemoteWork;
+  /** Where its work started and ended. */
+  work?: TaskWork;
+  /** Where its review is, while it is in review. */
+  review?: ReviewState;
+  /** It is the review of that task (a review task). */
+  reviewOf?: number;
+  /** It is the final review of that goal. */
+  reviewOfGoal?: number;
+  /** The verdicts on its work, the last eight. */
+  verdicts?: Verdict[];
+  /** Mother Claude's last run of the team's gate on it. */
+  gate?: GateRun;
 }
 
 /** Where a role on another computer runs. */
@@ -709,13 +944,15 @@ export const DANGEROUS_MODES = ['bypassPermissions', 'dontAsk'];
 
 // ───────────────────────────────────────────────────────────── helpers
 
-/** Tasks by status, each column by priority, then oldest first. */
+/** Tasks by status, each column by priority, then oldest first. A review
+ * task is in none: the board shows it under the task it reviews. */
 export function columns(tasks: readonly TeamTask[]): Record<TaskStatus, TeamTask[]> {
   const out = Object.fromEntries(TASK_STATUSES.map((s) => [s, [] as TeamTask[]])) as Record<
     TaskStatus,
     TeamTask[]
   >;
   for (const t of tasks) {
+    if (isReview(t)) continue;
     (out[t.status] ?? out.todo).push(t);
   }
   for (const s of TASK_STATUSES) {
@@ -754,7 +991,8 @@ export function upsertGoal(goals: readonly TeamGoal[], goal: TeamGoal): TeamGoal
 }
 
 /** How far a goal's tasks are: the ones that count (every one but the
- * cancelled ones), the done ones and the ones that have not ended. */
+ * cancelled ones and the reviews), the done ones and the ones that have
+ * not ended. */
 export interface GoalProgress {
   total: number;
   done: number;
@@ -762,7 +1000,7 @@ export interface GoalProgress {
 }
 
 export function goalProgress(goal: number, tasks: readonly TeamTask[]): GoalProgress {
-  const of = tasks.filter((t) => t.goalId === goal);
+  const of = tasks.filter((t) => t.goalId === goal && !isReview(t));
   return {
     total: of.filter((t) => t.status !== 'cancelled').length,
     done: of.filter((t) => t.status === 'done').length,
@@ -778,8 +1016,10 @@ export interface GoalLane {
 }
 
 /** The board by goal: a lane per goal in the board's order, one without
- * tasks too, then the tasks of no goal when there are some. */
-export function goalLanes(goals: readonly TeamGoal[], tasks: readonly TeamTask[]): GoalLane[] {
+ * tasks too, then the tasks of no goal when there are some. Reviews are in
+ * none (the board shows each under what it reviews). */
+export function goalLanes(goals: readonly TeamGoal[], all: readonly TeamTask[]): GoalLane[] {
+  const tasks = all.filter((t) => !isReview(t));
   const known = new Set(goals.map((g) => g.id));
   const lanes: GoalLane[] = goalsInOrder(goals).map((goal) => ({
     goal,
@@ -881,6 +1121,110 @@ export function waitLine(t: TeamTask, team?: TeamView): string {
     default:
       return t.blocked ? tr('Blocked: {reason}', { reason: t.blocked }) : '';
   }
+}
+
+/** A review task: part of the review of the task (or the goal's final
+ * review) it reads, never work of its own, and out of the board's counts. */
+export function isReview(t: TeamTask): boolean {
+  return t.reviewOf !== undefined || t.reviewOfGoal !== undefined;
+}
+
+/** Who reviews a task at its stage, in the user's words. */
+export function reviewerWords(team: TeamView, s: ReviewState): string {
+  switch (s.reviewer) {
+    case 'role':
+      return roleTitles(team, [s.by ?? '']);
+    case 'kind':
+      return tr('any {kind}', { kind: s.by ?? '' });
+    case 'lead':
+      return tr('the lead');
+    default:
+      return tr('you');
+  }
+}
+
+/** Where a gate's run is, in the user's words. */
+export const GATE_STATE_LABELS: Readonly<Record<GateState, string>> = {
+  queued: 'Waits to run',
+  running: 'Running',
+  passed: 'Passed',
+  failed: 'Failed',
+  timedOut: 'Ran out of time',
+  cancelled: 'Stopped',
+  error: 'Could not run',
+};
+
+/** The badge class of a gate's state. */
+export const GATE_STATE_TONE: Readonly<Record<GateState, string>> = {
+  queued: '',
+  running: 'working',
+  passed: 'ok',
+  failed: 'danger',
+  timedOut: 'danger',
+  cancelled: '',
+  error: 'warn',
+};
+
+/** The gate has yet to run, or runs. */
+export function gatePending(g: GateRun | undefined): boolean {
+  return g?.state === 'queued' || g?.state === 'running';
+}
+
+export const SEVERITY_LABELS: Readonly<Record<Severity, string>> = {
+  critical: 'Critical',
+  important: 'Important',
+  minor: 'Minor',
+};
+
+/** Whether the work does what its task asks, as a verdict says it. */
+export const SPEC_LABELS: Readonly<Record<SpecVerdict, string>> = {
+  ok: 'Does what its task asks',
+  missing: 'Misses something its task asks',
+  extra: 'Does more than its task asks',
+};
+
+export const FILE_CHANGE_LABELS: Readonly<Record<FileChange, string>> = {
+  added: 'added',
+  modified: 'changed',
+  deleted: 'deleted',
+  renamed: 'renamed',
+  typeChanged: 'type changed',
+  other: 'changed',
+};
+
+/** Why a verdict would be refused (the server's checks), else ''. */
+export function verdictProblem(d: VerdictDraft): string {
+  const findings = d.findings ?? [];
+  if (findings.length > MAX_FINDINGS) {
+    return tr('At most {n} findings: give the ones that matter most.', { n: MAX_FINDINGS });
+  }
+  if (findings.some((f) => !f.text.trim())) return tr('Say what is wrong in each finding.');
+  if (findings.some((f) => f.line !== undefined && (!Number.isInteger(f.line) || f.line < 1))) {
+    return tr("A finding's line counts from 1.");
+  }
+  if ((d.cannotVerify ?? []).length > MAX_CANNOT_VERIFY) {
+    return tr('Say what you could not check in at most {n} lines.', { n: MAX_CANNOT_VERIFY });
+  }
+  const spec = d.spec ?? 'ok';
+  const critical = findings.some((f) => f.severity === 'critical');
+  const important = findings.some((f) => f.severity === 'important');
+  if (d.verdict === 'changes' && !critical && !important && spec === 'ok') {
+    return tr(
+      'To ask for changes, add a critical or important finding, or say the work misses or exceeds its task.',
+    );
+  }
+  if (d.verdict === 'approve' && critical) {
+    return tr('A critical finding must be fixed: ask for changes.');
+  }
+  if (d.verdict === 'approve' && spec !== 'ok') {
+    return tr('Work that misses or exceeds its task goes back: ask for changes.');
+  }
+  return '';
+}
+
+/** A commit's id as the page shows it. */
+export function shortCommit(id: string | undefined): string {
+  return (id ?? '').slice(0, 12);
 }
 
 /** A thread with `message` added or replaced, oldest first, the last
