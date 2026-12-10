@@ -4,8 +4,9 @@
 //! roles, works the board (creating, assigning, reprioritising and
 //! cancelling tasks, setting and closing goals — a phone can follow and
 //! steer a team) and reads and writes in the team's thread; writing
-//! templates, and changing a running team's roles and settings
-//! (`super::roster`), is the desktop's or a paired device's (`ManageData`,
+//! templates, changing a running team's roles and settings
+//! (`super::roster`) and answering a role its lead asked for
+//! (`super::requests`) are the desktop's or a paired device's (`ManageData`,
 //! never the local-script token); starting a team with a role that runs
 //! without permission prompts needs the dangerous right, and so do giving
 //! a role to a session that runs without them, giving such a role to a
@@ -91,6 +92,11 @@ pub fn router() -> axum::Router<AppState> {
                 .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
         )
         .route("/teams/{id}/template", get(super::roster::template))
+        .route("/teams/{id}/role-requests", get(super::requests::list))
+        .route(
+            "/teams/{id}/role-requests/{request}",
+            post(super::requests::decide),
+        )
         .route("/teams/{id}/roles/{role}/start", post(start_role))
         .route("/teams/{id}/roles/{role}/stop", post(stop_role))
         .route(
@@ -1011,6 +1017,7 @@ pub async fn start_team(
         brief,
         brief_goal: brief_goal.as_ref().map(|c| c.goal.id),
         gate_sha256,
+        role_requests: Vec::new(),
         extra: BTreeMap::new(),
     };
     let id = team.id.clone();

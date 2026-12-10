@@ -84,6 +84,9 @@ pub enum PushKind {
     /// A goal's final review waits for the user's verdict (`plan`); `label`
     /// is the goal ("Goal 3"), `detail` its title.
     GoalReview,
+    /// The lead asks for a role the team lacks (`plan`); `label` is the
+    /// role's id, `detail` its title.
+    RoleRequest,
 }
 
 impl PushKind {
@@ -98,6 +101,7 @@ impl PushKind {
                 | PushKind::GoalPlan
                 | PushKind::TaskQuestion
                 | PushKind::GoalReview
+                | PushKind::RoleRequest
         )
     }
 
@@ -113,6 +117,7 @@ impl PushKind {
                 | PushKind::GoalPlan
                 | PushKind::TaskQuestion
                 | PushKind::GoalReview
+                | PushKind::RoleRequest
         )
     }
 }
@@ -263,7 +268,8 @@ impl Suppressor {
             | PushKind::RoleWaiting
             | PushKind::GoalPlan
             | PushKind::TaskQuestion
-            | PushKind::GoalReview => true,
+            | PushKind::GoalReview
+            | PushKind::RoleRequest => true,
         }
     }
 
@@ -416,7 +422,7 @@ pub fn wants(dev: &DevicePush, ev: &PushEvent, now: i64) -> bool {
         PushKind::Budget => true,
         PushKind::TaskDone | PushKind::TaskReview => p.finished,
         PushKind::TaskFailed | PushKind::TaskBlocked | PushKind::RoleWaiting => p.failed,
-        PushKind::GoalPlan | PushKind::GoalReview => p.plan,
+        PushKind::GoalPlan | PushKind::GoalReview | PushKind::RoleRequest => p.plan,
         PushKind::TaskQuestion => p.question,
     }
 }

@@ -94,8 +94,10 @@ goal's work once its final review approved it: `keep`, the default,
 `merge` or `pr`) and `target` (the branch it is merged into or its pull
 request is opened against; *Finishing a goal*). `approvals`: who approves
 a goal's plan before its tasks start (`plan`: `lead`, the default, or
-`user`; *Goals*), and who gives a goal's final review its last verdict
-(`finish`: `lead`, the default, or `user`; *Finishing a goal*).
+`user`; *Goals*), who gives a goal's final review its last verdict
+(`finish`: `lead`, the default, or `user`; *Finishing a goal*), and who
+grants a role the lead asks for (`roles`: `user`, the default, or `lead`,
+whose role then joins at once; *A role the lead asks for*).
 `idleStopMinutes`: 0 never stops an idle role. `review`: the stages a
 worker's finished task goes through before it is accepted (`stages`: `id`,
 `by` — a role, a kind, `lead` or `user` —, `focus`, `classes`) and the
@@ -1162,6 +1164,7 @@ out of the audit log.
 | `team_playbook` | everyone, read-only | a step's checklist: `planning`, `task`, `review` or `finish` (*Playbooks*) |
 | `team_goal` | lead | set a goal, read one with its tasks and rulings, or change one: active (approving its plan, or asking you to), done with a report (after its final review and finish step; `pullRequest` for a pull request), cancelled, a ruling (*Goals*, *Rulings*, *Finishing a goal*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
+| `team_propose_role` | lead | ask for a role the team lacks — its charter, the files it may change, why — which you grant or decline, or which joins at once in a team that lets its lead add roles (*A role the lead asks for*) |
 | `team_send` | everyone (`to: "all"`: the lead) | write to another role, to the lead or to every role (*Team messages*) |
 | `session_summary` | lead, read-only | what a role's session is doing: activity, task, last prompt and message, cost |
 
@@ -1735,6 +1738,55 @@ Every edit is audited (`team.role.add`, `team.role.change`,
 changed — never their text —, whether it needed the dangerous right, and
 the gate command's SHA-256) and a device's is told to the desktop.
 
+### A role the lead asks for
+
+A lead that finds the team short of a role asks for it with
+`team_propose_role` (`orchestration::requests`): the role as a template
+names one — `id`, `title`, `description`, `charter`, the files it may
+change (`paths`, globs in its folder) or `readOnly: true`, and if it
+likes `kind`, `worktree`, `folder` and `addFolders` (folders the team
+has), `model`, `effort`, `permissionMode` (`default`, `acceptEdits` or
+`plan`) and `classes` — and `why` the team needs it (2,000 characters at
+most).
+
+* **What stays yours to set.** A role without permission prompts (`403
+  dangerous_blocked`), on another computer (`403 machine_blocked`), under
+  another account, with folders beyond the team's (`addDirs`) or with a
+  budget is never asked for: the tool refuses each by name and tells the
+  lead to say in `why` what the role needs. You give them by changing the
+  role once it is in the team (*Changing a running team*).
+* **Who grants it** is the team's own setting, never an approval card:
+  you (`approvals.roles: "user"`, the default, as in every built-in), or
+  the lead itself (`"lead"`), whose role then joins at once. A request is
+  a state on the team (`Team.role_requests`: the ones that wait, and the
+  20 newest answers), so it survives a restart and waits on the phone as
+  on the desktop.
+* **Limits.** At most three wait at once (`409 requests_full`), one per
+  role id (`409 request_open`), and the roles asked for count toward a
+  team's twelve (`409 roles_full`). A role the team has is `409
+  role_exists`. It is checked as any role added to a running team — the
+  template's rules (`422 invalid_role`), the folder it would work in
+  (`422 folder_missing`, `not_a_git_repository` for a worktree role, `403
+  untrusted_cwd`) — when it is asked for and again when it is granted.
+* **You hear of it**: a notice on the desktop, a push (*The lead asks for
+  a role*, under the *Plans* notifications) and the team's view
+  (`roleRequests`: the ones that wait, with the role and why). You answer
+  with `POST /api/teams/{id}/role-requests/{n} {allow, reason?}`
+  (`ManageData`; `GET /api/teams/{id}/role-requests` lists them all,
+  newest first). Granting adds the role as `POST …/roles`
+  does, with its checks; it never needs the dangerous right, as nothing
+  the lead may ask for does. An answer is final (`409 request_decided`).
+* **The lead hears your answer** at once, or at its next start, in a
+  message that starts `[Mother Claude · team]`, with what you said
+  (`reason`). A role you granted is in its charter from its next start
+  (`RoleSlot.charter_changed`), and it hands that role tasks as any
+  other's.
+
+Each step is audited: `team.role.request` (the team, the request, the
+role and its charter's SHA-256 — never the text), `team.role.add` with the
+`request` it granted (`by: "lead"` where the lead added it) and
+`team.role.decline`; a device's answer is told to the desktop.
+
 ## Hooks
 
 The plugin's `hooks.json` adds six observe-only events: `TeammateIdle`,
@@ -1763,6 +1815,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right |
 | `…/template` (`GET`) | any authenticated caller: the template as the team runs it |
 | `…/roles` (`POST`), `…/roles/{role}` (`PATCH`, `DELETE`), `…/settings` (`PATCH`) | `ManageData`; the dangerous right for a role without permission prompts, a role given another computer, or a gate Mother Claude is to run anew (`409 confirm_command`); `409 role_busy`, `409 team_changed` (*Changing a running team*) |
+| `…/role-requests` (`GET`), `…/role-requests/{n}` (`POST {allow, reason?}`) | any authenticated caller reads the roles the lead asked for; answering is `ManageData` (`404 request_not_found`, `409 request_decided`, `422 invalid_decision`; a grant is checked as an added role: *A role the lead asks for*) |
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts and cancels; what a task depends on is checked (`422 invalid_task`), and a wait ends by what it waits for, never by hand (`409 task_conflict`) |
 | `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`), `…/goals/{n}/send-back` (`POST`), `…/goals/{n}/review` (`POST`) | any authenticated caller, as the tasks: a phone sets, edits, approves (`status: active`), sends back, gives a final review's verdict, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found`, a send-back with no plan waiting or a verdict with no final review waiting for it `409 goal_conflict` |
 | `…/decisions` (`GET`, `?goal=`, `?task=`) | any authenticated caller: the rulings on the board; a ruling is given with `PATCH` on its task or goal (`422 invalid_task`, `invalid_goal` when a part is missing) |

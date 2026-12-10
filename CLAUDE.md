@@ -146,7 +146,12 @@ left out never starts and gets no task. **A running team changes** through
 then its starter): a role takes a change at its next start, told its whole
 charter (`RoleSlot.charter_changed`), and moves or goes only while nothing
 of it runs or waits (`409 role_busy`); an edit and a start share one lock
-(`Teams::edit`, `Teams::claim_start`).
+(`Teams::edit`, `Teams::claim_start`). A role the lead asks for
+(`team_propose_role`, `orchestration::requests`) joins through that same
+edit only once the user grants it — at once where the team lets its lead
+add one (`approvals.roles`) — a state on the team (`Team.role_requests`,
+three open at most), never a card, and never asked with a mode without
+permission prompts, another computer, an account or a budget.
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

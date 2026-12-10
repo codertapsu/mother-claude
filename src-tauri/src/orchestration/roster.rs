@@ -27,7 +27,7 @@ use serde_json::{json, Map, Value};
 
 use super::board::{tasks_named, Task, TaskStatus};
 use super::routes::{audit, check_role_place, confirm_gate, team_of, who};
-use super::teams::{self, RoleOverride, Starter, Team, TeamView};
+use super::teams::{self, Decided, RoleOverride, RoleRequest, Starter, Team, TeamView};
 use super::templates::{self, RoleDef, Template};
 use crate::claude::owned::{self, Caller};
 use crate::server::auth::{note_device_action, require_dangerous, Authed, ManageData};
@@ -59,6 +59,61 @@ pub fn team_changed() -> ApiError {
         "team_changed",
         "The team changed meanwhile. Look at it again, then try again.",
     )
+}
+
+/// Who makes an edit, and what the lead hears of it.
+#[derive(Clone, Copy)]
+enum By<'a> {
+    /// A person: the desktop, or a paired device (the routes). The lead
+    /// hears of what changes its charter while it runs.
+    Person(&'a ClientContext),
+    /// A person granting the role the lead asked for (docs/TEAMS.md "A role
+    /// the lead asks for"): the request is decided with the edit, and the
+    /// lead hears their answer, now or at its next start.
+    Granting {
+        ctx: &'a ClientContext,
+        request: &'a RoleRequest,
+        reason: Option<&'a str>,
+    },
+    /// The lead adding the role it asks for, in a team that lets it
+    /// (`approvals.roles: lead`): only what needs no right, its place
+    /// checked as for the team's starter; the request is kept as the lead
+    /// decided it. The tool answers the lead.
+    Lead(&'a RoleRequest),
+}
+
+impl<'a> By<'a> {
+    /// The person who makes it.
+    fn ctx(&self) -> Option<&'a ClientContext> {
+        match *self {
+            By::Person(ctx) | By::Granting { ctx, .. } => Some(ctx),
+            By::Lead(_) => None,
+        }
+    }
+
+    /// The role request it decides.
+    fn request(&self) -> Option<u64> {
+        match self {
+            By::Granting { request, .. } | By::Lead(request) => Some(request.id),
+            By::Person(_) => None,
+        }
+    }
+}
+
+/// A role request that cannot be decided, as an answer.
+pub(super) fn request_error(e: teams::RequestError) -> ApiError {
+    match e {
+        teams::RequestError::NotFound => {
+            ApiError::not_found("request_not_found", "No such role request.")
+        }
+        teams::RequestError::Decided { allow, by } => ApiError::conflict(
+            "request_decided",
+            format!(
+                "This role request was {} already ({by}).",
+                if allow { "granted" } else { "declined" }
+            ),
+        ),
+    }
 }
 
 /// One change of a team.
@@ -467,14 +522,15 @@ fn device_words(edit: &Edit, team: &Team) -> String {
     }
 }
 
-/// Check an edit and make it. `template`: the team's as it is to be;
-/// `what`: the fields or settings it changes (none: the team as it is);
-/// `account`: the edited role's own account (`Some(None)`: the team's);
-/// `accept`: the SHA-256 of a gate command the person confirmed.
+/// Check an edit and make it. `by`: who makes it; `template`: the team's
+/// as it is to be; `what`: the fields or settings it changes (none: the
+/// team as it is); `account`: the edited role's own account (`Some(None)`:
+/// the team's); `accept`: the SHA-256 of a gate command the person
+/// confirmed.
 #[allow(clippy::too_many_arguments)]
 async fn apply(
     state: &AppState,
-    ctx: &ClientContext,
+    by: By<'_>,
     before: Team,
     template: Template,
     edit: Edit,
@@ -538,7 +594,10 @@ async fn apply(
                 .map_err(|e| owned::account_error(e).with("role", id.to_string()))?;
         }
         let own = Some(after.account_of(id)).filter(|a| *a != after.account);
-        check_role_place(state, &role, folder.as_ref(), own, Caller::of(ctx))?;
+        let caller = by
+            .ctx()
+            .map_or_else(|| super::launcher::caller_of(&before), Caller::of);
+        check_role_place(state, &role, folder.as_ref(), own, caller)?;
         let moved = runs_on(&after, &role).is_some_and(|there| {
             before
                 .role(id)
@@ -551,7 +610,15 @@ async fn apply(
         }
     }
     if let Some(why) = right {
-        require_dangerous(ctx, why)?;
+        match by.ctx() {
+            Some(ctx) => require_dangerous(ctx, why)?,
+            None => {
+                return Err(ApiError::forbidden(
+                    "dangerous_blocked",
+                    format!("{why} is the user's to set."),
+                ))
+            }
+        }
     }
     // A gate Mother Claude runs: its command confirmed once more when it is
     // new to the team, or another.
@@ -564,6 +631,13 @@ async fn apply(
             true => Some(sha),
             false => {
                 right = right.or(Some("gate"));
+                let Some(ctx) = by.ctx() else {
+                    return Err(ApiError::conflict(
+                        "confirm_command",
+                        "Mother Claude runs this team's gate itself: only the user confirms its \
+                         command.",
+                    ));
+                };
                 confirm_gate(
                     ctx,
                     &after.template,
@@ -576,7 +650,7 @@ async fn apply(
     }
     // The team's later launches run with the rights of whoever last gave
     // it what needs them.
-    if right.is_some() {
+    if let (Some(_), Some(ctx)) = (right, by.ctx()) {
         if !ctx.is_desktop() {
             may_launch(state, &after, Caller::of(ctx))?;
         }
@@ -586,6 +660,11 @@ async fn apply(
             label: who(state, ctx),
         };
     }
+    // Who decides the role request it carries out.
+    let decider = by
+        .ctx()
+        .map_or_else(|| "lead".to_string(), |c| who(state, c));
+    let now = crate::claude::registry::now_ms();
     let changed = charters_changed(&before, &after);
     let id = edit.role().map(str::to_string);
     let removal = matches!(edit, Edit::Remove(_));
@@ -624,6 +703,23 @@ async fn apply(
                     return Err(team_changed());
                 }
             }
+            match by {
+                By::Granting {
+                    request, reason, ..
+                } => {
+                    let decided = Decided {
+                        allow: true,
+                        by: decider.clone(),
+                        at: now,
+                        reason: reason.map(str::to_string),
+                        extra: Default::default(),
+                    };
+                    t.decide_role_request(request.id, decided)
+                        .map_err(request_error)?;
+                }
+                By::Lead(request) => t.keep_role_request(request.clone()),
+                By::Person(_) => {}
+            }
             t.template = after.template.clone();
             t.overrides = after.overrides.clone();
             t.starter = after.starter.clone();
@@ -657,23 +753,38 @@ async fn apply(
             });
         }
     }
-    audit(
-        state,
-        ctx,
-        edit.action(),
-        json!({
-            "team": made.id,
-            "role": id,
-            "fields": what,
-            "dangerous": right.is_some(),
-            "gateCommandSha256": made.gate_sha256,
-        }),
-    );
-    note_device_action(state, ctx, &device_words(&edit, &made));
-    // A lead that runs hears of it now, when its charter changed.
-    if let Some(lead) = made.lead().filter(|l| changed.contains(&l.id)) {
-        let text = lead_notice(&edit, &before, &made, &what);
-        super::delegation::tell_live(state, &made, &lead.id, &text).await;
+    let detail = json!({
+        "team": made.id,
+        "role": id,
+        "fields": what,
+        "dangerous": right.is_some(),
+        "gateCommandSha256": made.gate_sha256,
+        "request": by.request(),
+    });
+    match by.ctx() {
+        Some(ctx) => {
+            audit(state, ctx, edit.action(), detail);
+            note_device_action(state, ctx, &device_words(&edit, &made));
+        }
+        None => super::requests::audit_lead(state, &made, edit.action(), detail),
+    }
+    match (by, made.lead()) {
+        // A lead that runs hears of it now, when its charter changed.
+        (By::Person(_), Some(lead)) if changed.contains(&lead.id) => {
+            let text = lead_notice(&edit, &before, &made, &what);
+            super::delegation::tell_live(state, &made, &lead.id, &text).await;
+        }
+        // The lead hears its answer, now or at its next start.
+        (
+            By::Granting {
+                request, reason, ..
+            },
+            Some(lead),
+        ) => {
+            let text = super::requests::granted(request, &decider, reason);
+            super::delegation::deliver(state, &made, &lead.id, &text).await;
+        }
+        _ => {}
     }
     super::delegation::publish_team(state, &made.id).await;
     state.teams.nudge();
@@ -689,6 +800,64 @@ pub async fn template(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Template>> {
     Ok(Json(team_of(&state, &id)?.template))
+}
+
+/// Add the role the lead asked for (`request`, open), granted by the
+/// person `ctx` with their `reason`: the team as it is now. The lead hears
+/// the answer.
+pub(super) async fn grant(
+    state: &AppState,
+    ctx: &ClientContext,
+    before: Team,
+    request: &RoleRequest,
+    reason: Option<&str>,
+) -> ApiResult<Team> {
+    let by = By::Granting {
+        ctx,
+        request,
+        reason,
+    };
+    add_asked(state, by, before, request).await
+}
+
+/// Add the role the lead asks for (`request`, decided by the lead), in a
+/// team that lets it (`approvals.roles: lead`): the team as it is now.
+pub(super) async fn add_by_lead(
+    state: &AppState,
+    before: Team,
+    request: &RoleRequest,
+) -> ApiResult<Team> {
+    add_asked(state, By::Lead(request), before, request).await
+}
+
+async fn add_asked(
+    state: &AppState,
+    by: By<'_>,
+    before: Team,
+    request: &RoleRequest,
+) -> ApiResult<Team> {
+    let role = request.role.clone();
+    if before.role(&role.id).is_some() {
+        return Err(ApiError::conflict(
+            "role_exists",
+            format!("The team has a role called {:?} already.", role.id),
+        ));
+    }
+    let mut template = before.template.clone();
+    let rid = role.id.clone();
+    template.roles.push(role);
+    let what = vec!["role".to_string()];
+    apply(
+        state,
+        by,
+        before,
+        template,
+        Edit::Add(rid),
+        what,
+        None,
+        None,
+    )
+    .await
 }
 
 /// `POST /api/teams/{id}/roles {role, account?}` → `201` the team: a role
@@ -715,7 +884,7 @@ pub async fn add_role(
     let what = vec!["role".to_string()];
     let team = apply(
         &state,
-        &ctx,
+        By::Person(&ctx),
         before,
         template,
         Edit::Add(rid),
@@ -784,7 +953,7 @@ pub async fn change_role(
     }
     let team = apply(
         &state,
-        &ctx,
+        By::Person(&ctx),
         before,
         template,
         Edit::Change(role_id),
@@ -814,7 +983,7 @@ pub async fn remove_role(
     let what = vec!["role".to_string()];
     let team = apply(
         &state,
-        &ctx,
+        By::Person(&ctx),
         before,
         template,
         Edit::Remove(role_id),
@@ -893,7 +1062,7 @@ pub async fn change_settings(
         .map(str::to_string);
     let team = apply(
         &state,
-        &ctx,
+        By::Person(&ctx),
         before,
         template,
         Edit::Settings,
@@ -1019,6 +1188,7 @@ mod tests {
             brief: None,
             brief_goal: None,
             gate_sha256: None,
+            role_requests: Vec::new(),
             extra: Default::default(),
         };
         let mut after = before.clone();

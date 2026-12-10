@@ -2164,6 +2164,7 @@ mod tests {
             brief: None,
             brief_goal: None,
             gate_sha256: None,
+            role_requests: Vec::new(),
             extra: BTreeMap::new(),
         }
     }

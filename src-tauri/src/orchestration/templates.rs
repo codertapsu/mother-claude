@@ -352,11 +352,15 @@ impl Approver {
     fn is_lead(&self) -> bool {
         *self == Self::Lead
     }
+
+    fn is_user(&self) -> bool {
+        *self == Self::User
+    }
 }
 
 /// The steps of a team's work that wait for an approval (docs/TEAMS.md
 /// "Goals"), and who gives it.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Approvals {
     /// A goal's plan: its tasks wait until it is approved. The lead
@@ -367,8 +371,25 @@ pub struct Approvals {
     /// (docs/TEAMS.md "Finishing a goal"), after the team's own.
     #[serde(skip_serializing_if = "Approver::is_lead")]
     pub finish: Approver,
+    /// A role the lead asks for (`team_propose_role`, docs/TEAMS.md "A
+    /// role the lead asks for"): the user's to grant unless the team lets
+    /// the lead add it (`lead`). The user's when absent: a lead never added
+    /// roles before, so a team that does not say so has not let it.
+    #[serde(skip_serializing_if = "Approver::is_user")]
+    pub roles: Approver,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for Approvals {
+    fn default() -> Self {
+        Self {
+            plan: Approver::Lead,
+            finish: Approver::Lead,
+            roles: Approver::User,
+            extra: BTreeMap::new(),
+        }
+    }
 }
 
 impl Approvals {
@@ -518,6 +539,12 @@ impl Template {
     /// (`approvals.finish`).
     pub fn finish_by_user(&self) -> bool {
         self.approvals.finish == Approver::User
+    }
+
+    /// The user grants a role the lead asks for (`approvals.roles`); else
+    /// the lead adds it.
+    pub fn roles_by_user(&self) -> bool {
+        self.approvals.roles == Approver::User
     }
 
     /// What the lead does with a goal's work once its final review
@@ -2321,6 +2348,37 @@ mod tests {
         let t = parse(&newer.to_string()).unwrap();
         assert!(t.plans_by_user() && t.finish_by_user());
         assert_eq!(t.approvals.extra["deploy"], "user");
+    }
+
+    #[test]
+    fn a_role_the_lead_asks_for_is_the_users_to_grant_unless_the_template_says() {
+        let lead = json!({
+            "id": "mine", "name": "Mine",
+            "roles": [{"id": "boss", "title": "Boss", "lead": true}]
+        });
+        // The user's, and nothing is written for it.
+        let t = parse(&lead.to_string()).unwrap();
+        assert!(t.roles_by_user());
+        assert!(serde_json::to_value(&t).unwrap().get("approvals").is_none());
+        let mut asks = lead.clone();
+        asks["approvals"] = json!({ "plan": "user" });
+        let t = parse(&asks.to_string()).unwrap();
+        assert!(t.roles_by_user());
+        // The lead's when the template lets it.
+        let mut lets = lead.clone();
+        lets["approvals"] = json!({ "roles": "lead" });
+        let t = parse(&lets.to_string()).unwrap();
+        assert!(!t.roles_by_user() && !t.plans_by_user());
+        assert_eq!(
+            serde_json::to_value(&t).unwrap()["approvals"],
+            json!({ "plan": "lead", "roles": "lead" })
+        );
+        // A newer version's approver asks.
+        let mut newer = lead;
+        newer["approvals"] = json!({ "roles": "committee" });
+        assert!(parse(&newer.to_string()).unwrap().roles_by_user());
+        // The built-ins ask.
+        assert!(builtins().iter().all(Template::roles_by_user));
     }
 
     #[test]

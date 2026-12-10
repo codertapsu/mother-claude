@@ -190,7 +190,8 @@ fn short_line(e: &PushEvent) -> String {
         | PushKind::RoleWaiting
         | PushKind::GoalPlan
         | PushKind::TaskQuestion
-        | PushKind::GoalReview => {
+        | PushKind::GoalReview
+        | PushKind::RoleRequest => {
             let what = match e.kind {
                 PushKind::TaskDone => "Task done",
                 PushKind::TaskReview => "Task ready for review",
@@ -199,6 +200,7 @@ fn short_line(e: &PushEvent) -> String {
                 PushKind::GoalPlan => "A plan waits for your approval",
                 PushKind::TaskQuestion => "A task needs your answer",
                 PushKind::GoalReview => "A goal waits for your final review",
+                PushKind::RoleRequest => "The lead asks for a role",
                 _ => "A role waits to start",
             };
             match safe_label(e.label.as_deref()) {
@@ -682,6 +684,18 @@ pub(crate) mod tests {
         let n = render(None, &e.session_id, std::slice::from_ref(&review), false);
         assert_eq!(n.body, "A goal waits for your final review · Goal 3");
         assert!(n.renotify);
+        // A role the lead asks for: its id, its title only with details.
+        let mut asked = e.clone();
+        asked.kind = PushKind::RoleRequest;
+        asked.label = Some("security".into());
+        asked.detail = Some("Security reviewer".into());
+        let n = render(None, &e.session_id, std::slice::from_ref(&asked), false);
+        assert_eq!(n.body, "The lead asks for a role · security");
+        assert!(n.renotify);
+        assert_eq!(
+            render(None, &e.session_id, &[asked], true).body,
+            "The lead asks for a role · security · Security reviewer"
+        );
         // What only the user can answer: the role, the task's title only
         // with details, and it asks for someone.
         let mut question = e.clone();

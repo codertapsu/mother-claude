@@ -8212,3 +8212,294 @@ async fn an_edit_that_needs_the_dangerous_right_makes_its_editor_the_starter() {
     assert_eq!(team.starter, starter, "no right needed: the starter stays");
     assert!(!team.template.needs_dangerous());
 }
+
+/// A role the lead asks for (docs/TEAMS.md "A role the lead asks for"):
+/// only the lead asks, never for what stays the user's to set; at most
+/// three wait at once, and the user hears of each; the user grants one —
+/// it joins the team, checked as any role added to it — or declines one,
+/// and the lead hears either answer; a team that lets its lead add roles
+/// gets the role at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lead_asks_for_a_role_and_the_user_grants_or_declines_it() {
+    let f = boot().await;
+    let (team_id, lead) = delivery_team(&f).await;
+    let phone = f.phone();
+    let requests = format!("/teams/{team_id}/role-requests");
+    let ask = |id: &str| {
+        json!({
+            "id": id, "title": format!("The {id}"), "description": "Does its part.",
+            "charter": format!("You are the {id}."), "paths": ["docs/**"],
+            "why": "The plan needs it."
+        })
+    };
+
+    // ── only the lead asks, and never for what is the user's to set ──
+    let (_, fe) = task_for(&f, &team_id, &lead, "frontend", "Build the form").await;
+    let out = f.tool(Some(&fe), "team_propose_role", ask("docs")).await;
+    assert!(
+        error_of(&out).starts_with("Asking for a role is the lead's"),
+        "{}",
+        error_of(&out)
+    );
+    for (key, value, says) in [
+        (
+            "machine",
+            json!("os:windows"),
+            "The computer a role runs on is your user's to set",
+        ),
+        (
+            "account",
+            json!("work"),
+            "The account a role runs under is your user's to set",
+        ),
+        (
+            "permissionMode",
+            json!("bypassPermissions"),
+            "A role that runs without permission prompts is your user's to set",
+        ),
+    ] {
+        let mut args = ask("docs");
+        args[key] = value;
+        let out = f.tool(Some(&lead), "team_propose_role", args).await;
+        assert!(error_of(&out).contains(says), "{key}: {}", error_of(&out));
+    }
+    let mut bad = ask("docs");
+    bad["model"] = json!("not a model!");
+    let out = f.tool(Some(&lead), "team_propose_role", bad).await;
+    assert!(error_of(&out).contains("model"), "{}", error_of(&out));
+    let mut anywhere = ask("docs");
+    anywhere["paths"] = json!([]);
+    let out = f.tool(Some(&lead), "team_propose_role", anywhere).await;
+    assert!(error_of(&out).contains("readOnly"), "{}", error_of(&out));
+    let out = f
+        .tool(Some(&lead), "team_propose_role", ask("frontend"))
+        .await;
+    assert!(
+        error_of(&out).contains("has a role \"frontend\" already"),
+        "{}",
+        error_of(&out)
+    );
+    assert!(f.st.teams.get(&team_id).unwrap().role_requests.is_empty());
+
+    // ── it waits for the user, who hears of it: three at most ──
+    let mut bus = f.st.bus.subscribe();
+    let out = json_of(&f.tool(Some(&lead), "team_propose_role", ask("docs")).await);
+    assert_eq!(
+        (&out["request"], &out["role"], &out["state"]),
+        (&json!(1), &json!("docs"), &json!("asked")),
+        "{out}"
+    );
+    assert!(notices(&mut bus).iter().any(|n| n
+        == "The lead of shop asks for a The docs role: grant or decline it on the team's page."));
+    let out = f.tool(Some(&lead), "team_propose_role", ask("docs")).await;
+    assert!(
+        error_of(&out).contains("You asked for a role \"docs\" already (request 1)"),
+        "{}",
+        error_of(&out)
+    );
+    for id in ["qa", "ops"] {
+        json_of(&f.tool(Some(&lead), "team_propose_role", ask(id)).await);
+    }
+    let out = f
+        .tool(Some(&lead), "team_propose_role", ask("security"))
+        .await;
+    assert!(
+        error_of(&out).starts_with("3 roles you asked for wait for your user's answer"),
+        "{}",
+        error_of(&out)
+    );
+    // The lead sees what waits; the team's page too.
+    let status = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
+    let waiting: Vec<&Value> = status["roleRequests"].as_array().unwrap().iter().collect();
+    assert_eq!(waiting.len(), 3, "{status}");
+    assert_eq!(waiting[0]["role"], "docs");
+    let status = json_of(&f.tool(Some(&fe), "team_status", json!({})).await);
+    assert!(status.get("roleRequests").is_none(), "the lead's own");
+    let (s, view) = f
+        .call("GET", &format!("/teams/{team_id}"), &phone, None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(view["roleRequests"].as_array().unwrap().len(), 3);
+    assert_eq!(view["roleRequests"][0]["why"], "The plan needs it.");
+    assert_eq!(
+        view["roleRequests"][0]["role"]["charter"],
+        "You are the docs."
+    );
+    assert!(
+        role_def(&f, &team_id, "docs").is_none(),
+        "not before it is granted"
+    );
+
+    // ── who may answer ──
+    let docs_url = format!("{requests}/1");
+    let (s, e) = f
+        .call(
+            "POST",
+            &docs_url,
+            &f.st.auth.script_token,
+            Some(json!({ "allow": true })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    let (s, e) = f
+        .call("POST", &docs_url, &phone, Some(json!({ "allow": "yes" })))
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!("invalid_decision")),
+        "{e}"
+    );
+    let (s, e) = f
+        .call(
+            "POST",
+            &format!("{requests}/9"),
+            &phone,
+            Some(json!({ "allow": true })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{e}");
+
+    // ── granted from a phone: it joins, and the lead hears it ──
+    let (s, view) = f
+        .call(
+            "POST",
+            &docs_url,
+            &phone,
+            Some(json!({ "allow": true, "reason": "Keep it short." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    assert!(view["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "docs"));
+    assert_eq!(view["roleRequests"].as_array().unwrap().len(), 2);
+    let docs = role_def(&f, &team_id, "docs").expect("it joined");
+    assert_eq!(docs["charter"], "You are the docs.");
+    assert_eq!(docs["paths"], json!(["docs/**"]));
+    wait_for("the lead hears it was granted", || {
+        f.messages(&lead).iter().any(|m| {
+            m.starts_with(
+                "[Mother Claude · team] The user (Phone) granted the The docs role (docs) you \
+                 asked for (request 1)",
+            ) && m.contains("They said: «Keep it short.».")
+        })
+    })
+    .await;
+    assert!(
+        !f.messages(&lead)
+            .iter()
+            .any(|m| m.starts_with("[Mother Claude · team] The user added")),
+        "one notice: the answer"
+    );
+    let team = f.st.teams.get(&team_id).unwrap();
+    assert!(team.slot("lead").charter_changed);
+    let decided = team.role_requests[0].decided.clone().unwrap();
+    assert!(decided.allow);
+    assert_eq!(decided.by, "Phone");
+    let (s, e) = f
+        .call("POST", &docs_url, &phone, Some(json!({ "allow": false })))
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("request_decided")),
+        "{e}"
+    );
+    // It works like any role.
+    let (_, session) = task_for(&f, &team_id, &lead, "docs", "Write the README").await;
+    let argv = f.argv_of(&session);
+    assert_eq!(flag(&argv, "-n").as_deref(), Some("shop/docs"));
+    assert!(flag(&argv, "--append-system-prompt")
+        .unwrap()
+        .contains("You are the docs."));
+
+    // ── declined from the desktop: the lead hears why ──
+    let (s, view) = f
+        .call(
+            "POST",
+            &format!("{requests}/2"),
+            &f.desktop(),
+            Some(json!({ "allow": false, "reason": "The reviewer does that." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    assert!(!view["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "qa"));
+    wait_for("the lead hears it was declined", || {
+        f.messages(&lead).iter().any(|m| {
+            m.starts_with(
+                "[Mother Claude · team] The user (desktop) declined the The qa role (qa) you \
+                 asked for (request 2). They said: «The reviewer does that.».",
+            )
+        })
+    })
+    .await;
+    // Room for one more.
+    json_of(
+        &f.tool(Some(&lead), "team_propose_role", ask("security"))
+            .await,
+    );
+    let (s, list) = f.call("GET", &requests, &phone, None).await;
+    assert_eq!(s, StatusCode::OK);
+    let ids: Vec<u64> = list["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ids, [4, 3, 2, 1], "newest first");
+    assert_eq!(list["requests"][2]["decided"]["allow"], false);
+    assert_eq!(
+        list["requests"][2]["decided"]["reason"],
+        "The reviewer does that."
+    );
+
+    // ── a team that lets its lead add roles gets one at once ──
+    let (s, e) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/settings"),
+            &phone,
+            Some(json!({ "approvals": { "roles": "lead" } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{e}");
+    let mut bus = f.st.bus.subscribe();
+    let mut tester = ask("tester");
+    tester["readOnly"] = json!(true);
+    tester["paths"] = json!([]);
+    let out = json_of(&f.tool(Some(&lead), "team_propose_role", tester).await);
+    assert_eq!(out["state"], "added", "{out}");
+    assert_eq!(out["request"], 5);
+    let tester = role_def(&f, &team_id, "tester").expect("it joined at once");
+    assert_eq!(tester["readOnly"], true);
+    assert!(notices(&mut bus)
+        .iter()
+        .any(|n| n == "The lead of shop added the The tester role to the team."));
+    let team = f.st.teams.get(&team_id).unwrap();
+    let kept = team.role_requests.iter().find(|r| r.id == 5).unwrap();
+    assert_eq!(kept.decided.as_ref().unwrap().by, "lead");
+    assert_eq!(team.open_role_requests().count(), 2, "the user's to answer");
+
+    // ── each step is audited, and never the charter ──
+    let audit = f.st.devices.audit.recent(500);
+    let of = |action: &str| -> Vec<Value> {
+        audit
+            .iter()
+            .filter(|e| e.action == action)
+            .filter_map(|e| e.detail.clone())
+            .collect()
+    };
+    assert_eq!(of("team.role.request").len(), 4);
+    assert_eq!(of("team.role.decline").len(), 1);
+    let adds = of("team.role.add");
+    assert_eq!(adds.len(), 2, "{adds:?}");
+    assert_eq!(adds[0]["request"], 1);
+    assert_eq!(adds[1]["request"], 5);
+    assert_eq!(adds[1]["by"], "lead");
+    assert!(!format!("{audit:?}").contains("You are the docs."));
+}

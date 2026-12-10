@@ -2343,6 +2343,7 @@ mod tests {
             brief: Some("Add a login page.".into()),
             brief_goal: None,
             gate_sha256: None,
+            role_requests: Vec::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -2813,7 +2814,7 @@ mod tests {
         // The team tools by exact name, one comma-joined value.
         let allowed = &a[pos("--allowedTools") + 1];
         assert!(allowed.starts_with("mcp__plugin_mother-claude_mc__task_create,"));
-        assert_eq!(allowed.split(',').count(), 15);
+        assert_eq!(allowed.split(',').count(), 16);
         assert!(!allowed
             .split(',')
             .any(|t| t == "mcp__plugin_mother-claude_mc"));

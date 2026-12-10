@@ -29,6 +29,7 @@ pub mod launcher;
 pub mod mcp;
 pub mod playbook;
 pub mod projects;
+pub mod requests;
 pub mod roster;
 pub mod routes;
 pub mod take;

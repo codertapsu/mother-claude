@@ -29,6 +29,66 @@ const PREVIOUS_KEPT: usize = 10;
 const GOALS_TOLD_KEPT: usize = 1000;
 /// Observed agent-team hook events kept (interactive sessions' teams).
 const OBSERVED_KEPT: usize = 200;
+/// The roles a lead may have asked for at once, waiting for the user
+/// (docs/TEAMS.md "A role the lead asks for").
+pub const ROLE_REQUESTS_OPEN_MAX: usize = 3;
+/// Decided role requests a team keeps (the newest).
+const ROLE_REQUESTS_KEPT: usize = 20;
+
+/// A role the lead asked for (`team_propose_role`, docs/TEAMS.md "A role
+/// the lead asks for"): open until the user grants or declines it — or, in
+/// a team that lets its lead add one (`approvals.roles: lead`), decided by
+/// the lead as it asks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoleRequest {
+    pub id: u64,
+    /// The role that asked: the lead's id.
+    pub by_role: String,
+    /// The role as it would join the team.
+    pub role: RoleDef,
+    /// Why the team needs it, in the lead's words.
+    pub why: String,
+    pub created_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided: Option<Decided>,
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl RoleRequest {
+    pub fn is_open(&self) -> bool {
+        self.decided.is_none()
+    }
+}
+
+/// How a role request was decided.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Decided {
+    /// The role was added.
+    pub allow: bool,
+    /// Who decided: `lead` (its team lets it), or the person (`desktop`, a
+    /// paired device's name).
+    pub by: String,
+    pub at: i64,
+    /// What the user said about it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Why a role request cannot be decided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestError {
+    NotFound,
+    /// It was decided already: how.
+    Decided {
+        allow: bool,
+        by: String,
+    },
+}
 
 /// Per-role changes a team is started with.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -320,11 +380,60 @@ pub struct Team {
     /// Claude runs that command and no other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_sha256: Option<String>,
+    /// The roles its lead asked for, open and decided (the last
+    /// [`ROLE_REQUESTS_KEPT`] decided), oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub role_requests: Vec<RoleRequest>,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, Value>,
 }
 
 impl Team {
+    /// The role requests that wait for the user, oldest first.
+    pub fn open_role_requests(&self) -> impl Iterator<Item = &RoleRequest> {
+        self.role_requests.iter().filter(|r| r.is_open())
+    }
+
+    /// The number the next role request gets.
+    pub fn next_role_request(&self) -> u64 {
+        self.role_requests.iter().map(|r| r.id).max().unwrap_or(0) + 1
+    }
+
+    /// Keep role request `r`, and of the decided ones only the newest.
+    pub fn keep_role_request(&mut self, r: RoleRequest) {
+        self.role_requests.push(r);
+        let decided = self.role_requests.iter().filter(|r| !r.is_open()).count();
+        let mut drop = decided.saturating_sub(ROLE_REQUESTS_KEPT);
+        self.role_requests.retain(|r| {
+            let gone = drop > 0 && !r.is_open();
+            if gone {
+                drop -= 1;
+            }
+            !gone
+        });
+    }
+
+    /// Decide open role request `id`: what it asked for.
+    pub fn decide_role_request(
+        &mut self,
+        id: u64,
+        decided: Decided,
+    ) -> Result<RoleRequest, RequestError> {
+        let r = self
+            .role_requests
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or(RequestError::NotFound)?;
+        if let Some(d) = &r.decided {
+            return Err(RequestError::Decided {
+                allow: d.allow,
+                by: d.by.clone(),
+            });
+        }
+        r.decided = Some(decided);
+        Ok(r.clone())
+    }
+
     pub fn lead(&self) -> Option<&RoleDef> {
         self.template.lead()
     }
@@ -1212,6 +1321,9 @@ pub struct TeamView {
     /// The goal the brief became.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub brief_goal: Option<u64>,
+    /// The roles its lead asked for that wait for the user, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub role_requests: Vec<RoleRequest>,
 }
 
 /// A team's folders as the Teams page shows them: every slot of its
@@ -1422,6 +1534,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         counts,
         brief: team.brief.clone(),
         brief_goal: team.brief_goal,
+        role_requests: team.open_role_requests().cloned().collect(),
     }
 }
 
@@ -1447,6 +1560,7 @@ mod tests {
             brief: None,
             brief_goal: None,
             gate_sha256: None,
+            role_requests: Vec::new(),
             extra: BTreeMap::new(),
         }
     }

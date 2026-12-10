@@ -1,15 +1,16 @@
 //! The team tools of Mother Claude's MCP server (docs/TEAMS.md "Tools"):
 //! `task_create`, `task_list`, `task_get`, `task_claim`, `task_update`,
-//! `task_done`, `task_diff`, `team_roles`, `team_status`, `team_goal`,
-//! `team_request_role`, `team_send` and `session_summary`.
+//! `task_done`, `task_diff`, `task_review`, `team_roles`, `team_status`,
+//! `team_playbook`, `team_goal`, `team_request_role`, `team_propose_role`,
+//! `team_send` and `session_summary`.
 //!
 //! Who may call them is decided by the calling session
 //! ([`crate::mcp::Caller`]): it must be the lead or one of the role
 //! sessions of a team, and its working folder (when known) inside that
 //! team's project; anything else gets a `denied` result that says why.
 //! Writing tasks, setting goals, sending work back, `team_request_role`,
-//! writing to every role at once and `session_summary` (read-only) are the
-//! lead's.
+//! asking for a role the team lacks (`team_propose_role`), writing to every
+//! role at once and `session_summary` (read-only) are the lead's.
 //!
 //! **A role on another computer** (docs/TEAMS.md "A role on another
 //! computer"): its session there calls the same tools, and that computer
@@ -903,6 +904,22 @@ async fn team_status(state: &AppState, m: Member, _args: Value) -> Result<ToolOu
         "board": view.counts,
         "roles": roles,
     });
+    // The roles the lead asked for that wait for the user.
+    if m.binding.lead && !view.role_requests.is_empty() {
+        let asked: Vec<Value> = view
+            .role_requests
+            .iter()
+            .map(|r| {
+                json!({
+                    "request": r.id,
+                    "role": r.role.id,
+                    "title": r.role.title,
+                    "askedAt": r.created_at,
+                })
+            })
+            .collect();
+        out["roleRequests"] = json!(asked);
+    }
     // The open goals, then the last ones that ended.
     let goals: Vec<_> = state.teams.boards.read(&m.team.project, |b| b.goal_rows());
     let (mut shown, ended): (Vec<_>, Vec<_>) = goals.into_iter().partition(|g| !g.status.ended());
@@ -1144,6 +1161,133 @@ async fn team_request_role(
     Ok(ToolOutput::json(out))
 }
 
+/// `team_propose_role`: the lead asks for a role the team lacks
+/// (docs/TEAMS.md "A role the lead asks for"). The user grants or declines
+/// it, or it joins the team at once where the team lets its lead add one.
+/// What stays the user's to set — where it runs, its account, folders
+/// beyond the team's, a budget, a mode without permission prompts — is
+/// refused with the reason, never dropped.
+async fn team_propose_role(
+    state: &AppState,
+    m: Member,
+    args: Value,
+) -> Result<ToolOutput, ToolError> {
+    lead_only(&m.binding, "Asking for a role")?;
+    for (key, what) in [
+        ("machine", "The computer a role runs on"),
+        ("account", "The account a role runs under"),
+        ("addDirs", "A folder beyond the team's"),
+        ("budgetUsd", "A role's budget"),
+    ] {
+        if args.get(key).is_some() {
+            return Err(ToolError::new(
+                "denied",
+                format!(
+                    "{what} is your user's to set: ask without it, and say in why what the role \
+                     needs."
+                ),
+            ));
+        }
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Args {
+        id: String,
+        title: String,
+        description: String,
+        charter: String,
+        why: String,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        paths: Vec<String>,
+        #[serde(default)]
+        read_only: bool,
+        #[serde(default)]
+        worktree: bool,
+        #[serde(default)]
+        folder: Option<String>,
+        #[serde(default)]
+        add_folders: Vec<String>,
+        #[serde(default)]
+        model: Option<String>,
+        #[serde(default)]
+        effort: Option<String>,
+        #[serde(default)]
+        permission_mode: Option<String>,
+        #[serde(default)]
+        classes: Vec<String>,
+    }
+    let a: Args = parse(args)?;
+    let why = a.why.trim();
+    if why.is_empty() {
+        return Err(ToolError::invalid(
+            "Say why the team needs this role now (why): your user reads it before deciding.",
+        ));
+    }
+    if why.chars().count() > super::requests::WHY_MAX {
+        return Err(ToolError::invalid(format!(
+            "why is at most {} characters: point to a file for more.",
+            super::requests::WHY_MAX
+        )));
+    }
+    if a.description.trim().is_empty() || a.charter.trim().is_empty() {
+        return Err(ToolError::invalid(
+            "Say what the role is for (description, one line) and how it works (charter).",
+        ));
+    }
+    if a.paths.is_empty() && !a.read_only {
+        return Err(ToolError::invalid(
+            "Name the files it may change (paths: globs relative to its folder), or make it \
+             read-only (readOnly: true).",
+        ));
+    }
+    let role = RoleDef {
+        id: a.id.trim().to_string(),
+        title: a.title.trim().to_string(),
+        kind: a
+            .kind
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty()),
+        description: a.description.trim().to_string(),
+        charter: a.charter,
+        model: a.model,
+        effort: a.effort,
+        permission_mode: a.permission_mode,
+        worktree: a.worktree,
+        paths: a.paths,
+        read_only: a.read_only,
+        classes: a.classes,
+        folder: a.folder,
+        add_folders: a.add_folders,
+        ..Default::default()
+    };
+    let asked = super::requests::ask(state, &m.team, &m.binding.role, role, why.to_string())
+        .await
+        .map_err(|e| ToolError::new(e.code, e.message))?;
+    let out = match asked {
+        super::requests::Asked::Added(r) => json!({
+            "request": r.id,
+            "role": r.role.id,
+            "state": "added",
+            "note": format!(
+                "It is part of the team now: hand it tasks on the board (task_create with role \
+                 {:?}). Your instructions name it from your next start.",
+                r.role.id
+            ),
+        }),
+        super::requests::Asked::Waiting(r) => json!({
+            "request": r.id,
+            "role": r.role.id,
+            "state": "asked",
+            "note": "Your user decides whether the team gets this role: you hear of their answer \
+                     in a message that starts with \"[Mother Claude · team]\". Go on with the \
+                     roles the team has meanwhile; team_status lists what you asked for.",
+        }),
+    };
+    Ok(ToolOutput::json(out))
+}
+
 async fn session_summary(
     state: &AppState,
     m: Member,
@@ -1327,6 +1471,7 @@ async fn dispatch(
         "team_status" => team_status(state, m, args).await,
         "team_goal" => team_goal(state, m, args).await,
         "team_request_role" => team_request_role(state, m, args).await,
+        "team_propose_role" => team_propose_role(state, m, args).await,
         "team_send" => team_send(state, m, args).await,
         "team_playbook" => team_playbook(&args),
         "session_summary" => session_summary(state, m, args).await,
@@ -1832,6 +1977,42 @@ pub fn definitions() -> Vec<ToolDef> {
             annotations: writes(),
         },
         ToolDef {
+            name: "team_propose_role".into(),
+            title: Some("Ask for a role the team lacks".into()),
+            description: "Lead only. Ask for a role the team lacks — a skill none of its roles \
+                has, or more hands of a kind: its id, title, what it is for (description), its \
+                charter, the files it may change (paths; or readOnly) and why the team needs it \
+                now. Your user grants or declines it, and you hear of their answer, unless your \
+                team lets you add roles: then it joins at once. Where it runs, its account, \
+                folders beyond the team's, a budget and running without permission prompts stay \
+                your user's to set. At most 3 of your requests wait at once, and a team has at \
+                most 12 roles. Once it joins, hand it tasks as any role's."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Its id: lower-case letters, digits and -, as the team's roles' ids (team_roles lists them)." },
+                    "title": { "type": "string", "description": "Its name, as people read it." },
+                    "description": { "type": "string", "description": "One line: what it is for." },
+                    "charter": { "type": "string", "description": "Its standing instructions: what it does and how, what it never does." },
+                    "why": { "type": "string", "description": "Why the team needs it now: your user reads it before deciding." },
+                    "paths": { "type": "array", "items": { "type": "string" }, "description": "The files it may change: globs relative to its folder. Needed unless it is read-only." },
+                    "readOnly": { "type": "boolean", "description": "It changes nothing (a reviewer, a researcher)." },
+                    "worktree": { "type": "boolean", "description": "It works in a git worktree of its own: give one to each role that writes beside others." },
+                    "kind": { "type": "string", "description": "A kind it shares tasks with (team_roles lists each role's kind)." },
+                    "folder": { "type": "string", "description": "The team's folder it works in (a folder's id); absent: the home folder." },
+                    "addFolders": { "type": "array", "items": { "type": "string" }, "description": "The team's other folders it may use as well." },
+                    "model": { "type": "string", "description": "The model it usually runs on: opus, sonnet, haiku or fable." },
+                    "effort": { "type": "string", "description": "Its usual effort: low, medium, high, xhigh or max." },
+                    "permissionMode": { "type": "string", "enum": ["default", "acceptEdits", "plan"] },
+                    "classes": { "type": "array", "items": { "type": "string", "enum": classes }, "description": "The kinds of task it usually takes." }
+                },
+                "required": ["id", "title", "description", "charter", "why"],
+                "additionalProperties": false
+            }),
+            annotations: writes(),
+        },
+        ToolDef {
             name: "team_send".into(),
             title: Some("Write to another role".into()),
             description: "Write a message to another role of your team: a question, an \
@@ -1910,6 +2091,7 @@ pub fn register(r: &mut Registry) {
             "team_playbook" => "team_playbook",
             "team_goal" => "team_goal",
             "team_request_role" => "team_request_role",
+            "team_propose_role" => "team_propose_role",
             "team_send" => "team_send",
             "session_summary" => "session_summary",
             other => {
@@ -1945,6 +2127,7 @@ mod tests {
                 "team_playbook",
                 "team_goal",
                 "team_request_role",
+                "team_propose_role",
                 "team_send",
                 "session_summary"
             ]
@@ -1956,7 +2139,7 @@ mod tests {
         }
         let mut r = Registry::default();
         register(&mut r);
-        assert_eq!(r.len(), 15);
+        assert_eq!(r.len(), 16);
     }
 
     #[test]

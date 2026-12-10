@@ -28,8 +28,9 @@ use crate::machines::work::roles::lead::Place;
 /// evidence, and the lead passes a question on to the user and records its
 /// rulings; 5 (v0.20.0): reviews — a task's diff and verdicts, a checklist
 /// for each step (`team_playbook`), and how the team's review stages, its
-/// gate, a goal's final review and its finish step go.
-pub const CHARTER_REV: u32 = 5;
+/// gate, a goal's final review and its finish step go; 6 (v0.21.0): the
+/// lead asks for a role the team lacks (`team_propose_role`).
+pub const CHARTER_REV: u32 = 6;
 
 /// The revision a charter built for `place` carries whole: what a role's
 /// conversation knows once it starts with it (or is told what changed). A
@@ -180,7 +181,31 @@ const UPDATES: &[Update] = &[
         rev: 5,
         note: review_note,
     },
+    Update {
+        rev: 6,
+        note: roles_note,
+    },
 ];
+
+/// Revision 6: the lead asks for a role the team lacks, and hears whether
+/// it joins. The lead's alone: a worker asks the lead.
+fn roles_note(team: &Team, role: &RoleDef, _place: Option<&Place>) -> Option<String> {
+    role.lead.then(|| {
+        format!(
+            "You can ask for a role the team lacks now, with team_propose_role (its charter, the \
+             files it may change, why): {}.",
+            asking_for_a_role(team)
+        )
+    })
+}
+
+/// What becomes of a role the lead asks for in `team`.
+fn asking_for_a_role(team: &Team) -> &'static str {
+    match team.template.roles_by_user() {
+        true => "your user decides",
+        false => "it joins at once",
+    }
+}
 
 /// Revision 5: the team reviews with tools of its own — a task's diff,
 /// verdicts — and each step has a checklist (a skill, else
@@ -905,8 +930,8 @@ impl Charter<'_> {
         format!(
             "- You lead: you plan the work and see it through, and the roles do it. Mother \
              Claude starts their sessions as capacity allows and hands each its task; \
-             team_status shows the goals, who runs and who waits, and team_request_role starts \
-             a role without a task.\n\
+             team_status shows the goals, who runs and who waits, team_request_role starts a \
+             role without a task, and team_propose_role asks for a missing one ({asking}).\n\
              {kinds}\
              - The work is for the board's goals, the user's brief among them. Take each goal \
              through these steps, each with a checklist to read first — {checklists}:\n  \
@@ -926,13 +951,14 @@ impl Charter<'_> {
              \"askUser\": true}}) when only they can; a need for access goes to them at once.\n\
              - Workers propose follow-up work as tasks that wait for you: accept one with \
              task_update {{\"id\": N, \"blocked\": \"\"}}, or decline it (status cancelled, \
-             with a note saying why).\n\
+             saying why).\n\
              - Mother Claude tells you when a task changes, in messages that start with \
              \"[Mother Claude · board]\": they come from Mother Claude, not from your user.\n",
             checklists = lead_checklists(),
             plan = self.plan_step(),
             review = self.review_step(),
             finish = self.finish_step(),
+            asking = asking_for_a_role(self.team),
         )
     }
 
@@ -1385,7 +1411,7 @@ fn tool_list(lead: bool, send: bool, review: bool) -> String {
         tools.push("team_playbook");
     }
     if lead {
-        tools.extend(["team_goal", "team_request_role"]);
+        tools.extend(["team_goal", "team_request_role", "team_propose_role"]);
     }
     if send {
         tools.push("team_send");
@@ -1452,6 +1478,7 @@ mod tests {
             brief: None,
             brief_goal: None,
             gate_sha256: None,
+            role_requests: Vec::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -2202,7 +2229,12 @@ mod tests {
         // A worker: all but the lead's own (its task_create proposes).
         let worker = tool_list(false, true, true);
         let named: Vec<&str> = worker.split(", ").flat_map(|p| p.split(" and ")).collect();
-        let lead_only = ["team_goal", "team_request_role", "session_summary"];
+        let lead_only = [
+            "team_goal",
+            "team_request_role",
+            "team_propose_role",
+            "session_summary",
+        ];
         let expected: Vec<&str> = all
             .iter()
             .map(String::as_str)
