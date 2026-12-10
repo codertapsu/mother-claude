@@ -115,6 +115,19 @@ A team's own steps are not permissions (docs/TEAMS.md):
   a mode that asks, a card, which **Allow for…** can remember — commands
   like `git merge` for the lead's session, or, with the dangerous right,
   for its project.
+- **A role the lead asks for** (`team_propose_role`) is a state on the
+  team, answered by you (or added at once where the team lets its lead
+  add one), never a card; the lead can never ask for one without
+  permission prompts, on another computer, under another account or with
+  a budget.
+- **Changing a running team** is `ManageData`, never the local-script
+  token; a role without permission prompts, a role moved to another
+  computer or a gate Mother Claude is to run needs the dangerous right,
+  as starting such a team does.
+- **Routines** file their tasks as Mother Claude, with nobody asked; while
+  a role of the team runs without permission prompts, adding, changing and
+  filing one need the dangerous right. **Pausing a team** pauses its
+  sessions as *Pause* does one (`409 confirm_pause` while work runs).
 
 ## Who may save one
 

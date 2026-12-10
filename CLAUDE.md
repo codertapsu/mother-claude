@@ -171,6 +171,9 @@ board's histories and progress notes, its thread and the audit's `team.*`
 lines that name it (a guard's refusal by file name, never its path);
 **cost per goal** (`reports::goals`) joins the scheduler's outcomes with
 the board's goals at that read, never a field of the scheduler contract.
+**A template from a file** (`core/template-file.ts`) is shown whole before
+it is saved, the computers and accounts it names left out; it starts
+nothing.
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

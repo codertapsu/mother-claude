@@ -912,7 +912,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 8. `feat(teams): a team's activity, and cost per goal` + its screen (cost per goal read from the board; what the activity leaves out: *Changes to this plan*)
 - [x] 9. `feat(ui): export a template to a file and import one` (the desktop saves through the system's Save dialog; what an import shows and leaves out: *Changes to this plan*)
 - [x] 9a. `fix(ui): save the routing report's CSV on the desktop too` (an extra commit: *Changes to this plan*)
-- [ ] 10. `docs(teams): managing a team`
+- [x] 10. `docs(teams): managing a team`
 - [ ] End to end on both computers; released
 
 ## Changes to this plan

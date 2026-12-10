@@ -773,9 +773,9 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
     icon: 'layers',
     group: 'teams',
     summary:
-      'Một trưởng nhóm và các phiên vai trò cùng làm theo bảng tác vụ, trên nhiều thư mục và máy tính.',
+      'Một trưởng nhóm và các phiên vai trò cùng làm theo bảng tác vụ, trên nhiều thư mục và máy tính, và cách bạn quản lý họ.',
     intro:
-      'Một nhóm áp dụng một mẫu cho một dự án và các thư mục khác mà mẫu nêu tên, trên máy tính này hoặc các máy khác của bạn: phiên trưởng nhóm lập kế hoạch cho từng mục tiêu và viết các tác vụ của nó lên bảng của dự án, các phiên vai trò thực hiện chúng, mỗi phiên trong thư mục và trên các tệp của riêng mình, một vai trò khác xem xét kết quả, và chúng nhắn cho nhau trong luồng trao đổi của nhóm. Mother Claude khởi chạy, đánh thức và dừng các phiên do nó chạy, tùy theo công suất cho phép. **Nhóm** có ba thẻ: các nhóm của bạn, các **Mẫu quy trình** để bắt đầu nhóm, và **Công suất**.',
+      'Một nhóm áp dụng một mẫu cho một dự án và các thư mục khác mà mẫu nêu tên, trên máy tính này hoặc các máy khác của bạn: phiên trưởng nhóm lập kế hoạch cho từng mục tiêu và viết các tác vụ của nó lên bảng của dự án, các phiên vai trò thực hiện chúng, mỗi phiên trong thư mục và trên các tệp của riêng mình, một vai trò khác xem xét kết quả, và chúng nhắn cho nhau trong luồng trao đổi của nhóm. Mother Claude khởi chạy, đánh thức và dừng các phiên do nó chạy, tùy theo công suất cho phép. Bạn thay đổi một nhóm ngay khi nó đang chạy, xem những gì đang chờ bạn, tạm dừng nó, giao tác vụ cho nó theo lịch, và xem những gì đã diễn ra cùng chi phí. **Nhóm** có ba thẻ: các nhóm của bạn, các **Mẫu quy trình** để bắt đầu nhóm, và **Công suất**.',
     keywords: [
       'nhóm',
       'vai trò',
@@ -810,6 +810,15 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
       'pull request',
       'hoàn tất',
       'danh sách kiểm tra',
+      'cần bạn',
+      'tạm dừng',
+      'tác vụ định kỳ',
+      'lịch',
+      'hoạt động',
+      'chi phí',
+      'xuất',
+      'nhập',
+      'thay đổi nhóm',
     ],
     sections: [
       {
@@ -847,6 +856,17 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         ],
         points: [
           'Tên là tên của một thư mục mà cả Mac lẫn Windows đều giữ nguyên. Thư mục không bao giờ được tạo bên trong thư mục cấu hình của Claude Code hay thư mục dữ liệu của Mother Claude.',
+        ],
+      },
+      {
+        heading: 'Những gì cần bạn',
+        intro:
+          'Những gì các nhóm đang chạy của bạn chờ ở bạn nằm trong một danh sách, **Cần bạn**: đứng đầu thẻ **Nhóm** (của mọi nhóm, mỗi mục kèm nhóm của nó) và trên trang của một nhóm (của riêng nhóm đó, phía trên các vai trò). Mục **Nhóm** trên menu và thẻ **Nhóm** trên điện thoại cho biết có bao nhiêu.',
+        points: [
+          'Mỗi dòng cho biết đó là gì, đã chờ bao lâu và nói về điều gì, kèm một nút: **Kế hoạch chờ duyệt** (**Đọc kế hoạch**), **Xem xét** (**Xem xét công việc**), **Xem xét cuối** (**Xem xét thay đổi**), **Vai trò được đề nghị** (**Chấp thuận hoặc từ chối**), **Câu hỏi** (**Trả lời**), **Vai trò đang chờ** và **Ngân sách** (**Công suất**), **Vai trò không khởi động được** (**Khởi động lại**) và **Cổng kiểm tra** (**Xác nhận lệnh**, hoặc **Giao cổng kiểm tra cho trưởng nhóm**).',
+          'Trên trang của một nhóm, nút trả lời ngay tại đó; trên thẻ **Nhóm**, nút mở trang của nhóm tại mục tiêu, tác vụ hoặc đề nghị đó. Thẻ của mỗi nhóm cho biết có bao nhiêu mục là của nó, chẳng hạn **2 cần bạn**.',
+          'Điện thoại của bạn nhận một thông báo khi từng mục bắt đầu.',
+          'Danh sách được tính từ bảng tác vụ và nhóm mỗi lần được đọc: nó vẫn còn sau khi khởi động lại và giống nhau trên mọi thiết bị. Một nhóm đã dừng không cần gì.',
         ],
       },
       {
@@ -895,6 +915,24 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Chọn **Vai trò** và **Ưu tiên**. Khi các vai trò cùng một loại, một lựa chọn như **Bất kỳ implementer nào** giao tác vụ cho vai trò rảnh đầu tiên trong số đó.',
           'Tùy chọn: chọn **Loại** và điền **Tệp (mỗi dòng một tệp)** và **Ràng buộc (mỗi dòng một ràng buộc)**.',
           'Nhấn **Thêm tác vụ**.',
+        ],
+      },
+      {
+        heading: 'Tác vụ theo lịch: tác vụ định kỳ',
+        intro:
+          'Một tác vụ định kỳ đặt một tác vụ lên bảng vào những lúc bạn chọn, chẳng hạn mỗi thứ Hai lúc 09:00, "Cập nhật các thư viện phụ thuộc". Nó không dùng mô hình và không tốn token cho đến khi tác vụ của nó được giao.',
+        steps: [
+          'Trên trang của nhóm, ở **Tác vụ định kỳ**, nhấn **Tác vụ định kỳ mới**.',
+          'Điền tác vụ như với **Tác vụ mới**: **Tiêu đề**, **Việc cần làm**, **Giao cho** (một vai trò, bất kỳ vai trò nào của một loại, hoặc **Trưởng nhóm sẽ giao**), **Ưu tiên** và các mục còn lại.',
+          'Ở **Khi nào**, chọn **Một lần**, **Hằng ngày**, **Hằng tuần** (kèm các ngày) hoặc **Cron**, như với một lời nhắn hẹn giờ, rồi kiểm tra các lần tiếp theo hiện ra.',
+          'Tùy chọn: đánh dấu **Bỏ qua khi tác vụ nó tạo lần trước vẫn chưa xong**.',
+          'Nhấn **Thêm tác vụ định kỳ**.',
+        ],
+        points: [
+          'Tác vụ của nó là của Mother Claude, chờ và được xem xét như mọi tác vụ, và trưởng nhóm được báo. Một tác vụ định kỳ không bao giờ nêu mục tiêu hay các tác vụ mà nó dựa trên.',
+          '**Tác vụ định kỳ** liệt kê từng cái với tác vụ nó tạo và cho ai, lần tới, và lần chạy trước ra sao (**Đã tạo tác vụ 12**, **Đã bỏ qua**, **Bị lỡ**, **Chưa tạo được**), kèm **Tạo tác vụ ngay**, **Tắt** hoặc **Bật**, **Thay đổi** và **Gỡ bỏ**.',
+          'Một nhóm đã dừng hoặc đang tạm dừng không tạo gì. Một lần đến hạn bị lỡ khi không có gì chạy sẽ được tạo trong vòng 15 phút (tác vụ định kỳ một lần thì trong vòng một ngày); muộn hơn thì được đánh dấu **Bị lỡ**.',
+          'Mỗi nhóm giữ tối đa 20 tác vụ định kỳ. Khi một vai trò của nhóm chạy không cần hỏi quyền, việc thêm, thay đổi và tạo tác vụ ngay cần ứng dụng máy tính hoặc một thiết bị được phép thao tác nguy hiểm.',
         ],
       },
       {
@@ -1047,6 +1085,59 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         ],
       },
       {
+        heading: 'Thay đổi một nhóm đang chạy',
+        intro:
+          'Một nhóm đang chạy có thể nhận vai trò mới, bỏ bớt vai trò, và được thay đổi vai trò cùng các thiết lập của nó mà không cần dừng.',
+        steps: [
+          'Trên trang của nhóm, nhấn **Thay đổi nhóm**, hoặc nút bút chì trên ô của một vai trò.',
+          'Nhóm mở ra dưới dạng sơ đồ mẫu: thêm một vai trò, thay đổi một vai trò (mô hình, mức nỗ lực, chế độ quyền, các tệp, chỉ dẫn, ngân sách, máy tính hoặc tài khoản) hoặc xóa một vai trò, và thay đổi thiết lập của nhóm trên **Gộp**, **Xem xét** hoặc khi không chọn gì (ai duyệt, các bước xem xét, cổng kiểm tra, bước hoàn tất).',
+          'Nhấn **Lưu thay đổi**. Khi thay đổi khiến Mother Claude chạy một lệnh cổng kiểm tra mới, **Cho chạy lệnh và lưu** hiện lệnh đó trước.',
+        ],
+        points: [
+          'Một vai trò có phiên đang chạy sẽ nhận thay đổi ở lần khởi động tiếp theo, được báo toàn bộ chỉ dẫn mới. Một vai trò chỉ chuyển sang thư mục, máy tính hoặc tài khoản khác, hoặc bị bỏ, khi phiên của nó đã dừng và không còn gì của nó đang chạy hay đang chờ.',
+          'Việc này cần ứng dụng máy tính hoặc một thiết bị đã ghép đôi; một vai trò không cần hỏi quyền, một vai trò chuyển sang máy tính khác hoặc một cổng kiểm tra do Mother Claude chạy còn cần quyền thao tác nguy hiểm.',
+        ],
+      },
+      {
+        heading: 'Một vai trò trưởng nhóm đề nghị',
+        intro:
+          'Khi nhóm thiếu một vai trò, trưởng nhóm có thể đề nghị thêm: vai trò để làm gì, vì sao, chỉ dẫn của nó và các tệp nó được sửa.',
+        steps: [
+          'Dòng của nó ở **Cần bạn** ghi **Vai trò được đề nghị**; nhấn **Chấp thuận hoặc từ chối**.',
+          'Đọc vai trò như trưởng nhóm đề nghị, và **Chỉ dẫn của vai trò**.',
+          'Tùy chọn: viết **Điều bạn nhắn trưởng nhóm (không bắt buộc)**.',
+          'Nhấn **Thêm vai trò** để thêm nó vào nhóm, hoặc **Từ chối**.',
+        ],
+        points: [
+          'Trưởng nhóm nghe câu trả lời của bạn ngay, hoặc ở lần khởi động tiếp theo. Mỗi lúc nó có thể có tối đa ba đề nghị đang mở.',
+          'Một nhóm có thể để trưởng nhóm tự thêm các vai trò nó đề nghị: **Ai chấp thuận vai trò trưởng nhóm đề nghị** trong thiết lập của mẫu.',
+          'Trưởng nhóm không bao giờ đề nghị một vai trò không cần hỏi quyền, trên máy tính khác, dưới tài khoản khác hoặc có ngân sách: những điều đó vẫn do bạn đặt, bằng **Thay đổi nhóm**.',
+        ],
+      },
+      {
+        heading: 'Tạm dừng một nhóm',
+        steps: [
+          'Trên trang của nhóm, nhấn **Tạm dừng nhóm**.',
+          'Nếu có vai trò đang làm việc, **Tạm dừng nhóm?** liệt kê từng vai trò và việc nó đang làm. Chọn **Tạm dừng sau mỗi bước**, hoặc **Tạm dừng ngay** để cắt ngang các bước của chúng.',
+          'Để tiếp tục, nhấn **Tiếp tục** trên dải thông báo **… đã tạm dừng**.',
+        ],
+        points: [
+          'Mỗi phiên do Mother Claude chạy tạm dừng ở một thời điểm an toàn, giữa hai bước; dải thông báo cho biết phiên nào vẫn đang hoàn tất bước của mình, và **Tạm dừng chúng ngay** cắt ngang chúng. Trong lúc đó không có gì của nhóm khởi chạy hay được giao, và tin nhắn gửi các vai trò của nhóm sẽ chờ.',
+          'Một phiên được khởi chạy ở nơi khác, hoặc một vai trò trên máy tính khác, được báo dừng lại sau bước của nó.',
+          '**Tiếp tục** cho các phiên mà lần tạm dừng đang giữ chạy tiếp, mỗi phiên được báo điều gì đã dừng, và những gì đã chờ sẽ đến với chúng. **Dừng nhóm** cũng kết thúc lần tạm dừng.',
+        ],
+      },
+      {
+        heading: 'Hoạt động và chi phí',
+        intro:
+          '**Hoạt động và chi phí**, trên trang của một nhóm bên dưới **Tác vụ định kỳ**, cho thấy những gì đã diễn ra trong nhóm và chi phí của từng mục tiêu. Nhấn **Hiển thị** để mở; mỗi thiết bị nhớ mục này đang mở hay không.',
+        points: [
+          '**Chi phí theo mục tiêu** liệt kê từng mục tiêu với số tác vụ đã hoàn thành trên số tác vụ đã kết thúc và chi phí ước tính của chúng, rồi đến công việc không thuộc mục tiêu nào; màn hình rộng có thêm token và chi phí trên mỗi tác vụ hoàn thành. Các lần xem xét của một mục tiêu được tính vào mục tiêu đó. Số tiền chỉ là ước tính: chúng không bao giờ dừng việc gì.',
+          '**Những gì đã diễn ra** liệt kê, mới nhất trước, các thay đổi trên bảng tác vụ, ghi chú các vai trò viết trên tác vụ của mình, tin nhắn trong luồng trao đổi và những gì xảy ra với chính nhóm: khởi chạy và dừng, tạm dừng, thay đổi vai trò, các lần ghi bị từ chối, các lần chạy của cổng kiểm tra và của tác vụ định kỳ. Mỗi mục cho biết ai: bạn (từ ứng dụng máy tính hoặc một thiết bị), một vai trò, hoặc Mother Claude.',
+          'Chọn **Tất cả**, **Tác vụ**, **Mục tiêu**, **Tin nhắn** hoặc **Nhóm**, và nhấn **Xem cũ hơn** để xem thêm. Một tác vụ hoặc mục tiêu chỉ cách một lần chạm.',
+        ],
+      },
+      {
         heading: 'Dừng, tiếp tục hoặc gỡ bỏ nhóm',
         steps: [
           'Nhấn **Dừng nhóm** và xác nhận. Mọi phiên vai trò sẽ dừng; cuộc trò chuyện của chúng được giữ lại.',
@@ -1065,6 +1156,8 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           '**Loại** của một vai trò (không phải trưởng nhóm) cho các vai trò dùng chung tác vụ: vai trò rảnh đầu tiên của loại đó nhận từng tác vụ viết cho loại, và giữ nó. Khi không chọn gì, **Ai duyệt kế hoạch của mục tiêu** và **Ai đưa ra kết luận cuối cùng cho mục tiêu** cho biết nhóm tự quyết hay sẽ hỏi bạn.',
           '**Gộp** còn cho biết **Ai chạy cổng kiểm tra** (kèm **Giới hạn thời gian (phút)** khi Mother Claude chạy nó) và, ở **Khi một mục tiêu được duyệt**, kết quả ở lại trên nhánh của nhóm, trưởng nhóm gộp nó, hay trưởng nhóm mở một pull request (**Nhánh đích**).',
           '**Xem xét theo từng bước**, trên **Gộp**, thêm các bước xem xét: một nút **Xem xét** giữa các vai trò và **Gộp**, với bảng liệt kê các bước theo thứ tự (**Thêm một bước**), mỗi bước có người xem xét (**Người xem xét**), **Điều cần xem xét** và **Tác vụ được xem xét**, cùng **Số vòng trước khi sang phiên mới**.',
+          '**Xuất** lưu một mẫu, kể cả mẫu có sẵn, ra tệp: ứng dụng máy tính hỏi bạn lưu ở đâu, trình duyệt thì tải nó xuống.',
+          '**Nhập…** đọc một tệp như thế và hiện toàn bộ mẫu trước khi lưu bất cứ gì: chỉ dẫn của từng vai trò, những gì nó được sửa, cách nó chạy, vai trò nào bắt đầu cùng nhóm, cổng kiểm tra và ai chạy nó, cùng mọi vấn đề. Máy tính và tài khoản trong tệp được bỏ ra và liệt kê. Nhấn **Nhập**: mẫu trở thành một mẫu của bạn và mở ra để sửa. Không có gì bắt đầu cho đến khi bạn bắt đầu một nhóm từ nó.',
         ],
         links: [{ label: 'Mở Mẫu quy trình', path: '/teams/templates' }],
       },

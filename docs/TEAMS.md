@@ -13,8 +13,10 @@ the scheduler's (`orchestration/{router,capacity,metrics}.rs`); the teams
 side calls `router::choose`, `capacity::admit` and `metrics::record_outcome`
 and nothing else of it.
 
-What comes next (managing a running team) is planned in
-[PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
+How teams came to work across folders and computers, manage their work,
+review it and be managed is [PLAN-TEAMS.md](PLAN-TEAMS.md): its progress,
+what changed on the way, and what it leaves for later (*Not in this
+plan*).
 
 Everything marked **verified** was checked against Claude Code 2.1.319 on
 2026-11-06 (the spike, at the end of this document).
@@ -1685,6 +1687,29 @@ instead (above), and its work comes back as a branch.
   any edit made there: you are told at the role's first start. For the
   same project on both computers the other mode is the right one.
 
+## Managing a team
+
+Once a team runs, you manage it from its page and the Teams page, on the
+desktop or a phone, without stopping it:
+
+| You want to | Where | Section |
+|---|---|---|
+| add, change or remove a role; change who approves, the review stages, the gate, the finish step | *Change the team* (the template's editor, on the team) | *Changing a running team* |
+| answer a role the lead asks for | *Needs you* › *Grant or decline* | *A role the lead asks for* |
+| see everything the teams wait for from you | *Needs you*, first on the Teams page and the team's page; the menu's count | *What needs you* |
+| stop the team's work for a while, at safe moments | *Pause the team*, then *Continue* | *Pausing a team* |
+| have a task filed on a schedule | *Routines* › *New routine* | *Routines* |
+| see what happened, and what each goal cost | *Activity and cost* | *Activity and cost* |
+| take a template elsewhere, or bring one in | Templates › *Export*, *Import…* | *Templates* ("A template to and from a file") |
+
+None of these is an approval card: what waits for you is a state of the
+board or the team, read the same on every device and kept across a
+restart. Changing the roster and the settings is `ManageData` (the
+desktop or a paired device, never the local-script token); the rest is
+any authenticated caller's, with the dangerous right wherever the team has
+a role without permission prompts or a gate Mother Claude runs (*Who may
+do what (HTTP)*).
+
 ## Changing a running team
 
 A running team's roles and settings change without stopping it
@@ -2128,6 +2153,16 @@ Every change is audited (`team.*`) and a device's is told to the desktop.
   closed stay on the board, unread, for when this one comes back; a
   result's concerns and evidence do not (that build writes a task's result
   without them).
+* Going back to a Mother Claude from before managing a team (0.17) leaves
+  the team as one it can run, and keeps what it does not know for when
+  this one comes back: a paused team is not paused there (its launcher
+  hands work out and starts roles as before, and a session the pause held
+  goes on once it is resumed or sent a message, as a session paused by
+  hand does), its routines file nothing (a time missed meanwhile is filed
+  within its grace once this one runs again, or recorded as missed), the
+  roles its lead asked for wait unanswered, and a task a routine filed is
+  a plain task. A role added or changed while it runs stays as it was
+  saved.
 * The router and admission control are the scheduler's (docs/ROUTING.md):
   each task's model comes from its routing policy, and each start from its
   admission rules; a task handed to a session is reported to it

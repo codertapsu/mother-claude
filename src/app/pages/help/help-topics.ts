@@ -3525,9 +3525,10 @@ const TOPICS: HelpTopicSource[] = [
     title: 'Teams of sessions',
     icon: 'layers',
     group: 'teams',
-    summary: 'A lead and role sessions working through a task board, across folders and computers.',
+    summary:
+      'A lead and role sessions working through a task board, across folders and computers, and how you manage them.',
     intro:
-      "A team applies a template to a project and the other folders the template names, on this computer or your others: a lead session plans each goal and writes its tasks on the project's board, role sessions do them, each in its folder and its own files, another role reviews the work, and they write to each other in the team's thread. Mother Claude starts, wakes and stops the sessions it runs, as capacity allows. **Teams** has three tabs: your teams, the **Templates** they start from, and **Capacity**.",
+      "A team applies a template to a project and the other folders the template names, on this computer or your others: a lead session plans each goal and writes its tasks on the project's board, role sessions do them, each in its folder and its own files, another role reviews the work, and they write to each other in the team's thread. Mother Claude starts, wakes and stops the sessions it runs, as capacity allows. You change a team while it runs, see what waits for you, pause it, give it tasks on a schedule and see what happened and what it cost. **Teams** has three tabs: your teams, the **Templates** they start from, and **Capacity**.",
     keywords: [
       'team',
       'role',
@@ -3562,6 +3563,15 @@ const TOPICS: HelpTopicSource[] = [
       'pull request',
       'finish',
       'playbook',
+      'needs you',
+      'pause',
+      'routine',
+      'schedule',
+      'activity',
+      'cost',
+      'export',
+      'import',
+      'change a team',
     ],
     sections: [
       {
@@ -3599,6 +3609,17 @@ const TOPICS: HelpTopicSource[] = [
         ],
         points: [
           "A name is one folder's name that Mac and Windows both keep as it is. The folder is never made inside a Claude Code configuration folder or Mother Claude's data folder.",
+        ],
+      },
+      {
+        heading: 'What needs you',
+        intro:
+          "What your running teams wait for from you is one list, **Needs you**: first on the **Teams** tab (every team's, each with its team) and on a team's page (its own, above the roles). The menu's **Teams** item and the phone's **Teams** tab show how many.",
+        points: [
+          'Each line says what it is, how long it has waited and what it is about, with one button: **Plan to approve** (**Read the plan**), **Review** (**Review it**), **Final review** (**Review the change**), **Role asked for** (**Grant or decline**), **Question** (**Answer it**), **Role waits** and **Budget** (**Capacity**), **Role could not start** (**Start it again**) and **Gate** (**Confirm the command**, or **Give the gate to the lead**).',
+          "On a team's page the button answers it there; on the **Teams** tab it opens the team's page at that goal, task or request. Each team's card says how many of them are its own, such as **2 need you**.",
+          'Your phone gets a notification when each one begins.',
+          'The list is worked out from the board and the team each time it is read: it survives a restart and is the same on every device. A stopped team needs nothing.',
         ],
       },
       {
@@ -3647,6 +3668,24 @@ const TOPICS: HelpTopicSource[] = [
           'Pick the **Role** and the **Priority**. When roles share a kind, a choice such as **Any implementer** gives the task to the first of them that is free.',
           'Optional: pick a **Class** and fill in **Files (one per line)** and **Constraints (one per line)**.',
           'Press **Add the task**.',
+        ],
+      },
+      {
+        heading: 'Tasks on a schedule: routines',
+        intro:
+          'A routine puts a task on the board at the times you choose, such as every Monday at 09:00, "Update the dependencies". It uses no model and no tokens until its task is handed out.',
+        steps: [
+          "On the team's page, under **Routines**, press **New routine**.",
+          'Fill in the task as for **New task**: **Title**, **What to do**, **For** (a role, any role of a kind, or **The lead gives it**), **Priority** and the rest.',
+          'Under **When**, choose **Once**, **Every day**, **Every week** (with its days) or **Cron**, as for a scheduled prompt, and check the next times shown.',
+          'Optional: tick **Skip it while the last task it filed is still open**.',
+          'Press **Add the routine**.',
+        ],
+        points: [
+          "Its task is Mother Claude's, waits and is reviewed like any task, and the lead hears of it. A routine never names a goal or the tasks it builds on.",
+          '**Routines** lists each one with what it files and for whom, when next, and how its last run went (**Filed task 12**, **Skipped**, **Missed**, **Not filed**), with **File now**, **Turn off** or **Turn on**, **Change** and **Remove**.',
+          'A stopped or paused team files nothing. A time missed while nothing ran is filed within 15 minutes (a one-time routine within a day); later it is marked **Missed**.',
+          'A team keeps 20 routines at most. When one of its roles runs without permission prompts, adding, changing and filing its routines take the desktop or a device allowed dangerous actions.',
         ],
       },
       {
@@ -3799,6 +3838,59 @@ const TOPICS: HelpTopicSource[] = [
         ],
       },
       {
+        heading: 'Change a running team',
+        intro:
+          'A team that runs can take new roles, lose roles and have its roles and settings changed, without stopping it.',
+        steps: [
+          "On the team's page, press **Change the team**, or the pencil on a role's card.",
+          'The team opens as a template diagram: add a role, change one (its model, effort, permission mode, files, instructions, budget, computer or account) or delete one, and change the team’s settings on **Merge**, **Review** or with nothing selected (who approves, the review stages, the gate, the finish step).',
+          'Press **Save changes**. When the change has Mother Claude run a new gate command, **Run it and save** shows the command first.',
+        ],
+        points: [
+          'A role whose session runs takes the change at its next start, told its whole new instructions. A role moves to another folder, computer or account, or goes, only once its session stopped and nothing of it runs or waits.',
+          'It takes the desktop or a paired device; a role without permission prompts, a role moved to another computer or a gate Mother Claude runs also takes the dangerous right.',
+        ],
+      },
+      {
+        heading: 'A role the lead asks for',
+        intro:
+          'When the team misses a role, the lead can ask for one: what it is for, why, its instructions and the files it may change.',
+        steps: [
+          'Its line under **Needs you** says **Role asked for**; press **Grant or decline**.',
+          'Read the role as the lead asked for it, and **Its instructions**.',
+          'Optional: write **What you tell the lead (optional)**.',
+          'Press **Add the role** to add it to the team, or **Decline**.',
+        ],
+        points: [
+          'The lead hears your answer at once, or at its next start. It may have three requests open at a time.',
+          "A team can let its lead add the roles it asks for itself: **Who grants a role the lead asks for** in the template's settings.",
+          'The lead never asks for a role without permission prompts, on another computer, under another account or with a budget: those stay yours to set, with **Change the team**.',
+        ],
+      },
+      {
+        heading: 'Pause a team',
+        steps: [
+          "On the team's page, press **Pause the team**.",
+          'If roles are working, **Pause the team?** lists each one and what it is doing. Choose **Pause after each step**, or **Pause now** to cut their steps off.',
+          'To go on, press **Continue** on the **Paused by …** banner.',
+        ],
+        points: [
+          'Each session Mother Claude runs pauses at a safe moment, between two steps; the banner says which are still finishing theirs, and **Pause them now** cuts them off. Nothing of the team starts or is handed out meanwhile, and messages to its roles wait.',
+          'A session started elsewhere, or a role on another computer, is told to stop after its step.',
+          '**Continue** resumes the sessions the pause holds, each told what stopped, and what waited reaches them. **Stop the team** ends the pause too.',
+        ],
+      },
+      {
+        heading: 'Activity and cost',
+        intro:
+          "**Activity and cost**, on a team's page under **Routines**, shows what happened in the team and what each goal cost. Press **Show** to open it; each device keeps whether it is open.",
+        points: [
+          "**Cost by goal** lists each goal with its tasks completed out of those that ended and their estimated cost, then the work of no goal; a wide screen adds the tokens and the cost per completed task. A goal's reviews count to it. The dollars are estimates: they never stop anything.",
+          '**What happened** lists, newest first, the board’s changes, the notes roles wrote on their tasks, the thread’s messages and what happened to the team itself: starts and stops, pauses, role changes, refused writes, the gate’s and the routines’ runs. Each says who: you (from the desktop or a device), a role, or Mother Claude.',
+          'Choose **Everything**, **Tasks**, **Goals**, **Messages** or **The team**, and press **Show earlier** for more. A task or a goal is a tap away.',
+        ],
+      },
+      {
         heading: 'Stop, resume or remove a team',
         steps: [
           'Press **Stop the team** and confirm. Every role session stops; their conversations are kept.',
@@ -3817,6 +3909,8 @@ const TOPICS: HelpTopicSource[] = [
           "A worker's **Kind** lets roles share tasks: the first free role of the kind takes each task written for it, and keeps it. With nothing selected, **Who approves a goal’s plan** and **Who gives a goal’s final verdict** say whether the team decides or asks you.",
           "**Merge** also says **Who runs the gate** (with a **Time limit (minutes)** when Mother Claude does) and, under **Once a goal is approved**, whether the work stays on the team's branch, the lead merges it, or the lead opens a pull request (**Target branch**).",
           '**Review in stages**, on **Merge**, adds review stages: a **Review** node between the roles and **Merge**, whose panel lists the stages in order (**Add a stage**), each with who reviews it (**Reviewed by**), **What it looks at** and **Tasks it reviews**, and the **Rounds before a new session**.',
+          '**Export** saves a template, built-in ones too, to a file: the desktop asks where, a browser downloads it.',
+          "**Import…** reads such a file and shows it whole before anything is saved: each role's instructions, what it may change, how it runs, which roles start with the team, the gate and who runs it, and any problem. The computers and accounts in it are left out and listed. Press **Import**: it becomes one of your templates and opens to edit. Nothing starts until you start a team from it.",
         ],
         links: [{ label: 'Open Templates', path: '/teams/templates' }],
       },
