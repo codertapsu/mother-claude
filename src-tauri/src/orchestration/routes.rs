@@ -1,7 +1,7 @@
 //! The Teams page's HTTP routes (`/api/team-templates*`, `/api/teams*`).
 //!
-//! Who may do what: anyone authenticated reads, starts and stops teams and
-//! roles, works the board (creating, assigning, reprioritising and
+//! Who may do what: anyone authenticated reads, starts, pauses and stops
+//! teams and roles, works the board (creating, assigning, reprioritising and
 //! cancelling tasks, setting and closing goals — a phone can follow and
 //! steer a team) and reads and writes in the team's thread; writing
 //! templates, changing a running team's roles and settings
@@ -77,6 +77,8 @@ pub fn router() -> axum::Router<AppState> {
         .route("/teams/{id}", get(get_team).delete(delete_team))
         .route("/teams/{id}/stop", post(stop_team))
         .route("/teams/{id}/resume", post(resume_team))
+        .route("/teams/{id}/pause", post(pause_team))
+        .route("/teams/{id}/unpause", post(unpause_team))
         .route(
             "/teams/{id}/roles",
             post(super::roster::add_role).layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
@@ -1019,6 +1021,7 @@ pub async fn start_team(
         brief_goal: brief_goal.as_ref().map(|c| c.goal.id),
         gate_sha256,
         role_requests: Vec::new(),
+        paused: None,
         extra: BTreeMap::new(),
     };
     let id = team.id.clone();
@@ -1085,11 +1088,83 @@ pub async fn stop_team(
                 r.pending_notices.clear();
             });
         }
+        // A pause ends with it: what it held went with the sessions.
+        super::pause::end_with_stop(&st, &team_id).await;
         super::delegation::publish_team(&st, &team_id).await;
     })
     .await;
     let team = team_of(&state, &id)?;
     Ok(Json(teams::view(&state, &team).await))
+}
+
+/// `POST /api/teams/{id}/pause {now?, confirmed?}`: the team's sessions
+/// here pause at their safe moment (`now`: at once), the others are told
+/// to stop between steps, and nothing of it starts, is handed out, stops as
+/// idle or is written to until it goes on (docs/TEAMS.md "Pausing a
+/// team"). `409 confirm_pause` (with `roles`: what runs in each) until the
+/// person confirms; `409 team_stopped`. Asked again: `now` hurries the
+/// sessions that still wait for their moment.
+pub async fn pause_team(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Body(body): Body<super::pause::PauseBody>,
+) -> ApiResult<Json<teams::TeamView>> {
+    let team = team_of(&state, &id)?;
+    let by = who(&state, &ctx);
+    let was = team.paused.is_some();
+    // Every role, even when the caller goes away meanwhile.
+    let (st, t, b) = (state.clone(), team.clone(), body.clone());
+    super::launcher::to_the_end(async move { super::pause::pause(&st, &t, &by, &b).await })
+        .await
+        .unwrap_or(Ok(()))?;
+    if !was {
+        audit(
+            &state,
+            &ctx,
+            "team.pause",
+            json!({ "team": id, "now": body.now }),
+        );
+        note_device_action(&state, &ctx, &format!("paused the team on {}", team.label));
+    }
+    super::delegation::publish_team(&state, &id).await;
+    let team = team_of(&state, &id)?;
+    Ok(Json(teams::view(&state, &team).await))
+}
+
+/// `POST /api/teams/{id}/unpause`: a paused team goes on — its sessions
+/// resumed and told what stopped, what waited for its roles handed over,
+/// its work handed out again. `409 not_paused`.
+pub async fn unpause_team(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<teams::TeamView>> {
+    let team = team_of(&state, &id)?;
+    let (st, t) = (state.clone(), team.clone());
+    super::launcher::to_the_end(async move { super::pause::go_on(&st, &t).await })
+        .await
+        .unwrap_or(Ok(()))?;
+    audit(&state, &ctx, "team.unpause", json!({ "team": id }));
+    note_device_action(
+        &state,
+        &ctx,
+        &format!("let the team on {} go on", team.label),
+    );
+    super::delegation::publish_team(&state, &id).await;
+    let team = team_of(&state, &id)?;
+    Ok(Json(teams::view(&state, &team).await))
+}
+
+/// A paused team starts no role, and gives none to a session.
+fn not_paused(team: &Team) -> ApiResult<()> {
+    match team.paused {
+        Some(_) => Err(ApiError::conflict(
+            "team_paused",
+            "The team is paused: continue it first.",
+        )),
+        None => Ok(()),
+    }
 }
 
 /// `POST /api/teams/{id}/resume {acceptCommand?}`: a stopped team runs
@@ -1205,6 +1280,7 @@ pub async fn start_role(
     if team.stopped {
         return Err(ApiError::conflict("team_stopped", "Resume the team first."));
     }
+    not_paused(&team)?;
     if let Some(why) = team.role(&role).and_then(|r| team.no_folder(r)) {
         return Err(ApiError::conflict("role_no_folder", why));
     }
@@ -1278,6 +1354,7 @@ pub async fn take_role(
 ) -> ApiResult<Json<teams::TeamView>> {
     let team = team_of(&state, &id)?;
     role_of(&team, &role)?;
+    not_paused(&team)?;
     if let Some(why) = team.role(&role).and_then(|r| team.no_folder(r)) {
         return Err(ApiError::conflict("role_no_folder", why));
     }

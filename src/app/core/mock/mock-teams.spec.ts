@@ -613,6 +613,42 @@ describe('MockTeams', () => {
     expect((await call('/teams/needs')).body.needs).toEqual([]);
   });
 
+  it('pauses a team after what works is confirmed, and lets it go on', async () => {
+    vi.useFakeTimers();
+    try {
+      const team = (await call('/teams/tm_demo00000001')).body as TeamView;
+      const asked = await call(`/teams/${team.id}/pause`, 'POST', {});
+      expect(asked.status).toBe(409);
+      expect(asked.body.error.code).toBe('confirm_pause');
+      const roles = asked.body.error.roles as { role: string; preview: { moment: string } }[];
+      expect(roles.map((r) => [r.role, r.preview.moment])).toEqual([
+        ['frontend', 'afterStep'],
+        ['reviewer', 'now'],
+      ]);
+      const paused = (await call(`/teams/${team.id}/pause`, 'POST', { confirmed: true }))
+        .body as TeamView;
+      expect(paused.paused?.pausing).toEqual(['frontend']);
+      const of = (v: TeamView, id: string) => v.roles.find((r) => r.id === id);
+      expect(of(paused, 'lead')?.paused).toBe('paused');
+      expect(of(paused, 'frontend')?.paused).toBe('pausing');
+      expect(of(paused, 'reviewer')?.paused).toBe('paused');
+      // Nothing waits for room while nothing starts; nothing starts by hand.
+      expect(of(paused, 'backend')?.state).toBe('notStarted');
+      expect((await call(`/teams/${team.id}/roles/backend/start`, 'POST')).status).toBe(409);
+      // Its step done, the frontend pauses too.
+      vi.advanceTimersByTime(4000);
+      const settled = (await call(`/teams/${team.id}`)).body as TeamView;
+      expect(settled.paused?.pausing).toBeUndefined();
+      expect(of(settled, 'frontend')?.paused).toBe('paused');
+      const on = (await call(`/teams/${team.id}/unpause`, 'POST')).body as TeamView;
+      expect(on.paused).toBeUndefined();
+      expect(on.roles.some((r) => r.paused)).toBe(false);
+      expect((await call(`/teams/${team.id}/unpause`, 'POST')).status).toBe(409);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('stops and removes a team', async () => {
     const team = (await call('/teams')).body.teams[0] as TeamView;
     expect((await call(`/teams/${team.id}`, 'DELETE')).status).toBe(409);

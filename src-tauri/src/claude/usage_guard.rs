@@ -2467,7 +2467,7 @@ async fn send_resume(state: &AppState, ps: &PausedSession, text: &str) -> Result
 
 mod manual;
 pub use manual::{
-    hold_again, moment, pause_session, paused_summary, poke, preview, publish_paused,
+    end_quietly, hold_again, moment, pause_session, paused_summary, poke, preview, publish_paused,
     publish_paused_later, resume_session, summary_of, take_out, Facts, Moment, PausePreview,
     PauseRequest, Resumed, StepView, TakenOut, WorkView,
 };

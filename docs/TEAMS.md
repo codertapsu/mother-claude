@@ -1857,6 +1857,64 @@ mode it runs with, the classes of task it usually takes, and its
 instructions, folded — then *What you tell the lead (optional)*, *Decline*
 and *Add the role*. A request answered meanwhile says so.
 
+## Pausing a team
+
+*Pause the team* (`POST /api/teams/{id}/pause`, `orchestration::pause`)
+holds a running team where it is, and *Continue* (`POST …/unpause`) lets
+it go on. While it is paused (`Team.paused`):
+
+* nothing of it starts, is handed out or stops as idle: the launcher's
+  pass skips it (a role that waited for room waits no longer), a role's
+  `task_claim` takes only a task it holds already (`team_paused`),
+  starting a role or giving it to a session is `409 team_paused`, and no
+  gate of its starts (one that runs finishes);
+* what is written to its roles waits: a message in the thread is kept for
+  each role with the reason *the team is paused*, and the board's notices
+  (a task added or changed for it) wait with the role;
+* the board goes on: you and a phone add, change and cancel tasks, approve
+  plans and answer what needs you, and reviews open as the board says.
+
+**Its sessions are paused as one session is paused by hand**
+(`usage_guard::pause_session`; Help › Messages and control): each session
+Mother Claude runs here at its safe moment — between two steps, never
+inside one unless you choose *Pause now* — its background agents and
+workflows finishing their work and the messages queued behind its turn
+held. While a step, an answer it waits for or background work runs in any
+of them, the pause answers `409 confirm_pause` with each such role's
+`{role, title, preview}` until it is `confirmed`: *Pause the team?* lists
+them (the step and how long it has run, the answer it waits for, its
+background work, the messages held), then *Pause after each step* or
+*Pause now*. A team paused already takes `now` for the sessions still
+finishing their step (*Pause them now* on its banner). A session another
+pause holds already (yours by hand, or a plan limit's) is left to that
+one, and the team's going on never ends it; once that pause has ended,
+the team's holds the session. A session that comes up while the team is
+paused (a start under way when it paused) is held too. A role session
+started elsewhere, or one on another computer, can't be paused from here:
+one in a turn is told to finish its step and take nothing new
+(`[Mother Claude · team]`), and told when the team goes on.
+
+**Continue** resumes each session the team's pause still holds — each
+told what stopped and handed what it held, as a session's *Resume* does —,
+tells the sessions it told to stop that the team goes on, and hands each
+role what waited for it, the notices first; the thread's messages follow
+and the launcher starts what the board has for the roles, as it does
+after any wait. A session that ended meanwhile is not continued by the
+pause: its role starts again as any role does, with what waited for it. A
+session you resumed or wrote to yourself meanwhile goes on as you let it.
+**Stopping the team ends its pause**: its sessions stop, and what the
+pause held of them goes as their queue does.
+
+**On the screens**: the team page's head has *Pause the team* while it
+runs and *Continue* while it is paused, beside *Stop the team*; a paused
+team says *paused* beside its name and on its card on the Teams page; a
+banner says who paused it and when, what holds while it is paused, which
+roles still finish their step, and *Pause them now*. Each role's card
+carries how a pause holds its session — *pausing…* (until its safe
+moment), *paused*, or *told to stop* (one Mother Claude can't pause) — and
+a paused team's roles offer no *Start* or *Take role…*. A phone pauses and
+continues a team as the desktop does.
+
 ## Hooks
 
 The plugin's `hooks.json` adds six observe-only events: `TeammateIdle`,
@@ -1882,7 +1940,8 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `GET /api/team-templates`, `POST …/validate` | any authenticated caller |
 | `POST/PUT/DELETE /api/team-templates…`, `…/{id}/duplicate` | `ManageData` (the desktop or a paired device; never the local-script token) |
 | `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; starting or resuming a team with a role without permission prompts needs the dangerous right |
-| `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right |
+| `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right; starting and taking are `409 team_paused` while the team is paused |
+| `…/pause` (`POST {now?, confirmed?}`), `…/unpause` (`POST`) | any authenticated caller, as a session's *Pause* and *Resume*: `409 confirm_pause` (with `roles`) until `confirmed` while work runs in its sessions, `409 team_stopped`; `409 not_paused` (*Pausing a team*) |
 | `…/template` (`GET`) | any authenticated caller: the template as the team runs it |
 | `…/roles` (`POST`), `…/roles/{role}` (`PATCH`, `DELETE`), `…/settings` (`PATCH`) | `ManageData`; the dangerous right for a role without permission prompts, a role given another computer, or a gate Mother Claude is to run anew (`409 confirm_command`); `409 role_busy`, `409 team_changed` (*Changing a running team*) |
 | `…/role-requests` (`GET`), `…/role-requests/{n}` (`POST {allow, reason?}`) | any authenticated caller reads the roles the lead asked for; answering is `ManageData` (`404 request_not_found`, `409 request_decided`, `422 invalid_decision`; a grant is checked as an added role: *A role the lead asks for*) |
@@ -1915,7 +1974,9 @@ Every change is audited (`team.*`) and a device's is told to the desktop.
   computer; for a role on another computer, or in a shared checkout, the
   lead runs it as before.
 * Foreign sessions cannot be started, stopped or resumed by a team; a dead
-  one's role is taken over by an owned session when work arrives.
+  one's role is taken over by an owned session when work arrives. Nor can
+  a team's pause hold one, or a role on another computer: they are told to
+  stop between steps, and what they do meanwhile is theirs.
 * A role on another computer is not reached by `SendMessage`
   (cross-session messages stay on one computer) and does not reach the
   others with it: `team_send` and the board are how they talk — the board

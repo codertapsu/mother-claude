@@ -35,6 +35,46 @@ pub const ROLE_REQUESTS_OPEN_MAX: usize = 3;
 /// Decided role requests a team keeps (the newest).
 const ROLE_REQUESTS_KEPT: usize = 20;
 
+/// A team someone paused (docs/TEAMS.md "Pausing a team"): nothing of it
+/// starts, is handed out, stops as idle or is written to until it goes on.
+/// Its sessions here are each held by a pause by hand
+/// (`claude::usage_guard`), taken at their safe moment; the others were told.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TeamPause {
+    /// When, and who paused it (`desktop`, a device's name).
+    pub at: i64,
+    pub by: String,
+    /// Asked to stop now, cutting off the steps that ran.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub now: bool,
+    /// What the pause did with each role whose session ran then, by role.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub roles: BTreeMap<String, PausedRole>,
+    /// It is going on (`pause::go_on`): no session is held from now on.
+    #[serde(skip)]
+    pub ending: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// A role's session when its team paused.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PausedRole {
+    pub session: String,
+    /// The pause by hand that holds it (Mother Claude runs it here): the
+    /// one the team's going on resumes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pause: Option<String>,
+    /// It was told to stop between steps (a session started elsewhere, or
+    /// one on another computer, in a turn): told again that it goes on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub told: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
 /// A role the lead asked for (`team_propose_role`, docs/TEAMS.md "A role
 /// the lead asks for"): open until the user grants or declines it — or, in
 /// a team that lets its lead add one (`approvals.roles: lead`), decided by
@@ -384,6 +424,11 @@ pub struct Team {
     /// [`ROLE_REQUESTS_KEPT`] decided), oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub role_requests: Vec<RoleRequest>,
+    /// Paused (docs/TEAMS.md "Pausing a team"): it runs, but nothing of it
+    /// starts, is handed out, stops as idle or is written to until it goes
+    /// on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused: Option<TeamPause>,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -868,6 +913,14 @@ impl Teams {
         self.lock().teams.get(id).cloned()
     }
 
+    /// Team `id` is paused (docs/TEAMS.md "Pausing a team"), as it is now.
+    pub fn is_paused(&self, id: &str) -> bool {
+        self.lock()
+            .teams
+            .get(id)
+            .is_some_and(|t| t.paused.is_some())
+    }
+
     /// The team of a project (one per project).
     pub fn for_project(&self, project: &str) -> Option<Team> {
         self.lock()
@@ -1255,6 +1308,25 @@ pub struct RoleView {
     /// The account its sessions run under, when that is not the team's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// How a pause holds its session: `pausing` (until its safe moment),
+    /// `paused` (`stopped`, `held`: what the pause stopped of it, a
+    /// scheduled run it holds), or `told` (its team is paused and it was
+    /// told to stop: Mother Claude can't pause it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<String>,
+}
+
+/// A paused team, for the Teams page.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PauseView {
+    pub since: i64,
+    pub by: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub now: bool,
+    /// The roles whose session still runs until its safe moment.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pausing: Vec<String>,
 }
 
 /// One of a team's folders besides its home folder, for the Teams page.
@@ -1347,6 +1419,9 @@ pub struct TeamView {
     /// needs you"): computed, never stored; nothing while it is stopped.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<super::needs::Need>,
+    /// Paused (docs/TEAMS.md "Pausing a team").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<PauseView>,
 }
 
 /// A team's folders as the Teams page shows them: every slot of its
@@ -1479,6 +1554,29 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             }
         });
         let remote_denials = heard.as_ref().map(|h| h.denials).unwrap_or(0);
+        // How a pause holds its session: here as the guard says, elsewhere
+        // as that computer last said; one the team's pause only told.
+        let paused = match (&slot.remote, slot.session_id.as_deref()) {
+            _ if !alive => None,
+            (Some(_), _) => heard
+                .as_ref()
+                .filter(|h| h.paused)
+                .map(|_| "paused".to_string()),
+            (None, Some(sid)) => crate::claude::usage_guard::paused_summary(state, sid).map(|p| {
+                match p.state.as_str() {
+                    "pausing" => p.state,
+                    _ => "paused".to_string(),
+                }
+            }),
+            (None, None) => None,
+        }
+        .or_else(|| {
+            team.paused
+                .as_ref()
+                .and_then(|p| p.roles.get(&role.id))
+                .filter(|r| r.told && slot.session_id.as_deref() == Some(r.session.as_str()))
+                .map(|_| "told".to_string())
+        });
         roles.push(RoleView {
             id: role.id.clone(),
             title: role.title.clone(),
@@ -1536,6 +1634,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             account: Some(team.account_of(&role.id))
                 .filter(|a| *a != team.account)
                 .map(str::to_string),
+            paused,
         });
     }
     // What it waits for from the user (a stopped team: nothing).
@@ -1552,6 +1651,16 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             crate::claude::registry::now_ms(),
         )
     };
+    let paused = team.paused.as_ref().map(|p| PauseView {
+        since: p.at,
+        by: p.by.clone(),
+        now: p.now,
+        pausing: roles
+            .iter()
+            .filter(|r| r.paused.as_deref() == Some("pausing"))
+            .map(|r| r.id.clone())
+            .collect(),
+    });
     TeamView {
         id: team.id.clone(),
         project: team.project.clone(),
@@ -1572,6 +1681,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         brief_goal: team.brief_goal,
         role_requests: team.open_role_requests().cloned().collect(),
         needs,
+        paused,
     }
 }
 
@@ -1598,6 +1708,7 @@ mod tests {
             brief_goal: None,
             gate_sha256: None,
             role_requests: Vec::new(),
+            paused: None,
             extra: BTreeMap::new(),
         }
     }

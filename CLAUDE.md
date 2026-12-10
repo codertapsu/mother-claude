@@ -154,7 +154,13 @@ three open at most), never a card, and never asked with a mode without
 permission prompts, another computer, an account or a budget. **What
 needs you** (`orchestration::needs`: `TeamView.needs`, `GET
 /api/teams/needs`) is computed from the board's and the team's own states
-at each read, never stored; a stopped team needs nothing.
+at each read, never stored; a stopped team needs nothing. **A paused
+team** (`orchestration::pause`, `Team.paused`) starts, hands out, idles
+out and writes to nothing (thread messages and notices wait, `409
+team_paused`); its owned sessions here are paused by hand at their safe
+moments (`usage_guard::pause_session`, `409 confirm_pause` with each
+role's preview), the others told to stop between steps; going on resumes
+only the pauses it made, and stopping the team ends it.
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

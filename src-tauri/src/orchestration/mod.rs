@@ -17,8 +17,8 @@
 // The teams side (docs/TEAMS.md): workflow templates, the task board,
 // teams and their role sessions, a session of the user's taking a role,
 // the ownership guard, delegation, the team's thread, the gate Mother
-// Claude runs, the playbooks, the MCP tools, the routes and the WebSocket
-// frame.
+// Claude runs, pausing a team, the playbooks, the MCP tools, the routes and
+// the WebSocket frame.
 pub mod board;
 pub mod charter;
 pub mod delegation;
@@ -28,6 +28,7 @@ pub mod guard;
 pub mod launcher;
 pub mod mcp;
 pub mod needs;
+pub mod pause;
 pub mod playbook;
 pub mod projects;
 pub mod requests;

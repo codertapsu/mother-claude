@@ -953,6 +953,37 @@ pub fn hold_again(
     true
 }
 
+/// End pause by hand `pid` without resuming its session or handing it
+/// anything: a team's pause whose session ended meanwhile (the launcher
+/// starts the role again: docs/TEAMS.md "Pausing a team"), or whose team
+/// was stopped. The messages it held, for the caller to carry; `None`: no
+/// such pause holds anything now.
+pub fn end_quietly(state: &AppState, pid: &str) -> Option<Vec<String>> {
+    let now = now_ms();
+    let (session, asked, messages) = state.usage_guard.change(state, |saved| {
+        let p = saved
+            .pauses
+            .iter_mut()
+            .find(|p| p.id == pid && p.active() && p.manual())?;
+        p.ended = Some(Ended::Dismissed);
+        p.ended_at = Some(now);
+        let asked = p.pausing.take().is_some_and(|w| w.next_tool);
+        let mut messages = Vec::new();
+        for e in &mut p.sessions {
+            e.released = true;
+            messages.append(&mut e.messages);
+        }
+        Some((p.session.clone(), asked, messages))
+    })?;
+    if let Some(sid) = session {
+        if asked {
+            crate::server::hooks::cancel_interrupt(state, &sid);
+        }
+        publish_paused_later(state, vec![sid]);
+    }
+    Some(messages)
+}
+
 // ─────────────────────────── what the summary says ──────────────────────────
 
 /// How a pause holds session `id` now (`SessionSummary::paused`): one by

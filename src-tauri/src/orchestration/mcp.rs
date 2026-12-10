@@ -403,6 +403,21 @@ async fn task_get(state: &AppState, m: Member, args: Value) -> Result<ToolOutput
 
 async fn task_claim(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
     let id = task_id(&args)?;
+    // A paused team hands nothing out: what a role holds stays its own.
+    if m.team.paused.is_some() {
+        let holds = state.teams.boards.read(&m.team.project, |b| {
+            b.get(id).is_some_and(|t| {
+                t.status.held() && t.claimed_by.as_deref() == Some(m.session.as_str())
+            })
+        });
+        if !holds {
+            return Err(ToolError::new(
+                "team_paused",
+                "The team is paused: take no new task until Mother Claude tells you the team \
+                 goes on.",
+            ));
+        }
+    }
     let who = actor(&m);
     let roles = m.team.roster();
     let mut change = state

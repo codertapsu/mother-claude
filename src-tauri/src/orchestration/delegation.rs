@@ -57,6 +57,12 @@
 //! approvals, so what waits for it is not sent in vain. A computer whose
 //! Mother Claude carries no team messages yet (`teamMessages`) is not
 //! written to: its role reports on the board.
+//!
+//! **A paused team** ([`super::pause`]) is written to by nobody: its
+//! thread's messages and the goals wait as for a paused session, and a
+//! board notice for one of its roles waits with the role's runtime
+//! ([`keep_notice`]) — handed over when the team goes on
+//! ([`hand_over_notices`]), or with the role's next start.
 
 use serde::Serialize;
 use serde_json::json;
@@ -311,8 +317,22 @@ async fn deliver_live(
 
 /// Mother Claude's notice `text` into a role's session while it takes
 /// messages, as [`deliver`] sends it — and nowhere else: a session that is
-/// not running hears what it needs as it starts. Whether it took it.
+/// not running hears what it needs as it starts. While its team is paused
+/// one that runs hears it when the team goes on. Whether it took it.
 pub async fn tell_live(state: &AppState, team: &Team, role: &str, text: &str) -> bool {
+    if state.teams.is_paused(&team.id) {
+        if !super::teams::liveness(state, &team.slot(role)).await.0 {
+            return false;
+        }
+        keep_notice(state, &team.id, role, text);
+        return true;
+    }
+    tell_now(state, team, role, text).await
+}
+
+/// [`tell_live`] whatever the team's state: what its pause and its going
+/// on tell the sessions Mother Claude can't pause ([`super::pause`]).
+pub(crate) async fn tell_now(state: &AppState, team: &Team, role: &str, text: &str) -> bool {
     deliver_live(state, team, role, text, Carry::Notice)
         .await
         .unwrap_or(false)
@@ -321,24 +341,56 @@ pub async fn tell_live(state: &AppState, team: &Team, role: &str, text: &str) ->
 /// Send `text` into the session of a role: an owned one through the
 /// owned-session message path (queued while a turn runs), a foreign one
 /// through the hooks relay. A lead that is not running keeps it for its
-/// next start. Whether it went somewhere.
+/// next start; while the team is paused, every role keeps it for when the
+/// team goes on (or its next start). Whether it went somewhere.
 pub async fn deliver(state: &AppState, team: &Team, role: &str, text: &str) -> bool {
+    if state.teams.is_paused(&team.id) {
+        keep_notice(state, &team.id, role, text);
+        return true;
+    }
     if let Some(took) = deliver_live(state, team, role, text, Carry::Notice).await {
         return took;
     }
     let lead = team.role(role).is_some_and(|r| r.lead);
     if lead && !team.stopped {
-        state.teams.with_runtime(&team.id, role, |r| {
-            r.pending_notices.push(text.to_string());
-            if r.pending_notices.len() > PENDING_NOTICES_MAX {
-                let excess = r.pending_notices.len() - PENDING_NOTICES_MAX;
-                r.pending_notices.drain(..excess);
-            }
-        });
+        keep_notice(state, &team.id, role, text);
         state.teams.nudge();
         return true;
     }
     false
+}
+
+/// Keep Mother Claude's notice `text` for a role (the last
+/// [`PENDING_NOTICES_MAX`]): it goes with the role's next start
+/// (`launcher::opening`), or when its paused team goes on.
+pub(crate) fn keep_notice(state: &AppState, team_id: &str, role: &str, text: &str) {
+    state.teams.with_runtime(team_id, role, |r| {
+        r.pending_notices.push(text.to_string());
+        if r.pending_notices.len() > PENDING_NOTICES_MAX {
+            let excess = r.pending_notices.len() - PENDING_NOTICES_MAX;
+            r.pending_notices.drain(..excess);
+        }
+    });
+}
+
+/// A paused team went on: the notices that waited for its roles go to the
+/// sessions that run, in one message each; the others keep theirs for
+/// their next start.
+pub(crate) async fn hand_over_notices(state: &AppState, team: &Team) {
+    for role in &team.template.roles {
+        let notices = state.teams.runtime(&team.id, &role.id).pending_notices;
+        if notices.is_empty() || !super::teams::liveness(state, &team.slot(&role.id)).await.0 {
+            continue;
+        }
+        let text = notices.join("\n\n");
+        if deliver_live(state, team, &role.id, &text, Carry::Whole).await == Some(true) {
+            state.teams.with_runtime(&team.id, &role.id, |r| {
+                // Only what went: a notice kept meanwhile stays.
+                let n = notices.len().min(r.pending_notices.len());
+                r.pending_notices.drain(..n);
+            });
+        }
+    }
 }
 
 /// What the lead (and the session that holds the task) is told about a
@@ -1598,6 +1650,8 @@ enum NotNow {
     /// right now.
     Starting,
     Paused,
+    /// Its team is paused ([`super::pause`]).
+    TeamPaused,
     /// The computer it runs on did not answer the last time.
     Unreachable,
     NotTaken,
@@ -1839,6 +1893,11 @@ async fn reach(
     text: &str,
     carry: Carry<'_>,
 ) -> Result<(), NotNow> {
+    // Nothing reaches a role of a paused team: it waits for the team to go
+    // on.
+    if state.teams.is_paused(&team.id) {
+        return Err(NotNow::TeamPaused);
+    }
     // Nothing reaches a role while its session starts: one whose Claude
     // Code ends before it takes its first message would read nothing written
     // to it meanwhile. Its first message, or the loop once it runs, takes
@@ -2028,6 +2087,7 @@ pub async fn message(
                     }
                     NotNow::Starting => "its session is starting: it reads this as soon as it runs",
                     NotNow::Paused => "its session is paused: it reads this when it goes on",
+                    NotNow::TeamPaused => "the team is paused: it reads this when the team goes on",
                     NotNow::Unreachable => {
                         "the computer it runs on can't be reached right now: Mother Claude \
                          hands it over when it is back"
@@ -2189,6 +2249,7 @@ mod tests {
             brief_goal: None,
             gate_sha256: None,
             role_requests: Vec::new(),
+            paused: None,
             extra: BTreeMap::new(),
         }
     }

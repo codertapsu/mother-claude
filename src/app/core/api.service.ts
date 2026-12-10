@@ -134,6 +134,7 @@ import type {
   TeamGoal,
   TeamMessageBody,
   TeamNeedOf,
+  TeamPauseBody,
   TeamTask,
   TeamTemplate,
   TeamView,
@@ -1600,6 +1601,20 @@ export class ApiService {
    * SHA-256 of the command the person confirmed (`409 confirm_command`). */
   resumeTeam(id: string, acceptCommand?: string): Promise<TeamView> {
     return this.post<TeamView>(`/teams/${enc(id)}/resume`, acceptCommand ? { acceptCommand } : {});
+  }
+
+  /** Pause a running team: each of its sessions at its safe moment (`now`:
+   * at once). `409 confirm_pause` (with `roles`) until `confirmed` while
+   * work runs in them; `409 team_stopped`. Paused already, `now` stops the
+   * sessions that still finish their step. */
+  pauseTeam(id: string, body: TeamPauseBody): Promise<TeamView> {
+    return this.post<TeamView>(`/teams/${enc(id)}/pause`, body);
+  }
+
+  /** A paused team goes on: its sessions resumed, told what stopped, and
+   * what waited for its roles handed over. `409 not_paused`. */
+  unpauseTeam(id: string): Promise<TeamView> {
+    return this.post<TeamView>(`/teams/${enc(id)}/unpause`, {});
   }
 
   async removeTeam(id: string): Promise<void> {

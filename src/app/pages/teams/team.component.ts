@@ -31,10 +31,12 @@ import {
 } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
 import { PageHeadComponent, PageState } from '../../shared/page-head.component';
+import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component';
 import { RoleRequestSheetComponent } from './role-request-sheet.component';
 import { TeamBoardComponent } from './team-board.component';
 import { TeamNeedsComponent } from './team-needs.component';
+import { RoleToPause, TeamPauseSheetComponent, rolesToPause } from './team-pause-sheet.component';
 import { RoleTaken, TeamRosterComponent } from './team-roster.component';
 import { TeamThreadComponent } from './team-thread.component';
 import { TemplateSheetComponent } from './template-sheet.component';
@@ -56,13 +58,14 @@ function wantedOf(q: ParamMap): Wanted | null {
   return (w.goal ?? w.task ?? w.request) ? w : null;
 }
 
-/** One team: its head (stop, resume, remove), its brief, what it needs from
- * you (`TeamNeedsComponent`, first), its roster (`TeamRosterComponent`), its
- * thread (`TeamThreadComponent`) and its board (`TeamBoardComponent`). It
- * loads the team, its tasks, its goals and its thread, keeps them current
- * from the live frames, and does what the roster and the needs ask. A
- * phone follows it, writes to the roles, adds goals and tasks, approves a
- * plan, answers a question or a role request, reprioritises and cancels. */
+/** One team: its head (pause, continue, stop, resume, remove), its brief,
+ * what it needs from you (`TeamNeedsComponent`, first), its roster
+ * (`TeamRosterComponent`), its thread (`TeamThreadComponent`) and its board
+ * (`TeamBoardComponent`). It loads the team, its tasks, its goals and its
+ * thread, keeps them current from the live frames, and does what the
+ * roster and the needs ask. A phone follows it, pauses it, writes to the
+ * roles, adds goals and tasks, approves a plan, answers a question or a
+ * role request, reprioritises and cancels. */
 @Component({
   selector: 'mc-team',
   imports: [
@@ -76,7 +79,9 @@ function wantedOf(q: ParamMap): Wanted | null {
     TeamRosterComponent,
     TeamThreadComponent,
     TeamBoardComponent,
+    TeamPauseSheetComponent,
     TemplateSheetComponent,
+    TimeAgoComponent,
   ],
   template: `
     <div class="page">
@@ -99,6 +104,31 @@ function wantedOf(q: ParamMap): Wanted | null {
               {{ 'Remove' | t }}
             </button>
           } @else {
+            @if (t.paused) {
+              <button
+                class="btn primary"
+                type="button"
+                name="go-on"
+                [disabled]="busy()"
+                [title]="'Its sessions go on, told what stopped, and what waited reaches them' | t"
+                (click)="goOn()"
+              >
+                <mc-icon name="play" [size]="14" /> {{ 'Continue' | t }}
+              </button>
+            } @else {
+              <button
+                class="btn"
+                type="button"
+                name="pause"
+                [disabled]="busy()"
+                [title]="
+                  'Each session pauses at a safe moment; nothing new starts until it goes on' | t
+                "
+                (click)="pause()"
+              >
+                <mc-icon name="pause" [size]="14" /> {{ 'Pause the team' | t }}
+              </button>
+            }
             <button class="btn" type="button" [disabled]="busy()" (click)="stop()">
               <mc-icon name="stop" [size]="14" /> {{ 'Stop the team' | t }}
             </button>
@@ -113,6 +143,36 @@ function wantedOf(q: ParamMap): Wanted | null {
             <mc-icon name="edit" [size]="14" /> {{ 'Change the team' | t }}
           </button>
         </mc-page-head>
+        @if (t.paused && !t.stopped) {
+          <div class="notice warn paused" role="status">
+            <div class="pl">
+              <span
+                >{{ 'Paused by {by}' | t: { by: t.paused.by } }} · <mc-time [ms]="t.paused.since"
+              /></span>
+              <span class="small">{{
+                'Nothing of it starts or is handed out, and what is written to its roles waits until it goes on.'
+                  | t
+              }}</span>
+              @if (pausing(); as names) {
+                <span class="small">{{
+                  'Still finishing their step: {roles}.' | t: { roles: names }
+                }}</span>
+              }
+            </div>
+            @if (pausing()) {
+              <button
+                class="btn small"
+                type="button"
+                name="pause-now"
+                [disabled]="busy()"
+                [title]="'Stop their steps now: Claude is told to check whether they finished' | t"
+                (click)="pauseNow()"
+              >
+                {{ 'Pause them now' | t }}
+              </button>
+            }
+          </div>
+        }
         @if (t.brief) {
           <details class="brief">
             <summary class="muted small">{{ "The lead's brief" | t }}</summary>
@@ -190,6 +250,12 @@ function wantedOf(q: ParamMap): Wanted | null {
           (answered)="requestAnswered($event)"
           (closed)="requestId.set(null)"
         />
+        <mc-team-pause-sheet
+          [roles]="pauseAsk()"
+          [busy]="busy()"
+          (confirmed)="confirmPause($event)"
+          (closed)="pauseAsk.set(null)"
+        />
       } @else if (loading()) {
         <p class="muted">{{ 'Loading…' | t }}</p>
       } @else {
@@ -211,6 +277,19 @@ function wantedOf(q: ParamMap): Wanted | null {
       }
       .confirm {
         margin-bottom: 0.75rem;
+      }
+      .paused {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.55rem;
+        margin-bottom: 0.75rem;
+      }
+      .pl {
+        flex: 1 1 auto;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 0.15rem;
       }
     `,
   ],
@@ -234,10 +313,21 @@ export class TeamComponent {
   protected readonly threadError = signal('');
   protected readonly loading = signal(true);
   protected readonly busy = signal(false);
-  /** A stopped team says so beside its name. */
-  protected readonly stoppedState = computed<PageState | null>(() =>
-    this.team()?.stopped ? { tone: 'warn', text: tr('stopped') } : null,
-  );
+  /** A stopped or paused team says so beside its name. */
+  protected readonly stoppedState = computed<PageState | null>(() => {
+    const t = this.team();
+    if (t?.stopped) return { tone: 'warn', text: tr('stopped') };
+    return t?.paused ? { tone: 'warn', text: tr('paused') } : null;
+  });
+  /** What works in its sessions, asked about before it pauses (`409
+   * confirm_pause`); null: nothing to confirm. */
+  protected readonly pauseAsk = signal<RoleToPause[] | null>(null);
+  /** The roles of a paused team still finishing their step, by title. */
+  protected readonly pausing = computed(() => {
+    const t = this.team();
+    const ids = t?.paused?.pausing ?? [];
+    return ids.map((id) => t?.roles.find((r) => r.id === id)?.title ?? id).join(', ');
+  });
   protected readonly error = signal('');
   /** The gate command a resume must confirm first (`409 confirm_command`). */
   protected readonly command = signal<CommandToConfirm | null>(null);
@@ -361,6 +451,39 @@ export class TeamComponent {
         return undefined;
       }
     });
+  }
+
+  /** Pause the team; what works in its sessions is shown first. */
+  protected pause(): void {
+    void this.act(async () => {
+      try {
+        return await this.api.pauseTeam(this.id, {});
+      } catch (e) {
+        const ask = rolesToPause(e);
+        if (!ask) throw e;
+        this.pauseAsk.set(ask);
+        return undefined;
+      }
+    });
+  }
+
+  /** The person saw what works: pause once each step is done, or `now`. */
+  protected confirmPause(now: boolean): void {
+    void this.act(async () => {
+      const view = await this.api.pauseTeam(this.id, { now, confirmed: true });
+      this.pauseAsk.set(null);
+      return view;
+    });
+  }
+
+  /** Paused, still finishing steps: stop them now. */
+  protected pauseNow(): void {
+    void this.act(() => this.api.pauseTeam(this.id, { now: true, confirmed: true }));
+  }
+
+  /** The paused team goes on. */
+  protected goOn(): void {
+    void this.act(() => this.api.unpauseTeam(this.id));
   }
 
   protected remove(): void {

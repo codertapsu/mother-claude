@@ -988,6 +988,8 @@ export class MockTeams {
       }
       return json(this.update(team, (t) => (t.stopped = false)));
     }
+    if (rest === 'pause' && method === 'POST') return this.pauseTeam(team, b);
+    if (rest === 'unpause' && method === 'POST') return this.unpauseTeam(team);
     const rm = /^roles\/([^/]+)\/(start|stop|take)$/.exec(rest);
     if (rm) return this.roleAction(team, decodeURIComponent(rm[1]), rm[2], method, b);
     if (rest === 'template' && method === 'GET') return json(this.templateOf(team));
@@ -1562,6 +1564,99 @@ export class MockTeams {
     return res;
   }
 
+  /** `POST /teams/{id}/pause` (`pause::pause`): what works is shown first
+   * (`409 confirm_pause`); confirmed, the roles that work finish their step
+   * a few seconds later (at once with `now`), the others pause at once, a
+   * session started elsewhere is told to stop. */
+  private pauseTeam(team: TeamView, b: Body): Response {
+    if (team.stopped) {
+      return fail(409, 'team_stopped', 'The team is stopped: nothing of it runs to pause.');
+    }
+    const now = b['now'] === true;
+    if (team.paused) {
+      return json(now && team.paused.pausing?.length ? this.settlePause(team.id, true) : team);
+    }
+    const ours = (r: RoleView) => !!r.sessionId && !r.foreign && !r.machine;
+    const working = team.roles.filter((r) => r.state === 'running' && ours(r));
+    if (working.length && b['confirmed'] !== true) {
+      return failWith(
+        409,
+        'confirm_pause',
+        "Work runs in the team's sessions: confirm to pause it.",
+        {
+          roles: working.map((r, i) => ({
+            role: r.id,
+            title: r.title,
+            preview: demoPreview(r, i),
+          })),
+        },
+      );
+    }
+    const at = Date.now();
+    // A role in a step finishes it; one that waits for an answer stops now.
+    const steps = new Set(working.filter((_, i) => i % 2 === 0).map((r) => r.id));
+    const paused = this.update(team, (t) => {
+      const pausing: string[] = [];
+      for (const r of t.roles) {
+        if (r.state === 'waiting') {
+          // Nothing starts: nothing waits for room either.
+          Object.assign(r, {
+            state: r.sessionId ? 'stopped' : 'notStarted',
+            waitReasons: undefined,
+            waitingSince: undefined,
+          });
+        } else if (r.state === 'running' && steps.has(r.id) && !now) {
+          r.paused = 'pausing';
+          pausing.push(r.id);
+        } else if (r.state === 'running' || r.state === 'idle') {
+          r.paused = ours(r) ? 'paused' : r.state === 'running' ? 'told' : undefined;
+          if (ours(r)) r.state = 'idle';
+        }
+      }
+      t.paused = {
+        since: at,
+        by: this.host.desktop ? 'Desktop' : 'Phone',
+        ...(now ? { now } : {}),
+        ...(pausing.length ? { pausing } : {}),
+      };
+    });
+    if (paused.paused?.pausing?.length) {
+      setTimeout(() => this.settlePause(team.id, false), 4000);
+    }
+    return json(paused);
+  }
+
+  /** The roles that finished their step are paused (`now`: cut off). */
+  private settlePause(id: string, now: boolean): TeamView {
+    const team = this.teams.get(id);
+    if (!team?.paused?.pausing?.length) return team as TeamView;
+    return this.update(team, (t) => {
+      for (const r of t.roles) {
+        if (r.paused === 'pausing') Object.assign(r, { paused: 'paused', state: 'idle' });
+      }
+      if (t.paused) {
+        delete t.paused.pausing;
+        if (now) t.paused.now = true;
+      }
+    });
+  }
+
+  /** `POST /teams/{id}/unpause` (`pause::go_on`). */
+  private unpauseTeam(team: TeamView): Response {
+    if (!team.paused) return fail(409, 'not_paused', "The team isn't paused.");
+    return json(
+      this.update(team, (t) => {
+        delete t.paused;
+        for (const r of t.roles) {
+          if (r.paused) {
+            if (r.paused === 'pausing') r.state = 'running';
+            delete r.paused;
+          }
+        }
+      }),
+    );
+  }
+
   private roleAction(
     team: TeamView,
     id: string,
@@ -1573,6 +1668,9 @@ export class MockTeams {
     if (!r) return fail(404, 'role_not_found', `No role "${id}" in this team.`);
     if (team.stopped && action !== 'stop') {
       return fail(409, 'team_stopped', 'Resume the team first.');
+    }
+    if (team.paused && action !== 'stop') {
+      return fail(409, 'team_paused', 'The team is paused: continue it first.');
     }
     if (action === 'start' && method === 'POST') {
       if (r.state === 'running' || r.state === 'idle') {
@@ -3562,6 +3660,36 @@ function json(body: unknown, status = 200): Response {
 
 function fail(status: number, code: string, message: string): Response {
   return json({ error: { code, message } }, status);
+}
+
+/** What `409 confirm_pause` shows of a role session that works: the first
+ * one runs a step (and a background agent), the next waits for an answer. */
+function demoPreview(r: RoleView, i: number): Record<string, unknown> {
+  const base = {
+    session: r.sessionId,
+    name: r.sessionName,
+    can: true,
+    channel: 'owned',
+    working: true,
+    agents: [] as unknown[],
+    workflows: [] as unknown[],
+    shells: [] as unknown[],
+    canStopBackground: true,
+    scheduled: 0,
+    queued: 0,
+    confirm: true,
+  };
+  if (i % 2 === 0) {
+    return {
+      ...base,
+      waiting: false,
+      step: { tool: 'Bash', detail: 'npm test -- sign-in', since: Date.now() - 95_000, more: 0 },
+      moment: 'afterStep',
+      agents: [{ label: 'Check the password rules', since: Date.now() - 4 * 60_000 }],
+      queued: 1,
+    };
+  }
+  return { ...base, waiting: true, moment: 'now' };
 }
 
 /** A refusal whose error object carries more (`confirm_command`'s command

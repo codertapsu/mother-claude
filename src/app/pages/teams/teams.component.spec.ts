@@ -209,9 +209,13 @@ describe('TeamsComponent', () => {
     await rt.start();
     backend.last.open();
     backend.last.frame({ t: 'hello', v: 2, me: me(), serverTime: Date.now() });
+    backend.last.frame({ t: 'teams', team: team({ paused: { since: Date.now(), by: 'Phone' } }) });
+    fixture.detectChanges();
+    expect(el.querySelector('a.team .badge.warn')?.textContent).toContain('paused');
     backend.last.frame({ t: 'teams', team: team({ stopped: true }) });
     fixture.detectChanges();
     expect(el.querySelector('a.team')?.textContent).toContain('stopped');
+    expect(el.querySelector('a.team')?.textContent).not.toContain('paused');
     backend.last.frame({ t: 'teams', removed: 'tm_0123456789ab' });
     fixture.detectChanges();
     expect(el.querySelector('a.team')).toBeNull();

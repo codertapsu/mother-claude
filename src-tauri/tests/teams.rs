@@ -8887,3 +8887,275 @@ async fn a_teams_view_goes_out_again_once_after_its_board_changes() {
         .iter()
         .all(|v| v["id"] != team_id.as_str()));
 }
+
+/// Pausing a team (docs/TEAMS.md "Pausing a team"): what runs in its
+/// sessions is shown first and pausing asks to be confirmed; each session
+/// pauses at its safe moment (the step it runs ends untouched); meanwhile
+/// nothing of the team starts, is handed out or is written to, and no role
+/// is started or taken by hand; *Continue* resumes each session, told what
+/// stopped, hands over what waited and hands out the work again. A stopped
+/// team's pause ends with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_paused_team_holds_its_sessions_until_it_goes_on() {
+    use mother_claude_lib::claude::{owned, usage_guard};
+
+    let f = boot().await;
+    let desk = f.desktop();
+    let phone = f.phone();
+    let (s, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": f.project(),
+                "template": "research",
+                "approvals": { "plan": "lead" }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    let (t1, re) = task_for(&f, &team_id, &lead, "researcher", "Read the tickets").await;
+    let task_url = |n: u64| format!("/teams/{team_id}/tasks/{n}");
+    // Its task cancelled, the researcher holds nothing; then it works on a
+    // step of its own.
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &task_url(t1),
+            &desk,
+            Some(json!({ "status": "cancelled" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let idle = |id: &str| f.st.control.is_idle(id) == Some(true);
+    wait_for("both between turns", || idle(&re) && idle(&lead)).await;
+    owned::send(&f.st, &re, "step", &[]).await.unwrap();
+    wait_for("the step to run", || {
+        owned::live_state(&f.st, &re).is_some_and(|l| !l.running_tools.is_empty())
+    })
+    .await;
+    mother_claude_lib::server::monitor::refresh_once(&f.st).await;
+    let role = |v: &Value, id: &str| {
+        v["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+
+    // ── what runs is shown first: nothing pauses until it is confirmed ──
+    let pause = format!("/teams/{team_id}/pause");
+    let (s, e) = f.call("POST", &pause, &phone, Some(json!({}))).await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("confirm_pause")),
+        "{e}"
+    );
+    let asks = e["error"]["roles"].as_array().unwrap();
+    assert_eq!(asks.len(), 1, "only the researcher works: {e}");
+    assert_eq!(asks[0]["role"], "researcher", "{e}");
+    assert_eq!(asks[0]["preview"]["step"]["tool"], "Bash", "{e}");
+    assert!(f.st.teams.get(&team_id).unwrap().paused.is_none());
+    assert!(usage_guard::paused_summary(&f.st, &re).is_none());
+
+    // ── confirmed: the lead pauses at once, the researcher after its step ──
+    let (s, view) = f
+        .call("POST", &pause, &phone, Some(json!({ "confirmed": true })))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    assert_eq!(view["paused"]["by"], "Phone", "{view}");
+    assert_eq!(view["paused"]["pausing"], json!(["researcher"]), "{view}");
+    assert_eq!(role(&view, "researcher")["paused"], "pausing", "{view}");
+    assert_eq!(role(&view, "lead")["paused"], "paused", "{view}");
+    wait_for("the step's result", || {
+        owned::live_state(&f.st, &re).is_some_and(|l| l.running_tools.is_empty())
+    })
+    .await;
+    for _ in 0..100 {
+        usage_guard::tick(&f.st).await;
+        if usage_guard::paused_summary(&f.st, &re).is_some_and(|p| p.state == "stopped") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    wait_for("the researcher's turn to stop", || idle(&re)).await;
+    assert_eq!(
+        f.logged("step_cut"),
+        vec![json!(false)],
+        "the step ran to its end"
+    );
+    let held = usage_guard::paused_summary(&f.st, &re).unwrap();
+    assert_eq!(
+        (held.kind.as_str(), held.state.as_str()),
+        ("manual", "stopped")
+    );
+    assert_eq!(held.by.as_deref(), Some("Phone"));
+    // Asked again: as it is.
+    let (s, again) = f
+        .call("POST", &pause, &desk, Some(json!({ "confirmed": true })))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{again}");
+    assert_eq!(again["paused"]["by"], "Phone", "{again}");
+    assert!(again["paused"].get("pausing").is_none(), "{again}");
+
+    // ── meanwhile nothing starts, is handed out or is written to ──
+    let lead_heard = f.messages(&lead).len();
+    let re_heard = f.messages(&re).len();
+    let (s, created) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/tasks"),
+            &phone,
+            Some(json!({ "title": "Sort the tickets", "goal": "By topic.", "role": "researcher" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{created}");
+    let t2 = created["id"].as_u64().unwrap();
+    let (s, created) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/tasks"),
+            &phone,
+            Some(
+                json!({ "title": "Draft the report", "goal": "One page.", "role": "synthesiser" }),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{created}");
+    let (s, sent) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/messages"),
+            &phone,
+            Some(json!({ "to": "lead", "text": "Keep the report short." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{sent}");
+    assert_eq!(sent["delivered"], json!([]), "{sent}");
+    assert!(
+        sent["waiting"][0]["why"]
+            .as_str()
+            .unwrap()
+            .contains("the team is paused"),
+        "{sent}"
+    );
+    for _ in 0..3 {
+        launcher::tick(&f.st).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        f.role_session(&team_id, "synthesiser").is_none(),
+        "nothing starts"
+    );
+    let (_, t) = f.call("GET", &task_url(t2), &desk, None).await;
+    assert_eq!(t["status"], "todo", "nothing is handed out: {t}");
+    let refused = f.tool(Some(&re), "task_claim", json!({ "id": t2 })).await;
+    assert!(
+        error_of(&refused).contains("The team is paused"),
+        "nor taken: {:?}",
+        refused.content
+    );
+    assert_eq!(
+        f.messages(&lead).len(),
+        lead_heard,
+        "the lead hears nothing"
+    );
+    assert_eq!(f.messages(&re).len(), re_heard, "nor the researcher");
+    assert!(f.st.control.controls(&lead) && f.st.control.controls(&re));
+    for (path, body) in [
+        (format!("/teams/{team_id}/roles/synthesiser/start"), None),
+        (
+            format!("/teams/{team_id}/roles/synthesiser/take"),
+            Some(json!({ "sessionId": uuid::Uuid::new_v4().to_string() })),
+        ),
+    ] {
+        let (s, e) = f.call("POST", &path, &desk, body).await;
+        assert_eq!(
+            (s, e["error"]["code"].clone()),
+            (StatusCode::CONFLICT, json!("team_paused")),
+            "{path}: {e}"
+        );
+    }
+
+    // ── it goes on: each session resumed, what waited handed over ──
+    let unpause = format!("/teams/{team_id}/unpause");
+    let (s, view) = f.call("POST", &unpause, &phone, None).await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    assert!(view.get("paused").is_none(), "{view}");
+    assert!(usage_guard::paused_summary(&f.st, &re).is_none());
+    assert!(usage_guard::paused_summary(&f.st, &lead).is_none());
+    wait_for("the researcher told what stopped", || {
+        f.messages(&re).iter().any(|m| {
+            m.starts_with("The user paused this session in Mother Claude and resumes it now.")
+                && m.contains("- the turn it was working on")
+        })
+    })
+    .await;
+    wait_for("the lead hears of the task added meanwhile", || {
+        f.messages(&lead)
+            .iter()
+            .skip(lead_heard)
+            .any(|m| m.contains("The user added task") && m.contains("Sort the tickets"))
+    })
+    .await;
+    wait_for("both between turns", || idle(&re) && idle(&lead)).await;
+    launcher::tick(&f.st).await;
+    wait_for("the lead reads the message that waited", || {
+        f.messages(&lead)
+            .iter()
+            .any(|m| m.contains("Keep the report short."))
+    })
+    .await;
+    wait_for("the researcher's next task", || {
+        f.messages(&re)
+            .iter()
+            .any(|m| m.contains("Sort the tickets"))
+    })
+    .await;
+    let (_, t) = f.call("GET", &task_url(t2), &desk, None).await;
+    assert_eq!(t["claimedBy"], re.as_str(), "{t}");
+    assert!(
+        f.role_session(&team_id, "synthesiser").is_some(),
+        "what waited starts"
+    );
+    let (s, e) = f.call("POST", &unpause, &desk, None).await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("not_paused")),
+        "{e}"
+    );
+    let audit = f.st.devices.audit.recent(500);
+    for action in ["team.pause", "team.unpause"] {
+        assert!(audit.iter().any(|e| e.action == action), "{action}");
+    }
+
+    // ── stopped while paused: the pause ends with it ──
+    wait_for("both between turns", || idle(&re) && idle(&lead)).await;
+    mother_claude_lib::server::monitor::refresh_once(&f.st).await;
+    let (s, view) = f
+        .call("POST", &pause, &desk, Some(json!({ "confirmed": true })))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    assert!(usage_guard::paused_summary(&f.st, &lead).is_some());
+    let (s, view) = f
+        .call("POST", &format!("/teams/{team_id}/stop"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    assert!(view.get("paused").is_none(), "{view}");
+    assert!(
+        usage_guard::view(&f.st).pauses.iter().all(|p| !p.active()),
+        "no pause holds its sessions"
+    );
+    let (s, e) = f.call("POST", &pause, &desk, Some(json!({}))).await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("team_stopped")),
+        "{e}"
+    );
+}

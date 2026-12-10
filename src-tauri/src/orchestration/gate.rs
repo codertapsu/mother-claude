@@ -221,9 +221,11 @@ pub async fn pump(state: &AppState) {
             .unwrap_or_default();
         super::delegation::on_changes(state, &team.id, cut).await;
     }
+    // A paused team's wait for it to go on (one that runs finishes, as a
+    // step does).
     let next = teams
         .iter()
-        .filter(|t| !t.stopped)
+        .filter(|t| !t.stopped && t.paused.is_none())
         .flat_map(|t| {
             state
                 .teams

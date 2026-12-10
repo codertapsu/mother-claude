@@ -1586,8 +1586,8 @@ fn opening_body(
     resumed: bool,
     goals: Option<String>,
 ) -> String {
+    let notices = state.teams.runtime(&team.id, &role.id).pending_notices;
     if role.lead {
-        let notices = state.teams.runtime(&team.id, &role.id).pending_notices;
         return lead_opening(goals, &notices).unwrap_or_default();
     }
     // The task as the board has it now, when this session holds it: `task`
@@ -1600,16 +1600,21 @@ fn opening_body(
                 .map(|x| packet(x, b))
         })
     });
-    let Some(current) = current else {
-        return String::new();
-    };
-    if resumed && task.is_some_and(|t| t.status.held()) {
+    // What waited for it (its team was paused) comes first.
+    let body = match current {
         // Its conversation goes on with the task it held. One handed to it
         // now is new to it, resumed or not.
-        format!("[Mother Claude · resumed] You were working on this.\n\n{current}")
-    } else {
-        current
-    }
+        Some(c) if resumed && task.is_some_and(|t| t.status.held()) => {
+            format!("[Mother Claude · resumed] You were working on this.\n\n{c}")
+        }
+        Some(c) => c,
+        None => String::new(),
+    };
+    notices
+        .into_iter()
+        .chain(Some(body).filter(|b| !b.is_empty()))
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// The tasks a session that did not start held go back to the board.
@@ -1946,8 +1951,14 @@ struct Want {
 }
 
 async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<RunningWorker>) {
+    // Paused (docs/TEAMS.md "Pausing a team"): nothing of it starts, is
+    // handed out, stops as idle or is written to; what the board itself
+    // does (a review, a final review opened) goes on.
+    let paused = team.paused.as_ref();
     // What waits in the thread for a session that takes messages now.
-    super::delegation::flush_waiting(state, team).await;
+    if paused.is_none() {
+        super::delegation::flush_waiting(state, team).await;
+    }
     let mut tasks: Vec<Task> = state.teams.boards.read(&team.project, |b| b.tasks.clone());
     // A task in review at a stage a role or a kind gives gets its review
     // task here, so one lost to a restart or a cancel comes back.
@@ -2109,6 +2120,16 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
                     continue;
                 }
             }
+            if paused.is_some() {
+                // Nothing starts: nothing waits for room either.
+                if rt.waiting.is_some() {
+                    state
+                        .teams
+                        .with_runtime(&team.id, &role.id, |r| r.waiting = None);
+                    changed = true;
+                }
+                continue;
+            }
             if rt.starting || rt.retry_after.is_some_and(|r| r > now) {
                 continue;
             }
@@ -2166,6 +2187,24 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
         // Up, and being given to a session that runs already (`take`):
         // left alone until that is over, as the role may be as it was again.
         if rt.starting {
+            continue;
+        }
+        if let Some(p) = paused {
+            // Held as its team is: handed nothing, never stopped as idle. A
+            // session that came up after the pause (a start under way then)
+            // is held too.
+            if rt.idle_since.is_some() {
+                state
+                    .teams
+                    .with_runtime(&team.id, &role.id, |r| r.idle_since = None);
+            }
+            let held = p
+                .roles
+                .get(&role.id)
+                .is_some_and(|r| sid.as_deref() == Some(r.session.as_str()));
+            if !held && super::pause::hold(state, &team.id, &role.id).await {
+                changed = true;
+            }
             continue;
         }
         if untold {
@@ -2359,6 +2398,7 @@ mod tests {
             brief_goal: None,
             gate_sha256: None,
             role_requests: Vec::new(),
+            paused: None,
             extra: BTreeMap::new(),
         }
     }

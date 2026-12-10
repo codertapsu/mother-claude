@@ -1479,6 +1479,7 @@ mod tests {
             brief_goal: None,
             gate_sha256: None,
             role_requests: Vec::new(),
+            paused: None,
             extra: BTreeMap::new(),
         }
     }

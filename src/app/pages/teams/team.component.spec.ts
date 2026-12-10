@@ -1869,4 +1869,203 @@ describe('TeamComponent', () => {
       });
     });
   });
+
+  describe('pausing the team', () => {
+    const text = (e: Element | null | undefined) =>
+      (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const settle = async () => {
+      for (let i = 0; i < 3; i++) {
+        await flush();
+        fixture.detectChanges();
+      }
+    };
+    const button = (root: Element, label: string) =>
+      [...root.querySelectorAll('button')].find((b) => text(b) === label) as
+        HTMLButtonElement | undefined;
+    const named = (el: HTMLElement, name: string) =>
+      el.querySelector(`button[name="${name}"]`) as HTMLButtonElement | null;
+    /** The frontend runs a step, with a background agent and two messages
+     * queued behind its turn; the backend waits for an answer. */
+    const working = [
+      {
+        role: 'frontend',
+        title: 'Frontend',
+        preview: {
+          session: 'b2c3d4e5-0000-4000-8000-00000000a002',
+          name: 'shop/frontend',
+          can: true,
+          channel: 'owned',
+          working: true,
+          waiting: false,
+          step: { tool: 'Bash', detail: 'npm test', since: Date.now() - 65_000, more: 0 },
+          moment: 'afterStep',
+          agents: [{ label: 'Check the forms', since: Date.now() - 120_000 }],
+          workflows: [],
+          shells: [],
+          canStopBackground: true,
+          scheduled: 0,
+          queued: 2,
+          confirm: true,
+        },
+      },
+      {
+        role: 'backend',
+        title: 'Backend',
+        preview: {
+          session: 'b2c3d4e5-0000-4000-8000-00000000a003',
+          name: 'shop/backend',
+          can: true,
+          channel: 'owned',
+          working: true,
+          waiting: true,
+          moment: 'now',
+          agents: [],
+          workflows: [],
+          shells: [],
+          canStopBackground: true,
+          scheduled: 0,
+          queued: 0,
+          confirm: true,
+        },
+      },
+    ];
+
+    it('shows what works first, pauses after each step, and goes on', async () => {
+      let view: TeamView = team;
+      backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: view }));
+      backend.routes.set(`/teams/${team.id}/pause`, (_m, body) => {
+        const b = body as { now?: boolean; confirmed?: boolean };
+        if (!b.confirmed) {
+          return {
+            status: 409,
+            body: {
+              error: {
+                code: 'confirm_pause',
+                message: "Work runs in the team's sessions: confirm to pause it.",
+                roles: working,
+              },
+            },
+          };
+        }
+        view = {
+          ...team,
+          paused: {
+            since: Date.now() - 5_000,
+            by: 'Desktop',
+            ...(b.now ? { now: true } : { pausing: ['frontend'] }),
+          },
+          roles: team.roles.map((r) =>
+            r.id === 'frontend'
+              ? { ...r, paused: b.now ? 'paused' : 'pausing' }
+              : r.id === 'lead'
+                ? { ...r, paused: 'paused' }
+                : r,
+          ),
+        };
+        return { status: 200, body: view };
+      });
+      backend.routes.set(`/teams/${team.id}/unpause`, () => {
+        view = team;
+        return { status: 200, body: view };
+      });
+      const el = await render();
+      expect(named(el, 'go-on')).toBeNull();
+      named(el, 'pause')?.click();
+      await settle();
+      expect(backend.bodyOf(`POST /teams/${team.id}/pause`)).toEqual({});
+      expect(el.querySelector('.notice.error')).toBeNull();
+      const sheet = el.querySelector('mc-team-pause-sheet') as HTMLElement;
+      const front = sheet.querySelector('li.ask[data-role="frontend"]') as HTMLElement;
+      expect(text(front)).toContain('Frontend');
+      expect(text(front)).toContain('Bash npm test');
+      expect(text(front)).toContain('running for');
+      expect(text(front)).toContain('Check the forms');
+      expect(text(front.querySelector('[data-test="queued"]'))).toContain(
+        'The 2 messages waiting behind its turn are held',
+      );
+      const back = sheet.querySelector('li.ask[data-role="backend"]') as HTMLElement;
+      expect(text(back)).toContain('It waits for an answer');
+      expect(text(sheet)).toContain('Background agents and workflows finish their work');
+
+      // Cancelled: nothing more is sent.
+      button(sheet, 'Cancel')?.click();
+      await settle();
+      expect(sheet.querySelector('li.ask')).toBeNull();
+      expect(backend.calls.filter((c) => c === `POST /teams/${team.id}/pause`).length).toBe(1);
+
+      // Paused once each step is done.
+      named(el, 'pause')?.click();
+      await settle();
+      (sheet.querySelector('[data-act="after-step"]') as HTMLButtonElement).click();
+      await settle();
+      expect(backend.bodyOf(`POST /teams/${team.id}/pause`)).toEqual({
+        now: false,
+        confirmed: true,
+      });
+      expect(sheet.querySelector('li.ask')).toBeNull();
+      const banner = el.querySelector('.notice.paused') as HTMLElement;
+      expect(text(banner)).toContain('Paused by Desktop');
+      expect(text(banner)).toContain('Still finishing their step: Frontend.');
+      expect(text(el.querySelector('mc-page-head'))).toContain('paused');
+      const badges = [...el.querySelectorAll('.role .badge[data-paused]')].map((b) =>
+        b.getAttribute('data-paused'),
+      );
+      expect(badges).toEqual(['paused', 'pausing']);
+      // A paused team starts nothing by hand: the waiting role offers no Start.
+      const roles = [...el.querySelectorAll('.role')];
+      expect(button(roles[2], 'Start')).toBeUndefined();
+      expect(named(el, 'pause')).toBeNull();
+
+      // Its steps cut off now.
+      named(el, 'pause-now')?.click();
+      await settle();
+      expect(backend.bodyOf(`POST /teams/${team.id}/pause`)).toEqual({
+        now: true,
+        confirmed: true,
+      });
+      expect(text(el.querySelector('.notice.paused'))).not.toContain('Still finishing');
+      expect(named(el, 'pause-now')).toBeNull();
+
+      // It goes on.
+      named(el, 'go-on')?.click();
+      await settle();
+      expect(backend.bodyOf(`POST /teams/${team.id}/unpause`)).toEqual({});
+      expect(el.querySelector('.notice.paused')).toBeNull();
+      expect(named(el, 'pause')).not.toBeNull();
+      expect(el.querySelector('.role .badge[data-paused]')).toBeNull();
+    });
+
+    it('pauses at once when nothing works, and says why it cannot', async () => {
+      let calls = 0;
+      backend.routes.set(`/teams/${team.id}/pause`, () => {
+        calls += 1;
+        return calls === 1
+          ? {
+              status: 200,
+              body: { ...team, paused: { since: Date.now(), by: 'Phone' } },
+            }
+          : {
+              status: 409,
+              body: {
+                error: {
+                  code: 'team_stopped',
+                  message: 'The team is stopped: nothing of it runs to pause.',
+                },
+              },
+            };
+      });
+      const el = await render(true);
+      named(el, 'pause')?.click();
+      await settle();
+      expect(el.querySelector('mc-team-pause-sheet li.ask')).toBeNull();
+      expect(text(el.querySelector('.notice.paused'))).toContain('Paused by Phone');
+      expect(named(el, 'pause-now')).toBeNull();
+
+      fixture.destroy();
+      const again = await render();
+      named(again, 'pause')?.click();
+      await settle();
+      expect(text(again.querySelector('.notice.error'))).toContain('The team is stopped');
+    });
+  });
 });

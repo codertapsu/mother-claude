@@ -1195,6 +1195,7 @@ mod tests {
             brief_goal: None,
             gate_sha256: None,
             role_requests: Vec::new(),
+            paused: None,
             extra: Default::default(),
         };
         let mut after = before.clone();

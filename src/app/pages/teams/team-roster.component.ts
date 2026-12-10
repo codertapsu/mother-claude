@@ -8,6 +8,7 @@ import { SessionSummary } from '../../core/models';
 import { RealtimeService } from '../../core/realtime.service';
 import { sessionLink } from '../../core/session-links';
 import {
+  ROLE_PAUSED_LABELS,
   ROLE_STATE_LABELS,
   ROLE_STATE_TONE,
   RoleView,
@@ -29,9 +30,10 @@ export interface RoleTaken {
 
 /**
  * The team page's roster: the team's folders and a card per role — its
- * state, session, computer, folder, model, why it waits — with what can be
- * done to it (start, stop, release, give it to a running session, change
- * it). The page does the actions it asks for.
+ * state, how a pause holds it, session, computer, folder, model, why it
+ * waits — with what can be done to it (start, stop, release, give it to a
+ * running session, change it; a paused team starts nothing). The page does
+ * the actions it asks for.
  */
 @Component({
   selector: 'mc-team-roster',
@@ -73,6 +75,11 @@ export interface RoleTaken {
               <span class="badge accent">{{ 'lead' | t }}</span>
             }
             <span [class]="'badge ' + tone(r)" [title]="statusLine(r)">{{ stateLabel(r) }}</span>
+            @if (r.paused) {
+              <span class="badge warn" [attr.data-paused]="r.paused" [title]="pausedTitle(r)">{{
+                pausedLabel(r)
+              }}</span>
+            }
             <span class="spacer"></span>
             <button
               class="btn small ghost icon"
@@ -212,7 +219,7 @@ export interface RoleTaken {
                     <mc-icon name="stop" [size]="13" /> {{ 'Stop' | t }}
                   </button>
                 }
-              } @else if (r.state !== 'starting') {
+              } @else if (r.state !== 'starting' && !t.paused) {
                 <button class="btn small" type="button" (click)="startRole.emit(r)">
                   <mc-icon name="play" [size]="13" />
                   {{ r.sessionId ? ('Resume' | t) : ('Start' | t) }}
@@ -385,6 +392,24 @@ export class TeamRosterComponent {
 
   protected stateLabel(r: RoleView): string {
     return tr(ROLE_STATE_LABELS[r.state] ?? r.state);
+  }
+
+  /** How a pause holds its session, as a badge. */
+  protected pausedLabel(r: RoleView): string {
+    return r.paused ? tr(ROLE_PAUSED_LABELS[r.paused] ?? r.paused) : '';
+  }
+
+  protected pausedTitle(r: RoleView): string {
+    switch (r.paused) {
+      case 'pausing':
+        return tr('It pauses once its step is done');
+      case 'told':
+        return tr(
+          'Mother Claude can’t pause this session: it was told to stop between steps, and is told when the team goes on',
+        );
+      default:
+        return tr('A pause holds its session: it is told what stopped when it goes on');
+    }
   }
 
   protected statusLine(r: RoleView): string {

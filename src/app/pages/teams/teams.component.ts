@@ -56,6 +56,8 @@ import { TeamsHeadComponent } from './teams-head.component';
                 <strong class="name">{{ t.label }}</strong>
                 @if (t.stopped) {
                   <span class="badge">{{ 'stopped' | t }}</span>
+                } @else if (t.paused) {
+                  <span class="badge warn">{{ 'paused' | t }}</span>
                 }
                 @if (needCount(t); as n) {
                   <span class="badge warn" [title]="'What it waits for from you' | t">{{

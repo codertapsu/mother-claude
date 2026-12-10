@@ -781,6 +781,39 @@ export interface RoleView {
   noFolder?: string;
   /** The account it runs under, when that is not the team's (an id). */
   account?: string;
+  /** How a pause holds its session: until its safe moment (`pausing`),
+   * held (`paused`), or — one Mother Claude can't pause, its team paused —
+   * told to stop between steps (`told`). */
+  paused?: RolePaused;
+}
+
+/** How a pause holds a role's session (`RoleView.paused`). */
+export type RolePaused = 'pausing' | 'paused' | 'told';
+
+/** The badge of a role a pause holds. */
+export const ROLE_PAUSED_LABELS: Readonly<Record<RolePaused, string>> = {
+  pausing: 'pausing…',
+  paused: 'paused',
+  told: 'told to stop',
+};
+
+/** A paused team (docs/TEAMS.md "Pausing a team"). */
+export interface TeamPaused {
+  since: number;
+  /** Who paused it, by name. */
+  by: string;
+  /** It was asked to stop at once, steps cut off. */
+  now?: boolean;
+  /** The roles whose session still works until its safe moment. */
+  pausing?: string[];
+}
+
+/** `POST /api/teams/{id}/pause`. */
+export interface TeamPauseBody {
+  /** Stop at once: the steps that run are cut off. */
+  now?: boolean;
+  /** The person saw what runs (`409 confirm_pause`) and pauses it. */
+  confirmed?: boolean;
 }
 
 /** One of a team's folders besides its home folder (`TeamView.project`). */
@@ -823,6 +856,9 @@ export interface TeamView {
   /** What it waits for from the user, oldest first (docs/TEAMS.md "What
    * needs you"); nothing while it is stopped. */
   needs?: TeamNeed[];
+  /** It is paused: nothing of it starts, is handed out or is written to
+   * until it goes on. */
+  paused?: TeamPaused;
 }
 
 /** A role the lead asked for (`team_propose_role`, docs/TEAMS.md "A role
