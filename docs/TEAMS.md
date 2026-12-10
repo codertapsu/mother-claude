@@ -13,8 +13,8 @@ the scheduler's (`orchestration/{router,capacity,metrics}.rs`); the teams
 side calls `router::choose`, `capacity::admit` and `metrics::record_outcome`
 and nothing else of it.
 
-What comes next (finishing a goal, playbooks, managing a running team) is
-planned in [PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
+What comes next (managing a running team) is planned in
+[PLAN-TEAMS.md](PLAN-TEAMS.md), with its progress.
 
 Everything marked **verified** was checked against Claude Code 2.1.319 on
 2026-11-06 (the spike, at the end of this document).
@@ -1725,6 +1725,15 @@ Every change is audited (`team.*`) and a device's is told to the desktop.
   Mother Claude from before them (0.17): that one runs every role in the
   home folder. The other computer of a role in place may go back safely
   (*A role in a folder of another computer*).
+* Going back to a Mother Claude from before goals and reviews (0.17)
+  leaves the board as one it can run: what a task waits for stays its
+  *blocked* text (there, only somebody's *Unblock* ends it), a review task
+  is a plain task of its role, a task in review is the lead's to accept as
+  before, and a gate Mother Claude was to run does not run (the lead's
+  charter there runs it before a merge). Goals, verdicts and how a goal
+  closed stay on the board, unread, for when this one comes back; a
+  result's concerns and evidence do not (that build writes a task's result
+  without them).
 * The router and admission control are the scheduler's (docs/ROUTING.md):
   each task's model comes from its routing policy, and each start from its
   admission rules; a task handed to a session is reported to it

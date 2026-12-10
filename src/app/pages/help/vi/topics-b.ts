@@ -775,7 +775,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
     summary:
       'Một trưởng nhóm và các phiên vai trò cùng làm theo bảng tác vụ, trên nhiều thư mục và máy tính.',
     intro:
-      'Một nhóm áp dụng một mẫu cho một dự án và các thư mục khác mà mẫu nêu tên, trên máy tính này hoặc các máy khác của bạn: phiên trưởng nhóm lập kế hoạch cho từng mục tiêu và viết các tác vụ của nó lên bảng của dự án, các phiên vai trò thực hiện chúng, mỗi phiên trong thư mục và trên các tệp của riêng mình, và chúng nhắn cho nhau trong luồng trao đổi của nhóm. Mother Claude khởi chạy, đánh thức và dừng các phiên do nó chạy, tùy theo công suất cho phép. **Nhóm** có ba thẻ: các nhóm của bạn, các **Mẫu quy trình** để bắt đầu nhóm, và **Công suất**.',
+      'Một nhóm áp dụng một mẫu cho một dự án và các thư mục khác mà mẫu nêu tên, trên máy tính này hoặc các máy khác của bạn: phiên trưởng nhóm lập kế hoạch cho từng mục tiêu và viết các tác vụ của nó lên bảng của dự án, các phiên vai trò thực hiện chúng, mỗi phiên trong thư mục và trên các tệp của riêng mình, một vai trò khác xem xét kết quả, và chúng nhắn cho nhau trong luồng trao đổi của nhóm. Mother Claude khởi chạy, đánh thức và dừng các phiên do nó chạy, tùy theo công suất cho phép. **Nhóm** có ba thẻ: các nhóm của bạn, các **Mẫu quy trình** để bắt đầu nhóm, và **Công suất**.',
     keywords: [
       'nhóm',
       'vai trò',
@@ -801,6 +801,15 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
       'phán quyết',
       'loại',
       'bằng chứng',
+      'xem xét',
+      'kết luận',
+      'phát hiện',
+      'diff',
+      'cổng kiểm tra',
+      'gộp',
+      'pull request',
+      'hoàn tất',
+      'danh sách kiểm tra',
     ],
     sections: [
       {
@@ -813,11 +822,13 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Nếu có nhiều tài khoản, chọn **Tài khoản**.',
           'Tùy chọn: viết **Yêu cầu cho trưởng nhóm (không bắt buộc)**. Nó trở thành mục tiêu đầu tiên trên bảng.',
           'Ở **Kế hoạch của mỗi mục tiêu**, chọn **Hỏi tôi** để tự duyệt kế hoạch của từng mục tiêu trước khi các tác vụ của nó bắt đầu, hoặc **Cứ tiến hành** để trưởng nhóm tự cho chúng bắt đầu. Mẫu quyết định lựa chọn ban đầu; các mẫu có sẵn đều hỏi bạn.',
+          'Ở **Lần xem xét cuối của mỗi mục tiêu**, chọn **Hỏi tôi** để tự đưa ra kết luận cuối cho từng mục tiêu khi các tác vụ của nó đã xong, trước khi trưởng nhóm hoàn tất nó, hoặc **Cứ tiến hành** để nhóm tự quyết. Các mẫu có sẵn đều hỏi bạn.',
           'Ở **Vai trò**, đổi **Mô hình**, **Mức nỗ lực**, **Chế độ quyền**, **Máy tính** hoặc **Bắt đầu cùng nhóm** của một vai trò nếu muốn. Nếu có nhiều tài khoản, **Nâng cao** cho một vai trò dùng tài khoản riêng.',
           'Nhấn **Bắt đầu nhóm**.',
         ],
         points: [
-          'Các mẫu có sẵn: Software delivery (phát triển phần mềm), Content production (sản xuất nội dung), Research & analysis (nghiên cứu và phân tích), Browser operations (thao tác trình duyệt) và Documentation (tài liệu).',
+          'Các mẫu có sẵn: Software delivery (phát triển phần mềm), Spec-driven delivery (phát triển theo đặc tả), Several projects (nhiều dự án), Content production (sản xuất nội dung), Research & analysis (nghiên cứu và phân tích), Browser operations (thao tác trình duyệt) và Documentation (tài liệu).',
+          'Khi mẫu để Mother Claude chạy cổng kiểm tra, **Bắt đầu nhóm** trước hết hiện lệnh của nó, lệnh này sẽ chạy mà không hỏi ai trên mã mà một vai trò vừa viết: chỉ nhấn **Cho chạy lệnh và bắt đầu nhóm** nếu bạn tin lệnh đó. Việc này cần ứng dụng máy tính hoặc một thiết bị bạn đã cho phép thao tác nguy hiểm, và **Tiếp tục** cũng hỏi như vậy.',
           'Mỗi thư mục chỉ thuộc một nhóm tại một thời điểm. Vai trò có worktree riêng cần thư mục của nó là một kho git.',
           'Thư mục của máy tính khác được gợi ý từ các dự án mà máy đó biết. Nhập thư mục, **Chọn…** và **Dự án mới…** chỉ có trên ứng dụng máy tính; điện thoại chỉ gợi ý các dự án đã biết.',
         ],
@@ -855,6 +866,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Khi bảng đã có mục tiêu, mỗi mục tiêu có một làn riêng: trạng thái, số tác vụ đã xong, và các tác vụ của nó. Mục tiêu đã kết thúc được thu gọn sẵn; nút trước tiêu đề của nó để thu gọn hoặc mở ra. **Tác vụ không thuộc mục tiêu nào** nằm cuối cùng.',
           'Trưởng nhóm viết các tác vụ, còn các phiên vai trò báo cáo về tác vụ của mình. Bạn cũng có thể thêm mục tiêu và tác vụ.',
           'Ô của mỗi tác vụ cho biết điều gì đang giữ nó lại: **chờ kế hoạch**, **chờ #3** (một tác vụ mà nó dựa trên), **không bắt đầu được** (một tác vụ mà nó dựa trên đã kết thúc mà chưa xong), **được đề xuất**, **cần một quyết định** (hoặc **cần bạn**), **bị chặn**, và **còn băn khoăn** khi nó đã xong nhưng còn điều băn khoăn.',
+          'Tác vụ ở cột **Xem xét** cho biết việc xem xét nó đang ở đâu: **bước 2**, **cần bạn xem xét**, **cần phán quyết** hoặc **đang kiểm tra**. Tác vụ bị một lần xem xét trả lại ghi **bị trả lại**, còn tác vụ trượt cổng kiểm tra ghi **kiểm tra trượt**. Tác vụ xem xét nằm dưới tác vụ mà nó xem xét (**việc xem xét**), lần xem xét cuối của một mục tiêu nằm ở đầu làn của mục tiêu đó, và cả hai đều không được tính vào số tác vụ của bảng.',
         ],
       },
       {
@@ -893,8 +905,8 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Đổi **Ưu tiên**, **Vai trò** hoặc **Dựa trên (số của các tác vụ)** của tác vụ khi nó chưa kết thúc.',
           'Nhập **Ghi chú cho phiên** và nhấn **Thêm ghi chú**.',
           'Nhấn **Bỏ chặn** trên tác vụ bị chặn, hoặc **Trả lời** khi phiên giữ nó cần điều gì đó (bên dưới). Tác vụ đang chờ kế hoạch của mục tiêu hoặc chờ các tác vụ mà nó dựa trên sẽ tự bắt đầu, khi kế hoạch được duyệt và các tác vụ đó đã xong.',
-          'Ở cột Xem xét, nhấn **Chấp nhận** hoặc **Trả lại**. Muốn nâng cấp tác vụ, hãy đánh dấu **Khi trả lại: dùng mô hình mạnh hơn hoặc nỗ lực cao hơn** trước.',
-          'Ở **Kết quả**, tác vụ đã xong hiện **Điều còn băn khoăn** và **Bằng chứng, theo báo cáo của vai trò** của phiên giữ nó: từng lệnh nó đã chạy, kèm mã thoát và những gì lệnh in ra. Mother Claude không chạy lệnh nào trong số đó.',
+          'Ở cột Xem xét, nhấn **Chấp nhận** hoặc **Trả lại**. Muốn nâng cấp tác vụ, hãy đánh dấu **Khi trả lại: dùng mô hình mạnh hơn hoặc nỗ lực cao hơn** trước. Khi có các bước xem xét, **Chấp nhận luôn** kết thúc việc xem xét ở mọi bước, còn ở bước của bạn hoặc của trưởng nhóm, bạn đưa ra kết luận thay vào đó (bên dưới).',
+          'Ở **Kết quả**, tác vụ đã xong hiện **Điều còn băn khoăn** và **Bằng chứng, theo báo cáo của vai trò** của phiên giữ nó: từng lệnh nó đã chạy, kèm mã thoát và những gì lệnh in ra. Mother Claude không chạy lệnh nào trong số đó. Cổng kiểm tra mà Mother Claude tự chạy nằm riêng, ở **Bằng chứng, do Mother Claude chạy**.',
           '**Hủy tác vụ** để dừng nó; **Mở lại** đưa tác vụ đã kết thúc trở lại.',
           'Ở **Tin nhắn**, trang của tác vụ hiện những gì nhóm đã viết về nó.',
         ],
@@ -915,6 +927,57 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         points: [
           'Trang của một mục tiêu liệt kê ở **Phán quyết** những phán quyết về mục tiêu đó và các tác vụ của nó.',
           'Để tự ghi một phán quyết, mở mục tiêu rồi mở **Ghi lại một phán quyết**: điền **Đã quyết định**, **Vì sao** và **Cái giá nếu sai**, rồi nhấn **Ghi lại phán quyết**.',
+        ],
+      },
+      {
+        heading: 'Xem xét',
+        intro:
+          'Một mẫu có thể nêu các bước xem xét: ai lần lượt đọc kết quả của một tác vụ đã xong trước khi nó được chấp nhận — một vai trò, bất kỳ vai trò nào của một loại, trưởng nhóm, hoặc bạn. Mother Claude buộc mọi tác vụ đi qua các bước đó, và vai trò đã làm việc không bao giờ tự xem xét nó.',
+        points: [
+          'Tác vụ đã xong chuyển sang **Xem xét**, ở bước đầu tiên. Ở bước của một vai trò, Mother Claude mở một tác vụ xem xét cho vai trò đó, nằm dưới tác vụ trên bảng (**việc xem xét**): vai trò đọc thay đổi rồi duyệt, hoặc yêu cầu thay đổi kèm những gì nó phát hiện.',
+          'Được duyệt ở bước cuối, tác vụ xong. Yêu cầu thay đổi trả tác vụ về vai trò của nó kèm các phát hiện; khi xong lại, nó quay về đúng bước đã trả nó lại.',
+          'Sau số vòng của mẫu (ba vòng nếu mẫu không nói khác), một phiên mới của vai trò tiếp nhận tác vụ, với mô hình mạnh hơn, thêm hai vòng nữa. Nếu vẫn bị trả lại sau đó, tác vụ chờ phán quyết của trưởng nhóm.',
+          'Trang của tác vụ cho biết nó đang ở bước và vòng nào, ai xem xét nó ở đó, và liệt kê **Các kết luận** cùng các phát hiện của chúng.',
+          'Ở **Những gì nó đã thay đổi**, nhấn **Xem những gì nó đã thay đổi** để thấy các tệp mà tác vụ đã thay đổi, số dòng thêm và bớt và các commit của nó, rồi nhấn vào một tệp để đọc thay đổi. Khi đã có kết luận, **Từ kết luận gần nhất** chỉ hiện những gì thay đổi sau đó.',
+          'Khi không có bước nào, trưởng nhóm xem xét từng tác vụ đã xong như trước, trừ khi mẫu nói nhóm không xem xét gì.',
+        ],
+      },
+      {
+        heading: 'Đưa ra kết luận cho một tác vụ',
+        intro:
+          'Ở bước của bạn, ô của tác vụ ghi **cần bạn xem xét**, và điện thoại của bạn nhận một thông báo (**Hoàn tất**), như với tác vụ ở bước của trưởng nhóm, nơi bạn có thể trả lời thay trưởng nhóm.',
+        steps: [
+          'Mở tác vụ và đọc **Những gì nó đã thay đổi**.',
+          'Ở **Kết luận của bạn**, cho biết nó có làm đúng như tác vụ yêu cầu không.',
+          'Với mỗi vấn đề, nhấn **Thêm một phát hiện**: **Mức độ quan trọng** (**Nghiêm trọng**, **Quan trọng** hoặc **Nhỏ**), tệp và dòng nếu muốn, và **Điều gì sai**. Thêm những gì bạn không kiểm tra được, nếu có.',
+          'Nhấn **Duyệt** để chuyển nó sang bước kế tiếp (hoặc xong), hoặc **Yêu cầu thay đổi** để trả nó về vai trò của nó kèm các phát hiện của bạn.',
+        ],
+        points: [
+          'Yêu cầu thay đổi cần một phát hiện nghiêm trọng hoặc quan trọng, hoặc kết quả thiếu hay vượt quá yêu cầu của tác vụ. Bạn không thể duyệt kết quả có phát hiện nghiêm trọng, hoặc kết quả thiếu hay vượt quá yêu cầu của tác vụ.',
+          'Ở bước của người khác, **Chấp nhận luôn** kết thúc việc xem xét tác vụ ở mọi bước, còn **Trả lại** đưa nó về vai trò của nó.',
+        ],
+      },
+      {
+        heading: 'Cổng kiểm tra',
+        intro:
+          'Cổng kiểm tra của một mẫu là lệnh mà kết quả của tác vụ phải vượt qua, chẳng hạn `npm test`. Trưởng nhóm chạy nó trước khi gộp, trừ khi mẫu chọn **Mother Claude, sau mỗi tác vụ đã xong**.',
+        points: [
+          'Khi đó Mother Claude chạy nó trong worktree riêng của vai trò, trên máy tính này, mỗi lần vai trò làm xong một tác vụ, mỗi lúc một cổng kiểm tra. Ô của tác vụ ghi **đang kiểm tra**, và việc xem xét nó chờ cổng kiểm tra.',
+          'Lần chạy đạt được thêm vào tác vụ ở **Bằng chứng, do Mother Claude chạy**, và việc xem xét bắt đầu. Lần chạy trượt, hoặc chạy quá giới hạn thời gian, trả tác vụ về vai trò của nó kèm phần cuối của những gì lệnh in ra.',
+          'Trang của tác vụ hiện **Cổng kiểm tra, do Mother Claude chạy**: lần chạy gần nhất, phần cuối kết quả của nó và **Xem toàn bộ nhật ký**. **Dừng cổng kiểm tra** để việc xem xét tiếp tục mà không có nó; **Chạy lại cổng kiểm tra** cần ứng dụng máy tính hoặc một thiết bị bạn đã cho phép thao tác nguy hiểm.',
+          'Đó là mã mà một vai trò vừa viết, chạy mà không ai duyệt từng lần: khi bắt đầu hoặc tiếp tục một nhóm như vậy, lệnh của nó được hiện trước, và bạn chỉ xác nhận nếu tin lệnh đó.',
+        ],
+      },
+      {
+        heading: 'Xem xét cuối và hoàn tất một mục tiêu',
+        intro:
+          'Khi các tác vụ của một mục tiêu đã xong, nhóm xem xét toàn bộ thay đổi của nó, tính từ chỗ nhánh của nhóm đã ở khi kế hoạch được duyệt. Sau đó trưởng nhóm hoàn tất mục tiêu như mẫu quy định.',
+        points: [
+          'Lần xem xét cuối đi qua các bước xem xét của mẫu, rồi đến bạn khi nhóm hỏi bạn (**Lần xem xét cuối của mỗi mục tiêu**: **Hỏi tôi**). Mục tiêu ghi **Đang xem xét cuối**, rồi **Chờ kết luận cuối của bạn**, và điện thoại của bạn nhận một thông báo (**Kế hoạch**).',
+          'Mở mục tiêu: ở **Xem xét cuối**, đọc **Những gì nó đã thay đổi** và đưa ra **Kết luận của bạn** như với một tác vụ, ở đây hoặc trên điện thoại.',
+          'Yêu cầu thay đổi đến với trưởng nhóm, người viết các tác vụ sửa; khi chúng xong, bước đã yêu cầu sẽ đọc lại thay đổi. Khi đã có yêu cầu thay đổi, **Duyệt như hiện tại** nhận thay đổi mà không cần các bản sửa.',
+          'Khi được duyệt, mục tiêu ghi **Đã duyệt: trưởng nhóm hoàn tất**, và trưởng nhóm thực hiện **Bước hoàn tất**: kết quả ở lại trên nhánh của nhóm, hoặc trưởng nhóm gộp nó vào một nhánh khác, hoặc đẩy nó lên và mở một pull request. Trưởng nhóm tự chạy từng lệnh git hay gh: ở chế độ quyền có hỏi, mỗi lệnh là một thẻ, và **Cho phép và ghi nhớ…** có thể ghi nhớ nó.',
+          'Việc gộp chỉ đóng được mục tiêu khi Mother Claude tìm thấy nó trong nhánh đích. Mục tiêu đã đóng giữ lại cách nó kết thúc: commit, nhánh mà nó được gộp vào, hoặc pull request.',
         ],
       },
       {
@@ -940,6 +1003,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           '**Dừng**, **Bắt đầu** và **Tiếp tục** trên ô của một vai trò chỉ tác động lên vai trò đó.',
           'Chạm vào phiên của vai trò để mở và nhắn tin cho nó như mọi phiên khác.',
           'Vai trò phải chờ sẽ hiện **Đang chờ** kèm lý do; **Nhóm › Công suất** liệt kê mọi vai trò đang chờ, và vì sao.',
+          'Ở mỗi bước công việc (lập kế hoạch cho một mục tiêu, làm một tác vụ, xem xét, hoàn tất), vai trò đọc một danh sách kiểm tra đi kèm Mother Claude, như nhau trên mọi máy tính.',
         ],
         links: [{ label: 'Xem Công suất, định tuyến và ngân sách', path: '/help/capacity' }],
       },
@@ -995,10 +1059,12 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         points: [
           'Thẻ **Mẫu quy trình** liệt kê các mẫu có sẵn và mẫu của bạn, mỗi mẫu với các vai trò, mô hình của chúng và luồng công việc: kết quả của một vai trò được chuyển tiếp cho ai.',
           '**Mẫu mới** để tự viết mẫu; mẫu có sẵn thì cố định, nên muốn đổi một mẫu, hãy nhấn **Xem** rồi **Nhân bản để sửa**.',
-          'Mẫu của bạn có **Sửa**, **Nhân bản** và xóa. **Sửa** mở mẫu dưới dạng sơ đồ (**Trực quan**): kéo một vai trò để di chuyển, và kéo từ chấm ở cạnh phải của nó sang một vai trò khác để chuyển kết quả cho vai trò đó, hoặc sang **Gộp** để chọn ai gộp kết quả. **Thêm vai trò** và **Tự sắp xếp** nằm phía trên sơ đồ.',
-          'Chọn một vai trò, một mũi tên hoặc **Gộp** để sửa trong bảng bên cạnh sơ đồ (bên dưới trên điện thoại); bảng này làm được mọi việc mà thao tác kéo làm. **JSON** hiện cùng mẫu đó dưới dạng văn bản; **Kiểm tra** đặt từng vấn đề lên vai trò hoặc mũi tên của nó và liệt kê ra, còn **Lưu** giữ lại mẫu.',
+          'Mẫu của bạn có **Sửa**, **Nhân bản** và xóa. **Sửa** mở mẫu dưới dạng sơ đồ (**Trực quan**): kéo một vai trò để di chuyển, và kéo từ chấm ở cạnh phải của nó sang một vai trò khác để chuyển kết quả cho vai trò đó, sang **Xem xét** để thêm một bước mà vai trò đó xem xét, hoặc sang **Gộp** để chọn ai gộp kết quả. **Thêm vai trò** và **Tự sắp xếp** nằm phía trên sơ đồ.',
+          'Chọn một vai trò, một mũi tên, **Xem xét** hoặc **Gộp** để sửa trong bảng bên cạnh sơ đồ (bên dưới trên điện thoại); bảng này làm được mọi việc mà thao tác kéo làm. **JSON** hiện cùng mẫu đó dưới dạng văn bản; **Kiểm tra** đặt từng vấn đề lên vai trò hoặc mũi tên của nó và liệt kê ra, còn **Lưu** giữ lại mẫu.',
           'Khi không chọn gì, mục **Thư mục** của bảng bên cạnh nêu các thư mục ngoài dự án (**Thêm thư mục**); **Làm việc trong** và **Còn dùng** của một vai trò chọn thư mục của riêng nó.',
-          '**Loại** của một vai trò (không phải trưởng nhóm) cho các vai trò dùng chung tác vụ: vai trò rảnh đầu tiên của loại đó nhận từng tác vụ viết cho loại, và giữ nó. Khi không chọn gì, **Ai duyệt kế hoạch của mục tiêu** cho biết trưởng nhóm tự cho mỗi mục tiêu bắt đầu hay nhóm sẽ hỏi bạn.',
+          '**Loại** của một vai trò (không phải trưởng nhóm) cho các vai trò dùng chung tác vụ: vai trò rảnh đầu tiên của loại đó nhận từng tác vụ viết cho loại, và giữ nó. Khi không chọn gì, **Ai duyệt kế hoạch của mục tiêu** và **Ai đưa ra kết luận cuối cùng cho mục tiêu** cho biết nhóm tự quyết hay sẽ hỏi bạn.',
+          '**Gộp** còn cho biết **Ai chạy cổng kiểm tra** (kèm **Giới hạn thời gian (phút)** khi Mother Claude chạy nó) và, ở **Khi một mục tiêu được duyệt**, kết quả ở lại trên nhánh của nhóm, trưởng nhóm gộp nó, hay trưởng nhóm mở một pull request (**Nhánh đích**).',
+          '**Xem xét theo từng bước**, trên **Gộp**, thêm các bước xem xét: một nút **Xem xét** giữa các vai trò và **Gộp**, với bảng liệt kê các bước theo thứ tự (**Thêm một bước**), mỗi bước có người xem xét (**Người xem xét**), **Điều cần xem xét** và **Tác vụ được xem xét**, cùng **Số vòng trước khi sang phiên mới**.',
         ],
         links: [{ label: 'Mở Mẫu quy trình', path: '/teams/templates' }],
       },

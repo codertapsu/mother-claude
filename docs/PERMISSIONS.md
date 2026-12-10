@@ -94,6 +94,28 @@ and another) answers that prompt too (`rules::session_tool_ask`), and its
 card's **Allow for…** saves this kind; Mother Claude's own card for the
 call then decides the rest.
 
+## Teams
+
+A team's own steps are not permissions (docs/TEAMS.md):
+
+- **Roles write to each other** through Mother Claude (`team_send`)
+  without a card: being in the team is the consent. A role that runs
+  without permission prompts takes a message only from someone with the
+  dangerous right.
+- **A goal's plan, a review's verdict and a goal's final verdict** are the
+  team's own: states on the board, given by the lead, a role that reviews
+  or you (on the goal's or the task's sheet), never a card, and no
+  permission covers them.
+- **The gate Mother Claude runs** (`gateRunner: "auto"`) is code nobody
+  approves at each run: starting or resuming such a team needs the
+  dangerous right and that very command confirmed (`409
+  confirm_command`), and no permission covers it.
+- **The finish step** is the lead's own Bash calls (`git merge`, `git
+  push`, `gh pr create`), each through the one door like any command: in
+  a mode that asks, a card, which **Allow for…** can remember — commands
+  like `git merge` for the lead's session, or, with the dangerous right,
+  for its project.
+
 ## Who may save one
 
 The card's **Allow for…** offers what fits the request

@@ -3527,7 +3527,7 @@ const TOPICS: HelpTopicSource[] = [
     group: 'teams',
     summary: 'A lead and role sessions working through a task board, across folders and computers.',
     intro:
-      "A team applies a template to a project and the other folders the template names, on this computer or your others: a lead session plans each goal and writes its tasks on the project's board, role sessions do them, each in its folder and its own files, and they write to each other in the team's thread. Mother Claude starts, wakes and stops the sessions it runs, as capacity allows. **Teams** has three tabs: your teams, the **Templates** they start from, and **Capacity**.",
+      "A team applies a template to a project and the other folders the template names, on this computer or your others: a lead session plans each goal and writes its tasks on the project's board, role sessions do them, each in its folder and its own files, another role reviews the work, and they write to each other in the team's thread. Mother Claude starts, wakes and stops the sessions it runs, as capacity allows. **Teams** has three tabs: your teams, the **Templates** they start from, and **Capacity**.",
     keywords: [
       'team',
       'role',
@@ -3553,6 +3553,15 @@ const TOPICS: HelpTopicSource[] = [
       'ruling',
       'kind',
       'evidence',
+      'review',
+      'verdict',
+      'finding',
+      'diff',
+      'gate',
+      'merge',
+      'pull request',
+      'finish',
+      'playbook',
     ],
     sections: [
       {
@@ -3565,11 +3574,13 @@ const TOPICS: HelpTopicSource[] = [
           'With several accounts, choose the **Account**.',
           "Optional: write a **Brief for the lead (optional)**. It becomes the board's first goal.",
           "Under **Each goal's plan**, choose **Ask me** to approve each goal's plan before its tasks start, or **Go ahead** to let the lead start them. The template decides which is chosen first; the built-in ones ask you.",
+          "Under **Each goal's final review**, choose **Ask me** to give each goal's final verdict yourself once its tasks are done, before the lead finishes it, or **Go ahead** to leave it to the team. The built-in ones ask you.",
           "Under **Roles**, change a role's **Model**, **Effort**, **Permission mode**, **Computer** or **Start with the team** if you like. With several accounts, **Advanced** gives a role an account of its own.",
           'Press **Start the team**.',
         ],
         points: [
-          'Built-in templates: Software delivery, Content production, Research & analysis, Browser operations and Documentation.',
+          'Built-in templates: Software delivery, Spec-driven delivery, Several projects, Content production, Research & analysis, Browser operations and Documentation.',
+          'When the template has Mother Claude run its gate, **Start the team** first shows the command, which then runs unasked on code a role just wrote: press **Run it and start the team** only if you trust it. It takes the desktop or a device allowed dangerous actions, and **Resume** asks the same.',
           'A folder is in one team at a time. Roles with their own worktree need their folder to be a git repository.',
           "Another computer's folders are offered from the projects it knows. A typed folder, **Choose…** and **New project…** are on the desktop only; a phone offers the known projects.",
         ],
@@ -3607,6 +3618,7 @@ const TOPICS: HelpTopicSource[] = [
           'Once the board has goals, it has a lane for each: its status, how many of its tasks are done, and its tasks. A goal that ended starts folded; the button before its title folds or unfolds it. **Tasks of no goal** come last.',
           'The lead writes the tasks, and the role sessions report on theirs. You can add goals and tasks too.',
           'A card says what holds its task: **waits for the plan**, **waits for #3** (a task it builds on), **cannot start** (a task it builds on ended without being done), **proposed**, **needs a decision** (or **needs you**), **blocked**, and **concerns** when it finished with some.',
+          'A task in **Review** says where its review stands: **stage 2**, **needs your review**, **ruling due** or **gate runs**. One a review sent back says **sent back**, and one whose gate failed **gate failed**. A review task shows under the task it reviews (**its review**), a goal’s final review at the head of its lane, and neither counts among the board’s tasks.',
         ],
       },
       {
@@ -3645,8 +3657,8 @@ const TOPICS: HelpTopicSource[] = [
           'Change its **Priority**, its **Role** or what it **Builds on (task numbers)** until it ends.',
           'Type a **Note to the session** and press **Add note**.',
           "Press **Unblock** on a blocked task, or **Answer** when its holder needs something (below). One that waits for its goal's plan or for the tasks it builds on starts by itself, once the plan is approved and those tasks are done.",
-          'In Review, press **Accept** or **Send back**. Tick **Sending it back: give it a stronger model or more effort** first to escalate it.',
-          "Under **Result**, a finished task shows its holder's **Concerns** and **Evidence, as the role reported it**: each command it ran, with its exit code and what it printed. Mother Claude ran none of it.",
+          "In Review, press **Accept** or **Send back**. Tick **Sending it back: give it a stronger model or more effort** first to escalate it. With review stages, **Accept outright** ends its review at every stage, and at a stage that is yours or the lead's you give your verdict instead (below).",
+          "Under **Result**, a finished task shows its holder's **Concerns** and **Evidence, as the role reported it**: each command it ran, with its exit code and what it printed. Mother Claude ran none of it. A gate Mother Claude ran itself shows apart, under **Evidence, run by Mother Claude**.",
           '**Cancel task** stops it; **Reopen** brings an ended one back.',
           "Under **Messages**, a task's sheet shows what the team wrote about it.",
         ],
@@ -3667,6 +3679,57 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           "A goal's sheet lists under **Rulings** the ones given on the goal and its tasks.",
           'To record one yourself, open the goal and then **Record a ruling**: fill in **Decided**, **Why** and **What it costs if it is wrong**, and press **Record the ruling**.',
+        ],
+      },
+      {
+        heading: 'Reviews',
+        intro:
+          "A template can name review stages: who reads a finished task's work, in turn, before it is accepted — a role, any role of a kind, the lead, or you. Mother Claude holds every task to them, and the role that did the work never reviews it.",
+        points: [
+          "A finished task goes to **Review**, at its first stage. At a role's stage Mother Claude opens a review task for that role, under the task on the board (**its review**): the role reads the change and approves it, or asks for changes with what it found.",
+          'Approved at the last stage, the task is done. Changes send it back to its role with the findings; done again, it comes back to the stage that sent it.',
+          "After the template's rounds (three unless it says otherwise), a new session of its role takes the task over, on a stronger model, for two more rounds. Sent back after those, it waits for the lead's ruling.",
+          "A task's sheet says the stage and round it is at and who reviews it there, and lists the **Verdicts** with their findings.",
+          "Under **What it changed**, press **Show what it changed** for the files the task's work changed, the lines added and removed and its commits, then a file to read its changes. Once a verdict was given, **Since the last verdict** shows only what changed after it.",
+          'Without stages, the lead reviews each finished task as before, unless the template says the team reviews nothing.',
+        ],
+      },
+      {
+        heading: 'Give your verdict on a task',
+        intro:
+          "At a stage that is yours, the task's card says **needs your review**, and your phone gets a notification (**Finished**), as it does for a task at the lead's stage, where you may answer in the lead's place.",
+        steps: [
+          'Open the task and read **What it changed**.',
+          'Under **Your verdict**, say whether it does what its task asks.',
+          'For each problem, press **Add a finding**: **How much it matters** (**Critical**, **Important** or **Minor**), the file and line if you like, and **What is wrong**. Add what you could not check, if anything.',
+          'Press **Approve** to send it on to its next stage (or done), or **Ask for changes** to send it back to its role with your findings.',
+        ],
+        points: [
+          'Asking for changes needs a critical or important finding, or work that misses or exceeds its task. You cannot approve work with a critical finding, or work that misses or exceeds its task.',
+          "At another's stage, **Accept outright** ends the task's review at every stage, and **Send back** returns it to its role.",
+        ],
+      },
+      {
+        heading: 'The gate',
+        intro:
+          "A template's gate is the command a task's work must pass, such as `npm test`. The lead runs it before it merges, unless the template says **Mother Claude, after each finished task**.",
+        points: [
+          "Then Mother Claude runs it in the role's own worktree, on this computer, each time the role finishes a task, one gate at a time. The task's card says **gate runs**, and its review waits for it.",
+          'A pass is added to the task under **Evidence, run by Mother Claude**, and its review opens. A failure, or a run past its time limit, sends the task back to its role with the end of what the command printed.',
+          "The task's sheet shows **The gate, run by Mother Claude**: its last run, the end of its output and **Show the whole log**. **Stop the gate** lets its review go on without it; **Run the gate again** takes the desktop or a device allowed dangerous actions.",
+          "It is code a role just wrote, run with nobody's approval each time: starting or resuming such a team shows its command first, and you confirm it only if you trust it.",
+        ],
+      },
+      {
+        heading: "A goal's final review and finish",
+        intro:
+          "Once a goal's tasks are done, the team reviews its whole change, from where the team's branch was when its plan was approved. Then the lead finishes the goal as the template says.",
+        points: [
+          "The final review goes through the template's review stages, then to you when the team asks you (**Each goal's final review**: **Ask me**). The goal says **In its final review**, then **Waits for your final verdict**, and your phone gets a notification (**Plans**).",
+          'Open the goal: under **Final review**, read **What it changed** and give **Your verdict** as on a task, here or on your phone.',
+          'Changes go to the lead, which writes the fix tasks; once they are done, the stage that asked reads the change again. Once changes were asked for, **Approve it as it is** takes the change without the fixes.',
+          "Approved, the goal says **Approved: the lead finishes it**, and the lead does the **Finish step**: the work stays on the team's branch, or the lead merges it into another branch, or pushes it and opens a pull request. The lead runs each git or gh command itself: in a permission mode that asks, each is a card, which **Allow for…** can remember.",
+          'A merge closes the goal only once Mother Claude finds it in the target branch. The closed goal keeps how it ended: the commit, the branch it was merged into, or the pull request.',
         ],
       },
       {
@@ -3692,6 +3755,7 @@ const TOPICS: HelpTopicSource[] = [
           "A role card's **Stop**, **Start** and **Resume** act on one role.",
           "Tap the role's session to open it and message it like any other session.",
           'A role that has to wait shows **Waiting** with the reasons; **Teams › Capacity** lists every role that waits, and why.',
+          'For each step of its work (planning a goal, doing a task, reviewing, finishing) a role reads a checklist that comes with Mother Claude, the same on every computer.',
         ],
         links: [{ label: 'See Capacity, routing and budgets', path: '/help/capacity' }],
       },
@@ -3747,10 +3811,12 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'The **Templates** tab lists the built-in templates and your own, each with its roles, their models and its flow: where a role’s finished work goes next.',
           '**New template** writes your own; built-in ones are fixed, so press **View** and then **Duplicate to edit** to change one.',
-          'Your own templates have **Edit**, **Duplicate** and delete. **Edit** opens the template as a diagram (**Visual**): drag a role to move it, and drag from the dot on its right edge to another role to send its finished work there next, or to **Merge** to choose who merges. **Add role** and **Auto-arrange** are above it.',
-          'Select a role, an arrow or **Merge** to change it in the panel beside the diagram (below it on a phone), which also does all a drag does. **JSON** shows the same template as text; **Check** puts each problem on its role or arrow and lists it, and **Save** keeps the template.',
+          'Your own templates have **Edit**, **Duplicate** and delete. **Edit** opens the template as a diagram (**Visual**): drag a role to move it, and drag from the dot on its right edge to another role to send its finished work there next, to **Review** to add a stage that role reviews, or to **Merge** to choose who merges. **Add role** and **Auto-arrange** are above it.',
+          'Select a role, an arrow, **Review** or **Merge** to change it in the panel beside the diagram (below it on a phone), which also does all a drag does. **JSON** shows the same template as text; **Check** puts each problem on its role or arrow and lists it, and **Save** keeps the template.',
           "With nothing selected, the panel's **Folders** names the folders besides the project (**Add a folder**); a role's **Works in** and **It also uses** choose its own.",
-          "A worker's **Kind** lets roles share tasks: the first free role of the kind takes each task written for it, and keeps it. With nothing selected, **Who approves a goal’s plan** says whether the lead sets each goal going or the team asks you.",
+          "A worker's **Kind** lets roles share tasks: the first free role of the kind takes each task written for it, and keeps it. With nothing selected, **Who approves a goal’s plan** and **Who gives a goal’s final verdict** say whether the team decides or asks you.",
+          "**Merge** also says **Who runs the gate** (with a **Time limit (minutes)** when Mother Claude does) and, under **Once a goal is approved**, whether the work stays on the team's branch, the lead merges it, or the lead opens a pull request (**Target branch**).",
+          '**Review in stages**, on **Merge**, adds review stages: a **Review** node between the roles and **Merge**, whose panel lists the stages in order (**Add a stage**), each with who reviews it (**Reviewed by**), **What it looks at** and **Tasks it reviews**, and the **Rounds before a new session**.',
         ],
         links: [{ label: 'Open Templates', path: '/teams/templates' }],
       },
