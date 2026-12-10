@@ -165,7 +165,12 @@ only the pauses it made, and stopping the team ends it. **Routines**
 on the scheduled prompts' times (`schedule::Repeat`), as Mother Claude
 (`Actor::System`), the next time kept before the task is filed; a stopped
 or paused team files nothing, and a missed time is filed within the
-scheduled prompts' grace or recorded as missed.
+scheduled prompts' grace or recorded as missed. **A team's activity**
+(`orchestration::activity`) is read at each request, never stored: its
+board's histories and progress notes, its thread and the audit's `team.*`
+lines that name it (a guard's refusal by file name, never its path);
+**cost per goal** (`reports::goals`) joins the scheduler's outcomes with
+the board's goals at that read, never a field of the scheduler contract.
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

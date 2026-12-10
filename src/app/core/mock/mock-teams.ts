@@ -8,11 +8,13 @@
 // at the lead's (your verdict), a goal whose final review waits for your
 // verdict and one finished, a ruling and a thread, a role the lead asks
 // for, two routines (one off), what needs you (computed as the server
-// does), and every
+// does), the team's activity and what each goal cost, and every
 // `/api/team-templates*` and `/api/teams*` route with the server's refusals
 // (the gate's command to confirm among them) and `teams` frames. Never
 // bundled in production builds.
 
+import { ACTIVITY_KINDS, ActivityEvent, ActivityKind } from '../activity';
+import { ReportRow } from '../capacity';
 import { ProjectInfo, SessionSummary } from '../models';
 import { ROUTINES_MAX, Routine, RoutineTask, RoutineView } from '../routines';
 import { Repeat, normalizeRepeat } from '../schedules';
@@ -894,6 +896,9 @@ export class MockTeams {
   private readonly threads = new Map<string, TeamMessage[]>();
   /** Each team's routines, whole, in the order they were made. */
   private readonly routines = new Map<string, Routine[]>();
+  /** What was done to each team itself (the audit's `team.*` lines), oldest
+   * first. */
+  private readonly teamEvents = new Map<string, ActivityEvent[]>();
   /** Each team's goals, and the rulings on its board (oldest first). */
   private readonly goals = new Map<string, TeamGoal[]>();
   private readonly decisions = new Map<string, Decision[]>();
@@ -967,10 +972,12 @@ export class MockTeams {
       if (!team.stopped) return fail(409, 'team_running', 'Stop the team before removing it.');
       this.teams.delete(team.id);
       this.threads.delete(team.id);
+      this.teamEvents.delete(team.id);
       this.host.broadcast({ t: 'teams', removed: team.id });
       return new Response(null, { status: 204 });
     }
     if (rest === 'stop' && method === 'POST') {
+      if (!team.stopped) this.noteTeam(team, 'stop');
       return json(
         this.update(team, (t) => {
           t.stopped = true;
@@ -991,6 +998,7 @@ export class MockTeams {
       if (runsGateUnasked(team)) {
         this.gateSha.set(team.id, fakeSha256(team.integration.gate?.trim() ?? ''));
       }
+      if (team.stopped) this.noteTeam(team, 'resume');
       return json(this.update(team, (t) => (t.stopped = false)));
     }
     if (rest === 'pause' && method === 'POST') return this.pauseTeam(team, b);
@@ -1015,6 +1023,8 @@ export class MockTeams {
       return json({ messages: this.threads.get(team.id) ?? [] });
     }
     if (rest === 'messages' && method === 'POST') return this.postMessage(team, b);
+    if (rest === 'activity' && method === 'GET') return this.activity(team, q);
+    if (rest === 'costs' && method === 'GET') return this.costs(team);
     if (rest === 'routines' || rest.startsWith('routines/')) {
       return this.routine(team, rest.slice('routines'.length + 1), method, b);
     }
@@ -1631,6 +1641,7 @@ export class MockTeams {
     if (paused.paused?.pausing?.length) {
       setTimeout(() => this.settlePause(team.id, false), 4000);
     }
+    this.noteTeam(team, 'pause', now ? { now } : {});
     return json(paused);
   }
 
@@ -1652,6 +1663,7 @@ export class MockTeams {
   /** `POST /teams/{id}/unpause` (`pause::go_on`). */
   private unpauseTeam(team: TeamView): Response {
     if (!team.paused) return fail(409, 'not_paused', "The team isn't paused.");
+    this.noteTeam(team, 'unpause');
     return json(
       this.update(team, (t) => {
         delete t.paused;
@@ -1697,6 +1709,7 @@ export class MockTeams {
         return json({ state: 'waiting', reasons });
       }
       const sessionId = r.sessionId ?? crypto.randomUUID();
+      this.noteTeam(team, 'role.start', {}, id);
       this.update(team, (t) => {
         const v = t.roles.find((x) => x.id === id);
         if (v)
@@ -1710,6 +1723,7 @@ export class MockTeams {
       return json({ state: 'started', sessionId });
     }
     if (action === 'stop' && method === 'POST') {
+      this.noteTeam(team, 'role.stop', {}, id);
       return json(
         this.update(team, (t) => {
           const v = t.roles.find((x) => x.id === id);
@@ -2908,6 +2922,159 @@ export class MockTeams {
     return this.host.desktop ? 'user (desktop)' : 'user (phone)';
   }
 
+  /** Something done to the team itself, as its audit line would say. */
+  private noteTeam(
+    team: TeamView,
+    action: string,
+    facts: Record<string, unknown> = {},
+    role?: string,
+  ): void {
+    const list = this.teamEvents.get(team.id) ?? [];
+    list.push({
+      at: Date.now(),
+      kind: 'team',
+      by: this.by(),
+      action,
+      facts,
+      ...(role ? { role } : {}),
+    });
+    this.teamEvents.set(team.id, list);
+  }
+
+  /** `GET /teams/{id}/activity` (`activity.rs`): the board's history and
+   * notes, the thread and the team's own events, newest first, a page at a
+   * time (the rest of its last millisecond kept whole). */
+  private activity(team: TeamView, q?: URLSearchParams): Response {
+    const kinds = (q?.get('kind') ?? '')
+      .split(',')
+      .map((k) => k.trim())
+      .filter(Boolean);
+    if (kinds.some((k) => !ACTIVITY_KINDS.includes(k as ActivityKind))) {
+      return fail(422, 'invalid_kind', 'The kinds are task, goal, message and team.');
+    }
+    const wants = (k: ActivityKind) => !kinds.length || kinds.includes(k);
+    const before = Number(q?.get('before') ?? NaN);
+    const limit = Math.min(200, Math.max(1, Number(q?.get('limit')) || 50));
+    const lead = team.roles.find((r) => r.lead)?.id;
+    const as = (role: string) => (role === lead ? `${role} (lead)` : role);
+    const all: ActivityEvent[] = [];
+    if (wants('task')) {
+      for (const t of this.tasks.get(team.id) ?? []) {
+        const of = { task: t.id, goal: t.goalId, title: t.title, facts: {} };
+        for (const h of t.history ?? []) {
+          all.push({ at: h.at, kind: 'task', by: h.by, action: h.action, detail: h.detail, ...of });
+        }
+        for (const n of t.progress ?? []) {
+          all.push({ at: n.at, kind: 'task', by: n.by, action: 'note', detail: n.text, ...of });
+        }
+      }
+    }
+    if (wants('goal')) {
+      for (const g of this.goals.get(team.id) ?? []) {
+        for (const h of g.history ?? []) {
+          all.push({
+            at: h.at,
+            kind: 'goal',
+            by: h.by,
+            action: h.action,
+            detail: h.detail,
+            goal: g.id,
+            title: g.title,
+            facts: {},
+          });
+        }
+      }
+    }
+    if (wants('message')) {
+      for (const m of this.threads.get(team.id) ?? []) {
+        all.push({
+          at: m.at,
+          kind: 'message',
+          by: m.from === THREAD_USER ? `user (${m.by ?? 'desktop'})` : as(m.from),
+          action: 'message',
+          detail: m.text.length > 280 ? `${m.text.slice(0, 280)}…` : m.text,
+          task: m.task,
+          to: m.to,
+          facts: {},
+        });
+      }
+    }
+    if (wants('team')) all.push(...(this.teamEvents.get(team.id) ?? []));
+    const left = all
+      .filter((e) => !Number.isFinite(before) || e.at < before)
+      .sort((a, c) => c.at - a.at);
+    let end = Math.min(limit, left.length);
+    while (end > 0 && end < left.length && left[end].at === left[end - 1].at) end++;
+    return json({ events: left.slice(0, end), more: end < left.length });
+  }
+
+  /** `GET /teams/{id}/costs`: what each goal's ended tasks cost, made up
+   * from the task's number (every round one end). */
+  private costs(team: TeamView): Response {
+    const goals = this.goals.get(team.id) ?? [];
+    const row = (): ReportRow => ({
+      class: 'all',
+      model: 'all',
+      effort: 'all',
+      tasks: 0,
+      completed: 0,
+      failed: 0,
+      escalated: 0,
+      cancelled: 0,
+      withUsage: 0,
+      costUsd: 0,
+      tokens: 0,
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      gates: 0,
+      gatesPassed: 0,
+      perToken: 0,
+    });
+    const add = (r: ReportRow, t: TeamTask) => {
+      const cost = 0.4 + ((t.id * 37) % 23) / 10;
+      r.tasks += 1;
+      r.withUsage += 1;
+      r.completed += t.status === 'done' ? 1 : 0;
+      r.failed += t.status === 'failed' ? 1 : 0;
+      r.cancelled += t.status === 'cancelled' ? 1 : 0;
+      r.costUsd = Math.round((r.costUsd + cost) * 1e6) / 1e6;
+      r.tokens += Math.round(cost * 310_000);
+    };
+    const finish = (r: ReportRow): ReportRow =>
+      r.completed
+        ? { ...r, costPerCompletedUsd: Math.round((r.costUsd / r.completed) * 1e6) / 1e6 }
+        : r;
+    const byGoal = new Map<number | undefined, ReportRow>();
+    const total = row();
+    for (const t of this.tasks.get(team.id) ?? []) {
+      // A task that ended, or one whose round ended in review.
+      if (!['done', 'failed', 'cancelled', 'review'].includes(t.status)) continue;
+      const r = byGoal.get(t.goalId) ?? row();
+      add(r, t);
+      add(total, t);
+      byGoal.set(t.goalId, r);
+    }
+    const order = [...byGoal.keys()].sort((a, c) =>
+      a === undefined ? 1 : c === undefined ? -1 : a - c,
+    );
+    return json({
+      goals: order.map((id) => {
+        const g = goals.find((x) => x.id === id);
+        return {
+          ...finish(byGoal.get(id) ?? row()),
+          ...(id !== undefined ? { goal: id } : {}),
+          ...(g ? { title: g.title, status: g.status } : {}),
+        };
+      }),
+      total: finish(total),
+      pending: 0,
+      estimateNote:
+        'Estimates: token usage from the sessions’ transcripts priced at first-party API rates. On plan accounts (Pro, Max, Team) the work is paid in usage windows, so dollars are what it would have cost through the API.',
+    });
+  }
+
   private goal(team: TeamView, id: number): TeamGoal | undefined {
     return (this.goals.get(team.id) ?? []).find((g) => g.id === id);
   }
@@ -3766,6 +3933,30 @@ export class MockTeams {
       },
     ]);
     team.routines = this.routineViewsOf(team.id);
+    // What was done to the team itself, as its audit lines say.
+    const done = (
+      ago: number,
+      by: string,
+      action: string,
+      over: Partial<ActivityEvent> = {},
+    ): ActivityEvent => ({ at: now - ago, kind: 'team', by, action, facts: {}, ...over });
+    this.teamEvents.set(team.id, [
+      done(27 * 60 * M, 'Mother Claude', 'routine.run', {
+        title: 'Read the overnight error reports',
+        facts: { outcome: 'missed', routine: 'rt_9f8e7d6c5b4a' },
+      }),
+      done(45 * M, 'user (desktop)', 'start', { goal: 1 }),
+      done(30 * M, 'user (desktop)', 'role.start', { role: 'frontend' }),
+      done(14 * M, 'frontend', 'guard.deny', {
+        role: 'frontend',
+        facts: { tool: 'Edit', file: 'session.ts', session: ids.frontend },
+      }),
+      done(10 * M, 'Mother Claude', 'gate', {
+        task: 2,
+        facts: { state: 'passed', exit: 0, run: 2 },
+      }),
+      done(3 * M, 'lead (lead)', 'role.request', { role: 'docs', facts: { request: 1 } }),
+    ]);
     this.recount(team);
     const said = (
       id: number,

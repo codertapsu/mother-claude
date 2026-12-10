@@ -1966,6 +1966,57 @@ permission prompts keeps adding, changing and filing its routines to the
 desktop and the devices with the dangerous right: their tasks run with
 nobody asked.
 
+## Activity and cost
+
+**What happened** in a team, newest first (`orchestration::activity`,
+`GET /api/teams/{id}/activity`): its board's history — each task's and
+goal's, its rulings and review verdicts among them — and what the roles
+holding its tasks noted of their progress; its thread; and the audit's
+`team.*` lines that name it: the team started, stopped, paused, let go on
+and its settings changed; a role started, stopped, given to a session or
+taken back, added, changed or removed; a role the lead asked for and how it
+was answered; the guard's refusals; the gate's runs; a routine's runs and
+changes; a role on another computer started, stopped, woken and its work
+brought back. Each event says who: you, from where (*desktop*, or the
+device's name), a role (the lead marked *(lead)*) or Mother Claude. It is
+read at each request, never kept, so nothing new is stored and what the
+board, the thread and the audit no longer keep is gone from it too (a
+task's or goal's last 100 history entries, the thread's last 200
+messages, the audit's file and the one before it). Left out are the
+audit's lines that say again what the board or the thread holds
+(`team.task.*`, `team.goal.*`, `team.message`) and a role elsewhere's every
+board call (`team.remote.board`); a guard's refusal names the file, never
+its path, and a note or a message is quoted to 280 characters.
+
+`?kind=` chooses what to read (`task`, `goal`, `message`, `team`,
+comma-separated; every kind when none is named, `422 invalid_kind` for
+another); `?limit=` (50, at most 200) and `?before=` (epoch ms: the last
+event's `at`) read a page at a time, a page keeping its last millisecond
+whole so that `before` skips nothing, and `more` says whether there is
+more. (`GET /api/teams/events` is something else: Claude Code's own agent
+teams, seen through hooks.)
+
+**Cost by goal** (`GET /api/teams/{id}/costs` → `{goals, total, pending,
+estimateNote}`, `reports::goals`): the ends of the board's tasks the
+scheduler recorded (`outcomes.jsonl`, docs/ROUTING.md) by the goal
+each task is for — a task's reviews count to its goal, and so does the
+goal's final review — the goals in their order and the work of no goal
+last, each with its title and where it stands, its tasks, how they ended,
+tokens and estimated dollars; the board's total; and how many ends' usage
+is still being read from their transcripts (`pending`). Which goal a task
+is for is read from the board, so the scheduler's records stay as they
+are. The dollars are estimates (`estimateNote`): shown, never a stop — no
+goal has a budget of its own.
+
+**On the screens**: the team page's **Activity and cost**, under
+Routines, is closed until you open it (each device keeps whether it is
+open). Open, it shows the cost by goal — a goal's name opens it; tokens
+and the cost per completed task on a wide screen — then **What happened**,
+filtered to *Everything*, *Tasks*, *Goals*, *Messages* or *The team*: each
+event with who, what and when, the task or goal it concerns a tap away,
+and *Show earlier* for the next page. It reads again when the board, the
+thread or the team change. A phone shows the same.
+
 ## Hooks
 
 The plugin's `hooks.json` adds six observe-only events: `TeammateIdle`,
@@ -2002,6 +2053,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/tasks/{n}/diff`, `…/goals/{n}/diff` (`GET`, `?file=` repeated, `?max=`) | any authenticated caller: what the work changed (*A task's diff*); `404 task_not_found`/`goal_not_found`, `409 diff_not_recorded` when where it starts or ends was not recorded, `409 diff_elsewhere` for work in a folder of another computer that can't be reached or does not read it yet, `422 invalid_diff` for a path that is not a relative path in the project, `422 git_failed` |
 | `…/tasks/{n}/gate` (`GET`, `POST`, `DELETE`) | any authenticated caller reads a task's gate and its log (`404 gate_not_run`) and cancels it (`409 gate_not_running`); running it again needs the dangerous right (`409 gate_not_ours` when Mother Claude does not run that task's gate, `409 gate_not_now` while it runs or outside review). Starting or resuming a team whose gate Mother Claude runs needs the dangerous right and the command confirmed (`409 confirm_command`, `422 gate_dangerous`) |
 | `…/routines` (`GET`, `POST`), `…/routines/preview` (`POST`), `…/routines/{id}` (`PATCH`, `DELETE`), `…/routines/{id}/run` (`POST`) | any authenticated caller, as the tasks; adding, changing and filing one need the dangerous right while the team has a role without permission prompts (`403 dangerous_blocked`); `422 invalid_routine` (times that never come, a task with a goal, twenty already), `422 invalid_task` (the board's own checks), `404 routine_not_found`, `409 routine_not_filed` with why (*Routines*) |
+| `…/activity` (`GET`, `?before=`, `?limit=`, `?kind=`), `…/costs` (`GET`) | any authenticated caller: what happened in the team, and what its goals cost, estimated (*Activity and cost*; `422 invalid_kind`) |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
 | `GET /api/teams/events` | any authenticated caller |

@@ -241,6 +241,11 @@ impl Scheduler {
         lock(&self.rate).push(note);
     }
 
+    /// The task ends kept (`outcomes.jsonl`), which the reports read.
+    pub fn outcomes(&self) -> &OutcomeStore {
+        &self.outcomes
+    }
+
     /// The newest rate-limit report of `account`.
     pub fn newest_rate(&self, account: &str) -> Option<RateLimitNote> {
         lock(&self.rate).newest(account).cloned()

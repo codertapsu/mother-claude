@@ -9658,3 +9658,324 @@ async fn routines_file_tasks_on_their_schedule() {
         assert!(audit.iter().any(|e| e.action == action), "{action}");
     }
 }
+
+/// A team's activity (`GET /api/teams/{id}/activity`): its board's history
+/// and notes, its thread and the audit's lines about it, newest first and a
+/// page at a time, without the audit's lines that the board or the thread
+/// say again, another team's, or a guard's full path; and what the work of
+/// each of its goals cost (`GET /api/teams/{id}/costs`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_teams_activity_and_what_its_goals_cost() {
+    use mother_claude_lib::claude::index::window::WindowUsage;
+    use mother_claude_lib::orchestration::delegation::outcome_id;
+    use mother_claude_lib::orchestration::metrics::{TaskOutcome, TaskResult};
+    use mother_claude_lib::orchestration::outcomes::OutcomeRecord;
+    use mother_claude_lib::orchestration::router::ModelChoice;
+    use mother_claude_lib::server::devices::audit::AuditEntry;
+
+    let f = boot().await;
+    let desk = f.desktop();
+    let phone = f.phone();
+    let (s, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": f.project(),
+                "template": "research",
+                "brief": "Find the three slowest pages.",
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let project = team["project"].as_str().unwrap().to_string();
+    let url = format!("/teams/{team_id}/activity");
+
+    // ── what happens: tasks, a note, a message, a role stopped ──
+    let tasks = format!("/teams/{team_id}/tasks");
+    let (s, t1) = f
+        .call(
+            "POST",
+            &tasks,
+            &desk,
+            Some(
+                json!({ "title": "Measure the pages", "goal": "Load times of every page.",
+                         "role": "researcher", "goalId": 1 }),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t1}");
+    let t1 = t1["id"].as_u64().unwrap();
+    let (s, t2) = f
+        .call(
+            "POST",
+            &tasks,
+            &phone,
+            Some(
+                json!({ "title": "Tidy the notes", "goal": "One file of notes.",
+                         "role": "researcher" }),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t2}");
+    let t2 = t2["id"].as_u64().unwrap();
+    let (s, noted) = f
+        .call(
+            "PATCH",
+            &format!("{tasks}/{t1}"),
+            &desk,
+            Some(json!({ "note": "Start with the checkout." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{noted}");
+    let long = format!(
+        "Look at the checkout first. {}",
+        "Then the rest of the pages. ".repeat(20)
+    );
+    let (s, sent) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/messages"),
+            &phone,
+            Some(json!({ "to": "lead", "text": long })),
+        )
+        .await;
+    assert!(s.is_success(), "{sent}");
+    let (s, stopped) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/roles/researcher/stop"),
+            &phone,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{stopped}");
+    // A guard's refusal here, one of another team, and a role's board call
+    // from another computer.
+    let line = |action: &str, team: &str| AuditEntry {
+        action: action.into(),
+        principal: Some("session".into()),
+        detail: Some(json!({
+            "session": "6a1f0c52-1d2e-4c35-9a41-0e7a3c2b9f10",
+            "team": team,
+            "role": "researcher",
+            "tool": "Edit",
+            "target": "/Users/me/elsewhere/secret/notes.md",
+        })),
+        ..AuditEntry::now()
+    };
+    f.st.devices.audit.record(line("team.guard.deny", &team_id));
+    f.st.devices
+        .audit
+        .record(line("team.guard.deny", "tm_000000000000"));
+    f.st.devices
+        .audit
+        .record(line("team.remote.board", &team_id));
+
+    // ── all of it, newest first ──
+    let (s, all) = f.call("GET", &url, &phone, None).await;
+    assert_eq!(s, StatusCode::OK, "{all}");
+    assert_eq!(all["more"], false, "{all}");
+    let events = all["events"].as_array().unwrap().clone();
+    let ats: Vec<i64> = events.iter().map(|e| e["at"].as_i64().unwrap()).collect();
+    assert!(
+        ats.windows(2).all(|w| w[0] >= w[1]),
+        "newest first: {ats:?}"
+    );
+    let find = |kind: &str, action: &str| -> Vec<Value> {
+        events
+            .iter()
+            .filter(|e| e["kind"] == kind && e["action"] == action)
+            .cloned()
+            .collect()
+    };
+    let start = &find("team", "start")[0];
+    assert_eq!(start["by"], "user (desktop)", "{start}");
+    assert_eq!(start["goal"], 1, "{start}");
+    let goal = &find("goal", "created")[0];
+    assert_eq!(goal["goal"], 1, "{goal}");
+    assert_eq!(goal["title"], "Find the three slowest pages.", "{goal}");
+    let created = find("task", "created");
+    let made = |id: u64| created.iter().find(|e| e["task"] == id).unwrap().clone();
+    assert_eq!(made(t1)["by"], "user (desktop)");
+    assert_eq!(made(t1)["title"], "Measure the pages");
+    assert_eq!(made(t1)["goal"], 1);
+    assert_eq!(made(t2)["by"], "user (Phone)");
+    assert!(made(t2).get("goal").is_none(), "{}", made(t2));
+    let note = &find("task", "note")[0];
+    assert_eq!(
+        (
+            note["task"].clone(),
+            note["by"].clone(),
+            note["detail"].clone()
+        ),
+        (
+            json!(t1),
+            json!("user (desktop)"),
+            json!("Start with the checkout.")
+        ),
+        "{note}"
+    );
+    let message = &find("message", "message")[0];
+    assert_eq!(message["by"], "user (Phone)", "{message}");
+    assert_eq!(message["to"], "lead", "{message}");
+    let quoted = message["detail"].as_str().unwrap();
+    assert!(
+        quoted.starts_with("Look at the checkout first. Then the rest") && quoted.ends_with('…'),
+        "{quoted}"
+    );
+    let n = quoted.chars().count();
+    assert!((270..=281).contains(&n), "its first 280 characters: {n}");
+    let stop = &find("team", "role.stop")[0];
+    assert_eq!(
+        (stop["by"].clone(), stop["role"].clone()),
+        (json!("user (Phone)"), json!("researcher")),
+        "{stop}"
+    );
+    let denied = find("team", "guard.deny");
+    assert_eq!(denied.len(), 1, "only this team's: {denied:?}");
+    assert_eq!(denied[0]["by"], "researcher");
+    assert_eq!(denied[0]["facts"]["tool"], "Edit");
+    assert_eq!(denied[0]["facts"]["file"], "notes.md");
+    assert!(
+        !all.to_string().contains("elsewhere"),
+        "never a guard's full path"
+    );
+    // What the board or the thread says already, and a role's board calls.
+    for action in ["task.create", "task.update", "message", "remote.board"] {
+        assert!(find("team", action).is_empty(), "{action}");
+    }
+
+    // ── a page at a time: the pages make up the whole ──
+    let mut walked: Vec<Value> = Vec::new();
+    let mut before: Option<i64> = None;
+    loop {
+        let q = match before {
+            Some(b) => format!("{url}?limit=3&before={b}"),
+            None => format!("{url}?limit=3"),
+        };
+        let (s, p) = f.call("GET", &q, &phone, None).await;
+        assert_eq!(s, StatusCode::OK, "{p}");
+        let page = p["events"].as_array().unwrap();
+        walked.extend(page.iter().cloned());
+        if p["more"] == false {
+            break;
+        }
+        assert!(page.len() >= 3, "{p}");
+        before = page.last().map(|e| e["at"].as_i64().unwrap());
+        assert!(walked.len() < events.len(), "the pages end");
+    }
+    assert_eq!(walked, events);
+
+    // ── by kind ──
+    let (s, only) = f
+        .call("GET", &format!("{url}?kind=team"), &phone, None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{only}");
+    let only = only["events"].as_array().unwrap();
+    assert!(!only.is_empty() && only.iter().all(|e| e["kind"] == "team"));
+    let (_, two) = f
+        .call("GET", &format!("{url}?kind=message,goal"), &phone, None)
+        .await;
+    let kinds: std::collections::BTreeSet<String> = two["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["goal".to_string(), "message".to_string()].into(),
+        "{two}"
+    );
+    let (s, e) = f
+        .call("GET", &format!("{url}?kind=tasks"), &phone, None)
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!("invalid_kind"))
+    );
+    let (s, _) = f
+        .call("GET", "/teams/tm_000000000000/activity", &phone, None)
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    let (s, _) = f.call("GET", &url, "not-a-token", None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // ── what each goal cost ──
+    let now = mother_claude_lib::claude::registry::now_ms();
+    let rec = |project: &str, task: u64, result: TaskResult, cost: Option<f64>| OutcomeRecord {
+        outcome: TaskOutcome {
+            task_id: outcome_id(project, task),
+            project: project.to_string(),
+            role: Some("researcher".into()),
+            class: None,
+            choice: ModelChoice::new("sonnet", Some("medium")),
+            session_id: None,
+            started_at: now - 10 * 60_000,
+            ended_at: now,
+            result,
+            gate_passed: None,
+            escalations: 0,
+            review_round: None,
+        },
+        recorded_at: now,
+        account: Some("default".into()),
+        pays_per_token: Some(false),
+        usage: cost.map(|c| WindowUsage {
+            input: 1_000,
+            output: 500,
+            cost_usd: c,
+            ..Default::default()
+        }),
+        cost_usd: cost,
+        window_pct: None,
+        note: None,
+        escalation: None,
+        joined: cost.is_some(),
+    };
+    let outcomes = f.st.scheduler.outcomes();
+    outcomes.push(rec(&project, t1, TaskResult::Failed, Some(1.0)));
+    outcomes.push(rec(&project, t1, TaskResult::Done, Some(2.0)));
+    outcomes.push(rec(&project, t1, TaskResult::Done, None));
+    outcomes.push(rec(&project, t2, TaskResult::Done, Some(0.5)));
+    outcomes.push(rec("/Users/me/other", 1, TaskResult::Done, Some(9.0)));
+    let (s, costs) = f
+        .call("GET", &format!("/teams/{team_id}/costs"), &phone, None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{costs}");
+    let goals = costs["goals"].as_array().unwrap();
+    assert_eq!(goals.len(), 2, "{costs}");
+    let g1 = &goals[0];
+    assert_eq!(g1["goal"], 1, "{costs}");
+    assert_eq!(g1["title"], "Find the three slowest pages.", "{costs}");
+    assert_eq!(g1["status"], "planning", "{costs}");
+    assert_eq!(
+        (
+            g1["tasks"].clone(),
+            g1["completed"].clone(),
+            g1["failed"].clone()
+        ),
+        (json!(3), json!(2), json!(1)),
+        "{costs}"
+    );
+    assert_eq!(g1["costUsd"], 3.0, "{costs}");
+    let rest = &goals[1];
+    assert!(
+        rest.get("goal").is_none() && rest.get("title").is_none(),
+        "{costs}"
+    );
+    assert_eq!(rest["costUsd"], 0.5, "{costs}");
+    assert_eq!(costs["total"]["tasks"], 4, "{costs}");
+    assert_eq!(costs["total"]["costUsd"], 3.5, "{costs}");
+    assert_eq!(costs["pending"], 1, "{costs}");
+    assert!(
+        costs["estimateNote"]
+            .as_str()
+            .unwrap()
+            .starts_with("Estimates"),
+        "{costs}"
+    );
+}

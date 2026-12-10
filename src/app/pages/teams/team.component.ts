@@ -34,6 +34,7 @@ import { PageHeadComponent, PageState } from '../../shared/page-head.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component';
 import { RoleRequestSheetComponent } from './role-request-sheet.component';
+import { TeamActivityComponent } from './team-activity.component';
 import { TeamBoardComponent } from './team-board.component';
 import { TeamNeedsComponent } from './team-needs.component';
 import { RoleToPause, TeamPauseSheetComponent, rolesToPause } from './team-pause-sheet.component';
@@ -62,9 +63,10 @@ function wantedOf(q: ParamMap): Wanted | null {
 /** One team: its head (pause, continue, stop, resume, remove), its brief,
  * what it needs from you (`TeamNeedsComponent`, first), its roster
  * (`TeamRosterComponent`), its thread (`TeamThreadComponent`), its board
- * (`TeamBoardComponent`) and its routines (`TeamRoutinesComponent`). It loads the team, its tasks, its goals and its
- * thread, keeps them current from the live frames, and does what the
- * roster and the needs ask. A phone follows it, pauses it, writes to the
+ * (`TeamBoardComponent`), its routines (`TeamRoutinesComponent`) and its
+ * activity and cost (`TeamActivityComponent`). It loads the team, its
+ * tasks, its goals and its thread, keeps them current from the live
+ * frames, and does what the roster and the needs ask. A phone follows it, pauses it, writes to the
  * roles, adds goals and tasks, approves a plan, answers a question or a
  * role request, reprioritises and cancels. */
 @Component({
@@ -76,6 +78,7 @@ function wantedOf(q: ParamMap): Wanted | null {
     PageHeadComponent,
     RoleRequestSheetComponent,
     TPipe,
+    TeamActivityComponent,
     TeamNeedsComponent,
     TeamRosterComponent,
     TeamThreadComponent,
@@ -238,6 +241,15 @@ function wantedOf(q: ParamMap): Wanted | null {
           (goalChanged)="goalChanged($event)"
         />
         <mc-team-routines class="routines" [team]="t" (openTask)="board.open($event)" />
+        <mc-team-activity
+          class="activity"
+          [team]="t"
+          [tasks]="tasks()"
+          [goals]="goals()"
+          [messages]="messages()"
+          (openTask)="board.open($event)"
+          (openGoal)="board.showGoal($event)"
+        />
         <mc-template-sheet
           mode="team"
           [team]="t"
@@ -281,7 +293,8 @@ function wantedOf(q: ParamMap): Wanted | null {
       .confirm {
         margin-bottom: 0.75rem;
       }
-      .routines {
+      .routines,
+      .activity {
         margin-top: 1.25rem;
       }
       .paused {

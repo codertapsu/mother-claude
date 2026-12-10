@@ -167,6 +167,8 @@ pub fn router() -> axum::Router<AppState> {
             "/teams/{id}/messages",
             get(list_messages).post(post_message),
         )
+        .route("/teams/{id}/activity", get(super::activity::activity))
+        .route("/teams/{id}/costs", get(super::activity::costs))
 }
 
 fn now_ms() -> i64 {

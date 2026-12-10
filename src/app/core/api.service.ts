@@ -88,6 +88,13 @@ import {
 } from './schedules';
 import { PinsView, normalizePins } from './pins';
 import {
+  ActivityPage,
+  ActivityQuery,
+  TeamCosts,
+  normalizeActivityPage,
+  normalizeTeamCosts,
+} from './activity';
+import {
   Routine,
   RoutineBody,
   RoutineFiled,
@@ -1674,6 +1681,19 @@ export class ApiService {
     return normalizeRoutineFiled(
       await this.post<unknown>(`/teams/${enc(team)}/routines/${enc(id)}/run`, {}),
     );
+  }
+
+  /** What happened in a team, newest first: its board's history and notes,
+   * its thread, and what was done to the team itself; `before` the last
+   * one's time for the next page (`422 invalid_kind`). */
+  async getTeamActivity(team: string, q: ActivityQuery = {}): Promise<ActivityPage> {
+    const params = query({ before: q.before, limit: q.limit, kind: q.kinds?.join(',') });
+    return normalizeActivityPage(await this.req<unknown>(`/teams/${enc(team)}/activity${params}`));
+  }
+
+  /** What the work of each goal on a team's board cost, estimated. */
+  async getTeamCosts(team: string): Promise<TeamCosts> {
+    return normalizeTeamCosts(await this.req<unknown>(`/teams/${enc(team)}/costs`));
   }
 
   async removeTeam(id: string): Promise<void> {

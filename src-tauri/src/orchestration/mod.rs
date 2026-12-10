@@ -19,6 +19,7 @@
 // the ownership guard, delegation, the team's thread, the gate Mother
 // Claude runs, pausing a team, routines, the playbooks, the MCP tools, the
 // routes and the WebSocket frame.
+pub mod activity;
 pub mod board;
 pub mod charter;
 pub mod delegation;

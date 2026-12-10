@@ -14,7 +14,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Rotate the file past this size.
@@ -23,8 +23,8 @@ pub const MAX_BYTES: u64 = 2 * 1024 * 1024;
 const RING: usize = 500;
 
 /// One audited event.
-#[derive(Debug, Clone, Default, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
 pub struct AuditEntry {
     pub at: i64,
     /// e.g. `http`, `pair.exchange`, `pair.approve`, `device.revoked`.
@@ -116,6 +116,33 @@ impl AuditLog {
         let skip = ring.len().saturating_sub(limit);
         ring.iter().skip(skip).cloned().collect()
     }
+
+    /// The entries whose line holds `needle` (an id, say), oldest first:
+    /// the rotated file's and the current one's — or, without a file
+    /// (tests), the ring's. A line that does not read is skipped. Reads up
+    /// to two files of [`MAX_BYTES`]: call it off the async workers.
+    pub fn matching(&self, needle: &str) -> Vec<AuditEntry> {
+        let Some(path) = &self.path else {
+            let ring = self.ring.lock().unwrap_or_else(|p| p.into_inner());
+            return ring
+                .iter()
+                .filter(|e| serde_json::to_string(e).is_ok_and(|l| l.contains(needle)))
+                .cloned()
+                .collect();
+        };
+        let mut out = Vec::new();
+        for file in [path.with_extension("jsonl.1"), path.clone()] {
+            let Ok(text) = std::fs::read_to_string(&file) else {
+                continue;
+            };
+            out.extend(
+                text.lines()
+                    .filter(|l| l.contains(needle))
+                    .filter_map(|l| serde_json::from_str::<AuditEntry>(l).ok()),
+            );
+        }
+        out
+    }
 }
 
 fn append(path: &std::path::Path, entry: &AuditEntry) -> std::io::Result<()> {
@@ -184,6 +211,42 @@ mod tests {
         });
         assert!(dir.path().join("audit.jsonl.1").is_file());
         assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 1);
+    }
+
+    #[test]
+    fn finds_the_lines_that_name_something_in_both_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let log = AuditLog::new(Some(path.clone()));
+        let named = |action: &str, team: &str| AuditEntry {
+            action: action.into(),
+            principal: Some("desktop".into()),
+            detail: Some(serde_json::json!({ "team": team })),
+            ..AuditEntry::now()
+        };
+        log.record(named("team.start", "tm_aaaaaaaaaaaa"));
+        log.record(named("team.start", "tm_bbbbbbbbbbbb"));
+        // The first line goes to the rotated file.
+        std::fs::rename(&path, dir.path().join("audit.jsonl.1")).unwrap();
+        log.record(named("team.stop", "tm_aaaaaaaaaaaa"));
+        std::fs::write(
+            &path,
+            format!(
+                "{}\nnot json tm_aaaaaaaaaaaa\n",
+                std::fs::read_to_string(&path).unwrap().trim_end()
+            ),
+        )
+        .unwrap();
+        let found = log.matching("tm_aaaaaaaaaaaa");
+        let actions: Vec<&str> = found.iter().map(|e| e.action.as_str()).collect();
+        assert_eq!(actions, ["team.start", "team.stop"]);
+        assert_eq!(found[0].principal.as_deref(), Some("desktop"));
+        assert_eq!(found[0].detail.as_ref().unwrap()["team"], "tm_aaaaaaaaaaaa");
+        // Without a file: the ring.
+        let ring = AuditLog::new(None);
+        ring.record(named("team.start", "tm_aaaaaaaaaaaa"));
+        ring.record(named("team.start", "tm_bbbbbbbbbbbb"));
+        assert_eq!(ring.matching("tm_bbbbbbbbbbbb").len(), 1);
     }
 
     #[test]

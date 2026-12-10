@@ -234,6 +234,60 @@ pub fn build(
     (rows, classes, totals.finish(), pending)
 }
 
+/// What one goal's work cost (docs/TEAMS.md "Activity and cost"): every
+/// end of a task for it — its reviews and its final review too — every
+/// model and effort together.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalCost {
+    /// The goal; `None` for the work no goal names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<u64>,
+    #[serde(flatten)]
+    pub row: Row,
+}
+
+/// The task number of a scheduler's record on the board whose key is
+/// `board` (`"<board>#<n>"`, `delegation::outcome_id`), else `None`.
+fn task_on(task_id: &str, board: &str) -> Option<u64> {
+    task_id.strip_prefix(board)?.strip_prefix('#')?.parse().ok()
+}
+
+/// The ends of `board`'s tasks by the goal each task is for (`goal_of`
+/// its number, from the board): the goals in their order, the work of no
+/// goal last; with the board's total and how many ends' usage is still
+/// being read. Shown, never a stop: no goal has a budget of its own.
+pub fn goals(
+    records: &[OutcomeRecord],
+    board: &str,
+    goal_of: impl Fn(u64) -> Option<u64>,
+) -> (Vec<GoalCost>, Row, u64) {
+    let mut goals: BTreeMap<Option<u64>, Row> = BTreeMap::new();
+    let mut totals = Row::new("all", "all", "all");
+    let mut pending = 0;
+    for r in records {
+        let Some(task) = task_on(&r.outcome.task_id, board) else {
+            continue;
+        };
+        goals
+            .entry(goal_of(task))
+            .or_insert_with(|| Row::new("all", "all", "all"))
+            .add(r);
+        totals.add(r);
+        pending += u64::from(!r.joined);
+    }
+    // `None` sorts first in a map: the goals first, then the rest.
+    let mut out: Vec<GoalCost> = goals
+        .into_iter()
+        .map(|(goal, row)| GoalCost {
+            goal,
+            row: row.finish(),
+        })
+        .collect();
+    out.sort_by_key(|g| (g.goal.is_none(), g.goal));
+    (out, totals.finish(), pending)
+}
+
 // ─────────────────────────────── CSV ──────────────────────────────────────────
 
 /// One CSV cell: quoted when needed, and a text cell that a spreadsheet
@@ -486,6 +540,66 @@ mod tests {
         assert_eq!(build(&records, i64::MAX, None).2.tasks, 0);
         assert_eq!(build(&records, 0, Some("/Users/me/other")).2.tasks, 0);
         assert_eq!(build(&records, 0, Some("/Users/me/app")).2.tasks, 6);
+    }
+
+    #[test]
+    fn a_boards_task_ends_add_up_by_goal() {
+        use TaskResult::*;
+        let board = "3f2a9c";
+        let mut records = vec![
+            // Goal 1: task 1 failed once, then done; task 4 reviews it.
+            rec(
+                "3f2a9c#1",
+                None,
+                "sonnet",
+                "medium",
+                Failed,
+                None,
+                Some(1.0),
+                10,
+            ),
+            rec("3f2a9c#1", None, "opus", "high", Done, None, Some(2.0), 20),
+            rec("3f2a9c#4", None, "opus", "high", Done, None, Some(0.5), 5),
+            // Goal 2: one end whose usage is still being read.
+            rec("3f2a9c#2", None, "sonnet", "medium", Done, None, None, 10),
+            // No goal.
+            rec("3f2a9c#3", None, "haiku", "low", Done, None, Some(0.25), 2),
+            // Another board, and a task number that does not read.
+            rec("77aa00#1", None, "opus", "high", Done, None, Some(9.0), 5),
+            rec("3f2a9c#x", None, "opus", "high", Done, None, Some(9.0), 5),
+            rec("3f2a9c1", None, "opus", "high", Done, None, Some(9.0), 5),
+        ];
+        records[3].joined = false;
+        let goal_of = |n: u64| match n {
+            1 | 4 => Some(1),
+            2 => Some(2),
+            _ => None,
+        };
+        let (goals, totals, pending) = goals(&records, board, goal_of);
+        let ids: Vec<Option<u64>> = goals.iter().map(|g| g.goal).collect();
+        assert_eq!(ids, [Some(1), Some(2), None], "the goals, then no goal");
+        let one = &goals[0].row;
+        assert_eq!((one.tasks, one.completed, one.failed), (3, 2, 1));
+        assert_eq!(one.cost_usd, 3.5);
+        assert_eq!(one.cost_per_completed_usd, Some(1.75));
+        assert_eq!(one.minutes_per_completed, Some(12.5));
+        let two = &goals[1].row;
+        assert_eq!((two.tasks, two.with_usage, two.cost_usd), (1, 0, 0.0));
+        assert_eq!(two.cost_per_completed_usd, None, "no usage known yet");
+        assert_eq!(goals[2].row.cost_usd, 0.25);
+        assert_eq!((totals.tasks, totals.cost_usd), (5, 3.75));
+        assert_eq!(pending, 1);
+        let json = serde_json::to_value(&goals[0]).unwrap();
+        assert_eq!(json["goal"], 1);
+        assert_eq!(json["costUsd"], 3.5);
+        assert!(serde_json::to_value(&goals[2])
+            .unwrap()
+            .get("goal")
+            .is_none());
+        // A board with no ends.
+        let (none, totals, _) = super::goals(&records, "ffffff", goal_of);
+        assert!(none.is_empty());
+        assert_eq!(totals.tasks, 0);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { ActivityEvent, GoalCost } from '../activity';
 import { ProjectInfo, SessionSummary } from '../models';
 import {
   Decision,
@@ -647,6 +648,57 @@ describe('MockTeams', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('tells what happened in a team, a page at a time, and what each goal cost', async () => {
+    const id = 'tm_demo00000001';
+    const page = async (q: Record<string, string>) => {
+      const r = mock.route(`/teams/${id}/activity`, 'GET', undefined, new URLSearchParams(q));
+      expect(r).not.toBeNull();
+      const res = r as Response;
+      return { status: res.status, body: await res.json() };
+    };
+    const all = await page({ limit: '200' });
+    expect(all.body.more).toBe(false);
+    const events = all.body.events as ActivityEvent[];
+    const ats = events.map((e) => e.at);
+    expect(ats).toEqual([...ats].sort((a, c) => c - a));
+    expect(new Set(events.map((e) => e.kind))).toEqual(
+      new Set(['task', 'goal', 'message', 'team']),
+    );
+    expect(events.find((e) => e.action === 'start')?.by).toBe('user (desktop)');
+    expect(events.find((e) => e.action === 'guard.deny')?.facts['file']).toBe('session.ts');
+    expect(events.find((e) => e.action === 'note')?.task).toBe(3);
+    // A page at a time: the next one starts before the last one shown.
+    const first = await page({ limit: '5' });
+    const shown = first.body.events as ActivityEvent[];
+    expect(shown.length).toBeGreaterThanOrEqual(5);
+    expect(first.body.more).toBe(true);
+    const next = await page({ limit: '5', before: String(shown.at(-1)!.at) });
+    expect((next.body.events as ActivityEvent[])[0].at).toBeLessThan(shown.at(-1)!.at);
+    // One kind at a time; an unknown one is refused.
+    const messages = (await page({ kind: 'message' })).body.events as ActivityEvent[];
+    expect(messages.length).toBe(5);
+    expect(messages.every((e) => e.kind === 'message')).toBe(true);
+    const refused = await page({ kind: 'tasks' });
+    expect([refused.status, refused.body.error.code]).toEqual([422, 'invalid_kind']);
+    // Stopping the team is something done to it, by whoever did it.
+    desktop = false;
+    await call(`/teams/${id}/stop`, 'POST');
+    const stop = ((await page({ kind: 'team', limit: '1' })).body.events as ActivityEvent[])[0];
+    expect([stop.action, stop.by]).toEqual(['stop', 'user (phone)']);
+
+    // What each goal cost: the goals in order, the work of no goal last.
+    const { body: costs } = await call(`/teams/${id}/costs`);
+    const goals = costs.goals as GoalCost[];
+    const ids = goals.map((g) => g.goal);
+    const numbered = ids.filter((g): g is number => g !== undefined);
+    expect(numbered).toEqual([...numbered].sort((a, c) => a - c));
+    if (ids.includes(undefined)) expect(ids.at(-1)).toBeUndefined();
+    expect(goals[0]).toMatchObject({ goal: 1, title: 'Sign-in with a password' });
+    expect(goals.every((g) => g.costUsd > 0 && g.tasks > 0)).toBe(true);
+    expect(costs.total.tasks).toBe(goals.reduce((n, g) => n + g.tasks, 0));
+    expect(costs.estimateNote).toMatch(/^Estimates: /);
   });
 
   it('keeps routines as the server does, and files one now', async () => {
