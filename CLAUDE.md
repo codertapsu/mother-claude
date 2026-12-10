@@ -598,7 +598,9 @@ their proxy, `view`), each changed on the computer that keeps it.
 
 - **All data for both desktop and mobile flows through the axum server, never
   Tauri `invoke`.** Tauri `invoke` is allowed only for desktop-only OS concerns
-  (e.g. opening System Settings for Full Disk Access). Dashboard data: HTTP/WS.
+  (e.g. opening System Settings for Full Disk Access, the folder picker, the
+  Save dialog: `save_file` writes only where the person chose, never into a
+  config directory or our data folder, `user_file`). Dashboard data: HTTP/WS.
 - **Who is asking is decided once per request.** Every listener's router is
   built with its `Ingress` (`server::context`); a middleware builds a
   `ClientContext {ingress, effective_ingress, peer, client_ip, local,

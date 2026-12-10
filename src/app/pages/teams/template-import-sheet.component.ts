@@ -1,0 +1,409 @@
+import {
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
+
+import { ApiService, describeError } from '../../core/api.service';
+import { tr } from '../../core/i18n/i18n';
+import { TPipe } from '../../core/i18n/t.pipe';
+import {
+  DANGEROUS_MODES,
+  HOME_FOLDER,
+  RoleDef,
+  TeamTemplate,
+  TemplateIssue,
+} from '../../core/teams';
+import { LeftOut, TemplateImport } from '../../core/template-file';
+import { SheetComponent } from '../../shared/sheet.component';
+import { effortLabel, modeLabel } from '../../shared/util';
+
+/**
+ * A template read from a file, shown whole before it becomes one of the
+ * user's (docs/TEAMS.md "A template to and from a file"): what it tells
+ * each role — its charter, every word — where each works, what it may
+ * change, what it runs on and with which permissions, which roles start
+ * with the team, the gate and who runs it, and what the lead does with a
+ * goal's work; what the import left out (computers, accounts) and the
+ * server's check, whose errors keep it out. *Import* saves it (`POST
+ * /api/team-templates`); nothing starts.
+ */
+@Component({
+  selector: 'mc-template-import-sheet',
+  imports: [SheetComponent, TPipe],
+  template: `
+    <mc-sheet
+      [open]="open()"
+      [title]="'Import a template' | t"
+      size="wide"
+      (closed)="closed.emit()"
+    >
+      @if (plan(); as p) {
+        <div class="stack">
+          <p class="lede small">
+            {{
+              'Read what it tells each role and what it runs before you import it. Importing makes it one of your templates: nothing starts until you start a team from it.'
+                | t
+            }}
+          </p>
+          <div class="row head">
+            <strong class="name">{{ p.template.name }}</strong>
+            <span class="mono small muted">{{ p.template.id }}</span>
+          </div>
+          @if (p.template.description) {
+            <p class="text small">{{ p.template.description }}</p>
+          }
+          @if (p.nameWas || p.idWas) {
+            <ul class="facts small renamed">
+              @if (p.nameWas) {
+                <li>
+                  {{
+                    'You have a template called "{name}" already: this one comes in as "{as}".'
+                      | t: { name: p.nameWas, as: p.template.name }
+                  }}
+                </li>
+              }
+              @if (p.idWas) {
+                <li>
+                  {{
+                    'The id {id} is taken here: this one comes in as {as}.'
+                      | t: { id: p.idWas, as: p.template.id }
+                  }}
+                </li>
+              }
+            </ul>
+          }
+          @if (p.leftOut.length) {
+            <div class="notice warn small left-out" role="note">
+              <strong>{{ 'Left out of the import' | t }}</strong>
+              <ul>
+                @for (l of p.leftOut; track $index) {
+                  <li>{{ leftOutLine(l) }}</li>
+                }
+              </ul>
+              <p>
+                {{
+                  'Computers and accounts name the pairings and sign-ins of whoever made the file. Choose a role’s computer in the editor, and its account when you start a team.'
+                    | t
+                }}
+              </p>
+            </div>
+          }
+          @if (checking()) {
+            <p class="muted small" role="status">{{ 'Checking…' | t }}</p>
+          } @else if (errors().length) {
+            <div class="notice error small problems" role="alert">
+              <strong>{{ 'It cannot be imported as it is:' | t }}</strong>
+              <ul>
+                @for (e of errors(); track $index) {
+                  <li>{{ issueLine(e) }}</li>
+                }
+              </ul>
+            </div>
+          }
+          @if (warnings().length) {
+            <ul class="facts small warnings">
+              @for (w of warnings(); track $index) {
+                <li>{{ issueLine(w) }}</li>
+              }
+            </ul>
+          }
+
+          <section class="runs">
+            <h4 class="field-label">{{ 'What it runs' | t }}</h4>
+            @if (gate(); as g) {
+              <pre class="cmd"><code>{{ g }}</code></pre>
+              <p class="small gate-line">{{ gateLine() }}</p>
+            } @else {
+              <p class="small muted gate-line">
+                {{ 'No gate: the lead checks the work its own way.' | t }}
+              </p>
+            }
+            @if (finishLine(); as f) {
+              <p class="small finish-line">{{ f }}</p>
+            }
+          </section>
+
+          <section>
+            <h4 class="field-label">
+              {{ roles().length === 1 ? ('1 role' | t) : ('{n} roles' | t: { n: roles().length }) }}
+            </h4>
+            @for (r of roles(); track $index) {
+              <article class="role" [attr.data-role]="r.id">
+                <div class="row role-head">
+                  <strong>{{ roleTitle(r) }}</strong>
+                  <span class="mono small muted">{{ r.id }}</span>
+                  @if (r.kind) {
+                    <span class="badge">{{ 'kind {kind}' | t: { kind: r.kind } }}</span>
+                  }
+                  @if (unprompted(r)) {
+                    <span class="badge danger">{{ 'no permission prompts' | t }}</span>
+                  }
+                </div>
+                <ul class="facts small">
+                  <li>{{ whereLine(r) }}</li>
+                  <li>{{ changesLine(r) }}</li>
+                  <li>{{ runsLine(r) }}</li>
+                  @if (r.autostart) {
+                    <li>{{ 'It starts with the team.' | t }}</li>
+                  }
+                  @if (r.tools?.length) {
+                    <li>{{ 'Its tools: {tools}.' | t: { tools: r.tools!.join(', ') } }}</li>
+                  }
+                </ul>
+                @if (r.charter) {
+                  <pre class="charter small">{{ r.charter }}</pre>
+                } @else {
+                  <p class="muted small">
+                    {{
+                      'No charter of its own: Mother Claude tells it its role and its tasks.' | t
+                    }}
+                  </p>
+                }
+              </article>
+            }
+          </section>
+
+          @if (error()) {
+            <p class="notice error" role="alert">{{ error() }}</p>
+          }
+          <div class="row">
+            <span class="spacer"></span>
+            <button class="btn" type="button" [disabled]="busy()" (click)="closed.emit()">
+              {{ 'Cancel' | t }}
+            </button>
+            <button
+              class="btn primary"
+              type="button"
+              name="import"
+              [disabled]="busy() || checking() || errors().length > 0"
+              (click)="save()"
+            >
+              {{ busy() ? ('Importing…' | t) : ('Import' | t) }}
+            </button>
+          </div>
+        </div>
+      }
+    </mc-sheet>
+  `,
+  styles: [
+    `
+      .lede {
+        margin: 0;
+        color: var(--muted);
+      }
+      .head,
+      .role-head {
+        gap: 0.5rem;
+        flex-wrap: wrap;
+      }
+      .name {
+        overflow-wrap: anywhere;
+      }
+      h4 {
+        margin: 0 0 0.3rem;
+      }
+      .text {
+        margin: 0;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .facts {
+        margin: 0;
+        padding-left: 1.1rem;
+        display: grid;
+        gap: 0.15rem;
+        color: var(--muted);
+      }
+      .notice ul {
+        margin: 0.3rem 0;
+        padding-left: 1.1rem;
+      }
+      .notice p {
+        margin: 0;
+      }
+      .runs p {
+        margin: 0.3rem 0 0;
+      }
+      .cmd,
+      .charter {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        background: var(--panel-2, var(--panel));
+        padding: 0.5rem;
+        border-radius: 0.4rem;
+        margin: 0;
+      }
+      .charter {
+        max-height: 16rem;
+        overflow: auto;
+        margin-top: 0.4rem;
+      }
+      .role {
+        border-top: 1px solid var(--border);
+        padding: 0.6rem 0;
+        display: grid;
+        gap: 0.3rem;
+      }
+      .role:last-child {
+        padding-bottom: 0;
+      }
+    `,
+  ],
+})
+export class TemplateImportSheetComponent {
+  private api = inject(ApiService);
+
+  readonly open = input(false);
+  /** The file's template, ready to import (`planImport`). */
+  readonly plan = input<TemplateImport | null>(null);
+  readonly closed = output<void>();
+  /** Imported: the template as saved. */
+  readonly imported = output<TeamTemplate>();
+
+  protected readonly checking = signal(false);
+  protected readonly errors = signal<TemplateIssue[]>([]);
+  protected readonly warnings = signal<TemplateIssue[]>([]);
+  protected readonly busy = signal(false);
+  protected readonly error = signal('');
+  /** Answers to an earlier plan are not this one's. */
+  private checks = 0;
+
+  protected readonly roles = computed<RoleDef[]>(() => this.plan()?.template.roles ?? []);
+  protected readonly gate = computed(() => this.plan()?.template.integration?.gate?.trim() ?? '');
+
+  constructor() {
+    effect(() => {
+      const p = this.plan();
+      untracked(() => void this.check(p));
+    });
+  }
+
+  /** The server's check of what would be saved. */
+  private async check(p: TemplateImport | null): Promise<void> {
+    const n = ++this.checks;
+    this.errors.set([]);
+    this.warnings.set([]);
+    this.error.set('');
+    if (!p) return;
+    this.checking.set(true);
+    try {
+      const r = await this.api.validateTeamTemplate(p.template);
+      if (n !== this.checks) return;
+      this.errors.set(r.errors ?? []);
+      this.warnings.set(r.warnings ?? []);
+    } catch (e) {
+      if (n !== this.checks) return;
+      this.error.set(tr('Could not check it: {error}', { error: describeError(e).text }));
+    } finally {
+      if (n === this.checks) this.checking.set(false);
+    }
+  }
+
+  protected async save(): Promise<void> {
+    const p = this.plan();
+    if (!p || this.busy()) return;
+    this.busy.set(true);
+    this.error.set('');
+    try {
+      this.imported.emit(await this.api.createTeamTemplate(p.template));
+    } catch (e) {
+      this.error.set(tr('Could not import it: {error}', { error: describeError(e).text }));
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  protected issueLine(i: TemplateIssue): string {
+    return i.path ? `${i.path}: ${i.message}` : i.message;
+  }
+
+  protected leftOutLine(l: LeftOut): string {
+    if (!l.role) return tr('The template named the account {account}.', { account: l.value });
+    return l.what === 'computer'
+      ? tr('{role} ran on {computer}: it runs on the team’s computer unless you choose another.', {
+          role: l.title,
+          computer: l.value,
+        })
+      : tr(
+          '{role} named the account {account}: it runs under the team’s account unless you choose another.',
+          {
+            role: l.title,
+            account: l.value,
+          },
+        );
+  }
+
+  protected roleTitle(r: RoleDef): string {
+    const title = r.title || r.id;
+    return r.lead ? tr('{role} (lead)', { role: title }) : title;
+  }
+
+  protected unprompted(r: RoleDef): boolean {
+    return DANGEROUS_MODES.includes(r.permissionMode ?? 'default');
+  }
+
+  /** A folder of the template by its title. */
+  private folderTitle(id: string | undefined): string {
+    if (!id || id === HOME_FOLDER) return tr('the home folder');
+    return this.plan()?.template.folders?.find((f) => f.id === id)?.title || id;
+  }
+
+  protected whereLine(r: RoleDef): string {
+    const folder = this.folderTitle(r.lead ? undefined : r.folder);
+    return r.worktree
+      ? tr('It works in {folder}, in a worktree of its own.', { folder })
+      : tr('It works in {folder}.', { folder });
+  }
+
+  protected changesLine(r: RoleDef): string {
+    if (r.readOnly) return tr('It reads and reports: it changes no file.');
+    const paths = (r.paths ?? []).filter((p) => p.trim());
+    return paths.length
+      ? tr('It may change {paths}.', { paths: paths.join(', ') })
+      : tr('It may change any file there.');
+  }
+
+  protected runsLine(r: RoleDef): string {
+    const effort = effortLabel(r.effort);
+    const model = r.model
+      ? effort
+        ? `${r.model} · ${effort}`
+        : r.model
+      : tr('the model Mother Claude chooses');
+    return tr('It runs on {model}; permissions: {mode}.', {
+      model,
+      mode: modeLabel(r.permissionMode),
+    });
+  }
+
+  protected readonly gateLine = computed(() =>
+    this.plan()?.template.integration?.gateRunner === 'auto'
+      ? tr(
+          'Mother Claude runs it in each worker’s worktree after every task it finishes, with nobody asked: starting a team from it asks you to confirm the command first.',
+        )
+      : tr('The lead runs it to check the work before it merges.'),
+  );
+
+  protected readonly finishLine = computed(() => {
+    const i = this.plan()?.template.integration;
+    const target = i?.target?.trim() ?? '';
+    if (i?.finish === 'merge') {
+      return tr('Once a goal is approved, the lead merges its work into {branch}.', {
+        branch: target,
+      });
+    }
+    if (i?.finish === 'pr') {
+      return tr(
+        'Once a goal is approved, the lead pushes its work and opens a pull request against {branch}.',
+        { branch: target },
+      );
+    }
+    return '';
+  });
+}

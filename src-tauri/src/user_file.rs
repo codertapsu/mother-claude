@@ -1,0 +1,142 @@
+//! A file the person saves from the desktop window through the system's
+//! Save dialog (`save_file` in `lib.rs`, an OS concern as the folder picker
+//! is: the window's own downloads go nowhere on macOS): a team template
+//! exported to a file (docs/TEAMS.md "A template to and from a file"). Its
+//! text comes from the window and its place from the dialog — never inside
+//! an account's config directory or Mother Claude's data folder — and it is
+//! written through a temporary file beside it, so a cut write never leaves
+//! half a file.
+
+use std::path::{Path, PathBuf};
+
+/// The most text one file may hold.
+pub const MAX_BYTES: usize = 4 * 1024 * 1024;
+/// The longest name the dialog suggests.
+const NAME_MAX: usize = 120;
+
+/// The name the dialog suggests: the last part of `name`, without what a
+/// file name may not hold on any system; `file.json` when nothing is left.
+pub fn suggested_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let kept: String = last
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        .take(NAME_MAX)
+        .collect();
+    let kept = kept.trim().trim_matches('.').trim();
+    if kept.is_empty() {
+        "file.json".into()
+    } else {
+        kept.to_string()
+    }
+}
+
+/// Why `path` is no place for the file: not a full path, or inside one of
+/// `reserved` — compared as given and through its folder's real path, so a
+/// link to a config directory is no way in.
+pub fn check_place(path: &Path, reserved: &[PathBuf]) -> Result<(), String> {
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(format!("{} is not a file's place.", path.display()));
+    };
+    if !path.is_absolute() {
+        return Err(format!("{} is not a full path.", path.display()));
+    }
+    let mut seen = vec![path.to_path_buf()];
+    if let Ok(real) = std::fs::canonicalize(folder) {
+        seen.push(real.join(name));
+    }
+    let inside = seen.iter().any(|p| {
+        reserved
+            .iter()
+            .any(|r| !r.as_os_str().is_empty() && p.starts_with(r))
+    });
+    if inside {
+        return Err(format!(
+            "{} is inside a folder Mother Claude never writes to (a Claude Code \
+             configuration folder or its own data folder): choose another place.",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Write `text` to `path` (a temporary file beside it, renamed over it), in
+/// a folder that is there: none is made for it.
+pub fn write(path: &Path, text: &str) -> Result<(), String> {
+    if !path.parent().is_some_and(Path::is_dir) {
+        return Err(format!(
+            "Could not save {}: its folder is not there.",
+            path.display()
+        ));
+    }
+    crate::persist::write_private(path, text.as_bytes())
+        .map_err(|e| format!("Could not save {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_suggested_name_is_one_safe_part() {
+        assert_eq!(
+            suggested_name("software-delivery.team-template.json"),
+            "software-delivery.team-template.json"
+        );
+        assert_eq!(suggested_name("../../etc/passwd"), "passwd");
+        assert_eq!(suggested_name(r"..\..\x\y.json"), "y.json");
+        assert_eq!(suggested_name("a<b>:c\"d|e?f*g.json"), "abcdefg.json");
+        assert_eq!(suggested_name(".."), "file.json");
+        assert_eq!(suggested_name("  "), "file.json");
+        assert_eq!(suggested_name("x/"), "file.json");
+        assert_eq!(suggested_name(&"n".repeat(500)).len(), NAME_MAX);
+    }
+
+    #[test]
+    fn a_file_never_goes_into_a_reserved_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("claude-config");
+        std::fs::create_dir_all(config.join("plugins")).unwrap();
+        let elsewhere = dir.path().join("Documents");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let reserved = vec![config.clone(), PathBuf::new()];
+
+        assert!(check_place(&elsewhere.join("t.json"), &reserved).is_ok());
+        let refused = check_place(&config.join("plugins/t.json"), &reserved).unwrap_err();
+        assert!(refused.contains("never writes to"), "{refused}");
+        assert!(check_place(&config.join("t.json"), &reserved).is_err());
+        assert!(check_place(Path::new("t.json"), &reserved).is_err());
+        assert!(check_place(Path::new("/"), &reserved).is_err());
+
+        // A link that leads into one is seen through.
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&config, &link).unwrap();
+            let real = std::fs::canonicalize(&config).unwrap();
+            let reserved = vec![real];
+            assert!(check_place(&link.join("t.json"), &reserved).is_err());
+        }
+    }
+
+    #[test]
+    fn writing_replaces_the_file_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.json");
+        std::fs::write(&path, "old and longer than the new text").unwrap();
+        write(&path, "{\"new\":true}\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"new\":true}\n");
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            vec!["t.json".to_string()],
+            "no temporary file is left"
+        );
+        let missing = write(&dir.path().join("gone/t.json"), "x").unwrap_err();
+        assert!(missing.contains("not there"), "{missing}");
+        assert!(!dir.path().join("gone").exists(), "no folder is made");
+    }
+}

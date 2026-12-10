@@ -2,12 +2,22 @@ import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { ApiService, describeError } from '../../core/api.service';
+import { FileSaverService } from '../../core/file-saver.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { RealtimeService } from '../../core/realtime.service';
-import { TemplateEntry, machineWords } from '../../core/teams';
+import { TeamTemplate, TemplateEntry, machineWords } from '../../core/teams';
+import {
+  TEMPLATE_FILE_MAX_BYTES,
+  TemplateImport,
+  planImport,
+  readTemplateFile,
+  templateFileName,
+  templateFileText,
+} from '../../core/template-file';
 import { IconComponent } from '../../shared/icon.component';
 import { flowSummary } from './template-graph';
+import { TemplateImportSheetComponent } from './template-import-sheet.component';
 import { TemplateSheetComponent, TemplateSheetMode } from './template-sheet.component';
 import { TeamsHeadComponent } from './teams-head.component';
 
@@ -15,12 +25,20 @@ import { TeamsHeadComponent } from './teams-head.component';
  * *Teams › Templates* (docs/TEAMS.md "Templates"): the workflows a team
  * starts from — the built-in ones (viewed, duplicated) and your own (edited
  * on a canvas or as JSON, duplicated, deleted) — each with its roles, models
- * and where they run, its flow, and a template's problems. Kept current by
- * `teams` frames that say the templates changed.
+ * and where they run, its flow, and a template's problems; any of them
+ * exported to a file, and one imported from a file once read whole
+ * ("A template to and from a file"). Kept current by `teams` frames that
+ * say the templates changed.
  */
 @Component({
   selector: 'mc-team-templates',
-  imports: [IconComponent, TeamsHeadComponent, TemplateSheetComponent, TPipe],
+  imports: [
+    IconComponent,
+    TeamsHeadComponent,
+    TemplateImportSheetComponent,
+    TemplateSheetComponent,
+    TPipe,
+  ],
   template: `
     <div class="page narrow">
       <mc-teams-head />
@@ -28,10 +46,26 @@ import { TeamsHeadComponent } from './teams-head.component';
       @if (error()) {
         <p class="notice error" role="alert">{{ error() }}</p>
       }
+      @if (notice()) {
+        <p class="notice info done" role="status">{{ notice() }}</p>
+      }
 
       <div class="row section-head">
         <h2>{{ 'Templates' | t }}</h2>
         <span class="spacer"></span>
+        <button class="btn small" type="button" name="import" (click)="file.click()">
+          <mc-icon name="upload" [size]="14" /> {{ 'Import…' | t }}
+        </button>
+        <input
+          #file
+          class="file"
+          type="file"
+          name="import-file"
+          accept=".json,application/json"
+          tabindex="-1"
+          aria-hidden="true"
+          (change)="picked(file)"
+        />
         <button class="btn small" type="button" (click)="openTemplate(null, 'new')">
           <mc-icon name="plus" [size]="14" /> {{ 'New template' | t }}
         </button>
@@ -76,6 +110,15 @@ import { TeamsHeadComponent } from './teams-head.component';
                 <button class="btn small" type="button" (click)="duplicate(t)">
                   {{ 'Duplicate' | t }}
                 </button>
+                <button
+                  class="btn small"
+                  type="button"
+                  name="export"
+                  [attr.aria-label]="'Export {name} to a file' | t: { name: t.name }"
+                  (click)="exportTemplate(t)"
+                >
+                  <mc-icon name="download" [size]="14" /> {{ 'Export' | t }}
+                </button>
                 @if (!t.builtin) {
                   <button
                     class="btn small ghost"
@@ -102,6 +145,12 @@ import { TeamsHeadComponent } from './teams-head.component';
       (closed)="editing.set(null)"
       (saved)="load()"
       (duplicated)="load()"
+    />
+    <mc-template-import-sheet
+      [open]="!!importing()"
+      [plan]="importing()"
+      (closed)="importing.set(null)"
+      (imported)="imported($event)"
     />
   `,
   styles: [
@@ -141,16 +190,25 @@ import { TeamsHeadComponent } from './teams-head.component';
       }
       .actions {
         gap: 0.35rem;
+        flex-wrap: wrap;
+      }
+      .file {
+        display: none;
       }
     `,
   ],
 })
 export class TemplatesPageComponent {
   private api = inject(ApiService);
+  private files = inject(FileSaverService);
 
   protected readonly templates = signal<TemplateEntry[]>([]);
   protected readonly loading = signal(true);
   protected readonly error = signal('');
+  /** What an export or an import did. */
+  protected readonly notice = signal('');
+  /** A file's template, read and waiting to be imported. */
+  protected readonly importing = signal<TemplateImport | null>(null);
   protected readonly editing = signal<{
     entry: TemplateEntry | null;
     mode: TemplateSheetMode;
@@ -207,6 +265,64 @@ export class TemplatesPageComponent {
     } catch (e) {
       this.error.set(tr('Could not duplicate it: {error}', { error: describeError(e).text }));
     }
+  }
+
+  /** Save the template to a file: the desktop asks where, a browser
+   * downloads it. */
+  protected async exportTemplate(t: TemplateEntry): Promise<void> {
+    const name = templateFileName(t);
+    this.error.set('');
+    this.notice.set('');
+    try {
+      const out = await this.files.save(name, templateFileText(t));
+      if (out.kind === 'saved') {
+        this.notice.set(tr('Saved "{name}" to {path}.', { name: t.name, path: out.path }));
+      } else if (out.kind === 'downloaded') {
+        this.notice.set(tr('Exported "{name}" as {file}.', { name: t.name, file: name }));
+      }
+    } catch (e) {
+      this.error.set(tr('Could not export it: {error}', { error: describeError(e).text }));
+    }
+  }
+
+  /** A file chosen to import: read, then shown whole before anything is
+   * saved. */
+  protected async picked(input: HTMLInputElement): Promise<void> {
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    this.error.set('');
+    this.notice.set('');
+    const fail = (error: string) =>
+      this.error.set(tr('Could not import {file}: {error}', { file: file.name, error }));
+    if (file.size > TEMPLATE_FILE_MAX_BYTES) {
+      fail(tr('it is larger than a template can be (1 MB).'));
+      return;
+    }
+    let text: string;
+    try {
+      text = await file.text();
+    } catch (e) {
+      fail(describeError(e).text);
+      return;
+    }
+    const read = readTemplateFile(text);
+    if (!read.template) {
+      fail(read.error ?? '');
+      return;
+    }
+    this.importing.set(planImport(read.template, this.templates()));
+  }
+
+  /** Imported: listed, and opened to edit (its computers, its layout). */
+  protected async imported(t: TeamTemplate): Promise<void> {
+    this.importing.set(null);
+    this.notice.set(
+      tr('Imported "{name}". Nothing runs until you start a team from it.', { name: t.name }),
+    );
+    await this.load();
+    const entry = this.templates().find((x) => x.id === t.id) ?? null;
+    if (entry) this.editing.set({ entry, mode: 'edit' });
   }
 
   protected async remove(t: TemplateEntry): Promise<void> {

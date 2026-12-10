@@ -126,9 +126,10 @@ pub fn check_parent(raw: &str) -> ApiResult<PathBuf> {
         .ok_or_else(|| ApiError::unprocessable("invalid_cwd", format!("{raw} is not a folder.")))
 }
 
-/// Where a project never goes: every account's config directory and Mother
-/// Claude's data folder, as given and resolved.
-fn reserved(state: &AppState) -> Vec<PathBuf> {
+/// Where a project never goes, nor a file the desktop saves
+/// (`user_file`): every account's config directory and Mother Claude's data
+/// folder, as given and resolved.
+pub(crate) fn reserved(state: &AppState) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = state
         .accounts
         .homes()

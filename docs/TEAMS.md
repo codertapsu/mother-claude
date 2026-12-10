@@ -223,6 +223,30 @@ something moves; a template without one (every built-in) is arranged by
 the flow, lead first, then Review, and Merge last. A built-in opens
 read-only, with *Duplicate to edit*.
 
+**A template to and from a file.** *Export* on Teams › Templates saves
+any template, a built-in too, as `<id>.team-template.json`: its JSON as
+the editor shows it, in a small envelope that says what it is
+(`"format": "mother-claude/team-template"`, `"version": 1`,
+`exportedAt`). The desktop asks where in the system's Save dialog (the
+`save_file` invoke, an OS concern as the folder picker is — the window's
+own downloads go nowhere on macOS; never into an account's config
+directory or Mother Claude's data folder, 0600, through a temporary file
+beside it); a browser downloads it. *Import…* reads such a file, or a
+template's JSON alone (up to 1 MB), and shows it whole before anything is
+saved: each role's charter, every word, where it works and what it may
+change, its model and permissions (one without permission prompts
+marked), which roles start with the team, the gate and who runs it (one
+Mother Claude runs is confirmed when a team starts, as any: *The gate*),
+and what the lead does with a goal's work (*Finishing a goal*); with
+the server's **Check**, whose errors keep it out. **The computer each role
+runs on and any account are left out**, and listed: they name the pairings
+and sign-ins of whoever made the file (choose a role's computer in the
+editor, its account when starting a team). An id or a name taken here
+comes in as the next free one (`<id>-2`, `Name (2)`). *Import* saves it
+as one of your templates (`POST /api/team-templates`, `ManageData`) and
+opens it in the editor: **nothing starts** until you start a team from
+it.
+
 ## Starting a team
 
 From the Teams page: a project, a template, where each of the template's

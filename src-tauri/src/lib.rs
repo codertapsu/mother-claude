@@ -25,6 +25,7 @@ pub mod quit;
 pub mod server;
 pub mod state;
 mod tray;
+pub mod user_file;
 
 use server::auth::Auth;
 use state::{Inner, ServerConfig};
@@ -82,6 +83,48 @@ async fn pick_folder(app: tauri::AppHandle, start: Option<String>) -> Option<Str
         let _ = tx.send(path.map(|p| p.to_string_lossy().into_owned()));
     });
     rx.await.ok().flatten()
+}
+
+/// Desktop-only: save `text` as a file the person chooses in the system's
+/// Save dialog, suggesting `name` (an OS concern, as the folder picker is:
+/// the window's own downloads go nowhere on macOS) — a team template
+/// exported to a file. Never into an account's config directory or Mother
+/// Claude's data folder (`user_file`). Where it went, or `None` when the
+/// person cancels.
+#[tauri::command]
+async fn save_file(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, state::AppState>,
+    name: String,
+    text: String,
+) -> Result<Option<String>, String> {
+    use tauri::Manager;
+    use tauri_plugin_dialog::DialogExt;
+    if text.len() > user_file::MAX_BYTES {
+        return Err("This is too large to save as a file.".into());
+    }
+    let suggested = user_file::suggested_name(&name);
+    let json = suggested.to_ascii_lowercase().ends_with(".json");
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file().set_file_name(suggested);
+    if json {
+        dialog = dialog.add_filter("JSON", &["json"]);
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&window);
+    }
+    dialog.save_file(move |picked| {
+        let _ = tx.send(picked.and_then(|p| p.into_path().ok()));
+    });
+    let Some(path) = rx.await.ok().flatten() else {
+        return Ok(None);
+    };
+    user_file::check_place(&path, &orchestration::projects::reserved(&state))?;
+    let target = path.clone();
+    tokio::task::spawn_blocking(move || user_file::write(&target, &text))
+        .await
+        .map_err(|e| format!("Could not save the file: {e}"))??;
+    Ok(Some(path.to_string_lossy().into_owned()))
 }
 
 /// Desktop-only: how the webview should reach the embedded dashboard server
@@ -375,6 +418,7 @@ pub fn run() {
             app_location,
             server_info,
             pick_folder,
+            save_file,
             // The tray menu's language (an OS concern: its labels).
             tray::tray_language
         ])
