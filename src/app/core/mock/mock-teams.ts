@@ -41,6 +41,8 @@ import {
   TemplateIssue,
   TemplateReview,
   TASK_STATUSES,
+  TEAM_INTEGRATION,
+  TEAM_SETTINGS,
   DiffFile,
   ReviewState,
   VerdictDraft,
@@ -51,6 +53,8 @@ import {
   goalsInOrder,
   isReview,
   runsGateUnasked,
+  taskEnded,
+  templateJson,
   verdictProblem,
 } from '../teams';
 
@@ -886,6 +890,8 @@ export class MockTeams {
   private nextTask = new Map<string, number>();
   /** Project folders made here (`POST /teams/projects`). */
   private readonly made = new Set<string>();
+  /** Each team's template as it runs (its start's changes in it). */
+  private readonly running = new Map<string, TeamTemplate>();
 
   constructor(private readonly host: TeamsHost) {
     this.seed(Date.now());
@@ -965,6 +971,12 @@ export class MockTeams {
     }
     const rm = /^roles\/([^/]+)\/(start|stop|take)$/.exec(rest);
     if (rm) return this.roleAction(team, decodeURIComponent(rm[1]), rm[2], method, b);
+    if (rest === 'template' && method === 'GET') return json(this.templateOf(team));
+    if (rest === 'roles' && method === 'POST') return this.addRole(team, b);
+    const em = /^roles\/([^/]+)$/.exec(rest);
+    if (em && method === 'PATCH') return this.changeRole(team, decodeURIComponent(em[1]), b);
+    if (em && method === 'DELETE') return this.removeRole(team, decodeURIComponent(em[1]));
+    if (rest === 'settings' && method === 'PATCH') return this.changeSettings(team, b);
     if (rest === 'tasks' && method === 'GET') {
       return json({ tasks: [...(this.tasks.get(team.id) ?? [])].sort((a, c) => c.id - a.id) });
     }
@@ -1215,6 +1227,15 @@ export class MockTeams {
     };
     this.teams.set(team.id, team);
     this.tasks.set(team.id, []);
+    this.running.set(team.id, {
+      ...structuredClone(template),
+      roles: roles.map((r) => {
+        const def: RoleDef = { ...r };
+        delete def['account'];
+        return def;
+      }),
+      approvals: team.approvals,
+    });
     // The brief is the board's first goal: the lead plans it.
     const brief = typeof b['brief'] === 'string' ? b['brief'].trim() : '';
     this.goals.set(
@@ -1261,6 +1282,247 @@ export class MockTeams {
       queuedTasks: 0,
       guardDenials: 0,
     };
+  }
+
+  // ──────────────────────────────────────── changing a running team
+
+  /** `GET /teams/{id}/template`: the team's template as it runs. */
+  private templateOf(team: TeamView): TeamTemplate {
+    const kept = this.running.get(team.id);
+    if (kept) return structuredClone(kept);
+    const src = [...builtins(), ...this.user.values()].find((t) => t.id === team.templateId);
+    const t: TeamTemplate = src
+      ? (JSON.parse(templateJson(src)) as TeamTemplate)
+      : { id: team.templateId, name: team.templateName, roles: [] };
+    return { ...t, integration: team.integration, approvals: team.approvals };
+  }
+
+  /** Why role `id` may not go, or not move, now (`409 role_busy`), as the
+   * server says it; `removal`: it goes. */
+  private roleBusy(
+    team: TeamView,
+    after: TeamTemplate,
+    id: string,
+    removal: boolean,
+  ): Response | null {
+    const r = team.roles.find((x) => x.id === id);
+    if (!r) return null;
+    const busy = (m: string) => failWith(409, 'role_busy', m, { role: id });
+    if (removal && r.lead) return busy(`A team needs its lead: the ${r.title} role stays.`);
+    if (['running', 'idle', 'starting'].includes(r.state)) {
+      return busy(
+        removal
+          ? `The ${r.title} role's session runs: stop the role first.`
+          : `The ${r.title} role's session runs where it works now: stop the role first, then change where it works.`,
+      );
+    }
+    const tasks = (this.tasks.get(team.id) ?? []).filter((t) => t.role === id);
+    if (!removal) {
+      const underWay = tasks.filter((t) => ['claimed', 'in_progress', 'review'].includes(t.status));
+      return underWay.length
+        ? busy(
+            `The ${r.title} role has work under way where it works now (${underWay.map((t) => `task ${t.id}`).join(', ')}): change where it works once that work is done, or back on the board.`,
+          )
+        : null;
+    }
+    // What still names it, in the server's order.
+    const named: string[] = [];
+    for (const s of after.review?.stages ?? []) {
+      if (s.by === id) named.push(`review stage ${s.id} names it`);
+    }
+    if ((after.flow ?? []).some((h) => h.from === id || h.to === id)) {
+      named.push('the flow hands work to it or on from it');
+    }
+    if (after.integration?.mergeBy === id) named.push("it merges the team's work");
+    const open = tasks.filter((t) => !taskEnded(t));
+    if (open.length) {
+      const list = open.map((t) => `task ${t.id}`).join(', ');
+      named.push(`${list} ${open.length === 1 ? 'is' : 'are'} not over`);
+    }
+    return named.length
+      ? busy(
+          `The ${r.title} role is still part of how the team works: ${named.join('; ')}. Change that first.`,
+        )
+      : null;
+  }
+
+  /** Make `next` the team's template, as the server checks it: valid, the
+   * dangerous right when `dangerous` says why, then each role's view. */
+  private edited(
+    team: TeamView,
+    next: TeamTemplate,
+    dangerous: string | null,
+    accounts: Record<string, string | null>,
+    status = 200,
+  ): Response {
+    const errors = validateTemplate(next);
+    if (errors.length) {
+      return fail(422, 'invalid_template', `${errors[0].path}: ${errors[0].message}`);
+    }
+    if (dangerous && !this.host.desktop) {
+      return fail(
+        403,
+        'dangerous_blocked',
+        `${dangerous} is restricted to the Mother Claude desktop app.`,
+      );
+    }
+    this.running.set(team.id, structuredClone(next));
+    const view = this.update(team, (t) => {
+      t.roles = next.roles.map((r) => {
+        const was = t.roles.find((x) => x.id === r.id);
+        const fresh = this.roleView(t.label, r, was?.state ?? 'notStarted');
+        const view: RoleView = was
+          ? {
+              ...was,
+              title: fresh.title,
+              description: fresh.description,
+              kind: r.kind,
+              permissionMode: fresh.permissionMode,
+              worktree: fresh.worktree,
+              paths: fresh.paths,
+              readOnly: fresh.readOnly,
+              budgetUsd: fresh.budgetUsd,
+              autostart: fresh.autostart,
+              classes: fresh.classes,
+              folder: r.folder,
+            }
+          : { ...fresh, kind: r.kind, folder: r.folder };
+        if (!was?.sessionId || !['running', 'idle'].includes(view.state)) {
+          view.model = r.model;
+          view.effort = r.effort;
+        }
+        if (r.id in accounts) {
+          const own = accounts[r.id];
+          if (own && own !== t.account) view.account = own;
+          else delete view.account;
+        }
+        return view;
+      });
+      t.integration = next.integration ?? {};
+      t.idleStopMinutes = next.idleStopMinutes ?? 30;
+      t.reviews = next.integration?.review ?? true;
+      t.approvals = next.approvals ?? {};
+    });
+    return json(view, status);
+  }
+
+  /** `POST /teams/{id}/roles {role, account?}`. */
+  private addRole(team: TeamView, b: Body): Response {
+    const role = b['role'] as RoleDef | undefined;
+    if (!role || typeof role !== 'object' || typeof role.id !== 'string') {
+      return fail(422, 'invalid_role', 'Give the role to add (role).');
+    }
+    const t = this.templateOf(team);
+    if (t.roles.some((r) => r.id === role.id)) {
+      return fail(409, 'role_exists', `The team has a role called "${role.id}" already.`);
+    }
+    const account = typeof b['account'] === 'string' ? b['account'] : null;
+    const dangerous = DANGEROUS_MODES.includes(role.permissionMode ?? '')
+      ? 'A team role that runs without permission prompts'
+      : role.machine
+        ? "Running a team's role on another computer"
+        : null;
+    return this.edited(
+      team,
+      { ...t, roles: [...t.roles, role] },
+      dangerous,
+      { [role.id]: account },
+      201,
+    );
+  }
+
+  /** `PATCH /teams/{id}/roles/{role} {role?, account?}`: a merge patch on
+   * the role. */
+  private changeRole(team: TeamView, id: string, b: Body): Response {
+    const t = this.templateOf(team);
+    const current = t.roles.find((r) => r.id === id);
+    if (!current) return fail(404, 'role_not_found', `No role "${id}" in this team.`);
+    const patch = b['role'] ?? {};
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      return fail(422, 'invalid_role', 'Give the fields to change as a JSON object (role).');
+    }
+    const changed = applyMergePatch(current, patch) as RoleDef;
+    if (changed.id !== id) {
+      return fail(
+        422,
+        'role_id_fixed',
+        'A role keeps its id: add a role with the other one, and remove this one.',
+      );
+    }
+    if (!!changed.lead !== !!current.lead) {
+      return fail(422, 'lead_fixed', 'The lead stays the lead: a team has one, from its start.');
+    }
+    const accounts: Record<string, string | null> = {};
+    if ('account' in b) accounts[id] = typeof b['account'] === 'string' ? b['account'] : null;
+    const was = team.roles.find((r) => r.id === id);
+    const moved =
+      changed.folder !== current.folder ||
+      !!changed.worktree !== !!current.worktree ||
+      (changed.machine ?? '') !== (current.machine ?? '') ||
+      (id in accounts && (accounts[id] || '') !== (was?.account ?? ''));
+    const next = { ...t, roles: t.roles.map((r) => (r.id === id ? changed : r)) };
+    if (moved) {
+      const busy = this.roleBusy(team, next, id, false);
+      if (busy) return busy;
+    }
+    const dangerous = DANGEROUS_MODES.includes(changed.permissionMode ?? '')
+      ? 'A team role that runs without permission prompts'
+      : changed.machine && changed.machine !== current.machine
+        ? "Running a team's role on another computer"
+        : null;
+    return this.edited(team, next, dangerous, accounts);
+  }
+
+  /** `DELETE /teams/{id}/roles/{role}`. */
+  private removeRole(team: TeamView, id: string): Response {
+    const t = this.templateOf(team);
+    if (!t.roles.some((r) => r.id === id)) {
+      return fail(404, 'role_not_found', `No role "${id}" in this team.`);
+    }
+    const next = { ...t, roles: t.roles.filter((r) => r.id !== id) };
+    const busy = this.roleBusy(team, next, id, true);
+    if (busy) return busy;
+    return this.edited(team, next, null, {});
+  }
+
+  /** `PATCH /teams/{id}/settings`: a merge patch on the settings a running
+   * team changes; a gate Mother Claude is to run anew is confirmed. */
+  private changeSettings(team: TeamView, b: Body): Response {
+    const patch: Body = {};
+    for (const [k, v] of Object.entries(b)) {
+      if (k === 'acceptCommand') continue;
+      if (k === 'integration') {
+        if (!v || typeof v !== 'object' || Array.isArray(v)) {
+          return fail(
+            422,
+            'invalid_settings',
+            'integration is a JSON object of the settings it changes.',
+          );
+        }
+        const other = Object.keys(v).find(
+          (x) => !(TEAM_INTEGRATION as readonly string[]).includes(x),
+        );
+        if (other) {
+          return fail(
+            422,
+            'invalid_settings',
+            `integration.${other} is not a setting a running team changes.`,
+          );
+        }
+      } else if (!(TEAM_SETTINGS as readonly string[]).includes(k)) {
+        return fail(422, 'invalid_settings', `${k} is not a setting a running team changes.`);
+      }
+      patch[k] = v;
+    }
+    const t = this.templateOf(team);
+    const next = applyMergePatch(t, patch) as TeamTemplate;
+    const before = runsGateUnasked(t) ? (t.integration?.gate ?? '').trim() : null;
+    const after = runsGateUnasked(next) ? (next.integration?.gate ?? '').trim() : null;
+    if (after !== null && after !== before) {
+      const unconfirmed = this.confirmGate(next, b, "Having Mother Claude run a team's gate");
+      if (unconfirmed) return unconfirmed;
+    }
+    return this.edited(team, next, null, {});
   }
 
   private roleAction(
@@ -2920,6 +3182,11 @@ export class MockTeams {
       }),
     ];
     this.teams.set(team.id, team);
+    this.running.set(team.id, {
+      ...structuredClone(sd),
+      integration: team.integration,
+      approvals: team.approvals,
+    });
     this.tasks.set(team.id, tasks);
     this.nextTask.set(team.id, 13);
     this.recount(team);
@@ -3025,6 +3292,20 @@ function stillWaits(id: number, w: TaskWait): string {
 /** A ruling with each of its parts. */
 function fullRuling(r: Ruling): boolean {
   return !!(r?.decided?.trim() && r.why?.trim() && r.costIfWrong?.trim());
+}
+
+/** `patch` (a JSON merge patch, RFC 7386) applied to `target`. */
+function applyMergePatch(target: unknown, patch: unknown): unknown {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return patch;
+  const out: Record<string, unknown> =
+    target && typeof target === 'object' && !Array.isArray(target)
+      ? { ...(target as Record<string, unknown>) }
+      : {};
+  for (const [k, v] of Object.entries(patch as Record<string, unknown>)) {
+    if (v === null) delete out[k];
+    else out[k] = applyMergePatch(out[k], v);
+  }
+  return out;
 }
 
 function json(body: unknown, status = 200): Response {

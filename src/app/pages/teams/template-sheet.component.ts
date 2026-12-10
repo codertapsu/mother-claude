@@ -13,15 +13,26 @@ import {
 import { ApiService, describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { TeamTemplate, TemplateEntry, templateJson } from '../../core/teams';
+import {
+  CommandToConfirm,
+  TeamTemplate,
+  TeamView,
+  TemplateEntry,
+  teamEditCount,
+  teamEdits,
+  templateJson,
+} from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
 import { SheetComponent } from '../../shared/sheet.component';
+import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component';
 import { TemplateCanvasComponent } from './template-canvas.component';
 import { EditorIssue, TemplateEditor } from './template-editor';
 import { selectionOf, titleOf } from './template-graph';
 import { TemplatePanelComponent } from './template-panel.component';
 
-export type TemplateSheetMode = 'view' | 'edit' | 'new';
+/** `team`: a running team's template, changed in place (docs/TEAMS.md
+ * "Changing a running team"). */
+export type TemplateSheetMode = 'view' | 'edit' | 'new' | 'team';
 
 type View = 'visual' | 'json';
 
@@ -59,17 +70,36 @@ const NEW_TEMPLATE: TeamTemplate = {
 
 let nextId = 0;
 
+/** Each role's own account in a team's view (absent: the team's). */
+function ownAccounts(team: TeamView): Record<string, string> {
+  return Object.fromEntries(
+    team.roles.filter((r) => !!r.account).map((r) => [r.id, r.account ?? '']),
+  );
+}
+
 /**
  * View a template, or edit one of the user's (docs/TEAMS.md "Templates"):
  * **Visual** — its roles as nodes on a canvas, the handoffs between them,
  * who merges, with a panel for what is selected — or **JSON**, the same
  * template as text, kept in step. Check asks the server what is wrong;
  * every problem shows on its node or edge and in the list below.
+ *
+ * In `team` mode it changes a running team: its roles added, changed and
+ * removed, its settings, each role's account. Saving sends what changed, in
+ * the order the server takes it (`teamEdits`); what a failure left unsent
+ * is sent by the next save.
  */
 @Component({
   selector: 'mc-template-sheet',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, SheetComponent, TemplateCanvasComponent, TemplatePanelComponent, TPipe],
+  imports: [
+    GateConfirmComponent,
+    IconComponent,
+    SheetComponent,
+    TemplateCanvasComponent,
+    TemplatePanelComponent,
+    TPipe,
+  ],
   providers: [TemplateEditor],
   template: `
     <mc-sheet [open]="open()" [title]="title()" size="editor" (closed)="closed.emit()">
@@ -96,8 +126,18 @@ let nextId = 0;
             <span class="muted small">
               {{ 'A built-in template cannot be changed: duplicate it to make your own.' | t }}
             </span>
+          } @else if (isTeam()) {
+            <span class="muted small">
+              {{
+                'A role whose session runs takes a change at its next start. One moves to another folder, computer or account, or goes, once its session stopped and its work is over.'
+                  | t
+              }}
+            </span>
           }
         </div>
+        @if (loading()) {
+          <p class="muted small">{{ 'Loading…' | t }}</p>
+        }
         <div class="view" role="tabpanel" [id]="panelId" [attr.aria-labelledby]="tabId(view())">
           @if (view() === 'visual') {
             @if (ed.parseError()) {
@@ -116,7 +156,11 @@ let nextId = 0;
               <mc-template-panel class="side" />
             </div>
           } @else {
-            @if (!readOnly()) {
+            @if (isTeam()) {
+              <p class="muted small">
+                {{ 'A running team is changed on the Visual tab: this is its template now.' | t }}
+              </p>
+            } @else if (!readOnly()) {
               <p class="muted small">
                 {{
                   'Roles: id, title, lead, charter, model, effort, permissionMode, worktree, paths (globs relative to the project, gitignore style), readOnly, budgetUsd, autostart, addDirs, tools, classes, machine (the computer a role runs on: a paired computer’s name, or os:windows, os:macos). Exactly one role is the lead, and it runs here.'
@@ -133,7 +177,7 @@ let nextId = 0;
               name="json"
               spellcheck="false"
               [attr.aria-label]="'Template (JSON)' | t"
-              [readOnly]="readOnly()"
+              [readOnly]="readOnly() || isTeam()"
               [value]="ed.text()"
               (input)="ed.setText(value($event))"
             ></textarea>
@@ -174,11 +218,32 @@ let nextId = 0;
         @if (error()) {
           <p class="notice error small" role="alert">{{ error() }}</p>
         }
+        @if (command(); as c) {
+          <mc-gate-confirm
+            [command]="c"
+            [label]="'Run it and save' | t"
+            [busy]="busy()"
+            (confirmed)="saveTeam($event)"
+            (cancelled)="command.set(null)"
+          />
+        }
         <div class="row foot">
           <span class="spacer"></span>
           @if (readOnly()) {
             <button class="btn" type="button" [disabled]="busy()" (click)="duplicate()">
               {{ 'Duplicate to edit' | t }}
+            </button>
+          } @else if (isTeam()) {
+            <button class="btn" type="button" [disabled]="busy() || loading()" (click)="check()">
+              {{ 'Check' | t }}
+            </button>
+            <button
+              class="btn primary"
+              type="button"
+              [disabled]="busy() || loading() || !!command()"
+              (click)="saveTeam()"
+            >
+              {{ busy() ? ('Saving…' | t) : ('Save changes' | t) }}
             </button>
           } @else {
             <button class="btn" type="button" [disabled]="busy()" (click)="check()">
@@ -330,9 +395,14 @@ export class TemplateSheetComponent {
   readonly open = input(false);
   readonly entry = input<TemplateEntry | null>(null);
   readonly mode = input<TemplateSheetMode>('view');
+  /** `team` mode: the running team, and the role to show first. */
+  readonly team = input<TeamView | null>(null);
+  readonly role = input<string | null>(null);
   readonly closed = output<void>();
   readonly saved = output<void>();
   readonly duplicated = output<void>();
+  /** `team` mode: the team as a change left it. */
+  readonly teamChanged = output<TeamView>();
 
   private readonly uid = nextId++;
   protected readonly panelId = `mc-template-view-${this.uid}`;
@@ -342,9 +412,21 @@ export class TemplateSheetComponent {
   protected readonly busy = signal(false);
   /** The edit the last check was made at (−1: none). */
   private readonly checkedAt = signal(-1);
+  /** `team` mode: the team's template is being read. */
+  protected readonly loading = signal(false);
+  /** `team` mode: a gate command a change must confirm (`409
+   * confirm_command`). */
+  protected readonly command = signal<CommandToConfirm | null>(null);
+  /** `team` mode: the team's template as it was last read, and each role's
+   * own account then — what a save changes from. */
+  private baseline: TeamTemplate | null = null;
+  private accountsBefore: Record<string, string> = {};
 
+  protected readonly isTeam = computed(() => this.mode() === 'team');
   protected readonly readOnly = computed(() => this.mode() === 'view' || !!this.entry()?.builtin);
   protected readonly title = computed(() => {
+    const team = this.team();
+    if (this.isTeam() && team) return tr('Change the team on {project}', { project: team.label });
     const e = this.entry();
     if (this.mode() === 'new' || !e) return tr('New template');
     return this.readOnly() ? e.name : tr('Edit {name}', { name: e.name });
@@ -362,6 +444,10 @@ export class TemplateSheetComponent {
       if (!this.open()) return;
       const e = this.entry();
       const mode = this.mode();
+      if (mode === 'team') {
+        untracked(() => void this.loadTeam());
+        return;
+      }
       untracked(() => {
         const fresh = mode === 'new' || !e;
         const t: TeamTemplate = fresh
@@ -375,6 +461,55 @@ export class TemplateSheetComponent {
         if (!this.readOnly()) void this.loadPeers();
       });
     });
+  }
+
+  /** `team` mode: the team's template as it runs, to change. */
+  private async loadTeam(): Promise<void> {
+    const team = this.team();
+    if (!team) return;
+    this.view.set('visual');
+    this.error.set('');
+    this.command.set(null);
+    this.checkedAt.set(-1);
+    this.loading.set(true);
+    try {
+      const t = await this.api.getTeamTemplate(team.id);
+      const accounts = ownAccounts(team);
+      this.baseline = structuredClone(t);
+      this.accountsBefore = accounts;
+      this.ed.load(t, {
+        readOnly: false,
+        isNew: false,
+        running: { roles: new Set(t.roles.map((r) => r.id)) },
+        accounts,
+      });
+      const role = this.role();
+      if (role && t.roles.some((r) => r.id === role)) this.ed.select({ kind: 'role', id: role });
+      void this.loadPeers();
+    } catch (e) {
+      this.error.set(describeError(e).text);
+    } finally {
+      this.loading.set(false);
+    }
+  }
+
+  /** `team` mode: what a save changes from is the team as it is now (part
+   * of a change was made); the editor keeps what is being changed. */
+  private async rebase(): Promise<void> {
+    const team = this.team();
+    if (!team) return;
+    try {
+      const [t, view] = await Promise.all([
+        this.api.getTeamTemplate(team.id),
+        this.api.getTeam(team.id),
+      ]);
+      this.baseline = t;
+      this.accountsBefore = ownAccounts(view);
+      this.ed.running.set({ roles: new Set(t.roles.map((r) => r.id)) });
+      this.teamChanged.emit(view);
+    } catch {
+      // The next save says what is wrong.
+    }
   }
 
   private async loadPeers(): Promise<void> {
@@ -469,6 +604,59 @@ export class TemplateSheetComponent {
       this.closed.emit();
     } catch (e) {
       this.error.set(describeError(e).text);
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  /**
+   * `team` mode: send what changed — roles added, changed, the settings,
+   * roles removed — then close. `acceptCommand`: the SHA-256 of a gate
+   * command Mother Claude is to run anew, once confirmed. A refusal says
+   * why and keeps the sheet open; what was made before it is the team's.
+   */
+  protected async saveTeam(acceptCommand?: string): Promise<void> {
+    const team = this.team();
+    const before = this.baseline;
+    if (!team || !before) return;
+    this.busy.set(true);
+    this.error.set('');
+    let made = false;
+    try {
+      if (!(await this.check())) return;
+      const edits = teamEdits(before, this.ed.template(), {
+        before: this.accountsBefore,
+        after: this.ed.accounts(),
+      });
+      if (!teamEditCount(edits)) {
+        this.closed.emit();
+        return;
+      }
+      let view: TeamView | undefined;
+      for (const a of edits.add) {
+        view = await this.api.addTeamRole(team.id, a.role, a.account);
+        made = true;
+      }
+      for (const { id, ...change } of edits.change) {
+        view = await this.api.changeTeamRole(team.id, id, change);
+        made = true;
+      }
+      if (edits.settings) {
+        view = await this.api.changeTeamSettings(team.id, edits.settings, acceptCommand);
+        made = true;
+      }
+      for (const id of edits.remove) {
+        view = await this.api.removeTeamRole(team.id, id);
+        made = true;
+      }
+      this.command.set(null);
+      if (view) this.teamChanged.emit(view);
+      this.closed.emit();
+    } catch (e) {
+      const ask = acceptCommand ? null : commandToConfirm(e);
+      if (ask) this.command.set(ask);
+      else this.error.set(describeError(e).text);
+      if (made) await this.rebase();
     } finally {
       this.busy.set(false);
     }

@@ -1677,6 +1677,17 @@ checks a role (`422 folder_missing`, `account_unknown`,
 `not_a_git_repository`, `machine_unknown`, `machine_mismatch`, `403
 untrusted_cwd` for its own account's folder), then published.
 
+On the team page, *Change the team* — or a role card's edit button, that
+role shown first — opens the team's template in the template editor.
+*Save changes* sends what differs through these routes in the order they
+take it (roles added, roles changed, the settings, roles removed), so a
+review stage or a handoff goes before the role it names. What a running
+team keeps shows read-only there (its name, folders, branch and role ids;
+the lead stays the lead), the JSON tab only shows the template, and where
+the roles sit on the canvas is not kept. A role's own account is chosen in
+its panel. A refusal stops the save, and what was made stays made: the
+editor reads the team again, so the next save sends only what is left.
+
 * **When a change takes effect.** A role whose session runs takes it at
   its next start: its model, effort, mode, tools, charter and budget are
   fixed when a session starts. Its paths hold at once: the guard reads

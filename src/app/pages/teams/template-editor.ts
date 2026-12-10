@@ -50,6 +50,17 @@ export interface EditorIssue extends TemplateIssue {
 const EMPTY: TeamTemplate = { id: '', name: '', roles: [] };
 
 /**
+ * A running team's template being changed (docs/TEAMS.md "Changing a
+ * running team"): its roles keep their ids and its lead stays, and the
+ * template's own name, id, description, folders and branch are not a
+ * running team's to change.
+ */
+export interface RunningTeam {
+  /** The roles the team has now. */
+  roles: ReadonlySet<string>;
+}
+
+/**
  * The template sheet's editing state, shared by its canvas and its panel
  * (provided by `TemplateSheetComponent`): the template being edited — the
  * parsed object, so fields this version does not know survive — its JSON
@@ -73,11 +84,19 @@ export class TemplateEditor {
   readonly loads = signal(0);
   /** Counts changes: a check made before the last one is out of date. */
   readonly revision = signal(0);
+  /** A running team's template, being changed (null: a template's). */
+  readonly running = signal<RunningTeam | null>(null);
+  /** While a running team is changed: each role's own account ('' or
+   * absent: the team's). */
+  readonly accounts = signal<Readonly<Record<string, string>>>({});
   private readonly report = signal<{ items: EditorIssue[]; revision: number } | null>(null);
 
   /** Nothing is editable in a built-in template, nor while the JSON tab's
    * text does not parse (the canvas shows the last template that did). */
   readonly editable = computed(() => !this.readOnly() && !this.parseError());
+  /** The template's own fields — name, id, description, folders, branch —
+   * stay as they are: nothing is editable, or a running team is changed. */
+  readonly fixed = computed(() => !this.editable() || !!this.running());
   readonly positions = computed(() => resolvedLayout(this.template()));
   readonly roleCount = computed(() => rolesOf(this.template()).length);
   readonly full = computed(() => this.roleCount() >= MAX_ROLES);
@@ -108,13 +127,24 @@ export class TemplateEditor {
     ];
   });
 
-  /** Start editing `t`. */
-  load(t: TeamTemplate, opts: { readOnly: boolean; isNew: boolean }): void {
+  /** Start editing `t`; `running`: a running team's, with each role's own
+   * account. */
+  load(
+    t: TeamTemplate,
+    opts: {
+      readOnly: boolean;
+      isNew: boolean;
+      running?: RunningTeam;
+      accounts?: Readonly<Record<string, string>>;
+    },
+  ): void {
     this.template.set(t);
     this.text.set(templateJson(t));
     this.parseError.set('');
     this.readOnly.set(opts.readOnly);
     this.isNew.set(opts.isNew);
+    this.running.set(opts.running ?? null);
+    this.accounts.set(opts.accounts ?? {});
     this.selection.set(null);
     this.report.set(null);
     this.revision.set(0);
@@ -151,9 +181,10 @@ export class TemplateEditor {
     this.keepSelection();
   }
 
-  /** Text typed in the JSON tab: the template when it parses. */
+  /** Text typed in the JSON tab: the template when it parses (a running
+   * team's is changed on the visual tab only). */
   setText(value: string): void {
-    if (this.readOnly()) return;
+    if (this.readOnly() || this.running()) return;
     this.text.set(value);
     this.revision.update((n) => n + 1);
     const parsed = parseTemplate(value);
@@ -207,26 +238,53 @@ export class TemplateEditor {
   deleteRole(id: string): boolean {
     const t = this.template();
     if (!this.editable() || !canRemove(t, id)) return false;
-    const ask = tr('Delete the {role} role? Its handoffs go with it.', { role: titleOf(t, id) });
+    const role = titleOf(t, id);
+    const ask = this.running()?.roles.has(id)
+      ? tr(
+          'Remove the {role} role from the team? Its handoffs go with it. It goes when you save, once its session stopped and its work is over.',
+          { role },
+        )
+      : tr('Delete the {role} role? Its handoffs go with it.', { role });
     if (!confirm(ask)) return false;
     this.apply(withoutRole(t, id));
     this.select(null);
     return true;
   }
 
+  /** A running team's lead stays. */
   makeLead(id: string): void {
+    if (this.running()) return;
     this.apply(makeLead(this.template(), id));
   }
 
-  /** Rename role `from`: why it can't be `to`, or ''. */
+  /** Rename role `from`: why it can't be `to`, or ''. A running team's role
+   * keeps its id. */
   renameRole(from: string, to: string): string {
     const t = this.template();
+    if (from !== to && this.running()?.roles.has(from)) {
+      return tr('A running team’s role keeps its id: add a role with the other id instead.');
+    }
     const problem = roleIdProblem(t, to, from);
     if (problem || from === to || !roleOf(t, from)) return problem;
     const s = this.selection();
     this.apply(renameRole(t, from, to));
+    const own = this.accounts()[from];
+    if (own !== undefined) {
+      this.accounts.update((a) => {
+        const next = { ...a, [to]: own };
+        delete next[from];
+        return next;
+      });
+    }
     if (s?.kind === 'role' && s.id === from) this.select({ kind: 'role', id: to });
     return '';
+  }
+
+  /** A role's own account while a running team is changed ('': the
+   * team's). */
+  setAccount(role: string, account: string): void {
+    if (!this.editable() || !this.running()) return;
+    this.accounts.update((a) => ({ ...a, [role]: account }));
   }
 
   /** `from` hands its work to `to` (to the merge node: it merges; to the

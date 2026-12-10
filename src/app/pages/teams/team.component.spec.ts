@@ -12,6 +12,7 @@ import {
   TeamGoal,
   TeamMessage,
   TeamTask,
+  TeamTemplate,
   TeamView,
   VerdictDraft,
   WorkDiff,
@@ -688,6 +689,53 @@ describe('TeamComponent', () => {
     accept?.click();
     await flush();
     expect(backend.bodyOf(`PATCH /teams/${team.id}/tasks/2`)).toEqual({ status: 'done' });
+  });
+
+  it('opens the team to change from its head, and a role from its card', async () => {
+    const running: TeamTemplate = {
+      id: 'software-delivery',
+      name: 'Software delivery',
+      roles: [
+        { id: 'lead', title: 'Lead', lead: true, charter: 'Lead the team.' },
+        { id: 'frontend', title: 'Frontend', charter: 'Build the screens.', worktree: true },
+        { id: 'backend', title: 'Backend', charter: 'Build the API.', worktree: true },
+      ],
+      integration: { branch: 'main', review: true },
+    };
+    backend.routes.set(`/teams/${team.id}/template`, () => ({ status: 200, body: running }));
+    const settle = async () => {
+      for (let i = 0; i < 3; i++) {
+        await flush();
+        fixture.detectChanges();
+      }
+    };
+    const el = await render();
+    const sheet = () => el.querySelector('mc-template-sheet') as HTMLElement;
+    const shown = () => (sheet().querySelector('dialog') as HTMLDialogElement).open;
+    const roleId = () => sheet().querySelector('input[name="role-id"]') as HTMLInputElement | null;
+    const read = () => backend.calls.filter((c) => c === `GET /teams/${team.id}/template`).length;
+    // Closed, and nothing read, until asked.
+    expect(shown()).toBe(false);
+    expect(read()).toBe(0);
+    (el.querySelector('button[name="change-team"]') as HTMLButtonElement).click();
+    await settle();
+    expect(shown()).toBe(true);
+    expect(sheet().querySelector('.title')?.textContent).toContain('Change the team on shop');
+    expect(read()).toBe(1);
+    expect(roleId()).toBeNull();
+    (sheet().querySelector('.head button[aria-label="Close"]') as HTMLButtonElement).click();
+    await settle();
+    expect(shown()).toBe(false);
+    // A role's own button opens it on that role, whose id stays.
+    const cards = [...el.querySelectorAll('.role')];
+    const change = cards[2].querySelector('button[name="change-role"]') as HTMLButtonElement;
+    expect(change.title).toBe('Change the Backend role');
+    change.click();
+    await settle();
+    expect(shown()).toBe(true);
+    expect(read()).toBe(2);
+    expect(roleId()?.value).toBe('backend');
+    expect(roleId()?.readOnly).toBe(true);
   });
 
   describe('goals, and what holds a task', () => {

@@ -30,8 +30,8 @@ export interface RoleTaken {
 /**
  * The team page's roster: the team's folders and a card per role — its
  * state, session, computer, folder, model, why it waits — with what can be
- * done to it (start, stop, release, give it to a running session). The
- * page does the actions it asks for.
+ * done to it (start, stop, release, give it to a running session, change
+ * it). The page does the actions it asks for.
  */
 @Component({
   selector: 'mc-team-roster',
@@ -73,6 +73,18 @@ export interface RoleTaken {
               <span class="badge accent">{{ 'lead' | t }}</span>
             }
             <span [class]="'badge ' + tone(r)" [title]="statusLine(r)">{{ stateLabel(r) }}</span>
+            <span class="spacer"></span>
+            <button
+              class="btn small ghost icon"
+              type="button"
+              name="change-role"
+              [disabled]="busy()"
+              [title]="'Change the {role} role' | t: { role: r.title }"
+              [attr.aria-label]="'Change the {role} role' | t: { role: r.title }"
+              (click)="changeRole.emit(r)"
+            >
+              <mc-icon name="edit" [size]="13" />
+            </button>
           </div>
           @if (r.sessionId && r.machine?.id) {
             <a class="mono small wrap" [routerLink]="sessionLink(r.sessionId, r.machine.id)">{{
@@ -317,6 +329,8 @@ export class TeamRosterComponent {
   readonly stopRole = output<RoleView>();
   readonly release = output<RoleView>();
   readonly take = output<RoleTaken>();
+  /** Change a role (the team's template, that role shown first). */
+  readonly changeRole = output<RoleView>();
 
   /** Per role, the running sessions that can take it (roles nobody can take
    * are left out). */

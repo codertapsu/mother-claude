@@ -24,6 +24,7 @@ import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component
 import { TeamBoardComponent } from './team-board.component';
 import { RoleTaken, TeamRosterComponent } from './team-roster.component';
 import { TeamThreadComponent } from './team-thread.component';
+import { TemplateSheetComponent } from './template-sheet.component';
 
 /** One team: its head (stop, resume, remove), its brief, its roster
  * (`TeamRosterComponent`), its thread (`TeamThreadComponent`) and its board
@@ -42,6 +43,7 @@ import { TeamThreadComponent } from './team-thread.component';
     TeamRosterComponent,
     TeamThreadComponent,
     TeamBoardComponent,
+    TemplateSheetComponent,
   ],
   template: `
     <div class="page">
@@ -68,6 +70,15 @@ import { TeamThreadComponent } from './team-thread.component';
               <mc-icon name="stop" [size]="14" /> {{ 'Stop the team' | t }}
             </button>
           }
+          <button
+            class="btn ghost"
+            type="button"
+            name="change-team"
+            [disabled]="busy()"
+            (click)="change()"
+          >
+            <mc-icon name="edit" [size]="14" /> {{ 'Change the team' | t }}
+          </button>
         </mc-page-head>
         @if (t.brief) {
           <details class="brief">
@@ -96,6 +107,7 @@ import { TeamThreadComponent } from './team-thread.component';
           (stopRole)="stopRole($event)"
           (release)="release($event)"
           (take)="take($event)"
+          (changeRole)="change($event)"
         />
         <mc-team-thread
           [team]="t"
@@ -113,6 +125,14 @@ import { TeamThreadComponent } from './team-thread.component';
           [messages]="messages()"
           (changed)="changed($event)"
           (goalChanged)="goalChanged($event)"
+        />
+        <mc-template-sheet
+          mode="team"
+          [team]="t"
+          [role]="changing()?.role ?? null"
+          [open]="!!changing()"
+          (teamChanged)="team.set($event)"
+          (closed)="changing.set(null)"
         />
       } @else if (loading()) {
         <p class="muted">{{ 'Loading…' | t }}</p>
@@ -162,6 +182,9 @@ export class TeamComponent {
   protected readonly error = signal('');
   /** The gate command a resume must confirm first (`409 confirm_command`). */
   protected readonly command = signal<CommandToConfirm | null>(null);
+  /** The team's roles and settings are being changed, a role shown first
+   * (docs/TEAMS.md "Changing a running team"). */
+  protected readonly changing = signal<{ role: string | null } | null>(null);
 
   constructor() {
     void this.load();
@@ -272,6 +295,11 @@ export class TeamComponent {
 
   protected release(r: RoleView): void {
     void this.act(() => this.api.releaseTeamRole(this.id, r.id));
+  }
+
+  /** Change the team: its roles and settings, `role` shown first. */
+  protected change(role?: RoleView): void {
+    this.changing.set({ role: role?.id ?? null });
   }
 
   /** Give a role to a running session (the roster asked the person). */

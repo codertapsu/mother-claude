@@ -482,6 +482,90 @@ describe('MockTeams', () => {
     expect(mine?.layout?.['@merge']).toEqual({ x: 300, y: 0 });
   });
 
+  it("changes a running team's roles and settings, with the server's refusals", async () => {
+    const team = (await call('/teams')).body.teams[0] as TeamView;
+    const base = `/teams/${team.id}`;
+    const template = async () => (await call(`${base}/template`)).body as TeamTemplate;
+    const before = await template();
+    expect(before.roles.map((r) => r.id)).toEqual([
+      'lead',
+      'frontend',
+      'backend',
+      'scout',
+      'reviewer',
+    ]);
+    expect(before.integration?.gateRunner).toBe('auto');
+    expect(before.approvals).toEqual({ plan: 'user', finish: 'user' });
+    // A role is added once; one without prompts only from the desktop.
+    const docs = { id: 'docs', title: 'Docs', charter: 'Write the docs.', paths: ['docs/**'] };
+    const added = await call(`${base}/roles`, 'POST', { role: docs });
+    expect(added.status).toBe(201);
+    expect((added.body as TeamView).roles.at(-1)).toMatchObject({
+      id: 'docs',
+      state: 'notStarted',
+    });
+    expect(frames.at(-1)?.team?.roles.some((r) => r.id === 'docs')).toBe(true);
+    expect((await call(`${base}/roles`, 'POST', { role: docs })).body.error.code).toBe(
+      'role_exists',
+    );
+    desktop = false;
+    const bypass = { ...docs, id: 'ops', title: 'Ops', permissionMode: 'bypassPermissions' };
+    expect((await call(`${base}/roles`, 'POST', { role: bypass })).status).toBe(403);
+    // A second lead is no valid template.
+    const lead2 = { ...docs, id: 'boss', title: 'Boss', lead: true };
+    expect((await call(`${base}/roles`, 'POST', { role: lead2 })).status).toBe(422);
+    // A change is a merge patch on the role: its id and its lead stay.
+    const opus = await call(`${base}/roles/backend`, 'PATCH', { role: { model: 'opus' } });
+    expect(opus.status).toBe(200);
+    expect((await template()).roles.find((r) => r.id === 'backend')?.model).toBe('opus');
+    const renamed = await call(`${base}/roles/backend`, 'PATCH', { role: { id: 'api' } });
+    expect(renamed.body.error.code).toBe('role_id_fixed');
+    const promoted = await call(`${base}/roles/backend`, 'PATCH', { role: { lead: true } });
+    expect(promoted.body.error.code).toBe('lead_fixed');
+    expect((await call(`${base}/roles/nobody`, 'PATCH', { role: {} })).status).toBe(404);
+    // One whose session runs moves, or goes, only once it stopped.
+    const moved = await call(`${base}/roles/frontend`, 'PATCH', { role: { worktree: false } });
+    expect(moved.status).toBe(409);
+    expect(moved.body.error.code).toBe('role_busy');
+    expect((await call(`${base}/roles/frontend`, 'DELETE')).body.error.code).toBe('role_busy');
+    expect((await call(`${base}/roles/lead`, 'DELETE')).body.error.message).toContain(
+      'A team needs its lead',
+    );
+    // The scout feeds the flow, and its task waits for a review.
+    const scout = await call(`${base}/roles/scout`, 'DELETE');
+    expect(scout.body.error.message).toBe(
+      'The Scout role is still part of how the team works: the flow hands work to it or on from it; task 9 is not over. Change that first.',
+    );
+    expect((await call(`${base}/roles/docs`, 'DELETE')).status).toBe(200);
+    expect((await template()).roles.some((r) => r.id === 'docs')).toBe(false);
+    // Settings: only the ones a running team changes.
+    expect((await call(`${base}/settings`, 'PATCH', { name: 'x' })).status).toBe(422);
+    const branch = await call(`${base}/settings`, 'PATCH', { integration: { branch: 'dev' } });
+    expect(branch.body.error.message).toBe(
+      'integration.branch is not a setting a running team changes.',
+    );
+    const flow = await call(`${base}/settings`, 'PATCH', { flow: null, idleStopMinutes: 45 });
+    expect(flow.status).toBe(200);
+    expect((flow.body as TeamView).idleStopMinutes).toBe(45);
+    expect((await template()).flow).toBeUndefined();
+    // A new gate Mother Claude runs is confirmed, from the desktop.
+    const gate = { integration: { gate: 'npm run check' } };
+    expect((await call(`${base}/settings`, 'PATCH', gate)).status).toBe(403);
+    desktop = true;
+    const asked = await call(`${base}/settings`, 'PATCH', gate);
+    expect(asked.status).toBe(409);
+    expect(asked.body.error.code).toBe('confirm_command');
+    expect(asked.body.error.command).toBe('npm run check');
+    const sure = { ...gate, acceptCommand: asked.body.error.sha256 };
+    const set = await call(`${base}/settings`, 'PATCH', sure);
+    expect(set.status).toBe(200);
+    expect((set.body as TeamView).integration.gate).toBe('npm run check');
+    // Without the flow, only its task holds the scout.
+    expect((await call(`${base}/roles/scout`, 'DELETE')).body.error.message).toBe(
+      'The Scout role is still part of how the team works: task 9 is not over. Change that first.',
+    );
+  });
+
   it('stops and removes a team', async () => {
     const team = (await call('/teams')).body.teams[0] as TeamView;
     expect((await call(`/teams/${team.id}`, 'DELETE')).status).toBe(409);

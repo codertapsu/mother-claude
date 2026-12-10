@@ -1,9 +1,16 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
-import { FakeBackend, flush, useFakeServer } from '../../core/mock/fake-server.testing';
+import {
+  FakeBackend,
+  RouteReply,
+  flush,
+  serveAccounts,
+  useFakeServer,
+} from '../../core/mock/fake-server.testing';
+import { MOCK_ACCOUNT_WORK, buildAccounts } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
-import { MERGE_NODE, REVIEW_NODE, TeamTemplate, TemplateEntry } from '../../core/teams';
+import { MERGE_NODE, REVIEW_NODE, TeamTemplate, TeamView, TemplateEntry } from '../../core/teams';
 import { TemplateEditor } from './template-editor';
 import { GRID } from './template-graph';
 import { TemplateSheetComponent, TemplateSheetMode } from './template-sheet.component';
@@ -752,5 +759,255 @@ describe('TemplateSheetComponent', () => {
     await settle();
     expect(el().querySelector('.hint')).toBeNull();
     expect(localStorage.getItem('mc_template_hint')).toBe('1');
+  });
+
+  describe('changing a running team', () => {
+    const view = (over: Partial<TeamView> = {}): TeamView => ({
+      id: 'tm_1',
+      project: '/p/shop',
+      label: 'shop',
+      templateId: 'video',
+      templateName: 'Video',
+      account: 'default',
+      stopped: false,
+      createdAt: 0,
+      integration: { branch: 'main', review: true },
+      idleStopMinutes: 30,
+      reviews: true,
+      approvals: {},
+      roles: [],
+      counts: {},
+      ...over,
+    });
+    /** The team's template as the server keeps it: what each call made. */
+    let running: TeamTemplate;
+    let changed: TeamView[];
+    let closed: number;
+
+    const serve = (refuse: (method: string, path: string, body: unknown) => RouteReply | null) => {
+      const answer = (path: string) => (method: string, body?: unknown) =>
+        refuse(method, path, body) ?? { status: method === 'POST' ? 201 : 200, body: view() };
+      backend.routes.set('/teams/tm_1/template', () => ({ status: 200, body: running }));
+      backend.routes.set('/teams/tm_1', () => ({ status: 200, body: view() }));
+      backend.routes.set('/teams/tm_1/roles', answer('/teams/tm_1/roles'));
+      for (const r of ['writer', 'qa', 'docs']) {
+        backend.routes.set(`/teams/tm_1/roles/${r}`, answer(`/teams/tm_1/roles/${r}`));
+      }
+      backend.routes.set('/teams/tm_1/settings', answer('/teams/tm_1/settings'));
+      backend.routes.set('/team-templates/validate', () => ({
+        status: 200,
+        body: { ok: true, errors: [], warnings: [] },
+      }));
+    };
+    const open = async (role: string | null = null, team = view()) => {
+      fixture = TestBed.createComponent(TemplateSheetComponent);
+      changed = [];
+      closed = 0;
+      fixture.componentInstance.teamChanged.subscribe((v) => changed.push(v));
+      fixture.componentInstance.closed.subscribe(() => closed++);
+      fixture.componentRef.setInput('mode', 'team');
+      fixture.componentRef.setInput('team', team);
+      fixture.componentRef.setInput('role', role);
+      fixture.componentRef.setInput('open', true);
+      await settle();
+      await settle();
+    };
+    const sent = () => backend.calls.filter((c) => !c.startsWith('GET') && !c.includes('validate'));
+    const model = () => el().querySelector('input[name="role-model"]') as HTMLInputElement;
+
+    beforeEach(() => {
+      const t: Partial<TemplateEntry> = structuredClone(entry());
+      delete t.builtin;
+      delete t.report;
+      delete t['custom'];
+      running = t as TeamTemplate;
+    });
+
+    it('sends each change by its route, in the order the server takes them', async () => {
+      serve(() => null);
+      const ask = vi.spyOn(window, 'confirm').mockReturnValue(true);
+      await open('writer');
+      expect(text(el().querySelector('mc-sheet h2, .title'))).toContain('Change the team on shop');
+      // The role asked for is shown: its id stays, and the lead stays.
+      const id = el().querySelector('input[name="role-id"]') as HTMLInputElement;
+      expect(id.value).toBe('writer');
+      expect(id.readOnly).toBe(true);
+      expect(text(el())).toContain('A running team’s role keeps its id');
+      expect(button('Make lead')).toBeUndefined();
+      await type(model(), 'opus');
+      // A role added, and one removed: its handoff goes with it.
+      ed().addRole({ x: 600, y: 400 });
+      await settle();
+      const added = ed().selection();
+      expect(added?.kind).toBe('role');
+      ed().deleteRole('qa');
+      expect(ask).toHaveBeenCalledWith(
+        expect.stringContaining('Remove the QA role from the team?'),
+      );
+      await settle();
+      button('Save changes').click();
+      await settle();
+      await settle();
+      const newId = added?.kind === 'role' ? added.id : '';
+      expect(sent()).toEqual([
+        'POST /teams/tm_1/roles',
+        'PATCH /teams/tm_1/roles/writer',
+        'PATCH /teams/tm_1/settings',
+        'DELETE /teams/tm_1/roles/qa',
+      ]);
+      expect((backend.bodyOf('POST /teams/tm_1/roles') as { role: { id: string } }).role.id).toBe(
+        newId,
+      );
+      expect(backend.bodyOf('PATCH /teams/tm_1/roles/writer')).toEqual({
+        role: { model: 'opus' },
+      });
+      expect(backend.bodyOf('PATCH /teams/tm_1/settings')).toEqual({ flow: [] });
+      expect(changed.length).toBe(1);
+      expect(closed).toBe(1);
+    });
+
+    it("keeps the template's own name, folders, branch and JSON as they are", async () => {
+      running.folders = [{ id: 'api', title: 'API' }];
+      serve(() => null);
+      await open();
+      const name = el().querySelector('input[name="template-name"]') as HTMLInputElement;
+      expect(name.readOnly).toBe(true);
+      expect(button('Add a folder')).toBeUndefined();
+      expect(text(el())).toContain('A running team’s folders were set when it started');
+      ed().select({ kind: 'merge' });
+      await settle();
+      const branch = el().querySelector('input[name="merge-branch"]') as HTMLInputElement;
+      expect(branch.readOnly).toBe(true);
+      expect(text(el())).toContain('It stays while the team runs');
+      expect(ed().renameRole('writer', 'author')).toContain('keeps its id');
+      ed().makeLead('writer');
+      expect(
+        ed()
+          .template()
+          .roles.find((r) => r.lead)?.id,
+      ).toBe('planner');
+      button('JSON').click();
+      await settle();
+      const json = el().querySelector('textarea[name="json"]') as HTMLTextAreaElement;
+      expect(json.readOnly).toBe(true);
+      expect(text(el())).toContain('A running team is changed on the Visual tab');
+      // Nothing changed: nothing is sent.
+      button('Visual').click();
+      await settle();
+      button('Save changes').click();
+      await settle();
+      expect(sent()).toEqual([]);
+      expect(closed).toBe(1);
+    });
+
+    it('confirms a gate Mother Claude is to run, and sends only what is left', async () => {
+      let asked = 0;
+      serve((method, path, body) => {
+        if (path === '/teams/tm_1/roles/writer') {
+          // Made: the team's template has it now.
+          running.roles = running.roles.map((r) =>
+            r.id === 'writer' ? { ...r, model: 'opus' } : r,
+          );
+          return null;
+        }
+        if (path !== '/teams/tm_1/settings') return null;
+        asked++;
+        if ((body as { acceptCommand?: string }).acceptCommand === 'abc123') return null;
+        return {
+          status: 409,
+          body: {
+            error: {
+              code: 'confirm_command',
+              message: 'Confirm the command.',
+              command: 'npm test',
+              sha256: 'abc123',
+            },
+          },
+        };
+      });
+      running.integration = { branch: 'main', gate: 'npm test', review: true };
+      await open('writer');
+      await type(model(), 'opus');
+      ed().select({ kind: 'merge' });
+      await settle();
+      const runner = el().querySelector('select[name="gate-runner"]') as HTMLSelectElement;
+      runner.value = 'auto';
+      runner.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+      button('Save changes').click();
+      await settle();
+      await settle();
+      expect(text(el().querySelector('mc-gate-confirm'))).toContain('npm test');
+      expect(closed).toBe(0);
+      expect(changed.length).toBe(1);
+      button('Run it and save').click();
+      await settle();
+      await settle();
+      expect(sent()).toEqual([
+        'PATCH /teams/tm_1/roles/writer',
+        'PATCH /teams/tm_1/settings',
+        'PATCH /teams/tm_1/settings',
+      ]);
+      expect(backend.bodyOf('PATCH /teams/tm_1/settings')).toEqual({
+        integration: { gateRunner: 'auto' },
+        acceptCommand: 'abc123',
+      });
+      expect(asked).toBe(2);
+      expect(closed).toBe(1);
+    });
+
+    it('says why a change is refused and keeps it to save again', async () => {
+      let busy = true;
+      serve((method, path) =>
+        path === '/teams/tm_1/roles/qa' && busy
+          ? {
+              status: 409,
+              body: {
+                error: {
+                  code: 'role_busy',
+                  message: "The QA role's session runs: stop the role first.",
+                },
+              },
+            }
+          : null,
+      );
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      // The flow names no role here, so the removal is alone.
+      running.flow = [];
+      await open('qa');
+      ed().deleteRole('qa');
+      await settle();
+      button('Save changes').click();
+      await settle();
+      await settle();
+      expect(text(el().querySelector('.notice.error'))).toContain('stop the role first');
+      expect(closed).toBe(0);
+      busy = false;
+      button('Save changes').click();
+      await settle();
+      await settle();
+      expect(sent()).toEqual(['DELETE /teams/tm_1/roles/qa', 'DELETE /teams/tm_1/roles/qa']);
+      expect(closed).toBe(1);
+    });
+
+    it('gives a role an account of its own when there are several', async () => {
+      serveAccounts(backend, buildAccounts(0, true));
+      serve(() => null);
+      await open('writer', view({ roles: [] }));
+      const more = el().querySelector('details.more') as HTMLDetailsElement;
+      more.open = true;
+      await settle();
+      const account = el().querySelector('select[name="role-account"]') as HTMLSelectElement;
+      expect(account).toBeTruthy();
+      account.value = MOCK_ACCOUNT_WORK;
+      account.dispatchEvent(new Event('change', { bubbles: true }));
+      await settle();
+      button('Save changes').click();
+      await settle();
+      await settle();
+      expect(backend.bodyOf('PATCH /teams/tm_1/roles/writer')).toEqual({
+        account: MOCK_ACCOUNT_WORK,
+      });
+    });
   });
 });

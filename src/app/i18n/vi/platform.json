@@ -1106,5 +1106,18 @@
   "Review, stage {n}": "Xem xét, bước {n}",
   "never by its own role": "không bao giờ do chính vai trò đã làm",
   "Drag a role to move it. Drag from the dot on its right edge to another role to send its finished work there next, to Review to add a stage it reviews, or to Merge to choose who merges.": "Kéo một vai trò để di chuyển. Kéo từ chấm ở cạnh phải của nó sang một vai trò khác để chuyển kết quả cho vai trò đó, sang Xem xét để thêm một bước nó xem xét, hoặc sang Gộp để chọn ai gộp kết quả.",
-  "Evidence, run by Mother Claude": "Bằng chứng, do Mother Claude chạy"
+  "Evidence, run by Mother Claude": "Bằng chứng, do Mother Claude chạy",
+  "A role whose session runs takes a change at its next start. One moves to another folder, computer or account, or goes, once its session stopped and its work is over.": "Vai trò có phiên đang chạy sẽ nhận thay đổi ở lần khởi động tiếp theo. Một vai trò chỉ chuyển sang thư mục, máy tính hoặc tài khoản khác, hay bị gỡ, khi phiên của nó đã dừng và công việc của nó đã xong.",
+  "A running team is changed on the Visual tab: this is its template now.": "Nhóm đang chạy được thay đổi ở thẻ Trực quan: đây là mẫu hiện tại của nhóm.",
+  "A running team’s role keeps its id: add a role with the other id instead.": "Vai trò của một nhóm đang chạy giữ nguyên ID: hãy thêm một vai trò với ID kia.",
+  "A running team’s folders were set when it started: a role may work in or use any of them.": "Các thư mục của nhóm đang chạy đã được chọn khi nhóm bắt đầu: một vai trò có thể làm việc trong hoặc dùng bất kỳ thư mục nào trong số đó.",
+  "A running team’s role keeps its id: its sessions, worktree and tasks go by it.": "Vai trò của một nhóm đang chạy giữ nguyên ID: các phiên, worktree và tác vụ của nó đều theo ID này.",
+  "Change the team on {project}": "Thay đổi nhóm trên {project}",
+  "Change the team": "Thay đổi nhóm",
+  "Change the {role} role": "Thay đổi vai trò {role}",
+  "Its conversations and its usage are that account’s: another account starts a new conversation.": "Các cuộc trò chuyện và mức sử dụng của vai trò thuộc về tài khoản đó: đổi sang tài khoản khác sẽ bắt đầu một cuộc trò chuyện mới.",
+  "Remove the {role} role from the team? Its handoffs go with it. It goes when you save, once its session stopped and its work is over.": "Gỡ vai trò {role} khỏi nhóm? Các bước chuyển giao của vai trò này cũng bị gỡ. Vai trò bị gỡ khi bạn lưu, sau khi phiên của nó đã dừng và công việc của nó đã xong.",
+  "Run it and save": "Cho chạy lệnh và lưu",
+  "Save changes": "Lưu thay đổi",
+  "The branch the work is merged into. It stays while the team runs: its goals are read on it.": "Nhánh mà kết quả được gộp vào. Nhánh này giữ nguyên khi nhóm đang chạy: các mục tiêu của nhóm được đọc trên nhánh này."
 }

@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, inject, linkedSignal } from '@angular/core';
 
+import { AccountsService } from '../../core/accounts.service';
 import { MODELS, taskClassLabel, validModel } from '../../core/capacity';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
@@ -66,7 +67,7 @@ let nextId = 0;
       </div>
       @if (ed.editable()) {
         <div class="row acts">
-          @if (r.lead !== true) {
+          @if (r.lead !== true && !ed.running()) {
             <button
               class="btn small"
               type="button"
@@ -125,13 +126,17 @@ let nextId = 0;
             autocapitalize="off"
             [attr.maxlength]="idMax"
             [value]="idDraft()"
-            [readOnly]="!ed.editable()"
+            [readOnly]="!ed.editable() || idFixed()"
             [attr.aria-invalid]="!!idProblem()"
             (input)="typeId(value($event))"
             (change)="commitId(value($event))"
           />
           @if (idProblem()) {
             <span class="problem" role="alert">{{ idProblem() }}</span>
+          } @else if (idFixed()) {
+            <span class="field-hint">{{
+              'A running team’s role keeps its id: its sessions, worktree and tasks go by it.' | t
+            }}</span>
           } @else {
             <span class="field-hint">{{
               'It names the role’s session and worktree; renaming it keeps its arrows.' | t
@@ -474,6 +479,28 @@ let nextId = 0;
             'The lead runs on the computer that runs the team.' | t
           }}</span>
         }
+        @if (ed.running() && accounts.multi()) {
+          <label class="field">
+            <span class="lbl">{{ 'Account' | t }}</span>
+            <select
+              name="role-account"
+              [disabled]="!ed.editable()"
+              (change)="ed.setAccount(r.id, value($event))"
+            >
+              <option value="" [selected]="!account()">{{ "The team's account" | t }}</option>
+              @for (a of accounts.list(); track a.id) {
+                <option [value]="a.id" [selected]="account() === a.id">{{ a.name }}</option>
+              }
+              @if (account() && !accounts.byId(account())) {
+                <option [value]="account()" selected>{{ account() }}</option>
+              }
+            </select>
+            <span class="field-hint">{{
+              'Its conversations and its usage are that account’s: another account starts a new conversation.'
+                | t
+            }}</span>
+          </label>
+        }
       </details>
     }
   `,
@@ -573,6 +600,7 @@ let nextId = 0;
 })
 export class RolePanelComponent {
   protected readonly ed = inject(TemplateEditor);
+  protected readonly accounts = inject(AccountsService);
 
   protected readonly listId = `mc-role-models-${nextId++}`;
   protected readonly idMax = ROLE_ID_MAX;
@@ -594,6 +622,10 @@ export class RolePanelComponent {
   private readonly id = computed(() => this.role()?.id ?? '');
   protected readonly title = computed(() => titleOf(this.ed.template(), this.id()));
   protected readonly removable = computed(() => canRemove(this.ed.template(), this.id()));
+  /** A running team's role keeps its id. */
+  protected readonly idFixed = computed(() => !!this.ed.running()?.roles.has(this.id()));
+  /** Its own account while a running team is changed ('': the team's). */
+  protected readonly account = computed(() => this.ed.accounts()[this.id()] ?? '');
   protected readonly issues = computed(() =>
     this.ed.issues().filter((i) => i.target.kind === 'role' && i.target.id === this.id()),
   );

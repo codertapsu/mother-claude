@@ -1619,3 +1619,144 @@ export function openCount(team: TeamView): number {
   const c = team.counts;
   return (c.todo ?? 0) + (c.claimed ?? 0) + (c.in_progress ?? 0) + (c.review ?? 0);
 }
+
+// ─────────── Changing a running team (docs/TEAMS.md "Changing a running team")
+
+/** What `PATCH /api/teams/{id}/settings` changes at the top of a team's
+ * template (`roster::SETTINGS`). */
+export const TEAM_SETTINGS = ['approvals', 'review', 'flow', 'idleStopMinutes'] as const;
+
+/** What it changes of `integration` (`roster::INTEGRATION`): everything but
+ * the team's branch. */
+export const TEAM_INTEGRATION = [
+  'review',
+  'gate',
+  'gateRunner',
+  'gateMinutes',
+  'finish',
+  'target',
+  'mergeBy',
+] as const;
+
+type Fields = Record<string, unknown>;
+
+const isFields = (v: unknown): v is Fields => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** A value as JSON with its objects' keys in order: two values that say the
+ * same are the same text. */
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
+  if (isFields(v)) {
+    const keys = Object.keys(v)
+      .filter((k) => v[k] !== undefined)
+      .sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(v ?? null);
+}
+
+/**
+ * The JSON merge patch (RFC 7386) that makes `after` of `before`: only what
+ * differs, a field that is gone as `null`, a list whole. Undefined when the
+ * two say the same.
+ */
+export function mergePatchOf(before: unknown, after: unknown): unknown {
+  if (isFields(before) && isFields(after)) {
+    const out: Fields = {};
+    for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      if (after[k] === undefined) {
+        if (before[k] !== undefined) out[k] = null;
+        continue;
+      }
+      const p = mergePatchOf(before[k], after[k]);
+      if (p !== undefined) out[k] = p;
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+  return canonical(before) === canonical(after) ? undefined : after;
+}
+
+/** A role added to a running team (`POST /api/teams/{id}/roles`). */
+export interface RoleAdded {
+  role: RoleDef;
+  /** Its own account; absent: the team's. */
+  account?: string;
+}
+
+/** A role of a running team changed (`PATCH …/roles/{role}`): a merge patch
+ * on the role, and its own account (`null`: the team's). */
+export interface RoleChanged {
+  id: string;
+  role?: Fields;
+  account?: string | null;
+}
+
+/** The body of `PATCH /api/teams/{id}/roles/{role}`. */
+export type RoleChangeBody = Omit<RoleChanged, 'id'>;
+
+/** What makes a running team's template `before` into `after`, in the order
+ * the server takes it: roles added (a stage or a handoff may name them
+ * next), roles changed, the settings (they may stop naming a role), roles
+ * removed. */
+export interface TeamEdits {
+  add: RoleAdded[];
+  change: RoleChanged[];
+  /** The settings' merge patch (`PATCH …/settings`), or null. */
+  settings: Fields | null;
+  remove: string[];
+}
+
+/** A team's settings, as its settings route changes them. */
+function settingsOf(t: TeamTemplate): Fields {
+  const out: Fields = {};
+  for (const k of TEAM_SETTINGS) if (t[k] !== undefined) out[k] = t[k];
+  const i: Fields = isFields(t.integration) ? t.integration : {};
+  const integration: Fields = {};
+  for (const k of TEAM_INTEGRATION) if (i[k] !== undefined) integration[k] = i[k];
+  // Always there, so a setting taken back is `integration.<key>: null`,
+  // never the whole of `integration`.
+  out['integration'] = integration;
+  return out;
+}
+
+/**
+ * The changes from a running team's template as it runs (`before`) to the
+ * one edited (`after`); `accounts`: each role's own account before and
+ * after ('' or absent: the team's). The template's name, folders, branch
+ * and layout are not a running team's to change, and are left out.
+ */
+export function teamEdits(
+  before: TeamTemplate,
+  after: TeamTemplate,
+  accounts: { before: Readonly<Record<string, string>>; after: Readonly<Record<string, string>> },
+): TeamEdits {
+  const was = new Map(before.roles.map((r) => [r.id, r]));
+  const now = new Map(after.roles.map((r) => [r.id, r]));
+  const own = (m: Readonly<Record<string, string>>, id: string) => (m[id] ?? '').trim();
+  const add: RoleAdded[] = [];
+  const change: RoleChanged[] = [];
+  for (const r of after.roles) {
+    const old = was.get(r.id);
+    const account = own(accounts.after, r.id);
+    if (!old) {
+      add.push(account ? { role: r, account } : { role: r });
+      continue;
+    }
+    const role = mergePatchOf(old, r) as Fields | undefined;
+    const moved = account !== own(accounts.before, r.id);
+    if (!role && !moved) continue;
+    change.push({
+      id: r.id,
+      ...(role ? { role } : {}),
+      ...(moved ? { account: account || null } : {}),
+    });
+  }
+  const remove = before.roles.filter((r) => !now.has(r.id)).map((r) => r.id);
+  const settings = (mergePatchOf(settingsOf(before), settingsOf(after)) as Fields) ?? null;
+  return { add, change, settings, remove };
+}
+
+/** How many calls `teamEdits` makes. */
+export function teamEditCount(e: TeamEdits): number {
+  return e.add.length + e.change.length + (e.settings ? 1 : 0) + e.remove.length;
+}

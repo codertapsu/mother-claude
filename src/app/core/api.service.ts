@@ -122,6 +122,8 @@ import type {
   NewProject,
   NewProjectBody,
   ObservedEvent,
+  RoleChangeBody,
+  RoleDef,
   RoleStartResult,
   StartTeamBody,
   TaskDraft,
@@ -1599,6 +1601,44 @@ export class ApiService {
 
   async removeTeam(id: string): Promise<void> {
     await this.req<unknown>(`/teams/${enc(id)}`, { method: 'DELETE' });
+  }
+
+  /** The team's template as it runs now: what a change starts from. */
+  getTeamTemplate(id: string): Promise<TeamTemplate> {
+    return this.req<TeamTemplate>(`/teams/${enc(id)}/template`);
+  }
+
+  /** Add a role to a running team; `account`: its own (absent: the
+   * team's). */
+  addTeamRole(id: string, role: RoleDef, account?: string): Promise<TeamView> {
+    return this.post<TeamView>(`/teams/${enc(id)}/roles`, account ? { role, account } : { role });
+  }
+
+  /** Change a role of a running team: `role`, a merge patch on it (`null`
+   * takes a field back); `account`, its own (`null`: the team's). */
+  changeTeamRole(id: string, role: string, change: RoleChangeBody): Promise<TeamView> {
+    return this.req<TeamView>(`/teams/${enc(id)}/roles/${enc(role)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(change),
+    });
+  }
+
+  /** Remove a role from a running team (once nothing of it runs or waits). */
+  removeTeamRole(id: string, role: string): Promise<TeamView> {
+    return this.req<TeamView>(`/teams/${enc(id)}/roles/${enc(role)}`, { method: 'DELETE' });
+  }
+
+  /** Change a running team's settings (a merge patch); `acceptCommand`: the
+   * SHA-256 of a gate command Mother Claude is to run anew, confirmed. */
+  changeTeamSettings(
+    id: string,
+    patch: Record<string, unknown>,
+    acceptCommand?: string,
+  ): Promise<TeamView> {
+    return this.req<TeamView>(`/teams/${enc(id)}/settings`, {
+      method: 'PATCH',
+      body: JSON.stringify(acceptCommand ? { ...patch, acceptCommand } : patch),
+    });
   }
 
   startTeamRole(id: string, role: string): Promise<RoleStartResult> {

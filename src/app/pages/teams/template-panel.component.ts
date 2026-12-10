@@ -117,10 +117,15 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             autocapitalize="off"
             placeholder="main"
             [value]="str(integ().branch)"
-            [readOnly]="!ed.editable()"
+            [readOnly]="ed.fixed()"
             (input)="integrate({ branch: value($event).trim() || undefined })"
           />
-          <span class="field-hint">{{ 'The branch the work is merged into.' | t }}</span>
+          <span class="field-hint">{{
+            ed.running()
+              ? ('The branch the work is merged into. It stays while the team runs: its goals are read on it.'
+                | t)
+              : ('The branch the work is merged into.' | t)
+          }}</span>
         </label>
         <label class="field">
           <span class="lbl">{{ 'Gate' | t }}</span>
@@ -347,7 +352,7 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             name="template-name"
             maxlength="80"
             [value]="str(t().name)"
-            [readOnly]="!ed.editable()"
+            [readOnly]="ed.fixed()"
             (input)="setName(value($event))"
           />
         </label>
@@ -376,7 +381,7 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             rows="3"
             maxlength="2000"
             [value]="str(t().description)"
-            [readOnly]="!ed.editable()"
+            [readOnly]="ed.fixed()"
             (input)="ed.apply(patch({ description: value($event) || undefined }))"
           ></textarea>
         </label>
@@ -417,7 +422,7 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
           <div class="head">
             <h4 class="lbl">{{ 'Folders' | t }}</h4>
             <span class="spacer"></span>
-            @if (ed.editable()) {
+            @if (!ed.fixed()) {
               <button
                 class="btn small"
                 type="button"
@@ -429,8 +434,11 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             }
           </div>
           <span class="field-hint">{{
-            'Besides the project a team is started on (its home folder), the folders its roles work in or use, such as an API or the docs. Whoever starts the team says where each one is, on this computer or a paired one.'
-              | t
+            ed.running()
+              ? ('A running team’s folders were set when it started: a role may work in or use any of them.'
+                | t)
+              : ('Besides the project a team is started on (its home folder), the folders its roles work in or use, such as an API or the docs. Whoever starts the team says where each one is, on this computer or a paired one.'
+                | t)
           }}</span>
           @for (i of folderIssues(); track $index) {
             <p
@@ -450,7 +458,7 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
                     [name]="'folder-title-' + n"
                     [attr.maxlength]="titleMax"
                     [value]="str(f.title)"
-                    [readOnly]="!ed.editable()"
+                    [readOnly]="ed.fixed()"
                     (input)="setFolder(f.id, { title: value($event) })"
                   />
                 </label>
@@ -463,7 +471,7 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
                     autocapitalize="off"
                     [attr.maxlength]="idMax"
                     [value]="f.id"
-                    [readOnly]="!ed.editable()"
+                    [readOnly]="ed.fixed()"
                     [attr.aria-invalid]="!!idProblem()[n]"
                     (input)="renameTo(n, f.id, value($event))"
                   />
@@ -479,7 +487,7 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
                   [attr.maxlength]="aboutMax"
                   [placeholder]="'One line: what belongs there' | t"
                   [value]="str(f.description)"
-                  [readOnly]="!ed.editable()"
+                  [readOnly]="ed.fixed()"
                   (input)="setFolder(f.id, { description: value($event) || undefined })"
                 />
               </label>
@@ -488,13 +496,13 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
                   type="checkbox"
                   [name]="'folder-optional-' + n"
                   [checked]="f.optional === true"
-                  [disabled]="!ed.editable()"
+                  [disabled]="ed.fixed()"
                   (change)="setFolder(f.id, { optional: checked($event) || undefined })"
                 />
                 <span>{{ 'Optional: a team may go without it' | t }}</span>
               </label>
               <span class="field-hint">{{ usersOf(f.id) }}</span>
-              @if (ed.editable()) {
+              @if (!ed.fixed()) {
                 <div class="row">
                   <button class="btn small danger" type="button" (click)="dropFolder(f.id)">
                     <mc-icon name="trash" [size]="13" /> {{ 'Remove this folder' | t }}

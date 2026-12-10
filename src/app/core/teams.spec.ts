@@ -13,6 +13,7 @@ import {
   isProposal,
   lines,
   machineWords,
+  mergePatchOf,
   needsDangerous,
   openCount,
   parseTemplate,
@@ -20,7 +21,10 @@ import {
   roleFolderHere,
   roleStatusLine,
   takeCandidates,
+  TeamTemplate,
   tasksNamed,
+  teamEditCount,
+  teamEdits,
   teamKinds,
   templateJson,
   upsertGoal,
@@ -386,5 +390,79 @@ describe('teams helpers', () => {
     expect(waitsForBoard(waiting({ kind: 'need' }))).toBe(false);
     expect(isProposal(waiting({ kind: 'proposal' }))).toBe(true);
     expect(isProposal(task(8, 'todo'))).toBe(false);
+  });
+
+  it('makes a merge patch of only what differs, null for what is gone', () => {
+    expect(mergePatchOf({ a: 1, b: [1, 2] }, { b: [1, 2], a: 1 })).toBeUndefined();
+    expect(mergePatchOf({ a: 1, b: 2, c: 'x' }, { a: 1, b: 3, d: true })).toEqual({
+      b: 3,
+      c: null,
+      d: true,
+    });
+    // A list is sent whole; objects only by what changed in them, whatever
+    // their keys' order.
+    expect(mergePatchOf({ l: [1, 2] }, { l: [2] })).toEqual({ l: [2] });
+    expect(
+      mergePatchOf({ o: { x: 1, y: { z: 1, w: 2 } } }, { o: { y: { w: 2, z: 1 }, x: 2 } }),
+    ).toEqual({ o: { x: 2 } });
+    expect(mergePatchOf({ f: [{ a: 1, b: 2 }] }, { f: [{ b: 2, a: 1 }] })).toBeUndefined();
+  });
+
+  it("turns a running team's edited template into the calls that make it, in their order", () => {
+    const before: TeamTemplate = {
+      id: 'software-delivery',
+      name: 'Software delivery',
+      roles: [
+        { id: 'lead', title: 'Lead', lead: true, model: 'opus' },
+        { id: 'frontend', title: 'Frontend', model: 'sonnet', paths: ['src/**'], future: 1 },
+        { id: 'scout', title: 'Scout', readOnly: true },
+      ],
+      flow: [{ from: 'scout', to: 'frontend' }],
+      integration: { branch: 'main', gate: 'npm test', review: true },
+      approvals: { plan: 'user' },
+      folders: [{ id: 'api', title: 'API' }],
+      layout: { lead: { x: 0, y: 0 } },
+    };
+    const after: TeamTemplate = structuredClone(before);
+    after.name = 'Renamed';
+    after.folders = [];
+    after.layout = { lead: { x: 40, y: 0 } };
+    after.integration = { branch: 'dev', review: true, gateRunner: 'auto' };
+    after.roles[1] = { ...after.roles[1], model: 'opus', paths: undefined };
+    after.roles = after.roles.filter((r) => r.id !== 'scout');
+    after.roles.push({ id: 'docs', title: 'Docs', paths: ['docs/**'] });
+    after.flow = [];
+    const e = teamEdits(before, after, {
+      before: { frontend: 'acc_work' },
+      after: { docs: 'acc_work', lead: '' },
+    });
+    expect(e.add).toEqual([
+      { role: { id: 'docs', title: 'Docs', paths: ['docs/**'] }, account: 'acc_work' },
+    ]);
+    // A field this version does not know stays; one taken back is null.
+    expect(e.change).toEqual([
+      { id: 'frontend', role: { model: 'opus', paths: null }, account: null },
+    ]);
+    // The name, folders, layout and branch are not a running team's to
+    // change: only the settings are sent, a setting taken back as null.
+    expect(e.settings).toEqual({
+      flow: [],
+      integration: { gate: null, gateRunner: 'auto' },
+    });
+    expect(e.remove).toEqual(['scout']);
+    expect(teamEditCount(e)).toBe(4);
+
+    const none = teamEdits(before, structuredClone(before), {
+      before: { frontend: 'acc_work' },
+      after: { frontend: 'acc_work' },
+    });
+    expect(none).toEqual({ add: [], change: [], settings: null, remove: [] });
+    expect(teamEditCount(none)).toBe(0);
+    // Only an account: the role's change is that alone.
+    const moved = teamEdits(before, structuredClone(before), {
+      before: {},
+      after: { scout: 'acc_work' },
+    });
+    expect(moved.change).toEqual([{ id: 'scout', account: 'acc_work' }]);
   });
 });
