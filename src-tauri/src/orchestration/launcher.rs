@@ -1048,7 +1048,7 @@ pub async fn start_role(
     let (team_id, role_id) = (team_id.to_string(), role_id.to_string());
     to_the_end(async move {
         let out = launch(&st, &team, &role, &slot, task.as_ref(), &decision, false).await;
-        st.teams.with_runtime(&team_id, &role_id, |r| {
+        let repeated = st.teams.with_runtime(&team_id, &role_id, |r| {
             r.starting = false;
             r.idle_since = None;
             match &out {
@@ -1056,10 +1056,14 @@ pub async fn start_role(
                     r.last_error = None;
                     r.retry_after = None;
                     r.pending_notices.clear();
+                    false
                 }
                 Err(e) => {
-                    r.last_error = Some(e.to_string());
+                    let text = e.to_string();
+                    let repeated = r.last_error.as_deref() == Some(text.as_str());
+                    r.last_error = Some(text);
                     r.retry_after = Some(now_ms() + RETRY_AFTER_MS);
+                    repeated
                 }
             }
         });
@@ -1073,6 +1077,10 @@ pub async fn start_role(
                 ),
                 None,
             );
+            // The phone hears of it once, not at each try.
+            if !repeated {
+                super::delegation::push_failed(&st, &team, &role.id, &e.to_string());
+            }
         }
         super::delegation::publish_team(&st, &team_id).await;
         out
@@ -1151,6 +1159,7 @@ async fn start_remote(
                     ),
                     None,
                 );
+                super::delegation::push_failed(&st, &team, &role.id, &e.to_string());
             }
         }
         super::delegation::publish_team(&st, &team_id).await;
@@ -2072,10 +2081,12 @@ async fn tick_team(state: &AppState, team: &Team, now: i64, running: &mut Vec<Ru
                     .as_deref()
                     .and_then(|s| state.control.stopped_at_start(s))
                 {
+                    let why = plugin_missing(&stop.why);
                     state.teams.with_runtime(&team.id, &role.id, |r| {
-                        r.last_error = Some(plugin_missing(&stop.why));
+                        r.last_error = Some(why.clone());
                         r.retry_after = Some(stop.at + PLUGIN_RETRY_MS);
                     });
+                    super::delegation::push_failed(state, team, &role.id, &why);
                     // Nobody works on what it held meanwhile.
                     let held_by = sid.as_deref().unwrap_or_default();
                     let released = state

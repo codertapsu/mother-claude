@@ -27,6 +27,7 @@ pub mod gate;
 pub mod guard;
 pub mod launcher;
 pub mod mcp;
+pub mod needs;
 pub mod playbook;
 pub mod projects;
 pub mod requests;

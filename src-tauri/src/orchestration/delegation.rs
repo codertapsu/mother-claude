@@ -969,6 +969,15 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
     if let Some(kind) = kind {
         on_team_event(state, team_id, kind, role, &t.title);
     }
+    // The gate Mother Claude runs could not run on it (a cancel is
+    // somebody's doing, and no news).
+    let gate_error = change.is(ChangeKind::GateSkipped)
+        && t.gate
+            .as_ref()
+            .is_some_and(|g| g.state == super::board::GateState::Error);
+    if gate_error {
+        on_team_event(state, team_id, PushKind::GateError, role, &t.title);
+    }
     state.teams.nudge();
 }
 
@@ -2136,6 +2145,18 @@ pub fn push_waiting(state: &AppState, team: &Team, role: &str, reasons: &[String
         crate::server::push::PushKind::RoleWaiting,
         role,
         &reasons.join("; "),
+    );
+}
+
+/// A role could not start (`why`): tell the phone (docs/TEAMS.md "What
+/// needs you").
+pub fn push_failed(state: &AppState, team: &Team, role: &str, why: &str) {
+    crate::server::push::on_team_event(
+        state,
+        &team.id,
+        crate::server::push::PushKind::RoleFailed,
+        role,
+        why,
     );
 }
 

@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::board::{BoardStore, Task, TaskStatus};
+use super::board::{BoardStore, TaskStatus};
 use super::guard::Rule;
 use super::router::ModelChoice;
 use super::templates::{Approvals, Integration, RoleDef, Template, TemplateStore};
@@ -1324,6 +1324,10 @@ pub struct TeamView {
     /// The roles its lead asked for that wait for the user, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub role_requests: Vec<RoleRequest>,
+    /// What it waits for from the user, oldest first (docs/TEAMS.md "What
+    /// needs you"): computed, never stored; nothing while it is stopped.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<super::needs::Need>,
 }
 
 /// A team's folders as the Teams page shows them: every slot of its
@@ -1384,10 +1388,9 @@ pub(crate) async fn liveness(state: &AppState, slot: &RoleSlot) -> (bool, bool) 
 
 /// A team's view (its roles' states, the board's counts).
 pub async fn view(state: &AppState, team: &Team) -> TeamView {
-    let (counts, tasks): (BTreeMap<&'static str, usize>, Vec<Task>) = state
-        .teams
-        .boards
-        .read(&team.project, |b| (b.counts(), b.tasks.clone()));
+    let (counts, tasks, goals) = state.teams.boards.read(&team.project, |b| {
+        (b.counts(), b.tasks.clone(), b.goals.clone())
+    });
     let mut roles = Vec::new();
     for role in &team.template.roles {
         let slot = team.slot(&role.id);
@@ -1516,6 +1519,20 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
                 .map(str::to_string),
         });
     }
+    // What it waits for from the user (a stopped team: nothing).
+    let needs = if team.stopped {
+        Vec::new()
+    } else {
+        let facts: Vec<super::needs::RoleFacts<'_>> = roles.iter().map(Into::into).collect();
+        super::needs::of(
+            team,
+            &goals,
+            &tasks,
+            &facts,
+            &super::budget::states(state),
+            crate::claude::registry::now_ms(),
+        )
+    };
     TeamView {
         id: team.id.clone(),
         project: team.project.clone(),
@@ -1535,6 +1552,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         brief: team.brief.clone(),
         brief_goal: team.brief_goal,
         role_requests: team.open_role_requests().cloned().collect(),
+        needs,
     }
 }
 

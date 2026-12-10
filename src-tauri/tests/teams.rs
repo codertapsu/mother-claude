@@ -8503,3 +8503,289 @@ async fn the_lead_asks_for_a_role_and_the_user_grants_or_declines_it() {
     assert_eq!(adds[1]["by"], "lead");
     assert!(!format!("{audit:?}").contains("You are the docs."));
 }
+
+/// `GET /api/teams/needs`: what every running team waits for from the user.
+async fn needs_of(f: &Fixture, token: &str) -> Vec<Value> {
+    let (s, v) = f.call("GET", "/teams/needs", token, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v["needs"].as_array().cloned().unwrap_or_default()
+}
+
+fn kinds_of(needs: &[Value]) -> Vec<&str> {
+    let mut kinds: Vec<&str> = needs.iter().map(|n| n["kind"].as_str().unwrap()).collect();
+    kinds.sort_unstable();
+    kinds
+}
+
+/// What needs you (docs/TEAMS.md "What needs you"): every kind a running
+/// team waits for from the user comes from the board's and the team's own
+/// states — the team's view carries its own, `GET /api/teams/needs` every
+/// team's — goes once it is answered, and a stopped team needs nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_needs_you_lists_what_each_running_team_waits_for() {
+    use mother_claude_lib::orchestration::board::{
+        BoardError, FinalState, GoalReview, GoalStatus, ReviewState, Reviewer,
+    };
+    use mother_claude_lib::orchestration::budget::{SessionSpend, Spend};
+    use mother_claude_lib::orchestration::teams::Waiting;
+    use mother_claude_lib::orchestration::templates::GateRunner;
+
+    let f = boot().await;
+    let (team_id, lead) = delivery_team(&f).await;
+    let phone = f.phone();
+    let desk = f.desktop();
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let settings = format!("/teams/{team_id}/settings");
+    assert!(needs_of(&f, &phone).await.is_empty(), "nothing waits yet");
+
+    // ── your verdict, at a review stage of yours ──
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &settings,
+            &desk,
+            Some(json!({ "review": { "stages": [{ "id": "yours", "by": "user" }] } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (t1, fe) = task_for(&f, &team_id, &lead, "frontend", "Login form").await;
+    let done = json_of(
+        &f.tool(
+            Some(&fe),
+            "task_done",
+            json!({ "id": t1, "summary": "The form is in." }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["review"]["stage"], "yours", "{done}");
+
+    // ── a question the lead passed on to you ──
+    let (t2, be) = task_for(&f, &team_id, &lead, "backend", "Payments").await;
+    json_of(
+        &f.tool(
+            Some(&be),
+            "task_update",
+            json!({ "id": t2, "blocked": "Stripe or Adyen?", "need": "decision" }),
+        )
+        .await,
+    );
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": t2, "askUser": true }),
+        )
+        .await,
+    );
+
+    // ── a role the lead asks for ──
+    let asked = json_of(
+        &f.tool(
+            Some(&lead),
+            "team_propose_role",
+            json!({
+                "id": "docs", "title": "Docs writer", "description": "Writes the docs.",
+                "charter": "You write the docs.", "paths": ["docs/**"],
+                "why": "Nobody writes them."
+            }),
+        )
+        .await,
+    );
+    assert_eq!(asked["state"], "asked", "{asked}");
+
+    // ── a goal's plan that is yours to approve ──
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &settings,
+            &desk,
+            Some(json!({ "approvals": { "plan": "user" } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let goal = json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "title": "Search", "brief": "Find products." }),
+        )
+        .await,
+    );
+    let g = goal["goal"]["id"].as_u64().unwrap();
+    let out = json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": g, "status": "active" }),
+        )
+        .await,
+    );
+    assert_eq!(out["goal"]["status"], "planning", "asked: {out}");
+
+    // ── a goal's final review at your stage, as Mother Claude opens one ──
+    f.st.teams
+        .boards
+        .mutate(&project, |b| {
+            let goal = b.goals.iter_mut().find(|g| g.id == 1).unwrap();
+            goal.status = GoalStatus::Active;
+            goal.review = Some(GoalReview {
+                at: ReviewState {
+                    stage: "yours".into(),
+                    reviewer: Reviewer::User,
+                    round: 1,
+                    ..Default::default()
+                },
+                state: FinalState::Open,
+                opened_at: 1,
+                ..Default::default()
+            });
+            Ok::<_, BoardError>(())
+        })
+        .unwrap();
+
+    // ── a role that has waited long to start, and one that could not ──
+    let now = mother_claude_lib::claude::registry::now_ms();
+    f.st.teams.with_runtime(&team_id, "scout", |r| {
+        r.waiting = Some(Waiting {
+            reasons: vec!["3 role sessions run already (your limit)".into()],
+            since: now - 11 * 60_000,
+            pushed: true,
+        });
+    });
+    f.st.teams.with_runtime(&team_id, "reviewer", |r| {
+        r.last_error = Some("claude exited (1)".into());
+    });
+
+    // ── a gate Mother Claude runs whose command nobody confirmed ──
+    f.st.teams.update(&team_id, |t| {
+        t.template.integration.gate_runner = Some(GateRunner::Auto);
+        t.gate_sha256 = None;
+    });
+
+    // ── a budget spent where the team works ──
+    let (s, v) = f
+        .call(
+            "PUT",
+            "/capacity/settings",
+            &desk,
+            Some(json!({ "budgets": { "projects": { project.clone(): 1.0 } } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let mut spend = Spend::default();
+    spend.insert(
+        "s-spent",
+        SessionSpend {
+            cwd: project.clone(),
+            account: "default".into(),
+            cost_today: 2.5,
+            cost_usd: 2.5,
+            live: false,
+        },
+    );
+    f.st.scheduler.set_spend(spend);
+
+    // Every kind, each with its team; any caller who may see the team.
+    let needs = needs_of(&f, &f.st.auth.script_token).await;
+    assert_eq!(
+        kinds_of(&needs),
+        [
+            "budget",
+            "finalReview",
+            "gate",
+            "plan",
+            "question",
+            "review",
+            "roleFailed",
+            "roleRequest",
+            "roleWaits"
+        ],
+        "{needs:#?}"
+    );
+    assert!(needs
+        .iter()
+        .all(|n| n["team"] == team_id.as_str() && n["label"] == "shop"));
+    let find = |kind: &str| needs.iter().find(|n| n["kind"] == kind).unwrap().clone();
+    assert_eq!(find("review")["task"], t1);
+    assert_eq!(find("question")["task"], t2);
+    assert_eq!(
+        find("question")["detail"],
+        format!("Task {t2} needs a decision from you: «Stripe or Adyen?».")
+    );
+    assert_eq!(find("roleRequest")["request"], 1);
+    assert_eq!(find("plan")["goal"], g);
+    assert_eq!(find("finalReview")["goal"], 1);
+    assert_eq!(find("roleWaits")["role"], "scout");
+    assert_eq!(find("roleFailed")["role"], "reviewer");
+    assert_eq!(find("gate")["title"], "npm test");
+    assert_eq!(
+        find("budget")["detail"],
+        "The project's daily budget is spent ($2.50 of $1.00, estimated): no more workers \
+         start there today."
+    );
+    // Oldest first: the final review opened at 1.
+    assert_eq!(needs[0]["kind"], "finalReview");
+    // The team's view carries the same.
+    let (_, view) = f
+        .call("GET", &format!("/teams/{team_id}"), &phone, None)
+        .await;
+    assert_eq!(view["needs"].as_array().unwrap().len(), needs.len());
+    assert!(view["needs"][0].get("team").is_none(), "the team's own");
+
+    // ── each goes once it is answered ──
+    let (s, v) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/tasks/{t1}/review"),
+            &phone,
+            Some(json!({ "verdict": "approve", "summary": "Good." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/tasks/{t2}"),
+            &phone,
+            Some(json!({ "blocked": "", "note": "Stripe." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/role-requests/1"),
+            &phone,
+            Some(json!({ "allow": false })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/goals/{g}"),
+            &phone,
+            Some(json!({ "status": "active" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    f.st.teams
+        .with_runtime(&team_id, "scout", |r| r.waiting = None);
+    let left = needs_of(&f, &phone).await;
+    assert_eq!(
+        kinds_of(&left),
+        ["budget", "finalReview", "gate", "roleFailed"],
+        "{left:#?}"
+    );
+
+    // ── a stopped team needs nothing ──
+    let (s, v) = f
+        .call("POST", &format!("/teams/{team_id}/stop"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(needs_of(&f, &phone).await.is_empty());
+    let (_, view) = f
+        .call("GET", &format!("/teams/{team_id}"), &phone, None)
+        .await;
+    assert!(view.get("needs").is_none(), "{view}");
+}

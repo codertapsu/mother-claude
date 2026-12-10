@@ -151,7 +151,10 @@ of it runs or waits (`409 role_busy`); an edit and a start share one lock
 edit only once the user grants it — at once where the team lets its lead
 add one (`approvals.roles`) — a state on the team (`Team.role_requests`,
 three open at most), never a card, and never asked with a mode without
-permission prompts, another computer, an account or a budget.
+permission prompts, another computer, an account or a budget. **What
+needs you** (`orchestration::needs`: `TeamView.needs`, `GET
+/api/teams/needs`) is computed from the board's and the team's own states
+at each read, never stored; a stopped team needs nothing.
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

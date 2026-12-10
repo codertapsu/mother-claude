@@ -87,6 +87,12 @@ pub enum PushKind {
     /// The lead asks for a role the team lacks (`plan`); `label` is the
     /// role's id, `detail` its title.
     RoleRequest,
+    /// A role could not start (`failed`); `label` is the role, `detail`
+    /// why.
+    RoleFailed,
+    /// The gate Mother Claude runs could not run on a task (`failed`);
+    /// `label` is the task's role, `detail` its title.
+    GateError,
 }
 
 impl PushKind {
@@ -118,6 +124,8 @@ impl PushKind {
                 | PushKind::TaskQuestion
                 | PushKind::GoalReview
                 | PushKind::RoleRequest
+                | PushKind::RoleFailed
+                | PushKind::GateError
         )
     }
 }
@@ -269,7 +277,9 @@ impl Suppressor {
             | PushKind::GoalPlan
             | PushKind::TaskQuestion
             | PushKind::GoalReview
-            | PushKind::RoleRequest => true,
+            | PushKind::RoleRequest
+            | PushKind::RoleFailed
+            | PushKind::GateError => true,
         }
     }
 
@@ -421,7 +431,11 @@ pub fn wants(dev: &DevicePush, ev: &PushEvent, now: i64) -> bool {
         // Rare, and switched on or off on the Capacity page.
         PushKind::Budget => true,
         PushKind::TaskDone | PushKind::TaskReview => p.finished,
-        PushKind::TaskFailed | PushKind::TaskBlocked | PushKind::RoleWaiting => p.failed,
+        PushKind::TaskFailed
+        | PushKind::TaskBlocked
+        | PushKind::RoleWaiting
+        | PushKind::RoleFailed
+        | PushKind::GateError => p.failed,
         PushKind::GoalPlan | PushKind::GoalReview | PushKind::RoleRequest => p.plan,
         PushKind::TaskQuestion => p.question,
     }

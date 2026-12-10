@@ -1787,6 +1787,41 @@ role and its charter's SHA-256 — never the text), `team.role.add` with the
 `request` it granted (`by: "lead"` where the lead added it) and
 `team.role.decline`; a device's answer is told to the desktop.
 
+## What needs you
+
+What a running team waits for from you is one list
+(`orchestration::needs`), computed from the board's and the team's own
+states each time it is read and never stored: it survives a restart,
+shows on a phone as on the desktop, and is no approval card.
+
+| Kind | When | What you do |
+|---|---|---|
+| `plan` | the lead asks you to approve a goal's plan (`approvals.plan: "user"`; *Goals*) | approve it, or send it back |
+| `review` | a task's work is at a review stage of yours (`"by": "user"`; *Review stages*), past its gate | your verdict |
+| `finalReview` | a goal's final review is at your stage (*Finishing a goal*) | your verdict |
+| `roleRequest` | the lead asks for a role (*A role the lead asks for*) | grant or decline it |
+| `question` | a task's holder needs a decision or context the lead passed on to you, or access (*Results and what a task needs*) | answer it on the board |
+| `roleWaits` | a role has waited 10 minutes or more to start, with the reasons (your limits, a usage window, a budget, another computer to update, Mother Claude's tools off) | make room, or let it wait |
+| `roleFailed` | a role could not start, and does not run (its last error) | what the error says, or start it again |
+| `gate` | the gate Mother Claude runs is not the command confirmed for the team, or its last run on a task still open could not start (*The gate*) | confirm the command (`PATCH …/settings` with `acceptCommand`), run it again, or give the gate back to the lead |
+| `budget` | a project the team works in on this computer has spent its daily budget, or a role session its own (docs/ROUTING.md) | raise it, or wait for tomorrow |
+
+Each one has its `kind`, `since` (when that is known), `title` (the goal,
+task or role it is about, the gate's command, the budget), `detail` (a
+sentence) and the `goal`, `task`, `role` or `request` it names. The
+team's view carries its own (`needs`, on the `{t:"teams"}` frame), and
+`GET /api/teams/needs` lists every running team's, each with its `team`
+and `label`, oldest first (those whose start is not known after them). A
+stopped team needs nothing: its work does not go on, and what waited is
+back once it resumes.
+
+Each kind reaches a phone as a push when it begins: *A plan waits for
+your approval*, *Task ready for review*, *A goal waits for your final
+review*, *The lead asks for a role*, *A task needs your answer*, *A role
+waits to start* (after the 10 minutes), *A role could not start* (once
+for each new error, not at each try), *The gate could not run*, and the
+budget alerts.
+
 ## Hooks
 
 The plugin's `hooks.json` adds six observe-only events: `TeammateIdle`,
@@ -1824,6 +1859,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
 | `GET /api/teams/events` | any authenticated caller |
+| `GET /api/teams/needs` | any authenticated caller: what every running team waits for from you (*What needs you*) |
 
 Every change is audited (`team.*`) and a device's is told to the desktop.
 

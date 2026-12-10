@@ -191,7 +191,9 @@ fn short_line(e: &PushEvent) -> String {
         | PushKind::GoalPlan
         | PushKind::TaskQuestion
         | PushKind::GoalReview
-        | PushKind::RoleRequest => {
+        | PushKind::RoleRequest
+        | PushKind::RoleFailed
+        | PushKind::GateError => {
             let what = match e.kind {
                 PushKind::TaskDone => "Task done",
                 PushKind::TaskReview => "Task ready for review",
@@ -201,6 +203,8 @@ fn short_line(e: &PushEvent) -> String {
                 PushKind::TaskQuestion => "A task needs your answer",
                 PushKind::GoalReview => "A goal waits for your final review",
                 PushKind::RoleRequest => "The lead asks for a role",
+                PushKind::RoleFailed => "A role could not start",
+                PushKind::GateError => "The gate could not run",
                 _ => "A role waits to start",
             };
             match safe_label(e.label.as_deref()) {
@@ -709,5 +713,23 @@ pub(crate) mod tests {
             render(None, &e.session_id, &[question], true).body,
             "A task needs your answer · backend · Payments"
         );
+        // A role that could not start, a gate that could not run: the role,
+        // why or the task only with details; nobody is asked.
+        let mut failed = e.clone();
+        failed.kind = PushKind::RoleFailed;
+        failed.label = Some("scout".into());
+        failed.detail = Some("claude exited (1)".into());
+        let n = render(None, &e.session_id, std::slice::from_ref(&failed), false);
+        assert_eq!(n.body, "A role could not start · scout");
+        assert!(!n.renotify);
+        assert_eq!(
+            render(None, &e.session_id, &[failed], true).body,
+            "A role could not start · scout · claude exited (1)"
+        );
+        let mut gate = e.clone();
+        gate.kind = PushKind::GateError;
+        let n = render(None, &e.session_id, std::slice::from_ref(&gate), false);
+        assert_eq!(n.body, "The gate could not run · frontend");
+        assert!(!n.renotify);
     }
 }
