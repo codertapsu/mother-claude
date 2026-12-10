@@ -875,6 +875,7 @@ fn bind(
             s.remote = Some(remote);
             if told.is_some() {
                 s.charter_rev = told;
+                s.charter_changed = false;
             }
         }
     });

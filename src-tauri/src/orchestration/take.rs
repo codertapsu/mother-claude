@@ -95,15 +95,17 @@ async fn take(
     })?;
     // The role is claimed first: nobody else starts it from here on (the
     // launcher's loop, a Start), and whoever started it just before is seen
-    // by the checks that follow.
-    let claimed = state.teams.with_runtime(team_id, role_id, |r| {
-        !std::mem::replace(&mut r.starting, true)
-    });
-    if !claimed {
-        return Err(ApiError::conflict(
-            "role_taken",
-            format!("The {} role is starting.", role.title),
-        ));
+    // by the checks that follow. Never as it was before an edit of the
+    // team.
+    match state.teams.claim_start(&team, role_id) {
+        super::teams::StartClaim::Claimed => {}
+        super::teams::StartClaim::Starting => {
+            return Err(ApiError::conflict(
+                "role_taken",
+                format!("The {} role is starting.", role.title),
+            ))
+        }
+        super::teams::StartClaim::Changed => return Err(super::roster::team_changed()),
     }
     let out = take_claimed(state, ctx, team_id, &role, id).await;
     state.teams.with_runtime(team_id, role_id, |r| {

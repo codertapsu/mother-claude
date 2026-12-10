@@ -309,6 +309,15 @@ async fn deliver_live(
     None
 }
 
+/// Mother Claude's notice `text` into a role's session while it takes
+/// messages, as [`deliver`] sends it — and nowhere else: a session that is
+/// not running hears what it needs as it starts. Whether it took it.
+pub async fn tell_live(state: &AppState, team: &Team, role: &str, text: &str) -> bool {
+    deliver_live(state, team, role, text, Carry::Notice)
+        .await
+        .unwrap_or(false)
+}
+
 /// Send `text` into the session of a role: an owned one through the
 /// owned-session message path (queued while a turn runs), a foreign one
 /// through the hooks relay. A lead that is not running keeps it for its

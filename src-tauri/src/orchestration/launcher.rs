@@ -1038,21 +1038,12 @@ pub async fn start_role(
         });
         return Err(StartError::Waiting(reasons));
     }
-    // Claimed under the lock: two callers never both launch it.
-    let claimed = state.teams.with_runtime(team_id, role_id, |r| {
-        if r.starting {
-            return false;
-        }
-        r.starting = true;
-        r.waiting = None;
-        true
-    });
-    if !claimed {
-        return Err(StartError::Refused(format!(
-            "The {} role is starting.",
-            role.title
-        )));
-    }
+    // Claimed under the lock: two callers never both launch it, and none
+    // launches it as it was before an edit.
+    claim(state, &team, &role)?;
+    state
+        .teams
+        .with_runtime(team_id, role_id, |r| r.waiting = None);
     let st = state.clone();
     let (team_id, role_id) = (team_id.to_string(), role_id.to_string());
     to_the_end(async move {
@@ -1105,19 +1096,7 @@ async fn start_remote(
     decision: router::Decision,
 ) -> Result<String, StartError> {
     let (team_id, role_id) = (team.id.clone(), role.id.clone());
-    let claimed = state.teams.with_runtime(&team_id, &role_id, |r| {
-        if r.starting {
-            return false;
-        }
-        r.starting = true;
-        true
-    });
-    if !claimed {
-        return Err(StartError::Refused(format!(
-            "The {} role is starting.",
-            role.title
-        )));
-    }
+    claim(state, &team, &role)?;
     let st = state.clone();
     to_the_end(async move {
         let out = crate::machines::work::roles::lead::start(
@@ -1179,6 +1158,25 @@ async fn start_remote(
     })
     .await
     .unwrap_or_else(|| Err(StartError::Failed("Mother Claude is shutting down.".into())))
+}
+
+/// Claim a role's start for `team` as the caller read it
+/// ([`super::teams::Teams::claim_start`]): refused while it starts already,
+/// or when its roles or settings changed since (the next pass starts it as
+/// it is now).
+fn claim(state: &AppState, team: &Team, role: &RoleDef) -> Result<(), StartError> {
+    use super::teams::StartClaim;
+    match state.teams.claim_start(team, &role.id) {
+        StartClaim::Claimed => Ok(()),
+        StartClaim::Starting => Err(StartError::Refused(format!(
+            "The {} role is starting.",
+            role.title
+        ))),
+        StartClaim::Changed => Err(StartError::Refused(format!(
+            "The team changed while the {} role was about to start: it starts as it is now.",
+            role.title
+        ))),
+    }
 }
 
 /// Run `work` to its end even when its caller goes away. An HTTP client
@@ -1369,8 +1367,9 @@ pub(super) async fn launch(
                         s.worktree_path = worktree_path;
                     }
                     // A new conversation has today's charter; a resumed one
-                    // was just told what changed.
+                    // was just told what changed, or the whole of it.
                     s.charter_rev = Some(super::charter::CHARTER_REV);
+                    s.charter_changed = false;
                     // And the lead heard of the goals.
                     if let Some(ids) = &goals_told {
                         s.told_goals(ids, true);
@@ -1494,7 +1493,9 @@ pub(crate) struct Opening<'a> {
 /// — then the messages of the team's thread that waited for it. A resumed
 /// conversation keeps the charter it started with: what changed in how the
 /// team works since then comes first, once
-/// ([`super::charter::update_for`]). `place`: where it runs, when that is
+/// ([`super::charter::update_for`]) — or, when its role or the team was
+/// changed while it ran, its whole charter as it is now
+/// ([`super::charter::changed`]). `place`: where it runs, when that is
 /// another computer.
 pub(crate) fn opening<'a>(
     state: &'a AppState,
@@ -1505,12 +1506,16 @@ pub(crate) fn opening<'a>(
     resumed: bool,
     place: Option<&crate::machines::work::roles::lead::Place>,
 ) -> Opening<'a> {
-    let since = team
-        .slot(&role.id)
+    let slot = team.slot(&role.id);
+    let since = slot
         .charter_rev
         .unwrap_or(super::charter::FIRST_CHARTER_REV);
     let update = resumed
-        .then(|| super::charter::update_for(team, role, since, place))
+        .then(|| match since {
+            super::charter::NO_CHARTER_REV => super::charter::update_for(team, role, since, place),
+            _ if slot.charter_changed => Some(super::charter::changed(team, role, place)),
+            _ => super::charter::update_for(team, role, since, place),
+        })
         .flatten();
     let lead = role.lead.then(|| lead_goals(state, team, role, resumed));
     let (goals, goals_told) = match lead {

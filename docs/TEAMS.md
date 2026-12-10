@@ -473,7 +473,9 @@ were working on this* only for the task its conversation held; a task handed
 to it at a resume is a new packet. A resumed conversation keeps the charter it started with, so when
 how the team works changed since (the team kept which revision each role's
 conversation began with), its first message starts with a `[Mother Claude ·
-team update]` block that says what changed — once.
+team update]` block that says what changed — once. When the team itself was
+changed since (*Changing a running team*), that block is its whole charter
+as it is now (`[Mother Claude · role changed]`).
 
 ## The board
 
@@ -1656,6 +1658,72 @@ instead (above), and its work comes back as a branch.
   any edit made there: you are told at the role's first start. For the
   same project on both computers the other mode is the right one.
 
+## Changing a running team
+
+A running team's roles and settings change without stopping it
+(`orchestration::roster`):
+
+| Route | What it changes |
+|---|---|
+| `GET /api/teams/{id}/template` | nothing: the template as the team runs it, what a change starts from (each role's own account is on the team's view) |
+| `POST /api/teams/{id}/roles {role, account?}` | adds a role (`201`, the team; `409 role_exists`); it starts when it has work, or with the team when it autostarts |
+| `PATCH /api/teams/{id}/roles/{role} {role, account?}` | changes one: `role` is a JSON merge patch (RFC 7386) on the role as the template has it, `null` taking a field back; its id and whether it leads stay (`422 role_id_fixed`, `lead_fixed`); `account` is its own account (`null` or `""`: the team's) |
+| `DELETE /api/teams/{id}/roles/{role}` | removes one |
+| `PATCH /api/teams/{id}/settings {…, acceptCommand?}` | who approves (`approvals`), the review stages (`review`), the flow (`flow`), the idle stop (`idleStopMinutes`) and, of `integration`, `review`, `gate`, `gateRunner`, `gateMinutes`, `finish`, `target` and `mergeBy`, each merged in the same way. The team's branch stays (a goal's base and its final review are read on it); anything else is `422 invalid_settings` |
+
+Each one is the team's template changed, checked as a new template is
+(`422 invalid_template`, the template editor's messages) and as a start
+checks a role (`422 folder_missing`, `account_unknown`,
+`not_a_git_repository`, `machine_unknown`, `machine_mismatch`, `403
+untrusted_cwd` for its own account's folder), then published.
+
+* **When a change takes effect.** A role whose session runs takes it at
+  its next start: its model, effort, mode, tools, charter and budget are
+  fixed when a session starts. Its paths hold at once: the guard reads
+  them at each tool call. A conversation whose charter changed — its own
+  role, or how the team works: the other roles, the review stages, the
+  gate, who approves — is told its whole charter at its next resume,
+  once, in a `[Mother Claude · role changed]` block in place of the
+  update block (`RoleSlot.charter_changed`). A lead that runs hears at
+  once of an edit that changes its charter (`[Mother Claude · team]`: a
+  role added, with what it is for, or removed; a role or a setting
+  changed).
+* **Where a role works** — its folder, its worktree, its computer, its
+  account — changes only while nothing of it runs or waits there: its
+  session stopped, its tasks done, cancelled or back on the board (`409
+  role_busy` says which). It starts a new conversation at its next start
+  (the earlier one is kept among its `previous` sessions), and a binding
+  it had on another computer is taken away there, as a removed team's is
+  (asked again while that computer is away).
+* **Removing a role** waits for its session to stop and for nothing to
+  name it: its open tasks, a review stage, the flow, the merge
+  (`integration.mergeBy`) and — for the last role of a kind — tasks and
+  stages that name the kind (`409 role_busy`). The lead stays. The board's
+  history keeps the role's name.
+* **Rights.** All of these but the read are the desktop's or a paired
+  device's (`ManageData`, never the local-script token): they rewrite what
+  sessions are told and may touch. The dangerous right is needed when the
+  role an edit leaves runs without permission prompts, when an edit gives
+  a role another computer (taking one back here needs none), and when
+  Mother Claude is to run a gate it did not run — turned on, or another
+  command — with that command confirmed (`409 confirm_command`, then
+  `acceptCommand`: its SHA-256, as at a start). Such an edit makes its
+  editor the team's starter, whose rights the team's later launches run
+  with; from a device only when it could start each of the team's roles on
+  this computer itself (`403 untrusted_cwd` for a folder Claude Code was
+  not trusted in). A role made to ask again, or a gate given back to the
+  lead, needs no right.
+* **One at a time.** An edit is made under the lock a start claims a role
+  under: a role that is starting is not changed under it (`409 role_busy`:
+  try again in a moment), and a start that read the team before an edit
+  is refused once and starts as the team is now at the next pass. An edit
+  whose team changed meanwhile is `409 team_changed`.
+
+Every edit is audited (`team.role.add`, `team.role.change`,
+`team.role.remove`, `team.settings`: the team, the role, the fields it
+changed — never their text —, whether it needed the dangerous right, and
+the gate command's SHA-256) and a device's is told to the desktop.
+
 ## Hooks
 
 The plugin's `hooks.json` adds six observe-only events: `TeammateIdle`,
@@ -1682,6 +1750,8 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `POST/PUT/DELETE /api/team-templates…`, `…/{id}/duplicate` | `ManageData` (the desktop or a paired device; never the local-script token) |
 | `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; starting or resuming a team with a role without permission prompts needs the dangerous right |
 | `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right |
+| `…/template` (`GET`) | any authenticated caller: the template as the team runs it |
+| `…/roles` (`POST`), `…/roles/{role}` (`PATCH`, `DELETE`), `…/settings` (`PATCH`) | `ManageData`; the dangerous right for a role without permission prompts, a role given another computer, or a gate Mother Claude is to run anew (`409 confirm_command`); `409 role_busy`, `409 team_changed` (*Changing a running team*) |
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts and cancels; what a task depends on is checked (`422 invalid_task`), and a wait ends by what it waits for, never by hand (`409 task_conflict`) |
 | `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`), `…/goals/{n}/send-back` (`POST`), `…/goals/{n}/review` (`POST`) | any authenticated caller, as the tasks: a phone sets, edits, approves (`status: active`), sends back, gives a final review's verdict, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found`, a send-back with no plan waiting or a verdict with no final review waiting for it `409 goal_conflict` |
 | `…/decisions` (`GET`, `?goal=`, `?task=`) | any authenticated caller: the rulings on the board; a ruling is given with `PATCH` on its task or goal (`422 invalid_task`, `invalid_goal` when a part is missing) |

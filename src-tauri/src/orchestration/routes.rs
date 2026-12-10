@@ -3,12 +3,15 @@
 //! Who may do what: anyone authenticated reads, starts and stops teams and
 //! roles, works the board (creating, assigning, reprioritising and
 //! cancelling tasks, setting and closing goals — a phone can follow and
-//! steer a team) and reads and writes in the team's thread; writing templates is the desktop's or a
-//! paired device's (`ManageData`, never the local-script token); starting a
-//! team with a role that runs without permission prompts needs the
-//! dangerous right, and so do giving a role to a session that runs without
-//! them, giving such a role to a session Mother Claude runs, and writing to
-//! such a role. Every change is audited
+//! steer a team) and reads and writes in the team's thread; writing
+//! templates, and changing a running team's roles and settings
+//! (`super::roster`), is the desktop's or a paired device's (`ManageData`,
+//! never the local-script token); starting a team with a role that runs
+//! without permission prompts needs the dangerous right, and so do giving
+//! a role to a session that runs without them, giving such a role to a
+//! session Mother Claude runs, writing to such a role, and an edit that
+//! makes one, gives a role another computer or has Mother Claude run a
+//! gate anew. Every change is audited
 //! (`team.*`; a message by its SHA-256, never its text) and a device's is
 //! told to the desktop.
 
@@ -72,6 +75,22 @@ pub fn router() -> axum::Router<AppState> {
         .route("/teams/{id}", get(get_team).delete(delete_team))
         .route("/teams/{id}/stop", post(stop_team))
         .route("/teams/{id}/resume", post(resume_team))
+        .route(
+            "/teams/{id}/roles",
+            post(super::roster::add_role).layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
+        )
+        .route(
+            "/teams/{id}/roles/{role}",
+            axum::routing::patch(super::roster::change_role)
+                .delete(super::roster::remove_role)
+                .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
+        )
+        .route(
+            "/teams/{id}/settings",
+            axum::routing::patch(super::roster::change_settings)
+                .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
+        )
+        .route("/teams/{id}/template", get(super::roster::template))
         .route("/teams/{id}/roles/{role}/start", post(start_role))
         .route("/teams/{id}/roles/{role}/stop", post(stop_role))
         .route(
@@ -156,7 +175,7 @@ fn goal_error(e: BoardError) -> ApiError {
 }
 
 /// How the history and the audit name the caller.
-fn who(state: &AppState, ctx: &ClientContext) -> String {
+pub(super) fn who(state: &AppState, ctx: &ClientContext) -> String {
     if let Some(id) = ctx.device_id() {
         return state
             .devices
@@ -178,7 +197,7 @@ pub(super) fn audit(state: &AppState, ctx: &ClientContext, action: &str, detail:
     });
 }
 
-fn team_of(state: &AppState, id: &str) -> ApiResult<Team> {
+pub(super) fn team_of(state: &AppState, id: &str) -> ApiResult<Team> {
     if !teams::is_team_id(id) {
         return Err(ApiError::not_found("team_not_found", "No such team."));
     }
@@ -407,7 +426,7 @@ pub struct ResumeBody {
 /// (`folder`), and once the person confirmed that very command — its
 /// SHA-256 as `acceptCommand`, else `409 confirm_command {command,
 /// sha256}`. The SHA-256 the team keeps; `None` for any other team.
-fn confirm_gate(
+pub(super) fn confirm_gate(
     ctx: &ClientContext,
     template: &Template,
     folder: &str,
@@ -684,6 +703,109 @@ fn check_folders(
     Ok(out)
 }
 
+/// What a role needs where it works, checked when its team starts and
+/// again when it is added or changed (`folder`: [`Team::folder_of`]; `own`:
+/// its own account, when that is not the team's). Under its own account it
+/// may start a session in its folder here (for a caller away from the
+/// desktop the folder must be trusted there too); a worktree role's folder
+/// here is a git repository; a role whose folder is on another computer
+/// names no other computer (it runs where its folder is); and one that runs
+/// on another computer at the code of its folder here matches a paired
+/// computer, its folder a repository (its code travels as git).
+pub(super) fn check_role_place(
+    state: &AppState,
+    role: &templates::RoleDef,
+    folder: Option<&teams::RoleFolder>,
+    own: Option<&str>,
+    caller: Caller,
+) -> ApiResult<()> {
+    let here = folder
+        .filter(|f| f.machine.is_none())
+        .map(|f| f.path.as_str());
+    if let (Some(own), Some(here)) = (own, here) {
+        let home = state
+            .accounts
+            .home(own)
+            .unwrap_or_else(|| state.home.clone());
+        owned::launch_cwd(&home, here, caller).map_err(|e| e.with("role", role.id.clone()))?;
+    }
+    let is_repo = |folder: &str| std::path::Path::new(folder).join(".git").exists();
+    if let Some(here) = here.filter(|h| role.worktree && !is_repo(h)) {
+        return Err(ApiError::unprocessable(
+            "not_a_git_repository",
+            if role.folder_slot().is_some() {
+                format!(
+                    "The {} role works in a git worktree, and {here} is not a git repository \
+                     (its top folder).",
+                    role.title
+                )
+            } else {
+                "A role of this template works in a git worktree, and this folder is not a git \
+                 repository (its top folder)."
+                    .to_string()
+            },
+        )
+        .with("role", role.id.clone()));
+    }
+    if role.lead {
+        return Ok(());
+    }
+    // A role whose folder is on another computer works there, in place: it
+    // runs where its folder is, and nowhere else.
+    let there = folder.and_then(|f| f.machine.as_deref().zip(f.machine_name.as_deref()));
+    if let Some((machine, name)) = there {
+        let other = role
+            .machine_spec()
+            .filter(|spec| !crate::machines::work::roles::spec_names(state, spec, machine));
+        if let Some(spec) = other {
+            return Err(ApiError::unprocessable(
+                "machine_mismatch",
+                format!(
+                    "The {} role's folder is on {name}, and the role names another computer \
+                     ({spec}): a role runs where its folder is. Leave its computer out, or name \
+                     {name}.",
+                    role.title
+                ),
+            )
+            .with("role", role.id.clone()));
+        }
+        return Ok(());
+    }
+    // A role on another computer: a paired computer must match it (online
+    // and its permissions are its start's business), and it works at its
+    // folder's code, which travels as git.
+    let (Some(spec), Some(here)) = (role.machine_spec(), here) else {
+        return Ok(());
+    };
+    if let Some(why) = crate::machines::work::roles::spec_warning(state, spec) {
+        return Err(ApiError::unprocessable(
+            "machine_unknown",
+            format!("The {} role: {why}", role.title),
+        )
+        .with("role", role.id.clone()));
+    }
+    if !is_repo(here) {
+        return Err(ApiError::unprocessable(
+            "not_a_git_repository",
+            if role.folder_slot().is_some() {
+                format!(
+                    "The {} role runs on another computer, at its folder's code: {here} must be \
+                     a git repository (its top folder).",
+                    role.title
+                )
+            } else {
+                format!(
+                    "The {} role runs on another computer, at the project's code: this folder \
+                     must be a git repository (its top folder).",
+                    role.title
+                )
+            },
+        )
+        .with("role", role.id.clone()));
+    }
+    Ok(())
+}
+
 fn check_override(role: &str, o: &RoleOverride) -> ApiResult<()> {
     let bad = |what: &str| {
         ApiError::unprocessable(
@@ -825,118 +947,15 @@ pub async fn start_team(
         ));
     }
     let folders = check_folders(&state, &template, &home, caller, &project, &body.folders)?;
-    // Where each role works on this computer: its slot's folder, the
-    // project without one. Nowhere when its folder was left out (it never
-    // starts) or is on another computer (which checks it when the role
-    // starts there).
-    let folder_of = |role: &templates::RoleDef| match role.folder_slot() {
-        None => Some(project.clone()),
-        Some(slot) => folders
-            .get(slot)
-            .filter(|f| f.machine.is_none())
-            .map(|f| f.path.clone()),
-    };
-    // A role under an account of its own works in its folder as that
-    // account: for a caller away from the desktop the folder must be
-    // trusted there too.
+    // What each role needs where it works.
     for role in &template.roles {
         let own = body
             .overrides
             .get(&role.id)
             .and_then(|o| o.account.as_deref())
             .filter(|a| *a != account);
-        let (Some(own), Some(folder)) = (own, folder_of(role)) else {
-            continue;
-        };
-        let home = state
-            .accounts
-            .home(own)
-            .unwrap_or_else(|| state.home.clone());
-        owned::launch_cwd(&home, &folder, caller).map_err(|e| e.with("role", role.id.clone()))?;
-    }
-    let is_repo = |folder: &str| std::path::Path::new(folder).join(".git").exists();
-    for role in &template.roles {
-        let Some(folder) = folder_of(role) else {
-            continue;
-        };
-        if role.worktree && !is_repo(&folder) {
-            return Err(ApiError::unprocessable(
-                "not_a_git_repository",
-                if role.folder_slot().is_some() {
-                    format!(
-                        "The {} role works in a git worktree, and {folder} is not a git \
-                         repository (its top folder).",
-                        role.title
-                    )
-                } else {
-                    "A role of this template works in a git worktree, and this folder is not a \
-                     git repository (its top folder)."
-                        .to_string()
-                },
-            )
-            .with("role", role.id.clone()));
-        }
-    }
-    // A role on another computer: a paired computer must match it (online
-    // and its permissions are its start's business), and it works at its
-    // folder's code, which travels as git.
-    for role in template.roles.iter().filter(|r| !r.lead) {
-        // A role whose folder is on another computer works there, in place:
-        // it runs where its folder is, and nowhere else.
-        let there = role
-            .folder_slot()
-            .and_then(|s| folders.get(s))
-            .and_then(|f| f.machine.as_deref().zip(f.machine_name.as_deref()));
-        if let Some((machine, name)) = there {
-            let other = role
-                .machine_spec()
-                .filter(|spec| !crate::machines::work::roles::spec_names(&state, spec, machine));
-            if let Some(spec) = other {
-                return Err(ApiError::unprocessable(
-                    "machine_mismatch",
-                    format!(
-                        "The {} role's folder is on {name}, and the role names another computer \
-                         ({spec}): a role runs where its folder is. Leave its computer out, or \
-                         name {name}.",
-                        role.title
-                    ),
-                )
-                .with("role", role.id.clone()));
-            }
-            continue;
-        }
-        let Some(spec) = role.machine_spec() else {
-            continue;
-        };
-        let Some(folder) = folder_of(role) else {
-            continue;
-        };
-        if let Some(why) = crate::machines::work::roles::spec_warning(&state, spec) {
-            return Err(ApiError::unprocessable(
-                "machine_unknown",
-                format!("The {} role: {why}", role.title),
-            )
-            .with("role", role.id.clone()));
-        }
-        if !is_repo(&folder) {
-            return Err(ApiError::unprocessable(
-                "not_a_git_repository",
-                if role.folder_slot().is_some() {
-                    format!(
-                        "The {} role runs on another computer, at its folder's code: {folder} \
-                         must be a git repository (its top folder).",
-                        role.title
-                    )
-                } else {
-                    format!(
-                        "The {} role runs on another computer, at the project's code: this \
-                         folder must be a git repository (its top folder).",
-                        role.title
-                    )
-                },
-            )
-            .with("role", role.id.clone()));
-        }
+        let folder = teams::folder_in(&project, &folders, role);
+        check_role_place(&state, role, folder.as_ref(), own, caller)?;
     }
     // Last, once nothing else is refused: what its gate runs, confirmed.
     let gate_sha256 = confirm_gate(
@@ -1324,9 +1343,11 @@ pub async fn take_role(
     // while the role starts or is being given to another session, and
     // never over a session that got it since the look above.
     let bound = {
-        let claimed = state
-            .teams
-            .with_runtime(&id, &role, |r| !std::mem::replace(&mut r.starting, true));
+        let claimed = match state.teams.claim_start(&team, &role) {
+            teams::StartClaim::Claimed => true,
+            teams::StartClaim::Starting => false,
+            teams::StartClaim::Changed => return Err(super::roster::team_changed()),
+        };
         let as_seen = claimed
             && state
                 .teams
@@ -1368,6 +1389,7 @@ pub async fn take_role(
         st.teams.update(&team.id, |t| {
             if let Some(s) = t.roles.get_mut(&role) {
                 s.charter_rev = Some(super::charter::CHARTER_REV);
+                s.charter_changed = false;
                 s.goals_told.clear();
             }
         });

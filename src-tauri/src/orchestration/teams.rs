@@ -140,11 +140,37 @@ pub struct RoleSlot {
     /// hears of every open goal again.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub goals_told: Vec<u64>,
+    /// Its charter changed since its conversation began: its role or the
+    /// team was changed while it ran (docs/TEAMS.md "Changing a running
+    /// team"). Resumed, it is told its whole charter as it is now, in
+    /// place of the one it began with.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub charter_changed: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
 
 impl RoleSlot {
+    /// Its conversation ends here: where the role works changed
+    /// (docs/TEAMS.md "Changing a running team"), so its next session is a
+    /// new one there. The last one is kept with the earlier ones.
+    pub fn retire(&mut self) {
+        if let Some(old) = self.session_id.take() {
+            self.previous.push(old);
+            if self.previous.len() > PREVIOUS_KEPT {
+                let excess = self.previous.len() - PREVIOUS_KEPT;
+                self.previous.drain(..excess);
+            }
+        }
+        self.foreign = false;
+        self.worktree_path = None;
+        self.remote = None;
+        self.charter_rev = None;
+        self.charter_changed = false;
+        self.account = None;
+        self.goals_told.clear();
+    }
+
     /// Its conversation heard of goals `ids`; `fresh`: it is a new one,
     /// which knows only these.
     pub fn told_goals(&mut self, ids: &[u64], fresh: bool) {
@@ -409,22 +435,7 @@ impl Team {
     /// when it names none. `None`: its slot has no folder in this team (an
     /// optional one that was left out), so the role never starts.
     pub fn folder_of(&self, role: &RoleDef) -> Option<RoleFolder> {
-        let Some(slot) = role.folder_slot() else {
-            return Some(RoleFolder {
-                path: self.project.clone(),
-                machine: None,
-                machine_name: None,
-                slot: None,
-            });
-        };
-        let f = self.folders.get(slot)?;
-        let machine = f.machine.clone().filter(|m| !m.trim().is_empty());
-        Some(RoleFolder {
-            path: f.path.clone(),
-            machine_name: machine.as_ref().and_then(|_| f.machine_name.clone()),
-            machine,
-            slot: Some(slot.to_string()),
-        })
+        folder_in(&self.project, &self.folders, role)
     }
 
     /// The folder on this computer a role's work belongs to: its own folder
@@ -488,6 +499,32 @@ impl Team {
             .worktree_path
             .unwrap_or_else(|| worktree_dir(&folder, &role.id))
     }
+}
+
+/// Where a role works in a team whose home folder is `project` and whose
+/// folders are `folders` ([`Team::folder_of`]; a start asks before the team
+/// is made).
+pub fn folder_in(
+    project: &str,
+    folders: &BTreeMap<String, TeamFolder>,
+    role: &RoleDef,
+) -> Option<RoleFolder> {
+    let Some(slot) = role.folder_slot() else {
+        return Some(RoleFolder {
+            path: project.to_string(),
+            machine: None,
+            machine_name: None,
+            slot: None,
+        });
+    };
+    let f = folders.get(slot)?;
+    let machine = f.machine.clone().filter(|m| !m.trim().is_empty());
+    Some(RoleFolder {
+        path: f.path.clone(),
+        machine_name: machine.as_ref().and_then(|_| f.machine_name.clone()),
+        machine,
+        slot: Some(slot.to_string()),
+    })
 }
 
 /// Where a role works ([`Team::folder_of`]).
@@ -554,6 +591,19 @@ pub struct Waiting {
     pub since: i64,
     /// The "waits to start" push went out for this wait.
     pub pushed: bool,
+}
+
+/// What claiming a role's start found ([`Teams::claim_start`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartClaim {
+    /// The start is the caller's: it sets [`RoleRuntime::starting`] back
+    /// when it ends.
+    Claimed,
+    /// Another start, or a take, of the role runs.
+    Starting,
+    /// The team is gone, or its roles or settings changed since the caller
+    /// read it (docs/TEAMS.md "Changing a running team"): read it again.
+    Changed,
 }
 
 /// What changes by the second about a role.
@@ -759,6 +809,62 @@ impl Teams {
         let out = f(team);
         self.save(&inner);
         Some(out)
+    }
+
+    /// [`Self::update`] for a change of a team's roles or settings: `f`
+    /// also sees which roles are starting (`starting(role)`), under the
+    /// same lock as [`Self::claim_start`], so no start claims a role
+    /// between that look and the change.
+    pub fn edit<R>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&mut Team, &dyn Fn(&str) -> bool) -> R,
+    ) -> Option<R> {
+        let mut inner = self.lock();
+        let out = {
+            let TeamsInner { teams, runtime, .. } = &mut *inner;
+            let team = teams.get_mut(id)?;
+            let starting = |role: &str| {
+                runtime
+                    .get(&(id.to_string(), role.to_string()))
+                    .is_some_and(|r| r.starting)
+            };
+            f(team, &starting)
+        };
+        self.save(&inner);
+        Some(out)
+    }
+
+    /// Claim the start of `role` (or its take by a session) for team
+    /// `seen` as the caller read it: refused while another start or take
+    /// of it runs, and when the team's roles or settings changed since
+    /// `seen` was read — the start would run the role as it was. Under the
+    /// lock [`Self::edit`] takes.
+    pub fn claim_start(&self, seen: &Team, role: &str) -> StartClaim {
+        let mut inner = self.lock();
+        let same = inner
+            .teams
+            .get(&seen.id)
+            .is_some_and(|t| t.template == seen.template && t.overrides == seen.overrides);
+        if !same {
+            return StartClaim::Changed;
+        }
+        let rt = inner
+            .runtime
+            .entry((seen.id.clone(), role.to_string()))
+            .or_default();
+        if rt.starting {
+            return StartClaim::Starting;
+        }
+        rt.starting = true;
+        StartClaim::Claimed
+    }
+
+    /// Forget a role's runtime state (it was removed from its team).
+    pub fn forget_runtime(&self, team: &str, role: &str) {
+        self.lock()
+            .runtime
+            .remove(&(team.to_string(), role.to_string()));
     }
 
     /// A role's runtime state.

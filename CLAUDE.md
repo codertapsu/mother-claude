@@ -140,7 +140,13 @@ sessions do them, each in its role's folder (`Team::folder_of`; the
 scheduler counts it there, `Team::project_of`). A folder is in one team at a
 time and a team's folders on one computer never overlap (`409
 folder_in_team`, `422 folder_overlap`); a role whose optional folder was
-left out never starts and gets no task.
+left out never starts and gets no task. **A running team changes** through
+`orchestration::roster` (roles added, changed, removed; its settings —
+`ManageData`, the dangerous right where a start would need it, the editor
+then its starter): a role takes a change at its next start, told its whole
+charter (`RoleSlot.charter_changed`), and moves or goes only while nothing
+of it runs or waits (`409 role_busy`); an edit and a start share one lock
+(`Teams::edit`, `Teams::claim_start`).
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

@@ -7594,3 +7594,621 @@ async fn a_role_waits_while_claude_code_tools_are_off() {
     assert!(f.st.teams.runtime(&team_id, "lead").waiting.is_none());
     launcher::stop_role(&f.st, &team_id, "lead", "done").await;
 }
+
+/// A role of `team` as its template has it now.
+fn role_def(f: &Fixture, team: &str, id: &str) -> Option<Value> {
+    let t = f.st.teams.get(team).unwrap();
+    t.role(id).map(|r| serde_json::to_value(r).unwrap())
+}
+
+/// A running team's roles are added, changed and removed (docs/TEAMS.md
+/// "Changing a running team"): by the desktop or a paired device, never a
+/// local script; a role that runs takes a change at its next start, its
+/// conversation told its whole charter again; one whose place changes
+/// starts a new conversation; a role is removed or moved only once nothing
+/// needs it (`409 role_busy`); the lead hears of what changes its own
+/// charter while it runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_teams_roles_are_added_changed_and_removed() {
+    let f = boot().await;
+    let (team_id, lead) = delivery_team(&f).await;
+    let phone = f.phone();
+    let roles = format!("/teams/{team_id}/roles");
+    let docs_url = format!("{roles}/docs");
+    let docs = json!({
+        "id": "docs", "title": "Docs writer", "description": "Writes the docs.",
+        "charter": "You write the docs.", "model": "sonnet", "effort": "medium",
+        "permissionMode": "acceptEdits", "paths": ["docs/**"]
+    });
+
+    // ── who may add one, and what is refused ──
+    let (s, e) = f
+        .call(
+            "POST",
+            &roles,
+            &f.st.auth.script_token,
+            Some(json!({ "role": docs })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    let mut fast = docs.clone();
+    fast["id"] = json!("fast");
+    fast["permissionMode"] = json!("bypassPermissions");
+    let (s, e) = f
+        .call("POST", &roles, &phone, Some(json!({ "role": fast })))
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::FORBIDDEN, json!("dangerous_blocked")),
+        "{e}"
+    );
+    let mut bad = docs.clone();
+    bad["model"] = json!("not a model!");
+    let (s, e) = f
+        .call("POST", &roles, &phone, Some(json!({ "role": bad })))
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!("invalid_template")),
+        "{e}"
+    );
+    assert!(role_def(&f, &team_id, "docs").is_none());
+
+    // ── a phone adds one: the lead, which runs, hears of it ──
+    let (s, view) = f
+        .call("POST", &roles, &phone, Some(json!({ "role": docs })))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{view}");
+    assert!(view["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "docs" && r["model"] == "sonnet"));
+    wait_for("the lead hears of the new role", || {
+        f.messages(&lead).iter().any(|m| {
+            m.starts_with(
+                "[Mother Claude · team] The user added the Docs writer role (docs) (Writes the \
+                 docs.) to this team",
+            )
+        })
+    })
+    .await;
+    let team = f.st.teams.get(&team_id).unwrap();
+    assert!(
+        team.slot("lead").charter_changed,
+        "its next resume brings the whole charter"
+    );
+    assert_eq!(
+        team.starter.label, "desktop",
+        "nothing that needs the right"
+    );
+    let (s, e) = f
+        .call("POST", &roles, &phone, Some(json!({ "role": docs })))
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("role_exists")),
+        "{e}"
+    );
+
+    // ── it works like any role ──
+    let (task, session) = task_for(&f, &team_id, &lead, "docs", "Write the README").await;
+    let argv = f.argv_of(&session);
+    assert_eq!(flag(&argv, "-n").as_deref(), Some("shop/docs"));
+    assert_eq!(flag(&argv, "--model").as_deref(), Some("sonnet"));
+    assert!(flag(&argv, "--append-system-prompt")
+        .unwrap()
+        .contains("You write the docs."));
+
+    // ── changed while it runs: its paths hold at once, the rest at its next start ──
+    let (s, e) = f
+        .call(
+            "PATCH",
+            &docs_url,
+            &phone,
+            Some(json!({ "role": { "id": "writer" } })),
+        )
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!("role_id_fixed")),
+        "{e}"
+    );
+    let (s, e) = f
+        .call(
+            "PATCH",
+            &docs_url,
+            &phone,
+            Some(json!({ "role": { "lead": true } })),
+        )
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!("lead_fixed")),
+        "{e}"
+    );
+    let (s, e) = f
+        .call(
+            "PATCH",
+            &format!("{roles}/nobody"),
+            &phone,
+            Some(json!({ "role": { "model": "opus" } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{e}");
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &docs_url,
+            &phone,
+            Some(json!({ "role": { "paths": ["docs/**", "README.md"] } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let rule = f.st.teams.guard_rule(&session).expect("held to its paths");
+    assert_eq!(rule.globs, ["docs/**", "README.md"]);
+    // Where it works changes only once it stopped and its work is over.
+    let (s, e) = f
+        .call(
+            "PATCH",
+            &docs_url,
+            &phone,
+            Some(json!({ "role": { "worktree": true } })),
+        )
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("role_busy")),
+        "{e}"
+    );
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("session runs where it works now"),
+        "{e}"
+    );
+    let (s, e) = f.call("DELETE", &docs_url, &phone, None).await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("role_busy")),
+        "{e}"
+    );
+    let (s, _) = f
+        .call("POST", &format!("{docs_url}/stop"), &f.desktop(), None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    wait_for("docs stopped", || !f.st.control.controls(&session)).await;
+    let (s, e) = f
+        .call(
+            "PATCH",
+            &docs_url,
+            &phone,
+            Some(json!({ "role": { "worktree": true } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert!(
+        e["error"]["message"].as_str().unwrap().contains(&format!(
+            "has work under way where it works now (task {task})"
+        )),
+        "{e}"
+    );
+    let (s, e) = f.call("DELETE", &docs_url, &phone, None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("task {task} is not over")),
+        "{e}"
+    );
+
+    // ── its model, mode and instructions change: its next start has them ──
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &docs_url,
+            &phone,
+            Some(json!({ "role": {
+                "model": "opus", "permissionMode": "default",
+                "charter": "You write the docs, plainly."
+            } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(role_def(&f, &team_id, "docs").unwrap()["model"], "opus");
+    // What a change starts from: the template as the team runs it.
+    let (s, t) = f
+        .call("GET", &format!("/teams/{team_id}/template"), &phone, None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    let def = t["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == "docs")
+        .cloned()
+        .unwrap();
+    assert_eq!(def["charter"], "You write the docs, plainly.");
+    assert_eq!(def["paths"], json!(["docs/**", "README.md"]));
+    assert_eq!(def["permissionMode"], "default");
+    assert!(
+        f.st.teams
+            .get(&team_id)
+            .unwrap()
+            .slot("docs")
+            .charter_changed
+    );
+    // A transcript on disk makes it resumable (the fake writes none).
+    let transcript = f.st.home.transcript_path(&f.project(), &session);
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, "").unwrap();
+    let before = f.messages(&session).len();
+    launcher::tick(&f.st).await; // it holds its task: it goes on with it
+    wait_for("docs resumed with its task", || {
+        f.messages(&session).len() > before
+    })
+    .await;
+    let argv = f.argv_of(&session);
+    assert_eq!(flag(&argv, "--resume").as_deref(), Some(session.as_str()));
+    // (Its task's class decides the model, ahead of the role's.)
+    assert_eq!(flag(&argv, "--permission-mode").as_deref(), Some("default"));
+    assert!(flag(&argv, "--append-system-prompt")
+        .unwrap()
+        .contains("You write the docs, plainly."));
+    let first = f.messages(&session)[before].clone();
+    assert!(
+        first.starts_with(
+            "[Mother Claude · role changed] Your role in this team, or the team itself, was \
+             changed since this conversation started."
+        ),
+        "{first}"
+    );
+    let (charter, rest) = first
+        .split_once("\n\n[Mother Claude · resumed] You were working on this.")
+        .unwrap_or_else(|| panic!("{first}"));
+    assert!(charter.contains("# Team role: Docs writer"), "{charter}");
+    assert!(
+        charter.contains("You write the docs, plainly."),
+        "{charter}"
+    );
+    assert!(rest.contains("Write the README"), "{rest}");
+    assert!(
+        !f.st
+            .teams
+            .get(&team_id)
+            .unwrap()
+            .slot("docs")
+            .charter_changed,
+        "told once"
+    );
+
+    // ── its work over and its session stopped, it moves: a new conversation ──
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/tasks/{task}"),
+            &f.desktop(),
+            Some(json!({ "status": "cancelled" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, _) = f
+        .call("POST", &format!("{docs_url}/stop"), &f.desktop(), None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    wait_for("docs stopped again", || !f.st.control.controls(&session)).await;
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &docs_url,
+            &phone,
+            Some(json!({ "role": { "worktree": true } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let slot = f.st.teams.get(&team_id).unwrap().slot("docs");
+    assert_eq!(slot.session_id, None, "{slot:?}");
+    assert_eq!(slot.previous.last(), Some(&session));
+    assert_eq!(slot.charter_rev, None);
+    let (s, v) = f
+        .call("POST", &format!("{docs_url}/start"), &f.desktop(), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let fresh = v["sessionId"].as_str().unwrap().to_string();
+    assert_ne!(fresh, session);
+    wait_for("docs started anew", || !f.argv_of(&fresh).is_empty()).await;
+    let argv = f.argv_of(&fresh);
+    assert_eq!(flag(&argv, "--resume"), None, "{argv:?}");
+    assert_eq!(flag(&argv, "-w").as_deref(), Some("docs"), "{argv:?}");
+    launcher::stop_role(&f.st, &team_id, "docs", "done").await;
+    wait_for("docs stopped", || !f.st.control.controls(&fresh)).await;
+
+    // ── removed: the lead hears of it ──
+    let (s, view) = f.call("DELETE", &docs_url, &phone, None).await;
+    assert_eq!(s, StatusCode::OK, "{view}");
+    assert!(!view["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["id"] == "docs"));
+    let team = f.st.teams.get(&team_id).unwrap();
+    assert!(team.role("docs").is_none() && !team.roles.contains_key("docs"));
+    wait_for("the lead hears the role is gone", || {
+        f.messages(&lead).iter().any(|m| {
+            m.starts_with(
+                "[Mother Claude · team] The user removed the Docs writer role (docs) from this \
+                 team: hand it no more tasks.",
+            )
+        })
+    })
+    .await;
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "More docs", "goal": "x", "role": "docs" }),
+        )
+        .await;
+    assert!(error_of(&out).contains("No role \"docs\""));
+
+    // ── what nothing may remove ──
+    for (role, why) in [
+        ("lead", "A team needs its lead"),
+        ("reviewer", "review stage reviewer names it"),
+        ("scout", "the flow hands work to it or on from it"),
+    ] {
+        let (s, e) = f
+            .call("DELETE", &format!("{roles}/{role}"), &phone, None)
+            .await;
+        assert_eq!(
+            (s, e["error"]["code"].clone()),
+            (StatusCode::CONFLICT, json!("role_busy")),
+            "{role}: {e}"
+        );
+        assert!(
+            e["error"]["message"].as_str().unwrap().contains(why),
+            "{role}: {e}"
+        );
+    }
+
+    // ── each change is audited, with what it changed and never its text ──
+    let audit = f.st.devices.audit.recent(500);
+    let of = |action: &str| -> Vec<Value> {
+        audit
+            .iter()
+            .filter(|e| e.action == action)
+            .filter_map(|e| e.detail.clone())
+            .collect()
+    };
+    assert_eq!(of("team.role.add").len(), 1);
+    assert_eq!(of("team.role.remove").len(), 1);
+    let changes = of("team.role.change");
+    assert_eq!(changes.len(), 3, "{changes:?}");
+    assert_eq!(
+        changes[1]["fields"],
+        json!(["charter", "model", "permissionMode"])
+    );
+    assert_eq!(changes[2]["fields"], json!(["worktree"]));
+    assert!(!format!("{changes:?}").contains("plainly"));
+}
+
+/// A running team's settings change (docs/TEAMS.md "Changing a running
+/// team"): who approves, the review stages, the gate and the finish step,
+/// checked as a template is. A gate Mother Claude is to run anew — turned
+/// on, or another command — needs the dangerous right and that command
+/// confirmed, as a start does; the rest does not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_teams_settings_change_and_a_new_gate_is_confirmed() {
+    let f = boot().await;
+    let (team_id, lead) = delivery_team(&f).await;
+    let phone = f.phone();
+    let url = format!("/teams/{team_id}/settings");
+    let team = || f.st.teams.get(&team_id).unwrap();
+
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &url,
+            &phone,
+            Some(json!({ "approvals": { "plan": "user" } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["approvals"]["plan"], "user");
+    assert!(team().template.plans_by_user());
+    wait_for("the lead hears of it", || {
+        f.messages(&lead).iter().any(|m| {
+            m.starts_with(
+                "[Mother Claude · team] The user changed how this team works: who approves a \
+                 goal's plan and its final review.",
+            )
+        })
+    })
+    .await;
+    // What a running team does not change here, or would not take.
+    for (body, code) in [
+        (json!({ "roles": [] }), "invalid_settings"),
+        (
+            json!({ "integration": { "branch": "dev" } }),
+            "invalid_settings",
+        ),
+        (json!({ "integration": "auto" }), "invalid_settings"),
+        (
+            json!({ "review": { "stages": [{ "id": "x", "by": "nobody" }] } }),
+            "invalid_template",
+        ),
+        (
+            json!({ "integration": { "finish": "merge", "target": "main" } }),
+            "invalid_template",
+        ),
+    ] {
+        let (s, e) = f.call("PATCH", &url, &phone, Some(body.clone())).await;
+        assert_eq!(
+            (s, e["error"]["code"].clone()),
+            (StatusCode::UNPROCESSABLE_ENTITY, json!(code)),
+            "{body}: {e}"
+        );
+    }
+
+    // ── Mother Claude runs the gate: the right, and the command confirmed ──
+    let auto = json!({ "integration": { "gateRunner": "auto" } });
+    let (s, e) = f.call("PATCH", &url, &phone, Some(auto.clone())).await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::FORBIDDEN, json!("dangerous_blocked")),
+        "{e}"
+    );
+    let (s, e) = f
+        .call("PATCH", &url, &f.desktop(), Some(auto.clone()))
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("confirm_command")),
+        "{e}"
+    );
+    assert_eq!(e["error"]["command"], "npm test");
+    let sha = e["error"]["sha256"].as_str().unwrap().to_string();
+    assert!(!team().template.runs_unasked(), "nothing changed");
+    let mut confirmed = auto.clone();
+    confirmed["acceptCommand"] = json!(sha);
+    let (s, v) = f.call("PATCH", &url, &f.desktop(), Some(confirmed)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(team().template.runs_unasked());
+    assert_eq!(team().gate_sha256.as_deref(), Some(sha.as_str()));
+    // The same gate: nothing to confirm, and no right needed.
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &url,
+            &phone,
+            Some(json!({ "integration": { "gateMinutes": 10 } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(team().template.gate_minutes(), 10);
+    assert_eq!(team().gate_sha256.as_deref(), Some(sha.as_str()));
+    // Another command is another confirmation.
+    let lint = json!({ "integration": { "gate": "npm test && npm run lint" } });
+    let (s, e) = f
+        .call("PATCH", &url, &f.desktop(), Some(lint.clone()))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["command"], "npm test && npm run lint");
+    let mut confirmed = lint.clone();
+    confirmed["acceptCommand"] = e["error"]["sha256"].clone();
+    let (s, v) = f.call("PATCH", &url, &f.desktop(), Some(confirmed)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_ne!(team().gate_sha256.as_deref(), Some(sha.as_str()));
+    // Back to the lead: no command is kept.
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &url,
+            &phone,
+            Some(json!({ "integration": { "gateRunner": null } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(team().gate_sha256, None);
+    assert!(!team().template.runs_unasked());
+
+    // ── without review stages, the reviewer is free to go ──
+    let (s, v) = f
+        .call("PATCH", &url, &phone, Some(json!({ "review": null })))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(team().template.stages().is_empty());
+    let (s, v) = f
+        .call(
+            "DELETE",
+            &format!("/teams/{team_id}/roles/reviewer"),
+            &phone,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let audit = f.st.devices.audit.recent(500);
+    let settings: Vec<Value> = audit
+        .iter()
+        .filter(|e| e.action == "team.settings")
+        .filter_map(|e| e.detail.clone())
+        .collect();
+    assert_eq!(settings.len(), 6, "{settings:?}");
+    assert_eq!(settings[1]["fields"], json!(["integration.gateRunner"]));
+    assert_eq!(settings[1]["dangerous"], true);
+    assert_eq!(settings[1]["gateCommandSha256"], sha.as_str());
+    assert_eq!(settings[2]["dangerous"], false);
+}
+
+/// An edit that needs the dangerous right — a role without permission
+/// prompts, here — makes its editor the team's starter: its later launches
+/// run with the editor's rights, so a device's edit is refused where it
+/// could not start those roles itself (a folder Claude Code was never
+/// trusted in). Making such a role ask again needs no right.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_that_needs_the_dangerous_right_makes_its_editor_the_starter() {
+    let f = boot().await;
+    let (team_id, _lead) = delivery_team(&f).await;
+    let (device, trusted) = f.st.devices.issue(
+        "Trusted phone",
+        "ios",
+        None,
+        Ingress::Lan,
+        "192.168.1.61".parse().unwrap(),
+    );
+    f.st.devices.set_grants(&device.id, Some(true), Some(true));
+    let roles = format!("/teams/{team_id}/roles");
+    let fast = json!({ "role": {
+        "id": "fast", "title": "Fast", "model": "sonnet", "permissionMode": "bypassPermissions"
+    } });
+
+    let (s, e) = f.call("POST", &roles, &trusted, Some(fast.clone())).await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::FORBIDDEN, json!("untrusted_cwd")),
+        "{e}"
+    );
+    std::fs::write(
+        f.st.home.claude_json(),
+        json!({ "projects": { f.project(): { "hasTrustDialogAccepted": true } } }).to_string(),
+    )
+    .unwrap();
+    let (s, v) = f.call("POST", &roles, &trusted, Some(fast)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let starter = f.st.teams.get(&team_id).unwrap().starter;
+    assert!(!starter.desktop && starter.may_dangerous, "{starter:?}");
+    assert_eq!(starter.label, "Trusted phone");
+
+    // A phone without the right changes nothing of it but its mode.
+    let url = format!("{roles}/fast");
+    let phone = f.phone();
+    let (s, e) = f
+        .call(
+            "PATCH",
+            &url,
+            &phone,
+            Some(json!({ "role": { "charter": "Go faster." } })),
+        )
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::FORBIDDEN, json!("dangerous_blocked")),
+        "{e}"
+    );
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &url,
+            &phone,
+            Some(json!({ "role": { "permissionMode": "default" } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let team = f.st.teams.get(&team_id).unwrap();
+    assert_eq!(team.role("fast").unwrap().mode(), "default");
+    assert_eq!(team.starter, starter, "no right needed: the starter stays");
+    assert!(!team.template.needs_dangerous());
+}

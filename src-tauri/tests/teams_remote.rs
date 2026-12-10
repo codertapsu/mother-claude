@@ -37,7 +37,7 @@ use mother_claude_lib::machines::work::roles;
 use mother_claude_lib::machines::{self, code::GitRunner, transport};
 use mother_claude_lib::orchestration::delegation::{Author, SendError};
 use mother_claude_lib::orchestration::{board, charter, delegation, launcher, work};
-use mother_claude_lib::server::{self, auth::Auth};
+use mother_claude_lib::server::{self, auth::Auth, Ingress};
 use mother_claude_lib::state::{AppState, Inner, ServerConfig};
 use reqwest::StatusCode;
 use serde_json::{json, Value};
@@ -3633,4 +3633,201 @@ async fn a_role_removed_while_its_computer_is_away_is_taken_away_once_it_is_back
     assert_eq!(spawn["session"], session.as_str());
     assert_eq!(spawn["cwd"], s(&there.api));
     assert_ne!(spawn["binding"], binding.as_str(), "a new team's binding");
+}
+
+/// A call to A's API as a paired phone of A's (`token`).
+async fn as_phone(
+    a: &Machine,
+    token: &str,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let client = reqwest::Client::new();
+    let url = format!("{}/api{path}", a.url);
+    let req = match method {
+        "POST" => client.post(url),
+        "PATCH" => client.patch(url),
+        "DELETE" => client.delete(url),
+        m => panic!("method {m}"),
+    }
+    .bearer_auth(token);
+    let req = match body {
+        Some(b) => req.json(&b),
+        None => req,
+    };
+    let resp = req.send().await.unwrap();
+    let status = resp.status();
+    (status, resp.json::<Value>().await.unwrap_or(Value::Null))
+}
+
+/// A running team's roles and another computer (docs/TEAMS.md "Changing a
+/// running team"): a role is given another computer only with the
+/// dangerous right, as running one there is at a start, and taken back
+/// here without it; a role that ran there and is removed is taken away
+/// there too, its binding with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_team_s_role_goes_to_another_computer_only_with_the_right_and_is_removed_there_too(
+) {
+    let w = world_with(true).await;
+    let team = w.team("WIN-BOX").await;
+    let roles = format!("/teams/{team}/roles");
+    let (_, phone) = w.a.st.devices.issue(
+        "Phone",
+        "ios",
+        None,
+        Ingress::Lan,
+        "192.168.1.60".parse().unwrap(),
+    );
+    let linux = json!({
+        "id": "linux", "title": "Linux", "model": "sonnet", "permissionMode": "acceptEdits",
+        "paths": ["linux/**"], "machine": "WIN-BOX"
+    });
+    let machine_of = |id: &str| {
+        w.a.st
+            .teams
+            .get(&team)
+            .unwrap()
+            .role(id)
+            .map(|r| r.machine_spec().map(str::to_string))
+    };
+
+    // ── given another computer: the right ──
+    let (s, e) = as_phone(&w.a, &phone, "POST", &roles, Some(json!({ "role": linux }))).await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::FORBIDDEN, json!("dangerous_blocked")),
+        "{e}"
+    );
+    let mut nowhere = linux.clone();
+    nowhere["machine"] = json!("NOWHERE");
+    let (s, e) =
+        w.a.call("POST", &roles, Some(json!({ "role": nowhere })))
+            .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!("machine_unknown")),
+        "{e}"
+    );
+    assert_eq!(machine_of("linux"), None);
+    let (s, v) =
+        w.a.call("POST", &roles, Some(json!({ "role": linux })))
+            .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(machine_of("linux"), Some(Some("WIN-BOX".into())));
+    // Back here needs no right; there again does.
+    let url = format!("{roles}/linux");
+    let (s, v) = as_phone(
+        &w.a,
+        &phone,
+        "PATCH",
+        &url,
+        Some(json!({ "role": { "machine": null } })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(machine_of("linux"), Some(None));
+    let (s, e) = as_phone(
+        &w.a,
+        &phone,
+        "PATCH",
+        &url,
+        Some(json!({ "role": { "machine": "WIN-BOX" } })),
+    )
+    .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::FORBIDDEN, json!("dangerous_blocked")),
+        "{e}"
+    );
+    assert_eq!(machine_of("linux"), Some(None));
+    let (s, v) = as_phone(&w.a, &phone, "DELETE", &url, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(machine_of("linux"), None);
+    let audit = w.a.st.devices.audit.recent(200);
+    let dangerous: Vec<Value> = audit
+        .iter()
+        .filter(|e| e.action.starts_with("team.role."))
+        .filter_map(|e| e.detail.as_ref().map(|d| d["dangerous"].clone()))
+        .collect();
+    assert_eq!(dangerous, [json!(true), json!(false), json!(false)]);
+
+    // ── the role that runs there: removed once stopped and its work over ──
+    let task = w.task_for_windows(&team, "Windows build").await;
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    assert_eq!(spawn["session"], session.as_str());
+    let binding =
+        w.a.st
+            .teams
+            .get(&team)
+            .unwrap()
+            .slot("windows")
+            .remote
+            .unwrap()
+            .binding;
+    assert_eq!(w.b.st.machines.work.roles.all().len(), 1);
+    let windows = format!("{roles}/windows");
+    let (s, e) = w.a.call("DELETE", &windows, None).await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("role_busy")),
+        "{e}"
+    );
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("session runs: stop the role first"),
+        "{e}"
+    );
+    launcher::stop_role(&w.a.st, &team, "windows", "done").await;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while w
+        .a
+        .st
+        .teams
+        .remote_status(&binding)
+        .is_some_and(|s| s.alive)
+    {
+        assert!(Instant::now() < deadline, "it never stopped");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (s, e) = w.a.call("DELETE", &windows, None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("task {task} is not over")),
+        "{e}"
+    );
+    let (s, v) =
+        w.a.call(
+            "PATCH",
+            &format!("/teams/{team}/tasks/{task}"),
+            Some(json!({ "status": "cancelled" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = w.a.call("DELETE", &windows, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(w.a.st.teams.get(&team).unwrap().role("windows").is_none());
+    // Taken away on B too: its binding, and nothing kept to ask again.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !w.b.st.machines.work.roles.all().is_empty() {
+        assert!(Instant::now() < deadline, "B kept the role");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(w.a.st.machines.work.roles.removals.all().is_empty());
+    assert!(w
+        .b
+        .st
+        .devices
+        .audit
+        .recent(200)
+        .iter()
+        .any(|e| e.action == "machine.role.remove"));
 }

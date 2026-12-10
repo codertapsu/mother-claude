@@ -393,6 +393,19 @@ pub fn update_for(
     update_from(UPDATES, team, role, since, place)
 }
 
+/// What a conversation is told when it is resumed after its role or the
+/// team was changed while it ran (docs/TEAMS.md "Changing a running team"):
+/// its whole charter as it is now, which replaces the one it began with.
+/// `place`: where it runs, when that is another computer.
+pub fn changed(team: &Team, role: &RoleDef, place: Option<&Place>) -> String {
+    format!(
+        "[Mother Claude · role changed] Your role in this team, or the team itself, was changed \
+         since this conversation started. Your charter as it is now follows: it replaces the one \
+         this conversation began with.\n\n{}",
+        charter_for(team, role, place)
+    )
+}
+
 fn update_from(
     updates: &[Update],
     team: &Team,
@@ -1384,7 +1397,7 @@ fn tool_list(lead: bool, send: bool, review: bool) -> String {
 }
 
 /// `a`, `a and b`, `a, b and c`.
-fn and_list(mut items: Vec<String>) -> String {
+pub(super) fn and_list(mut items: Vec<String>) -> String {
     match items.pop() {
         None => String::new(),
         Some(last) if items.is_empty() => last,

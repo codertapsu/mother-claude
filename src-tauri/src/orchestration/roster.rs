@@ -1,0 +1,1057 @@
+//! Changing a running team (docs/TEAMS.md "Changing a running team"): its
+//! roles added (`POST /api/teams/{id}/roles`), changed and removed (`PATCH`
+//! and `DELETE /api/teams/{id}/roles/{role}`), and its settings — who
+//! approves, the review stages, the gate, the finish step, the flow (`PATCH
+//! /api/teams/{id}/settings`).
+//!
+//! They rewrite what a team's sessions are told and may touch, so they are
+//! the desktop's or a paired device's (`ManageData`, never the local-script
+//! token), and need the dangerous right when the role they leave runs
+//! without permission prompts or on another computer than before, or when
+//! Mother Claude is to run a gate it did not run (`409 confirm_command`
+//! until that command is confirmed): the editor is then the team's starter,
+//! whose rights its later launches run with. Each edit is the team's
+//! template changed, validated again and published. A role whose session
+//! runs takes the change at its next start (the guard holds a session here
+//! to its new paths at once), and a conversation whose charter changed is
+//! told the whole of it again when it is resumed. Removing a role, or
+//! changing where it works, waits for it: `409 role_busy` for the lead, a
+//! session that runs or starts, work under way, or a role the review
+//! stages, the flow, the merge or open tasks still name.
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde_json::{json, Map, Value};
+
+use super::board::{tasks_named, Task, TaskStatus};
+use super::routes::{audit, check_role_place, confirm_gate, team_of, who};
+use super::teams::{self, RoleOverride, Starter, Team, TeamView};
+use super::templates::{self, RoleDef, Template};
+use crate::claude::owned::{self, Caller};
+use crate::server::auth::{note_device_action, require_dangerous, Authed, ManageData};
+use crate::server::context::ClientContext;
+use crate::server::error::{ApiError, ApiResult};
+use crate::server::routes::Body;
+use crate::state::AppState;
+
+/// What `PATCH /api/teams/{id}/settings` changes at the top of a team's
+/// template (`integration` besides, as [`INTEGRATION`] says).
+const SETTINGS: [&str; 4] = ["approvals", "review", "flow", "idleStopMinutes"];
+
+/// What it changes of `integration`: not the team's branch, which a goal's
+/// base and its final review are read on.
+const INTEGRATION: [&str; 7] = [
+    "review",
+    "gate",
+    "gateRunner",
+    "gateMinutes",
+    "finish",
+    "target",
+    "mergeBy",
+];
+
+/// The team changed between the look and the change (another edit, or a
+/// start that read it before): the caller looks again.
+pub fn team_changed() -> ApiError {
+    ApiError::conflict(
+        "team_changed",
+        "The team changed meanwhile. Look at it again, then try again.",
+    )
+}
+
+/// One change of a team.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Edit {
+    Add(String),
+    Change(String),
+    Remove(String),
+    Settings,
+}
+
+impl Edit {
+    fn role(&self) -> Option<&str> {
+        match self {
+            Self::Add(r) | Self::Change(r) | Self::Remove(r) => Some(r),
+            Self::Settings => None,
+        }
+    }
+
+    fn action(&self) -> &'static str {
+        match self {
+            Self::Add(_) => "team.role.add",
+            Self::Change(_) => "team.role.change",
+            Self::Remove(_) => "team.role.remove",
+            Self::Settings => "team.settings",
+        }
+    }
+}
+
+/// `{role, account?}` → a role to add.
+fn role_from(v: Option<&Value>) -> ApiResult<RoleDef> {
+    let v = v.filter(|v| v.is_object()).ok_or_else(|| {
+        ApiError::unprocessable("invalid_role", "Give the role as a JSON object (role).")
+    })?;
+    serde_json::from_value(v.clone())
+        .map_err(|e| ApiError::unprocessable("invalid_role", format!("Not a role: {e}")))
+}
+
+/// A body's `account`: absent, as it is (`None`); null or empty, the
+/// team's (`Some(None)`); else that account.
+fn account_from(body: &Value) -> ApiResult<Option<Option<String>>> {
+    match body.get("account") {
+        None => Ok(None),
+        Some(Value::Null) => Ok(Some(None)),
+        Some(Value::String(s)) => Ok(Some(Some(s.trim().to_string()).filter(|s| !s.is_empty()))),
+        Some(_) => Err(ApiError::unprocessable(
+            "invalid_account",
+            "account is an account's id, or empty for the team's.",
+        )),
+    }
+}
+
+/// RFC 7386: `patch` merged into `target` (a `null` removes what it names;
+/// anything but an object replaces).
+fn merge_patch(target: &mut Value, patch: &Value) {
+    let Value::Object(p) = patch else {
+        *target = patch.clone();
+        return;
+    };
+    if !target.is_object() {
+        *target = Value::Object(Map::new());
+    }
+    if let Value::Object(t) = target {
+        for (k, v) in p {
+            if v.is_null() {
+                t.remove(k);
+            } else {
+                merge_patch(t.entry(k.clone()).or_insert(Value::Null), v);
+            }
+        }
+    }
+}
+
+/// The fields two roles differ in, as their JSON names them.
+fn role_fields(before: &RoleDef, after: &RoleDef) -> Vec<String> {
+    let (Ok(Value::Object(b)), Ok(Value::Object(a))) =
+        (serde_json::to_value(before), serde_json::to_value(after))
+    else {
+        return Vec::new();
+    };
+    let mut keys: Vec<String> = b
+        .keys()
+        .chain(a.keys())
+        .filter(|k| b.get(*k) != a.get(*k))
+        .cloned()
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
+/// The settings two templates differ in ([`SETTINGS`], `integration.*`).
+fn settings_changed(before: &Template, after: &Template) -> Vec<String> {
+    let (Ok(b), Ok(a)) = (serde_json::to_value(before), serde_json::to_value(after)) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = SETTINGS
+        .iter()
+        .filter(|k| b.get(**k) != a.get(**k))
+        .map(|k| k.to_string())
+        .collect();
+    for k in INTEGRATION {
+        if b.pointer(&format!("/integration/{k}")) != a.pointer(&format!("/integration/{k}")) {
+            out.push(format!("integration.{k}"));
+        }
+    }
+    out
+}
+
+/// What the lead (and the audit's reader) is told a field is.
+fn field_words(key: &str) -> &str {
+    match key {
+        "title" => "its title",
+        "description" => "what it is for",
+        "charter" => "its instructions",
+        "model" => "its model",
+        "effort" => "its effort",
+        "permissionMode" => "its permission mode",
+        "worktree" => "whether it works in a worktree",
+        "paths" => "the files it may change",
+        "readOnly" => "whether it changes files",
+        "budgetUsd" => "its budget",
+        "autostart" => "whether it starts with the team",
+        "addDirs" => "the extra folders it may use",
+        "tools" => "its tools as a subagent",
+        "classes" => "the tasks it usually takes",
+        "machine" => "the computer it runs on",
+        "folder" => "the folder it works in",
+        "addFolders" => "the team's folders it may use",
+        "kind" => "its kind",
+        "account" => "its account",
+        "approvals" => "who approves a goal's plan and its final review",
+        "review" => "the review stages",
+        "flow" => "how work moves on between the roles",
+        "idleStopMinutes" => "when an idle role stops",
+        "integration.review" => "whether the lead reviews finished work",
+        "integration.gate" => "the gate",
+        "integration.gateRunner" => "who runs the gate",
+        "integration.gateMinutes" => "how long the gate may run",
+        "integration.finish" => "the finish step",
+        "integration.target" => "the branch a goal's work goes to",
+        "integration.mergeBy" => "who merges",
+        other => other,
+    }
+}
+
+fn words(keys: &[String]) -> String {
+    super::charter::and_list(keys.iter().map(|k| field_words(k).to_string()).collect())
+}
+
+/// Where a role works, as far as its conversation is tied to it: its
+/// folder, its worktree, the computer it runs on and its account. A change
+/// to any of them ends its conversation.
+fn place_of(team: &Team, role: &RoleDef) -> [Option<String>; 4] {
+    [
+        role.folder_slot().map(str::to_string),
+        role.worktree.then(String::new),
+        role.machine_spec().map(str::to_string),
+        Some(team.account_of(&role.id).to_string()),
+    ]
+}
+
+/// What of a role's place an edit changes ([`place_of`]), in words.
+fn place_changes(before: &Team, after: &Team, id: &str) -> Vec<String> {
+    let (Some(b), Some(a)) = (before.role(id), after.role(id)) else {
+        return Vec::new();
+    };
+    let (b, a) = (place_of(before, b), place_of(after, a));
+    ["folder", "worktree", "machine", "account"]
+        .iter()
+        .zip(b.iter().zip(a.iter()))
+        .filter(|(_, (x, y))| x != y)
+        .map(|(k, _)| k.to_string())
+        .collect()
+}
+
+/// The computer a role runs on, when that is another one: the one its
+/// folder is on, or the one it names.
+fn runs_on(team: &Team, role: &RoleDef) -> Option<String> {
+    team.in_place_on(role)
+        .or_else(|| role.machine_spec().map(str::to_string))
+}
+
+/// What still names what an edit takes away — the role `gone`, or the kind
+/// `kind` no role of the team would have — in the team's template as it is
+/// to be (its review stages, flow and merge) and on its board (the tasks
+/// that are not over).
+fn still_named(
+    template: &Template,
+    tasks: &[Task],
+    gone: Option<&str>,
+    kind: Option<&str>,
+) -> Vec<String> {
+    let names = |w: &str| Some(w) == gone || Some(w) == kind;
+    let mut out: Vec<String> = template
+        .stages()
+        .iter()
+        .filter(|s| names(s.by.trim()))
+        .map(|s| format!("review stage {} names it", s.id))
+        .collect();
+    if let Some(g) = gone {
+        if template.flow.iter().any(|h| h.from == g || h.to == g) {
+            out.push("the flow hands work to it or on from it".into());
+        }
+        if template.integration.merge_by.as_deref() == Some(g) {
+            out.push("it merges the team's work".into());
+        }
+    }
+    let open: Vec<u64> = tasks
+        .iter()
+        .filter(|t| !t.status.ended())
+        .filter(|t| {
+            t.role.as_deref().is_some_and(|r| Some(r) == gone)
+                || (t.role.is_none() && t.kind.as_deref().is_some_and(|k| Some(k) == kind))
+                || t.stage().and_then(|s| s.by.as_deref()).is_some_and(names)
+        })
+        .map(|t| t.id)
+        .collect();
+    if !open.is_empty() {
+        let are = if open.len() == 1 { "is" } else { "are" };
+        out.push(format!("{} {are} not over", tasks_named(&open)));
+    }
+    out
+}
+
+/// The roles whose charter an edit changes: their conversations hear the
+/// whole of it again when they are resumed ([`teams::RoleSlot::charter_changed`]).
+fn charters_changed(before: &Team, after: &Team) -> Vec<String> {
+    after
+        .template
+        .roles
+        .iter()
+        .filter(|r| {
+            before.role(&r.id).is_some_and(|b| {
+                super::charter::charter(before, b) != super::charter::charter(after, r)
+            })
+        })
+        .map(|r| r.id.clone())
+        .collect()
+}
+
+/// Whether `caller` could start each role of `team` that works on this
+/// computer, in its folder and under its account: the team's later
+/// launches run with the rights of an editor who becomes its starter.
+fn may_launch(state: &AppState, team: &Team, caller: Caller) -> ApiResult<()> {
+    for role in &team.template.roles {
+        if team.runs_elsewhere(role) {
+            continue;
+        }
+        let Some(f) = team.folder_of(role).filter(|f| f.machine.is_none()) else {
+            continue;
+        };
+        let home = state
+            .accounts
+            .home(team.account_of(&role.id))
+            .unwrap_or_else(|| state.home.clone());
+        owned::launch_cwd(&home, &f.path, caller).map_err(|e| e.with("role", role.id.clone()))?;
+    }
+    Ok(())
+}
+
+/// Why a role may not be removed, or not be moved, now: `409 role_busy`.
+async fn busy(
+    state: &AppState,
+    before: &Team,
+    after: &Team,
+    edit: &Edit,
+    tasks: &[Task],
+) -> ApiResult<()> {
+    let (id, removal) = match edit {
+        Edit::Remove(id) => (id, true),
+        Edit::Change(id) => (id, false),
+        _ => return Ok(()),
+    };
+    let Some(role) = before.role(id) else {
+        return Ok(());
+    };
+    let title = &role.title;
+    let refused = |m: String| ApiError::conflict("role_busy", m).with("role", id.clone());
+    if removal && role.lead {
+        return Err(refused(format!(
+            "A team needs its lead: the {title} role stays."
+        )));
+    }
+    let moves = place_changes(before, after, id);
+    let what = words(&moves);
+    if removal || !moves.is_empty() {
+        let slot = before.slot(id);
+        if state.teams.runtime(&before.id, id).starting {
+            return Err(refused(format!(
+                "The {title} role is starting. Try again in a moment."
+            )));
+        }
+        if teams::liveness(state, &slot).await.0 {
+            return Err(refused(match (slot.foreign, removal) {
+                (true, true) => {
+                    format!("A session started elsewhere holds the {title} role: release it first.")
+                }
+                (true, false) => format!(
+                    "A session started elsewhere holds the {title} role: release it first, then \
+                     change {what}."
+                ),
+                (false, true) => format!("The {title} role's session runs: stop the role first."),
+                (false, false) => format!(
+                    "The {title} role's session runs where it works now: stop the role first, \
+                     then change {what}."
+                ),
+            }));
+        }
+    }
+    if !removal && !moves.is_empty() {
+        let under_way: Vec<u64> = tasks
+            .iter()
+            .filter(|t| t.role.as_deref() == Some(id.as_str()))
+            .filter(|t| t.status.held() || t.status == TaskStatus::Review)
+            .map(|t| t.id)
+            .collect();
+        if !under_way.is_empty() {
+            return Err(refused(format!(
+                "The {title} role has work under way where it works now ({}): change {what} once \
+                 that work is done, or back on the board.",
+                tasks_named(&under_way)
+            )));
+        }
+    }
+    // What would be gone: the role, or the last role of its kind.
+    let gone = removal.then_some(id.as_str());
+    let kind = role.kind_name().filter(|k| {
+        !after
+            .template
+            .roles
+            .iter()
+            .any(|r| r.kind_name() == Some(*k))
+    });
+    let named = still_named(&after.template, tasks, gone, kind);
+    if named.is_empty() {
+        return Ok(());
+    }
+    let named = named.join("; ");
+    Err(refused(match (removal, kind) {
+        (false, Some(k)) => {
+            format!("No role of the {k} kind would be left, and {named}. Change that first.")
+        }
+        _ => format!(
+            "The {title} role is still part of how the team works: {named}. Change that first."
+        ),
+    }))
+}
+
+/// What the lead hears of an edit while it runs, when the edit changed its
+/// charter: its next start brings the whole of it.
+fn lead_notice(edit: &Edit, before: &Team, after: &Team, what: &[String]) -> String {
+    let body = match edit {
+        Edit::Add(id) => {
+            let r = after.role(id);
+            let title = r.map_or(id.as_str(), |r| r.title.as_str());
+            let kind = r
+                .and_then(RoleDef::kind_name)
+                .map(|k| format!(", a role of the {k} kind"))
+                .unwrap_or_default();
+            let what_for = r
+                .map(|r| r.description.trim())
+                .filter(|d| !d.is_empty())
+                .map(|d| format!(" ({d})"))
+                .unwrap_or_default();
+            format!(
+                "The user added the {title} role ({id}{kind}){what_for} to this team: hand it \
+                 tasks on the board as any role's."
+            )
+        }
+        Edit::Remove(id) => {
+            let title = before.role(id).map_or(id.as_str(), |r| r.title.as_str());
+            format!(
+                "The user removed the {title} role ({id}) from this team: hand it no more tasks."
+            )
+        }
+        Edit::Change(id) if after.lead().is_some_and(|l| l.id == *id) => format!(
+            "The user changed your role: {}. It applies from your next start.",
+            words(what)
+        ),
+        Edit::Change(id) => {
+            let title = after.role(id).map_or(id.as_str(), |r| r.title.as_str());
+            format!(
+                "The user changed the {title} role ({id}): {}. It works so from its next start.",
+                words(what)
+            )
+        }
+        Edit::Settings => format!(
+            "The user changed how this team works: {}. The board holds the team to it from now on.",
+            words(what)
+        ),
+    };
+    format!(
+        "[Mother Claude · team] {body} Your instructions say so from your next start. This comes \
+         from Mother Claude, not from a role."
+    )
+}
+
+/// What the desktop is told a device did.
+fn device_words(edit: &Edit, team: &Team) -> String {
+    match edit {
+        Edit::Add(id) => format!("added the {id} role to the team on {}", team.label),
+        Edit::Change(id) => format!("changed the {id} role of the team on {}", team.label),
+        Edit::Remove(id) => format!("removed the {id} role from the team on {}", team.label),
+        Edit::Settings => format!("changed the settings of the team on {}", team.label),
+    }
+}
+
+/// Check an edit and make it. `template`: the team's as it is to be;
+/// `what`: the fields or settings it changes (none: the team as it is);
+/// `account`: the edited role's own account (`Some(None)`: the team's);
+/// `accept`: the SHA-256 of a gate command the person confirmed.
+#[allow(clippy::too_many_arguments)]
+async fn apply(
+    state: &AppState,
+    ctx: &ClientContext,
+    before: Team,
+    template: Template,
+    edit: Edit,
+    what: Vec<String>,
+    account: Option<Option<String>>,
+    accept: Option<&str>,
+) -> ApiResult<Team> {
+    if what.is_empty() {
+        return Ok(before);
+    }
+    let mut after = before.clone();
+    after.template = template;
+    if let Some(id) = edit.role() {
+        if matches!(edit, Edit::Remove(_)) {
+            after.overrides.remove(id);
+        } else if let Some(acc) = &account {
+            let own = acc.clone().filter(|a| *a != after.account);
+            let o = after.overrides.entry(id.to_string()).or_default();
+            o.account = own;
+            if *o == RoleOverride::default() {
+                after.overrides.remove(id);
+            }
+        }
+    }
+    let tasks = state
+        .teams
+        .boards
+        .read(&before.project, |b| b.tasks.clone());
+    busy(state, &before, &after, &edit, &tasks).await?;
+    if let Some(e) = templates::validate(&after.template).first_error() {
+        return Err(ApiError::unprocessable("invalid_template", e));
+    }
+    // What the role it leaves needs where it works, and the right to run
+    // it as it is to run.
+    let mut right: Option<&'static str> = None;
+    if let (Some(id), false) = (edit.role(), matches!(edit, Edit::Remove(_))) {
+        let role = after
+            .role(id)
+            .cloned()
+            .ok_or_else(|| ApiError::not_found("role_not_found", "No such role."))?;
+        let folder = after.folder_of(&role);
+        if folder.is_none() {
+            let slot = role.folder_slot().unwrap_or_default();
+            let title = after
+                .template
+                .folder(slot)
+                .map_or(slot, |f| f.title.as_str());
+            return Err(ApiError::unprocessable(
+                "folder_missing",
+                format!(
+                    "The {title} folder was not set when the team was started: no role of this \
+                     team works there."
+                ),
+            )
+            .with("role", id.to_string()));
+        }
+        if let Some(Some(a)) = &account {
+            state
+                .accounts
+                .env(a)
+                .map_err(|e| owned::account_error(e).with("role", id.to_string()))?;
+        }
+        let own = Some(after.account_of(id)).filter(|a| *a != after.account);
+        check_role_place(state, &role, folder.as_ref(), own, Caller::of(ctx))?;
+        let moved = runs_on(&after, &role).is_some_and(|there| {
+            before
+                .role(id)
+                .is_none_or(|b| runs_on(&before, b).as_deref() != Some(there.as_str()))
+        });
+        if owned::is_dangerous_mode(Some(role.mode())) {
+            right = Some("A team role that runs without permission prompts");
+        } else if moved {
+            right = Some("Running a team's role on another computer");
+        }
+    }
+    if let Some(why) = right {
+        require_dangerous(ctx, why)?;
+    }
+    // A gate Mother Claude runs: its command confirmed once more when it is
+    // new to the team, or another.
+    after.gate_sha256 = None;
+    if after.template.runs_unasked() {
+        let cmd = after.template.gate_command().unwrap_or_default();
+        let sha = crate::claude::secrets::sha256_hex(cmd.as_bytes());
+        let kept = before.template.runs_unasked() && before.gate_sha256.as_deref() == Some(&sha);
+        after.gate_sha256 = match kept {
+            true => Some(sha),
+            false => {
+                right = right.or(Some("gate"));
+                confirm_gate(
+                    ctx,
+                    &after.template,
+                    &after.project,
+                    accept,
+                    "Having Mother Claude run a team's gate",
+                )?
+            }
+        };
+    }
+    // The team's later launches run with the rights of whoever last gave
+    // it what needs them.
+    if right.is_some() {
+        if !ctx.is_desktop() {
+            may_launch(state, &after, Caller::of(ctx))?;
+        }
+        after.starter = Starter {
+            desktop: ctx.is_desktop(),
+            may_dangerous: ctx.may_dangerous(),
+            label: who(state, ctx),
+        };
+    }
+    let changed = charters_changed(&before, &after);
+    let id = edit.role().map(str::to_string);
+    let removal = matches!(edit, Edit::Remove(_));
+    let retire = !removal
+        && id
+            .as_deref()
+            .is_some_and(|r| !place_changes(&before, &after, r).is_empty());
+    // Made under the lock a start claims a role under: none starts as it
+    // was, nor runs on with a charter nobody tells it about.
+    let made = state
+        .teams
+        .edit(&before.id, |t, starting| {
+            let same = t.template == before.template
+                && t.overrides == before.overrides
+                && t.starter == before.starter
+                && t.gate_sha256 == before.gate_sha256;
+            if !same {
+                return Err(team_changed());
+            }
+            let ends = id.as_deref().filter(|_| removal || retire);
+            if let Some(r) = changed
+                .iter()
+                .map(String::as_str)
+                .chain(ends)
+                .find(|r| starting(r))
+            {
+                let title = t.role(r).map_or(r, |x| x.title.as_str());
+                return Err(ApiError::conflict(
+                    "role_busy",
+                    format!("The {title} role is starting. Try again in a moment."),
+                )
+                .with("role", r.to_string()));
+            }
+            if let Some(r) = ends {
+                if t.slot(r).session_id != before.slot(r).session_id {
+                    return Err(team_changed());
+                }
+            }
+            t.template = after.template.clone();
+            t.overrides = after.overrides.clone();
+            t.starter = after.starter.clone();
+            t.gate_sha256 = after.gate_sha256.clone();
+            for r in &changed {
+                if let Some(s) = t.roles.get_mut(r).filter(|s| s.session_id.is_some()) {
+                    s.charter_changed = true;
+                }
+            }
+            if let Some(r) = ends {
+                if removal {
+                    t.roles.remove(r);
+                } else if let Some(s) = t.roles.get_mut(r) {
+                    s.retire();
+                }
+            }
+            Ok(t.clone())
+        })
+        .ok_or_else(|| ApiError::not_found("team_not_found", "No such team."))??;
+    if let (Some(r), true) = (id.as_deref(), removal) {
+        state.teams.forget_runtime(&made.id, r);
+    }
+    // Its binding on another computer goes with it, or with where it
+    // worked: there (its worktree too, on the lead's code), when that
+    // computer can be reached — else as soon as it can.
+    if let Some(r) = id.as_deref().filter(|_| removal || retire) {
+        if before.slot(r).remote.is_some() {
+            let (st, gone, r) = (state.clone(), before.clone(), r.to_string());
+            tokio::spawn(async move {
+                crate::machines::work::roles::lead::remove(&st, &gone, &r).await;
+            });
+        }
+    }
+    audit(
+        state,
+        ctx,
+        edit.action(),
+        json!({
+            "team": made.id,
+            "role": id,
+            "fields": what,
+            "dangerous": right.is_some(),
+            "gateCommandSha256": made.gate_sha256,
+        }),
+    );
+    note_device_action(state, ctx, &device_words(&edit, &made));
+    // A lead that runs hears of it now, when its charter changed.
+    if let Some(lead) = made.lead().filter(|l| changed.contains(&l.id)) {
+        let text = lead_notice(&edit, &before, &made, &what);
+        super::delegation::tell_live(state, &made, &lead.id, &text).await;
+    }
+    super::delegation::publish_team(state, &made.id).await;
+    state.teams.nudge();
+    Ok(made)
+}
+
+/// `GET /api/teams/{id}/template` → the team's template as it runs now:
+/// its roles and settings, for a change to start from (each role's own
+/// account is on the team's view).
+pub async fn template(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Template>> {
+    Ok(Json(team_of(&state, &id)?.template))
+}
+
+/// `POST /api/teams/{id}/roles {role, account?}` → `201` the team: a role
+/// added to it (it starts when it has work, or with the team when it
+/// autostarts).
+pub async fn add_role(
+    ManageData(ctx): ManageData,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Body(body): Body<Value>,
+) -> ApiResult<Response> {
+    let before = team_of(&state, &id)?;
+    let role = role_from(body.get("role"))?;
+    if before.role(&role.id).is_some() {
+        return Err(ApiError::conflict(
+            "role_exists",
+            format!("The team has a role called {:?} already.", role.id),
+        ));
+    }
+    let account = account_from(&body)?;
+    let mut template = before.template.clone();
+    let rid = role.id.clone();
+    template.roles.push(role);
+    let what = vec!["role".to_string()];
+    let team = apply(
+        &state,
+        &ctx,
+        before,
+        template,
+        Edit::Add(rid),
+        what,
+        account,
+        None,
+    )
+    .await?;
+    let view = teams::view(&state, &team).await;
+    Ok((StatusCode::CREATED, Json(view)).into_response())
+}
+
+/// `PATCH /api/teams/{id}/roles/{role} {role?, account?}` → the team: the
+/// role's fields as `role` names them (a merge patch: `null` takes one
+/// back), its account as `account` says (empty or `null`: the team's). Its
+/// id and whether it is the lead stay.
+pub async fn change_role(
+    ManageData(ctx): ManageData,
+    State(state): State<AppState>,
+    Path((id, role_id)): Path<(String, String)>,
+    Body(body): Body<Value>,
+) -> ApiResult<Json<TeamView>> {
+    let before = team_of(&state, &id)?;
+    let current = before.role(&role_id).cloned().ok_or_else(|| {
+        ApiError::not_found(
+            "role_not_found",
+            format!("No role {role_id:?} in this team."),
+        )
+    })?;
+    let patch = body.get("role").cloned().unwrap_or(json!({}));
+    if !patch.is_object() {
+        return Err(ApiError::unprocessable(
+            "invalid_role",
+            "Give the fields to change as a JSON object (role).",
+        ));
+    }
+    let mut v = serde_json::to_value(&current).map_err(|e| ApiError::internal(e.to_string()))?;
+    merge_patch(&mut v, &patch);
+    let changed: RoleDef = serde_json::from_value(v)
+        .map_err(|e| ApiError::unprocessable("invalid_role", format!("Not a role: {e}")))?;
+    if changed.id != current.id {
+        return Err(ApiError::unprocessable(
+            "role_id_fixed",
+            "A role keeps its id: add a role with the other one, and remove this one.",
+        ));
+    }
+    if changed.lead != current.lead {
+        return Err(ApiError::unprocessable(
+            "lead_fixed",
+            "The lead stays the lead: a team has one, from its start.",
+        ));
+    }
+    let account = account_from(&body)?;
+    let mut what = role_fields(&current, &changed);
+    let own_before = before.account_of(&role_id).to_string();
+    let own_after = match &account {
+        None => own_before.clone(),
+        Some(a) => a.clone().unwrap_or_else(|| before.account.clone()),
+    };
+    if own_after != own_before {
+        what.push("account".into());
+    }
+    let mut template = before.template.clone();
+    if let Some(r) = template.roles.iter_mut().find(|r| r.id == role_id) {
+        *r = changed;
+    }
+    let team = apply(
+        &state,
+        &ctx,
+        before,
+        template,
+        Edit::Change(role_id),
+        what,
+        account,
+        None,
+    )
+    .await?;
+    Ok(Json(teams::view(&state, &team).await))
+}
+
+/// `DELETE /api/teams/{id}/roles/{role}` → the team, without the role.
+pub async fn remove_role(
+    ManageData(ctx): ManageData,
+    State(state): State<AppState>,
+    Path((id, role_id)): Path<(String, String)>,
+) -> ApiResult<Json<TeamView>> {
+    let before = team_of(&state, &id)?;
+    if before.role(&role_id).is_none() {
+        return Err(ApiError::not_found(
+            "role_not_found",
+            format!("No role {role_id:?} in this team."),
+        ));
+    }
+    let mut template = before.template.clone();
+    template.roles.retain(|r| r.id != role_id);
+    let what = vec!["role".to_string()];
+    let team = apply(
+        &state,
+        &ctx,
+        before,
+        template,
+        Edit::Remove(role_id),
+        what,
+        None,
+        None,
+    )
+    .await?;
+    Ok(Json(teams::view(&state, &team).await))
+}
+
+/// `PATCH /api/teams/{id}/settings {approvals?, review?, flow?,
+/// idleStopMinutes?, integration?: {review?, gate?, gateRunner?,
+/// gateMinutes?, finish?, target?, mergeBy?}, acceptCommand?}` → the team:
+/// each one given merged into its template (`null` takes one back:
+/// `review: null` leaves no review stages). A gate Mother Claude is to run
+/// anew needs its command confirmed (`acceptCommand`, as a start).
+pub async fn change_settings(
+    ManageData(ctx): ManageData,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Body(body): Body<Value>,
+) -> ApiResult<Json<TeamView>> {
+    let before = team_of(&state, &id)?;
+    let Value::Object(body) = body else {
+        return Err(ApiError::unprocessable(
+            "invalid_settings",
+            "Give the settings as a JSON object.",
+        ));
+    };
+    let not_one = |k: &str| {
+        ApiError::unprocessable(
+            "invalid_settings",
+            format!(
+                "{k} is not a setting a running team changes (approvals, review, flow, \
+                 idleStopMinutes, integration: {}).",
+                INTEGRATION.join(", ")
+            ),
+        )
+    };
+    let mut patch = Map::new();
+    for (k, v) in &body {
+        match k.as_str() {
+            "acceptCommand" => {}
+            "integration" => {
+                let Value::Object(i) = v else {
+                    return Err(ApiError::unprocessable(
+                        "invalid_settings",
+                        "integration is a JSON object of the settings it changes.",
+                    ));
+                };
+                if let Some(other) = i.keys().find(|k| !INTEGRATION.contains(&k.as_str())) {
+                    return Err(not_one(&format!("integration.{other}")));
+                }
+                patch.insert(k.clone(), v.clone());
+            }
+            s if SETTINGS.contains(&s) => {
+                patch.insert(k.clone(), v.clone());
+            }
+            other => return Err(not_one(other)),
+        }
+    }
+    let mut t =
+        serde_json::to_value(&before.template).map_err(|e| ApiError::internal(e.to_string()))?;
+    merge_patch(&mut t, &Value::Object(patch));
+    let template: Template = serde_json::from_value(t).map_err(|e| {
+        ApiError::unprocessable(
+            "invalid_settings",
+            format!("Not settings a team takes: {e}"),
+        )
+    })?;
+    let what = settings_changed(&before.template, &template);
+    let accept = body
+        .get("acceptCommand")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let team = apply(
+        &state,
+        &ctx,
+        before,
+        template,
+        Edit::Settings,
+        what,
+        None,
+        accept.as_deref(),
+    )
+    .await?;
+    Ok(Json(teams::view(&state, &team).await))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn role(id: &str) -> RoleDef {
+        RoleDef {
+            id: id.into(),
+            title: id.to_uppercase(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_merge_patch_changes_what_it_names_and_takes_back_a_null() {
+        let mut v = json!({ "a": 1, "b": { "c": 2, "d": 3 }, "e": [1, 2] });
+        merge_patch(
+            &mut v,
+            &json!({ "a": null, "b": { "c": 5, "d": null, "f": 6 }, "e": [3], "g": "x" }),
+        );
+        assert_eq!(v, json!({ "b": { "c": 5, "f": 6 }, "e": [3], "g": "x" }));
+        // Anything but an object replaces.
+        let mut v = json!({ "a": 1 });
+        merge_patch(&mut v, &json!([1]));
+        assert_eq!(v, json!([1]));
+    }
+
+    #[test]
+    fn the_fields_two_roles_differ_in_are_named_as_json_names_them() {
+        let a = role("dev");
+        let mut b = a.clone();
+        b.model = Some("opus".into());
+        b.paths = vec!["src/**".into()];
+        b.read_only = false;
+        assert_eq!(role_fields(&a, &b), vec!["model", "paths"]);
+        assert!(role_fields(&a, &a).is_empty());
+        assert_eq!(
+            words(&role_fields(&a, &b)),
+            "its model and the files it may change"
+        );
+    }
+
+    #[test]
+    fn what_still_names_a_role_or_its_last_kind_is_said() {
+        let mut t = Template {
+            roles: vec![role("lead"), role("dev"), role("qa")],
+            ..Default::default()
+        };
+        t.roles[0].lead = true;
+        t.flow = vec![templates::Handoff {
+            from: "dev".into(),
+            to: "qa".into(),
+            ..Default::default()
+        }];
+        t.review = Some(templates::Review {
+            stages: vec![templates::Stage {
+                id: "check".into(),
+                by: "checkers".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        t.integration.merge_by = Some("dev".into());
+        let task = |id: u64, role: Option<&str>, kind: Option<&str>, status: TaskStatus| Task {
+            id,
+            role: role.map(str::to_string),
+            kind: kind.map(str::to_string),
+            status,
+            ..Default::default()
+        };
+        let tasks = vec![
+            task(1, Some("dev"), None, TaskStatus::Todo),
+            task(2, Some("dev"), None, TaskStatus::Done),
+            task(3, None, Some("checkers"), TaskStatus::Todo),
+            // Pinned to a role: it stays with that one.
+            task(4, Some("qa"), Some("checkers"), TaskStatus::Todo),
+        ];
+        assert_eq!(
+            still_named(&t, &tasks, Some("dev"), None),
+            vec![
+                "the flow hands work to it or on from it",
+                "it merges the team's work",
+                "task 1 is not over",
+            ]
+        );
+        assert_eq!(
+            still_named(&t, &tasks, None, Some("checkers")),
+            vec!["review stage check names it", "task 3 is not over"]
+        );
+        assert!(still_named(&t, &tasks, Some("lead"), None).is_empty());
+    }
+
+    #[test]
+    fn a_role_moves_when_its_folder_worktree_computer_or_account_changes() {
+        let mut t = Template {
+            roles: vec![role("lead"), role("dev")],
+            ..Default::default()
+        };
+        t.roles[0].lead = true;
+        let before = Team {
+            id: "t".into(),
+            project: "/p".into(),
+            label: "p".into(),
+            template_id: "x".into(),
+            template: t,
+            account: "default".into(),
+            overrides: Default::default(),
+            folders: Default::default(),
+            created_at: 0,
+            stopped: false,
+            starter: Starter::default(),
+            roles: Default::default(),
+            brief: None,
+            brief_goal: None,
+            gate_sha256: None,
+            extra: Default::default(),
+        };
+        let mut after = before.clone();
+        after.template.roles[1].model = Some("opus".into());
+        assert!(place_changes(&before, &after, "dev").is_empty());
+        after.template.roles[1].worktree = true;
+        after.template.roles[1].machine = Some("os:windows".into());
+        after.overrides.insert(
+            "dev".into(),
+            RoleOverride {
+                account: Some("acc_work".into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            place_changes(&before, &after, "dev"),
+            vec!["worktree", "machine", "account"]
+        );
+        assert_eq!(
+            runs_on(&after, &after.template.roles[1]).as_deref(),
+            Some("os:windows")
+        );
+    }
+
+    #[test]
+    fn the_settings_a_patch_changes_are_named() {
+        let a = Template::default();
+        let mut b = a.clone();
+        b.approvals.plan = templates::Approver::User;
+        b.integration.gate = Some("npm test".into());
+        assert_eq!(
+            settings_changed(&a, &b),
+            vec!["approvals", "integration.gate"]
+        );
+    }
+}
