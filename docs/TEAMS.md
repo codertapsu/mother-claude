@@ -1811,8 +1811,10 @@ task or role it is about, the gate's command, the budget), `detail` (a
 sentence) and the `goal`, `task`, `role` or `request` it names. The
 team's view carries its own (`needs`, on the `{t:"teams"}` frame), and
 `GET /api/teams/needs` lists every running team's, each with its `team`
-and `label`, oldest first (those whose start is not known after them). A
-stopped team needs nothing: its work does not go on, and what waited is
+and `label`, oldest first (those whose start is not known after them).
+After a change to its board the team's view goes out again at the
+launcher's next pass (once for all the changes since), so what the frame
+carries follows the board. A stopped team needs nothing: its work does not go on, and what waited is
 back once it resumes.
 
 Each kind reaches a phone as a push when it begins: *A plan waits for

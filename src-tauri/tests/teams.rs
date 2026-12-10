@@ -8789,3 +8789,68 @@ async fn what_needs_you_lists_what_each_running_team_waits_for() {
         .await;
     assert!(view.get("needs").is_none(), "{view}");
 }
+
+/// The team views sent on the bus since `rx` subscribed.
+fn team_views(rx: &mut Bus) -> Vec<Value> {
+    use mother_claude_lib::state::ServerEvent;
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut out = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(ev) => {
+                if let ServerEvent::Teams(frame) = &*ev {
+                    if let Some(team) = &frame.team {
+                        out.push(serde_json::to_value(team).unwrap());
+                    }
+                }
+            }
+            Err(TryRecvError::Lagged(_)) => continue,
+            Err(_) => return out,
+        }
+    }
+}
+
+/// A board change sends the task (or the goal) at once, and the team's
+/// view — its counts, what needs the user — at the loop's next pass, once
+/// for every change since.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_teams_view_goes_out_again_once_after_its_board_changes() {
+    let f = boot().await;
+    let (team_id, lead) = delivery_team(&f).await;
+    let (t1, fe) = task_for(&f, &team_id, &lead, "frontend", "Login form").await;
+    launcher::tick(&f.st).await;
+    let mut bus = f.st.bus.subscribe();
+    json_of(
+        &f.tool(
+            Some(&fe),
+            "task_update",
+            json!({ "id": t1, "blocked": "Email or username?", "need": "decision" }),
+        )
+        .await,
+    );
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": t1, "askUser": true }),
+        )
+        .await,
+    );
+    assert!(
+        team_views(&mut bus).is_empty(),
+        "not before the loop's pass"
+    );
+    launcher::tick(&f.st).await;
+    let views = team_views(&mut bus);
+    let view = views
+        .iter()
+        .rfind(|v| v["id"] == team_id.as_str())
+        .unwrap_or_else(|| panic!("the team's view: {views:#?}"));
+    assert_eq!(view["needs"][0]["kind"], "question", "{view}");
+    assert_eq!(view["needs"][0]["task"], t1);
+    // Nothing changed since: no view goes out again.
+    launcher::tick(&f.st).await;
+    assert!(team_views(&mut bus)
+        .iter()
+        .all(|v| v["id"] != team_id.as_str()));
+}

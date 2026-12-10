@@ -892,6 +892,8 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
         return;
     };
     publish_task(state, team_id, &change.task);
+    // Its counts and what needs the user follow (once for a burst).
+    state.teams.view_changed(team_id);
     let (mut to_lead, to_holder) = notices(&change);
     if !tell_lead {
         to_lead = None;
@@ -1391,6 +1393,7 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
         return;
     };
     publish_goal(state, team_id, &change.goal);
+    state.teams.view_changed(team_id);
     if change.is(GoalChangeKind::Asked) {
         // The user approves this team's plans: the phone and the desktop
         // hear that one waits.

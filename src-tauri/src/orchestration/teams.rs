@@ -8,7 +8,7 @@
 //! by the second (who waits for capacity and why, starts in flight, guard
 //! denials) is runtime only. `state.teams` is this module's [`Teams`].
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Mutex, MutexGuard};
@@ -762,6 +762,9 @@ struct TeamsInner {
     observed: VecDeque<Observed>,
     /// Roles on other computers, by binding: what was last heard of them.
     remote: HashMap<String, RemoteStatus>,
+    /// Teams whose board changed since their view last went out: the
+    /// loop's next pass sends it again ([`Teams::views_to_send`]).
+    stale_views: BTreeSet<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -839,6 +842,22 @@ impl Teams {
     /// Wake the launcher's loop.
     pub fn nudge(&self) {
         self.wake.notify_one();
+    }
+
+    /// Team `id`'s board changed: what its view says of the board (its
+    /// counts, what needs the user) goes out again at the loop's next pass,
+    /// once for every change since.
+    pub fn view_changed(&self, id: &str) {
+        self.lock().stale_views.insert(id.to_string());
+        self.nudge();
+    }
+
+    /// The teams whose view is to go out again ([`Teams::view_changed`]),
+    /// taken.
+    pub fn views_to_send(&self) -> Vec<String> {
+        std::mem::take(&mut self.lock().stale_views)
+            .into_iter()
+            .collect()
     }
 
     pub fn all(&self) -> Vec<Team> {
@@ -1581,6 +1600,17 @@ mod tests {
             role_requests: Vec::new(),
             extra: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn a_changed_boards_view_goes_out_once() {
+        let teams = Teams::default();
+        assert!(teams.views_to_send().is_empty());
+        teams.view_changed("tm_1");
+        teams.view_changed("tm_2");
+        teams.view_changed("tm_1");
+        assert_eq!(teams.views_to_send(), ["tm_1", "tm_2"]);
+        assert!(teams.views_to_send().is_empty(), "taken");
     }
 
     #[test]

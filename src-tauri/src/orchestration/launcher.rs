@@ -1890,6 +1890,10 @@ pub async fn tick(state: &AppState) {
     // The gate Mother Claude runs: the next one starts, a cut one waits
     // again (docs/TEAMS.md "The gate").
     super::gate::pump(state).await;
+    // The teams whose board changed: their view, once for every change.
+    for id in state.teams.views_to_send() {
+        super::delegation::publish_team(state, &id).await;
+    }
 }
 
 /// The brief of a team started before goals becomes a goal of its board,
