@@ -1721,7 +1721,10 @@ editor reads the team again, so the next save sends only what is left.
   a role another computer (taking one back here needs none), and when
   Mother Claude is to run a gate it did not run — turned on, or another
   command — with that command confirmed (`409 confirm_command`, then
-  `acceptCommand`: its SHA-256, as at a start). Such an edit makes its
+  `acceptCommand`: its SHA-256, as at a start). A team whose gate is not
+  the command confirmed for it (*What needs you*) has it confirmed as it
+  is by settings that change nothing else (`{}`, then with
+  `acceptCommand`). Such an edit makes its
   editor the team's starter, whose rights the team's later launches run
   with; from a device only when it could start each of the team's roles on
   this computer itself (`403 untrusted_cwd` for a folder Claude Code was

@@ -1055,7 +1055,13 @@ pub async fn change_settings(
             format!("Not settings a team takes: {e}"),
         )
     })?;
-    let what = settings_changed(&before.template, &template);
+    let mut what = settings_changed(&before.template, &template);
+    // Nothing else changes while the gate Mother Claude runs is not the
+    // command confirmed for the team (docs/TEAMS.md "What needs you"): its
+    // command is confirmed as it is.
+    if what.is_empty() && template.runs_unasked() && !super::needs::gate_confirmed(&before) {
+        what.push("integration.gate".into());
+    }
     let accept = body
         .get("acceptCommand")
         .and_then(Value::as_str)

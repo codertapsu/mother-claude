@@ -8777,6 +8777,39 @@ async fn what_needs_you_lists_what_each_running_team_waits_for() {
         ["budget", "finalReview", "gate", "roleFailed"],
         "{left:#?}"
     );
+    // The gate's command is confirmed as it is: the settings change
+    // nothing else, and ask for the command first.
+    let settings = format!("/teams/{team_id}/settings");
+    let (s, e) = f.call("PATCH", &settings, &desk, Some(json!({}))).await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("confirm_command")),
+        "{e}"
+    );
+    assert_eq!(e["error"]["command"], "npm test");
+    let sha = e["error"]["sha256"].clone();
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &settings,
+            &desk,
+            Some(json!({ "acceptCommand": sha })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        f.st.teams.get(&team_id).unwrap().gate_sha256.as_deref(),
+        sha.as_str()
+    );
+    let left = needs_of(&f, &phone).await;
+    assert_eq!(
+        kinds_of(&left),
+        ["budget", "finalReview", "roleFailed"],
+        "{left:#?}"
+    );
+    // Confirmed: the same nothing changes nothing.
+    let (s, v) = f.call("PATCH", &settings, &phone, Some(json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
 
     // ── a stopped team needs nothing ──
     let (s, v) = f
