@@ -649,6 +649,67 @@ describe('MockTeams', () => {
     }
   });
 
+  it('keeps routines as the server does, and files one now', async () => {
+    const id = 'tm_demo00000001';
+    const url = `/teams/${id}/routines`;
+    const team = (await call(`/teams/${id}`)).body as TeamView;
+    expect(team.routines?.map((r) => [r.title, r.enabled])).toEqual([
+      ['Update the dependencies', true],
+      ['Read the overnight error reports', false],
+    ]);
+    const { body } = await call(url);
+    expect(body.routines[0].task.goal).toContain('Bump the patch and minor versions');
+    expect(body.zone.offsetMinutes).toBe(-new Date().getTimezoneOffset());
+    // The server's refusals.
+    const refusals: [unknown, string][] = [
+      [
+        { repeat: { kind: 'once', at: Date.now() - 3_600_000 }, task: { title: 'x' } },
+        'invalid_routine',
+      ],
+      [{ repeat: { kind: 'daily', time: '09:00' }, task: { title: '' } }, 'invalid_task'],
+      [
+        { repeat: { kind: 'daily', time: '09:00' }, task: { title: 'x', role: 'nobody' } },
+        'invalid_task',
+      ],
+      [
+        { repeat: { kind: 'daily', time: '09:00' }, task: { title: 'x', goalId: 1 } },
+        'invalid_routine',
+      ],
+    ];
+    for (const [sent, code] of refusals) {
+      const r = await call(url, 'POST', sent);
+      expect([r.status, r.body.error.code]).toEqual([422, code]);
+    }
+    const preview = await call(`${url}/preview`, 'POST', {
+      repeat: { kind: 'weekly', days: [1, 3], time: '09:00' },
+    });
+    const next = preview.body.next as number[];
+    expect(next.length).toBe(3);
+    expect(next.every((t) => [1, 3].includes(new Date(t).getDay()))).toBe(true);
+    const made = await call(url, 'POST', {
+      repeat: { kind: 'daily', time: '07:00' },
+      task: { title: 'Read the alerts', role: 'scout' },
+    });
+    expect(made.status).toBe(201);
+    expect(made.body.nextAt).toBeGreaterThan(Date.now());
+    const seen = frames.filter((f) => f.team?.id === id).at(-1)?.team;
+    expect(seen?.routines?.length).toBe(3);
+    // File now: a task of Mother Claude's on the board.
+    const filed = await call(`${url}/${made.body.id}/run`, 'POST');
+    expect(filed.body.routine.runs).toBe(1);
+    const task = (await call(`/teams/${id}/tasks/${filed.body.task}`)).body as TeamTask;
+    expect([task.title, task.role, task.createdBy]).toEqual([
+      'Read the alerts',
+      'scout',
+      'Mother Claude',
+    ]);
+    const off = await call(`${url}/${made.body.id}`, 'PATCH', { enabled: false });
+    expect(off.body.enabled).toBe(false);
+    const left = await call(`${url}/${made.body.id}`, 'DELETE');
+    expect(left.body.routines.length).toBe(2);
+    expect((await call(`${url}/${made.body.id}`, 'PATCH', {})).status).toBe(404);
+  });
+
   it('stops and removes a team', async () => {
     const team = (await call('/teams')).body.teams[0] as TeamView;
     expect((await call(`/teams/${team.id}`, 'DELETE')).status).toBe(409);

@@ -1878,6 +1878,8 @@ pub async fn tick(state: &AppState) {
     // What the roles on other computers are doing (in the background: the
     // loop reads what was last heard).
     crate::machines::work::roles::lead::refresh_all(state);
+    // The routines due now file their tasks, which this pass hands out.
+    super::routines::tick(state, now).await;
     let mut running = running_workers(state).await;
     for team in state.teams.all() {
         brief_to_goal(state, &team).await;
@@ -2399,6 +2401,7 @@ mod tests {
             gate_sha256: None,
             role_requests: Vec::new(),
             paused: None,
+            routines: Vec::new(),
             extra: BTreeMap::new(),
         }
     }

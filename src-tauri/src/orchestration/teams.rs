@@ -429,6 +429,9 @@ pub struct Team {
     /// on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<TeamPause>,
+    /// Tasks it files on a schedule (docs/TEAMS.md "Routines").
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<super::routines::Routine>,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1422,6 +1425,10 @@ pub struct TeamView {
     /// Paused (docs/TEAMS.md "Pausing a team").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<PauseView>,
+    /// The tasks it files on a schedule, each as it stands (docs/TEAMS.md
+    /// "Routines"; `GET …/routines` has their whole tasks).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub routines: Vec<super::routines::RoutineView>,
 }
 
 /// A team's folders as the Teams page shows them: every slot of its
@@ -1682,6 +1689,11 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         role_requests: team.open_role_requests().cloned().collect(),
         needs,
         paused,
+        routines: team
+            .routines
+            .iter()
+            .map(super::routines::Routine::view)
+            .collect(),
     }
 }
 
@@ -1709,6 +1721,7 @@ mod tests {
             gate_sha256: None,
             role_requests: Vec::new(),
             paused: None,
+            routines: Vec::new(),
             extra: BTreeMap::new(),
         }
     }

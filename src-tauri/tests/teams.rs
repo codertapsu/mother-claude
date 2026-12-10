@@ -9159,3 +9159,502 @@ async fn a_paused_team_holds_its_sessions_until_it_goes_on() {
         "{e}"
     );
 }
+
+/// The routine whose id is `rid` in a list of routines.
+fn routine_in(list: &Value, rid: &str) -> Value {
+    list.as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == rid)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+/// The tasks a routine filed, newest first.
+async fn filed_by(f: &Fixture, team_id: &str, rid: &str) -> Vec<Value> {
+    let (s, v) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|t| t["routine"] == rid)
+        .cloned()
+        .collect()
+}
+
+/// Routines (docs/TEAMS.md "Routines") against a clock of the test's own:
+/// a one-time routine files its task once, at its time; a time missed by
+/// more than the routine's grace is recorded as missed and a repeating one
+/// waits for its next time; with skip-if-open nothing is filed while the
+/// last task is open; a paused or stopped team files nothing, and a time
+/// that passed meanwhile still files within its grace; *File now*, turning
+/// one off and on, removing one; and the dangerous right for a team with a
+/// role that runs without permission prompts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn routines_file_tasks_on_their_schedule() {
+    use mother_claude_lib::claude::schedule::Repeat;
+    use mother_claude_lib::orchestration::routines;
+
+    let f = boot().await;
+    let desk = f.desktop();
+    let phone = f.phone();
+    let (s, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": f.project(),
+                "template": "research",
+                "approvals": { "plan": "lead" }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    let url = format!("/teams/{team_id}/routines");
+    let now = mother_claude_lib::claude::registry::now_ms();
+    let hour = 3_600_000;
+    let minute = 60_000;
+
+    // ── what a routine may not be ──
+    let refused = [
+        (
+            json!({ "repeat": { "kind": "once", "at": now + hour },
+                    "task": { "title": "Sort", "goalId": 1 } }),
+            "invalid_routine",
+        ),
+        (
+            json!({ "repeat": { "kind": "once", "at": now - hour }, "task": { "title": "Sort" } }),
+            "invalid_routine",
+        ),
+        (
+            json!({ "repeat": { "kind": "weekly", "days": [], "time": "09:00" },
+                    "task": { "title": "Sort" } }),
+            "invalid_routine",
+        ),
+        (
+            json!({ "repeat": { "kind": "daily", "time": "09:00" },
+                    "task": { "title": "Sort", "role": "nobody" } }),
+            "invalid_task",
+        ),
+        (
+            json!({ "repeat": { "kind": "daily", "time": "09:00" }, "task": { "title": "" } }),
+            "invalid_task",
+        ),
+    ];
+    for (body, code) in refused {
+        let (s, e) = f.call("POST", &url, &phone, Some(body.clone())).await;
+        assert_eq!(
+            (s, e["error"]["code"].clone()),
+            (StatusCode::UNPROCESSABLE_ENTITY, json!(code)),
+            "{body}: {e}"
+        );
+    }
+    assert!(f.st.teams.get(&team_id).unwrap().routines.is_empty());
+    let (s, p) = f
+        .call(
+            "POST",
+            &format!("{url}/preview"),
+            &phone,
+            Some(json!({ "repeat": { "kind": "daily", "time": "09:00" } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{p}");
+    let next: Vec<i64> = serde_json::from_value(p["next"].clone()).unwrap();
+    assert_eq!(next.len(), 3, "{p}");
+    assert!(
+        next[0] > now && next[0] < next[1] && next[1] < next[2],
+        "{p}"
+    );
+    assert!(p["zone"].is_object(), "{p}");
+
+    // ── once: filed at its time, once ──
+    let at = now + hour;
+    let (s, once) = f
+        .call(
+            "POST",
+            &url,
+            &phone,
+            Some(json!({
+                "repeat": { "kind": "once", "at": at },
+                "task": { "title": "Collect this week's tickets", "goal": "Every ticket opened \
+                          this week.", "role": "researcher", "priority": 1 }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{once}");
+    let once_id = once["id"].as_str().unwrap().to_string();
+    assert!(routines::is_routine_id(&once_id), "{once}");
+    assert_eq!(once["nextAt"], at, "{once}");
+    assert_eq!(once["runs"], 0, "{once}");
+    assert_eq!(once["createdBy"], "Phone", "{once}");
+    let (_, view) = f
+        .call("GET", &format!("/teams/{team_id}"), &phone, None)
+        .await;
+    let seen = routine_in(&view["routines"], &once_id);
+    assert_eq!(seen["title"], "Collect this week's tickets", "{view}");
+    assert_eq!(seen["role"], "researcher", "{view}");
+    assert!(seen.get("task").is_none(), "the view's is short: {seen}");
+    let (s, list) = f.call("GET", &url, &phone, None).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert_eq!(
+        routine_in(&list["routines"], &once_id)["task"]["goal"],
+        "Every ticket opened this week.",
+        "{list}"
+    );
+    assert!(list["zone"].is_object(), "{list}");
+
+    routines::tick(&f.st, at - 1000).await;
+    assert!(filed_by(&f, &team_id, &once_id).await.is_empty(), "not yet");
+    routines::tick(&f.st, at + 1000).await;
+    let filed = filed_by(&f, &team_id, &once_id).await;
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    let t1 = filed[0]["id"].as_u64().unwrap();
+    assert_eq!(filed[0]["createdBy"], "Mother Claude", "{filed:?}");
+    assert_eq!(filed[0]["role"], "researcher", "{filed:?}");
+    assert_eq!(filed[0]["status"], "todo", "{filed:?}");
+    assert_eq!(filed[0]["priority"], 1, "{filed:?}");
+    let r = routine_in(
+        &f.call("GET", &url, &desk, None).await.1["routines"],
+        &once_id,
+    );
+    assert_eq!(r["last"]["outcome"], "filed", "{r}");
+    assert_eq!(r["last"]["task"], t1, "{r}");
+    assert_eq!(r["last"]["due"], at, "{r}");
+    assert!(r.get("nextAt").is_none(), "a one-time routine is done: {r}");
+    assert_eq!(r["runs"], 1, "{r}");
+    routines::tick(&f.st, at + 2000).await;
+    routines::tick(&f.st, at + 2 * hour).await;
+    assert_eq!(filed_by(&f, &team_id, &once_id).await.len(), 1, "once");
+    wait_for("the lead hears of it", || {
+        f.messages(&lead).iter().any(|m| {
+            m.contains(&format!(
+                "A routine of the user's filed task {t1} for researcher: Collect this week's tickets"
+            ))
+        })
+    })
+    .await;
+
+    // ── missed: past its grace, recorded; the next day's time waits ──
+    let (s, daily) = f
+        .call(
+            "POST",
+            &url,
+            &desk,
+            Some(json!({
+                "repeat": { "kind": "daily", "time": "9:00" },
+                "task": { "title": "Read the overnight alerts", "role": "researcher" }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{daily}");
+    let daily_id = daily["id"].as_str().unwrap().to_string();
+    assert_eq!(daily["repeat"]["time"], "09:00", "kept as it is shown");
+    let nine = daily["nextAt"].as_i64().unwrap();
+    let nine_o_clock = Repeat::Daily {
+        time: "09:00".into(),
+    };
+    assert_eq!(Some(nine), nine_o_clock.next_after(now));
+    routines::tick(&f.st, nine + 16 * minute).await;
+    assert!(filed_by(&f, &team_id, &daily_id).await.is_empty());
+    let r = routine_in(
+        &f.call("GET", &url, &desk, None).await.1["routines"],
+        &daily_id,
+    );
+    assert_eq!(r["last"]["outcome"], "missed", "{r}");
+    assert_eq!(r["last"]["due"], nine, "{r}");
+    assert!(r["last"].get("task").is_none(), "{r}");
+    assert_eq!(r["runs"], 0, "{r}");
+    assert_eq!(
+        r["nextAt"].as_i64(),
+        nine_o_clock.next_after(nine + 16 * minute),
+        "{r}"
+    );
+    // Within its grace it is filed, late.
+    let next_nine = r["nextAt"].as_i64().unwrap();
+    routines::tick(&f.st, next_nine + 10 * minute).await;
+    assert_eq!(filed_by(&f, &team_id, &daily_id).await.len(), 1);
+    let audit = f.st.devices.audit.recent(500);
+    let runs: Vec<&Value> = audit
+        .iter()
+        .filter(|e| e.action == "team.routine.run")
+        .filter_map(|e| e.detail.as_ref())
+        .filter(|d| d["routine"] == daily_id.as_str())
+        .collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(
+        runs.iter()
+            .any(|d| d["outcome"] == "filed" && d["lateMs"] == 10 * minute),
+        "{runs:?}"
+    );
+    let (s, left) = f
+        .call("DELETE", &format!("{url}/{daily_id}"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{left}");
+    assert!(routine_in(&left["routines"], &daily_id).is_null(), "{left}");
+    assert!(!routine_in(&left["routines"], &once_id).is_null(), "{left}");
+
+    // ── skip-if-open: nothing while the last one is open ──
+    let (s, triage) = f
+        .call(
+            "POST",
+            &url,
+            &phone,
+            Some(json!({
+                "repeat": { "kind": "daily", "time": "10:00" },
+                "skipIfOpen": true,
+                "task": { "title": "Triage the new tickets", "role": "researcher" }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{triage}");
+    let triage_id = triage["id"].as_str().unwrap().to_string();
+    assert_eq!(triage["skipIfOpen"], true, "{triage}");
+    let ten = triage["nextAt"].as_i64().unwrap();
+    routines::tick(&f.st, ten + 1000).await;
+    let filed = filed_by(&f, &team_id, &triage_id).await;
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    let t2 = filed[0]["id"].as_u64().unwrap();
+    let ten2 = routine_in(
+        &f.call("GET", &url, &desk, None).await.1["routines"],
+        &triage_id,
+    )["nextAt"]
+        .as_i64()
+        .unwrap();
+    assert!(ten2 > ten + 1000, "the next day's");
+    routines::tick(&f.st, ten2 + 1000).await;
+    assert_eq!(filed_by(&f, &team_id, &triage_id).await.len(), 1, "skipped");
+    let r = routine_in(
+        &f.call("GET", &url, &desk, None).await.1["routines"],
+        &triage_id,
+    );
+    assert_eq!(r["last"]["outcome"], "skipped", "{r}");
+    assert_eq!(r["last"]["task"], t2, "{r}");
+    assert!(
+        r["last"]["detail"].as_str().unwrap().contains("still open"),
+        "{r}"
+    );
+    assert_eq!(r["runs"], 1, "{r}");
+    let ten3 = r["nextAt"].as_i64().unwrap();
+    assert!(ten3 > ten2 + 1000, "{r}");
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/tasks/{t2}"),
+            &desk,
+            Some(json!({ "status": "cancelled" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    routines::tick(&f.st, ten3 + 1000).await;
+    let filed = filed_by(&f, &team_id, &triage_id).await;
+    assert_eq!(filed.len(), 2, "{filed:?}");
+    let t3 = filed[0]["id"].as_u64().unwrap();
+    assert!(t3 > t2);
+
+    // ── File now: whatever its time and whatever is open ──
+    let ten4 = routine_in(
+        &f.call("GET", &url, &desk, None).await.1["routines"],
+        &triage_id,
+    )["nextAt"]
+        .clone();
+    let (s, ran) = f
+        .call("POST", &format!("{url}/{triage_id}/run"), &phone, None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{ran}");
+    let t4 = ran["task"].as_u64().unwrap();
+    assert!(t4 > t3, "{ran}");
+    assert_eq!(ran["routine"]["runs"], 3, "{ran}");
+    assert_eq!(ran["routine"]["nextAt"], ten4, "its time stays: {ran}");
+    assert_eq!(filed_by(&f, &team_id, &triage_id).await.len(), 3);
+
+    // ── off files nothing; back on counts from now ──
+    let (s, off) = f
+        .call(
+            "PATCH",
+            &format!("{url}/{triage_id}"),
+            &phone,
+            Some(json!({ "enabled": false })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{off}");
+    assert_eq!(off["enabled"], false, "{off}");
+    routines::tick(&f.st, ten4.as_i64().unwrap() + 1000).await;
+    assert_eq!(filed_by(&f, &team_id, &triage_id).await.len(), 3, "off");
+    let (s, on) = f
+        .call(
+            "PATCH",
+            &format!("{url}/{triage_id}"),
+            &phone,
+            Some(
+                json!({ "enabled": true, "repeat": { "kind": "weekly", "days": [3, 1],
+                         "time": "10:00" } }),
+            ),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{on}");
+    assert_eq!(on["repeat"]["days"], json!([1, 3]), "{on}");
+    let later = on["nextAt"].as_i64().unwrap();
+    assert!(later > now && later <= now + 8 * 24 * hour, "{on}");
+    for (method, path) in [
+        ("PATCH", format!("{url}/rt_000000000000")),
+        ("PATCH", format!("{url}/nope")),
+        ("POST", format!("{url}/rt_000000000000/run")),
+        ("DELETE", format!("{url}/rt_000000000000")),
+    ] {
+        let (s, e) = f
+            .call(method, &path, &desk, Some(json!({ "enabled": true })))
+            .await;
+        assert_eq!(
+            (s, e["error"]["code"].clone()),
+            (StatusCode::NOT_FOUND, json!("routine_not_found")),
+            "{method} {path}: {e}"
+        );
+    }
+    let (s, _) = f
+        .call("DELETE", &format!("{url}/{triage_id}"), &phone, None)
+        .await;
+    assert_eq!(s, StatusCode::OK);
+
+    // ── a paused team files nothing; going on, what fell due is filed ──
+    let at2 = now + 3 * hour;
+    let (s, plan) = f
+        .call(
+            "POST",
+            &url,
+            &desk,
+            Some(json!({
+                "repeat": { "kind": "once", "at": at2 },
+                "task": { "title": "Plan the week" }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{plan}");
+    let plan_id = plan["id"].as_str().unwrap().to_string();
+    let idle = |id: &str| f.st.control.is_idle(id) == Some(true);
+    wait_for("the lead between turns", || idle(&lead)).await;
+    mother_claude_lib::server::monitor::refresh_once(&f.st).await;
+    let (s, v) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/pause"),
+            &desk,
+            Some(json!({ "confirmed": true })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    routines::tick(&f.st, at2 + 1000).await;
+    assert!(filed_by(&f, &team_id, &plan_id).await.is_empty(), "paused");
+    let r = routine_in(
+        &f.call("GET", &url, &desk, None).await.1["routines"],
+        &plan_id,
+    );
+    assert_eq!(r["nextAt"], at2, "{r}");
+    assert!(r.get("last").is_none(), "{r}");
+    let (s, v) = f
+        .call("POST", &format!("/teams/{team_id}/unpause"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    routines::tick(&f.st, at2 + 5 * hour).await;
+    let filed = filed_by(&f, &team_id, &plan_id).await;
+    assert_eq!(filed.len(), 1, "within a day: {filed:?}");
+    let t5 = filed[0]["id"].as_u64().unwrap();
+    assert!(filed[0].get("role").is_none(), "{filed:?}");
+    // For nobody named: the lead's to give, and the lead is told.
+    wait_for("the lead hears of the task for nobody", || {
+        f.messages(&lead).iter().any(|m| {
+            m.contains(&format!(
+                "A routine of the user's filed task {t5}: Plan the week"
+            ))
+        })
+    })
+    .await;
+
+    // ── a stopped team files nothing ──
+    let at3 = now + 4 * hour;
+    let (s, stopped) = f
+        .call(
+            "POST",
+            &url,
+            &desk,
+            Some(json!({
+                "repeat": { "kind": "once", "at": at3 },
+                "task": { "title": "Archive the tickets", "role": "researcher" }
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{stopped}");
+    let stopped_id = stopped["id"].as_str().unwrap().to_string();
+    let (s, v) = f
+        .call("POST", &format!("/teams/{team_id}/stop"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    routines::tick(&f.st, at3 + 1000).await;
+    assert!(
+        filed_by(&f, &team_id, &stopped_id).await.is_empty(),
+        "stopped"
+    );
+
+    // ── a one-time routine that ran is dropped after a week ──
+    routines::tick(&f.st, at + 1000 + routines::KEEP_DONE_MS + 1000).await;
+    let left = f.st.teams.get(&team_id).unwrap().routines;
+    assert!(left.iter().all(|r| r.id != once_id), "dropped");
+    assert!(left.iter().any(|r| r.id == stopped_id), "not yet run: kept");
+
+    // ── a role without permission prompts: the dangerous right ──
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/roles/synthesiser"),
+            &desk,
+            Some(json!({ "role": { "permissionMode": "bypassPermissions" } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let body = json!({
+        "repeat": { "kind": "daily", "time": "08:00" },
+        "task": { "title": "Summarise the week", "role": "synthesiser" }
+    });
+    for (method, path, body) in [
+        ("POST", url.clone(), Some(body.clone())),
+        (
+            "PATCH",
+            format!("{url}/{stopped_id}"),
+            Some(json!({ "enabled": false })),
+        ),
+        ("POST", format!("{url}/{stopped_id}/run"), None),
+    ] {
+        let (s, e) = f.call(method, &path, &phone, body).await;
+        assert_eq!(
+            (s, e["error"]["code"].clone()),
+            (StatusCode::FORBIDDEN, json!("dangerous_blocked")),
+            "{method} {path}: {e}"
+        );
+    }
+    let (s, v) = f.call("POST", &url, &desk, Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let (s, _) = f.call("GET", &url, &phone, None).await;
+    assert_eq!(s, StatusCode::OK, "reading stays open");
+
+    let audit = f.st.devices.audit.recent(500);
+    for action in [
+        "team.routine.create",
+        "team.routine.update",
+        "team.routine.remove",
+        "team.routine.file",
+        "team.routine.run",
+    ] {
+        assert!(audit.iter().any(|e| e.action == action), "{action}");
+    }
+}

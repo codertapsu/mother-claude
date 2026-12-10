@@ -110,6 +110,7 @@ async fn a_real_role_session_is_guarded_and_takes_a_leads_message() {
         gate_sha256: None,
         role_requests: Vec::new(),
         paused: None,
+        routines: Vec::new(),
         extra: BTreeMap::new(),
     };
     st.teams.insert(team.clone());

@@ -2885,6 +2885,23 @@ impl Board {
         })
     }
 
+    /// A routine's task (`super::routines`): created as Mother Claude's,
+    /// tagged with the routine that filed it (`extra.routine`).
+    pub fn create_for_routine(
+        &mut self,
+        draft: TaskDraft,
+        routine: &str,
+        roles: &[RoleRef],
+        now: i64,
+    ) -> Result<Change, BoardError> {
+        let mut change = self.create(draft, &Actor::System, roles, now)?;
+        let task = self.get_mut(change.task.id)?;
+        task.extra
+            .insert("routine".into(), Value::String(routine.to_string()));
+        change.task = task.clone();
+        Ok(change)
+    }
+
     /// Where a worker's proposal comes from: the task `session` holds (the
     /// one `draft.parent` names, when it holds several), and whether its
     /// role may propose one more.

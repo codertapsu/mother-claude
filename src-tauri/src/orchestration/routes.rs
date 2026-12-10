@@ -144,6 +144,26 @@ pub fn router() -> axum::Router<AppState> {
         .route("/teams/{id}/goals/{goal}/diff", get(goal_diff))
         .route("/teams/{id}/decisions", get(list_decisions))
         .route(
+            "/teams/{id}/routines",
+            get(super::routines::list)
+                .post(super::routines::create)
+                .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
+        )
+        .route(
+            "/teams/{id}/routines/preview",
+            post(super::routines::preview),
+        )
+        .route(
+            "/teams/{id}/routines/{routine}",
+            axum::routing::patch(super::routines::update)
+                .delete(super::routines::remove)
+                .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
+        )
+        .route(
+            "/teams/{id}/routines/{routine}/run",
+            post(super::routines::run_now),
+        )
+        .route(
             "/teams/{id}/messages",
             get(list_messages).post(post_message),
         )
@@ -164,7 +184,7 @@ fn template_error(e: TemplateError) -> ApiError {
     }
 }
 
-fn board_error(e: BoardError) -> ApiError {
+pub(super) fn board_error(e: BoardError) -> ApiError {
     match &e {
         BoardError::NotFound(_) => ApiError::not_found("task_not_found", e.to_string()),
         BoardError::Denied(_) => ApiError::forbidden("denied", e.to_string()),
@@ -1022,6 +1042,7 @@ pub async fn start_team(
         gate_sha256,
         role_requests: Vec::new(),
         paused: None,
+        routines: Vec::new(),
         extra: BTreeMap::new(),
     };
     let id = team.id.clone();

@@ -38,7 +38,7 @@ fn now_ms() -> i64 {
 }
 
 /// This computer's offset from UTC now (minutes), which its times are in.
-fn zone() -> Value {
+pub(crate) fn zone() -> Value {
     let secs = Local::now().offset().fix().local_minus_utc();
     json!({ "offsetMinutes": secs / 60 })
 }
@@ -185,18 +185,7 @@ pub async fn preview(
     crate::claude::ids::require_session_id(&id)?;
     let now = now_ms();
     let repeat = body.repeat.checked(now).map_err(invalid)?;
-    let mut next = Vec::new();
-    let mut after = now;
-    while next.len() < 3 {
-        let Some(t) = (match &repeat {
-            Repeat::Once { at } => (next.is_empty()).then_some(*at),
-            r => r.next_after(after),
-        }) else {
-            break;
-        };
-        next.push(t);
-        after = t;
-    }
+    let next = schedule::next_times(&repeat, now, 3);
     Ok(Json(json!({ "next": next, "zone": zone() })))
 }
 

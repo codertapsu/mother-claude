@@ -7,12 +7,15 @@
 // gate passed, a verdict that sent it back once, its review task) and one
 // at the lead's (your verdict), a goal whose final review waits for your
 // verdict and one finished, a ruling and a thread, a role the lead asks
-// for, what needs you (computed as the server does), and every
+// for, two routines (one off), what needs you (computed as the server
+// does), and every
 // `/api/team-templates*` and `/api/teams*` route with the server's refusals
 // (the gate's command to confirm among them) and `teams` frames. Never
 // bundled in production builds.
 
 import { ProjectInfo, SessionSummary } from '../models';
+import { ROUTINES_MAX, Routine, RoutineTask, RoutineView } from '../routines';
+import { Repeat, normalizeRepeat } from '../schedules';
 import {
   Decision,
   GoalReview,
@@ -889,6 +892,8 @@ export class MockTeams {
   private readonly tasks = new Map<string, TeamTask[]>();
   /** Each team's thread, oldest first. */
   private readonly threads = new Map<string, TeamMessage[]>();
+  /** Each team's routines, whole, in the order they were made. */
+  private readonly routines = new Map<string, Routine[]>();
   /** Each team's goals, and the rulings on its board (oldest first). */
   private readonly goals = new Map<string, TeamGoal[]>();
   private readonly decisions = new Map<string, Decision[]>();
@@ -1010,6 +1015,9 @@ export class MockTeams {
       return json({ messages: this.threads.get(team.id) ?? [] });
     }
     if (rest === 'messages' && method === 'POST') return this.postMessage(team, b);
+    if (rest === 'routines' || rest.startsWith('routines/')) {
+      return this.routine(team, rest.slice('routines'.length + 1), method, b);
+    }
     if (rest === 'tasks' && method === 'POST') return this.createTask(team, b);
     const wm = /^tasks\/(\d+)\/(diff|gate|review)$/.exec(rest);
     if (wm) {
@@ -1979,6 +1987,192 @@ export class MockTeams {
   }
 
   // ───────────────────────────────────────────────────────────── the board
+
+  /** `/teams/{id}/routines*` (`routines.rs`): the list, a new one, when it
+   * would file next, a change, a removal, *File now*; a team with a role
+   * without permission prompts keeps them to the desktop here. */
+  private routine(team: TeamView, sub: string, method: string, b: Body): Response {
+    const list = this.routines.get(team.id) ?? [];
+    const zone = { offsetMinutes: -new Date().getTimezoneOffset() };
+    const now = Date.now();
+    const refused =
+      method !== 'GET' &&
+      sub !== 'preview' &&
+      method !== 'DELETE' &&
+      !this.host.desktop &&
+      team.roles.some((r) => DANGEROUS_MODES.includes(r.permissionMode));
+    if (refused) {
+      return fail(
+        403,
+        'dangerous_blocked',
+        'A routine for a team with a role that runs without permission prompts needs the desktop app or a device granted dangerous actions.',
+      );
+    }
+    if (!sub && method === 'GET') return json({ routines: list, zone });
+    if (sub === 'preview' && method === 'POST') {
+      const repeat = normalizeRepeat(b['repeat']);
+      const bad = repeatProblem(repeat, now);
+      if (bad || !repeat) return fail(422, 'invalid_routine', bad ?? 'No such repeat.');
+      return json({ next: nextTimes(repeat, now, 3), zone });
+    }
+    if (!sub && method === 'POST') {
+      const repeat = normalizeRepeat(b['repeat']);
+      const bad = repeatProblem(repeat, now);
+      if (bad || !repeat) return fail(422, 'invalid_routine', bad ?? 'No such repeat.');
+      const task = b['task'] as RoutineTask | undefined;
+      const extra = notInRoutine(task);
+      if (extra) return fail(422, 'invalid_routine', extra);
+      const wrong = this.routineTaskProblem(team, task);
+      if (wrong || !task) return fail(422, 'invalid_task', wrong ?? 'A task needs a title.');
+      if (list.length >= ROUTINES_MAX) {
+        return fail(
+          422,
+          'invalid_routine',
+          `A team keeps ${ROUTINES_MAX} routines at most: remove one first.`,
+        );
+      }
+      const r: Routine = {
+        id: `rt_${fakeSha256(`${team.id}${now}${list.length}`).slice(0, 12)}`,
+        repeat,
+        task,
+        skipIfOpen: b['skipIfOpen'] === true,
+        enabled: b['enabled'] !== false,
+        nextAt: nextTimes(repeat, now, 1)[0],
+        runs: 0,
+        createdAt: now,
+        createdBy: this.host.desktop ? 'Desktop' : 'Phone',
+      };
+      this.setRoutines(team, [...list, r]);
+      return json(r, 201);
+    }
+    const m = /^(rt_[0-9a-f]{12})(\/run)?$/.exec(sub);
+    const found = m ? list.find((x) => x.id === m[1]) : undefined;
+    if (!m || !found) return fail(404, 'routine_not_found', 'No such routine.');
+    if (m[2] && method === 'POST') {
+      const task = this.fileRoutine(team, found, now);
+      const r: Routine = {
+        ...found,
+        runs: found.runs + 1,
+        lastTask: task,
+        last: { at: now, due: now, outcome: 'filed', task },
+        ...(found.repeat.kind === 'once' ? { nextAt: undefined } : {}),
+      };
+      this.setRoutines(
+        team,
+        list.map((x) => (x.id === r.id ? r : x)),
+      );
+      return json({ routine: r, task });
+    }
+    if (method === 'PATCH') {
+      const r: Routine = structuredClone(found);
+      let recount = false;
+      if (b['repeat'] !== undefined) {
+        const repeat = normalizeRepeat(b['repeat']);
+        const bad = repeatProblem(repeat, now);
+        if (bad || !repeat) return fail(422, 'invalid_routine', bad ?? 'No such repeat.');
+        r.repeat = repeat;
+        recount = true;
+      }
+      if (b['task'] !== undefined) {
+        const task = b['task'] as RoutineTask;
+        const extra = notInRoutine(task);
+        if (extra) return fail(422, 'invalid_routine', extra);
+        const wrong = this.routineTaskProblem(team, task);
+        if (wrong) return fail(422, 'invalid_task', wrong);
+        r.task = task;
+      }
+      if (typeof b['skipIfOpen'] === 'boolean') r.skipIfOpen = b['skipIfOpen'];
+      if (typeof b['enabled'] === 'boolean') {
+        recount ||= b['enabled'] && !r.enabled;
+        r.enabled = b['enabled'];
+      }
+      if (recount) {
+        r.nextAt =
+          r.repeat.kind === 'once'
+            ? r.repeat.at >= now - M
+              ? r.repeat.at
+              : undefined
+            : nextTimes(r.repeat, now, 1)[0];
+      }
+      this.setRoutines(
+        team,
+        list.map((x) => (x.id === r.id ? r : x)),
+      );
+      return json(r);
+    }
+    if (method === 'DELETE') {
+      const left = list.filter((x) => x.id !== found.id);
+      this.setRoutines(team, left);
+      return json({ routines: left });
+    }
+    return fail(405, 'method_not_allowed', 'Not here.');
+  }
+
+  /** What is wrong with a routine's task, as the board would say. */
+  private routineTaskProblem(team: TeamView, t: RoutineTask | undefined): string | null {
+    if (!t || typeof t.title !== 'string' || !t.title.trim()) return 'A task needs a title.';
+    if (t.role && t.kind) return 'A task is for a role or for a kind, not both.';
+    if (t.role && !team.roles.some((r) => r.id === t.role)) {
+      return `No role "${t.role}" in this team.`;
+    }
+    if (t.kind && !team.roles.some((r) => r.kind === t.kind)) {
+      return `No role of the kind "${t.kind}" in this team.`;
+    }
+    return null;
+  }
+
+  /** A team's routines, kept and carried by its view. */
+  private setRoutines(team: TeamView, list: Routine[]): void {
+    this.routines.set(team.id, list);
+    this.update(team, (t) => (t.routines = this.routineViewsOf(t.id)));
+  }
+
+  /** What a team's view carries of its routines. */
+  private routineViewsOf(id: string): RoutineView[] | undefined {
+    const list = this.routines.get(id) ?? [];
+    if (!list.length) return undefined;
+    return list.map((r) => ({
+      id: r.id,
+      title: r.task.title,
+      ...(r.task.role ? { role: r.task.role } : {}),
+      ...(r.task.kind ? { kind: r.task.kind } : {}),
+      repeat: r.repeat,
+      ...(r.skipIfOpen ? { skipIfOpen: true } : {}),
+      enabled: r.enabled,
+      ...(r.nextAt !== undefined ? { nextAt: r.nextAt } : {}),
+      ...(r.last ? { last: r.last } : {}),
+      runs: r.runs,
+    }));
+  }
+
+  /** A routine's task on the board, Mother Claude's: its id. */
+  private fileRoutine(team: TeamView, r: Routine, now: number): number {
+    const id = this.nextTask.get(team.id) ?? 1;
+    this.nextTask.set(team.id, id + 1);
+    const t = r.task;
+    const task: TeamTask = {
+      id,
+      title: t.title,
+      goal: t.goal ?? '',
+      acceptance: t.acceptance ?? [],
+      role: t.role,
+      ...(t.kind ? { kind: t.kind } : {}),
+      class: t.class,
+      priority: t.priority ?? 2,
+      status: 'todo',
+      files: t.files ?? [],
+      constraints: t.constraints ?? [],
+      escalations: 0,
+      createdAt: now,
+      updatedAt: now,
+      createdBy: 'Mother Claude',
+      history: [{ at: now, by: 'Mother Claude', action: 'created', detail: 'by a routine' }],
+    };
+    this.setWait(team, task, now);
+    this.tasks.set(team.id, [task, ...(this.tasks.get(team.id) ?? [])]);
+    this.publish({ t: 'teams', teamId: team.id, task });
+    return id;
+  }
 
   private createTask(team: TeamView, b: Body): Response {
     const title = typeof b['title'] === 'string' ? b['title'].trim() : '';
@@ -3532,6 +3726,46 @@ export class MockTeams {
     ]);
     this.tasks.set(team.id, tasks);
     this.nextTask.set(team.id, 13);
+    // A weekly routine for the backend, and a daily one turned off.
+    const monday = nextTimes({ kind: 'weekly', days: [1], time: '09:00' }, now, 1)[0];
+    this.routines.set(team.id, [
+      {
+        id: 'rt_0a1b2c3d4e5f',
+        repeat: { kind: 'weekly', days: [1], time: '09:00' },
+        task: {
+          title: 'Update the dependencies',
+          goal: 'Bump the patch and minor versions, run the tests, and note any major version that waits.',
+          role: 'backend',
+          priority: 3,
+          class: 'implement',
+        },
+        skipIfOpen: true,
+        enabled: true,
+        nextAt: monday,
+        last: {
+          at: monday - 7 * 1440 * M + 20_000,
+          due: monday - 7 * 1440 * M,
+          outcome: 'filed',
+          task: 7,
+        },
+        lastTask: 7,
+        runs: 3,
+        createdAt: now - 30 * 1440 * M,
+        createdBy: 'Desktop',
+      },
+      {
+        id: 'rt_9f8e7d6c5b4a',
+        repeat: { kind: 'daily', time: '08:30' },
+        task: { title: 'Read the overnight error reports', priority: 2 },
+        skipIfOpen: false,
+        enabled: false,
+        last: { at: now - 26 * 60 * M, due: now - 27 * 60 * M, outcome: 'missed' },
+        runs: 12,
+        createdAt: now - 20 * 1440 * M,
+        createdBy: 'Phone',
+      },
+    ]);
+    team.routines = this.routineViewsOf(team.id);
     this.recount(team);
     const said = (
       id: number,
@@ -3705,6 +3939,43 @@ function failWith(
 
 /** A stand-in for a command's SHA-256: 64 hex digits that are always the
  * same for the same text (the client only sends back what it was given). */
+/** A routine's task with what only the board's own tasks take (a goal,
+ * what it depends on, where it comes from): why it is refused. */
+function notInRoutine(t: RoutineTask | undefined): string | null {
+  const extra = Object.keys(t ?? {}).filter((k) => ['goalId', 'dependsOn', 'parent'].includes(k));
+  return extra.length
+    ? `A routine's task takes no ${extra.join(', ')}: they change on the board meanwhile.`
+    : null;
+}
+
+/** What is wrong with a routine's times, as the server says it. */
+function repeatProblem(r: Repeat | null, now: number): string | null {
+  if (!r) return 'Choose when it runs.';
+  if (r.kind === 'once' && r.at < now - M) return 'That time has passed: choose one ahead.';
+  if (r.kind === 'weekly' && !r.days.length) return 'Choose at least one day of the week.';
+  if (r.kind === 'cron' && r.expr.trim().split(/\s+/).length !== 5) {
+    return 'A cron expression has five fields: minute, hour, day of month, month, day of week.';
+  }
+  return null;
+}
+
+/** The next `n` times of `r` after `now`, in this device's time (a cron
+ * expression: every hour, roughly). */
+function nextTimes(r: Repeat, now: number, n: number): number[] {
+  if (r.kind === 'once') return [r.at];
+  if (r.kind === 'cron') return Array.from({ length: n }, (_, i) => now + (i + 1) * 60 * M);
+  const [h, mm] = r.time.split(':').map(Number);
+  const days = r.kind === 'weekly' ? r.days : [0, 1, 2, 3, 4, 5, 6];
+  const out: number[] = [];
+  const d = new Date(now);
+  d.setHours(h, mm, 0, 0);
+  for (let i = 0; out.length < n && i < 400; i++) {
+    if (d.getTime() > now && days.includes(d.getDay())) out.push(d.getTime());
+    d.setDate(d.getDate() + 1);
+  }
+  return out;
+}
+
 function fakeSha256(text: string): string {
   let out = '';
   for (let seed = 0; seed < 8; seed++) {

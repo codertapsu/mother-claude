@@ -88,6 +88,16 @@ import {
 } from './schedules';
 import { PinsView, normalizePins } from './pins';
 import {
+  Routine,
+  RoutineBody,
+  RoutineFiled,
+  RoutinePatch,
+  RoutinesList,
+  normalizeRoutine,
+  normalizeRoutineFiled,
+  normalizeRoutines,
+} from './routines';
+import {
   CatalogView,
   PluginChange,
   PluginReload,
@@ -1615,6 +1625,55 @@ export class ApiService {
    * what waited for its roles handed over. `409 not_paused`. */
   unpauseTeam(id: string): Promise<TeamView> {
     return this.post<TeamView>(`/teams/${enc(id)}/unpause`, {});
+  }
+
+  /** A team's routines, each whole, and its computer's zone. */
+  async getRoutines(team: string): Promise<RoutinesList> {
+    return normalizeRoutines(await this.req<unknown>(`/teams/${enc(team)}/routines`));
+  }
+
+  /** A new routine (`422 invalid_routine` / `invalid_task` say what is
+   * wrong; `403 dangerous_blocked` for a team with a role that runs without
+   * permission prompts). */
+  async createRoutine(team: string, body: RoutineBody): Promise<Routine> {
+    const r = normalizeRoutine(await this.post<unknown>(`/teams/${enc(team)}/routines`, body));
+    if (!r) throw unreadable();
+    return r;
+  }
+
+  /** When a routine would file next, as the team's computer counts it. */
+  async previewRoutine(team: string, repeat: Repeat): Promise<SchedulePreview> {
+    return normalizePreview(
+      await this.post<unknown>(`/teams/${enc(team)}/routines/preview`, { repeat }),
+    );
+  }
+
+  /** A routine's task, its times, on or off. */
+  async updateRoutine(team: string, id: string, patch: RoutinePatch): Promise<Routine> {
+    const r = normalizeRoutine(
+      await this.req<unknown>(`/teams/${enc(team)}/routines/${enc(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
+      }),
+    );
+    if (!r) throw unreadable();
+    return r;
+  }
+
+  /** Remove a routine: the routines left. */
+  async removeRoutine(team: string, id: string): Promise<Routine[]> {
+    const left = await this.req<unknown>(`/teams/${enc(team)}/routines/${enc(id)}`, {
+      method: 'DELETE',
+    });
+    return normalizeRoutines(left).routines;
+  }
+
+  /** *File now*: its task on the board at once, whatever its time and
+   * whatever is open (`409 routine_not_filed` says why not). */
+  async runRoutine(team: string, id: string): Promise<RoutineFiled> {
+    return normalizeRoutineFiled(
+      await this.post<unknown>(`/teams/${enc(team)}/routines/${enc(id)}/run`, {}),
+    );
   }
 
   async removeTeam(id: string): Promise<void> {

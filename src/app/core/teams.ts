@@ -5,6 +5,7 @@
 
 import { tr } from './i18n/i18n';
 import type { SessionSummary } from './models';
+import type { RoutineView } from './routines';
 import { pathWithin, samePath } from './paths';
 
 /** Where a task is on the board. */
@@ -859,6 +860,8 @@ export interface TeamView {
   /** It is paused: nothing of it starts, is handed out or is written to
    * until it goes on. */
   paused?: TeamPaused;
+  /** The tasks it files on a schedule (docs/TEAMS.md "Routines"). */
+  routines?: RoutineView[];
 }
 
 /** A role the lead asked for (`team_propose_role`, docs/TEAMS.md "A role

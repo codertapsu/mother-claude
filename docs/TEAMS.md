@@ -1915,6 +1915,57 @@ moment), *paused*, or *told to stop* (one Mother Claude can't pause) — and
 a paused team's roles offer no *Start* or *Take role…*. A phone pauses and
 continues a team as the desktop does.
 
+## Routines
+
+A routine puts a task on the team's board on a schedule — "every Monday
+at 09:00: update the dependencies" — with Mother Claude's own timer: no
+model, no tokens until its task is handed out (`orchestration::routines`).
+Its times are the scheduled prompts' (`claude::schedule::Repeat`: once,
+every day, on chosen days of the week, or a five-field cron expression,
+in the local time of the computer the team runs on); a team keeps 20 at
+most (`Team.routines`, saved with the team).
+
+**What it files** is a task as you add one on the board: a title, what to
+do, for a role, any role of a kind, or nobody (the lead gives it), its
+priority and class, acceptance, files and constraints. Never a goal, what
+it depends on or where it comes from — the board changes them meanwhile
+(`422 invalid_routine`) — and the board checks the rest as it checks your
+tasks (`422 invalid_task`: a role or kind the team does not have). The
+task is Mother Claude's (`createdBy` *Mother Claude*) and names its
+routine (`routine`); it waits, is handed out and is reviewed as any task.
+The lead hears of each one, and is started for one that names nobody: that
+one is its to give.
+
+**When it files** (`routines::tick`, at each pass of the launcher): its
+next time is kept *before* its task is filed, so a crash never files it
+twice. With *Skip it while the last task it filed is still open*
+(`skipIfOpen`) nothing is filed while that task is open, and the run says
+so. **A stopped or paused team files nothing**; a time missed while
+nothing ran — Mother Claude not running, the team stopped or paused — is
+still filed within 15 minutes for a repeating routine and within a day
+for a one-time one (the scheduled prompts' rule), later it is recorded as
+*missed* and a repeating one waits for its next time. A task that could
+not be filed (the board refused it, a role it names was removed) is
+recorded as *not filed* with why, and the desktop is told. A one-time
+routine is done once it ran, and goes a week later.
+
+**File now** (`POST …/routines/{id}/run`) files its task at once, whatever
+its time and whatever is open (a one-time routine is then done). *Turn
+off* keeps a routine and its place without filing; turning it back on, or
+giving it new times, counts its next time from now.
+
+**On the screens**: the team page's **Routines** lists each one — what it
+files and for whom, when it repeats, when next (or *Off*, *Done*), and how
+its last run went (*Filed task 12*, *Skipped*, *Missed*, *Not filed*) with
+the task a tap away — with *File now*, *Turn off*/*Turn on*, *Change* and
+*Remove*; *New routine* opens the form: the task, then *When*, as the
+scheduled prompts' (the next three times as the team's computer counts
+them, and its time zone when it differs from the device's). A phone does
+all of it as the desktop does. A team with a role that runs without
+permission prompts keeps adding, changing and filing its routines to the
+desktop and the devices with the dangerous right: their tasks run with
+nobody asked.
+
 ## Hooks
 
 The plugin's `hooks.json` adds six observe-only events: `TeammateIdle`,
@@ -1950,6 +2001,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/decisions` (`GET`, `?goal=`, `?task=`) | any authenticated caller: the rulings on the board; a ruling is given with `PATCH` on its task or goal (`422 invalid_task`, `invalid_goal` when a part is missing) |
 | `…/tasks/{n}/diff`, `…/goals/{n}/diff` (`GET`, `?file=` repeated, `?max=`) | any authenticated caller: what the work changed (*A task's diff*); `404 task_not_found`/`goal_not_found`, `409 diff_not_recorded` when where it starts or ends was not recorded, `409 diff_elsewhere` for work in a folder of another computer that can't be reached or does not read it yet, `422 invalid_diff` for a path that is not a relative path in the project, `422 git_failed` |
 | `…/tasks/{n}/gate` (`GET`, `POST`, `DELETE`) | any authenticated caller reads a task's gate and its log (`404 gate_not_run`) and cancels it (`409 gate_not_running`); running it again needs the dangerous right (`409 gate_not_ours` when Mother Claude does not run that task's gate, `409 gate_not_now` while it runs or outside review). Starting or resuming a team whose gate Mother Claude runs needs the dangerous right and the command confirmed (`409 confirm_command`, `422 gate_dangerous`) |
+| `…/routines` (`GET`, `POST`), `…/routines/preview` (`POST`), `…/routines/{id}` (`PATCH`, `DELETE`), `…/routines/{id}/run` (`POST`) | any authenticated caller, as the tasks; adding, changing and filing one need the dangerous right while the team has a role without permission prompts (`403 dangerous_blocked`); `422 invalid_routine` (times that never come, a task with a goal, twenty already), `422 invalid_task` (the board's own checks), `404 routine_not_found`, `409 routine_not_filed` with why (*Routines*) |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
 | `GET /api/teams/events` | any authenticated caller |

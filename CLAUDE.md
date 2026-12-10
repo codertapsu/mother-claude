@@ -160,7 +160,12 @@ out and writes to nothing (thread messages and notices wait, `409
 team_paused`); its owned sessions here are paused by hand at their safe
 moments (`usage_guard::pause_session`, `409 confirm_pause` with each
 role's preview), the others told to stop between steps; going on resumes
-only the pauses it made, and stopping the team ends it.
+only the pauses it made, and stopping the team ends it. **Routines**
+(`orchestration::routines`, `Team.routines`) file a task on a team's board
+on the scheduled prompts' times (`schedule::Repeat`), as Mother Claude
+(`Actor::System`), the next time kept before the task is filed; a stopped
+or paused team files nothing, and a missed time is filed within the
+scheduled prompts' grace or recorded as missed.
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

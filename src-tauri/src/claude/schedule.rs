@@ -183,6 +183,24 @@ impl Repeat {
     }
 }
 
+/// The next `n` times of `repeat` after `now` (a one-time one has its one
+/// time): what a form shows before it is saved.
+pub fn next_times(repeat: &Repeat, now: i64, n: usize) -> Vec<i64> {
+    let mut next = Vec::new();
+    let mut after = now;
+    while next.len() < n {
+        let Some(t) = (match repeat {
+            Repeat::Once { at } => next.is_empty().then_some(*at),
+            r => r.next_after(after),
+        }) else {
+            break;
+        };
+        next.push(t);
+        after = t;
+    }
+    next
+}
+
 /// How a run went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

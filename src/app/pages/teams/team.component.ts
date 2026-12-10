@@ -38,6 +38,7 @@ import { TeamBoardComponent } from './team-board.component';
 import { TeamNeedsComponent } from './team-needs.component';
 import { RoleToPause, TeamPauseSheetComponent, rolesToPause } from './team-pause-sheet.component';
 import { RoleTaken, TeamRosterComponent } from './team-roster.component';
+import { TeamRoutinesComponent } from './team-routines.component';
 import { TeamThreadComponent } from './team-thread.component';
 import { TemplateSheetComponent } from './template-sheet.component';
 
@@ -60,8 +61,8 @@ function wantedOf(q: ParamMap): Wanted | null {
 
 /** One team: its head (pause, continue, stop, resume, remove), its brief,
  * what it needs from you (`TeamNeedsComponent`, first), its roster
- * (`TeamRosterComponent`), its thread (`TeamThreadComponent`) and its board
- * (`TeamBoardComponent`). It loads the team, its tasks, its goals and its
+ * (`TeamRosterComponent`), its thread (`TeamThreadComponent`), its board
+ * (`TeamBoardComponent`) and its routines (`TeamRoutinesComponent`). It loads the team, its tasks, its goals and its
  * thread, keeps them current from the live frames, and does what the
  * roster and the needs ask. A phone follows it, pauses it, writes to the
  * roles, adds goals and tasks, approves a plan, answers a question or a
@@ -80,6 +81,7 @@ function wantedOf(q: ParamMap): Wanted | null {
     TeamThreadComponent,
     TeamBoardComponent,
     TeamPauseSheetComponent,
+    TeamRoutinesComponent,
     TemplateSheetComponent,
     TimeAgoComponent,
   ],
@@ -235,6 +237,7 @@ function wantedOf(q: ParamMap): Wanted | null {
           (changed)="changed($event)"
           (goalChanged)="goalChanged($event)"
         />
+        <mc-team-routines class="routines" [team]="t" (openTask)="board.open($event)" />
         <mc-template-sheet
           mode="team"
           [team]="t"
@@ -277,6 +280,9 @@ function wantedOf(q: ParamMap): Wanted | null {
       }
       .confirm {
         margin-bottom: 0.75rem;
+      }
+      .routines {
+        margin-top: 1.25rem;
       }
       .paused {
         display: flex;
