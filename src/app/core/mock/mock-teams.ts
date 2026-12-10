@@ -6,7 +6,8 @@
 // a result with concerns and evidence, a task at its reviewer's stage (its
 // gate passed, a verdict that sent it back once, its review task) and one
 // at the lead's (your verdict), a goal whose final review waits for your
-// verdict and one finished, a ruling and a thread, and every
+// verdict and one finished, a ruling and a thread, a role the lead asks
+// for, what needs you (computed as the server does), and every
 // `/api/team-templates*` and `/api/teams*` route with the server's refusals
 // (the gate's command to confirm among them) and `teams` frames. Never
 // bundled in production builds.
@@ -45,6 +46,9 @@ import {
   TEAM_SETTINGS,
   DiffFile,
   ReviewState,
+  RoleRequest,
+  TeamNeed,
+  TeamNeedOf,
   VerdictDraft,
   WorkDiff,
   gatePending,
@@ -52,6 +56,8 @@ import {
   goalWorkUnderWay,
   goalsInOrder,
   isReview,
+  needsInOrder,
+  needsOfTeam,
   runsGateUnasked,
   taskEnded,
   templateJson,
@@ -892,6 +898,12 @@ export class MockTeams {
   private readonly made = new Set<string>();
   /** Each team's template as it runs (its start's changes in it). */
   private readonly running = new Map<string, TeamTemplate>();
+  /** The roles each team's lead asked for, answered or not, oldest first. */
+  private readonly requests = new Map<string, RoleRequest[]>();
+  /** The gate command confirmed for each team (its SHA-256). */
+  private readonly gateSha = new Map<string, string>();
+  /** Teams whose board changed since their view last went out. */
+  private readonly stale = new Set<string>();
 
   constructor(private readonly host: TeamsHost) {
     this.seed(Date.now());
@@ -936,6 +948,10 @@ export class MockTeams {
     if (path === '/teams/projects' && method === 'POST') return this.newProject(b);
     if (path === '/teams/events' && method === 'GET')
       return json({ events: [...this.events].reverse() });
+    if (path === '/teams/needs' && method === 'GET') {
+      const all: TeamNeedOf[] = [...this.teams.values()].flatMap((t) => needsOfTeam(t));
+      return json({ needs: needsInOrder(all) });
+    }
     const m = /^\/teams\/([^/]+)(?:\/(.+))?$/.exec(path);
     if (!m) return null;
     const team = this.teams.get(decodeURIComponent(m[1]));
@@ -967,6 +983,9 @@ export class MockTeams {
         'Resuming a team whose gate Mother Claude runs',
       );
       if (unconfirmed) return unconfirmed;
+      if (runsGateUnasked(team)) {
+        this.gateSha.set(team.id, fakeSha256(team.integration.gate?.trim() ?? ''));
+      }
       return json(this.update(team, (t) => (t.stopped = false)));
     }
     const rm = /^roles\/([^/]+)\/(start|stop|take)$/.exec(rest);
@@ -977,6 +996,11 @@ export class MockTeams {
     if (em && method === 'PATCH') return this.changeRole(team, decodeURIComponent(em[1]), b);
     if (em && method === 'DELETE') return this.removeRole(team, decodeURIComponent(em[1]));
     if (rest === 'settings' && method === 'PATCH') return this.changeSettings(team, b);
+    if (rest === 'role-requests' && method === 'GET') {
+      return json({ requests: [...(this.requests.get(team.id) ?? [])].reverse() });
+    }
+    const qm = /^role-requests\/([^/]+)$/.exec(rest);
+    if (qm && method === 'POST') return this.answerRequest(team, qm[1], b);
     if (rest === 'tasks' && method === 'GET') {
       return json({ tasks: [...(this.tasks.get(team.id) ?? [])].sort((a, c) => c.id - a.id) });
     }
@@ -1227,6 +1251,9 @@ export class MockTeams {
     };
     this.teams.set(team.id, team);
     this.tasks.set(team.id, []);
+    if (runsGateUnasked(template)) {
+      this.gateSha.set(team.id, fakeSha256(template.integration?.gate?.trim() ?? ''));
+    }
     this.running.set(team.id, {
       ...structuredClone(template),
       roles: roles.map((r) => {
@@ -1518,11 +1545,21 @@ export class MockTeams {
     const next = applyMergePatch(t, patch) as TeamTemplate;
     const before = runsGateUnasked(t) ? (t.integration?.gate ?? '').trim() : null;
     const after = runsGateUnasked(next) ? (next.integration?.gate ?? '').trim() : null;
-    if (after !== null && after !== before) {
+    // A gate Mother Claude is to run anew, or one whose confirmation is
+    // gone (settings that change nothing else confirm it as it is).
+    const confirmed = after !== null && this.gateSha.get(team.id) === fakeSha256(after);
+    if (after !== null && (after !== before || !confirmed)) {
       const unconfirmed = this.confirmGate(next, b, "Having Mother Claude run a team's gate");
       if (unconfirmed) return unconfirmed;
     }
-    return this.edited(team, next, null, {});
+    const was = this.gateSha.get(team.id);
+    if (after !== null) this.gateSha.set(team.id, fakeSha256(after));
+    const res = this.edited(team, next, null, {});
+    if (!res.ok) {
+      if (was === undefined) this.gateSha.delete(team.id);
+      else this.gateSha.set(team.id, was);
+    }
+    return res;
   }
 
   private roleAction(
@@ -1636,8 +1673,24 @@ export class MockTeams {
     f(t);
     this.recount(t);
     this.teams.set(t.id, t);
+    this.stale.delete(t.id);
     this.host.broadcast({ t: 'teams', team: t });
     return t;
+  }
+
+  /** A frame of a team's board or thread: a change to its board sends the
+   * team's view again too, once for the changes made meanwhile (the
+   * server's `Teams::view_changed`). */
+  private publish(frame: TeamsFrame): void {
+    this.host.broadcast(frame);
+    const id = frame.teamId;
+    if (!id || !(frame.task || frame.goal) || this.stale.has(id)) return;
+    this.stale.add(id);
+    queueMicrotask(() => {
+      if (!this.stale.delete(id)) return;
+      const team = this.teams.get(id);
+      if (team) this.update(team, () => undefined);
+    });
   }
 
   private recount(t: TeamView): void {
@@ -1656,6 +1709,175 @@ export class MockTeams {
           x.claimedBy === r.sessionId,
       )?.id;
     }
+    const open = (this.requests.get(t.id) ?? []).filter((q) => !q.decided);
+    t.roleRequests = open.length ? structuredClone(open) : undefined;
+    const needs = this.needsOf(t);
+    t.needs = needs.length ? needs : undefined;
+  }
+
+  /** What a team waits for from the user, as the server's `needs::of` says
+   * it (the budgets left out: the mock spends nothing). */
+  private needsOf(t: TeamView): TeamNeed[] {
+    if (t.stopped) return [];
+    const now = Date.now();
+    const out: TeamNeed[] = [];
+    for (const g of this.goals.get(t.id) ?? []) {
+      if (goalEnded(g)) continue;
+      if (g.status === 'planning' && g.askedAt) {
+        out.push({
+          kind: 'plan',
+          since: g.askedAt,
+          title: g.title,
+          detail: `The lead asks you to approve the plan of goal ${g.id}.`,
+          goal: g.id,
+        });
+      }
+      if (g.review?.state === 'open' && g.review.at.reviewer === 'user') {
+        out.push({
+          kind: 'finalReview',
+          since: g.review.openedAt,
+          title: g.title,
+          detail: `Goal ${g.id}'s whole change waits for your final verdict.`,
+          goal: g.id,
+        });
+      }
+    }
+    const tasks = (this.tasks.get(t.id) ?? []).filter((k) => !taskEnded(k));
+    for (const k of tasks) {
+      const at = k.status === 'review' ? k.review : undefined;
+      if (at?.reviewer === 'user' && !gatePending(k.gate)) {
+        out.push({
+          kind: 'review',
+          since: k.updatedAt,
+          title: k.title,
+          detail: `Task ${k.id}'s work waits for your verdict at the ${at.stage} stage (round ${at.round}).`,
+          task: k.id,
+          role: k.role,
+        });
+      }
+      if (k.wait?.kind === 'need' && k.wait.askUser) {
+        const what =
+          k.wait.need === 'access'
+            ? 'access'
+            : k.wait.need === 'context'
+              ? 'context'
+              : 'a decision';
+        const q = k.blocked ? `: «${k.blocked}»` : '';
+        out.push({
+          kind: 'question',
+          since: k.updatedAt,
+          title: k.title,
+          detail: `Task ${k.id} needs ${what} from you${q}.`,
+          task: k.id,
+          role: k.role,
+        });
+      }
+    }
+    for (const q of this.requests.get(t.id) ?? []) {
+      if (q.decided) continue;
+      out.push({
+        kind: 'roleRequest',
+        since: q.createdAt,
+        title: q.role.title,
+        detail: `The lead asks for a ${q.role.title} role (${q.role.id}): grant or decline it.`,
+        role: q.role.id,
+        request: q.id,
+      });
+    }
+    for (const r of t.roles) {
+      if (r.state === 'waiting' && r.waitingSince && now - r.waitingSince >= 10 * M) {
+        const minutes = Math.floor((now - r.waitingSince) / M);
+        out.push({
+          kind: 'roleWaits',
+          since: r.waitingSince,
+          title: r.title,
+          detail: `The ${r.title} role has waited to start for ${minutes} min: ${(r.waitReasons ?? []).join('; ')}.`,
+          role: r.id,
+        });
+      } else if ((r.state === 'stopped' || r.state === 'notStarted') && r.lastError) {
+        out.push({
+          kind: 'roleFailed',
+          title: r.title,
+          detail: `The ${r.title} role could not start: ${r.lastError}`,
+          role: r.id,
+        });
+      }
+    }
+    const template = this.templateOf(t);
+    const cmd = template.integration?.gate?.trim() ?? '';
+    if (runsGateUnasked(template) && cmd && this.gateSha.get(t.id) !== fakeSha256(cmd)) {
+      out.push({
+        kind: 'gate',
+        title: cmd,
+        detail:
+          'Mother Claude runs this command on each finished task, and it is not the one confirmed for the team: confirm it, or give the gate back to the lead.',
+      });
+    }
+    const notRun = tasks
+      .filter((k) => k.gate?.state === 'error')
+      .sort((a, b) => (b.gate?.endedAt ?? 0) - (a.gate?.endedAt ?? 0))[0];
+    if (notRun) {
+      const why = notRun.gate?.note ? `: ${notRun.gate.note}` : '';
+      out.push({
+        kind: 'gate',
+        since: notRun.gate?.endedAt,
+        title: notRun.title,
+        detail: `The gate could not run on task ${notRun.id}${why}.`,
+        task: notRun.id,
+        role: notRun.role,
+      });
+    }
+    return needsInOrder(out);
+  }
+
+  /** `POST /teams/{id}/role-requests/{request} {allow, reason?}`: granted,
+   * the role joins the team as any role added to it would. */
+  private answerRequest(team: TeamView, rid: string, b: Body): Response {
+    const list = this.requests.get(team.id) ?? [];
+    const q = list.find((x) => String(x.id) === rid);
+    if (!q) return fail(404, 'request_not_found', 'No such role request.');
+    if (typeof b['allow'] !== 'boolean') {
+      return fail(
+        422,
+        'invalid_decision',
+        'Say whether the role joins the team (allow: true or false).',
+      );
+    }
+    const reason = typeof b['reason'] === 'string' ? b['reason'].trim() : '';
+    if (reason.length > 2000) {
+      return fail(422, 'invalid_decision', 'A reason is at most 2000 characters.');
+    }
+    if (q.decided) {
+      return fail(
+        409,
+        'request_decided',
+        `The ${q.role.title} role was ${q.decided.allow ? 'granted' : 'declined'} already.`,
+      );
+    }
+    const decided = {
+      allow: b['allow'],
+      by: this.host.desktop ? 'desktop' : 'Phone',
+      at: Date.now(),
+      ...(reason ? { reason } : {}),
+    };
+    const settle = () =>
+      this.requests.set(
+        team.id,
+        list.map((x) => (x.id === q.id ? { ...x, decided } : x)),
+      );
+    if (!b['allow']) {
+      settle();
+      return json(this.update(team, () => undefined));
+    }
+    const t = this.templateOf(team);
+    if (t.roles.some((r) => r.id === q.role.id)) {
+      return fail(409, 'role_exists', `The team has a role called "${q.role.id}" already.`);
+    }
+    settle();
+    const res = this.edited(team, { ...t, roles: [...t.roles, structuredClone(q.role)] }, null, {});
+    // Refused: the request stays open.
+    if (!res.ok) this.requests.set(team.id, list);
+    return res;
   }
 
   // ───────────────────────────────────────────────────────────── the board
@@ -1710,7 +1932,7 @@ export class MockTeams {
     };
     this.setWait(team, task, now);
     this.tasks.set(team.id, [task, ...(this.tasks.get(team.id) ?? [])]);
-    this.host.broadcast({ t: 'teams', teamId: team.id, task });
+    this.publish({ t: 'teams', teamId: team.id, task });
     this.update(team, () => undefined);
     return json(task, 201);
   }
@@ -1830,7 +2052,7 @@ export class MockTeams {
       team.id,
       (this.tasks.get(team.id) ?? []).map((t) => (t.id === next.id ? next : t)),
     );
-    this.host.broadcast({ t: 'teams', teamId: team.id, task: next });
+    this.publish({ t: 'teams', teamId: team.id, task: next });
     // A task done, ended or opened again may let others start, or stop them.
     this.settle(team, now);
     this.update(team, () => undefined);
@@ -2088,7 +2310,7 @@ export class MockTeams {
         if (t.review) t.review = { ...t.review, child: undefined };
       }
     });
-    if (opened) this.host.broadcast({ t: 'teams', teamId: team.id, task: opened });
+    if (opened) this.publish({ t: 'teams', teamId: team.id, task: opened });
     if (draft.ruling) this.rule(team, draft.ruling, now, () => undefined, wid, work.goalId);
     this.settle(team, now);
     this.update(team, () => undefined);
@@ -2386,7 +2608,7 @@ export class MockTeams {
       team.id,
       tasks.map((t, j) => (j === i ? next : t)),
     );
-    this.host.broadcast({ t: 'teams', teamId: team.id, task: next });
+    this.publish({ t: 'teams', teamId: team.id, task: next });
     return next;
   }
 
@@ -2469,7 +2691,7 @@ export class MockTeams {
     const changed = tasks.filter((t) => this.setWait(team, t, now));
     if (!changed.length) return;
     this.tasks.set(team.id, tasks);
-    for (const task of changed) this.host.broadcast({ t: 'teams', teamId: team.id, task });
+    for (const task of changed) this.publish({ t: 'teams', teamId: team.id, task });
   }
 
   /** Record a ruling on the board; `log` writes it into the history. */
@@ -2533,7 +2755,7 @@ export class MockTeams {
     );
     if (typeof b['planRef'] === 'string' && b['planRef'].trim()) goal.planRef = b['planRef'].trim();
     this.goals.set(team.id, [...goals, goal]);
-    this.host.broadcast({ t: 'teams', teamId: team.id, goal });
+    this.publish({ t: 'teams', teamId: team.id, goal });
     return json(goal, 201);
   }
 
@@ -2542,7 +2764,7 @@ export class MockTeams {
       team.id,
       (this.goals.get(team.id) ?? []).map((g) => (g.id === goal.id ? goal : g)),
     );
-    this.host.broadcast({ t: 'teams', teamId: team.id, goal });
+    this.publish({ t: 'teams', teamId: team.id, goal });
   }
 
   private patchGoal(team: TeamView, goal: TeamGoal, b: Body): Response {
@@ -2631,7 +2853,7 @@ export class MockTeams {
             },
           ];
           Object.assign(c, { status: 'cancelled', endedAt: now, claimedBy: undefined });
-          this.host.broadcast({ t: 'teams', teamId: team.id, task: c });
+          this.publish({ t: 'teams', teamId: team.id, task: c });
           return c;
         });
         this.tasks.set(team.id, cancelled);
@@ -2750,7 +2972,7 @@ export class MockTeams {
       ...(this.host.desktop ? {} : { restricted: true }),
     };
     this.threads.set(team.id, [...thread, message].slice(-THREAD_KEPT));
-    this.host.broadcast({ t: 'teams', teamId: team.id, message });
+    this.publish({ t: 'teams', teamId: team.id, message });
     const sent: MessageSent = {
       message,
       delivered,
@@ -3187,6 +3409,29 @@ export class MockTeams {
       integration: team.integration,
       approvals: team.approvals,
     });
+    this.gateSha.set(team.id, fakeSha256(team.integration.gate?.trim() ?? ''));
+    // The lead asks for a role nobody on the team plays.
+    this.requests.set(team.id, [
+      {
+        id: 1,
+        byRole: 'lead',
+        role: role({
+          id: 'docs',
+          title: 'Docs writer',
+          description: 'Keeps the user guide in step with what the team builds.',
+          charter:
+            'For each finished feature, write or update its page under docs/guide/: what it does and how to use it, a screenshot when it has a screen. Ask the lead when a behaviour is unclear; never change code.',
+          paths: ['docs/guide/**'],
+          permissionMode: 'acceptEdits',
+          model: 'sonnet',
+          effort: 'medium',
+          worktree: true,
+          classes: ['summarize'],
+        }),
+        why: 'Sign-in and the password reset change what people see, and nobody on the team keeps the guide current; the lead should not write it between plans.',
+        createdAt: now - 3 * M,
+      },
+    ]);
     this.tasks.set(team.id, tasks);
     this.nextTask.set(team.id, 13);
     this.recount(team);

@@ -6,6 +6,7 @@ import { ApiService, describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { RealtimeService } from '../../core/realtime.service';
+import { TeamNeedsService } from '../../core/team-needs.service';
 import {
   ROLE_STATE_LABELS,
   ROLE_STATE_TONE,
@@ -17,16 +18,25 @@ import {
 } from '../../core/teams';
 import { EmptyStateComponent } from '../../shared/empty-state.component';
 import { IconComponent } from '../../shared/icon.component';
+import { TeamNeedsComponent } from './team-needs.component';
 import { TeamsHeadComponent } from './teams-head.component';
 
-/** *Teams › Teams* (docs/TEAMS.md): your teams of Claude Code sessions,
- * each with its roles and its board, kept current by `teams` frames. The
- * templates they start from are the Templates tab, Claude Code's own agent
- * teams *Sessions › Agents › Teammates*. One code path for the desktop and
- * the phone. */
+/** *Teams › Teams* (docs/TEAMS.md): what your teams wait for from you
+ * (*Needs you*, first), then your teams of Claude Code sessions, each with
+ * its roles and its board, kept current by `teams` frames. The templates
+ * they start from are the Templates tab, Claude Code's own agent teams
+ * *Sessions › Agents › Teammates*. One code path for the desktop and the
+ * phone. */
 @Component({
   selector: 'mc-teams',
-  imports: [EmptyStateComponent, IconComponent, RouterLink, TeamsHeadComponent, TPipe],
+  imports: [
+    EmptyStateComponent,
+    IconComponent,
+    RouterLink,
+    TeamNeedsComponent,
+    TeamsHeadComponent,
+    TPipe,
+  ],
   template: `
     <div class="page narrow">
       <mc-teams-head #head (teamStarted)="started($event)" />
@@ -34,6 +44,8 @@ import { TeamsHeadComponent } from './teams-head.component';
       @if (error()) {
         <p class="notice error" role="alert">{{ error() }}</p>
       }
+
+      <mc-team-needs [needs]="needs.needs()" [showTeam]="true" [links]="true" />
 
       <h2>{{ 'Your teams' | t }}</h2>
       @if (teams().length) {
@@ -44,6 +56,11 @@ import { TeamsHeadComponent } from './teams-head.component';
                 <strong class="name">{{ t.label }}</strong>
                 @if (t.stopped) {
                   <span class="badge">{{ 'stopped' | t }}</span>
+                }
+                @if (needCount(t); as n) {
+                  <span class="badge warn" [title]="'What it waits for from you' | t">{{
+                    n === 1 ? ('1 needs you' | t) : ('{n} need you' | t: { n })
+                  }}</span>
                 }
                 <span class="spacer"></span>
                 <span class="muted small">{{ t.templateName }}</span>
@@ -117,6 +134,7 @@ import { TeamsHeadComponent } from './teams-head.component';
 export class TeamsComponent {
   private api = inject(ApiService);
   private realtime = inject(RealtimeService);
+  protected readonly needs = inject(TeamNeedsService);
 
   protected readonly teams = signal<TeamView[]>([]);
   protected readonly loading = signal(true);
@@ -125,6 +143,7 @@ export class TeamsComponent {
 
   constructor() {
     void this.load();
+    this.needs.start();
     this.realtime.teams$.pipe(takeUntilDestroyed(inject(DestroyRef))).subscribe((f) => {
       if (f.team) {
         const team = f.team;
@@ -150,6 +169,11 @@ export class TeamsComponent {
 
   protected computerOf(r: RoleView): string {
     return roleComputer(r);
+  }
+
+  /** How many things the team waits for from you (0 while it is stopped). */
+  protected needCount(t: TeamView): number {
+    return t.stopped ? 0 : (t.needs?.length ?? 0);
   }
 
   protected async load(): Promise<void> {

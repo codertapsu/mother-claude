@@ -124,6 +124,8 @@ import type {
   ObservedEvent,
   RoleChangeBody,
   RoleDef,
+  RoleRequest,
+  RoleRequestAnswer,
   RoleStartResult,
   StartTeamBody,
   TaskDraft,
@@ -131,6 +133,7 @@ import type {
   TeamMessage,
   TeamGoal,
   TeamMessageBody,
+  TeamNeedOf,
   TeamTask,
   TeamTemplate,
   TeamView,
@@ -1771,6 +1774,24 @@ export class ApiService {
   /** Agent-team events interactive sessions reported (observe only). */
   getTeamEvents(): Promise<{ events: ObservedEvent[] }> {
     return this.req<{ events: ObservedEvent[] }>('/teams/events');
+  }
+
+  /** What every running team waits for from you, oldest first
+   * (docs/TEAMS.md "What needs you"). */
+  getTeamNeeds(): Promise<{ needs: TeamNeedOf[] }> {
+    return this.req<{ needs: TeamNeedOf[] }>('/teams/needs');
+  }
+
+  /** The roles a team's lead asked for, newest first: the open ones and the
+   * last answers. */
+  getRoleRequests(id: string): Promise<{ requests: RoleRequest[] }> {
+    return this.req<{ requests: RoleRequest[] }>(`/teams/${enc(id)}/role-requests`);
+  }
+
+  /** Grant or decline a role the lead asked for: granted, it joins the
+   * team as any role added to it would. */
+  answerRoleRequest(id: string, request: number, answer: RoleRequestAnswer): Promise<TeamView> {
+    return this.post<TeamView>(`/teams/${enc(id)}/role-requests/${request}`, answer);
   }
 
   // ─── Machines: your other computers (docs/PLAN-MACHINES.md) ─────────────

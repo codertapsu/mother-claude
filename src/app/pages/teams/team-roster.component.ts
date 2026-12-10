@@ -315,6 +315,22 @@ export interface RoleTaken {
         padding: 0.25rem 0.5rem;
         min-height: 0;
       }
+      /* On a phone the roster is an indented list, below what needs you. */
+      @media (max-width: 767px) {
+        .roles {
+          display: flex;
+          flex-direction: column;
+          gap: 0.7rem;
+        }
+        .role {
+          border: none;
+          border-left: 2px solid var(--border-strong);
+          border-radius: 0;
+          background: none;
+          box-shadow: none;
+          padding: 0.1rem 0 0.1rem 0.75rem;
+        }
+      }
     `,
   ],
 })

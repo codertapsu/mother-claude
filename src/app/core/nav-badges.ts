@@ -6,13 +6,14 @@ import { MachinesService } from './machines.service';
 import { NavBadge } from './nav';
 import { RealtimeService } from './realtime.service';
 import { SyncService } from './sync.service';
+import { TeamNeedsService } from './team-needs.service';
 
 /**
  * What the map's badges show right now (core/nav.ts): the requests waiting
  * (and a dot when only something to fix waits), the agents running, your
- * computers' health, the projects kept in sync. The sidebar, the phone's
- * bar, More and a place's tabs all ask here, so a badge reads the same
- * everywhere.
+ * computers' health, the projects kept in sync, what your teams wait for
+ * from you. The sidebar, the phone's bar, More and a place's tabs all ask
+ * here, so a badge reads the same everywhere.
  */
 @Injectable({ providedIn: 'root' })
 export class NavBadges {
@@ -20,6 +21,7 @@ export class NavBadges {
   private readonly realtime = inject(RealtimeService);
   private readonly machines = inject(MachinesService);
   private readonly sync = inject(SyncService);
+  private readonly teamNeeds = inject(TeamNeedsService);
 
   /** Running agents across every session (the Agents badge). */
   readonly agentsRunning = computed(() =>
@@ -43,6 +45,8 @@ export class NavBadges {
         return this.agentsRunning();
       case 'sync':
         return this.synced();
+      case 'teams':
+        return this.teamNeeds.count();
       default:
         return 0;
     }
@@ -74,6 +78,11 @@ export class NavBadges {
       return n === 1
         ? tr('{label}, 1 project', { label })
         : tr('{label}, {n} projects', { label, n });
+    }
+    if (entry.badge === 'teams' && n) {
+      return n === 1
+        ? tr('{label}, 1 thing needs you', { label })
+        : tr('{label}, {n} things need you', { label, n });
     }
     if (this.dot(entry.badge)) return tr('{label}, needs attention', { label });
     return null;

@@ -16,6 +16,7 @@ import { RealtimeService } from './realtime.service';
 import { RemoteSessionsService } from './remote-sessions.service';
 import { storageGet, storageSet } from './platform';
 import { SyncService } from './sync.service';
+import { TeamNeedsService } from './team-needs.service';
 import { UpdaterService } from './updater.service';
 
 const ALERTS_KEY = 'mc_alerts';
@@ -53,6 +54,7 @@ export class AttentionService {
   private readonly permissions = inject(PermissionsService);
   private readonly updater = inject(UpdaterService);
   private readonly clock = inject(NowService);
+  private readonly teamNeeds = inject(TeamNeedsService);
 
   private readonly started = signal(false);
 
@@ -202,13 +204,14 @@ export class AttentionService {
 
   /**
    * Follow what waits (the shell, once this device is paired): Machines'
-   * summary, the devices waiting to pair (desktop), the accounts' sign-ins
-   * and the recent data jobs.
+   * summary, the devices waiting to pair (desktop), the accounts' sign-ins,
+   * the recent data jobs and what your teams wait for from you.
    */
   start(): void {
     if (untracked(this.started)) return;
     this.started.set(true);
     this.machines.start();
+    this.teamNeeds.start();
     void this.accounts.ensureLoaded();
     void this.jobs.loadRecent();
   }

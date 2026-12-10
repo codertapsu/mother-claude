@@ -63,12 +63,22 @@ export const GOAL_STATUS_LABELS: Readonly<Record<GoalStatus, string>> = {
 export type Approver = 'lead' | 'user';
 
 /** What in a team's work waits for an approval, and whose
- * (`Template.approvals`; the lead's when absent): a goal's plan, and the
- * last verdict of its final review. */
+ * (`Template.approvals`): a goal's plan and the last verdict of its final
+ * review (the lead's when absent), and a role the lead asks for (the
+ * user's when absent). */
 export interface Approvals {
   plan?: Approver;
   finish?: Approver;
+  roles?: Approver;
 }
+
+/** Who approves each step when a template does not say (the server's
+ * `Approvals::default`). */
+export const DEFAULT_APPROVERS: Readonly<Record<keyof Approvals, Approver>> = {
+  plan: 'lead',
+  finish: 'lead',
+  roles: 'user',
+};
 
 /** What a holder needs to go on (`board::NEEDS`). */
 export const TASK_NEEDS = ['context', 'decision', 'access'] as const;
@@ -808,6 +818,90 @@ export interface TeamView {
   brief?: string;
   /** The goal the brief became. */
   briefGoal?: number;
+  /** The roles its lead asked for that wait for the user, oldest first. */
+  roleRequests?: RoleRequest[];
+  /** What it waits for from the user, oldest first (docs/TEAMS.md "What
+   * needs you"); nothing while it is stopped. */
+  needs?: TeamNeed[];
+}
+
+/** A role the lead asked for (`team_propose_role`, docs/TEAMS.md "A role
+ * the lead asks for"): open until the user grants or declines it. */
+export interface RoleRequest {
+  id: number;
+  /** The role that asked: the lead's id. */
+  byRole: string;
+  /** The role as it would join the team. */
+  role: RoleDef;
+  /** Why the team needs it, in the lead's words. */
+  why: string;
+  createdAt: number;
+  decided?: RoleRequestDecided;
+}
+
+export interface RoleRequestDecided {
+  /** The role was added. */
+  allow: boolean;
+  /** `lead` (its team lets it), or who answered (`desktop`, a device). */
+  by: string;
+  at: number;
+  reason?: string;
+}
+
+/** `POST /api/teams/{id}/role-requests/{request}`. */
+export interface RoleRequestAnswer {
+  allow: boolean;
+  reason?: string;
+}
+
+/** The longest reason given with an answer (`requests::WHY_MAX`). */
+export const REQUEST_REASON_MAX = 2000;
+
+/** What a team waits for from the user (`needs::NeedKind`). */
+export type NeedKind =
+  | 'plan'
+  | 'review'
+  | 'finalReview'
+  | 'roleRequest'
+  | 'question'
+  | 'roleWaits'
+  | 'roleFailed'
+  | 'gate'
+  | 'budget';
+
+/** What each kind is called on the Teams pages and in the menu. */
+export const NEED_LABELS: Readonly<Record<NeedKind, string>> = {
+  plan: 'Plan to approve',
+  review: 'Review',
+  finalReview: 'Final review',
+  roleRequest: 'Role asked for',
+  question: 'Question',
+  roleWaits: 'Role waits',
+  roleFailed: 'Role could not start',
+  gate: 'Gate',
+  budget: 'Budget',
+};
+
+/** One thing a team waits for from the user (`needs::Need`). */
+export interface TeamNeed {
+  kind: NeedKind;
+  /** Since when, when that is known. */
+  since?: number;
+  /** The goal, task or role it is about, the gate's command, the budget. */
+  title: string;
+  /** What it is, in a sentence. */
+  detail: string;
+  goal?: number;
+  task?: number;
+  role?: string;
+  request?: number;
+}
+
+/** One of `GET /api/teams/needs`: a need and its team. */
+export interface TeamNeedOf extends TeamNeed {
+  team: string;
+  /** The team's label. */
+  label: string;
 }
 
 /** Per-role changes a team starts with. */
@@ -1461,6 +1555,54 @@ export function upsertTeam(teams: readonly TeamView[], team: TeamView): TeamView
   const next = teams.filter((t) => t.id !== team.id);
   next.push(team);
   return next.sort((a, b) => b.createdAt - a.createdAt);
+}
+
+/** Needs oldest first, the ones whose start is not known after them (the
+ * server's order). */
+export function needsInOrder<T extends TeamNeed>(needs: readonly T[]): T[] {
+  return [...needs].sort(
+    (a, b) => (a.since ?? Number.MAX_SAFE_INTEGER) - (b.since ?? Number.MAX_SAFE_INTEGER),
+  );
+}
+
+/** What a team's view says it needs, each with its team (a stopped team
+ * needs nothing). */
+export function needsOfTeam(team: TeamView): TeamNeedOf[] {
+  if (team.stopped) return [];
+  return needsInOrder((team.needs ?? []).map((n) => ({ ...n, team: team.id, label: team.label })));
+}
+
+/** Every team's needs with `team`'s replaced by what its view says now. */
+export function withTeamNeeds(all: readonly TeamNeedOf[], team: TeamView): TeamNeedOf[] {
+  return needsInOrder([...all.filter((n) => n.team !== team.id), ...needsOfTeam(team)]);
+}
+
+/** A need's identity in a list: what it is about. */
+export function needKey(n: TeamNeed & { team?: string }): string {
+  const about = [n.goal, n.task, n.role, n.request].map((x) => x ?? '').join(':');
+  return `${n.team ?? ''}:${n.kind}:${about}:${n.title}`;
+}
+
+/** A need is answered on Capacity (a budget, a role that waits for room)
+ * rather than on its team's page. */
+export function needOnCapacity(n: TeamNeed): boolean {
+  return n.kind === 'budget' || n.kind === 'roleWaits';
+}
+
+/** Where a need is answered: Capacity, or its team's page opened on what it
+ * is about (`?goal=`, `?task=`, `?request=`; the page lists the rest
+ * first). */
+export function needLink(n: TeamNeedOf): { path: string[]; query: Record<string, number> } {
+  if (needOnCapacity(n)) return { path: ['/teams', 'capacity'], query: {} };
+  const query: Record<string, number> = {};
+  if (n.kind === 'plan' || n.kind === 'finalReview') {
+    if (n.goal !== undefined) query['goal'] = n.goal;
+  } else if (n.kind === 'roleRequest') {
+    if (n.request !== undefined) query['request'] = n.request;
+  } else if (n.task !== undefined) {
+    query['task'] = n.task;
+  }
+  return { path: ['/teams', n.team], query };
 }
 
 /** The roles of a template after a start's overrides. */

@@ -734,6 +734,15 @@ describe('TemplateSheetComponent', () => {
     expect(text(finisher.closest('label'))).toContain('then you do');
     await choose('finish-approver', 'lead');
     expect(ed().template().approvals).toBeUndefined();
+
+    // Who grants a role the lead asks for: you, unless the template lets
+    // the lead add it itself.
+    const granter = el().querySelector('select[name="roles-approver"]') as HTMLSelectElement;
+    expect(granter.value).toBe('user');
+    await choose('roles-approver', 'lead');
+    expect(ed().template().approvals).toEqual({ roles: 'lead' });
+    await choose('roles-approver', 'user');
+    expect(ed().template().approvals).toBeUndefined();
   });
 
   it('starts a new template from a skeleton whose id follows its name', async () => {

@@ -1,6 +1,15 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  Injector,
+  afterNextRender,
+  computed,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, ParamMap, Router, RouterLink } from '@angular/router';
 
 import { ApiService, describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
@@ -11,9 +20,11 @@ import {
   RoleView,
   TeamGoal,
   TeamMessage,
+  TeamNeedOf,
   TeamTask,
   TeamView,
   goalsInOrder,
+  needsOfTeam,
   upsertGoal,
   upsertMessage,
   upsertTask,
@@ -21,17 +32,37 @@ import {
 import { IconComponent } from '../../shared/icon.component';
 import { PageHeadComponent, PageState } from '../../shared/page-head.component';
 import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component';
+import { RoleRequestSheetComponent } from './role-request-sheet.component';
 import { TeamBoardComponent } from './team-board.component';
+import { TeamNeedsComponent } from './team-needs.component';
 import { RoleTaken, TeamRosterComponent } from './team-roster.component';
 import { TeamThreadComponent } from './team-thread.component';
 import { TemplateSheetComponent } from './template-sheet.component';
 
-/** One team: its head (stop, resume, remove), its brief, its roster
- * (`TeamRosterComponent`), its thread (`TeamThreadComponent`) and its board
- * (`TeamBoardComponent`). It loads the team, its tasks, its goals and its
- * thread, keeps them current from the live frames, and does what the roster
- * asks. A phone follows it, writes to the roles, adds goals and tasks,
- * approves a plan, answers a question, reprioritises and cancels. */
+/** What the address asks the page to open once the team is shown (a link
+ * from *Needs you*): a goal's sheet, a task's, or a role request's. */
+interface Wanted {
+  goal?: number;
+  task?: number;
+  request?: number;
+}
+
+function wantedOf(q: ParamMap): Wanted | null {
+  const n = (k: string) => {
+    const v = Number(q.get(k));
+    return Number.isInteger(v) && v > 0 ? v : undefined;
+  };
+  const w: Wanted = { goal: n('goal'), task: n('task'), request: n('request') };
+  return (w.goal ?? w.task ?? w.request) ? w : null;
+}
+
+/** One team: its head (stop, resume, remove), its brief, what it needs from
+ * you (`TeamNeedsComponent`, first), its roster (`TeamRosterComponent`), its
+ * thread (`TeamThreadComponent`) and its board (`TeamBoardComponent`). It
+ * loads the team, its tasks, its goals and its thread, keeps them current
+ * from the live frames, and does what the roster and the needs ask. A
+ * phone follows it, writes to the roles, adds goals and tasks, approves a
+ * plan, answers a question or a role request, reprioritises and cancels. */
 @Component({
   selector: 'mc-team',
   imports: [
@@ -39,7 +70,9 @@ import { TemplateSheetComponent } from './template-sheet.component';
     GateConfirmComponent,
     IconComponent,
     PageHeadComponent,
+    RoleRequestSheetComponent,
     TPipe,
+    TeamNeedsComponent,
     TeamRosterComponent,
     TeamThreadComponent,
     TeamBoardComponent,
@@ -96,10 +129,26 @@ import { TemplateSheetComponent } from './template-sheet.component';
             (cancelled)="command.set(null)"
           />
         }
+        @if (gateCommand(); as c) {
+          <mc-gate-confirm
+            class="confirm"
+            [command]="c"
+            [label]="'Confirm the command' | t"
+            [busy]="busy()"
+            (confirmed)="confirmGate($event)"
+            (cancelled)="gateCommand.set(null)"
+          />
+        }
         @if (error()) {
           <p class="notice error" role="alert">{{ error() }}</p>
         }
 
+        <mc-team-needs
+          [needs]="needs()"
+          [busy]="busy()"
+          (act)="answer($event)"
+          (gateToLead)="gateToLead()"
+        />
         <mc-team-roster
           [team]="t"
           [busy]="busy()"
@@ -134,6 +183,13 @@ import { TemplateSheetComponent } from './template-sheet.component';
           (teamChanged)="team.set($event)"
           (closed)="changing.set(null)"
         />
+        <mc-role-request-sheet
+          [team]="t"
+          [request]="request()"
+          [open]="requestId() !== null"
+          (answered)="requestAnswered($event)"
+          (closed)="requestId.set(null)"
+        />
       } @else if (loading()) {
         <p class="muted">{{ 'Loading…' | t }}</p>
       } @else {
@@ -163,8 +219,11 @@ export class TeamComponent {
   private api = inject(ApiService);
   private realtime = inject(RealtimeService);
   private router = inject(Router);
+  private injector = inject(Injector);
+  private readonly route = inject(ActivatedRoute);
+  private readonly board = viewChild(TeamBoardComponent);
 
-  private readonly id = inject(ActivatedRoute).snapshot.paramMap.get('id') ?? '';
+  private readonly id = this.route.snapshot.paramMap.get('id') ?? '';
   protected readonly team = signal<TeamView | null>(null);
   protected readonly tasks = signal<TeamTask[]>([]);
   /** The board's goals, in its order. */
@@ -185,6 +244,22 @@ export class TeamComponent {
   /** The team's roles and settings are being changed, a role shown first
    * (docs/TEAMS.md "Changing a running team"). */
   protected readonly changing = signal<{ role: string | null } | null>(null);
+  /** What it waits for from you (docs/TEAMS.md "What needs you"). */
+  protected readonly needs = computed(() => {
+    const t = this.team();
+    return t ? needsOfTeam(t) : [];
+  });
+  /** The role request whose sheet is open (null: none). */
+  protected readonly requestId = signal<number | null>(null);
+  /** That request while it is open: null once answered, here or elsewhere. */
+  protected readonly request = computed(
+    () => this.team()?.roleRequests?.find((r) => r.id === this.requestId()) ?? null,
+  );
+  /** The gate's command to confirm as it is (`409 confirm_command` from
+   * settings that change nothing else). */
+  protected readonly gateCommand = signal<CommandToConfirm | null>(null);
+  /** What the address asked to open, until the team is shown. */
+  private wanted: Wanted | null = null;
 
   constructor() {
     void this.load();
@@ -200,6 +275,27 @@ export class TeamComponent {
       if (f.removed === this.id) void this.router.navigate(['/teams']);
     });
     this.realtime.refetch$.pipe(takeUntilDestroyed(destroy)).subscribe(() => void this.load());
+    this.route.queryParamMap.pipe(takeUntilDestroyed(destroy)).subscribe((q) => {
+      this.wanted = wantedOf(q);
+      this.openWanted();
+    });
+  }
+
+  /** Open what the address asked for, once the team (and its board) shows. */
+  private openWanted(): void {
+    if (!this.wanted || !this.team()) return;
+    afterNextRender(
+      () => {
+        const w = this.wanted;
+        const board = this.board();
+        if (!w || !board) return;
+        this.wanted = null;
+        if (w.request !== undefined) this.requestId.set(w.request);
+        else if (w.goal !== undefined) board.showGoal(w.goal);
+        else if (w.task !== undefined) board.open(w.task);
+      },
+      { injector: this.injector },
+    );
   }
 
   protected async load(): Promise<void> {
@@ -222,6 +318,7 @@ export class TeamComponent {
       this.messages.set(thread.messages);
       this.threadError.set(thread.error);
       this.error.set('');
+      this.openWanted();
     } catch (e) {
       this.error.set(describeError(e).text);
     } finally {
@@ -320,5 +417,70 @@ export class TeamComponent {
   /** A goal a sheet created or changed, or a frame brought. */
   protected goalChanged(goal: TeamGoal): void {
     this.goals.update((list) => upsertGoal(list, goal));
+  }
+
+  /** Answer what needs you: its sheet, or what answers it here. */
+  protected answer(n: TeamNeedOf): void {
+    const board = this.board();
+    switch (n.kind) {
+      case 'plan':
+      case 'finalReview':
+        if (n.goal !== undefined) board?.showGoal(n.goal);
+        return;
+      case 'roleRequest':
+        if (n.request !== undefined) this.requestId.set(n.request);
+        return;
+      case 'roleFailed': {
+        const role = this.team()?.roles.find((r) => r.id === n.role);
+        if (role) this.startRole(role);
+        return;
+      }
+      case 'gate':
+        if (n.task !== undefined) board?.open(n.task);
+        else void this.askGate();
+        return;
+      default:
+        if (n.task !== undefined) board?.open(n.task);
+    }
+  }
+
+  /** Settings that change nothing else confirm the gate's command as it is:
+   * the server asks for it first (`409 confirm_command`). */
+  private async askGate(): Promise<void> {
+    await this.act(async () => {
+      try {
+        return await this.api.changeTeamSettings(this.id, {});
+      } catch (e) {
+        const ask = commandToConfirm(e);
+        if (!ask) throw e;
+        this.gateCommand.set(ask);
+        return undefined;
+      }
+    });
+  }
+
+  protected confirmGate(sha256: string): void {
+    void this.act(async () => {
+      const view = await this.api.changeTeamSettings(this.id, {}, sha256);
+      this.gateCommand.set(null);
+      return view;
+    });
+  }
+
+  /** The lead runs the gate again, as before Mother Claude did. */
+  protected gateToLead(): void {
+    void this.act(async () => {
+      const view = await this.api.changeTeamSettings(this.id, {
+        integration: { gateRunner: null, gateMinutes: null },
+      });
+      this.gateCommand.set(null);
+      return view;
+    });
+  }
+
+  /** A role request answered: the team as it is now. */
+  protected requestAnswered(view: TeamView): void {
+    this.team.set(view);
+    this.requestId.set(null);
   }
 }

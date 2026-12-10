@@ -1760,7 +1760,8 @@ most).
   role once it is in the team (*Changing a running team*).
 * **Who grants it** is the team's own setting, never an approval card:
   you (`approvals.roles: "user"`, the default, as in every built-in), or
-  the lead itself (`"lead"`), whose role then joins at once. A request is
+  the lead itself (`"lead"`), whose role then joins at once (the template
+  editor's *Who grants a role the lead asks for*). A request is
   a state on the team (`Team.role_requests`: the ones that wait, and the
   20 newest answers), so it survives a restart and waits on the phone as
   on the desktop.
@@ -1776,7 +1777,8 @@ most).
   (`roleRequests`: the ones that wait, with the role and why). You answer
   with `POST /api/teams/{id}/role-requests/{n} {allow, reason?}`
   (`ManageData`; `GET /api/teams/{id}/role-requests` lists them all,
-  newest first). Granting adds the role as `POST …/roles`
+  newest first), or from its sheet under *Needs you* (*What needs you*).
+  Granting adds the role as `POST …/roles`
   does, with its checks; it never needs the dangerous right, as nothing
   the lead may ask for does. An answer is final (`409 request_decided`).
 * **The lead hears your answer** at once, or at its next start, in a
@@ -1826,6 +1828,34 @@ review*, *The lead asks for a role*, *A task needs your answer*, *A role
 waits to start* (after the 10 minutes), *A role could not start* (once
 for each new error, not at each try), *The gate could not run*, and the
 budget alerts.
+
+**On the screens** (`pages/teams/team-needs`) *Needs you* comes first: on
+the Teams page every running team's, each with its team, before the teams
+themselves (each team's card counts its own: *2 need you*); on a team's
+page its own, above the roles. The menu's Teams item and the phone's Teams
+tab carry the count of them all. Each line has its kind, how long it has
+waited, what it is about, a sentence and one button. On the team page it
+answers in place: *Read the plan* and *Review the change* open the goal's
+sheet, *Review it* and *Answer it* the task's, *Grant or decline* the role
+request's sheet (below), *Start it again* starts a role that could not
+start, and the gate's command is confirmed as at a start (*Confirm the
+command*: the command shown, then confirmed with its SHA-256) or the gate
+given back to the lead (*Give the gate to the lead*); a gate's run that
+could not start opens its task. On the Teams page each line is a link to
+the team's page at that sheet — a team's address takes `?goal=<n>`,
+`?task=<n>` and `?request=<n>` and opens it once the page has loaded — or
+to the team's page itself (*Open the team*: a role that could not start,
+the gate's command). A role that waits and a budget go to *Capacity*
+(`#/teams/capacity`) from both. On a phone the roles below are an
+indented list.
+
+**A role request's sheet** shows the role as the lead asked for it — its
+title, id and kind, why the team needs it, what it is for, the folder it
+works in and whether in a worktree of its own, what it may change (or that
+it changes no file), the folders it also uses, the model and permission
+mode it runs with, the classes of task it usually takes, and its
+instructions, folded — then *What you tell the lead (optional)*, *Decline*
+and *Add the role*. A request answered meanwhile says so.
 
 ## Hooks
 

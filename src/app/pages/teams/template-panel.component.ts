@@ -3,7 +3,9 @@ import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@a
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
+  Approvals,
   Approver,
+  DEFAULT_APPROVERS,
   DEFAULT_GATE_MINUTES,
   FOLDER_DESCRIPTION_MAX,
   FOLDER_ID_MAX,
@@ -418,6 +420,25 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             >{{ finalHint() }} {{ 'Whoever starts a team may choose otherwise.' | t }}</span
           >
         </label>
+        <label class="field">
+          <span class="lbl">{{ 'Who grants a role the lead asks for' | t }}</span>
+          <select
+            name="roles-approver"
+            [disabled]="!ed.editable()"
+            (change)="setApproval('roles', value($event))"
+          >
+            <option value="user" [selected]="granter() !== 'lead'">
+              {{ 'You (the team asks you)' | t }}
+            </option>
+            <option value="lead" [selected]="granter() === 'lead'">
+              {{ 'The lead (it adds the role itself)' | t }}
+            </option>
+          </select>
+          <span class="field-hint">{{
+            'A role without permission prompts, on another computer, under another account or with a budget is never asked for: those stay yours to set.'
+              | t
+          }}</span>
+        </label>
         <section class="folders">
           <div class="head">
             <h4 class="lbl">{{ 'Folders' | t }}</h4>
@@ -641,6 +662,12 @@ export class TemplatePanelComponent {
     return a && typeof a === 'object' && a.finish === 'user' ? 'user' : 'lead';
   });
   protected readonly finalHint = computed(() => finalReviewWords(this.t(), this.finisher()));
+  /** Who grants a role the lead asks for (the user's when the template
+   * says nothing). */
+  protected readonly granter = computed<Approver>(() => {
+    const a = this.t().approvals;
+    return a && typeof a === 'object' && a.roles === 'lead' ? 'lead' : 'user';
+  });
   /** Mother Claude runs the gate. */
   protected readonly gateAuto = computed(() => this.integ().gateRunner === 'auto');
   protected readonly gateMinutes = computed(() => {
@@ -779,14 +806,15 @@ export class TemplatePanelComponent {
     this.ed.apply(updateIntegration(this.t(), p));
   }
 
-  /** Who approves a goal's plan (`plan`), or gives its final verdict
-   * (`finish`): `user`, or the lead's (the default, left out unless the
-   * template keeps other approvals). */
-  protected setApproval(key: 'plan' | 'finish', v: string): void {
+  /** Who approves a goal's plan (`plan`), gives its final verdict
+   * (`finish`) or grants a role the lead asks for (`roles`): what a
+   * template that says nothing means is left out (`DEFAULT_APPROVERS`),
+   * and so is `approvals` once it keeps nothing else. */
+  protected setApproval(key: keyof Approvals, v: string): void {
     const a = this.t().approvals;
     const rest: Record<string, unknown> = a && typeof a === 'object' ? { ...a } : {};
     delete rest[key];
-    const approvals = v === 'user' ? { ...rest, [key]: 'user' } : rest;
+    const approvals = v !== DEFAULT_APPROVERS[key] ? { ...rest, [key]: v } : rest;
     this.ed.apply(
       updateTemplate(this.t(), {
         approvals: Object.keys(approvals).length ? approvals : undefined,

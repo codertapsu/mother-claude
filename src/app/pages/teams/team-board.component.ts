@@ -534,8 +534,9 @@ export class TeamBoardComponent {
     this.selectedId.set(id);
   }
 
-  /** A task's goal was clicked. */
-  protected showGoal(id: number): void {
+  /** A task's goal was clicked, or what needs you is its plan or its
+   * final review. */
+  showGoal(id: number): void {
     this.selectedId.set(null);
     this.goalId.set(id);
   }

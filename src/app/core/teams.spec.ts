@@ -3,6 +3,7 @@ import {
   RoleView,
   TakeCandidates,
   TeamGoal,
+  TeamNeedOf,
   TeamTask,
   TeamView,
   applyOverrides,
@@ -14,7 +15,10 @@ import {
   lines,
   machineWords,
   mergePatchOf,
+  needKey,
+  needLink,
   needsDangerous,
+  needsInOrder,
   openCount,
   parseTemplate,
   roleComputer,
@@ -32,6 +36,7 @@ import {
   upsertTeam,
   waitLine,
   waitsForBoard,
+  withTeamNeeds,
 } from './teams';
 
 const task = (id: number, status: TeamTask['status'], priority = 2): TeamTask => ({
@@ -109,6 +114,41 @@ const ids = (c: TakeCandidates) => ({
 });
 
 describe('teams helpers', () => {
+  it("keeps every team's needs oldest first, and says where each is answered", () => {
+    const of = (over: Partial<TeamNeedOf>): TeamNeedOf => ({
+      team: 'tm_a',
+      label: 'shop',
+      kind: 'plan',
+      title: 'x',
+      detail: 'y',
+      ...over,
+    });
+    const a = of({ kind: 'roleFailed', role: 'scout' });
+    const b = of({ since: 5, goal: 1 });
+    const c = of({ team: 'tm_b', label: 'blog', kind: 'question', since: 3, task: 4 });
+    expect(needsInOrder([a, b, c])).toEqual([c, b, a]);
+    // A team's view replaces its own needs; a stopped team has none.
+    const view = (over: Partial<TeamView>): TeamView =>
+      ({ id: 'tm_a', label: 'shop', stopped: false, ...over }) as TeamView;
+    const fresh = { kind: 'review', since: 9, title: 'Login', detail: 'z', task: 7 } as const;
+    expect(withTeamNeeds([a, b, c], view({ needs: [fresh] }))).toEqual([
+      c,
+      { ...fresh, team: 'tm_a', label: 'shop' },
+    ]);
+    expect(withTeamNeeds([a, b, c], view({ stopped: true, needs: [fresh] }))).toEqual([c]);
+    expect(needKey(b)).not.toBe(needKey(of({ since: 5, goal: 2 })));
+    // Where each is answered.
+    expect(needLink(b)).toEqual({ path: ['/teams', 'tm_a'], query: { goal: 1 } });
+    expect(needLink(c)).toEqual({ path: ['/teams', 'tm_b'], query: { task: 4 } });
+    expect(needLink(of({ kind: 'roleRequest', request: 2 }))).toEqual({
+      path: ['/teams', 'tm_a'],
+      query: { request: 2 },
+    });
+    expect(needLink(a)).toEqual({ path: ['/teams', 'tm_a'], query: {} });
+    expect(needLink(of({ kind: 'roleWaits', role: 'qa' })).path).toEqual(['/teams', 'capacity']);
+    expect(needLink(of({ kind: 'budget' })).path).toEqual(['/teams', 'capacity']);
+  });
+
   it('sorts the board into columns by priority, then age', () => {
     const c = columns([
       task(3, 'todo', 2),

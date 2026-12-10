@@ -1,5 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
+import { ActivatedRoute, ParamMap, convertToParamMap, provideRouter } from '@angular/router';
+import { BehaviorSubject } from 'rxjs';
 
 import { FakeBackend, asDesktop, flush, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
@@ -7,6 +8,7 @@ import { goLive, remoteSession } from '../../core/mock/remote.testing';
 import { RealtimeService } from '../../core/realtime.service';
 import {
   Decision,
+  RoleRequest,
   RoleView,
   Ruling,
   TeamGoal,
@@ -121,11 +123,14 @@ describe('TeamComponent', () => {
   let tasks: TeamTask[];
   let goals: TeamGoal[];
   let decisions: Decision[];
+  /** The page's address's query (`?goal=2`, …). */
+  let query: BehaviorSubject<ParamMap>;
 
   beforeEach(() => {
     backend = new FakeBackend();
     goals = [];
     decisions = [];
+    query = new BehaviorSubject(convertToParamMap({}));
     tasks = [
       task(1, 'todo', { role: 'backend', priority: 1 }),
       task(2, 'review', { result: { summary: 'Form done', branch: 'worktree-frontend' } }),
@@ -138,7 +143,10 @@ describe('TeamComponent', () => {
       provideRouter([]),
       {
         provide: ActivatedRoute,
-        useValue: { snapshot: { paramMap: convertToParamMap({ id: team.id }) } },
+        useValue: {
+          snapshot: { paramMap: convertToParamMap({ id: team.id }) },
+          queryParamMap: query,
+        },
       },
     ]);
     backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: team }));
@@ -1606,6 +1614,258 @@ describe('TeamComponent', () => {
         expect(backend.bodyOf(`POST /teams/${team.id}/resume`)).toEqual({ acceptCommand: SHA });
         expect(el.querySelector('mc-gate-confirm')).toBeNull();
         expect(button(el, 'Stop the team')).toBeDefined();
+      });
+    });
+  });
+
+  describe('what needs you', () => {
+    const text = (e: Element | null | undefined) =>
+      (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const settle = async () => {
+      for (let i = 0; i < 3; i++) {
+        await flush();
+        fixture.detectChanges();
+      }
+    };
+    const button = (root: Element, label: string) =>
+      [...root.querySelectorAll('button, a')].find((b) => text(b) === label) as
+        HTMLButtonElement | undefined;
+    const needs = (el: HTMLElement) => [...el.querySelectorAll('mc-team-needs li.need')];
+    const need = (el: HTMLElement, kind: string) =>
+      el.querySelector(`mc-team-needs li.need[data-kind="${kind}"]`) as HTMLElement;
+    const answer = (el: HTMLElement, kind: string) =>
+      need(el, kind).querySelector('[name="answer"]') as HTMLButtonElement;
+    const request: RoleRequest = {
+      id: 1,
+      byRole: 'lead',
+      role: {
+        id: 'docs',
+        title: 'Docs writer',
+        description: 'Keeps the user guide current.',
+        charter: 'Update docs/guide for each finished feature.',
+        paths: ['docs/guide/**'],
+        permissionMode: 'acceptEdits',
+        model: 'sonnet',
+        effort: 'medium',
+        worktree: true,
+      },
+      why: 'Nobody keeps the guide current.',
+      createdAt: Date.now() - 3 * 60_000,
+    };
+    const waiting: TeamView = {
+      ...team,
+      roles: [
+        ...team.roles,
+        role({ id: 'scout', title: 'Scout', state: 'stopped', lastError: 'claude exited (1)' }),
+      ],
+      roleRequests: [request],
+      needs: [
+        {
+          kind: 'plan',
+          since: Date.now() - 9 * 60_000,
+          title: 'Password reset',
+          detail: 'The lead asks you to approve the plan of goal 2.',
+          goal: 2,
+        },
+        {
+          kind: 'question',
+          since: Date.now() - 5 * 60_000,
+          title: 'Task 3',
+          detail: 'Task 3 needs a decision from you: «Which API?».',
+          task: 3,
+          role: 'frontend',
+        },
+        {
+          kind: 'roleRequest',
+          since: request.createdAt,
+          title: 'Docs writer',
+          detail: 'The lead asks for a Docs writer role (docs): grant or decline it.',
+          role: 'docs',
+          request: 1,
+        },
+        {
+          kind: 'roleWaits',
+          since: Date.now() - 12 * 60_000,
+          title: 'Backend',
+          detail: 'The Backend role has waited to start for 12 min: your limit.',
+          role: 'backend',
+        },
+        {
+          kind: 'roleFailed',
+          title: 'Scout',
+          detail: 'The Scout role could not start: claude exited (1)',
+          role: 'scout',
+        },
+      ],
+    };
+
+    beforeEach(() => {
+      goals = [goal(2, { title: 'Password reset', status: 'planning', askedAt: 5 })];
+      backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: waiting }));
+    });
+
+    it('comes first, oldest first, each with the way to answer it', async () => {
+      const el = await render(true);
+      const first = el.querySelector('mc-team-needs, mc-team-roster');
+      expect(first?.tagName.toLowerCase()).toBe('mc-team-needs');
+      expect(text(el.querySelector('mc-team-needs h2'))).toBe('Needs you 5');
+      const plan = text(need(el, 'plan'));
+      expect(plan).toContain('Password reset');
+      expect(plan).toContain('The lead asks you to approve the plan of goal 2.');
+      // Oldest first; what has no start (a failure) last.
+      expect(needs(el).map((n) => text(n.querySelector('.badge')))).toEqual([
+        'Role waits',
+        'Plan to approve',
+        'Question',
+        'Role asked for',
+        'Role could not start',
+      ]);
+      expect(needs(el).map((n) => text(n.querySelector('[name="answer"]')))).toEqual([
+        'Capacity',
+        'Read the plan',
+        'Answer it',
+        'Grant or decline',
+        'Start it again',
+      ]);
+      // A role that waits for room is answered on Capacity.
+      const capacity = need(el, 'roleWaits').querySelector('a[name="answer"]') as HTMLAnchorElement;
+      expect(capacity.getAttribute('href')).toBe('/teams/capacity');
+    });
+
+    it('opens the plan, the question and starts a role that could not start', async () => {
+      backend.routes.set(`/teams/${team.id}/roles/scout/start`, () => ({
+        status: 200,
+        body: { state: 'started', sessionId: 'b2c3d4e5-0000-4000-8000-00000000a009' },
+      }));
+      const el = await render();
+      answer(el, 'plan').click();
+      await settle();
+      const goalSheet = el.querySelector('mc-goal-sheet') as HTMLElement;
+      expect(text(goalSheet)).toContain('Approve the plan');
+      answer(el, 'question').click();
+      await settle();
+      expect(text(el.querySelector('mc-task-sheet'))).toContain('Which API?');
+      answer(el, 'roleFailed').click();
+      await settle();
+      expect(backend.calls).toContain(`POST /teams/${team.id}/roles/scout/start`);
+    });
+
+    it('grants a role the lead asks for, or declines it, with what you tell the lead', async () => {
+      const granted: TeamView = {
+        ...team,
+        roles: [...team.roles, role({ id: 'docs', title: 'Docs writer', state: 'notStarted' })],
+      };
+      backend.routes.set(`/teams/${team.id}/role-requests/1`, (_m, body) => {
+        const allow = (body as { allow: boolean }).allow;
+        return { status: 200, body: allow ? granted : team };
+      });
+      const el = await render();
+      answer(el, 'roleRequest').click();
+      await settle();
+      const sheet = el.querySelector('mc-role-request-sheet') as HTMLElement;
+      const said = text(sheet);
+      expect(said).toContain('The lead asks for a role');
+      expect(said).toContain('Docs writer');
+      expect(said).toContain('Nobody keeps the guide current.');
+      expect(said).toContain('It works in the home folder, in a worktree of its own.');
+      expect(said).toContain('It may change docs/guide/**.');
+      expect(said).toContain('It runs on sonnet @ medium, in the acceptEdits permission mode');
+      const reason = sheet.querySelector('textarea[name="request-reason"]') as HTMLTextAreaElement;
+      reason.value = '  Keep it short. ';
+      reason.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+      (button(sheet, 'Add the role') as HTMLButtonElement).click();
+      await settle();
+      expect(backend.bodyOf(`POST /teams/${team.id}/role-requests/1`)).toEqual({
+        allow: true,
+        reason: 'Keep it short.',
+      });
+      // The team as it is now: the role joined, nothing waits.
+      expect(el.querySelector('mc-team-needs li')).toBeNull();
+      expect(text(el.querySelector('mc-role-request-sheet'))).not.toContain('Add the role');
+      expect([...el.querySelectorAll('.role')].map((r) => text(r))).toContainEqual(
+        expect.stringContaining('Docs writer'),
+      );
+    });
+
+    it('says a request answered elsewhere is no longer open', async () => {
+      const el = await render();
+      answer(el, 'roleRequest').click();
+      await settle();
+      const socket = await goLive(backend);
+      socket.frame({ t: 'teams', team: { ...waiting, roleRequests: undefined, needs: [] } });
+      await settle();
+      const sheet = el.querySelector('mc-role-request-sheet') as HTMLElement;
+      expect(text(sheet)).toContain('This request is no longer open: it was answered.');
+      expect(el.querySelector('mc-team-needs li')).toBeNull();
+    });
+
+    it('opens what the address asks for: a goal, a task, a role request', async () => {
+      query.next(convertToParamMap({ request: '1' }));
+      const el = await render();
+      await settle();
+      expect(text(el.querySelector('mc-role-request-sheet'))).toContain('Docs writer');
+      query.next(convertToParamMap({ goal: '2' }));
+      await settle();
+      expect(text(el.querySelector('mc-goal-sheet'))).toContain('Approve the plan');
+      query.next(convertToParamMap({ task: '3' }));
+      await settle();
+      expect(text(el.querySelector('mc-task-sheet'))).toContain('Which API?');
+    });
+
+    it("confirms the gate's command as it is, or gives the gate to the lead", async () => {
+      const SHA = 'b'.repeat(64);
+      const gate: TeamView = {
+        ...team,
+        integration: { gate: 'npm test', gateRunner: 'auto' },
+        needs: [
+          {
+            kind: 'gate',
+            title: 'npm test',
+            detail:
+              'Mother Claude runs this command on each finished task, and it is not the one confirmed for the team: confirm it, or give the gate back to the lead.',
+          },
+        ],
+      };
+      backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: gate }));
+      backend.routes.set(`/teams/${team.id}/settings`, (_m, body) => {
+        const b = body as Record<string, unknown>;
+        if (Object.keys(b).length === 0) {
+          return {
+            status: 409,
+            body: {
+              error: {
+                code: 'confirm_command',
+                message: 'Read the command, and confirm it only if you trust it.',
+                command: 'npm test',
+                sha256: SHA,
+              },
+            },
+          };
+        }
+        return { status: 200, body: { ...gate, needs: undefined } };
+      });
+      asDesktop();
+      const el = await render();
+      expect(text(need(el, 'gate'))).toContain('npm test');
+      answer(el, 'gate').click();
+      await settle();
+      expect(backend.bodyOf(`PATCH /teams/${team.id}/settings`)).toEqual({});
+      const box = el.querySelector('mc-gate-confirm') as HTMLElement;
+      expect(text(box.querySelector('pre.cmd'))).toBe('npm test');
+      (button(box, 'Confirm the command') as HTMLButtonElement).click();
+      await settle();
+      expect(backend.bodyOf(`PATCH /teams/${team.id}/settings`)).toEqual({ acceptCommand: SHA });
+      expect(el.querySelector('mc-gate-confirm')).toBeNull();
+      expect(el.querySelector('mc-team-needs li')).toBeNull();
+
+      // Given back to the lead instead.
+      fixture.destroy();
+      const again = await render();
+      (button(need(again, 'gate'), 'Give the gate to the lead') as HTMLButtonElement).click();
+      await settle();
+      expect(backend.bodyOf(`PATCH /teams/${team.id}/settings`)).toEqual({
+        integration: { gateRunner: null, gateMinutes: null },
       });
     });
   });

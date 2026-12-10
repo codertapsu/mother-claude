@@ -1,5 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
+import { of } from 'rxjs';
 
 import { FakeBackend, flush, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
@@ -139,7 +140,10 @@ describe('TeamComponent: reviews, the gate and what a task changed', () => {
       provideRouter([]),
       {
         provide: ActivatedRoute,
-        useValue: { snapshot: { paramMap: convertToParamMap({ id: team.id }) } },
+        useValue: {
+          snapshot: { paramMap: convertToParamMap({ id: team.id }) },
+          queryParamMap: of(convertToParamMap({})),
+        },
       },
     ]);
     backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: view }));

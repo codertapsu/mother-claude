@@ -20,9 +20,10 @@ import type { IconName } from '../shared/icon.component';
 
 /** What an entry's badge shows: the requests waiting (`pending`, a count),
  * the agents running (`agents`, a count), your computers' health
- * (`machines`, a red dot when a required check fails), or the projects
- * kept in sync between computers (`sync`, a count). */
-export type NavBadge = 'pending' | 'agents' | 'machines' | 'sync';
+ * (`machines`, a red dot when a required check fails), the projects kept
+ * in sync between computers (`sync`, a count), or what your teams wait for
+ * from you (`teams`, a count). */
+export type NavBadge = 'pending' | 'agents' | 'machines' | 'sync' | 'teams';
 
 /** One page the navigation opens. */
 export interface NavEntry {
@@ -135,10 +136,11 @@ export const PLACES: readonly NavPlace[] = [
     icon: 'layers',
     group: 'work',
     help: 'teams',
+    badge: 'teams',
     // A team's own page (`/teams/:id`) too.
     sections: ['teams'],
     tabs: [
-      { path: '/teams', label: 'Teams', exact: true },
+      { path: '/teams', label: 'Teams', exact: true, badge: 'teams' },
       { path: '/teams/templates', label: 'Templates' },
       { path: '/teams/capacity', label: 'Capacity' },
     ],

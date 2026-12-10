@@ -2,7 +2,9 @@ import { ProjectInfo, SessionSummary } from '../models';
 import {
   Decision,
   MessageSent,
+  RoleRequest,
   TeamGoal,
+  TeamNeedOf,
   WorkDiff,
   TeamMessage,
   TeamTask,
@@ -564,6 +566,51 @@ describe('MockTeams', () => {
     expect((await call(`${base}/roles/scout`, 'DELETE')).body.error.message).toBe(
       'The Scout role is still part of how the team works: task 9 is not over. Change that first.',
     );
+  });
+
+  it('lists what needs you and answers a role the lead asks for, as the server does', async () => {
+    const id = ((await call('/teams')).body.teams as TeamView[])[0].id;
+    const needs = (await call('/teams/needs')).body.needs as TeamNeedOf[];
+    // Oldest first: a question passed on to you, a final review at your
+    // stage, a role that waits for room, the plan that waits for you, a
+    // role the lead asks for.
+    expect(needs.map((n) => n.kind)).toEqual([
+      'question',
+      'finalReview',
+      'roleWaits',
+      'plan',
+      'roleRequest',
+    ]);
+    expect(needs.every((n) => n.team === id && n.label === 'storefront')).toBe(true);
+    expect(needs[3]).toMatchObject({ kind: 'plan', goal: 2, title: 'Password reset by email' });
+    const team = (await call(`/teams/${id}`)).body as TeamView;
+    expect(team.needs?.length).toBe(5);
+    expect(team.roleRequests?.map((q) => q.role.id)).toEqual(['docs']);
+
+    // Answered: refusals first, then a grant.
+    expect((await call(`/teams/${id}/role-requests/9`, 'POST', { allow: true })).status).toBe(404);
+    const unsaid = await call(`/teams/${id}/role-requests/1`, 'POST', {});
+    expect(unsaid.body.error.code).toBe('invalid_decision');
+    const granted = (
+      await call(`/teams/${id}/role-requests/1`, 'POST', { allow: true, reason: 'Yes.' })
+    ).body as TeamView;
+    expect(granted.roles.map((r) => r.id)).toContain('docs');
+    expect(granted.roleRequests).toBeUndefined();
+    expect(granted.needs?.map((n) => n.kind)).not.toContain('roleRequest');
+    const again = await call(`/teams/${id}/role-requests/1`, 'POST', { allow: false });
+    expect(again.body.error.code).toBe('request_decided');
+    const listed = (await call(`/teams/${id}/role-requests`)).body.requests as RoleRequest[];
+    expect(listed[0].decided).toMatchObject({ allow: true, by: 'desktop', reason: 'Yes.' });
+
+    // The plan approved: what the team's view says follows.
+    frames.length = 0;
+    await call(`/teams/${id}/goals/2`, 'PATCH', { status: 'active' });
+    await Promise.resolve();
+    const last = frames.filter((f) => f.team).at(-1)?.team;
+    expect(last?.needs?.map((n) => n.kind)).not.toContain('plan');
+    // A stopped team needs nothing.
+    await call(`/teams/${id}/stop`, 'POST');
+    expect((await call('/teams/needs')).body.needs).toEqual([]);
   });
 
   it('stops and removes a team', async () => {

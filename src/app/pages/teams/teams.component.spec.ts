@@ -4,8 +4,10 @@ import { provideRouter } from '@angular/router';
 import { AuthService } from '../../core/auth.service';
 import { FakeBackend, flush, me, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
+import { goLive } from '../../core/mock/remote.testing';
+import { NavBadges } from '../../core/nav-badges';
 import { RealtimeService } from '../../core/realtime.service';
-import { TeamView, TemplateEntry } from '../../core/teams';
+import { TeamNeedOf, TeamView, TemplateEntry } from '../../core/teams';
 import { StartTeamSheetComponent } from './start-team-sheet.component';
 import { TeamsComponent } from './teams.component';
 import { TemplatesPageComponent } from './templates-page.component';
@@ -148,6 +150,57 @@ describe('TeamsComponent', () => {
     expect(rows[1]).toContain('1 problem');
     expect(rows[1]).toContain('Edit');
     page.destroy();
+  });
+
+  it('shows what needs you first, across teams, each a link to where it is answered', async () => {
+    const needs: TeamNeedOf[] = [
+      {
+        team: 'tm_0123456789ab',
+        label: 'shop',
+        kind: 'plan',
+        since: Date.now() - 9 * 60_000,
+        title: 'Password reset',
+        detail: 'The lead asks you to approve the plan of goal 2.',
+        goal: 2,
+      },
+      {
+        team: 'tm_0123456789ab',
+        label: 'shop',
+        kind: 'budget',
+        title: "The project's daily budget",
+        detail:
+          "The project's daily budget is spent ($2.50 of $1.00, estimated): no more workers start there today.",
+      },
+    ];
+    backend.routes.set('/teams/needs', () => ({ status: 200, body: { needs } }));
+    backend.routes.set('/teams', () => ({ status: 200, body: { teams: [team({ needs })] } }));
+    const el = await render();
+    const items = [...el.querySelectorAll('mc-team-needs li.need')];
+    expect(text(el.querySelector('mc-team-needs h2'))).toBe('Needs you 2');
+    expect(text(items[0].querySelector('.badge'))).toBe('Plan to approve');
+    expect(text(items[0].querySelector('.team'))).toBe('shop');
+    expect(text(items[0])).toContain('The lead asks you to approve the plan of goal 2.');
+    const links = items.map((i) =>
+      (i.querySelector('a[name="answer"]') as HTMLAnchorElement).getAttribute('href'),
+    );
+    expect(links).toEqual(['/teams/tm_0123456789ab?goal=2', '/teams/capacity']);
+    expect(text(items[1].querySelector('a[name="answer"]'))).toBe('Capacity');
+    expect(text(el.querySelector('a.team'))).toContain('2 need you');
+    // The menu counts them.
+    const badges = TestBed.inject(NavBadges);
+    expect(badges.count('teams')).toBe(2);
+    expect(badges.label({ label: 'Teams', badge: 'teams' })).toBe('Teams, 2 things need you');
+
+    // The team's view says nothing is left: its needs go, here and on the menu.
+    const socket = await goLive(backend);
+    socket.frame({ t: 'teams', team: team() });
+    await flush();
+    fixture.detectChanges();
+    expect(el.querySelector('mc-team-needs li')).toBeNull();
+    expect(text(el.querySelector('a.team'))).not.toContain('need you');
+    expect(badges.count('teams')).toBe(0);
+    expect(badges.label({ label: 'Teams', badge: 'teams' })).toBeNull();
+    TestBed.inject(RealtimeService).stop();
   });
 
   it('follows a team through `teams` frames', async () => {
