@@ -13,6 +13,7 @@ import {
   ratioLabel,
   taskClassLabel,
 } from '../../core/capacity';
+import { FileSaverService } from '../../core/file-saver.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { CopyButtonComponent } from '../../shared/copy-button.component';
@@ -57,6 +58,9 @@ import { formatTokens, formatUsd } from '../../shared/util';
 
     @if (error()) {
       <p class="notice error" role="alert">{{ error() }}</p>
+    }
+    @if (saved()) {
+      <p class="notice info saved" role="status">{{ saved() }}</p>
     }
 
     @if (report(); as r) {
@@ -301,6 +305,7 @@ import { formatTokens, formatUsd } from '../../shared/util';
 })
 export class RoutingReportComponent {
   private api = inject(ApiService);
+  private files = inject(FileSaverService);
 
   protected readonly periods = REPORT_DAYS;
   protected readonly estimateNote = estimateNoteText;
@@ -312,6 +317,8 @@ export class RoutingReportComponent {
   protected readonly exporting = signal(false);
   /** The last CSV fetched, for the copy button. */
   protected readonly csv = signal('');
+  /** Where the desktop saved the last one. */
+  protected readonly saved = signal('');
   private readonly maxCost = computed(() =>
     Math.max(0, ...(this.report()?.rows ?? []).map((r) => r.costPerCompletedUsd ?? 0)),
   );
@@ -357,22 +364,17 @@ export class RoutingReportComponent {
     }
   }
 
-  /** Fetch the CSV (with this client's credentials) and save it; it also
-   * stays ready to copy where a download is not possible. */
+  /** Fetch the CSV (with this client's credentials) and save it — the
+   * desktop asks where, a browser downloads it; it also stays ready to
+   * copy. */
   async download(rows: 'groups' | 'outcomes'): Promise<void> {
     this.exporting.set(true);
+    this.saved.set('');
     try {
       const text = await this.api.getRoutingReportCsv(this.days(), rows);
       this.csv.set(text);
-      const url = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = csvName(this.days(), rows);
-      a.rel = 'noopener';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
+      const out = await this.files.save(csvName(this.days(), rows), text, 'text/csv');
+      if (out.kind === 'saved') this.saved.set(tr('Saved to {path}.', { path: out.path }));
       this.error.set('');
     } catch (e) {
       this.error.set(tr('Could not export the report: {error}', { error: errorMessage(e) }));

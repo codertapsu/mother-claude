@@ -1346,5 +1346,6 @@
   "It is not JSON.": "Tệp không phải JSON.",
   "It is not a team template.": "Tệp không phải mẫu nhóm.",
   "A newer Mother Claude made it: update this one to import it.": "Một phiên bản Mother Claude mới hơn đã tạo tệp này: hãy cập nhật bản này để nhập.",
-  "it is larger than a template can be (1 MB).": "tệp lớn hơn mức một mẫu có thể có (1 MB)."
+  "it is larger than a template can be (1 MB).": "tệp lớn hơn mức một mẫu có thể có (1 MB).",
+  "Saved to {path}.": "Đã lưu vào {path}."
 }

@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
 import { CapacityView, PolicyView, RoutingReport } from '../../core/capacity';
+import { FileSaverService, SavedFile } from '../../core/file-saver.service';
 import { FakeBackend, asDesktop, flush, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { MockCapacity, defaultPolicy } from '../../core/mock/mock-capacity';
@@ -261,10 +262,20 @@ describe('RoutingPolicyComponent', () => {
 
 describe('RoutingReportComponent', () => {
   let backend: FakeBackend;
+  let saved: { name: string; text: string; type?: string }[];
+  let answer: SavedFile;
 
   beforeEach(() => {
+    saved = [];
+    answer = { kind: 'downloaded' };
     backend = new FakeBackend();
-    useFakeServer(backend, [provideRouter([])]);
+    const files = {
+      save: async (name: string, text: string, type?: string) => {
+        saved.push({ name, text, type });
+        return answer;
+      },
+    };
+    useFakeServer(backend, [provideRouter([]), { provide: FileSaverService, useValue: files }]);
   });
 
   afterEach(() => setActiveMock(null));
@@ -295,5 +306,41 @@ describe('RoutingReportComponent', () => {
     seven?.click();
     await flush();
     expect(backend.urls).toContain('/routing/report?days=7');
+  });
+
+  it('saves the CSV where the desktop asks, or as a download, and keeps it to copy', async () => {
+    const mock = new MockCapacity({ desktop: true });
+    backend.routes.set('/routing/report', (_m, _b, url) =>
+      (mock.route('/routing/report', 'GET', undefined, url!.searchParams) ?? new Response('{}'))
+        .json()
+        .then((body) => ({ status: 200, body: body as RoutingReport })),
+    );
+    backend.routes.set('/routing/report.csv', () => ({ status: 200, body: 'class,model' }));
+    const fixture = TestBed.createComponent(RoutingReportComponent);
+    await flush();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const button = (label: string) =>
+      [...el.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
+
+    button('Every task').click();
+    await flush();
+    fixture.detectChanges();
+    expect(backend.urls).toContain('/routing/report.csv?days=30&rows=outcomes');
+    expect(saved.map((s) => [s.name, s.type])).toEqual([
+      ['mother-claude-task-outcomes-30d.csv', 'text/csv'],
+    ]);
+    expect(saved[0].text).toContain('class,model');
+    expect(el.querySelector('.notice.saved')).toBeNull();
+    expect(el.querySelector('mc-copy-button')).not.toBeNull();
+
+    answer = { kind: 'saved', path: '/Users/me/Downloads/mother-claude-routing-30d.csv' };
+    button('CSV').click();
+    await flush();
+    fixture.detectChanges();
+    expect(saved[1].name).toBe('mother-claude-routing-30d.csv');
+    expect(el.querySelector('.notice.saved')?.textContent?.trim()).toBe(
+      'Saved to /Users/me/Downloads/mother-claude-routing-30d.csv.',
+    );
   });
 });

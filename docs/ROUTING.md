@@ -280,7 +280,10 @@ did not move, or the app was not running when the task began.
 **Report** (`GET /api/routing/report?days=`, and CSV): every task end is an
 attempt in the group of the model and effort it ran on; the per-class rows add
 every attempt of the class up (what a completed task cost all told, cascades
-included).
+included). Its *CSV* (the groups) and *Every task* (each end) are saved where
+the desktop's system Save dialog says (`save_file`, as a template's export:
+docs/TEAMS.md "A template to and from a file"), downloaded in a browser, and
+stay ready to copy.
 
 | Figure | Meaning |
 |---|---|
