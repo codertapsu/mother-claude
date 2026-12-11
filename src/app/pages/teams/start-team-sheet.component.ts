@@ -33,23 +33,35 @@ import {
   RoleOverride,
   TeamView,
   TemplateEntry,
+  TemplateExample,
   applyOverrides,
   finalReviewWords,
   machineWords,
   needsDangerous,
   projectNameProblem,
   runsGateUnasked,
+  templateGroups,
 } from '../../core/teams';
 import { SheetComponent } from '../../shared/sheet.component';
 import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component';
+import { TeamJourneyComponent } from './team-journey.component';
+
+/** What *Start a team* opens with: a template, and a brief to give its
+ * lead (an example's). */
+export interface StartPreset {
+  template: string;
+  brief?: string;
+}
 
 /** Start a team: a template on a project — a known one, any folder of the
  * desktop, or a new one made here — the template's other folders (on this
- * computer or a paired one), an account, the lead's brief and per-role
- * changes, an account per role among them. */
+ * computer or a paired one), an account, the lead's brief (one of the
+ * template's examples, if you like) and per-role changes, an account per
+ * role among them. *How this team works* walks a task through the team as
+ * the choices made here run it. */
 @Component({
   selector: 'mc-start-team-sheet',
-  imports: [FormsModule, GateConfirmComponent, SheetComponent, TPipe],
+  imports: [FormsModule, GateConfirmComponent, SheetComponent, TeamJourneyComponent, TPipe],
   template: `
     <mc-sheet [open]="open()" [title]="'Start a team' | t" (closed)="closed.emit()">
       <form class="stack form" (ngSubmit)="start()">
@@ -163,11 +175,26 @@ import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component
             [ngModel]="templateId()"
             (ngModelChange)="templateId.set($event); overrides.set({}); folders.set({})"
           >
-            @for (t of templates(); track t.id) {
-              <option [value]="t.id">{{ t.name }}</option>
+            @for (g of groups(); track g.key) {
+              <optgroup [label]="g.label">
+                @for (t of g.templates; track t.id) {
+                  <option [value]="t.id">{{ t.name }}</option>
+                }
+              </optgroup>
             }
           </select>
+          @if (template(); as t) {
+            @if (t.description) {
+              <span class="field-hint">{{ t.description }}</span>
+            }
+          }
         </label>
+        @if (template(); as t) {
+          <details class="how">
+            <summary>{{ 'How this team works' | t }}</summary>
+            <mc-team-journey [template]="t" [plan]="approver()" [finish]="finisher()" />
+          </details>
+        }
 
         @if (slots().length) {
           <fieldset class="box">
@@ -259,9 +286,28 @@ import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component
           </label>
         }
 
-        <label class="field">
-          <span class="field-label">{{ 'Brief for the lead (optional)' | t }}</span>
+        <div class="field">
+          <label class="field-label" for="team-brief">{{
+            'Brief for the lead (optional)' | t
+          }}</label>
+          @if (examples().length) {
+            <div class="examples">
+              <span class="field-hint">{{ 'Start from an example:' | t }}</span>
+              @for (x of examples(); track $index) {
+                <button
+                  class="btn small"
+                  type="button"
+                  name="example"
+                  [attr.aria-pressed]="chosen() === x"
+                  (click)="useExample(x)"
+                >
+                  {{ x.title }}
+                </button>
+              }
+            </div>
+          }
           <textarea
+            id="team-brief"
             name="brief"
             rows="4"
             [placeholder]="'What should the team build?' | t"
@@ -271,7 +317,19 @@ import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component
           <span class="field-hint">{{
             "The lead's first message. Without one it waits quietly." | t
           }}</span>
-        </label>
+          @if (chosen(); as x) {
+            @if (x.setup) {
+              <p class="example-note">
+                <strong>{{ 'Before you start:' | t }}</strong> {{ x.setup }}
+              </p>
+            }
+            @if (x.outcome) {
+              <p class="example-note">
+                <strong>{{ 'What comes out:' | t }}</strong> {{ x.outcome }}
+              </p>
+            }
+          }
+        </div>
 
         <fieldset class="approver">
           <legend class="field-label">{{ "Each goal's plan" | t }}</legend>
@@ -602,6 +660,35 @@ import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component
       .approver .row {
         gap: 1rem;
       }
+      .how {
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 0.45rem 0.7rem;
+      }
+      .how > summary {
+        cursor: pointer;
+        font-weight: 600;
+        font-size: 0.9rem;
+      }
+      .how[open] > summary {
+        margin-bottom: 0.6rem;
+      }
+      .examples {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+        margin-bottom: 0.25rem;
+      }
+      .examples .btn[aria-pressed='true'] {
+        border-color: var(--accent);
+        background: var(--accent-soft);
+      }
+      .example-note {
+        margin: 0.2rem 0 0;
+        font-size: 0.85rem;
+        line-height: 1.45;
+      }
     `,
   ],
 })
@@ -616,6 +703,8 @@ export class StartTeamSheetComponent {
 
   readonly open = input(false);
   readonly templates = input<TemplateEntry[]>([]);
+  /** A template, and a brief, to open with (else as it was left). */
+  readonly preset = input<StartPreset | null>(null);
   readonly closed = output<void>();
   readonly started = output<TeamView>();
 
@@ -673,6 +762,15 @@ export class StartTeamSheetComponent {
   protected readonly template = computed(
     () => this.templates().find((t) => t.id === this.templateId()) ?? this.templates()[0],
   );
+  /** The templates under their headings, as the Templates page lists them. */
+  protected readonly groups = computed(() => templateGroups(this.templates()));
+  /** The template's examples, to start the brief from. */
+  protected readonly examples = computed<TemplateExample[]>(() => this.template()?.examples ?? []);
+  /** The example the brief is, word for word: what it needs and gives. */
+  protected readonly chosen = computed(() => {
+    const brief = this.brief().trim();
+    return brief ? (this.examples().find((x) => x.brief.trim() === brief) ?? null) : null;
+  });
   /** `os:` choices for the OSes the paired computers run. */
   protected readonly oses = computed(() => {
     const seen = new Set(this.peers().map((p) => p.os));
@@ -745,6 +843,20 @@ export class StartTeamSheetComponent {
   );
 
   constructor() {
+    // Opened from a template or one of its examples: that template, and
+    // the example's brief.
+    effect(() => {
+      const preset = this.preset();
+      if (!this.open() || !preset) return;
+      untracked(() => {
+        if (preset.template !== this.templateId()) {
+          this.templateId.set(preset.template);
+          this.overrides.set({});
+          this.folders.set({});
+        }
+        if (preset.brief !== undefined) this.brief.set(preset.brief);
+      });
+    });
     effect(() => {
       if (!this.open()) return;
       this.error.set('');
@@ -754,6 +866,20 @@ export class StartTeamSheetComponent {
       // sent it.
       untracked(() => void this.accounts.ensureLoaded());
     });
+  }
+
+  /** An example's brief in the brief, after asking before it replaces
+   * words of your own. */
+  protected useExample(x: TemplateExample): void {
+    const now = this.brief().trim();
+    if (now && now !== x.brief.trim() && !this.examples().some((e) => e.brief.trim() === now)) {
+      if (
+        !confirm(tr('Replace the brief you wrote with the example “{title}”?', { title: x.title }))
+      ) {
+        return;
+      }
+    }
+    this.brief.set(x.brief);
   }
 
   /** Who works in folder `s`, and who uses it: "Backend works here · Lead

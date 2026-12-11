@@ -137,6 +137,25 @@ describe('TemplatesPageComponent: a template to and from a file', () => {
   const fileOf = (content: string, name = 'theirs.team-template.json') =>
     new File([content], name, { type: 'application/json' });
 
+  it('lists the built-ins by what they are for, yours last, and starts a team from one', async () => {
+    templates[0].category = 'software';
+    try {
+      const el = await render();
+      const heads = [...el.querySelectorAll('.group-head')].map((h) => text(h));
+      expect(heads).toEqual(['Software', 'Your templates']);
+      const start = el.querySelector('.template button[name="start"]') as HTMLButtonElement;
+      expect(start.getAttribute('aria-label')).toBe('Start a team from Software delivery');
+      backend.routes.set('/projects', () => ({ status: 200, body: { projects: [] } }));
+      start.click();
+      await settle();
+      const sheet = el.querySelector('mc-start-team-sheet') as HTMLElement;
+      const select = sheet.querySelector('select[name="template"]') as HTMLSelectElement;
+      expect(select.value).toBe('software-delivery');
+    } finally {
+      delete templates[0].category;
+    }
+  });
+
   it('exports a template to a file: the template as the editor shows it', async () => {
     const el = await render();
     const rows = [...el.querySelectorAll('.template')];

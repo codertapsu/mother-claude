@@ -18,7 +18,7 @@ import { TeamView, TemplateEntry } from '../../core/teams';
 import { HubTabsComponent } from '../../shared/hub-tabs.component';
 import { IconComponent } from '../../shared/icon.component';
 import { PageHeadComponent } from '../../shared/page-head.component';
-import { StartTeamSheetComponent } from './start-team-sheet.component';
+import { StartPreset, StartTeamSheetComponent } from './start-team-sheet.component';
 
 /**
  * The head of every Teams page (docs/UI-REDESIGN.md §6.2): the name,
@@ -47,6 +47,7 @@ import { StartTeamSheetComponent } from './start-team-sheet.component';
     <mc-start-team-sheet
       [open]="startOpen()"
       [templates]="templates()"
+      [preset]="preset()"
       (closed)="startOpen.set(false)"
       (started)="started($event)"
     />
@@ -66,6 +67,8 @@ export class TeamsHeadComponent {
 
   protected readonly startOpen = signal(false);
   protected readonly templates = signal<TemplateEntry[]>([]);
+  /** The template and brief the sheet opens with, when one was chosen. */
+  protected readonly preset = signal<StartPreset | null>(null);
   /** A team started from the sheet (its page opens next). */
   readonly teamStarted = output<TeamView>();
   private read = false;
@@ -79,8 +82,11 @@ export class TeamsHeadComponent {
       });
   }
 
-  /** Open *Start a team* (the Teams tab's empty state too). */
-  start(): void {
+  /** Open *Start a team* (the Teams tab's empty state too), on a template
+   * and with a brief when one was chosen (a template's *Start*, one of its
+   * examples). */
+  start(preset?: StartPreset): void {
+    this.preset.set(preset ? { ...preset } : null);
     this.startOpen.set(true);
     if (!this.read) void this.loadTemplates();
   }

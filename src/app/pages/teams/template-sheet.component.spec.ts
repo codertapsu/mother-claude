@@ -316,6 +316,10 @@ describe('TemplateSheetComponent', () => {
       body: { ...entry(), id: 'video-copy' },
     }));
     await render(entry({ builtin: true }), 'view');
+    // It opens on how its team works; the canvas is a tab away.
+    expect(text(el().querySelector('[role="tab"][aria-selected="true"]'))).toBe('How it works');
+    button('Visual').click();
+    await settle();
     expect(keys()).toEqual(['planner', 'writer', 'qa', MERGE_NODE]);
     expect(button('Add role')).toBeUndefined();
     expect(button('Auto-arrange')).toBeUndefined();
@@ -409,6 +413,74 @@ describe('TemplateSheetComponent', () => {
     expect(saved.flow).toEqual([{ from: 'writer', to: 'qa', note: 'the script', weight: 2 }]);
     expect(saved.integration).toEqual({ branch: 'main', review: true, strategy: 'squash' });
     expect(saved.layout).toBeUndefined();
+  });
+
+  it('shows how its team works, step by step, and starts a team from an example', async () => {
+    const brief = 'Make a two-minute video about the new search.';
+    const e = entry({
+      builtin: true,
+      approvals: { plan: 'user' },
+      examples: [
+        { title: 'A product video', setup: 'A folder for the script.', brief, outcome: 'A cut.' },
+      ],
+    });
+    await render(e, 'view');
+    const fx = fixture;
+    const started: unknown[] = [];
+    fx.componentInstance.startWith.subscribe((p) => started.push(p));
+    const stations = [...el().querySelectorAll('mc-team-journey .station')];
+    expect(stations.map((s) => text(s.querySelector('.head strong')))).toEqual([
+      'Brief',
+      'Plan',
+      'Plan approval',
+      'Work',
+      'Review',
+      'Final review',
+      'Finish',
+    ]);
+    // The work's lanes: the writer, and QA that changes nothing.
+    const lanes = [...el().querySelectorAll('mc-team-journey .lane')].map(
+      (l) => `${text(l.querySelector('strong'))} | ${text(l.querySelector('.detail'))}`,
+    );
+    expect(lanes).toEqual(['Writer | sonnet', 'QA | changes nothing']);
+    expect(text(el().querySelector('mc-team-journey .notes'))).toBe('Writer → QA: the script');
+    // It starts at the brief; Next moves the work on, a dot jumps to its step.
+    const current = () => text(el().querySelector('[aria-current="step"] .head strong'));
+    expect(current()).toBe('Brief');
+    expect(text(el().querySelector('.caption'))).toBe(
+      'You give the team a brief: it becomes the team’s first goal.',
+    );
+    (el().querySelector('mc-team-journey button[name="next"]') as HTMLButtonElement).click();
+    await settle();
+    expect(current()).toBe('Plan');
+    const work = stations[3].querySelector('.dot') as HTMLButtonElement;
+    expect(work.getAttribute('aria-label')).toBe('Show the step Work');
+    work.click();
+    await settle();
+    expect(current()).toBe('Work');
+    expect(text(el().querySelector('.lane.on strong'))).toBe('Writer');
+    // The example: what to have ready, the brief, what comes out.
+    const example = el().querySelector('mc-template-examples article') as HTMLElement;
+    expect(text(example.querySelector('h4'))).toBe('A product video');
+    expect(text(example)).toContain('Before you start: A folder for the script.');
+    expect(text(example.querySelector('pre'))).toBe(brief);
+    expect(text(example)).toContain('What comes out: A cut.');
+    (example.querySelector('button[name="use"]') as HTMLButtonElement).click();
+    expect(started).toEqual([{ template: 'video', brief }]);
+  });
+
+  it('opens a template you change on its canvas, its examples not yet startable when new', async () => {
+    await render(entry({ examples: [{ title: 'One', brief: 'Do one thing.' }] }), 'edit');
+    expect(text(el().querySelector('[role="tab"][aria-selected="true"]'))).toBe('Visual');
+    button('How it works').click();
+    await settle();
+    expect(el().querySelector('mc-team-journey')).not.toBeNull();
+    expect(el().querySelector('mc-template-examples button[name="use"]')).not.toBeNull();
+    await render(null, 'new');
+    button('How it works').click();
+    await settle();
+    expect(el().querySelector('mc-team-journey')).not.toBeNull();
+    expect(el().querySelector('mc-template-examples')).toBeNull();
   });
 
   it('deletes a role once confirmed, with its handoffs; renames one with its references', async () => {

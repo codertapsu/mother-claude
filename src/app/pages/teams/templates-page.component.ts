@@ -1,4 +1,4 @@
-import { Component, DestroyRef, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, inject, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { ApiService, describeError } from '../../core/api.service';
@@ -6,7 +6,7 @@ import { FileSaverService } from '../../core/file-saver.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { RealtimeService } from '../../core/realtime.service';
-import { TeamTemplate, TemplateEntry, machineWords } from '../../core/teams';
+import { TeamTemplate, TemplateEntry, machineWords, templateGroups } from '../../core/teams';
 import {
   TEMPLATE_FILE_MAX_BYTES,
   TemplateImport,
@@ -16,6 +16,7 @@ import {
   templateFileText,
 } from '../../core/template-file';
 import { IconComponent } from '../../shared/icon.component';
+import { StartPreset } from './start-team-sheet.component';
 import { flowSummary } from './template-graph';
 import { TemplateImportSheetComponent } from './template-import-sheet.component';
 import { TemplateSheetComponent, TemplateSheetMode } from './template-sheet.component';
@@ -23,8 +24,10 @@ import { TeamsHeadComponent } from './teams-head.component';
 
 /**
  * *Teams › Templates* (docs/TEAMS.md "Templates"): the workflows a team
- * starts from — the built-in ones (viewed, duplicated) and your own (edited
- * on a canvas or as JSON, duplicated, deleted) — each with its roles, models
+ * starts from — the built-in ones by what they are for (viewed: how their
+ * team works and their examples first; duplicated) and your own (edited
+ * on a canvas or as JSON, duplicated, deleted), any of them started from
+ * here — each with its roles, models
  * and where they run, its flow, and a template's problems; any of them
  * exported to a file, and one imported from a file once read whole
  * ("A template to and from a file"). Kept current by `teams` frames that
@@ -71,68 +74,81 @@ import { TeamsHeadComponent } from './teams-head.component';
         </button>
       </div>
       @if (templates().length) {
-        <div class="card list">
-          @for (t of templates(); track t.id) {
-            <div class="list-row template">
-              <div class="grow">
-                <div class="row">
-                  <strong>{{ t.name }}</strong>
-                  @if (t.builtin) {
-                    <span class="badge info">{{ 'built in' | t }}</span>
+        @for (g of groups(); track g.key) {
+          <h3 class="group-head">{{ g.label }}</h3>
+          <div class="card list">
+            @for (t of g.templates; track t.id) {
+              <div class="list-row template">
+                <div class="grow">
+                  <div class="row">
+                    <strong>{{ t.name }}</strong>
+                    @if (t.builtin) {
+                      <span class="badge info">{{ 'built in' | t }}</span>
+                    }
+                    @if (t.report.errors.length) {
+                      <span class="badge danger">{{
+                        t.report.errors.length === 1
+                          ? ('1 problem' | t)
+                          : ('{n} problems' | t: { n: t.report.errors.length })
+                      }}</span>
+                    }
+                  </div>
+                  @if (t.description) {
+                    <div class="muted small">{{ t.description }}</div>
                   }
-                  @if (t.report.errors.length) {
-                    <span class="badge danger">{{
-                      t.report.errors.length === 1
-                        ? ('1 problem' | t)
-                        : ('{n} problems' | t: { n: t.report.errors.length })
-                    }}</span>
+                  <div class="small roles-line">{{ rolesLine(t) }}</div>
+                  @if (flowLine(t); as flow) {
+                    <div class="small flow-line" [title]="'Where finished work goes next' | t">
+                      <mc-icon name="workflow" [size]="13" />
+                      <span>{{ flow }}</span>
+                    </div>
                   }
                 </div>
-                @if (t.description) {
-                  <div class="muted small">{{ t.description }}</div>
-                }
-                <div class="small roles-line">{{ rolesLine(t) }}</div>
-                @if (flowLine(t); as flow) {
-                  <div class="small flow-line" [title]="'Where finished work goes next' | t">
-                    <mc-icon name="workflow" [size]="13" />
-                    <span>{{ flow }}</span>
-                  </div>
-                }
-              </div>
-              <div class="row actions">
-                <button
-                  class="btn small"
-                  type="button"
-                  (click)="openTemplate(t, t.builtin ? 'view' : 'edit')"
-                >
-                  {{ t.builtin ? ('View' | t) : ('Edit' | t) }}
-                </button>
-                <button class="btn small" type="button" (click)="duplicate(t)">
-                  {{ 'Duplicate' | t }}
-                </button>
-                <button
-                  class="btn small"
-                  type="button"
-                  name="export"
-                  [attr.aria-label]="'Export {name} to a file' | t: { name: t.name }"
-                  (click)="exportTemplate(t)"
-                >
-                  <mc-icon name="download" [size]="14" /> {{ 'Export' | t }}
-                </button>
-                @if (!t.builtin) {
+                <div class="row actions">
                   <button
-                    class="btn small ghost"
+                    class="btn small"
                     type="button"
-                    [attr.aria-label]="'Delete {name}' | t: { name: t.name }"
-                    (click)="remove(t)"
+                    name="start"
+                    [disabled]="t.report.errors.length > 0"
+                    [attr.aria-label]="'Start a team from {name}' | t: { name: t.name }"
+                    (click)="startFrom({ template: t.id })"
                   >
-                    <mc-icon name="trash" [size]="14" />
+                    <mc-icon name="play" [size]="14" /> {{ 'Start…' | t }}
                   </button>
-                }
+                  <button
+                    class="btn small"
+                    type="button"
+                    (click)="openTemplate(t, t.builtin ? 'view' : 'edit')"
+                  >
+                    {{ t.builtin ? ('View' | t) : ('Edit' | t) }}
+                  </button>
+                  <button class="btn small" type="button" (click)="duplicate(t)">
+                    {{ 'Duplicate' | t }}
+                  </button>
+                  <button
+                    class="btn small"
+                    type="button"
+                    name="export"
+                    [attr.aria-label]="'Export {name} to a file' | t: { name: t.name }"
+                    (click)="exportTemplate(t)"
+                  >
+                    <mc-icon name="download" [size]="14" /> {{ 'Export' | t }}
+                  </button>
+                  @if (!t.builtin) {
+                    <button
+                      class="btn small ghost"
+                      type="button"
+                      [attr.aria-label]="'Delete {name}' | t: { name: t.name }"
+                      (click)="remove(t)"
+                    >
+                      <mc-icon name="trash" [size]="14" />
+                    </button>
+                  }
+                </div>
               </div>
-            </div>
-          }
-        </div>
+            }
+          </div>
+        }
       } @else if (loading()) {
         <p class="muted" role="status">{{ 'Loading…' | t }}</p>
       }
@@ -145,6 +161,7 @@ import { TeamsHeadComponent } from './teams-head.component';
       (closed)="editing.set(null)"
       (saved)="load()"
       (duplicated)="load()"
+      (startWith)="startFrom($event)"
     />
     <mc-template-import-sheet
       [open]="!!importing()"
@@ -160,6 +177,14 @@ import { TeamsHeadComponent } from './teams-head.component';
       }
       .section-head {
         margin: 1.25rem 0 0.55rem;
+      }
+      .group-head {
+        margin: 1rem 0 0.4rem;
+        font-size: 0.8rem;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: var(--muted);
       }
       .list {
         padding-top: 0;
@@ -203,6 +228,10 @@ export class TemplatesPageComponent {
   private files = inject(FileSaverService);
 
   protected readonly templates = signal<TemplateEntry[]>([]);
+  /** The templates under their headings: the built-ins by what they are
+   * for, then yours. */
+  protected readonly groups = computed(() => templateGroups(this.templates()));
+  private readonly head = viewChild.required(TeamsHeadComponent);
   protected readonly loading = signal(true);
   protected readonly error = signal('');
   /** What an export or an import did. */
@@ -250,6 +279,13 @@ export class TemplatesPageComponent {
     } finally {
       this.loading.set(false);
     }
+  }
+
+  /** *Start a team* on a template, with an example's brief when one was
+   * chosen. */
+  protected startFrom(preset: StartPreset): void {
+    this.editing.set(null);
+    this.head().start(preset);
   }
 
   protected openTemplate(entry: TemplateEntry | null, mode: TemplateSheetMode): void {

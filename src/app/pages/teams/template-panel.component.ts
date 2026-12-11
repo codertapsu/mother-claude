@@ -16,7 +16,11 @@ import {
   HANDOFF_NOTE_MAX,
   Integration,
   MAX_FOLDERS,
+  TEMPLATE_CATEGORIES,
   TeamTemplate,
+  TemplateCategory,
+  categoryOf,
+  categoryWords,
   finalReviewWords,
   finishWords,
 } from '../../core/teams';
@@ -386,6 +390,22 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             [readOnly]="ed.fixed()"
             (input)="ed.apply(patch({ description: value($event) || undefined }))"
           ></textarea>
+        </label>
+        <label class="field">
+          <span class="lbl">{{ 'What it is for' | t }}</span>
+          <select
+            name="template-category"
+            [disabled]="!ed.editable()"
+            (change)="ed.apply(patch({ category: value($event) || undefined }))"
+          >
+            <option value="" [selected]="!knownCategory()">{{ 'Other' | t }}</option>
+            @for (c of categories; track c) {
+              <option [value]="c" [selected]="t().category === c">{{ categoryLabel(c) }}</option>
+            }
+          </select>
+          <span class="field-hint">{{
+            'The Templates page and Start a team list it under this heading.' | t
+          }}</span>
         </label>
         <label class="field">
           <span class="lbl">{{ 'Who approves a goal’s plan' | t }}</span>
@@ -784,6 +804,14 @@ export class TemplatePanelComponent {
 
   protected hasRole(id: string): boolean {
     return !!roleOf(this.t(), id);
+  }
+
+  protected readonly categories = TEMPLATE_CATEGORIES;
+  /** The template names a category Mother Claude knows. */
+  protected readonly knownCategory = computed(() => categoryOf(this.t()) !== 'other');
+
+  protected categoryLabel(c: TemplateCategory): string {
+    return categoryWords(c);
   }
 
   protected patch(p: Partial<TeamTemplate>): TeamTemplate {

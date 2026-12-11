@@ -186,6 +186,83 @@ describe('StartTeamSheetComponent', () => {
     });
   });
 
+  it('starts the brief from an example, shows how the team works, and opens on a preset', async () => {
+    asDesktop();
+    const research: TemplateEntry = {
+      ...plain,
+      category: 'research',
+      description: 'A lead and a researcher.',
+      approvals: { plan: 'user' },
+      examples: [
+        {
+          title: 'Market scan',
+          setup: 'An empty folder.',
+          brief: 'Scan the market.',
+          outcome: 'A report.',
+        },
+        { title: 'Competitors', brief: 'List the competitors.' },
+      ],
+    };
+    await render([appAndApi, research]);
+    // The built-ins by what they are for, then yours.
+    const groups = [...el().querySelectorAll('select[name="template"] optgroup')].map((g) =>
+      g.getAttribute('label'),
+    );
+    expect(groups).toEqual(['Research & data', 'Your templates']);
+    await choose('template', 'Research');
+    expect(text(el())).toContain('A lead and a researcher.');
+    const brief = () => el().querySelector('textarea[name="brief"]') as HTMLTextAreaElement;
+    const examples = () => [...el().querySelectorAll('button[name="example"]')] as HTMLElement[];
+    expect(examples().map((b) => text(b))).toEqual(['Market scan', 'Competitors']);
+    examples()[0].click();
+    await settle();
+    expect(brief().value).toBe('Scan the market.');
+    expect(examples()[0].getAttribute('aria-pressed')).toBe('true');
+    const notes = [...el().querySelectorAll('.example-note')].map((n) => text(n));
+    expect(notes).toEqual(['Before you start: An empty folder.', 'What comes out: A report.']);
+    // Another example replaces an example without asking; your own words
+    // only once you say so.
+    const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    examples()[1].click();
+    await settle();
+    expect(ask).not.toHaveBeenCalled();
+    expect(brief().value).toBe('List the competitors.');
+    await type('textarea[name="brief"]', 'My own words.');
+    expect(el().querySelector('.example-note')).toBeNull();
+    examples()[0].click();
+    await settle();
+    expect(ask).toHaveBeenCalledWith('Replace the brief you wrote with the example “Market scan”?');
+    expect(brief().value).toBe('My own words.');
+    ask.mockReturnValue(true);
+    examples()[0].click();
+    await settle();
+    expect(brief().value).toBe('Scan the market.');
+    // How this team works follows who approves the plan.
+    const approval = () =>
+      [...el().querySelectorAll('mc-team-journey .station')].find(
+        (st) => text(st.querySelector('.head strong')) === 'Plan approval',
+      );
+    expect(text(approval()?.querySelector('.who'))).toBe('You');
+    (el().querySelector('input[name="plan-approver"][value="lead"]') as HTMLInputElement).click();
+    await settle();
+    expect(text(approval()?.querySelector('.who'))).toBe('Lead');
+
+    // Opened from a template's example: that template and that brief.
+    await choose('template', 'App and API');
+    fixture.componentRef.setInput('preset', { template: 'research', brief: 'From the page.' });
+    await settle();
+    expect((el().querySelector('select[name="template"]') as HTMLSelectElement).value).toBe(
+      'research',
+    );
+    expect(brief().value).toBe('From the page.');
+    await choose('project', 'shop');
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toEqual(
+      expect.objectContaining({ template: 'research', brief: 'From the page.' }),
+    );
+  });
+
   it('makes a new project on the desktop and starts the team in it', async () => {
     asDesktop();
     backend.routes.set('/teams/projects', (_m, body) => {

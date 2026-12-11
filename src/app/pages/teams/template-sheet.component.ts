@@ -25,8 +25,11 @@ import {
 import { IconComponent } from '../../shared/icon.component';
 import { SheetComponent } from '../../shared/sheet.component';
 import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component';
+import { StartPreset } from './start-team-sheet.component';
+import { TeamJourneyComponent } from './team-journey.component';
 import { TemplateCanvasComponent } from './template-canvas.component';
 import { EditorIssue, TemplateEditor } from './template-editor';
+import { TemplateExamplesComponent } from './template-examples.component';
 import { selectionOf, titleOf } from './template-graph';
 import { TemplatePanelComponent } from './template-panel.component';
 
@@ -34,7 +37,7 @@ import { TemplatePanelComponent } from './template-panel.component';
  * "Changing a running team"). */
 export type TemplateSheetMode = 'view' | 'edit' | 'new' | 'team';
 
-type View = 'visual' | 'json';
+type View = 'how' | 'visual' | 'json';
 
 /** A skeleton for a new template. */
 const NEW_TEMPLATE: TeamTemplate = {
@@ -79,7 +82,9 @@ function ownAccounts(team: TeamView): Record<string, string> {
 
 /**
  * View a template, or edit one of the user's (docs/TEAMS.md "Templates"):
- * **Visual** — its roles as nodes on a canvas, the handoffs between them,
+ * **How it works** — a task's way through its team, animated, and the
+ * template's examples, each a brief to start a team with — **Visual** —
+ * its roles as nodes on a canvas, the handoffs between them,
  * who merges, with a panel for what is selected — or **JSON**, the same
  * template as text, kept in step. Check asks the server what is wrong;
  * every problem shows on its node or edge and in the list below.
@@ -96,7 +101,9 @@ function ownAccounts(team: TeamView): Record<string, string> {
     GateConfirmComponent,
     IconComponent,
     SheetComponent,
+    TeamJourneyComponent,
     TemplateCanvasComponent,
+    TemplateExamplesComponent,
     TemplatePanelComponent,
     TPipe,
   ],
@@ -118,7 +125,7 @@ function ownAccounts(team: TeamView): Record<string, string> {
                 (click)="view.set(v)"
                 (keydown)="tabKey($event, i)"
               >
-                {{ v === 'visual' ? ('Visual' | t) : 'JSON' }}
+                {{ v === 'how' ? ('How it works' | t) : v === 'visual' ? ('Visual' | t) : 'JSON' }}
               </button>
             }
           </div>
@@ -139,7 +146,29 @@ function ownAccounts(team: TeamView): Record<string, string> {
           <p class="muted small">{{ 'Loading…' | t }}</p>
         }
         <div class="view" role="tabpanel" [id]="panelId" [attr.aria-labelledby]="tabId(view())">
-          @if (view() === 'visual') {
+          @if (view() === 'how') {
+            <div class="how">
+              <section class="journey" [attr.aria-label]="'How a team works' | t">
+                <p class="muted small">
+                  {{
+                    'A goal’s way through a team made from this template: who acts at each step, and what sends the work back.'
+                      | t
+                  }}
+                </p>
+                <mc-team-journey [template]="ed.template()" />
+              </section>
+              @if (examples().length) {
+                <section class="examples" [attr.aria-label]="'Examples' | t">
+                  <h3>{{ 'Examples' | t }}</h3>
+                  <mc-template-examples
+                    [examples]="examples()"
+                    [canStart]="canStartFrom()"
+                    (use)="startWith.emit({ template: ed.template().id, brief: $event.brief })"
+                  />
+                </section>
+              }
+            </div>
+          } @else if (view() === 'visual') {
             @if (ed.parseError()) {
               <div class="notice warn small stale-json">
                 <span>{{
@@ -168,6 +197,10 @@ function ownAccounts(team: TeamView): Record<string, string> {
                 }}
                 {{
                   'The flow: {"from": "writer", "to": "qa", "note": "the draft"} — where a role’s finished work goes next.'
+                    | t
+                }}
+                {{
+                  'Examples: {"title", "setup", "brief", "outcome"} — briefs to start its team with, shown on How it works.'
                     | t
                 }}
               </p>
@@ -302,6 +335,19 @@ function ownAccounts(team: TeamView): Record<string, string> {
         gap: 0.6rem;
         min-height: 0;
       }
+      .how {
+        display: flex;
+        flex-direction: column;
+        gap: 1.25rem;
+        min-height: 0;
+      }
+      .how h3 {
+        margin: 0 0 0.5rem;
+        font-size: 1rem;
+      }
+      .journey > p {
+        margin-bottom: 0.6rem;
+      }
       .stale-json {
         display: flex;
         align-items: center;
@@ -384,6 +430,15 @@ function ownAccounts(team: TeamView): Record<string, string> {
           flex: 1;
           min-height: 0;
         }
+        .how {
+          flex: 1;
+          overflow: auto;
+          display: grid;
+          grid-template-columns: minmax(0, 1fr) minmax(18rem, 26rem);
+          align-items: start;
+          gap: 1.5rem;
+          padding-right: 0.3rem;
+        }
       }
     `,
   ],
@@ -403,10 +458,12 @@ export class TemplateSheetComponent {
   readonly duplicated = output<void>();
   /** `team` mode: the team as a change left it. */
   readonly teamChanged = output<TeamView>();
+  /** *Start a team with it*: the template, and the example's brief. */
+  readonly startWith = output<StartPreset>();
 
   private readonly uid = nextId++;
   protected readonly panelId = `mc-template-view-${this.uid}`;
-  protected readonly views: readonly View[] = ['visual', 'json'];
+  protected readonly views: readonly View[] = ['how', 'visual', 'json'];
   protected readonly view = signal<View>('visual');
   protected readonly error = signal('');
   protected readonly busy = signal(false);
@@ -423,6 +480,16 @@ export class TemplateSheetComponent {
   private accountsBefore: Record<string, string> = {};
 
   protected readonly isTeam = computed(() => this.mode() === 'team');
+  /** The template's examples, as the editor has it now. */
+  protected readonly examples = computed(() => {
+    const x = this.ed.template().examples;
+    return Array.isArray(x) ? x.filter((e) => !!e && typeof e.brief === 'string') : [];
+  });
+  /** A saved template's example may start a team (never a running team's
+   * template, nor one not saved yet). */
+  protected readonly canStartFrom = computed(
+    () => this.mode() === 'view' || this.mode() === 'edit',
+  );
   protected readonly readOnly = computed(() => this.mode() === 'view' || !!this.entry()?.builtin);
   protected readonly title = computed(() => {
     const team = this.team();
@@ -455,7 +522,9 @@ export class TemplateSheetComponent {
           : (JSON.parse(templateJson(e)) as TeamTemplate);
         this.ed.load(t, { readOnly: this.readOnly(), isNew: fresh });
         if (!fresh) this.ed.setReport(e.report ?? null, t);
-        this.view.set('visual');
+        // A template you only read opens on how its team works; one you
+        // change, on its canvas.
+        this.view.set(this.readOnly() ? 'how' : 'visual');
         this.error.set('');
         this.checkedAt.set(-1);
         if (!this.readOnly()) void this.loadPeers();

@@ -229,12 +229,70 @@ export interface TemplateExample {
   [extra: string]: unknown;
 }
 
+/** What a template's team is for: the Templates page groups by it. */
+export type TemplateCategory = 'software' | 'content' | 'research' | 'business';
+
+/** The categories in the order the Templates page lists them. */
+export const TEMPLATE_CATEGORIES: readonly TemplateCategory[] = [
+  'software',
+  'content',
+  'research',
+  'business',
+];
+
+/** A category in the user's words; another word is "Other". */
+export function categoryWords(c: string | undefined): string {
+  switch (c) {
+    case 'software':
+      return tr('Software');
+    case 'content':
+      return tr('Writing & content');
+    case 'research':
+      return tr('Research & data');
+    case 'business':
+      return tr('Business & operations');
+    default:
+      return tr('Other');
+  }
+}
+
+/** A template's category, as the Templates page groups it: one of
+ * `TEMPLATE_CATEGORIES`, else `other`. */
+export function categoryOf(t: Pick<TeamTemplate, 'category'>): TemplateCategory | 'other' {
+  const c = t.category as TemplateCategory | undefined;
+  return c && TEMPLATE_CATEGORIES.includes(c) ? c : 'other';
+}
+
+/** Templates under one heading: the built-ins of a category, or yours. */
+export interface TemplateGroup<T> {
+  key: TemplateCategory | 'other' | 'yours';
+  label: string;
+  templates: T[];
+}
+
+/** The templates as the Templates page and *Start a team* list them: the
+ * built-ins by what they are for, in `TEMPLATE_CATEGORIES` order (Other
+ * last), then yours, each in the order given. Empty headings are left
+ * out. */
+export function templateGroups<T extends { builtin: boolean; category?: string }>(
+  list: readonly T[],
+): TemplateGroup<T>[] {
+  const groups: TemplateGroup<T>[] = [];
+  for (const key of [...TEMPLATE_CATEGORIES, 'other'] as const) {
+    const templates = list.filter((t) => t.builtin && categoryOf(t) === key);
+    if (templates.length) groups.push({ key, label: categoryWords(key), templates });
+  }
+  const yours = list.filter((t) => !t.builtin);
+  if (yours.length) groups.push({ key: 'yours', label: tr('Your templates'), templates: yours });
+  return groups;
+}
+
 export interface TeamTemplate {
   id: string;
   name: string;
   description?: string;
-  /** What its team is for (`software`, `content`, `research`,
-   * `business`). */
+  /** What its team is for (`TEMPLATE_CATEGORIES`; another word is listed
+   * under Other). */
   category?: string;
   /** Briefs to start its team with (at most 4). */
   examples?: TemplateExample[];
