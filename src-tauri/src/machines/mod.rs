@@ -147,6 +147,9 @@ pub struct MachinesState {
     /// The last exchange of roots with each machine.
     pub(crate) roots_exchanges: roots::Exchanges,
     test_lookup: Mutex<Option<MemoryLookup>>,
+    /// Tests: the capabilities this computer's hellos list instead of all
+    /// it has ([`Self::advertise_capabilities`]).
+    test_capabilities: Mutex<Option<Vec<String>>>,
     /// Fixes run for real (UAC, System Settings) only once the app turns
     /// this on; tests only record them.
     pub(crate) fixes_live: AtomicBool,
@@ -205,6 +208,7 @@ impl MachinesState {
             federation: federation::Federation::default(),
             roots_exchanges: roots::Exchanges::default(),
             test_lookup: Mutex::new(None),
+            test_capabilities: Mutex::new(None),
             fixes_live: AtomicBool::new(false),
             fixes_asked: Mutex::new(Vec::new()),
             held_down: AtomicBool::new(false),
@@ -386,6 +390,32 @@ impl MachinesState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Tests: this computer's hellos list only `caps` — those of an older
+    /// Mother Claude — the presence loop's every 20 s included, so what a
+    /// peer learns of it stays so; `None`: all it has again.
+    #[doc(hidden)]
+    pub fn advertise_capabilities(&self, caps: Option<Vec<String>>) {
+        *self
+            .test_capabilities
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = caps;
+    }
+
+    /// The capabilities this computer's hellos list: all it has, unless a
+    /// test said otherwise.
+    pub(crate) fn advertised_capabilities(&self) -> Vec<String> {
+        self.test_capabilities
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| {
+                protocol::CAPABILITIES
+                    .iter()
+                    .map(|s| s.to_string())
+                    .collect()
+            })
     }
 
     /// Tests: find the other machines of this process through `lookup`
@@ -790,10 +820,7 @@ pub(crate) fn hello_for(state: &AppState, peer: &PeerRecord) -> Hello {
         machine: machine_info(state),
         relay: state.machines.settings().relay,
         grants_you_have: peer.grants,
-        capabilities: protocol::CAPABILITIES
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
+        capabilities: state.machines.advertised_capabilities(),
         roots_digest: Some(roots::digest(state)),
         leases: if sees {
             state.machines.leases.wire()

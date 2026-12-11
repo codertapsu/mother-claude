@@ -258,6 +258,29 @@ async fn greet(a: &Machine, b: &Machine) {
     machines::greet(b.st.clone(), a.id(), key_of(b, &a.id())).await;
 }
 
+/// `m` runs an older Mother Claude, one without `missing`: `peer` knows it
+/// at once, and every hello of `m`'s says so — the presence loop greets
+/// every 20 s, and would otherwise tell `peer` all `m` has again in the
+/// middle of a test. [`updated`] ends it.
+fn older(m: &Machine, peer: &Machine, missing: &[&str]) {
+    let caps = machines::protocol::CAPABILITIES
+        .iter()
+        .filter(|c| !missing.contains(c))
+        .map(|c| c.to_string())
+        .collect();
+    m.st.machines.advertise_capabilities(Some(caps));
+    peer.st.machines.store_write(|f| {
+        let r = f.peer_mut(&m.id()).expect("paired");
+        r.capabilities.retain(|c| !missing.contains(&c.as_str()));
+    });
+}
+
+/// `m` is updated: its hellos list all it has again (the next greet tells
+/// its peer).
+fn updated(m: &Machine) {
+    m.st.machines.advertise_capabilities(None);
+}
+
 /// View, drive and move; `run` as asked; nothing dangerous.
 fn grants(run: bool) -> Value {
     grants_with(run, false)
@@ -1513,14 +1536,12 @@ async fn team_messages_cross_the_computers_both_ways() {
         "{:?}",
         rule.lead_name
     );
-    w.b.st.machines.store_write(|f| {
-        let a = f.peer_mut(&w.a.id()).expect("paired");
-        a.capabilities.retain(|c| c != roles::MESSAGES);
-    });
+    older(&w.a, &w.b, &[roles::MESSAGES]);
     assert_eq!(
         roles::guard_rule(&w.b.st, &session).unwrap().lead_name,
         None
     );
+    updated(&w.a);
     greet(&w.a, &w.b).await;
     assert!(roles::carries_messages(&w.b.st, &w.a.id()));
 
@@ -1919,11 +1940,7 @@ async fn a_computer_that_carries_no_team_messages_keeps_its_role_on_the_board() 
     let task = w.task_for_windows(&team, "Windows build").await;
     // B's hello listed no `teamMessages` (an older Mother Claude there),
     // and so none of what came after it.
-    w.a.st.machines.store_write(|f| {
-        let b = f.peer_mut(&w.b.id()).expect("paired");
-        b.capabilities
-            .retain(|c| ![roles::MESSAGES, roles::BOARD2, roles::REVIEW].contains(&c.as_str()));
-    });
+    older(&w.b, &w.a, &[roles::MESSAGES, roles::BOARD2, roles::REVIEW]);
     assert!(!roles::carries_messages(&w.a.st, &w.b.id()));
     let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
         .await
@@ -1966,6 +1983,7 @@ async fn a_computer_that_carries_no_team_messages_keeps_its_role_on_the_board() 
     assert!(w.b.st.machines.recorded_role_messages().is_empty());
 
     // ── B is updated: its hello lists the capability ──
+    updated(&w.b);
     greet(&w.a, &w.b).await;
     assert!(roles::carries_messages(&w.a.st, &w.b.id()));
     // Its conversation is resumed for the task it held, and hears of the
@@ -2040,11 +2058,7 @@ async fn a_computer_without_the_newer_board_keeps_its_role_s_reports_as_they_wer
     let w = world_with(true).await;
     let team = w.team("WIN-BOX").await;
     let task = w.task_for_windows(&team, "Windows build").await;
-    w.a.st.machines.store_write(|f| {
-        let b = f.peer_mut(&w.b.id()).expect("paired");
-        b.capabilities
-            .retain(|c| ![roles::BOARD2, roles::REVIEW].contains(&c.as_str()));
-    });
+    older(&w.b, &w.a, &[roles::BOARD2, roles::REVIEW]);
     let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
         .await
         .expect("started on B");
@@ -2066,6 +2080,7 @@ async fn a_computer_without_the_newer_board_keeps_its_role_s_reports_as_they_wer
     assert_eq!(rev(&w), Some(3), "its conversation has yet to hear of them");
 
     // ── B is updated: its hello lists the capability ──
+    updated(&w.b);
     greet(&w.a, &w.b).await;
     leave_conversation(&w.b, &session, &cwd).await;
     launcher::stop_role(&w.a.st, &team, "windows", "it sat idle").await;
@@ -2157,10 +2172,7 @@ async fn a_computer_without_the_review_tools_tells_its_role_of_them_after_its_up
     let w = world_with(true).await;
     let team = w.team("WIN-BOX").await;
     let task = w.task_for_windows(&team, "Windows build").await;
-    w.a.st.machines.store_write(|f| {
-        let b = f.peer_mut(&w.b.id()).expect("paired");
-        b.capabilities.retain(|c| c != roles::REVIEW);
-    });
+    older(&w.b, &w.a, &[roles::REVIEW]);
     let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
         .await
         .expect("started on B");
@@ -2187,6 +2199,7 @@ async fn a_computer_without_the_review_tools_tells_its_role_of_them_after_its_up
     assert_eq!(rev(&w), Some(4), "its conversation has yet to hear of them");
 
     // ── B is updated: its hello lists the capability ──
+    updated(&w.b);
     greet(&w.a, &w.b).await;
     leave_conversation(&w.b, &session, &cwd).await;
     launcher::stop_role(&w.a.st, &team, "windows", "it sat idle").await;
@@ -2244,10 +2257,7 @@ async fn a_reviewer_on_a_computer_without_the_review_tools_waits_for_its_update(
     let w = world_with(true).await;
     let team = w.team_of(reviewed_template("WIN-BOX")).await;
     let task = w.task_for_windows(&team, "Windows build").await;
-    w.a.st.machines.store_write(|f| {
-        let b = f.peer_mut(&w.b.id()).expect("paired");
-        b.capabilities.retain(|c| c != roles::REVIEW);
-    });
+    older(&w.b, &w.a, &[roles::REVIEW]);
     // The work is done there, and goes to the stage "check".
     let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
         .await
@@ -2302,6 +2312,7 @@ async fn a_reviewer_on_a_computer_without_the_review_tools_waits_for_its_update(
     assert_eq!(checker["waitReasons"], json!([why]), "{checker:#}");
 
     // ── B is updated: its hello lists the capability ──
+    updated(&w.b);
     greet(&w.a, &w.b).await;
     launcher::start_role(&w.a.st, &team, "checker", Some(review), &[])
         .await
@@ -2868,12 +2879,7 @@ async fn a_role_in_place_needs_the_mode_the_grants_and_a_trusted_folder_of_its_o
     assert_eq!(v["error"]["role"], "windows");
     // An older Mother Claude on B (its hello listed no `teamRolesInPlace`):
     // never on a guess, it would run the role on a copy of A's code.
-    let strip = |w: &World| {
-        w.a.st.machines.store_write(|f| {
-            let b = f.peer_mut(&w.b.id()).expect("paired");
-            b.capabilities.retain(|c| c != roles::IN_PLACE);
-        })
-    };
+    let strip = |w: &World| older(&w.b, &w.a, &[roles::IN_PLACE]);
     strip(&w);
     assert!(!roles::carries_in_place(&w.a.st, &w.b.id()));
     let (st, v) = w.start_team("cross-platform", folders(&api)).await;
@@ -2888,6 +2894,7 @@ async fn a_role_in_place_needs_the_mode_the_grants_and_a_trusted_folder_of_its_o
     assert!(w.a.st.teams.all().is_empty(), "no team was made");
     // B is updated: the team starts. Nothing of the folder is asked yet —
     // it is not even there.
+    updated(&w.b);
     greet(&w.a, &w.b).await;
     assert!(roles::carries_in_place(&w.a.st, &w.b.id()));
     let (st, v) = w.start_team("cross-platform", folders(&api)).await;
@@ -3048,6 +3055,7 @@ async fn a_role_in_place_needs_the_mode_the_grants_and_a_trusted_folder_of_its_o
         "Update Mother Claude on WIN-BOX: it does not run a team's role in a folder of its own yet."
     );
     nothing_started();
+    updated(&w.b);
     greet(&w.a, &w.b).await;
 
     // ── everything is there: it starts ──
