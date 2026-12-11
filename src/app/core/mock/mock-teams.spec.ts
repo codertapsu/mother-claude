@@ -48,31 +48,55 @@ describe('MockTeams', () => {
   it('lists the built-in templates, two of yours, and a demo team in every state', async () => {
     const { body } = await call('/team-templates');
     const list = body.templates as TemplateEntry[];
+    const builtin = list.filter((t) => t.builtin);
     expect(list.map((t) => t.id)).toEqual([
       'software-delivery',
       'spec-driven-delivery',
+      'end-to-end-delivery',
+      'bug-fixing',
       'several-projects',
+      'across-computers',
       'content-production',
-      'research',
-      'browser-operations',
       'documentation',
+      'marketing-campaign',
+      'long-form-writing',
+      'localization',
+      'course-design',
+      'research',
+      'data-analysis',
+      'browser-operations',
+      'support-kb',
+      'proposal-response',
+      'contract-review',
+      'hiring-kit',
+      'event-planning',
       'weekly-newsletter',
       'app-and-api',
     ]);
     // Built-ins with the server's flows (arranged by the editor), yours
     // placed by it.
-    expect(list.slice(0, 7).map((t) => t.flow?.length)).toEqual([2, undefined, 3, 5, 2, 1, 1]);
-    expect(list[3].flow?.[0]).toEqual({ from: 'planner', to: 'scriptwriter', note: 'the outline' });
-    expect(list[3].layout).toBeUndefined();
+    expect(builtin.map((t) => t.flow?.length ?? 0)).toEqual([
+      2, 0, 0, 0, 3, 2, 5, 1, 4, 2, 1, 3, 2, 3, 1, 2, 4, 3, 4, 3,
+    ]);
+    const content = builtin.find((t) => t.id === 'content-production');
+    expect(content?.flow?.[0]).toEqual({
+      from: 'planner',
+      to: 'scriptwriter',
+      note: 'the outline',
+    });
+    expect(content?.layout).toBeUndefined();
     // Software delivery's work goes to its reviewer, then to the lead.
     expect(list[0].review?.stages.map((s) => s.by)).toEqual(['reviewer', 'lead']);
-    expect(list.slice(0, 7).every((t) => validateTemplate(t).length === 0)).toBe(true);
-    expect(list[7].builtin).toBe(false);
-    expect(Object.keys(list[7].layout ?? {})).toContain('@merge');
-    expect(validateTemplate(list[7])).toEqual([]);
+    expect(builtin.every((t) => validateTemplate(t).length === 0)).toBe(true);
+    // Each says what it is for, with a worked example to start from.
+    expect(builtin.every((t) => !!t.category && !!t.examples?.[0]?.brief)).toBe(true);
+    const [newsletter, appAndApi] = list.slice(builtin.length);
+    expect(newsletter.builtin).toBe(false);
+    expect(Object.keys(newsletter.layout ?? {})).toContain('@merge');
+    expect(validateTemplate(newsletter)).toEqual([]);
     // One with folders besides the project.
-    expect(list[8].folders?.map((f) => f.id)).toEqual(['api', 'docs']);
-    expect(list[8].roles.find((r) => r.id === 'backend')?.folder).toBe('api');
+    expect(appAndApi.folders?.map((f) => f.id)).toEqual(['api', 'docs']);
+    expect(appAndApi.roles.find((r) => r.id === 'backend')?.folder).toBe('api');
     const teams = (await call('/teams')).body.teams as TeamView[];
     expect(teams.length).toBe(1);
     const states = teams[0].roles.map((r) => r.state);

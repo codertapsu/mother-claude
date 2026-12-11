@@ -1596,6 +1596,29 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// The dev mock lists the built-in templates as the server does
+    /// (`src/app/core/mock/builtin-templates.json`), so its screens and
+    /// specs see the real ones: `UPDATE_BUILTINS=1 cargo test --lib
+    /// orchestration::templates` writes the file again.
+    #[test]
+    fn the_mock_lists_the_builtins_as_the_server_does() {
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../src/app/core/mock/builtin-templates.json");
+        let text = serde_json::to_string_pretty(&builtins()).unwrap() + "\n";
+        if std::env::var_os("UPDATE_BUILTINS").is_some() {
+            std::fs::write(&path, &text).unwrap();
+            return;
+        }
+        let have = std::fs::read_to_string(&path)
+            .map(|t| t.replace("\r\n", "\n"))
+            .unwrap_or_default();
+        assert!(
+            have == text,
+            "the mock's built-in templates are not the server's: run UPDATE_BUILTINS=1 cargo test \
+             --lib orchestration::templates"
+        );
+    }
+
     #[test]
     fn every_builtin_is_valid_and_safe() {
         let all = builtins();

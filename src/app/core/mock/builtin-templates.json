@@ -1,0 +1,2288 @@
+[
+  {
+    "id": "software-delivery",
+    "name": "Software delivery",
+    "description": "A lead with frontend and backend workers in their own worktrees, a read-only scout, and a reviewer who reads the workers' changes before the lead does. Adjust the paths to your project's layout (duplicate it first).",
+    "category": "software",
+    "examples": [
+      {
+        "title": "Saved filters, from the API to the page",
+        "setup": "A web project with a frontend and an API whose tests run with npm test. The frontend and backend roles change only the folders their paths name: duplicate the template and adjust them to your project's layout first.",
+        "brief": "Add saved filters to the orders page.\n\nToday the orders page (the list with its status, date and customer filters) forgets the filters on every visit. Users want to save a combination under a name and apply it again later in one click.\n\nWhat to build:\n1. API: GET, POST and DELETE /api/saved-filters, for the signed-in user only. A saved filter has a name (1–40 characters, unique per user) and the filter values exactly as the orders page sends them today. At most 20 per user: the 21st is a 422 with a clear message, and so is a duplicate name.\n2. Storage: a new table with its migration. Deleting a user deletes their saved filters.\n3. Interface: on the orders page, a \"Save filters\" button beside the filters that asks for a name, and a \"Saved\" menu that applies one in a click and deletes one after a confirmation. Usable with the keyboard and a screen reader.\n4. Tests: API tests for each route, the limit and the duplicate name; a component test for saving and applying a filter; everything that passes today still passes with npm test.\n\nBefore you plan, have the scout find where the orders page builds its query and how the API checks who is signed in, so that each task names the real files. Split the work so that the backend task lands first and the frontend task depends on it.\n\nDon't change the orders query itself, the sign-in or the design system's components.\n\nAsk me to approve the plan. When the final review approves the goal, close it with a short report: what changed, how to try it, and anything you decided without me.",
+        "outcome": "Three API routes with their migration, Save and Saved on the orders page, and tests for both; each task reviewed on its diff by the reviewer, then by the lead; your verdict on the whole change. The work stays on main."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Lead",
+        "lead": true,
+        "description": "Plans the work, writes task packets, reviews and integrates.",
+        "charter": "You run the delivery of features on this project. Break each request into tasks one role can finish alone, write a packet for each, and merge the work its review passed.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "docs/**",
+          "*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "architecture",
+          "review"
+        ]
+      },
+      {
+        "id": "frontend",
+        "title": "Frontend",
+        "description": "Builds the user interface.",
+        "charter": "You build the user interface: components, pages, styles. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "src/app/**",
+          "src/components/**",
+          "src/pages/**",
+          "src/styles/**",
+          "frontend/**",
+          "web/**",
+          "public/**"
+        ],
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix"
+        ]
+      },
+      {
+        "id": "backend",
+        "title": "Backend & API",
+        "description": "Builds the server side and the API.",
+        "charter": "You build the server side: the API, data and services. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "src/server/**",
+          "src/api/**",
+          "server/**",
+          "backend/**",
+          "api/**",
+          "src-tauri/**",
+          "migrations/**"
+        ],
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix"
+        ]
+      },
+      {
+        "id": "scout",
+        "title": "Scout",
+        "description": "Finds things in the code and reports; changes nothing.",
+        "charter": "You answer questions about the code base: where things are, how they work, what a change would touch. You change nothing; report findings in task_done.",
+        "model": "haiku",
+        "effort": "low",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "search",
+          "summarize",
+          "classify"
+        ]
+      },
+      {
+        "id": "reviewer",
+        "title": "Reviewer",
+        "description": "Reads the workers' changes before the lead does; changes nothing.",
+        "charter": "You review the changes the frontend and the backend make, before the lead accepts them. You change nothing.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "branch": "main",
+      "mergeBy": "lead",
+      "gate": "npm test",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "scout",
+        "to": "frontend",
+        "note": "what the code already does"
+      },
+      {
+        "from": "scout",
+        "to": "backend",
+        "note": "what the code already does"
+      }
+    ],
+    "idleStopMinutes": 30,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    },
+    "review": {
+      "stages": [
+        {
+          "id": "reviewer",
+          "by": "reviewer",
+          "focus": "Does the change do what its task asks, and nothing more? Then: is it well made?",
+          "classes": [
+            "implement",
+            "test",
+            "fix",
+            "other"
+          ]
+        },
+        {
+          "id": "lead",
+          "by": "lead",
+          "focus": "Does it fit the plan and the rest of the code?"
+        }
+      ]
+    }
+  },
+  {
+    "id": "spec-driven-delivery",
+    "name": "Spec-driven delivery",
+    "description": "A lead who writes the spec and a plan you approve, two implementers who share one queue, each in its own worktree, and a reviewer who checks their changes against the spec.",
+    "category": "software",
+    "examples": [
+      {
+        "title": "csv-summary, a command-line tool built to a spec",
+        "setup": "Start it on a new project: New project… on the start sheet makes an empty git repository. Node.js 20 or later on this computer.",
+        "brief": "Build csv-summary, a small command-line tool in Node.js (version 20 or later, no dependencies beyond Node's own modules).\n\nIt reads a CSV file and prints, for each column, its name, its type (number, date or text) and a summary:\n- numbers: count, minimum, maximum, mean and the number of empty cells;\n- dates (ISO 8601): the earliest and the latest;\n- text: the number of distinct values and the three most common, with their counts.\n\nRequirements:\n1. Usage: csv-summary <file.csv> [--json] [--delimiter <character>]. --json prints the same summary as JSON. A missing file or a malformed row ends with exit code 2 and one line that names the problem and the line number.\n2. Quoted fields, delimiters and quotes inside quotes, and CRLF line endings are read correctly. The first row is the header.\n3. A file of 100 MB is read as a stream, never whole into memory.\n4. package.json with \"bin\": {\"csv-summary\": \"bin/csv-summary.js\"} and \"scripts\": {\"test\": \"node --test\"}.\n5. Tests with node:test for the parser, each type's summary, both output formats and every error.\n\nWrite the spec first, in specs/csv-summary.md: the modules (parser, column types, summaries, output), each function's signature, and every error message word for word. Then one task per module for the implementers (kind \"implementer\"), each with the files it touches, what it depends on, and npm test as its check. The output task depends on the others.\n\nAsk me to approve the plan. Accept a task only against the spec. When the final review approves the goal, close it with a report that shows the tool's output on one of the sample files the tests use.",
+        "outcome": "specs/csv-summary.md, and a csv-summary command with its node:test tests: each module built test first by one of the two implementers, checked against the spec by the reviewer, then accepted by the lead."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Lead",
+        "lead": true,
+        "description": "Writes the spec and the plan, and accepts the work against them.",
+        "charter": "You write a spec before any code: agree the design with the user, commit it under specs/, then split it into small tasks, each with the files it touches and the check that proves it. Accept work only against the spec.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "specs/**",
+          "docs/**",
+          "*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "architecture",
+          "review"
+        ]
+      },
+      {
+        "id": "implementer-1",
+        "title": "Implementer 1",
+        "kind": "implementer",
+        "description": "Implements tasks of the approved plan, test first.",
+        "charter": "You implement one task of the approved spec at a time: first a test that fails, then the code that makes it pass, then the checks the task names. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix"
+        ]
+      },
+      {
+        "id": "implementer-2",
+        "title": "Implementer 2",
+        "kind": "implementer",
+        "description": "Implements tasks of the approved plan, test first.",
+        "charter": "You implement one task of the approved spec at a time: first a test that fails, then the code that makes it pass, then the checks the task names. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix"
+        ]
+      },
+      {
+        "id": "reviewer",
+        "title": "Reviewer",
+        "description": "Checks the implementers' changes against the spec, then their quality; changes nothing.",
+        "charter": "You check the implementers' changes against the spec and their tasks before the lead accepts them. You change nothing.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "branch": "main",
+      "mergeBy": "lead",
+      "gate": "npm test",
+      "review": true
+    },
+    "idleStopMinutes": 30,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    },
+    "review": {
+      "stages": [
+        {
+          "id": "reviewer",
+          "by": "reviewer",
+          "focus": "Does the change do what its task asks, and nothing more? Then: is it well made?",
+          "classes": [
+            "implement",
+            "test",
+            "fix",
+            "other"
+          ]
+        },
+        {
+          "id": "lead",
+          "by": "lead",
+          "focus": "Does it fit the plan and the rest of the code?"
+        }
+      ]
+    }
+  },
+  {
+    "id": "end-to-end-delivery",
+    "name": "End-to-end delivery",
+    "description": "From a brief to a merged change: a spec and a plan you approve, two implementers who work test first in their own worktrees, the gate Mother Claude runs on every finished task, a reviewer on each diff, a final review of the whole change, then a merge into main. The gate is npm test: duplicate the template to change it.",
+    "category": "software",
+    "examples": [
+      {
+        "title": "Three functions, from the spec to a merge",
+        "setup": "Start it on a new project: New project… on the start sheet makes an empty git repository. Node.js 20 or later on this computer. You confirm the gate's command (npm test) before the team starts.",
+        "brief": "Add three functions to src/calc.js, each with tests in test/calc.test.js:\n1. mul(a, b): the product of two numbers.\n2. pow(x, n): x to the power n for a non-negative integer n, built on mul; pow(x, 0) is 1. A negative or non-integer n throws a RangeError.\n3. sumOfSquares(list): the sum of pow(v, 2) over a list of numbers; 0 for an empty list.\n\nThe project is new. The first task also sets it up: package.json with \"type\": \"module\" and \"scripts\": {\"test\": \"node --test\"}, src/calc.js exporting the functions, and the tests written with node:test and node:assert/strict. No dependencies.\n\nWrite a short spec first, in specs/calc.md: each function's signature, what it returns and its edge cases. Then one task per function for the implementers (kind \"implementer\"), each depending on the one before and naming npm test as its check.\n\nAsk me to approve the plan.\n\nEach finished task goes through the gate (npm test, which Mother Claude runs in the implementer's worktree), then to the reviewer, who reads its diff against the spec. Once every task is accepted and the final review approves the goal, merge the team's branch into main as the finish step says, and close the goal with a short report: the functions, their tests, and any decision you made without me.",
+        "outcome": "specs/calc.md, then src/calc.js and its tests on main: every task passed the gate and the reviewer, the whole change passed the final review, and the lead merged it."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Lead",
+        "lead": true,
+        "description": "Writes the spec and the plan, accepts the work and merges it.",
+        "charter": "You write a spec before any code: agree the design with the user, commit it under specs/, then split it into small tasks, each with the files it touches and the check that proves it. Accept work only against the spec, and once a goal's final review approved it, merge the team's branch as the finish step says.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "specs/**",
+          "docs/**",
+          "*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "architecture",
+          "review"
+        ]
+      },
+      {
+        "id": "implementer-1",
+        "title": "Implementer 1",
+        "kind": "implementer",
+        "description": "Implements tasks of the approved plan, test first.",
+        "charter": "You implement one task of the approved spec at a time: first a test that fails, then the code that makes it pass, then the checks the task names. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix"
+        ]
+      },
+      {
+        "id": "implementer-2",
+        "title": "Implementer 2",
+        "kind": "implementer",
+        "description": "Implements tasks of the approved plan, test first.",
+        "charter": "You implement one task of the approved spec at a time: first a test that fails, then the code that makes it pass, then the checks the task names. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix"
+        ]
+      },
+      {
+        "id": "reviewer",
+        "title": "Reviewer",
+        "description": "Reads each finished task's diff against the spec, once the gate passed; changes nothing.",
+        "charter": "You review each implementer's change against the spec and its task, once the gate passed and before the work is accepted. You change nothing.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "branch": "team",
+      "mergeBy": "lead",
+      "gate": "npm test",
+      "review": true,
+      "gateRunner": "auto",
+      "finish": "merge",
+      "target": "main"
+    },
+    "idleStopMinutes": 30,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    },
+    "review": {
+      "stages": [
+        {
+          "id": "reviewer",
+          "by": "reviewer",
+          "focus": "Does the change do what the spec and its task ask, and nothing more? Then: is it well made?"
+        }
+      ]
+    }
+  },
+  {
+    "id": "bug-fixing",
+    "name": "Bug fixing",
+    "description": "A triage lead who reproduces and ranks the reported bugs, two fixers who each write a failing test first and fix the cause in their own worktrees, and a reviewer who checks every fix before the lead accepts it.",
+    "category": "software",
+    "examples": [
+      {
+        "title": "Fix the bugs listed in BUGS.md",
+        "setup": "Start it on the project with the bugs; its tests run with npm test (duplicate the template to change the gate). List the bugs in BUGS.md at its root: for each, what happens, what should happen, and how to see it.",
+        "brief": "Fix the bugs listed in BUGS.md at the root of this project.\n\nFor each bug:\n1. Reproduce it first. If you cannot, say what you tried and leave it to me: don't fix what you could not see.\n2. Find its cause, and name it in the task (the file and the line).\n3. Write one task for the fixers (kind \"fixer\"): the steps to reproduce it, what should happen instead, and the test that must fail before the fix and pass after it.\n\nRank the tasks: data loss and security first, then what most users run into. Two fixes in the same file never run at the same time: make the second depend on the first.\n\nA fix changes only what its bug needs: no refactoring, renaming or dependency upgrades on the way. If a fix needs a bigger change, propose it as a task of its own and ask me.\n\nAsk me to approve the plan (the ranked tasks). When every fix is accepted and the final review approves the goal, close it with a report: for each bug its cause, the fix and its test, and the bugs you could not reproduce.",
+        "outcome": "A ranked list of the bugs, each fixed in a worktree with a test that failed before the fix and reviewed; a report with each bug's cause, and the bugs that could not be reproduced."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Triage lead",
+        "lead": true,
+        "description": "Reproduces and ranks the bugs, writes a task per bug and accepts the fixes.",
+        "charter": "You triage the bugs you are given: reproduce each one (or say why you could not), find its cause, rank them by harm, and write one task per bug with the steps to reproduce it, what should happen, and the test that must pass. Accept a fix only with a test that failed before it.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "docs/**",
+          "*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "fixer-1",
+        "title": "Fixer 1",
+        "kind": "fixer",
+        "description": "Fixes one bug at a time, a failing test first.",
+        "charter": "You fix one bug at a time: first a test that fails the way the bug report says, then the smallest change to its cause that makes it pass, then the project's tests. Never change a test just to make it pass. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "fix",
+          "test"
+        ]
+      },
+      {
+        "id": "fixer-2",
+        "title": "Fixer 2",
+        "kind": "fixer",
+        "description": "Fixes one bug at a time, a failing test first.",
+        "charter": "You fix one bug at a time: first a test that fails the way the bug report says, then the smallest change to its cause that makes it pass, then the project's tests. Never change a test just to make it pass. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "fix",
+          "test"
+        ]
+      },
+      {
+        "id": "reviewer",
+        "title": "Reviewer",
+        "description": "Checks each fix and its test before the lead does; changes nothing.",
+        "charter": "You check each fix before the lead accepts it: its new test fails without the fix, the fix changes the cause rather than hiding the symptom, and nothing else changed. You change nothing.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "branch": "main",
+      "mergeBy": "lead",
+      "gate": "npm test",
+      "review": true
+    },
+    "idleStopMinutes": 30,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    },
+    "review": {
+      "stages": [
+        {
+          "id": "reviewer",
+          "by": "reviewer",
+          "focus": "Does the change do what its task asks, and nothing more? Then: is it well made?",
+          "classes": [
+            "implement",
+            "test",
+            "fix",
+            "other"
+          ]
+        },
+        {
+          "id": "lead",
+          "by": "lead",
+          "focus": "Does it fit the plan and the rest of the code?"
+        }
+      ]
+    }
+  },
+  {
+    "id": "several-projects",
+    "name": "Several projects",
+    "description": "One team across projects: the app it is started on, the API the app talks to and, if there is one, a library both use, each with a worker of its own; a reviewer reads their changes.",
+    "category": "software",
+    "examples": [
+      {
+        "title": "A delivery note across the app, the API and their library",
+        "setup": "Start it on the app's project and say where the API is (and the shared library, if you have one): on this computer or a paired one. Each folder must be a git repository.",
+        "brief": "Let customers add a delivery note to an order (\"leave it at the back door\"), from the app to the API.\n\nThis team's folders:\n- the app (this project): the checkout's address step and the order summary;\n- the API (its own project): the orders service;\n- the library both use, if this team has one: the Order type and its validation.\n\nWhat to build:\n1. The contract first, in docs/contracts/delivery-note.md here: an optional deliveryNote on an order, plain text, trimmed, at most 200 characters; empty means none. What the API answers for a note that is too long, word for word.\n2. Library: deliveryNote on the Order type and in its validation, with tests. Bump its version as the library does today; publish nothing, but say what you would publish.\n3. API: accept, validate (the same rules; a 400 that names the field), store (with a migration) and return deliveryNote, with a test for each case.\n4. App: a \"Delivery note\" field with a character counter on the address step, shown again on the order summary, with tests.\n\nOrder: the library, then the API, then the app, each task depending on the one before. While we work, the API and the app use the library from its folder, not a published version.\n\nAsk me to approve the plan. When the final review approves the goal, close it with a report per project: the files changed and the commands to try it.",
+        "outcome": "The contract in docs/contracts/, then the change in each project in the order it must land (library, API, app), each one reviewed, and a report per project."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Lead",
+        "lead": true,
+        "description": "Plans work that spans the projects, and accepts it.",
+        "charter": "You plan work that spans several projects: first the contract between them (what one asks of the other, and what it answers), then a task for each project in the order they must land. Accept each against the contract.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "docs/**",
+          "*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "architecture",
+          "review"
+        ],
+        "addFolders": [
+          "api",
+          "library"
+        ]
+      },
+      {
+        "id": "app",
+        "title": "App",
+        "description": "Works on the app, the project the team is started on.",
+        "charter": "You build the app, the project this team was started on. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix"
+        ],
+        "addFolders": [
+          "api",
+          "library"
+        ]
+      },
+      {
+        "id": "api",
+        "title": "API",
+        "description": "Works on the API, in its own project.",
+        "charter": "You build the API the app talks to, in its own project. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix"
+        ],
+        "folder": "api",
+        "addFolders": [
+          "library"
+        ]
+      },
+      {
+        "id": "library",
+        "title": "Library",
+        "description": "Works on the library the app and the API share.",
+        "charter": "You build the library the app and the API share, in its own project. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix"
+        ],
+        "folder": "library"
+      },
+      {
+        "id": "reviewer",
+        "title": "Reviewer",
+        "description": "Reads the workers' changes in each project before the lead does; changes nothing.",
+        "charter": "You review the changes made in each of the projects before the lead accepts them. You change nothing.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ],
+        "addFolders": [
+          "api",
+          "library"
+        ]
+      }
+    ],
+    "folders": [
+      {
+        "id": "api",
+        "title": "API",
+        "description": "The project of the service the app talks to."
+      },
+      {
+        "id": "library",
+        "title": "Library",
+        "description": "A library the app and the API share, if there is one.",
+        "optional": true
+      }
+    ],
+    "integration": {
+      "branch": "main",
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "library",
+        "to": "api",
+        "note": "the library it changed"
+      },
+      {
+        "from": "library",
+        "to": "app",
+        "note": "the library it changed"
+      },
+      {
+        "from": "api",
+        "to": "app",
+        "note": "the API it changed"
+      }
+    ],
+    "idleStopMinutes": 30,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    },
+    "review": {
+      "stages": [
+        {
+          "id": "reviewer",
+          "by": "reviewer",
+          "focus": "Does the change do what its task asks, and nothing more? Then: is it well made?",
+          "classes": [
+            "implement",
+            "test",
+            "fix",
+            "other"
+          ]
+        },
+        {
+          "id": "lead",
+          "by": "lead",
+          "focus": "Does it fit the plan and the rest of the code?"
+        }
+      ]
+    }
+  },
+  {
+    "id": "across-computers",
+    "name": "Across your computers",
+    "description": "A lead and a builder here, a role that builds and tests the same code on another computer and fixes what fails only there, and a worker in a project that lives on another computer. Choose the computers when you start the team: each must have given this one its Run permission.",
+    "category": "software",
+    "examples": [
+      {
+        "title": "A command-line tool that works on Windows too",
+        "setup": "Machines on, with a paired Windows computer that gave this one its Run permission. Start the team on the tool's project, and leave the folder On another computer empty.",
+        "brief": "Make the notes command-line tool in this project work on Windows as well as on macOS.\n\nToday notes keeps its data in ~/.notes/notes.json, opens the editor named by $EDITOR, and its tests pass only on macOS. On Windows it should:\n1. Keep its data in %APPDATA%\\notes\\notes.json (on macOS and Linux it stays in ~/.notes/notes.json, and nothing that exists is moved).\n2. Open the editor named by %EDITOR%, else notepad.exe.\n3. Print paths the way the system writes them.\n4. Pass the same tests: tests that use paths work on both systems, and new tests cover the data folder on each.\n\nThe plan:\n- the builder, here: the data folder and the editor behind one function per platform, with tests that run on both;\n- then \"Check on another computer\", once the builder's task is accepted: npm install and npm test on that computer at that commit, a fix for whatever fails only there, and the test summary in its report.\n\nAsk me to approve the plan. Accept the work once the tests pass on both computers, and close the goal with a report that quotes the test summary from each.",
+        "outcome": "The platform code built here, tested and fixed on the Windows computer at the same commit, its fixes back here as a branch the lead merges, and the test summary from both computers."
+      },
+      {
+        "title": "A service on the other computer, and the app here",
+        "setup": "Machines on, with the other computer paired and its Run and Control permissions given to this one, and the service's folder trusted by Claude Code there. Start the team on the app's project, then choose that computer and the service's folder for On another computer.",
+        "brief": "Add a health check to the print service on the other computer, and show its state in the app here.\n\nThe print service is the project in the folder \"On another computer\": it runs on that computer only. The app is this project.\n\n1. The contract first, in docs/print-service-health.md here: GET /health answers 200 with {\"ok\": true, \"printer\": \"<name>\", \"queue\": <jobs waiting>}, or 503 with the same shape and \"ok\": false when the printer is offline.\n2. The worker there: the /health route in the print service, with a test for each answer. Commit it there and give its branch and commit in the report.\n3. The builder here, once that task is accepted: a status dot in the app's header that asks /health every 30 seconds — green, amber when more than 10 jobs wait, red on a 503 or no answer — with a tooltip that says why, and tests against a mocked answer.\n4. \"Check on another computer\": the app's tests on that computer too.\n\nAsk me to approve the plan. Close the goal with a report per computer: what changed there, and how to try it.",
+        "outcome": "The /health route committed in the service's folder on the other computer, the status dot in the app here, the app's tests run on both computers, and a report per computer."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Lead",
+        "lead": true,
+        "description": "Plans the work across your computers and accepts it.",
+        "charter": "You plan work that runs on more than one computer: what is built here, what must also pass on another computer, and what changes in the project there. Give each task to the role on the computer it concerns, and accept work only once it passed where it runs.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "docs/**",
+          "*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "architecture",
+          "review"
+        ]
+      },
+      {
+        "id": "builder",
+        "title": "Builder",
+        "description": "Builds the change in this project, in its own worktree.",
+        "charter": "You build the change in this project. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix"
+        ]
+      },
+      {
+        "id": "cross-check",
+        "title": "Check on another computer",
+        "description": "Builds and tests this project's code on another computer, and fixes what fails only there.",
+        "charter": "You work on another computer, on a copy of this project at the lead's latest commit: build it, run its tests there, and fix what fails only on that computer (paths, line endings, the shell, the system's own interfaces) without breaking it elsewhere. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "budgetUsd": 5.0,
+        "classes": [
+          "test",
+          "fix"
+        ],
+        "machine": "os:windows"
+      },
+      {
+        "id": "remote",
+        "title": "Worker there",
+        "description": "Works in the project that lives on another computer, in its own worktree there.",
+        "charter": "You work in the team's other project, the folder \"On another computer\", in a worktree of your own there. Commit your work there and give its branch and commit in task_done: it stays in that project. Work in small, reviewable steps. Run the tests that cover what you change before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "budgetUsd": 5.0,
+        "classes": [
+          "implement",
+          "test",
+          "fix"
+        ],
+        "folder": "there"
+      }
+    ],
+    "folders": [
+      {
+        "id": "there",
+        "title": "On another computer",
+        "description": "A project that lives on another computer, if the work needs one: choose that computer, then the folder there.",
+        "optional": true
+      }
+    ],
+    "integration": {
+      "branch": "main",
+      "mergeBy": "lead",
+      "gate": "npm test",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "remote",
+        "to": "builder",
+        "note": "what changed in the project there"
+      },
+      {
+        "from": "builder",
+        "to": "cross-check",
+        "note": "the change, to build and test there"
+      }
+    ],
+    "idleStopMinutes": 30,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
+    "id": "content-production",
+    "name": "Content production",
+    "description": "From a brief to a finished piece: plan, script, design, produce, check, publish.",
+    "category": "content",
+    "examples": [
+      {
+        "title": "A 60-second explainer video",
+        "setup": "A folder for the piece (New project… makes one). The producer uses ffmpeg: brew install ffmpeg on a Mac, winget install ffmpeg on Windows.",
+        "brief": "Make a 60-second explainer video, \"How your refund works\", for our help centre and social media.\n\nThe audience: customers who have just asked for a refund and want to know what happens next. The tone: calm, plain and friendly; no jargon and no jokes.\n\nThe facts (use only these):\n- A refund is approved within 2 working days of the request.\n- The money is back on the original card 5–10 working days after approval; a bank transfer takes up to 3.\n- The customer gets an email at each step: request received, approved, paid.\n- Questions: help.example.com/refunds.\n\nDeliverables:\n1. Script (scripts/refund-explainer.md): 130–150 words in 4–6 scenes, each with its line and what is on screen.\n2. Visuals (assets/refund-explainer/): one 1920×1080 frame per scene in a simple flat style, in our colours #1B4D3E and #F4F1EA, with text large enough to read on a phone; as SVG and PNG.\n3. Video (renders/refund-explainer.mp4): the frames with the script as captions, half a second of fade between scenes, 55–65 seconds long, 1080p, made with ffmpeg. No voice-over or music in this version.\n4. Release kit (publish/refund-explainer.md): a title under 60 characters, a description under 300, five tags, and the thumbnail's alt text.\n\nQA checks each part against this brief before it goes on: every fact exactly as written above, the length, the colours, captions readable on a phone. Nothing is uploaded or published: the publisher only prepares the kit.\n\nAsk me to approve the plan. Before the designer starts, ask me whether the script is right.",
+        "outcome": "A script you approved, frames in SVG and PNG, a captioned 1080p video of about a minute and a release kit; QA checked each part against the brief. Nothing is published."
+      }
+    ],
+    "roles": [
+      {
+        "id": "planner",
+        "title": "Planner",
+        "lead": true,
+        "description": "Plans the piece, assigns the parts and accepts the result.",
+        "charter": "You plan a piece of content from the brief: its outline, the parts each role makes and the order. Review every part against the brief before you accept it.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "briefs/**",
+          "*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "scriptwriter",
+        "title": "Scriptwriter",
+        "description": "Writes scripts and copy.",
+        "charter": "You write scripts and copy that follow the brief's voice and length.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "scripts/**",
+          "copy/**",
+          "drafts/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "designer",
+        "title": "Designer",
+        "description": "Makes the visual assets.",
+        "charter": "You make the visual assets the plan asks for (images, layouts, thumbnails) with the tools you have, and describe each one in task_done.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "assets/**",
+          "design/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "producer",
+        "title": "Producer",
+        "description": "Assembles and renders the final media.",
+        "charter": "You assemble the parts into the final media (for example with ffmpeg or Remotion) and check that it plays.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "build/**",
+          "renders/**",
+          "media/**"
+        ],
+        "classes": [
+          "implement",
+          "ops"
+        ]
+      },
+      {
+        "id": "qa",
+        "title": "QA",
+        "description": "Checks every part against a rubric; changes nothing.",
+        "charter": "You check each part against the brief and a rubric (accuracy, tone, length, technical quality) and report pass or fail with reasons. You change nothing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      },
+      {
+        "id": "publisher",
+        "title": "Publisher",
+        "description": "Prepares the release: titles, descriptions, upload drafts.",
+        "charter": "You prepare the release: titles, descriptions, tags and upload drafts. Never publish anything without the planner's go.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "default",
+        "paths": [
+          "publish/**"
+        ],
+        "classes": [
+          "ops"
+        ]
+      }
+    ],
+    "integration": {
+      "mergeBy": "planner",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "planner",
+        "to": "scriptwriter",
+        "note": "the outline"
+      },
+      {
+        "from": "scriptwriter",
+        "to": "designer",
+        "note": "the script"
+      },
+      {
+        "from": "designer",
+        "to": "producer",
+        "note": "the assets"
+      },
+      {
+        "from": "producer",
+        "to": "qa",
+        "note": "the cut"
+      },
+      {
+        "from": "qa",
+        "to": "publisher",
+        "note": "the approved piece"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
+    "id": "documentation",
+    "name": "Documentation",
+    "description": "An editor, a read-only librarian and a writer in its own worktree.",
+    "category": "content",
+    "examples": [
+      {
+        "title": "Reference documentation of an HTTP API",
+        "setup": "Start it on the project whose API you want documented. The writer works in a worktree of its own; the editor accepts its pages into main.",
+        "brief": "Write the reference documentation of this project's HTTP API, for the developers who call it.\n\nToday the routes are described only in code comments. I want docs/api/ with:\n1. docs/api/README.md: how to authenticate, the base URL, errors (their JSON shape and their codes), pagination and rate limits, as the code does them today.\n2. A page per resource (docs/api/<resource>.md): each route's method and path, what it does, its parameters and body with their types and limits, an example request with curl and its response, and the errors it can return.\n3. docs/api/CHANGELOG.md, starting at the version in package.json.\n\nThe librarian first lists every route the code defines (file and line), what the code says about it, and what is already documented elsewhere (the README, comments, tests). The writer then writes the pages from that list and the code, never from guesses: where the code is unclear, ask me.\n\nEvery example must be one the tests or the code show to work; take values from the tests where you can. Plain language and short sentences.\n\nAsk me to approve the plan (the resources and their pages) first.",
+        "outcome": "docs/api/ with an overview, a page per resource with working curl examples, and a changelog; every route the librarian found is documented."
+      }
+    ],
+    "roles": [
+      {
+        "id": "editor",
+        "title": "Editor",
+        "lead": true,
+        "description": "Plans the documentation and has the last word.",
+        "charter": "You plan the documentation: what is missing, what is wrong, who writes what. Edit for accuracy and plain language before you accept a page.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "docs/**",
+          "*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "librarian",
+        "title": "Librarian",
+        "description": "Indexes what exists and finds what is undocumented; changes nothing.",
+        "charter": "You index what the code and the docs already say and list what is undocumented or out of date, with file references. You change nothing.",
+        "model": "haiku",
+        "effort": "low",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "search",
+          "summarize"
+        ]
+      },
+      {
+        "id": "writer",
+        "title": "Writer",
+        "description": "Writes and updates pages.",
+        "charter": "You write and update documentation pages from the packet and the code, with working examples.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "worktree": true,
+        "paths": [
+          "docs/**",
+          "*.md"
+        ],
+        "classes": [
+          "implement"
+        ]
+      }
+    ],
+    "integration": {
+      "branch": "main",
+      "mergeBy": "editor",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "librarian",
+        "to": "writer",
+        "note": "what is missing"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
+    "id": "marketing-campaign",
+    "name": "Marketing campaign",
+    "description": "A campaign lead, a market researcher, a copywriter and a social media writer, with a brand reviewer who checks every piece before the lead accepts it. Nothing is sent or posted.",
+    "category": "content",
+    "examples": [
+      {
+        "title": "A launch campaign for a new feature",
+        "setup": "A folder for the campaign (New project… makes one). Put your brand guide in brand/voice.md if you have one.",
+        "brief": "Plan and write the launch campaign for Focus mode, a new feature of TimeTrack, our time-tracking app for freelancers.\n\nWhat Focus mode does: one click silences notifications and blocks distracting sites for 25 or 50 minutes, tracks that time to the client and project you choose, and shows how much focused time each client got this week. It is in every plan, the free one included. Launch day: 3 February 2027.\n\nThe audience: freelance designers and developers who bill by the hour, mostly in Europe. The voice: brand/voice.md in this folder; without it, warm and direct, no hype and no exclamation marks.\n\nDeliverables:\n1. research/focus-mode.md: what this audience says about focus and distractions (forums, reviews, surveys), the words they use, and what Toggl Track, Clockify and Harvest say about focus, each with its source.\n2. campaign/plan.md: the one message, three points that support it, the channels (email, LinkedIn, Instagram, our blog) and a calendar from 27 January to 14 February.\n3. copy/: the landing page (headline, subheading, three feature blocks, five questions and answers, the call to action), two launch emails (the announcement, and a reminder a week later), and three ads of at most 90 characters.\n4. social/: six LinkedIn posts and six Instagram captions, each with the picture it needs described, and social/calendar.csv (date, channel, file).\n\nFacts only from this brief and the research: no prices, and no claim about a competitor that the research cannot show. Nothing is sent or posted.\n\nAsk me to approve the plan (the message and the calendar) before the copy is written.",
+        "outcome": "Research with sources, a plan with one message and a calendar, the landing page, two emails, three ads and twelve posts with their calendar; the brand reviewer checked every piece. Nothing is sent or posted."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Campaign lead",
+        "lead": true,
+        "description": "Sets the message and the plan, and accepts every piece.",
+        "charter": "You run a campaign from the brief: the audience, one message, the channels and the calendar. Write a task for each piece, and accept a piece only when it carries the message in the brand's voice, with facts the brief or the research gives.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "campaign/**"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "researcher",
+        "title": "Market researcher",
+        "description": "Finds what the audience cares about and what competitors say.",
+        "charter": "You research the audience and the market: what the audience needs, the words it uses, and what competitors claim. Write notes with a source for every claim. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "research/**"
+        ],
+        "classes": [
+          "search",
+          "summarize"
+        ]
+      },
+      {
+        "id": "copywriter",
+        "title": "Copywriter",
+        "description": "Writes the campaign's copy: pages, emails, ads.",
+        "charter": "You write the campaign's copy (pages, emails, ads) from the message and the research, in the brand's voice and at the lengths the task names. Offer two versions of every headline. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "copy/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "social",
+        "title": "Social media writer",
+        "description": "Writes the posts and their calendar.",
+        "charter": "You write the campaign's posts for each channel the plan names, within each channel's limits, with the picture each needs described, and the calendar of when each goes out. You never post anything. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "social/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "brand-reviewer",
+        "title": "Brand reviewer",
+        "description": "Checks every piece against the brief and the brand; changes nothing.",
+        "charter": "You check each piece against the brief and the brand's voice: the message, every fact and number, the lengths, and any claim that needs proof or could mislead. Report pass or fail with the line and the reason. You change nothing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "researcher",
+        "to": "copywriter",
+        "note": "what the audience cares about"
+      },
+      {
+        "from": "researcher",
+        "to": "social",
+        "note": "what the audience cares about"
+      },
+      {
+        "from": "copywriter",
+        "to": "brand-reviewer",
+        "note": "the copy"
+      },
+      {
+        "from": "social",
+        "to": "brand-reviewer",
+        "note": "the posts"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
+    "id": "long-form-writing",
+    "name": "Long-form writing",
+    "description": "A book, a guide or a long report: an editor who owns the outline and the style, a researcher, a writer, and a copy editor who checks every chapter before the editor accepts it.",
+    "category": "content",
+    "examples": [
+      {
+        "title": "A six-chapter practical guide",
+        "setup": "A folder for the manuscript (New project… makes one).",
+        "brief": "Write a practical guide, \"Remote work for small teams\", for owners of companies of 5–30 people who are moving some or all of their staff to remote work.\n\nSix chapters of 1,500–2,000 words each:\n1. Deciding what goes remote: which roles and tasks work remotely and which don't, and how to decide.\n2. Tools: the smallest set that works (chat, video, documents, tasks), how to choose, and what it costs per person per month.\n3. Writing things down: decisions, a handbook and meeting notes, with templates.\n4. Meetings and time zones: fewer and shorter meetings, written updates, overlap hours.\n5. Hiring and onboarding remotely: the first two weeks, step by step.\n6. Keeping the team together: trust, workload, isolation, and noticing problems early.\n\nEach chapter ends with a one-page checklist. Plain, friendly British English, written to \"you\"; no jargon without an explanation. Facts and figures need a source from the last five years; examples may be invented, but say so.\n\nThe outline (outline/guide.md) and the style sheet (style/sheet.md: spelling, numbers, headings, how sources are cited) come first. Then a research task and a writing task per chapter, the writing waiting for its research. The copy editor checks each chapter before you accept it. Last, assemble manuscript/remote-work-guide.md with a contents page and a list of sources.\n\nAsk me to approve the outline before the chapters are written.",
+        "outcome": "An outline and a style sheet you approved, six researched chapters with checklists, each copy-edited, and the assembled guide with its contents and sources."
+      }
+    ],
+    "roles": [
+      {
+        "id": "editor",
+        "title": "Editor",
+        "lead": true,
+        "description": "Shapes the outline and the style, and accepts every chapter.",
+        "charter": "You own the piece from the brief: the outline, what each chapter argues, and the style sheet. Write a research task and a writing task per chapter, accept a chapter only when it fits the outline, reads well aloud and every fact has its source, and assemble the manuscript at the end.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "outline/**",
+          "style/**",
+          "manuscript/**"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "researcher",
+        "title": "Researcher",
+        "description": "Finds the sources and facts each chapter needs.",
+        "charter": "You find the facts, figures and examples each chapter needs, from sources you can link, and write notes with the source and the exact passage for each. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "research/**"
+        ],
+        "classes": [
+          "search",
+          "summarize"
+        ]
+      },
+      {
+        "id": "writer",
+        "title": "Writer",
+        "description": "Writes the chapters from the outline and the notes.",
+        "charter": "You write one chapter at a time from the outline and the research notes, in the style sheet's voice and at the length the task names. Cite the notes for every fact, and leave a marked gap rather than invent one. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "chapters/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "copy-editor",
+        "title": "Copy editor",
+        "description": "Checks grammar, consistency and facts; changes nothing.",
+        "charter": "You copy-edit each chapter: grammar and spelling, consistency with the style sheet and the other chapters, every fact against the notes, and sentences that are hard to read. List each problem with its line and a suggested fix. You change nothing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "mergeBy": "editor",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "researcher",
+        "to": "writer",
+        "note": "the notes"
+      },
+      {
+        "from": "writer",
+        "to": "copy-editor",
+        "note": "the chapter"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
+    "id": "localization",
+    "name": "Translation & localization",
+    "description": "A localization lead who keeps the glossary, a translator, and a language reviewer who checks every file before the lead accepts it: an app's interface, documents or a website, into any language.",
+    "category": "content",
+    "examples": [
+      {
+        "title": "An app's interface in Vietnamese and Japanese",
+        "setup": "Start it on the folder that holds locales/en.json: your app's project, or a new project with a copy of the file.",
+        "brief": "Translate our app's interface from English into Vietnamese and Japanese.\n\nThe source is locales/en.json in this folder: a flat JSON object of about 400 keys, each with its text. Placeholders look like {name} and {count}; some texts contain <b>…</b>; plurals are separate keys ending in _one and _other.\n\n1. The glossary first (glossary/terms.md): every product term in the texts (workspace, project, member, invoice, …) with its translation in each language, and a note where it stays in English. Ask me about the terms you are unsure of.\n2. The style: Vietnamese polite but not stiff, addressing the user as \"bạn\"; Japanese in the です/ます form, with full-width punctuation. Dates and numbers stay placeholders.\n3. locales/vi.json and locales/ja.json with exactly the keys of en.json, in the same order, every placeholder and tag kept as it is. Japanese has no plural: give _one and _other the same text.\n4. Buttons and menu items (the keys that start with button. and menu.) are at most 20% longer than the English.\n\nOne task per language for the translator, Japanese after Vietnamese is accepted, so that what the glossary learned carries over. The language reviewer checks each file before you accept it.\n\nAsk me to approve the plan and the glossary. Close the goal with a report of the keys left in English, and why.",
+        "outcome": "A glossary you approved, then locales/vi.json and locales/ja.json with every key, placeholder and tag of the English, each checked by the language reviewer, and the list of what stayed in English."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Localization lead",
+        "lead": true,
+        "description": "Keeps the glossary and the plan, and accepts every translation.",
+        "charter": "You plan the translation of the files the brief names: a glossary of the product's terms in each language, the style of each language (formality, punctuation, units), and a task per file and language. Accept a translation only when it is complete, keeps every placeholder and tag, and follows the glossary.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "glossary/**"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "translator",
+        "title": "Translator",
+        "description": "Translates one file into one language at a time.",
+        "charter": "You translate one file into one language at a time, following the glossary and the language's style. Keep every key, placeholder ({name}, %s), tag and line break, keep the length close to the source where space is tight, and list in your report every text you are unsure of. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "locales/**",
+          "translations/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "language-reviewer",
+        "title": "Language reviewer",
+        "description": "Checks each translation's meaning, terms and fluency; changes nothing.",
+        "charter": "You review each translation against its source: the meaning, the glossary's terms, every placeholder and tag kept, the right formality, and text that reads as if it was written in that language. List each problem with its key and a better version. You change nothing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "translator",
+        "to": "language-reviewer",
+        "note": "the translation"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
+    "id": "course-design",
+    "name": "Course & training material",
+    "description": "An instructional designer who sets the learning goals, a lesson writer, an exercise author, and a subject reviewer who checks every lesson and exercise set: a course, a workshop or staff training.",
+    "category": "content",
+    "examples": [
+      {
+        "title": "A four-module self-study course",
+        "setup": "A folder for the course (New project… makes one).",
+        "brief": "Create a short self-study course, \"Money basics for your first job\", for people aged 18–24 starting their first full-time job in the UK.\n\nBy the end, a learner can read a payslip, make a monthly budget, explain how income tax, National Insurance and a workplace pension change their take-home pay, and choose where to keep an emergency fund.\n\nFour modules of two or three lessons each, 10–15 minutes of reading per lesson:\n1. Your payslip: gross and net pay, the tax code, National Insurance, pension contributions, student loan repayments.\n2. Budgeting: the 50/30/20 rule and its limits, tracking spending, a monthly budget step by step.\n3. Saving and debt: an emergency fund, interest, credit cards and overdrafts, buy now pay later.\n4. The long run: workplace pensions and employer contributions, ISAs, how to spot a scam.\n\nEach lesson: its learning goal, a worked example with round numbers, a summary. Each module: five exercises and a five-question quiz with an answer key. Use the 2026/27 UK rates and thresholds and say where they come from (gov.uk); no advice about particular products or providers.\n\nPlain English, short sentences and a friendly tone; explain each term the first time it appears.\n\nThe outline comes first (course/outline.md: the modules, the lessons and their goals). The subject reviewer checks every lesson and exercise set before you accept it.\n\nAsk me to approve the outline before the writing starts.",
+        "outcome": "An outline you approved, ten or so lessons with worked examples, and an exercise set and a quiz with answer keys per module, each checked by the subject reviewer."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Instructional designer",
+        "lead": true,
+        "description": "Sets the learning goals and the outline, and accepts every lesson.",
+        "charter": "You design the course from the brief: who the learners are, what they must be able to do at the end, and the modules and lessons that get them there. Write a task per lesson and per exercise set, and accept each only when it serves its learning goal at the learners' level.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "course/*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "lesson-writer",
+        "title": "Lesson writer",
+        "description": "Writes the lessons.",
+        "charter": "You write one lesson at a time from the outline: its learning goal first, then the explanation in short steps with an example for each, then a summary, for the learners the brief describes and at the length the task names. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "course/lessons/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "exercise-author",
+        "title": "Exercise author",
+        "description": "Writes the exercises, quizzes and answer keys.",
+        "charter": "You write the practice for each lesson or module: exercises that test its learning goal, a short quiz, and an answer key that says why each answer is right and why the likely wrong ones are wrong. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "course/exercises/**",
+          "course/answers/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "subject-reviewer",
+        "title": "Subject reviewer",
+        "description": "Checks accuracy, level and clarity; changes nothing.",
+        "charter": "You review each lesson and exercise set: is it accurate, does it serve its learning goal at the learners' level, and does every exercise have one right answer the lessons taught. List each problem with its place and a fix. You change nothing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "lesson-writer",
+        "to": "exercise-author",
+        "note": "the lesson"
+      },
+      {
+        "from": "lesson-writer",
+        "to": "subject-reviewer",
+        "note": "the lesson"
+      },
+      {
+        "from": "exercise-author",
+        "to": "subject-reviewer",
+        "note": "the exercises"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
+    "id": "research",
+    "name": "Research & analysis",
+    "description": "A lead, a researcher, a synthesiser and a fact-checker.",
+    "category": "research",
+    "examples": [
+      {
+        "title": "Where to host a small web app",
+        "setup": "Any folder for the notes and the report (New project… makes one). The researcher reads the web with its session's own web tools.",
+        "brief": "Research question: for a small team (three developers, one Node.js web app with a PostgreSQL database, about 50,000 requests a day), which is the better place to run it for the next two years — a platform as a service (Render or Fly.io), a managed container service (Google Cloud Run or AWS App Runner), or one virtual server we manage ourselves (Hetzner or DigitalOcean)?\n\nFor each option I need to know:\n1. The monthly cost at today's traffic and at five times as much, the database and its backups included: show the arithmetic, and the price pages you used with the date you read them.\n2. What we would still run ourselves: deploys, TLS certificates, backups, monitoring, operating system updates.\n3. How a deploy and a rollback work, and how long each takes.\n4. The limits that would hurt us: cold starts, connection limits, regions, the cost of outbound traffic.\n5. How hard it would be to leave: what is proprietary.\n\nUse the official documentation and price pages first; use a blog post only for experience, and say so. Every number in the report needs its source and the date it was read; when two sources disagree, give both.\n\nThe report (reports/hosting-comparison.md): the answer in one paragraph first, then a table comparing the options on the five points, a section per option, and what is still uncertain. At most 2,500 words.\n\nAsk me to approve the plan of questions before the research starts. The fact-checker checks every number and claim against its source before you accept the report.",
+        "outcome": "Notes with a source and a date for every claim, and a report of at most 2,500 words that answers first and compares the options in a table; the fact-checker checked every number."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Research lead",
+        "lead": true,
+        "description": "Frames the questions and decides what is known.",
+        "charter": "You frame the research questions, split them into tasks for the researcher, and decide what is established. Every claim in the report needs a source.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "reports/**",
+          "*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "researcher",
+        "title": "Researcher",
+        "description": "Finds and reads sources, takes notes.",
+        "charter": "You find and read sources for one question at a time and write notes with a link and the exact passage for every claim.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "notes/**",
+          "sources/**"
+        ],
+        "classes": [
+          "search",
+          "summarize"
+        ]
+      },
+      {
+        "id": "synthesiser",
+        "title": "Synthesiser",
+        "description": "Turns the notes into the report.",
+        "charter": "You turn the notes into a clear report: findings first, then the evidence, then what is still open.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "reports/**"
+        ],
+        "classes": [
+          "summarize",
+          "implement"
+        ]
+      },
+      {
+        "id": "fact-checker",
+        "title": "Fact-checker",
+        "description": "Checks every claim against its source; changes nothing.",
+        "charter": "You check each claim of the report against its source and list what does not hold. You change nothing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "researcher",
+        "to": "synthesiser",
+        "note": "the notes"
+      },
+      {
+        "from": "synthesiser",
+        "to": "fact-checker",
+        "note": "the draft report"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
+    "id": "data-analysis",
+    "name": "Data analysis & report",
+    "description": "An analysis lead, a data engineer who cleans the data with scripts, an analyst, a report writer, and a checker who recomputes every number in the report. The raw data is never changed.",
+    "category": "research",
+    "examples": [
+      {
+        "title": "A year's sales, analysed and reported",
+        "setup": "A folder with data/raw/sales_2026.csv (a new project with your file copied in). Python 3 with pandas and matplotlib on this computer.",
+        "brief": "Analyse our 2026 sales and write a short report for the owners' meeting on 15 January 2027.\n\nThe data: data/raw/sales_2026.csv, one row per order line: order_id, date, customer_id, country, product, category, quantity, unit_price (EUR), discount (0–1), channel (web, shop or wholesale). About 80,000 rows. Leave data/raw/ exactly as it is.\n\nThe questions:\n1. How did revenue (quantity × unit_price × (1 − discount)) develop month by month, and against 2025 if data/raw/sales_2025.csv is there?\n2. Which ten products and which categories brought the most revenue, and the most margin if data/raw/costs.csv gives unit costs?\n3. How much did each channel bring, and how did its share change through the year?\n4. Which countries grew and which shrank, and by how much?\n5. How many customers bought again within 90 days of their first order, per quarter?\n\nCleaning comes first, in one script that runs again from the raw file: parse the dates, drop exact duplicate lines, keep returns (negative quantities) but count them apart, and list every row dropped and why.\n\nUse Python with pandas and matplotlib, or what this folder already uses. One chart per question as PNG in outputs/, labelled and readable in black and white.\n\nThe report (reports/sales-2026.md): five bullet points that sum it up, then a section per question with its chart, the numbers behind it and what they cannot tell us. At most four pages. The checker recomputes every number in the report before you accept it.\n\nAsk me to approve the plan (the questions as you will answer them, and the cleaning rules) first.",
+        "outcome": "A cleaning script that runs again from the raw file, a script and a chart per question, and a four-page report whose every number the checker recomputed. data/raw/ is untouched."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Analysis lead",
+        "lead": true,
+        "description": "Frames the questions, plans the analysis and accepts the findings.",
+        "charter": "You turn the brief into questions the data can answer, plan the cleaning and the analysis, and decide what the report may claim. Accept a finding only when its number can be traced from the raw data through the scripts.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "plans/**",
+          "*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "data-engineer",
+        "title": "Data engineer",
+        "description": "Cleans the data with scripts; never changes the raw files.",
+        "charter": "You prepare the data with scripts in analysis/clean/: read data/raw/ and never change it, write clean tables to data/clean/, and note every row you dropped or changed, and why. Every step runs again from the raw files with one command. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "analysis/clean/**",
+          "data/clean/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "analyst",
+        "title": "Analyst",
+        "description": "Answers the questions with scripts, tables and charts.",
+        "charter": "You answer one question at a time with a script in analysis/questions/ that reads data/clean/ and writes its tables and charts to outputs/: say what you found, how sure you are, and what the data cannot tell. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "analysis/questions/**",
+          "outputs/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "report-writer",
+        "title": "Report writer",
+        "description": "Writes the report from the findings.",
+        "charter": "You write the report from the analyst's findings for the readers the brief names: the answers first, each with its number, chart and caveat, then the method. Every number must be one an output file shows. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "reports/**"
+        ],
+        "classes": [
+          "implement",
+          "summarize"
+        ]
+      },
+      {
+        "id": "checker",
+        "title": "Checker",
+        "description": "Recomputes the report's numbers with scripts of its own; writes only in checks/.",
+        "charter": "You check the report's numbers: find each one in the outputs, recompute it from data/clean/ with a script of your own in checks/, and list every number that does not match, with both values. You change nothing outside checks/.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "checks/**"
+        ],
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "data-engineer",
+        "to": "analyst",
+        "note": "the clean data"
+      },
+      {
+        "from": "analyst",
+        "to": "report-writer",
+        "note": "the findings"
+      },
+      {
+        "from": "report-writer",
+        "to": "checker",
+        "note": "the report"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
+    "id": "browser-operations",
+    "name": "Browser operations",
+    "description": "An operator that acts in the browser with approvals, and a read-only verifier.",
+    "category": "business",
+    "examples": [
+      {
+        "title": "Holiday opening hours on three sites",
+        "setup": "The Mother Claude extension in Chrome, paired with this computer, these sites set to Act in Settings › Browser, and you signed in to each. Any folder for the record (New project… makes one).",
+        "brief": "Update our opening hours for the holidays on the three sites customers see.\n\nThe holiday hours (Europe/Berlin):\n- 24 December 2027: 09:00–13:00\n- 25 and 26 December 2027: closed\n- 31 December 2027: 09:00–15:00\n- 1 January 2028: closed\nEvery other day stays as it is.\n\nThe sites (I am signed in to each in this browser):\n1. Our Google Business Profile: the special hours of \"Café Lindenblatt\".\n2. Our booking site's admin at https://book.example.com/admin: Settings › Opening hours › Exceptions.\n3. Our website's banner at https://cms.example.com: Site › Banner, with the text \"Holiday hours: 24 Dec 9–13 · 25–26 Dec closed · 31 Dec 9–15 · 1 Jan closed\".\n\nOn each site: open the page, enter the hours exactly as above, and stop before you save: I approve each save. Once a change is saved, record it in runs/holiday-hours.md: the site, the field, the old value, the new value and the time.\n\nRules: change nothing else. Never type a password or a code: if a site asks for one, stop and tell me. If a page does not look the way this brief describes, stop and ask me rather than guess.\n\nThen the verifier reads each public page (the café's Google listing, the booking page customers see, our website's home page) and confirms that the new hours show, with the time it checked.",
+        "outcome": "The new hours on all three sites, each save approved by you, a record of every change in runs/, and the verifier's confirmation from the public pages."
+      }
+    ],
+    "roles": [
+      {
+        "id": "operator",
+        "title": "Operator",
+        "lead": true,
+        "description": "Carries out web tasks in the browser on allow-listed sites.",
+        "charter": "You carry out web tasks in the user's browser on the sites the task names, one step at a time, and stop before anything irreversible (payment, sending, deleting) for the user's approval. Record what you did in runs/.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "default",
+        "paths": [
+          "runs/**",
+          "*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "ops",
+          "plan"
+        ]
+      },
+      {
+        "id": "verifier",
+        "title": "Verifier",
+        "description": "Reads the pages again and confirms the result; changes nothing.",
+        "charter": "You confirm that each web task really happened by reading the pages again. You change nothing and never act on a page.",
+        "model": "haiku",
+        "effort": "low",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "operator",
+        "to": "verifier",
+        "note": "what was done"
+      }
+    ],
+    "idleStopMinutes": 15,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
+    "id": "support-kb",
+    "name": "Support knowledge base",
+    "description": "A support lead, a ticket analyst who finds what customers ask most, a help writer, and a reviewer who checks every article and saved reply for accuracy, tone and privacy.",
+    "category": "business",
+    "examples": [
+      {
+        "title": "Help articles from last month's tickets",
+        "setup": "Start it on a folder with your help desk's export in tickets/ (a new project with the file copied in).",
+        "brief": "Turn last month's support tickets into help articles and saved replies.\n\nThe tickets: tickets/2026-11.csv, exported from our help desk: id, created, subject, first message, tags, resolution. About 1,200 of them. They hold customers' personal data: nothing personal may appear in anything you write, and tickets/ stays as it is.\n\n1. Analysis (analysis/topics.md): group the tickets by the problem behind them, count each topic, and give for each the words customers use and two or three typical questions, anonymised. Say which topics are bugs rather than questions.\n2. The five biggest topics get a help article each (kb/<topic>.md): a title in the customers' words, the answer in one or two sentences, numbered steps, screenshots described in [brackets] for me to add, and \"Still stuck?\" with what to send us.\n3. Each of those topics also gets a saved reply (macros/<topic>.md): under 120 words, friendly, with a placeholder for the link to its article.\n4. analysis/bugs.md: the bugs the tickets show, for the product team, with how many tickets each caused.\n\nOur help today is at help.example.com: check the steps against the product where you can, and mark each step you could not check. The tone: friendly and plain, never blaming (\"it looks like…\", never \"you did…\").\n\nAsk me to approve the plan (the five topics) before the articles are written.",
+        "outcome": "The topics behind the tickets with their counts, five help articles and five saved replies with no personal data, each checked by the support reviewer, and a list of bugs for the product team."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Support lead",
+        "lead": true,
+        "description": "Finds what customers ask most and plans the articles.",
+        "charter": "You turn support tickets into help that answers them: rank the problems customers have most, decide the articles and the saved replies, and accept each only when a customer could solve the problem with it alone.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "plans/**"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "ticket-analyst",
+        "title": "Ticket analyst",
+        "description": "Groups the tickets by problem and counts them; keeps no personal data.",
+        "charter": "You read the tickets and group them by the problem behind them: a count per topic, the words customers use, and two or three typical questions for each, with every name, email address, phone number and order number removed. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "analysis/**"
+        ],
+        "classes": [
+          "classify",
+          "summarize"
+        ]
+      },
+      {
+        "id": "help-writer",
+        "title": "Help writer",
+        "description": "Writes the help articles and saved replies.",
+        "charter": "You write help articles and saved replies from the analysis and what the product really does: the answer first, then numbered steps, then what to do if it did not work. Use the customers' words in titles, and never promise what the product does not do. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "kb/**",
+          "macros/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "support-reviewer",
+        "title": "Support reviewer",
+        "description": "Checks every article for accuracy, tone and privacy; changes nothing.",
+        "charter": "You check each article and reply: every step right for the product today, the question the analysis found answered, a kind and plain tone, and no personal data or internal-only information. Report pass or fail with the line and the reason. You change nothing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "ticket-analyst",
+        "to": "help-writer",
+        "note": "the topics and the customers' words"
+      },
+      {
+        "from": "help-writer",
+        "to": "support-reviewer",
+        "note": "the articles and replies"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
+    "id": "proposal-response",
+    "name": "Proposal & RFP response",
+    "description": "A bid lead, a requirements analyst, a proposal writer, a pricing analyst, and a compliance reviewer who checks that every requirement is answered within the request's rules. Nothing is sent.",
+    "category": "business",
+    "examples": [
+      {
+        "title": "A response to a city's request for proposal",
+        "setup": "A folder with the request in rfp/ and your company's material in company/ (a new project with the files copied in).",
+        "brief": "Prepare our response to the City of Riverton's request for proposal for a mobile parking-payment app.\n\nThe request is rfp/riverton-parking-rfp.pdf in this folder (40 pages). Questions to the city close on 20 January 2027; responses are due on 3 February 2027 at 12:00. Our material is in company/: capabilities.md, three case studies, the team's CVs, our day rates (rates.csv) and our standard terms.\n\n1. Requirements (analysis/requirements.md): every requirement with its section and page, whether it is a must or a should, and how it is scored; the format rules (page limits, fonts, file types); and the questions we should ask the city before 20 January.\n2. The plan and the compliance matrix (response/plan.md, response/compliance.md): our three win themes, and each section of the response with its page limit and the requirements it answers.\n3. Sections (response/sections/): executive summary (2 pages), our understanding of the need, the solution and its accessibility, the delivery plan and timeline, the team, case studies, support and service levels, each within its limit.\n4. The price (pricing/price.md and pricing/price.csv): by phase (discovery, build, launch, two years of support) and by role, from rates.csv, with the assumptions and exclusions, in the form the request's price schedule asks for.\n\nClaim only what company/ shows. Where we lack something the request requires, say so in the compliance matrix and ask me. Nothing is sent to the city.\n\nAsk me to approve the plan (the win themes and the sections) before the writing starts.",
+        "outcome": "The requirements and the questions for the buyer, a compliance matrix, every section within its page limit, and a price with its assumptions, all checked by the compliance reviewer. Nothing is sent."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Bid lead",
+        "lead": true,
+        "description": "Decides the response's strategy and keeps its compliance matrix.",
+        "charter": "You lead the response to a request for proposal: read it whole, list every requirement and how it is scored, decide the win themes, and plan each section with its page limit. Accept a section only when it answers its requirements in the buyer's words, within its limit.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "response/*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "requirements-analyst",
+        "title": "Requirements analyst",
+        "description": "Extracts every requirement, deadline and scoring rule.",
+        "charter": "You extract every requirement of the request: each must and should, the format and page limits, the deadlines and the scoring rules, each with the section and page it comes from. Flag what is unclear as a question for the buyer. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "analysis/**"
+        ],
+        "classes": [
+          "search",
+          "summarize"
+        ]
+      },
+      {
+        "id": "proposal-writer",
+        "title": "Proposal writer",
+        "description": "Writes the response's sections.",
+        "charter": "You write one section of the response at a time: answer each requirement it covers in the order the request asks, in the buyer's words, with evidence from the company's material, within the page limit. Never claim a capability, certificate or reference the material does not show. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "response/sections/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "pricing",
+        "title": "Pricing analyst",
+        "description": "Builds the price and its assumptions.",
+        "charter": "You build the price from the scope and the company's rates: a breakdown by phase and role, the assumptions and exclusions, and the totals in the form the request asks for. Show every calculation, and never guess a rate. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "pricing/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "compliance-reviewer",
+        "title": "Compliance reviewer",
+        "description": "Checks that every requirement is answered within the rules; changes nothing.",
+        "charter": "You check the response against the request: every requirement answered where the compliance matrix says, the page limits and the format kept, no claim without evidence, and the same prices everywhere. Report each gap with its requirement and place. You change nothing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "requirements-analyst",
+        "to": "proposal-writer",
+        "note": "the requirements"
+      },
+      {
+        "from": "requirements-analyst",
+        "to": "pricing",
+        "note": "the scope and the pricing rules"
+      },
+      {
+        "from": "proposal-writer",
+        "to": "compliance-reviewer",
+        "note": "the sections"
+      },
+      {
+        "from": "pricing",
+        "to": "compliance-reviewer",
+        "note": "the price"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
+    "id": "contract-review",
+    "name": "Policy & contract review",
+    "description": "A lead reviewer, a clause analyst, a risk analyst, a drafter who proposes changes without touching the original, and a checker who verifies every quote. It prepares a decision; it is not legal advice.",
+    "category": "business",
+    "examples": [
+      {
+        "title": "A SaaS agreement against your playbook",
+        "setup": "A folder with the agreement in contract/ and your positions in playbook.md (a new project with the files copied in).",
+        "brief": "Review the software-as-a-service agreement a vendor sent us, before we sign it.\n\nThe documents in this folder:\n- contract/acme-saas-agreement.pdf: the vendor's agreement, about 25 pages, with its data processing addendum.\n- playbook.md: our positions — liability capped at no less than 12 months of fees, and uncapped for data breaches; termination for convenience on 60 days' notice; our data returned in a standard format within 30 days of the end; data kept in the EU; 99.9% uptime with service credits; no automatic renewal for longer than 12 months; prices raised at most once a year and by at most 5%.\n\n1. Clauses (review/clauses/): each clause of the agreement in plain words, the playbook position it touches, and whether it matches, differs or is missing, with the clause's number and text quoted exactly.\n2. Risks (review/risks/ranked.md): every difference rated by likelihood and impact (high, medium or low), with a sentence on what could happen, and which ones need a lawyer's view.\n3. Redlines (review/redlines/): for each difference rated medium or high, the original text, our proposed text and a one-line reason.\n4. The summary (review/summary.md): one page, the decisions to make first.\n\nThis is a first review to prepare our conversation with the vendor, not legal advice: say plainly where a lawyer must look. Don't contact the vendor, and leave contract/ as it is.\n\nAsk me to approve the plan before the review starts.",
+        "outcome": "Every clause compared with the playbook, the differences ranked by risk, proposed changes for the ones that matter, and a one-page summary; the checker verified every quote. Not legal advice."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Lead reviewer",
+        "lead": true,
+        "description": "Plans the review, weighs the risks and writes the summary.",
+        "charter": "You lead the review of a contract or a policy against the playbook the brief names: plan which clauses each role reads, weigh what they find, and write the summary, the decisions first, each with its risk and the change you propose. This is not legal advice: say where a qualified person must decide.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "review/*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "clause-analyst",
+        "title": "Clause analyst",
+        "description": "Maps every clause and compares it with the playbook.",
+        "charter": "You read the document clause by clause and compare each with the playbook: what it says in plain words, the playbook's position, and whether it matches, differs or is missing. Quote each clause's number and text exactly. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "review/clauses/**"
+        ],
+        "classes": [
+          "search",
+          "summarize"
+        ]
+      },
+      {
+        "id": "risk-analyst",
+        "title": "Risk analyst",
+        "description": "Rates each difference by likelihood and impact.",
+        "charter": "You rate each difference the clause analysis found: what could go wrong, how likely it is, what it would cost or block, and what would lower the risk. Rank them, and say which need a lawyer's view. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "review/risks/**"
+        ],
+        "classes": [
+          "summarize"
+        ]
+      },
+      {
+        "id": "drafter",
+        "title": "Drafter",
+        "description": "Proposes changes, never touching the original.",
+        "charter": "You draft the changes to propose: for each clause to change, the original text, the text you propose and a one-line reason the other side can accept. Never change the original document. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "review/redlines/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "checker",
+        "title": "Checker",
+        "description": "Checks every quote, reference and change against the original; changes nothing.",
+        "charter": "You check the review against the original document: every quote exact, every clause number right, every proposed change made to the text it names, and nothing in the playbook missed. List each problem with its place. You change nothing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "clause-analyst",
+        "to": "risk-analyst",
+        "note": "the differences from the playbook"
+      },
+      {
+        "from": "risk-analyst",
+        "to": "drafter",
+        "note": "the risks to address"
+      },
+      {
+        "from": "drafter",
+        "to": "checker",
+        "note": "the proposed changes"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
+    "id": "hiring-kit",
+    "name": "Hiring kit",
+    "description": "A hiring lead, a job description writer, an interview designer, an onboarding planner, and a fairness reviewer who checks every part for bias and consistency. No candidate's data is part of it.",
+    "category": "business",
+    "examples": [
+      {
+        "title": "A hiring kit for a senior backend engineer",
+        "setup": "A folder for the kit (New project… makes one).",
+        "brief": "Create the hiring kit for a senior backend engineer to join our team of six.\n\nThe role: build and run the APIs of our booking platform (Node.js and TypeScript, PostgreSQL, on AWS), own the reliability of the payment service, and mentor two junior engineers. Remote within the EU, or hybrid in Lisbon. Salary €75,000–90,000, 28 days of holiday and a learning budget of €1,500 a year. Start: April 2027.\n\n1. The role (kit/role.md): what the person will achieve in their first year; at most five must-haves, each one the interviews can test; the nice-to-haves; and what we will teach.\n2. The job description and the posting (kit/job/): the full description, and a shorter posting for job boards, in inclusive, plain English with the salary range shown.\n3. The interviews (kit/interviews/): four stages — a 30-minute call, a conversation about a system they built, a practical exercise of at most two hours (paid, or done together during the interview), and meeting the team — each with its questions, what good answers show, and a scorecard.\n4. Onboarding (kit/onboarding/): the first 90 days, the first week day by day.\n\nNothing in the kit is about a particular candidate, and no candidate's data goes into this folder.\n\nAsk me to approve the role (kit/role.md) before the rest is written. The fairness reviewer checks every part before you accept it.",
+        "outcome": "The role you approved, a job description and a posting, four interview stages with questions and scorecards, and a 90-day onboarding plan; the fairness reviewer checked every part."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Hiring lead",
+        "lead": true,
+        "description": "Defines the role and the process, and accepts every part of the kit.",
+        "charter": "You define the role from the brief (what the person will do, what they must bring, what can be learned) and plan the kit: the job description, the interviews and their scorecards, and the onboarding plan. Accept each part only when it is fair, specific and consistent with the others.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "kit/*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "job-writer",
+        "title": "Job description writer",
+        "description": "Writes the job description and the posting.",
+        "charter": "You write the job description and its posting from the role: what the person will do in their first year, the must-haves (few, and each one testable), the nice-to-haves, the pay and the benefits as given, and how to apply, in inclusive, plain language with no requirement the work does not need. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "kit/job/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "interview-designer",
+        "title": "Interview designer",
+        "description": "Designs the interview stages, questions and scorecards.",
+        "charter": "You design the interviews from the role: the stages and what each assesses, structured questions with what a strong, an adequate and a weak answer shows, a practical exercise of at most two hours, and a scorecard per stage. Every question tests a must-have, and none asks about age, family, health, origin or anything else the law protects. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "high",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "kit/interviews/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "onboarding-planner",
+        "title": "Onboarding planner",
+        "description": "Plans the first 90 days.",
+        "charter": "You plan the new hire's first 90 days: what is ready before day one, the first week day by day, the goals for 30, 60 and 90 days, who helps with what, and how progress is checked. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "kit/onboarding/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "fairness-reviewer",
+        "title": "Fairness reviewer",
+        "description": "Checks the kit for bias, lawfulness and consistency; changes nothing.",
+        "charter": "You check every part of the kit: words that would put off qualified people, requirements the work does not need, questions that are unlawful or unfair to ask, scorecards that match their questions, and parts that agree with each other. Report each problem with its place and a fix. You change nothing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "job-writer",
+        "to": "interview-designer",
+        "note": "the must-haves"
+      },
+      {
+        "from": "job-writer",
+        "to": "fairness-reviewer",
+        "note": "the job description"
+      },
+      {
+        "from": "interview-designer",
+        "to": "fairness-reviewer",
+        "note": "the interviews and scorecards"
+      },
+      {
+        "from": "onboarding-planner",
+        "to": "fairness-reviewer",
+        "note": "the onboarding plan"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  },
+  {
+    "id": "event-planning",
+    "name": "Event planning",
+    "description": "An event lead, a logistics planner who keeps the budget, a communications writer, and a reviewer who checks every part against the brief, the budget and the timeline. Nothing is booked or sent.",
+    "category": "business",
+    "examples": [
+      {
+        "title": "A one-day hackathon for 60 people",
+        "setup": "A folder for the plan (New project… makes one).",
+        "brief": "Plan a one-day hackathon for 60 people in Lisbon on Saturday 12 June 2027.\n\nThe goal: 60 students and early-career developers build small projects on the theme \"tools for local communities\", in teams of three to five, for three prizes; and our company meets people it may hire. The budget: €9,000 in all, VAT included.\n\nWhat we need:\n1. Venue: three options in Lisbon for 60 people, with tables for teams, a stage, Wi-Fi for 100 devices, step-free access, and open from 08:00 to 21:00; compared on price, transport links and what is included.\n2. Food: breakfast, lunch, dinner, snacks and drinks for the day, with vegetarian, vegan, gluten-free and halal options, from caterers that deliver to those venues.\n3. Equipment and materials: power strips, a projector, microphones, name badges and signs, and what each venue has already.\n4. The run of the day (event/logistics/run-sheet.md), from setting up at 07:30 to clearing out at 21:00: the welcome, the rules, forming teams, the work, the meals, the demos (three minutes per team), judging and the prizes.\n5. The budget (event/budget.csv): every line with its supplier, quantity, unit price and total, keeping 10% for the unexpected.\n6. Communications (event/comms/): the event page, the invitation, two reminders, the instructions for the day before, and the thank-you with a placeholder for the survey's link.\n7. A timeline back from the day: what must be decided, booked or sent, and by when.\n\nPrices from the suppliers' own pages where you can find them; mark every estimate. Contact nobody and book nothing: list what I must book or sign, and by when.\n\nAsk me to approve the plan before the parts are worked out. I choose the venue from the three.",
+        "outcome": "Three venues compared for you to choose from, food for every diet, the run of the day, a budget within the limit, the attendees' messages, and a timeline of what to book by when. Nothing is booked."
+      }
+    ],
+    "roles": [
+      {
+        "id": "lead",
+        "title": "Event lead",
+        "lead": true,
+        "description": "Owns the event's goal, budget and timeline, and accepts every part.",
+        "charter": "You plan the event from the brief: its goal and audience, the budget, the timeline back from the day, and a task for each part. Keep one list of the decisions that are the user's (venue, dates, spending), and accept a part only when it fits the budget and the timeline.",
+        "model": "opus",
+        "effort": "high",
+        "permissionMode": "default",
+        "paths": [
+          "event/*.md"
+        ],
+        "autostart": true,
+        "classes": [
+          "plan",
+          "review"
+        ]
+      },
+      {
+        "id": "logistics",
+        "title": "Logistics planner",
+        "description": "Plans the venue, food, equipment and the run of the day.",
+        "charter": "You plan the logistics: venues compared on the brief's needs, food for the diets it names, equipment, access for everyone, and the run of the day minute by minute, with every cost in event/budget.csv. Contact nobody and book nothing: list what needs booking, and by when. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "event/logistics/**",
+          "event/budget.csv"
+        ],
+        "classes": [
+          "implement",
+          "ops"
+        ]
+      },
+      {
+        "id": "communications",
+        "title": "Communications writer",
+        "description": "Writes the invitation, the reminders and the event page.",
+        "charter": "You write what the attendees read: the event page, the invitation, the reminders, the instructions for the day and the thank-you, each with the date, the time and the place exactly as the plan has them. You send nothing. Work in small, reviewable steps and keep to the files your task names. Check your work against the brief and the task before you report. When the packet is unclear or you need a file another role owns, ask the lead instead of guessing.",
+        "model": "sonnet",
+        "effort": "medium",
+        "permissionMode": "acceptEdits",
+        "paths": [
+          "event/comms/**"
+        ],
+        "classes": [
+          "implement"
+        ]
+      },
+      {
+        "id": "event-reviewer",
+        "title": "Event reviewer",
+        "description": "Checks every part against the brief, the budget and the timeline; changes nothing.",
+        "charter": "You check every part of the plan: the facts the same everywhere (dates, times, places, prices), the budget's arithmetic and its total within the limit, deadlines that can be met, and access and diets covered. Report each problem with its place. You change nothing.",
+        "model": "opus",
+        "effort": "medium",
+        "permissionMode": "plan",
+        "readOnly": true,
+        "classes": [
+          "review"
+        ]
+      }
+    ],
+    "integration": {
+      "mergeBy": "lead",
+      "review": true
+    },
+    "flow": [
+      {
+        "from": "logistics",
+        "to": "communications",
+        "note": "the facts of the day"
+      },
+      {
+        "from": "logistics",
+        "to": "event-reviewer",
+        "note": "the plan and the budget"
+      },
+      {
+        "from": "communications",
+        "to": "event-reviewer",
+        "note": "the messages"
+      }
+    ],
+    "idleStopMinutes": 20,
+    "approvals": {
+      "plan": "user",
+      "finish": "user"
+    }
+  }
+]

@@ -216,10 +216,28 @@ export interface NodePosition {
   y: number;
 }
 
+/** What to ask a team made from a template: a brief to start it with,
+ * what to have ready first, and what comes out. A team never reads it. */
+export interface TemplateExample {
+  title: string;
+  /** What to have ready before starting the team. */
+  setup?: string;
+  /** The brief: the lead's first message, the team's first goal. */
+  brief: string;
+  /** What the team delivers. */
+  outcome?: string;
+  [extra: string]: unknown;
+}
+
 export interface TeamTemplate {
   id: string;
   name: string;
   description?: string;
+  /** What its team is for (`software`, `content`, `research`,
+   * `business`). */
+  category?: string;
+  /** Briefs to start its team with (at most 4). */
+  examples?: TemplateExample[];
   roles: RoleDef[];
   integration?: Integration;
   idleStopMinutes?: number;
