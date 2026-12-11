@@ -2,14 +2,19 @@
 //! changed by the user (a duplicate is theirs to edit).
 
 use super::{
-    handoff, Approvals, Approver, Example, FolderSlot, Integration, Review, RoleDef, Stage,
-    Template, OTHER_CLASS,
+    handoff, Approvals, Approver, Example, FinishStep, FolderSlot, GateRunner, Integration, Review,
+    RoleDef, Stage, Template, OTHER_CLASS,
 };
 
 /// What every coding worker's charter ends with.
 const WORKER_HABITS: &str = "Work in small, reviewable steps. Run the tests that cover what you \
 change before you report. When the packet is unclear or you need a file another role owns, \
 ask the lead instead of guessing.";
+
+/// What every writing worker's charter ends with: work that is not code.
+const WRITER_HABITS: &str = "Work in small, reviewable steps and keep to the files your task \
+names. Check your work against the brief and the task before you report. When the packet is \
+unclear or you need a file another role owns, ask the lead instead of guessing.";
 
 /// An example of a built-in: its brief is one of the files in `briefs/`.
 fn example(title: &str, setup: &str, brief: &str, outcome: &str) -> Example {
@@ -53,6 +58,87 @@ fn role(
 
 fn classes(list: &[&str]) -> Vec<String> {
     list.iter().map(|c| c.to_string()).collect()
+}
+
+/// A built-in's lead: plans, writes the packets and accepts the work, on
+/// the strongest model, started with the team.
+fn lead(
+    id: &str,
+    title: &str,
+    description: &str,
+    charter: &str,
+    paths: &[&str],
+    list: &[&str],
+) -> RoleDef {
+    let mut r = role(
+        id,
+        title,
+        description,
+        charter,
+        "opus",
+        "high",
+        "default",
+        paths,
+    );
+    r.lead = true;
+    r.autostart = true;
+    r.classes = classes(list);
+    r
+}
+
+/// A built-in's worker whose work is not code: it writes the files its
+/// paths name, in the folder the team shares.
+#[allow(clippy::too_many_arguments)]
+fn writer(
+    id: &str,
+    title: &str,
+    description: &str,
+    charter: &str,
+    model: &str,
+    effort: &str,
+    paths: &[&str],
+    list: &[&str],
+) -> RoleDef {
+    let mut r = role(
+        id,
+        title,
+        description,
+        &format!("{charter} {WRITER_HABITS}"),
+        model,
+        effort,
+        "acceptEdits",
+        paths,
+    );
+    r.classes = classes(list);
+    r
+}
+
+/// A built-in's checker: it reads, reports pass or fail with reasons and
+/// changes nothing, on a model no weaker than the work it checks.
+fn checker(id: &str, title: &str, description: &str, charter: &str) -> RoleDef {
+    let mut r = role(
+        id,
+        title,
+        description,
+        charter,
+        "opus",
+        "medium",
+        "plan",
+        &[],
+    );
+    r.read_only = true;
+    r.classes = classes(&["review"]);
+    r
+}
+
+/// How the work comes together in a built-in whose work is not code: the
+/// lead reviews and accepts each finished task.
+fn lead_reviews(lead: &str) -> Integration {
+    Integration {
+        merge_by: Some(lead.into()),
+        review: Some(true),
+        ..Default::default()
+    }
 }
 
 fn software_delivery() -> Template {
@@ -186,27 +272,6 @@ fn spec_driven_delivery() -> Template {
     lead.lead = true;
     lead.autostart = true;
     lead.classes = classes(&["plan", "architecture", "review"]);
-    let implementer = |n: u8| {
-        let mut r = role(
-            &format!("implementer-{n}"),
-            &format!("Implementer {n}"),
-            "Implements tasks of the approved plan, test first.",
-            &format!(
-                "You implement one task of the approved spec at a time: first a test that \
-                 fails, then the code that makes it pass, then the checks the task names. \
-                 {WORKER_HABITS}"
-            ),
-            "sonnet",
-            "medium",
-            "acceptEdits",
-            &[],
-        );
-        r.kind = Some("implementer".into());
-        r.worktree = true;
-        r.budget_usd = Some(5.0);
-        r.classes = classes(&["implement", "test", "fix"]);
-        r
-    };
     let reviewer = reviewer(
         "Checks the implementers' changes against the spec, then their quality; changes \
          nothing.",
@@ -686,6 +751,1144 @@ fn documentation() -> Template {
     }
 }
 
+/// From a brief to a merged change: a spec and a plan the user approves,
+/// implementers working test first in worktrees of their own, the gate
+/// Mother Claude runs on every finished task, a reviewer on each diff, the
+/// final review of the whole change, then the lead's merge into main.
+fn end_to_end_delivery() -> Template {
+    let lead = lead(
+        "lead",
+        "Lead",
+        "Writes the spec and the plan, accepts the work and merges it.",
+        "You write a spec before any code: agree the design with the user, commit it under \
+         specs/, then split it into small tasks, each with the files it touches and the check \
+         that proves it. Accept work only against the spec, and once a goal's final review \
+         approved it, merge the team's branch as the finish step says.",
+        &["specs/**", "docs/**", "*.md"],
+        &["plan", "architecture", "review"],
+    );
+    let reviewer = reviewer(
+        "Reads each finished task's diff against the spec, once the gate passed; changes \
+         nothing.",
+        "You review each implementer's change against the spec and its task, once the gate \
+         passed and before the work is accepted. You change nothing.",
+    );
+    Template {
+        id: "end-to-end-delivery".into(),
+        name: "End-to-end delivery".into(),
+        description: "From a brief to a merged change: a spec and a plan you approve, two \
+                      implementers who work test first in their own worktrees, the gate Mother \
+                      Claude runs on every finished task, a reviewer on each diff, a final \
+                      review of the whole change, then a merge into main. The gate is npm test: \
+                      duplicate the template to change it."
+            .into(),
+        category: category("software"),
+        examples: vec![example(
+            "Three functions, from the spec to a merge",
+            "Start it on a new project: New project… on the start sheet makes an empty git \
+             repository. Node.js 20 or later on this computer. You confirm the gate's command \
+             (npm test) before the team starts.",
+            include_str!("briefs/end-to-end-delivery.md"),
+            "specs/calc.md, then src/calc.js and its tests on main: every task passed the gate \
+             and the reviewer, the whole change passed the final review, and the lead merged it.",
+        )],
+        roles: vec![lead, implementer(1), implementer(2), reviewer],
+        integration: Integration {
+            branch: Some("team".into()),
+            merge_by: Some("lead".into()),
+            gate: Some("npm test".into()),
+            review: Some(true),
+            gate_runner: Some(GateRunner::Auto),
+            finish: Some(FinishStep::Merge),
+            target: Some("main".into()),
+            ..Default::default()
+        },
+        idle_stop_minutes: Some(30),
+        approvals: asks_user(),
+        review: Some(Review {
+            stages: vec![Stage {
+                id: "reviewer".into(),
+                by: "reviewer".into(),
+                focus: "Does the change do what the spec and its task ask, and nothing more? \
+                        Then: is it well made?"
+                    .into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+/// Reported bugs fixed one at a time: a lead who reproduces and ranks them,
+/// two fixers of one kind who write a failing test first, each in a
+/// worktree of its own, and a reviewer who checks each fix.
+fn bug_fixing() -> Template {
+    let lead = lead(
+        "lead",
+        "Triage lead",
+        "Reproduces and ranks the bugs, writes a task per bug and accepts the fixes.",
+        "You triage the bugs you are given: reproduce each one (or say why you could not), find \
+         its cause, rank them by harm, and write one task per bug with the steps to reproduce \
+         it, what should happen, and the test that must pass. Accept a fix only with a test \
+         that failed before it.",
+        &["docs/**", "*.md"],
+        &["plan", "review"],
+    );
+    let fixer = |n: u8| {
+        let mut r = role(
+            &format!("fixer-{n}"),
+            &format!("Fixer {n}"),
+            "Fixes one bug at a time, a failing test first.",
+            &format!(
+                "You fix one bug at a time: first a test that fails the way the bug report \
+                 says, then the smallest change to its cause that makes it pass, then the \
+                 project's tests. Never change a test just to make it pass. {WORKER_HABITS}"
+            ),
+            "sonnet",
+            "medium",
+            "acceptEdits",
+            &[],
+        );
+        r.kind = Some("fixer".into());
+        r.worktree = true;
+        r.budget_usd = Some(5.0);
+        r.classes = classes(&["fix", "test"]);
+        r
+    };
+    let reviewer = reviewer(
+        "Checks each fix and its test before the lead does; changes nothing.",
+        "You check each fix before the lead accepts it: its new test fails without the fix, the \
+         fix changes the cause rather than hiding the symptom, and nothing else changed. You \
+         change nothing.",
+    );
+    Template {
+        id: "bug-fixing".into(),
+        name: "Bug fixing".into(),
+        description: "A triage lead who reproduces and ranks the reported bugs, two fixers who \
+                      each write a failing test first and fix the cause in their own worktrees, \
+                      and a reviewer who checks every fix before the lead accepts it."
+            .into(),
+        category: category("software"),
+        examples: vec![example(
+            "Fix the bugs listed in BUGS.md",
+            "Start it on the project with the bugs; its tests run with npm test (duplicate the \
+             template to change the gate). List the bugs in BUGS.md at its root: for each, what \
+             happens, what should happen, and how to see it.",
+            include_str!("briefs/bug-fixing.md"),
+            "A ranked list of the bugs, each fixed in a worktree with a test that failed before \
+             the fix and reviewed; a report with each bug's cause, and the bugs that could not be \
+             reproduced.",
+        )],
+        roles: vec![lead, fixer(1), fixer(2), reviewer],
+        integration: Integration {
+            branch: Some("main".into()),
+            merge_by: Some("lead".into()),
+            gate: Some("npm test".into()),
+            review: Some(true),
+            ..Default::default()
+        },
+        idle_stop_minutes: Some(30),
+        approvals: asks_user(),
+        review: reviewer_then_lead(),
+        ..Default::default()
+    }
+}
+
+/// One team on several computers: a builder here, a role that builds and
+/// tests the same code on another computer, and a worker in a project that
+/// lives on another computer, in place.
+fn across_computers() -> Template {
+    let lead = lead(
+        "lead",
+        "Lead",
+        "Plans the work across your computers and accepts it.",
+        "You plan work that runs on more than one computer: what is built here, what must also \
+         pass on another computer, and what changes in the project there. Give each task to the \
+         role on the computer it concerns, and accept work only once it passed where it runs.",
+        &["docs/**", "*.md"],
+        &["plan", "architecture", "review"],
+    );
+    let mut builder = role(
+        "builder",
+        "Builder",
+        "Builds the change in this project, in its own worktree.",
+        &format!("You build the change in this project. {WORKER_HABITS}"),
+        "sonnet",
+        "medium",
+        "acceptEdits",
+        &[],
+    );
+    builder.worktree = true;
+    builder.budget_usd = Some(5.0);
+    builder.classes = classes(&["implement", "test", "fix"]);
+    let mut check = role(
+        "cross-check",
+        "Check on another computer",
+        "Builds and tests this project's code on another computer, and fixes what fails only \
+         there.",
+        &format!(
+            "You work on another computer, on a copy of this project at the lead's latest \
+             commit: build it, run its tests there, and fix what fails only on that computer \
+             (paths, line endings, the shell, the system's own interfaces) without breaking it \
+             elsewhere. {WORKER_HABITS}"
+        ),
+        "sonnet",
+        "medium",
+        "acceptEdits",
+        &[],
+    );
+    check.machine = Some("os:windows".into());
+    check.budget_usd = Some(5.0);
+    check.classes = classes(&["test", "fix"]);
+    let mut there = role(
+        "remote",
+        "Worker there",
+        "Works in the project that lives on another computer, in its own worktree there.",
+        &format!(
+            "You work in the team's other project, the folder \"On another computer\", in a \
+             worktree of your own there. Commit your work there and give its branch and commit \
+             in task_done: it stays in that project. {WORKER_HABITS}"
+        ),
+        "sonnet",
+        "medium",
+        "acceptEdits",
+        &[],
+    );
+    there.folder = Some("there".into());
+    there.worktree = true;
+    there.budget_usd = Some(5.0);
+    there.classes = classes(&["implement", "test", "fix"]);
+    Template {
+        id: "across-computers".into(),
+        name: "Across your computers".into(),
+        description: "A lead and a builder here, a role that builds and tests the same code on \
+                      another computer and fixes what fails only there, and a worker in a \
+                      project that lives on another computer. Choose the computers when you \
+                      start the team: each must have given this one its Run permission."
+            .into(),
+        category: category("software"),
+        examples: vec![
+            example(
+                "A command-line tool that works on Windows too",
+                "Machines on, with a paired Windows computer that gave this one its Run \
+                 permission. Start the team on the tool's project, and leave the folder On \
+                 another computer empty.",
+                include_str!("briefs/across-computers.md"),
+                "The platform code built here, tested and fixed on the Windows computer at the \
+                 same commit, its fixes back here as a branch the lead merges, and the test \
+                 summary from both computers.",
+            ),
+            example(
+                "A service on the other computer, and the app here",
+                "Machines on, with the other computer paired and its Run and Control \
+                 permissions given to this one, and the service's folder trusted by Claude Code \
+                 there. Start the team on the app's project, then choose that computer and the \
+                 service's folder for On another computer.",
+                include_str!("briefs/across-computers-2.md"),
+                "The /health route committed in the service's folder on the other computer, the \
+                 status dot in the app here, the app's tests run on both computers, and a report \
+                 per computer.",
+            ),
+        ],
+        folders: vec![FolderSlot {
+            id: "there".into(),
+            title: "On another computer".into(),
+            description: "A project that lives on another computer, if the work needs one: \
+                          choose that computer, then the folder there."
+                .into(),
+            optional: true,
+            ..Default::default()
+        }],
+        roles: vec![lead, builder, check, there],
+        flow: vec![
+            handoff("remote", "builder", "what changed in the project there"),
+            handoff(
+                "builder",
+                "cross-check",
+                "the change, to build and test there",
+            ),
+        ],
+        integration: Integration {
+            branch: Some("main".into()),
+            merge_by: Some("lead".into()),
+            gate: Some("npm test".into()),
+            review: Some(true),
+            ..Default::default()
+        },
+        idle_stop_minutes: Some(30),
+        approvals: asks_user(),
+        ..Default::default()
+    }
+}
+
+/// A campaign from one brief: research, copy and posts, each checked
+/// against the brief and the brand before the lead accepts it.
+fn marketing_campaign() -> Template {
+    let lead = lead(
+        "lead",
+        "Campaign lead",
+        "Sets the message and the plan, and accepts every piece.",
+        "You run a campaign from the brief: the audience, one message, the channels and the \
+         calendar. Write a task for each piece, and accept a piece only when it carries the \
+         message in the brand's voice, with facts the brief or the research gives.",
+        &["campaign/**"],
+        &["plan", "review"],
+    );
+    let researcher = writer(
+        "researcher",
+        "Market researcher",
+        "Finds what the audience cares about and what competitors say.",
+        "You research the audience and the market: what the audience needs, the words it uses, \
+         and what competitors claim. Write notes with a source for every claim.",
+        "sonnet",
+        "medium",
+        &["research/**"],
+        &["search", "summarize"],
+    );
+    let copywriter = writer(
+        "copywriter",
+        "Copywriter",
+        "Writes the campaign's copy: pages, emails, ads.",
+        "You write the campaign's copy (pages, emails, ads) from the message and the research, \
+         in the brand's voice and at the lengths the task names. Offer two versions of every \
+         headline.",
+        "sonnet",
+        "high",
+        &["copy/**"],
+        &["implement"],
+    );
+    let social = writer(
+        "social",
+        "Social media writer",
+        "Writes the posts and their calendar.",
+        "You write the campaign's posts for each channel the plan names, within each channel's \
+         limits, with the picture each needs described, and the calendar of when each goes \
+         out. You never post anything.",
+        "sonnet",
+        "medium",
+        &["social/**"],
+        &["implement"],
+    );
+    let reviewer = checker(
+        "brand-reviewer",
+        "Brand reviewer",
+        "Checks every piece against the brief and the brand; changes nothing.",
+        "You check each piece against the brief and the brand's voice: the message, every fact \
+         and number, the lengths, and any claim that needs proof or could mislead. Report pass \
+         or fail with the line and the reason. You change nothing.",
+    );
+    Template {
+        id: "marketing-campaign".into(),
+        name: "Marketing campaign".into(),
+        description: "A campaign lead, a market researcher, a copywriter and a social media \
+                      writer, with a brand reviewer who checks every piece before the lead \
+                      accepts it. Nothing is sent or posted."
+            .into(),
+        category: category("content"),
+        examples: vec![example(
+            "A launch campaign for a new feature",
+            "A folder for the campaign (New project… makes one). Put your brand guide in \
+             brand/voice.md if you have one.",
+            include_str!("briefs/marketing-campaign.md"),
+            "Research with sources, a plan with one message and a calendar, the landing page, \
+             two emails, three ads and twelve posts with their calendar; the brand reviewer \
+             checked every piece. Nothing is sent or posted.",
+        )],
+        roles: vec![lead, researcher, copywriter, social, reviewer],
+        flow: vec![
+            handoff("researcher", "copywriter", "what the audience cares about"),
+            handoff("researcher", "social", "what the audience cares about"),
+            handoff("copywriter", "brand-reviewer", "the copy"),
+            handoff("social", "brand-reviewer", "the posts"),
+        ],
+        integration: lead_reviews("lead"),
+        idle_stop_minutes: Some(20),
+        approvals: asks_user(),
+        ..Default::default()
+    }
+}
+
+/// A book, a guide or a long report, chapter by chapter: research, writing
+/// and a copy edit of each.
+fn long_form_writing() -> Template {
+    let editor = lead(
+        "editor",
+        "Editor",
+        "Shapes the outline and the style, and accepts every chapter.",
+        "You own the piece from the brief: the outline, what each chapter argues, and the style \
+         sheet. Write a research task and a writing task per chapter, accept a chapter only \
+         when it fits the outline, reads well aloud and every fact has its source, and assemble \
+         the manuscript at the end.",
+        &["outline/**", "style/**", "manuscript/**"],
+        &["plan", "review"],
+    );
+    let researcher = writer(
+        "researcher",
+        "Researcher",
+        "Finds the sources and facts each chapter needs.",
+        "You find the facts, figures and examples each chapter needs, from sources you can link, \
+         and write notes with the source and the exact passage for each.",
+        "sonnet",
+        "medium",
+        &["research/**"],
+        &["search", "summarize"],
+    );
+    let author = writer(
+        "writer",
+        "Writer",
+        "Writes the chapters from the outline and the notes.",
+        "You write one chapter at a time from the outline and the research notes, in the style \
+         sheet's voice and at the length the task names. Cite the notes for every fact, and \
+         leave a marked gap rather than invent one.",
+        "sonnet",
+        "high",
+        &["chapters/**"],
+        &["implement"],
+    );
+    let copy_editor = checker(
+        "copy-editor",
+        "Copy editor",
+        "Checks grammar, consistency and facts; changes nothing.",
+        "You copy-edit each chapter: grammar and spelling, consistency with the style sheet and \
+         the other chapters, every fact against the notes, and sentences that are hard to read. \
+         List each problem with its line and a suggested fix. You change nothing.",
+    );
+    Template {
+        id: "long-form-writing".into(),
+        name: "Long-form writing".into(),
+        description: "A book, a guide or a long report: an editor who owns the outline and the \
+                      style, a researcher, a writer, and a copy editor who checks every chapter \
+                      before the editor accepts it."
+            .into(),
+        category: category("content"),
+        examples: vec![example(
+            "A six-chapter practical guide",
+            "A folder for the manuscript (New project… makes one).",
+            include_str!("briefs/long-form-writing.md"),
+            "An outline and a style sheet you approved, six researched chapters with \
+             checklists, each copy-edited, and the assembled guide with its contents and \
+             sources.",
+        )],
+        roles: vec![editor, researcher, author, copy_editor],
+        flow: vec![
+            handoff("researcher", "writer", "the notes"),
+            handoff("writer", "copy-editor", "the chapter"),
+        ],
+        integration: lead_reviews("editor"),
+        idle_stop_minutes: Some(20),
+        approvals: asks_user(),
+        ..Default::default()
+    }
+}
+
+/// An interface, documents or a website in other languages: a glossary
+/// first, then a translation per file and language, each reviewed.
+fn localization() -> Template {
+    let lead = lead(
+        "lead",
+        "Localization lead",
+        "Keeps the glossary and the plan, and accepts every translation.",
+        "You plan the translation of the files the brief names: a glossary of the product's \
+         terms in each language, the style of each language (formality, punctuation, units), \
+         and a task per file and language. Accept a translation only when it is complete, keeps \
+         every placeholder and tag, and follows the glossary.",
+        &["glossary/**"],
+        &["plan", "review"],
+    );
+    let translator = writer(
+        "translator",
+        "Translator",
+        "Translates one file into one language at a time.",
+        "You translate one file into one language at a time, following the glossary and the \
+         language's style. Keep every key, placeholder ({name}, %s), tag and line break, keep \
+         the length close to the source where space is tight, and list in your report every \
+         text you are unsure of.",
+        "sonnet",
+        "high",
+        &["locales/**", "translations/**"],
+        &["implement"],
+    );
+    let reviewer = checker(
+        "language-reviewer",
+        "Language reviewer",
+        "Checks each translation's meaning, terms and fluency; changes nothing.",
+        "You review each translation against its source: the meaning, the glossary's terms, \
+         every placeholder and tag kept, the right formality, and text that reads as if it was \
+         written in that language. List each problem with its key and a better version. You \
+         change nothing.",
+    );
+    Template {
+        id: "localization".into(),
+        name: "Translation & localization".into(),
+        description: "A localization lead who keeps the glossary, a translator, and a language \
+                      reviewer who checks every file before the lead accepts it: an app's \
+                      interface, documents or a website, into any language."
+            .into(),
+        category: category("content"),
+        examples: vec![example(
+            "An app's interface in Vietnamese and Japanese",
+            "Start it on the folder that holds locales/en.json: your app's project, or a new \
+             project with a copy of the file.",
+            include_str!("briefs/localization.md"),
+            "A glossary you approved, then locales/vi.json and locales/ja.json with every key, \
+             placeholder and tag of the English, each checked by the language reviewer, and the \
+             list of what stayed in English.",
+        )],
+        roles: vec![lead, translator, reviewer],
+        flow: vec![handoff(
+            "translator",
+            "language-reviewer",
+            "the translation",
+        )],
+        integration: lead_reviews("lead"),
+        idle_stop_minutes: Some(20),
+        approvals: asks_user(),
+        ..Default::default()
+    }
+}
+
+/// A course, a workshop or staff training: learning goals first, then
+/// lessons and practice, each checked by a subject reviewer.
+fn course_design() -> Template {
+    let lead = lead(
+        "lead",
+        "Instructional designer",
+        "Sets the learning goals and the outline, and accepts every lesson.",
+        "You design the course from the brief: who the learners are, what they must be able to \
+         do at the end, and the modules and lessons that get them there. Write a task per \
+         lesson and per exercise set, and accept each only when it serves its learning goal at \
+         the learners' level.",
+        &["course/*.md"],
+        &["plan", "review"],
+    );
+    let lessons = writer(
+        "lesson-writer",
+        "Lesson writer",
+        "Writes the lessons.",
+        "You write one lesson at a time from the outline: its learning goal first, then the \
+         explanation in short steps with an example for each, then a summary, for the learners \
+         the brief describes and at the length the task names.",
+        "sonnet",
+        "high",
+        &["course/lessons/**"],
+        &["implement"],
+    );
+    let exercises = writer(
+        "exercise-author",
+        "Exercise author",
+        "Writes the exercises, quizzes and answer keys.",
+        "You write the practice for each lesson or module: exercises that test its learning \
+         goal, a short quiz, and an answer key that says why each answer is right and why the \
+         likely wrong ones are wrong.",
+        "sonnet",
+        "medium",
+        &["course/exercises/**", "course/answers/**"],
+        &["implement"],
+    );
+    let reviewer = checker(
+        "subject-reviewer",
+        "Subject reviewer",
+        "Checks accuracy, level and clarity; changes nothing.",
+        "You review each lesson and exercise set: is it accurate, does it serve its learning \
+         goal at the learners' level, and does every exercise have one right answer the lessons \
+         taught. List each problem with its place and a fix. You change nothing.",
+    );
+    Template {
+        id: "course-design".into(),
+        name: "Course & training material".into(),
+        description: "An instructional designer who sets the learning goals, a lesson writer, an \
+                      exercise author, and a subject reviewer who checks every lesson and \
+                      exercise set: a course, a workshop or staff training."
+            .into(),
+        category: category("content"),
+        examples: vec![example(
+            "A four-module self-study course",
+            "A folder for the course (New project… makes one).",
+            include_str!("briefs/course-design.md"),
+            "An outline you approved, ten or so lessons with worked examples, and an exercise \
+             set and a quiz with answer keys per module, each checked by the subject reviewer.",
+        )],
+        roles: vec![lead, lessons, exercises, reviewer],
+        flow: vec![
+            handoff("lesson-writer", "exercise-author", "the lesson"),
+            handoff("lesson-writer", "subject-reviewer", "the lesson"),
+            handoff("exercise-author", "subject-reviewer", "the exercises"),
+        ],
+        integration: lead_reviews("lead"),
+        idle_stop_minutes: Some(20),
+        approvals: asks_user(),
+        ..Default::default()
+    }
+}
+
+/// Data to a report: cleaning and analysis as scripts that run again, a
+/// report, and a checker who recomputes its numbers.
+fn data_analysis() -> Template {
+    let lead = lead(
+        "lead",
+        "Analysis lead",
+        "Frames the questions, plans the analysis and accepts the findings.",
+        "You turn the brief into questions the data can answer, plan the cleaning and the \
+         analysis, and decide what the report may claim. Accept a finding only when its number \
+         can be traced from the raw data through the scripts.",
+        &["plans/**", "*.md"],
+        &["plan", "review"],
+    );
+    let engineer = writer(
+        "data-engineer",
+        "Data engineer",
+        "Cleans the data with scripts; never changes the raw files.",
+        "You prepare the data with scripts in analysis/clean/: read data/raw/ and never change \
+         it, write clean tables to data/clean/, and note every row you dropped or changed, and \
+         why. Every step runs again from the raw files with one command.",
+        "sonnet",
+        "medium",
+        &["analysis/clean/**", "data/clean/**"],
+        &["implement"],
+    );
+    let analyst = writer(
+        "analyst",
+        "Analyst",
+        "Answers the questions with scripts, tables and charts.",
+        "You answer one question at a time with a script in analysis/questions/ that reads \
+         data/clean/ and writes its tables and charts to outputs/: say what you found, how sure \
+         you are, and what the data cannot tell.",
+        "sonnet",
+        "high",
+        &["analysis/questions/**", "outputs/**"],
+        &["implement"],
+    );
+    let author = writer(
+        "report-writer",
+        "Report writer",
+        "Writes the report from the findings.",
+        "You write the report from the analyst's findings for the readers the brief names: the \
+         answers first, each with its number, chart and caveat, then the method. Every number \
+         must be one an output file shows.",
+        "sonnet",
+        "medium",
+        &["reports/**"],
+        &["implement", "summarize"],
+    );
+    // Not read-only: it recomputes with scripts of its own, in checks/.
+    let mut recompute = role(
+        "checker",
+        "Checker",
+        "Recomputes the report's numbers with scripts of its own; writes only in checks/.",
+        "You check the report's numbers: find each one in the outputs, recompute it from \
+         data/clean/ with a script of your own in checks/, and list every number that does not \
+         match, with both values. You change nothing outside checks/.",
+        "sonnet",
+        "high",
+        "default",
+        &["checks/**"],
+    );
+    recompute.classes = classes(&["review"]);
+    Template {
+        id: "data-analysis".into(),
+        name: "Data analysis & report".into(),
+        description: "An analysis lead, a data engineer who cleans the data with scripts, an \
+                      analyst, a report writer, and a checker who recomputes every number in the \
+                      report. The raw data is never changed."
+            .into(),
+        category: category("research"),
+        examples: vec![example(
+            "A year's sales, analysed and reported",
+            "A folder with data/raw/sales_2026.csv (a new project with your file copied in). \
+             Python 3 with pandas and matplotlib on this computer.",
+            include_str!("briefs/data-analysis.md"),
+            "A cleaning script that runs again from the raw file, a script and a chart per \
+             question, and a four-page report whose every number the checker recomputed. \
+             data/raw/ is untouched.",
+        )],
+        roles: vec![lead, engineer, analyst, author, recompute],
+        flow: vec![
+            handoff("data-engineer", "analyst", "the clean data"),
+            handoff("analyst", "report-writer", "the findings"),
+            handoff("report-writer", "checker", "the report"),
+        ],
+        integration: lead_reviews("lead"),
+        idle_stop_minutes: Some(20),
+        approvals: asks_user(),
+        ..Default::default()
+    }
+}
+
+/// Support tickets to help that answers them: the topics behind them,
+/// articles and saved replies, each checked for accuracy and privacy.
+fn support_kb() -> Template {
+    let lead = lead(
+        "lead",
+        "Support lead",
+        "Finds what customers ask most and plans the articles.",
+        "You turn support tickets into help that answers them: rank the problems customers have \
+         most, decide the articles and the saved replies, and accept each only when a customer \
+         could solve the problem with it alone.",
+        &["plans/**"],
+        &["plan", "review"],
+    );
+    let analyst = writer(
+        "ticket-analyst",
+        "Ticket analyst",
+        "Groups the tickets by problem and counts them; keeps no personal data.",
+        "You read the tickets and group them by the problem behind them: a count per topic, the \
+         words customers use, and two or three typical questions for each, with every name, \
+         email address, phone number and order number removed.",
+        "sonnet",
+        "medium",
+        &["analysis/**"],
+        &["classify", "summarize"],
+    );
+    let author = writer(
+        "help-writer",
+        "Help writer",
+        "Writes the help articles and saved replies.",
+        "You write help articles and saved replies from the analysis and what the product really \
+         does: the answer first, then numbered steps, then what to do if it did not work. Use \
+         the customers' words in titles, and never promise what the product does not do.",
+        "sonnet",
+        "medium",
+        &["kb/**", "macros/**"],
+        &["implement"],
+    );
+    let reviewer = checker(
+        "support-reviewer",
+        "Support reviewer",
+        "Checks every article for accuracy, tone and privacy; changes nothing.",
+        "You check each article and reply: every step right for the product today, the question \
+         the analysis found answered, a kind and plain tone, and no personal data or \
+         internal-only information. Report pass or fail with the line and the reason. You \
+         change nothing.",
+    );
+    Template {
+        id: "support-kb".into(),
+        name: "Support knowledge base".into(),
+        description: "A support lead, a ticket analyst who finds what customers ask most, a help \
+                      writer, and a reviewer who checks every article and saved reply for \
+                      accuracy, tone and privacy."
+            .into(),
+        category: category("business"),
+        examples: vec![example(
+            "Help articles from last month's tickets",
+            "Start it on a folder with your help desk's export in tickets/ (a new project with \
+             the file copied in).",
+            include_str!("briefs/support-kb.md"),
+            "The topics behind the tickets with their counts, five help articles and five saved \
+             replies with no personal data, each checked by the support reviewer, and a list of \
+             bugs for the product team.",
+        )],
+        roles: vec![lead, analyst, author, reviewer],
+        flow: vec![
+            handoff(
+                "ticket-analyst",
+                "help-writer",
+                "the topics and the customers' words",
+            ),
+            handoff(
+                "help-writer",
+                "support-reviewer",
+                "the articles and replies",
+            ),
+        ],
+        integration: lead_reviews("lead"),
+        idle_stop_minutes: Some(20),
+        approvals: asks_user(),
+        ..Default::default()
+    }
+}
+
+/// A response to a request for proposal: every requirement found, answered
+/// within the rules and priced, then checked.
+fn proposal_response() -> Template {
+    let lead = lead(
+        "lead",
+        "Bid lead",
+        "Decides the response's strategy and keeps its compliance matrix.",
+        "You lead the response to a request for proposal: read it whole, list every requirement \
+         and how it is scored, decide the win themes, and plan each section with its page \
+         limit. Accept a section only when it answers its requirements in the buyer's words, \
+         within its limit.",
+        &["response/*.md"],
+        &["plan", "review"],
+    );
+    let analyst = writer(
+        "requirements-analyst",
+        "Requirements analyst",
+        "Extracts every requirement, deadline and scoring rule.",
+        "You extract every requirement of the request: each must and should, the format and page \
+         limits, the deadlines and the scoring rules, each with the section and page it comes \
+         from. Flag what is unclear as a question for the buyer.",
+        "sonnet",
+        "medium",
+        &["analysis/**"],
+        &["search", "summarize"],
+    );
+    let author = writer(
+        "proposal-writer",
+        "Proposal writer",
+        "Writes the response's sections.",
+        "You write one section of the response at a time: answer each requirement it covers in \
+         the order the request asks, in the buyer's words, with evidence from the company's \
+         material, within the page limit. Never claim a capability, certificate or reference \
+         the material does not show.",
+        "sonnet",
+        "high",
+        &["response/sections/**"],
+        &["implement"],
+    );
+    let pricing = writer(
+        "pricing",
+        "Pricing analyst",
+        "Builds the price and its assumptions.",
+        "You build the price from the scope and the company's rates: a breakdown by phase and \
+         role, the assumptions and exclusions, and the totals in the form the request asks for. \
+         Show every calculation, and never guess a rate.",
+        "sonnet",
+        "high",
+        &["pricing/**"],
+        &["implement"],
+    );
+    let reviewer = checker(
+        "compliance-reviewer",
+        "Compliance reviewer",
+        "Checks that every requirement is answered within the rules; changes nothing.",
+        "You check the response against the request: every requirement answered where the \
+         compliance matrix says, the page limits and the format kept, no claim without \
+         evidence, and the same prices everywhere. Report each gap with its requirement and \
+         place. You change nothing.",
+    );
+    Template {
+        id: "proposal-response".into(),
+        name: "Proposal & RFP response".into(),
+        description: "A bid lead, a requirements analyst, a proposal writer, a pricing analyst, \
+                      and a compliance reviewer who checks that every requirement is answered \
+                      within the request's rules. Nothing is sent."
+            .into(),
+        category: category("business"),
+        examples: vec![example(
+            "A response to a city's request for proposal",
+            "A folder with the request in rfp/ and your company's material in company/ (a new \
+             project with the files copied in).",
+            include_str!("briefs/proposal-response.md"),
+            "The requirements and the questions for the buyer, a compliance matrix, every \
+             section within its page limit, and a price with its assumptions, all checked by the \
+             compliance reviewer. Nothing is sent.",
+        )],
+        roles: vec![lead, analyst, author, pricing, reviewer],
+        flow: vec![
+            handoff(
+                "requirements-analyst",
+                "proposal-writer",
+                "the requirements",
+            ),
+            handoff(
+                "requirements-analyst",
+                "pricing",
+                "the scope and the pricing rules",
+            ),
+            handoff("proposal-writer", "compliance-reviewer", "the sections"),
+            handoff("pricing", "compliance-reviewer", "the price"),
+        ],
+        integration: lead_reviews("lead"),
+        idle_stop_minutes: Some(20),
+        approvals: asks_user(),
+        ..Default::default()
+    }
+}
+
+/// A contract or a policy read against a playbook: every clause compared,
+/// the differences weighed, changes proposed, every quote checked.
+fn contract_review() -> Template {
+    let lead = lead(
+        "lead",
+        "Lead reviewer",
+        "Plans the review, weighs the risks and writes the summary.",
+        "You lead the review of a contract or a policy against the playbook the brief names: \
+         plan which clauses each role reads, weigh what they find, and write the summary, the \
+         decisions first, each with its risk and the change you propose. This is not legal \
+         advice: say where a qualified person must decide.",
+        &["review/*.md"],
+        &["plan", "review"],
+    );
+    let clauses = writer(
+        "clause-analyst",
+        "Clause analyst",
+        "Maps every clause and compares it with the playbook.",
+        "You read the document clause by clause and compare each with the playbook: what it \
+         says in plain words, the playbook's position, and whether it matches, differs or is \
+         missing. Quote each clause's number and text exactly.",
+        "sonnet",
+        "high",
+        &["review/clauses/**"],
+        &["search", "summarize"],
+    );
+    let risks = writer(
+        "risk-analyst",
+        "Risk analyst",
+        "Rates each difference by likelihood and impact.",
+        "You rate each difference the clause analysis found: what could go wrong, how likely it \
+         is, what it would cost or block, and what would lower the risk. Rank them, and say \
+         which need a lawyer's view.",
+        "opus",
+        "medium",
+        &["review/risks/**"],
+        &["summarize"],
+    );
+    let drafter = writer(
+        "drafter",
+        "Drafter",
+        "Proposes changes, never touching the original.",
+        "You draft the changes to propose: for each clause to change, the original text, the \
+         text you propose and a one-line reason the other side can accept. Never change the \
+         original document.",
+        "sonnet",
+        "high",
+        &["review/redlines/**"],
+        &["implement"],
+    );
+    let verifier = checker(
+        "checker",
+        "Checker",
+        "Checks every quote, reference and change against the original; changes nothing.",
+        "You check the review against the original document: every quote exact, every clause \
+         number right, every proposed change made to the text it names, and nothing in the \
+         playbook missed. List each problem with its place. You change nothing.",
+    );
+    Template {
+        id: "contract-review".into(),
+        name: "Policy & contract review".into(),
+        description: "A lead reviewer, a clause analyst, a risk analyst, a drafter who proposes \
+                      changes without touching the original, and a checker who verifies every \
+                      quote. It prepares a decision; it is not legal advice."
+            .into(),
+        category: category("business"),
+        examples: vec![example(
+            "A SaaS agreement against your playbook",
+            "A folder with the agreement in contract/ and your positions in playbook.md (a new \
+             project with the files copied in).",
+            include_str!("briefs/contract-review.md"),
+            "Every clause compared with the playbook, the differences ranked by risk, proposed \
+             changes for the ones that matter, and a one-page summary; the checker verified \
+             every quote. Not legal advice.",
+        )],
+        roles: vec![lead, clauses, risks, drafter, verifier],
+        flow: vec![
+            handoff(
+                "clause-analyst",
+                "risk-analyst",
+                "the differences from the playbook",
+            ),
+            handoff("risk-analyst", "drafter", "the risks to address"),
+            handoff("drafter", "checker", "the proposed changes"),
+        ],
+        integration: lead_reviews("lead"),
+        idle_stop_minutes: Some(20),
+        approvals: asks_user(),
+        ..Default::default()
+    }
+}
+
+/// Everything to hire for one role, without a candidate in it: the role,
+/// the job description, the interviews and the first 90 days.
+fn hiring_kit() -> Template {
+    let lead = lead(
+        "lead",
+        "Hiring lead",
+        "Defines the role and the process, and accepts every part of the kit.",
+        "You define the role from the brief (what the person will do, what they must bring, what \
+         can be learned) and plan the kit: the job description, the interviews and their \
+         scorecards, and the onboarding plan. Accept each part only when it is fair, specific \
+         and consistent with the others.",
+        &["kit/*.md"],
+        &["plan", "review"],
+    );
+    let job = writer(
+        "job-writer",
+        "Job description writer",
+        "Writes the job description and the posting.",
+        "You write the job description and its posting from the role: what the person will do \
+         in their first year, the must-haves (few, and each one testable), the nice-to-haves, \
+         the pay and the benefits as given, and how to apply, in inclusive, plain language with \
+         no requirement the work does not need.",
+        "sonnet",
+        "medium",
+        &["kit/job/**"],
+        &["implement"],
+    );
+    let interviews = writer(
+        "interview-designer",
+        "Interview designer",
+        "Designs the interview stages, questions and scorecards.",
+        "You design the interviews from the role: the stages and what each assesses, structured \
+         questions with what a strong, an adequate and a weak answer shows, a practical \
+         exercise of at most two hours, and a scorecard per stage. Every question tests a \
+         must-have, and none asks about age, family, health, origin or anything else the law \
+         protects.",
+        "sonnet",
+        "high",
+        &["kit/interviews/**"],
+        &["implement"],
+    );
+    let onboarding = writer(
+        "onboarding-planner",
+        "Onboarding planner",
+        "Plans the first 90 days.",
+        "You plan the new hire's first 90 days: what is ready before day one, the first week day \
+         by day, the goals for 30, 60 and 90 days, who helps with what, and how progress is \
+         checked.",
+        "sonnet",
+        "medium",
+        &["kit/onboarding/**"],
+        &["implement"],
+    );
+    let reviewer = checker(
+        "fairness-reviewer",
+        "Fairness reviewer",
+        "Checks the kit for bias, lawfulness and consistency; changes nothing.",
+        "You check every part of the kit: words that would put off qualified people, \
+         requirements the work does not need, questions that are unlawful or unfair to ask, \
+         scorecards that match their questions, and parts that agree with each other. Report \
+         each problem with its place and a fix. You change nothing.",
+    );
+    Template {
+        id: "hiring-kit".into(),
+        name: "Hiring kit".into(),
+        description: "A hiring lead, a job description writer, an interview designer, an \
+                      onboarding planner, and a fairness reviewer who checks every part for bias \
+                      and consistency. No candidate's data is part of it."
+            .into(),
+        category: category("business"),
+        examples: vec![example(
+            "A hiring kit for a senior backend engineer",
+            "A folder for the kit (New project… makes one).",
+            include_str!("briefs/hiring-kit.md"),
+            "The role you approved, a job description and a posting, four interview stages with \
+             questions and scorecards, and a 90-day onboarding plan; the fairness reviewer \
+             checked every part.",
+        )],
+        roles: vec![lead, job, interviews, onboarding, reviewer],
+        flow: vec![
+            handoff("job-writer", "interview-designer", "the must-haves"),
+            handoff("job-writer", "fairness-reviewer", "the job description"),
+            handoff(
+                "interview-designer",
+                "fairness-reviewer",
+                "the interviews and scorecards",
+            ),
+            handoff(
+                "onboarding-planner",
+                "fairness-reviewer",
+                "the onboarding plan",
+            ),
+        ],
+        integration: lead_reviews("lead"),
+        idle_stop_minutes: Some(20),
+        approvals: asks_user(),
+        ..Default::default()
+    }
+}
+
+/// An event planned down to the minute, within its budget: logistics, what
+/// attendees read, and a check of every fact and sum. Nothing is booked.
+fn event_planning() -> Template {
+    let lead = lead(
+        "lead",
+        "Event lead",
+        "Owns the event's goal, budget and timeline, and accepts every part.",
+        "You plan the event from the brief: its goal and audience, the budget, the timeline back \
+         from the day, and a task for each part. Keep one list of the decisions that are the \
+         user's (venue, dates, spending), and accept a part only when it fits the budget and \
+         the timeline.",
+        &["event/*.md"],
+        &["plan", "review"],
+    );
+    let logistics = writer(
+        "logistics",
+        "Logistics planner",
+        "Plans the venue, food, equipment and the run of the day.",
+        "You plan the logistics: venues compared on the brief's needs, food for the diets it \
+         names, equipment, access for everyone, and the run of the day minute by minute, with \
+         every cost in event/budget.csv. Contact nobody and book nothing: list what needs \
+         booking, and by when.",
+        "sonnet",
+        "medium",
+        &["event/logistics/**", "event/budget.csv"],
+        &["implement", "ops"],
+    );
+    let comms = writer(
+        "communications",
+        "Communications writer",
+        "Writes the invitation, the reminders and the event page.",
+        "You write what the attendees read: the event page, the invitation, the reminders, the \
+         instructions for the day and the thank-you, each with the date, the time and the place \
+         exactly as the plan has them. You send nothing.",
+        "sonnet",
+        "medium",
+        &["event/comms/**"],
+        &["implement"],
+    );
+    let reviewer = checker(
+        "event-reviewer",
+        "Event reviewer",
+        "Checks every part against the brief, the budget and the timeline; changes nothing.",
+        "You check every part of the plan: the facts the same everywhere (dates, times, places, \
+         prices), the budget's arithmetic and its total within the limit, deadlines that can be \
+         met, and access and diets covered. Report each problem with its place. You change \
+         nothing.",
+    );
+    Template {
+        id: "event-planning".into(),
+        name: "Event planning".into(),
+        description: "An event lead, a logistics planner who keeps the budget, a communications \
+                      writer, and a reviewer who checks every part against the brief, the budget \
+                      and the timeline. Nothing is booked or sent."
+            .into(),
+        category: category("business"),
+        examples: vec![example(
+            "A one-day hackathon for 60 people",
+            "A folder for the plan (New project… makes one).",
+            include_str!("briefs/event-planning.md"),
+            "Three venues compared for you to choose from, food for every diet, the run of the \
+             day, a budget within the limit, the attendees' messages, and a timeline of what to \
+             book by when. Nothing is booked.",
+        )],
+        roles: vec![lead, logistics, comms, reviewer],
+        flow: vec![
+            handoff("logistics", "communications", "the facts of the day"),
+            handoff("logistics", "event-reviewer", "the plan and the budget"),
+            handoff("communications", "event-reviewer", "the messages"),
+        ],
+        integration: lead_reviews("lead"),
+        idle_stop_minutes: Some(20),
+        approvals: asks_user(),
+        ..Default::default()
+    }
+}
+
+/// An implementer of a built-in: one of a kind that shares its queue, test
+/// first, in a worktree of its own.
+fn implementer(n: u8) -> RoleDef {
+    let mut r = role(
+        &format!("implementer-{n}"),
+        &format!("Implementer {n}"),
+        "Implements tasks of the approved plan, test first.",
+        &format!(
+            "You implement one task of the approved spec at a time: first a test that fails, \
+             then the code that makes it pass, then the checks the task names. {WORKER_HABITS}"
+        ),
+        "sonnet",
+        "medium",
+        "acceptEdits",
+        &[],
+    );
+    r.kind = Some("implementer".into());
+    r.worktree = true;
+    r.budget_usd = Some(5.0);
+    r.classes = classes(&["implement", "test", "fix"]);
+    r
+}
+
 /// The built-in templates' approvals: each goal's plan waits for the user
 /// (docs/TEAMS.md "Goals"), and its final review ends with theirs
 /// ("Finishing a goal"); a team's start may leave either to the team
@@ -750,12 +1953,29 @@ fn reviewer_then_lead() -> Option<Review> {
 /// The built-in templates, in the order the UI lists them.
 pub fn builtins() -> Vec<Template> {
     vec![
+        // Software
         software_delivery(),
         spec_driven_delivery(),
+        end_to_end_delivery(),
+        bug_fixing(),
         several_projects(),
+        across_computers(),
+        // Writing and content
         content_production(),
-        research(),
-        browser_operations(),
         documentation(),
+        marketing_campaign(),
+        long_form_writing(),
+        localization(),
+        course_design(),
+        // Research and data
+        research(),
+        data_analysis(),
+        // Business and operations
+        browser_operations(),
+        support_kb(),
+        proposal_response(),
+        contract_review(),
+        hiring_kit(),
+        event_planning(),
     ]
 }

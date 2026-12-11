@@ -1599,14 +1599,21 @@ mod tests {
     #[test]
     fn every_builtin_is_valid_and_safe() {
         let all = builtins();
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 20);
         for t in &all {
             let r = validate(t);
             assert!(r.ok(), "{}: {:?}", t.id, r.errors);
             assert!(r.warnings.is_empty(), "{}: {:?}", t.id, r.warnings);
             assert!(t.lead().is_some(), "{}", t.id);
             assert!(!t.needs_dangerous(), "{}: built-ins never bypass", t.id);
-            assert!(!t.runs_unasked(), "{}: the lead runs the gate", t.id);
+            // The lead runs the gate, but in the one built-in that shows
+            // the whole way: its start asks for the command, confirmed.
+            assert_eq!(
+                t.runs_unasked(),
+                t.id == "end-to-end-delivery",
+                "{}: the lead runs the gate",
+                t.id
+            );
             assert!(
                 !t.flow.is_empty() || !t.stages().is_empty(),
                 "{}: the editor shows how work moves",
@@ -1651,13 +1658,35 @@ mod tests {
             [
                 "software-delivery",
                 "spec-driven-delivery",
+                "end-to-end-delivery",
+                "bug-fixing",
                 "several-projects",
+                "across-computers",
                 "content-production",
+                "documentation",
+                "marketing-campaign",
+                "long-form-writing",
+                "localization",
+                "course-design",
                 "research",
+                "data-analysis",
                 "browser-operations",
-                "documentation"
+                "support-kb",
+                "proposal-response",
+                "contract-review",
+                "hiring-kit",
+                "event-planning"
             ]
         );
+        // Listed by what they are for, each group in one run.
+        let categories: Vec<&str> = all
+            .iter()
+            .map(|t| t.category.as_deref().unwrap_or_default())
+            .collect();
+        let mut runs = categories.clone();
+        runs.dedup();
+        assert_eq!(runs, ["software", "content", "research", "business"]);
+        let builtin = |id: &str| all.iter().find(|t| t.id == id).unwrap();
         // Software delivery's work goes to its reviewer, then to the lead.
         let sd = &all[0];
         let stages: Vec<(&str, &str)> = sd
@@ -1669,7 +1698,7 @@ mod tests {
         let reviewer = sd.role("reviewer").unwrap();
         assert!(reviewer.read_only && reviewer.mode() == "default");
         // Two implementers share one queue, each in a worktree of its own.
-        let spec = &all[1];
+        let spec = builtin("spec-driven-delivery");
         let kind: Vec<&str> = spec
             .roles
             .iter()
@@ -1683,7 +1712,7 @@ mod tests {
             .filter(|r| r.kind.is_some())
             .all(|r| r.worktree));
         // A worker in each project, and an optional one.
-        let several = &all[2];
+        let several = builtin("several-projects");
         let folders: Vec<(&str, bool)> = several
             .folders
             .iter()
@@ -1691,6 +1720,38 @@ mod tests {
             .collect();
         assert_eq!(folders, [("api", false), ("library", true)]);
         assert_eq!(several.role("api").unwrap().folder_slot(), Some("api"));
+        // End-to-end delivery goes the whole way: the gate Mother Claude
+        // runs, the reviewer on each diff, then a merge into main.
+        let e2e = builtin("end-to-end-delivery");
+        assert_eq!(e2e.integration.gate_runner, Some(GateRunner::Auto));
+        assert_eq!(e2e.gate_command(), Some("npm test"));
+        assert_eq!(e2e.finish_step(), FinishStep::Merge);
+        assert_eq!(
+            (e2e.team_branch(), e2e.finish_target()),
+            (Some("team"), Some("main"))
+        );
+        let stages: Vec<&str> = e2e.stages().iter().map(|s| s.by.as_str()).collect();
+        assert_eq!(stages, ["reviewer"]);
+        // Bug fixing: two fixers of one kind, each in its own worktree.
+        let bugs = builtin("bug-fixing");
+        assert!(bugs
+            .roles
+            .iter()
+            .filter(|r| r.kind_name() == Some("fixer"))
+            .all(|r| r.worktree));
+        // Across computers: one role runs on another computer, one works
+        // in place in a folder there, if the team names one.
+        let across = builtin("across-computers");
+        assert_eq!(
+            across.role("cross-check").unwrap().machine_spec(),
+            Some("os:windows")
+        );
+        assert_eq!(across.role("remote").unwrap().folder_slot(), Some("there"));
+        assert!(across.folder("there").unwrap().optional);
+        // A checker that recomputes writes its own scripts, nowhere else.
+        let checker = builtin("data-analysis").role("checker").unwrap().clone();
+        assert!(!checker.read_only && checker.mode() == "default");
+        assert_eq!(checker.paths, ["checks/**"]);
     }
 
     /// A stage's reviewer is never a weaker model, or less effort, than the
@@ -2410,8 +2471,12 @@ mod tests {
         assert_eq!(back["roles"][1]["folder"], "api");
         assert_eq!(back["roles"][1]["addFolders"][0], "home");
         assert!(back["folders"][0].get("optional").is_none());
-        // Only Several projects names folders.
-        for b in builtins().iter().filter(|b| b.id != "several-projects") {
+        // Only Several projects and Across your computers name folders.
+        let with_folders = ["several-projects", "across-computers"];
+        for b in builtins()
+            .iter()
+            .filter(|b| !with_folders.contains(&b.id.as_str()))
+        {
             let v = serde_json::to_value(b).unwrap();
             assert!(v.get("folders").is_none(), "{}", b.id);
             assert!(v["roles"]
@@ -2520,12 +2585,19 @@ mod tests {
         assert_eq!(back["integration"]["gateRunner"], "auto");
         assert_eq!(back["integration"]["gateMinutes"], 45);
         assert_eq!(back["integration"]["future"], true);
-        // The built-ins leave the gate with the lead.
+        // The built-ins leave the gate with the lead, but End-to-end
+        // delivery, whose start confirms the command; none says how long.
         for b in builtins() {
-            assert!(!b.runs_unasked(), "{}", b.id);
+            let auto = b.id == "end-to-end-delivery";
+            assert_eq!(b.runs_unasked(), auto, "{}", b.id);
             assert_eq!(b.gate_minutes(), DEFAULT_GATE_MINUTES);
             let v = serde_json::to_value(&b).unwrap();
-            assert!(v["integration"].get("gateRunner").is_none(), "{}", b.id);
+            assert_eq!(
+                v["integration"].get("gateRunner").is_some(),
+                auto,
+                "{}",
+                b.id
+            );
             assert!(v["integration"].get("gateMinutes").is_none(), "{}", b.id);
         }
         // So do "lead" and a runner a newer version knows.
@@ -2624,10 +2696,14 @@ mod tests {
         v["integration"]["finish"] = "squash".into();
         let future: Template = serde_json::from_value(v).unwrap();
         assert_eq!(future.finish_step(), FinishStep::Keep);
-        // The built-ins keep the work on the team's branch, once you gave
-        // the final verdict.
+        // The built-ins keep the work on the team's branch once you gave
+        // the final verdict, but End-to-end delivery, which merges it.
         for b in builtins() {
-            assert_eq!(b.finish_step(), FinishStep::Keep, "{}", b.id);
+            let step = match b.id.as_str() {
+                "end-to-end-delivery" => FinishStep::Merge,
+                _ => FinishStep::Keep,
+            };
+            assert_eq!(b.finish_step(), step, "{}", b.id);
             assert!(b.finish_by_user(), "{}", b.id);
         }
         let paths =
@@ -2661,7 +2737,7 @@ mod tests {
     fn the_store_keeps_user_templates_private_and_builtins_fixed() {
         let dir = tempfile::tempdir().unwrap();
         let store = TemplateStore::load(Some(dir.path()));
-        assert_eq!(store.all().len(), 7);
+        assert_eq!(store.all().len(), builtins().len());
         assert_eq!(
             store.save(builtins().remove(0), true).unwrap_err().code(),
             "builtin_template"
@@ -2700,7 +2776,7 @@ mod tests {
             reread.get("software-delivery-copy").unwrap().0.name,
             "Renamed"
         );
-        assert_eq!(reread.all().len(), 9);
+        assert_eq!(reread.all().len(), builtins().len() + 2);
         reread.remove("software-delivery-copy").unwrap();
         assert!(!file.exists());
         assert_eq!(
@@ -2714,7 +2790,7 @@ mod tests {
         // Without a data dir nothing touches the disk.
         let mem = TemplateStore::load(None);
         mem.duplicate("research", None).unwrap();
-        assert_eq!(mem.all().len(), 8);
+        assert_eq!(mem.all().len(), builtins().len() + 1);
     }
 
     /// A template of the user's whose id a built-in took since it was saved
