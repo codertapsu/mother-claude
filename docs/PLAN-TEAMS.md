@@ -851,7 +851,9 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 13. `refactor(ui): split the team page into roster and board`
 - [x] 14. `feat(ui): the team's thread`
 - [x] 15. `docs(teams): several folders, in place on another computer, team messages` (TEAMS.md and MACHINES.md grew with commits 3, 6–8 and 14: *Changes to this plan*)
-- [ ] End to end on both computers; released
+- [x] 15a. `test(teams): an older computer in the remote tests stays older` (an extra commit, from the Windows suite; it fixes tests of M2 and M3 too: *Changes to this plan*)
+- [x] 15b. `test(teams): read a role's folder from the answer, not its JSON text` (an extra commit, from the Windows suite: *Changes to this plan*)
+- [x] End to end on both computers; released
 
 ### Milestone 2 — A board that manages the work (v0.19.0)
 
@@ -871,7 +873,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 12. `feat(ui): goals, dependencies, proposals and results on the board`
 - [x] 12a. `feat(teams): the built-in templates ask you to approve a goal's plan` (an extra commit: *Changes to this plan*)
 - [x] 13. `docs(teams): goals, dependencies, proposals, results` (TEAMS.md grew with commits 1–12a; MCP.md and ROUTING.md needed nothing more: *Changes to this plan*)
-- [ ] End to end on both computers; released
+- [x] End to end on both computers; released
 
 ### Milestone 3 — Review and evidence (v0.20.0)
 
@@ -896,7 +898,8 @@ that turned into several commits, or was done differently, says so here and unde
   - [x] 13d. `feat(ui): review stages, the gate and the finish step in the template editor`
   - [x] 13e. `fix(ui): the gate's own runs apart from the evidence a role reported` (an extra commit: *Changes to this plan*)
 - [x] 14. `docs(teams): reviews, the gate, finishing, playbooks` (TEAMS.md and MCP.md grew with commits 1–13e: *Changes to this plan*)
-- [ ] End to end on both computers; released
+- [x] 14a. `fix(teams): a final verdict keeps the commit its stage read` (an extra commit, from the end-to-end test: *Changes to this plan*)
+- [x] End to end on both computers; released
 
 ### Milestone 4 — Managing the team (v0.21.0)
 
@@ -913,7 +916,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 9. `feat(ui): export a template to a file and import one` (the desktop saves through the system's Save dialog; what an import shows and leaves out: *Changes to this plan*)
 - [x] 9a. `fix(ui): save the routing report's CSV on the desktop too` (an extra commit: *Changes to this plan*)
 - [x] 10. `docs(teams): managing a team`
-- [ ] End to end on both computers; released
+- [x] End to end on both computers; released
 
 ## Changes to this plan
 
@@ -1126,3 +1129,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-10 | M4 commit 9a (an extra commit): Teams › Capacity's *CSV* and *Every task* go through the same saver as a template's export — the desktop's Save dialog, a browser's download — and keep the copy button. | The report's export was a download, which the Mac's desktop window cancels without a word; only *Copy CSV* worked there. |
 | 2026-12-10 | One release, v0.18.0, carries all four milestones; the milestones' headings keep the versions they were planned for. Each milestone's last line ("End to end on both computers; released") is ticked once its scenarios under *Verification* have run on both computers with that release installed. | The four milestones were done before any of them was released, and you asked for one release rather than four: each would have meant building, signing and installing on both computers again. |
 | 2026-12-11 | M3, from the end-to-end test (an extra commit): each verdict of a goal's final review keeps the commit its stage read — the team's branch as it is when the verdict is given — and so does the review, so the commit the review approved is the one its last stage read; the round's opening tip stays only when the branch cannot be read. | The goal's diff reads the branch as it is, while the review kept the tip from when its round opened. In the test, the lead committed the docs role's accepted README after the round opened: the reviewer and the user read and approved it, but the finish message named the older commit, and the merge check verified that one. |
+| 2026-12-11 | The scenarios under *Verification* ran on both computers with v0.18.0 installed, and each milestone's last line is ticked. M1 used a team whose home was a repository on the Mac, with one role in place in a folder on the Windows desktop and one on a snapshot there: a message went each way, and the team was stopped and removed, leaving the Windows folder and its worktree as they were. M2–M4 used one team on the Mac, whose plan was approved from a paired browser rather than a phone. Besides the final review's fix (above), the Windows suite led to two more extra commits, M1's 15a and 15b: an older computer's capabilities came back with the presence loop's next hello, and a Windows path was matched in escaped JSON. They are on `main` for the next release. | The phone could not be used that day; a paired browser is a device as a phone is (`Principal::Device`). The tests fixed were test faults that only show on a slower or Windows run; the code they test was right. |
