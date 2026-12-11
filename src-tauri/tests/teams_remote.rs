@@ -2620,8 +2620,14 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
         .await;
     assert!(!is_error(&r), "{}", text(&r));
     let said = text(&r);
+    // Read from the answer, not its JSON text: a Windows path's
+    // backslashes are escaped there.
+    let answer: Value = serde_json::from_str(&said).expect("a JSON answer");
     assert!(
-        said.contains(&format!("Your work stays in {} on this computer", s(&tree))),
+        answer["yourWork"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with(&format!("Your work stays in {} on this computer", s(&tree))),
         "{said}"
     );
     assert!(
