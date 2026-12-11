@@ -634,6 +634,8 @@ const TOPICS: HelpTopicSource[] = [
       'attach',
       'image',
       'photo',
+      'full size',
+      'zoom',
       'schedule',
       'scheduled',
       'later',
@@ -750,6 +752,7 @@ const TOPICS: HelpTopicSource[] = [
           'Sessions Mother Claude runs take images inline; photos are scaled down to at most 2048 pixels.',
           'Other files, and every file sent to a session started elsewhere, are uploaded and given to Claude as a file path.',
           'Press **✕** on a thumbnail to remove it before sending.',
+          'Tap an image in the conversation to see it at full size. A large one opens fitted to the window: **Actual size** (or a tap on it) shows every pixel, and you move around it by scrolling or dragging. **Close**, Escape or a tap beside it goes back.',
         ],
       },
       {

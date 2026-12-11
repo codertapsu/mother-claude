@@ -635,6 +635,8 @@ const TOPICS: HelpTopicSource[] = [
       'đính kèm',
       'hình ảnh',
       'ảnh',
+      'kích thước đầy đủ',
+      'phóng to',
       'lên lịch',
       'hẹn giờ',
       'gửi sau',
@@ -749,6 +751,7 @@ const TOPICS: HelpTopicSource[] = [
           'Phiên do Mother Claude chạy nhận ảnh ngay trong tin nhắn; ảnh được thu nhỏ còn tối đa 2048 pixel.',
           'Các tệp khác, và mọi tệp gửi tới phiên bắt đầu ở nơi khác, được tải lên rồi đưa cho Claude dưới dạng đường dẫn tệp.',
           'Nhấn **✕** trên ảnh thu nhỏ để bỏ nó trước khi gửi.',
+          'Chạm vào một ảnh trong cuộc trò chuyện để xem ở kích thước đầy đủ. Ảnh lớn mở ra vừa với cửa sổ: **Kích thước thật** (hoặc chạm vào ảnh) hiện từng điểm ảnh, và bạn di chuyển quanh ảnh bằng cách cuộn hoặc kéo. **Đóng**, phím Esc hoặc chạm ra ngoài ảnh để quay lại.',
         ],
       },
       {
