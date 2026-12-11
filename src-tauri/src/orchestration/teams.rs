@@ -977,12 +977,24 @@ impl Teams {
         self.save(&inner);
     }
 
-    /// Forget a team (its board stays with the project).
+    /// Forget a team (its board stays with the project), and the role
+    /// definitions its launches wrote (`<data dir>/teams/<id>/`).
     pub fn remove(&self, id: &str) -> Option<Team> {
         let mut inner = self.lock();
         let out = inner.teams.remove(id);
         inner.runtime.retain(|(t, _), _| t != id);
         self.save(&inner);
+        drop(inner);
+        if let (Some(_), Some(dir)) = (&out, &self.data_dir) {
+            if is_team_id(id) {
+                match std::fs::remove_dir_all(dir.join("teams").join(id)) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                        tracing::warn!(team = %id, error = %e, "could not remove the team's role definitions");
+                    }
+                    _ => {}
+                }
+            }
+        }
         out
     }
 
@@ -1818,8 +1830,17 @@ mod tests {
         let again = Teams::load(Some(dir.path()));
         assert_eq!(again.binding("s-front-2").unwrap().role, "frontend");
         assert!(again.for_project("/w/app").is_some());
+        // Its role definitions go with it; another team's stay.
+        let own = dir.path().join("teams").join(&id);
+        let other = dir.path().join("teams").join("tm_0123456789ab");
+        for d in [&own, &other] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::write(d.join("agents.json"), "{}").unwrap();
+        }
         again.remove(&id);
         assert!(Teams::load(Some(dir.path())).all().is_empty());
+        assert!(!own.exists());
+        assert!(other.join("agents.json").is_file());
     }
 
     /// What v0.17.8 wrote for a team: a build that knows folders must write
