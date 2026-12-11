@@ -2,14 +2,30 @@
 //! changed by the user (a duplicate is theirs to edit).
 
 use super::{
-    handoff, Approvals, Approver, FolderSlot, Integration, Review, RoleDef, Stage, Template,
-    OTHER_CLASS,
+    handoff, Approvals, Approver, Example, FolderSlot, Integration, Review, RoleDef, Stage,
+    Template, OTHER_CLASS,
 };
 
 /// What every coding worker's charter ends with.
 const WORKER_HABITS: &str = "Work in small, reviewable steps. Run the tests that cover what you \
 change before you report. When the packet is unclear or you need a file another role owns, \
 ask the lead instead of guessing.";
+
+/// An example of a built-in: its brief is one of the files in `briefs/`.
+fn example(title: &str, setup: &str, brief: &str, outcome: &str) -> Example {
+    Example {
+        title: title.into(),
+        setup: setup.into(),
+        brief: brief.trim().into(),
+        outcome: outcome.into(),
+        ..Default::default()
+    }
+}
+
+/// A built-in's category ([`super::CATEGORIES`]).
+fn category(c: &str) -> Option<String> {
+    Some(c.into())
+}
 
 #[allow(clippy::too_many_arguments)]
 fn role(
@@ -121,6 +137,17 @@ fn software_delivery() -> Template {
                       read-only scout, and a reviewer who reads the workers' changes before the \
                       lead does. Adjust the paths to your project's layout (duplicate it first)."
             .into(),
+        category: category("software"),
+        examples: vec![example(
+            "Saved filters, from the API to the page",
+            "A web project with a frontend and an API whose tests run with npm test. The \
+             frontend and backend roles change only the folders their paths name: duplicate the \
+             template and adjust them to your project's layout first.",
+            include_str!("briefs/software-delivery.md"),
+            "Three API routes with their migration, Save and Saved on the orders page, and tests \
+             for both; each task reviewed on its diff by the reviewer, then by the lead; your \
+             verdict on the whole change. The work stays on main.",
+        )],
         roles: vec![lead, frontend, backend, scout, reviewer],
         flow: vec![
             handoff("scout", "frontend", "what the code already does"),
@@ -193,6 +220,16 @@ fn spec_driven_delivery() -> Template {
                       share one queue, each in its own worktree, and a reviewer who checks their \
                       changes against the spec."
             .into(),
+        category: category("software"),
+        examples: vec![example(
+            "csv-summary, a command-line tool built to a spec",
+            "Start it on a new project: New project… on the start sheet makes an empty git \
+             repository. Node.js 20 or later on this computer.",
+            include_str!("briefs/spec-driven-delivery.md"),
+            "specs/csv-summary.md, and a csv-summary command with its node:test tests: each \
+             module built test first by one of the two implementers, checked against the spec by \
+             the reviewer, then accepted by the lead.",
+        )],
         roles: vec![lead, implementer(1), implementer(2), reviewer],
         integration: Integration {
             branch: Some("main".into()),
@@ -289,6 +326,16 @@ fn several_projects() -> Template {
                       to and, if there is one, a library both use, each with a worker of its \
                       own; a reviewer reads their changes."
             .into(),
+        category: category("software"),
+        examples: vec![example(
+            "A delivery note across the app, the API and their library",
+            "Start it on the app's project and say where the API is (and the shared library, if \
+             you have one): on this computer or a paired one. Each folder must be a git \
+             repository.",
+            include_str!("briefs/several-projects.md"),
+            "The contract in docs/contracts/, then the change in each project in the order it \
+             must land (library, API, app), each one reviewed, and a report per project.",
+        )],
         folders: vec![
             slot(
                 "api",
@@ -403,6 +450,16 @@ fn content_production() -> Template {
         description: "From a brief to a finished piece: plan, script, design, produce, check, \
                       publish."
             .into(),
+        category: category("content"),
+        examples: vec![example(
+            "A 60-second explainer video",
+            "A folder for the piece (New project… makes one). The producer uses ffmpeg: brew \
+             install ffmpeg on a Mac, winget install ffmpeg on Windows.",
+            include_str!("briefs/content-production.md"),
+            "A script you approved, frames in SVG and PNG, a captioned 1080p video of about a \
+             minute and a release kit; QA checked each part against the brief. Nothing is \
+             published.",
+        )],
         roles: vec![planner, writer, designer, producer, qa, publisher],
         flow: vec![
             handoff("planner", "scriptwriter", "the outline"),
@@ -478,6 +535,16 @@ fn research() -> Template {
         id: "research".into(),
         name: "Research & analysis".into(),
         description: "A lead, a researcher, a synthesiser and a fact-checker.".into(),
+        category: category("research"),
+        examples: vec![example(
+            "Where to host a small web app",
+            "Any folder for the notes and the report (New project… makes one). The researcher \
+             reads the web with its session's own web tools.",
+            include_str!("briefs/research.md"),
+            "Notes with a source and a date for every claim, and a report of at most 2,500 words \
+             that answers first and compares the options in a table; the fact-checker checked \
+             every number.",
+        )],
         roles: vec![lead, researcher, synthesiser, checker],
         flow: vec![
             handoff("researcher", "synthesiser", "the notes"),
@@ -529,6 +596,16 @@ fn browser_operations() -> Template {
         description: "An operator that acts in the browser with approvals, and a read-only \
                       verifier."
             .into(),
+        category: category("business"),
+        examples: vec![example(
+            "Holiday opening hours on three sites",
+            "The Mother Claude extension in Chrome, paired with this computer, these sites set to \
+             Act in Settings › Browser, and you signed in to each. Any folder for the record (New \
+             project… makes one).",
+            include_str!("briefs/browser-operations.md"),
+            "The new hours on all three sites, each save approved by you, a record of every \
+             change in runs/, and the verifier's confirmation from the public pages.",
+        )],
         roles: vec![operator, verifier],
         flow: vec![handoff("operator", "verifier", "what was done")],
         integration: Integration {
@@ -586,6 +663,15 @@ fn documentation() -> Template {
         id: "documentation".into(),
         name: "Documentation".into(),
         description: "An editor, a read-only librarian and a writer in its own worktree.".into(),
+        category: category("content"),
+        examples: vec![example(
+            "Reference documentation of an HTTP API",
+            "Start it on the project whose API you want documented. The writer works in a \
+             worktree of its own; the editor accepts its pages into main.",
+            include_str!("briefs/documentation.md"),
+            "docs/api/ with an overview, a page per resource with working curl examples, and a \
+             changelog; every route the librarian found is documented.",
+        )],
         roles: vec![editor, librarian, writer],
         flow: vec![handoff("librarian", "writer", "what is missing")],
         integration: Integration {

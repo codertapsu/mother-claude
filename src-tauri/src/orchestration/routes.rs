@@ -893,6 +893,8 @@ pub async fn start_team(
         .templates
         .get(body.template.trim())
         .ok_or_else(|| ApiError::not_found("template_not_found", "No such template."))?;
+    // Its examples are for whoever starts a team: the team never reads them.
+    template.examples.clear();
     for (role, o) in &body.overrides {
         if template.role(role).is_none() {
             return Err(ApiError::unprocessable(

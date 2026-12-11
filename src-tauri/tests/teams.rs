@@ -264,6 +264,11 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
     let team_id = team["id"].as_str().unwrap().to_string();
     assert_eq!(team["label"], "shop");
     assert_eq!(team["roles"].as_array().unwrap().len(), 5);
+    // The template's examples were for whoever started it: the team keeps
+    // none.
+    let kept = f.st.teams.get(&team_id).unwrap().template;
+    assert!(kept.examples.is_empty());
+    assert_eq!(kept.category.as_deref(), Some("software"));
     // One team per project.
     let (status, again) = f
         .call(

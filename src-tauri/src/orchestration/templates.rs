@@ -72,6 +72,18 @@ pub const DEFAULT_GATE_MINUTES: u32 = 30;
 /// The longest `integration.gateMinutes` may give.
 pub const GATE_MINUTES_MAX: u32 = 240;
 
+/// The categories the Templates page groups by (`category`): what a
+/// template's team is for. Another word is listed under "Other".
+pub const CATEGORIES: [&str; 4] = ["software", "content", "research", "business"];
+/// The longest category.
+pub const CATEGORY_MAX: usize = 32;
+/// Examples a template may carry.
+pub const MAX_EXAMPLES: usize = 4;
+/// The longest example title.
+pub const EXAMPLE_TITLE_MAX: usize = 80;
+/// The longest note of an example: what to have ready, what comes out.
+pub const EXAMPLE_NOTE_MAX: usize = 1000;
+
 /// The task classes the router knows (`router::TaskClass`, camelCase).
 pub const TASK_CLASSES: [&str; 11] = [
     "plan",
@@ -456,6 +468,26 @@ pub struct Review {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// What to ask a team made from a template (docs/TEAMS.md "Examples"): a
+/// brief to start it with, what to have ready first, and what comes out.
+/// Shown on the template and the start sheet; a team never reads it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Example {
+    pub title: String,
+    /// What to have ready before starting the team ("a new project", "the
+    /// tickets in tickets/").
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub setup: String,
+    /// The brief: the lead's first message, the team's first goal.
+    pub brief: String,
+    /// What the team delivers.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub outcome: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
 /// A workflow template.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -464,6 +496,14 @@ pub struct Template {
     pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// What its team is for ([`CATEGORIES`]): the Templates page groups by
+    /// it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Briefs to start its team with ([`MAX_EXAMPLES`] at most). A team
+    /// started from it keeps none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub examples: Vec<Example>,
     pub roles: Vec<RoleDef>,
     /// The folders its team works in besides the home folder (the project a
     /// team is started on, where the lead works).
@@ -681,6 +721,7 @@ pub fn validate(t: &Template) -> Report {
     if t.description.chars().count() > 2000 {
         r.error("description", "At most 2000 characters.");
     }
+    validate_examples(t, &mut r);
     if t.roles.is_empty() {
         r.error("roles", "A team needs at least one role.");
     }
@@ -1015,6 +1056,61 @@ fn is_branch_name(b: &str) -> bool {
         && b.len() <= 200
         && !b.starts_with('-')
         && !b.chars().any(|c| c.is_whitespace() || c.is_control())
+}
+
+/// Its category and its examples: what the Templates page and the start
+/// sheet show of it.
+fn validate_examples(t: &Template, r: &mut Report) {
+    if let Some(c) = &t.category {
+        if !is_id(c, CATEGORY_MAX) {
+            r.error(
+                "category",
+                format!("Use lower case letters, digits and - (at most {CATEGORY_MAX})."),
+            );
+        } else if !CATEGORIES.contains(&c.as_str()) {
+            r.warn(
+                "category",
+                format!(
+                    "Not a category Mother Claude knows ({}): the template is listed under \
+                     Other.",
+                    CATEGORIES.join(", ")
+                ),
+            );
+        }
+    }
+    if t.examples.len() > MAX_EXAMPLES {
+        r.error("examples", format!("At most {MAX_EXAMPLES} examples."));
+    }
+    for (i, e) in t.examples.iter().enumerate() {
+        let at = |f: &str| format!("examples[{i}].{f}");
+        if e.title.trim().is_empty() {
+            r.error(at("title"), "Give the example a title.");
+        } else if e.title.chars().count() > EXAMPLE_TITLE_MAX {
+            r.error(
+                at("title"),
+                format!("At most {EXAMPLE_TITLE_MAX} characters."),
+            );
+        }
+        if e.brief.trim().is_empty() {
+            r.error(
+                at("brief"),
+                "Write the brief the example starts a team with.",
+            );
+        } else if e.brief.chars().count() > super::board::BRIEF_MAX {
+            r.error(
+                at("brief"),
+                format!(
+                    "At most {} characters, as a team's brief.",
+                    super::board::BRIEF_MAX
+                ),
+            );
+        }
+        for (field, text) in [("setup", &e.setup), ("outcome", &e.outcome)] {
+            if text.chars().count() > EXAMPLE_NOTE_MAX {
+                r.error(at(field), format!("At most {EXAMPLE_NOTE_MAX} characters."));
+            }
+        }
+    }
 }
 
 /// What the lead does with a goal's work: a merge or a pull request needs
@@ -1518,6 +1614,23 @@ mod tests {
             );
             // You approve each goal's plan, and give its final verdict.
             assert!(t.plans_by_user() && t.finish_by_user(), "{}", t.id);
+            // Listed with the others of its kind, with a brief to start it.
+            assert!(
+                t.category
+                    .as_deref()
+                    .is_some_and(|c| CATEGORIES.contains(&c)),
+                "{}",
+                t.id
+            );
+            assert!(!t.examples.is_empty(), "{}: an example", t.id);
+            for e in &t.examples {
+                assert!(!e.setup.is_empty() && !e.outcome.is_empty(), "{}", t.id);
+                assert!(
+                    e.brief.chars().count() <= 4000,
+                    "{}: a brief one reads",
+                    t.id
+                );
+            }
             for role in &t.roles {
                 assert!(!role.charter.is_empty(), "{}/{}", t.id, role.id);
                 assert!(
@@ -1656,6 +1769,81 @@ mod tests {
         assert!(parse("[]").is_err());
         assert!(parse("{nope").is_err());
         assert!(parse(r#"{"roles": "x"}"#).is_err());
+    }
+
+    #[test]
+    fn a_template_names_its_category_and_carries_examples() {
+        let base = json!({
+            "id": "mine", "name": "Mine",
+            "roles": [{"id": "boss", "title": "Boss", "lead": true}]
+        });
+        // Without them nothing is written.
+        let t = parse(&base.to_string()).unwrap();
+        assert!(t.category.is_none() && t.examples.is_empty());
+        let v = serde_json::to_value(&t).unwrap();
+        assert!(v.get("category").is_none() && v.get("examples").is_none());
+        // Kept as written, with what a newer version adds.
+        let mut with = base;
+        with["category"] = "content".into();
+        with["examples"] = json!([{
+            "title": "A launch", "setup": "A folder.", "brief": "Write the launch.",
+            "outcome": "The copy.", "future": 1
+        }]);
+        let t = parse(&with.to_string()).unwrap();
+        let r = validate(&t);
+        assert!(r.ok() && r.warnings.is_empty(), "{r:?}");
+        assert_eq!(t.category.as_deref(), Some("content"));
+        assert_eq!(t.examples[0].brief, "Write the launch.");
+        let back = serde_json::to_value(&t).unwrap();
+        assert_eq!(back["category"], "content");
+        assert_eq!(back["examples"][0]["future"], 1);
+        // A category Mother Claude does not know is listed under Other.
+        let mut other = t.clone();
+        other.category = Some("farming".into());
+        let r = validate(&other);
+        assert!(r.ok());
+        let warned: Vec<&str> = r.warnings.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(warned, ["category"]);
+        // What could not be shown, or started with, is refused where it is.
+        let mut bad = t.clone();
+        bad.category = Some("Big Ideas".into());
+        bad.examples = vec![
+            Example {
+                title: " ".into(),
+                brief: "x".into(),
+                ..Default::default()
+            },
+            Example {
+                title: "No brief".into(),
+                brief: "  ".into(),
+                ..Default::default()
+            },
+            Example {
+                title: "t".repeat(EXAMPLE_TITLE_MAX + 1),
+                setup: "s".repeat(EXAMPLE_NOTE_MAX + 1),
+                brief: "b".repeat(super::super::board::BRIEF_MAX + 1),
+                outcome: "o".repeat(EXAMPLE_NOTE_MAX + 1),
+                ..Default::default()
+            },
+        ];
+        let paths = |t: &Template| -> Vec<String> {
+            validate(t).errors.iter().map(|i| i.path.clone()).collect()
+        };
+        assert_eq!(
+            paths(&bad),
+            [
+                "category",
+                "examples[0].title",
+                "examples[1].brief",
+                "examples[2].title",
+                "examples[2].brief",
+                "examples[2].setup",
+                "examples[2].outcome"
+            ]
+        );
+        bad.category = None;
+        bad.examples = vec![t.examples[0].clone(); MAX_EXAMPLES + 1];
+        assert_eq!(paths(&bad), ["examples"]);
     }
 
     #[test]
@@ -2480,6 +2668,10 @@ mod tests {
         );
         let copy = store.duplicate("software-delivery", None).unwrap();
         assert_eq!(copy.id, "software-delivery-copy");
+        // A copy keeps the built-in's category and examples.
+        let original = builtins().remove(0);
+        assert_eq!(copy.category, original.category);
+        assert_eq!(copy.examples, original.examples);
         assert_eq!(copy.name, "Software delivery (copy)");
         let again = store.duplicate("software-delivery", Some("Ours")).unwrap();
         assert_eq!(again.id, "software-delivery-copy-2");
