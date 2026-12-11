@@ -25,7 +25,7 @@ Everything marked **verified** was checked against Claude Code 2.1.319 on
 
 | | What it is | Where it lives |
 |---|---|---|
-| Template | Roles and how their work comes together; data, not code | `<app data dir>/workflows/<id>.json` (0600), plus seven built-ins |
+| Template | Roles and how their work comes together; data, not code | `<app data dir>/workflows/<id>.json` (0600), plus twenty built-ins |
 | Team | A template applied to a project folder (its **home folder**), the other folders the template names (*Several folders*), an account (a role may have its own: *An account per role*) and per-role overrides; a folder is in one team at a time | `<app data dir>/teams.json` (0600) |
 | Role | A template's role: charter, model, effort, permission mode, worktree, path globs, read-only, budget, autostart | inside the team (a snapshot of the template as started) |
 | Role session | The role's Claude Code session: an **owned** one Mother Claude launched, or a **foreign** live session that took the role | the usual session store; named `<project>/<role>` |
@@ -116,9 +116,9 @@ scout → frontend (what the code already does)"), and the lead writes a
 goal's tasks at once, each with the tasks it builds on in `dependsOn`; a
 worker's charter says where its finished work usually goes and what its
 work builds on. Every built-in
-but Spec-driven delivery, whose implementers share one queue, has one
-(Content production: planner → scriptwriter → designer → producer → QA →
-publisher). `layout` is where the visual editor placed each node
+but Spec-driven delivery, End-to-end delivery and Bug fixing, whose
+workers of one kind share one queue, has one (Content production:
+planner → scriptwriter → designer → producer → QA → publisher). `layout` is where the visual editor placed each node
 (role ids, `@merge` for the merge node, `@review` for the review node):
 kept as written, never read by a team.
 
@@ -148,30 +148,113 @@ a warning). A `machine` no
 paired computer matches is a warning on the template and a refusal when a
 team starts with it (`422 machine_unknown`).
 
-Built-ins (fixed; duplicate one to change it): **Software delivery** (lead,
-frontend and backend in worktrees, read-only scout, reviewer), **Spec-driven
-delivery** (a lead who writes the spec under `specs/` and the plan, two
-implementers of the kind `implementer` in worktrees of their own, test
-first, and a reviewer), **Several projects** (the folders `api` and, if
-there is one, `library` beside the home folder, the app: a worker in each,
-in a worktree there, and a lead and a reviewer who see all three; the
-flow is library → API → app), **Content production** (planner,
-scriptwriter, designer, producer, QA, publisher), **Research & analysis**
-(lead, researcher, synthesiser, fact-checker), **Browser operations**
-(operator, read-only verifier) and **Documentation** (editor, read-only
-librarian, writer in a worktree). Their path globs are guesses at a common
-layout: duplicate the template and set your project's. Each asks you to
-approve a goal's plan and to give the last verdict in its final review
-(`"approvals": {"plan": "user", "finish": "user"}`, *Goals*, *Finishing a
-goal*); a team's start may leave either to the team instead. The first
-three review in two
-stages (*Review stages*): first their reviewer — read-only, asking first
-(`default`), on Opus at high effort, never a weaker model or less effort
-than the roles it reviews — for the tasks of class `implement`, `test`,
-`fix` and `other` (a task the classifier could not tell), then the lead
-for every task; a goal's final review goes through both. A template of
-yours whose id a built-in has taken since you saved it goes on under the
-first free `<id>-2`, `<id>-3`…, its file renamed with it.
+Built-ins (fixed; duplicate one to change it), twenty, under the four
+headings Teams › Templates and *Start a team* list them by (`category`,
+below):
+
+* **Software**: **Software delivery** (lead, frontend and backend in
+  worktrees, read-only scout, reviewer), **Spec-driven delivery** (a lead
+  who writes the spec under `specs/` and the plan, two implementers of the
+  kind `implementer` in worktrees of their own, test first, and a
+  reviewer), **End-to-end delivery** (the same team taken all the way:
+  Mother Claude runs the gate, `npm test`, on each finished task, the
+  reviewer reviews it, the lead merges it into the team's branch `team`
+  and, once a goal's final review approved it, `team` into `main` — the
+  only built-in whose gate runs unasked, so starting it needs the
+  dangerous right and the command confirmed: *The gate*), **Bug fixing**
+  (a triage lead who reproduces and ranks the bugs, two fixers of the kind
+  `fixer` in worktrees of their own, a failing test first, and a
+  reviewer), **Several projects** (the folders `api` and, if there is
+  one, `library` beside the home folder, the app: a worker in each, in a
+  worktree there, and a lead and a reviewer who see all three; the flow is
+  library → API → app) and **Across your computers** (a builder in a
+  worktree here, a role that builds and tests the change on a Windows
+  computer, `machine: "os:windows"`, and, if you name it, a worker in a
+  folder of another computer, the optional folder `there`, working in
+  place: *A role on another computer*).
+* **Writing & content**: **Content production** (planner, scriptwriter,
+  designer, producer, QA, publisher), **Documentation** (editor,
+  read-only librarian, writer in a worktree), **Marketing campaign**
+  (campaign lead, researcher, copywriter, social, read-only brand
+  reviewer), **Long-form writing** (editor, researcher, writer, read-only
+  copy editor), **Translation & localization** (lead who keeps the
+  glossary, translator, read-only language reviewer) and **Course &
+  training material** (instructional designer, lesson writer, exercise
+  author, read-only subject reviewer).
+* **Research & data**: **Research & analysis** (lead, researcher,
+  synthesiser, fact-checker) and **Data analysis & report** (lead, data
+  engineer, analyst, report writer, and a checker that reruns the
+  analysis: not read-only — a read-only role's shell writes are denied —
+  but asking first, `default`, and writing only `checks/**`).
+* **Business & operations**: **Browser operations** (operator, read-only
+  verifier), **Support knowledge base** (lead, ticket analyst, help
+  writer, read-only support reviewer), **Proposal & RFP response** (bid
+  lead, requirements analyst, proposal writer, pricing, read-only
+  compliance reviewer), **Policy & contract review** (lead reviewer,
+  clause analyst, risk analyst, drafter, read-only checker), **Hiring
+  kit** (lead, job writer, interview designer, onboarding planner,
+  read-only fairness reviewer) and **Event planning** (lead, logistics,
+  communications, read-only event reviewer).
+
+Marketing campaign, Long-form writing, Translation & localization,
+Course & training material, Data analysis & report, Support knowledge
+base, Proposal & RFP response, Policy & contract review, Hiring kit and
+Event planning work in any folder, a git repository or not (*New
+project…* makes one, which the lead's plan is committed in): every role
+in the home folder, none in a worktree, each to its own paths; no
+review stages and no gate — the lead reviews each finished task
+(`integration.review`), and the role that checks the work is in the flow.
+Their path globs are guesses at a common layout: duplicate the template
+and set your project's. Each built-in asks you to approve a goal's plan
+and to give the last verdict in its final review (`"approvals": {"plan":
+"user", "finish": "user"}`, *Goals*, *Finishing a goal*); a team's start
+may leave either to the team instead. Software delivery, Spec-driven
+delivery, Bug fixing and Several projects review in two stages (*Review
+stages*): first their reviewer — read-only, asking first (`default`), on
+Opus at high effort, never a weaker model or less effort than the roles
+it reviews — for the tasks of class `implement`, `test`, `fix` and
+`other` (a task the classifier could not tell), then the lead for every
+task; End-to-end delivery in one, its reviewer's, for every task. A
+goal's final review goes through the same stages. A template of yours
+whose id a built-in has taken since you saved it goes on under the first
+free `<id>-2`, `<id>-3`…, its file renamed with it.
+
+**What a template is for, and examples.** `category` names one of
+`software`, `content`, `research`, `business` (another id is listed under
+*Other*, with a warning; at most 32 characters), and `examples` gives up
+to four briefs to start its team with, each `{"title", "setup", "brief",
+"outcome"}`: a title (up to 80 characters), what to have ready first and
+what comes out (up to 1,000 each, optional), and the brief itself (up to
+the 20,000 characters of a team's brief). Every built-in has a category
+and at least one worked example. They are for whoever starts a team: a
+team's copy of its template keeps no examples (`start_team` drops them)
+and no charter or prompt reads them. The dev mock lists the built-ins as
+the server does, from `src/app/core/mock/builtin-templates.json`, which a
+test keeps the same (`UPDATE_BUILTINS=1 cargo test --lib
+orchestration::templates` writes it again).
+
+**How a team works.** A template opens on *How it works* when you only
+read it (a built-in, or *View*), and has the tab beside *Visual* and
+*JSON* when you change it: the stations a goal's work passes, top to
+bottom — the brief, the plan and its approval, the work (a lane per role,
+the roles of a kind in one, each with its model, its worktree, its
+computer, its folder, or *changes nothing*; the flow's steps under them),
+Mother Claude's gate, the review stages or the lead's review, the lead's
+gate and merge of each task, the final review and the finish — each with
+who acts and what sends the work back (`pages/teams/team-journey.ts`,
+read from the template as the charters say it, never from a team). An
+animation walks a task through them: where the work is, which lanes have
+it, a gate that fails and a review that sends it back, then the approval
+and the finish, a caption saying each step (`aria-live`). It plays once in
+view, never under reduced motion; *Pause*, the arrows and a station's dot
+take it over. Under it are the template's examples, each with *Copy* and
+*Start a team with it*, which opens *Start a team* on the template with
+that brief. *Start a team* shows the same walk under *How this team
+works*, following who you chose to approve the plan and the final review,
+and offers the examples above the brief (*Start from an example*: a brief
+of your own is replaced only once you say so); an example's brief shows
+what to have ready and what comes out. *Start…* on Teams › Templates
+opens *Start a team* on that template.
 
 **Teams › Templates** edits a template in a visual editor
 (`pages/teams/template-*`), with its JSON on a second tab kept in step:
@@ -973,7 +1056,8 @@ and of every task done. Each round's end goes to the scheduler with its
 
 `integration.gate` is the command a task's work must pass (`npm test &&
 cargo test`). The lead runs it before a merge, as its charter says
-(`gateRunner: "lead"`, the default and every built-in's) — or, with
+(`gateRunner: "lead"`, the default, and every built-in's but End-to-end
+delivery's) — or, with
 `gateRunner: "auto"`, **Mother Claude runs it** on every task a worker
 finishes (`orchestration::gate`), between its `task_done` and where the
 task goes next:
