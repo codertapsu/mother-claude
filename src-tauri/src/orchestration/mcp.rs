@@ -828,11 +828,13 @@ async fn goal_review(
 ) -> Result<ToolOutput, ToolError> {
     let who = actor(&m);
     let rule = m.team.review_rule();
+    // What `task_diff {"goal": …}` showed: the change up to the branch as it is.
+    let head = super::delegation::branch_tip(state, &m.team).await;
     let (change, settled) = state
         .teams
         .boards
         .mutate_settled(&m.team.project, |b| {
-            b.review_goal(g, draft, &who, &rule, now_ms())
+            b.review_goal(g, draft, &who, &rule, head, now_ms())
         })
         .map_err(board_error)?;
     let goal = change.goal.clone();

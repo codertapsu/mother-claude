@@ -702,7 +702,8 @@ pub struct Verdict {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cannot_verify: Vec<String>,
     /// Where its work ended as the board kept it when the verdict was given
-    /// ([`Work::head`]): where `task_diff`'s `from: lastReview` starts.
+    /// ([`Work::head`]; a goal's: where the team's branch was, the commit
+    /// that stage read): where `task_diff`'s `from: lastReview` starts.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
     #[serde(flatten)]
@@ -1952,7 +1953,9 @@ pub struct GoalReview {
     pub at: ReviewState,
     pub state: FinalState,
     /// Where the goal's work started ([`Goal::base`]), and the tip of the
-    /// team's branch when this round opened: the change it reviews.
+    /// team's branch when this round opened — then where it was at the
+    /// latest verdict, the commit that stage read: the change it reviews,
+    /// and once approved, the commit the review approved.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -5028,6 +5031,10 @@ impl Board {
     /// its own changes — carries one. Once changes were asked for, the lead
     /// may rule that none is needed — its approval, with a ruling — unless
     /// the user asked for them; the user may approve the change as it is.
+    /// `head` is where the team's branch is as the verdict is given — what
+    /// the stage read, since the goal's diff reads the branch as it is: the
+    /// verdict keeps it, and so does the review, so the commit the review
+    /// approved is the one its last stage read (none: the round's own).
     /// The change names the review task its holder closed.
     pub fn review_goal(
         &mut self,
@@ -5035,6 +5042,7 @@ impl Board {
         draft: VerdictDraft,
         actor: &Actor,
         rule: &ReviewRule,
+        head: Option<String>,
         now: i64,
     ) -> Result<GoalChange, BoardError> {
         let goal = self.goal(g).ok_or(BoardError::NoGoal(g))?;
@@ -5202,6 +5210,10 @@ impl Board {
                 .and_then(|i| stages.get(i + 1))
                 .map(|s| rule.state_of(s, &did, st.round))
         };
+        // What this stage read: the branch as it is now (a commit can land
+        // after the round opened, e.g. the lead committing a role's accepted
+        // work from a shared checkout), else the round's own head.
+        let read = head.filter(|h| is_oid(h)).or_else(|| review.head.clone());
         let v = Verdict {
             at: now,
             by: by.clone(),
@@ -5212,7 +5224,7 @@ impl Board {
             summary: clean(&draft.summary, NOTE_MAX),
             findings,
             cannot_verify,
-            head: review.head.clone(),
+            head: read.clone(),
             extra: BTreeMap::new(),
         };
         let mut tasks = Vec::new();
@@ -5245,6 +5257,7 @@ impl Board {
         goal.log(now, &by, "verdict", Some(verdict_line(&v)));
         let mut kinds = vec![GoalChangeKind::Verdict];
         let mut r = review;
+        r.head = read;
         r.verdicts.push(v);
         if r.verdicts.len() > MAX_VERDICTS {
             let excess = r.verdicts.len() - MAX_VERDICTS;
@@ -10352,13 +10365,13 @@ mod tests {
         assert!(may_take(&b.tasks, &review, "checker"));
         // Only the holder of its review task gives that stage's verdict.
         let e = b
-            .review_goal(1, verdict("approve"), &lead(), &rule, 7)
+            .review_goal(1, verdict("approve"), &lead(), &rule, None, 7)
             .unwrap_err();
         assert_eq!(e.code(), "denied");
         assert!(e.to_string().contains("review task 3"), "{e}");
         let checker = worker("s-checker", "checker");
         let e = b
-            .review_goal(1, verdict("approve"), &checker, &rule, 7)
+            .review_goal(1, verdict("approve"), &checker, &rule, None, 7)
             .unwrap_err();
         assert!(e.to_string().contains("which you do not hold"), "{e}");
         // Its verdict is the goal's: never task_done, nor a task's review,
@@ -10390,7 +10403,7 @@ mod tests {
             "denied"
         );
         let c = b
-            .review_goal(1, verdict("approve"), &checker, &rule, 8)
+            .review_goal(1, verdict("approve"), &checker, &rule, None, 8)
             .unwrap();
         assert_eq!(
             c.kinds,
@@ -10428,7 +10441,7 @@ mod tests {
             "{e}"
         );
         let c = b
-            .review_goal(1, verdict("approve"), &lead(), &rule, 9)
+            .review_goal(1, verdict("approve"), &lead(), &rule, None, 9)
             .unwrap();
         assert_eq!(
             c.kinds,
@@ -10438,7 +10451,7 @@ mod tests {
         assert_eq!((r.state, r.approved_at), (FinalState::Approved, Some(9)));
         assert!(b.final_reviews_due(&rule).is_empty());
         let e = b
-            .review_goal(1, verdict("approve"), &lead(), &rule, 10)
+            .review_goal(1, verdict("approve"), &lead(), &rule, None, 10)
             .unwrap_err();
         assert!(e.to_string().contains("approved it already"), "{e}");
         let c = b
@@ -10463,6 +10476,51 @@ mod tests {
     }
 
     #[test]
+    fn a_final_verdict_keeps_the_commit_its_stage_read() {
+        // The goal's diff reads the team's branch as it is, so a commit
+        // that lands after the round opened — the lead committing a role's
+        // accepted work from a shared checkout — is what the stage read:
+        // its verdict keeps it, and the review approves it.
+        let mut rule = staged(&[("check", "checker")]);
+        rule.finish_by_user = true;
+        let mut b = goal_board();
+        done_by(&mut b, 1, "impl-a", 3);
+        done_by(&mut b, 2, "impl-b", 5);
+        let (opened, committed) = ("a".repeat(40), "b".repeat(40));
+        b.open_final_review(1, &rule, Some(opened), 6).unwrap();
+        let checker = worker("s-checker", "checker");
+        b.claim(3, &checker, &crew(), 7).unwrap();
+        let c = b
+            .review_goal(
+                1,
+                verdict("approve"),
+                &checker,
+                &rule,
+                Some(committed.clone()),
+                8,
+            )
+            .unwrap();
+        let r = c.goal.review.as_ref().unwrap();
+        assert_eq!(r.verdicts[0].head.as_deref(), Some(committed.as_str()));
+        assert_eq!(r.head.as_deref(), Some(committed.as_str()));
+        // Not a commit: the head it has stays.
+        let c = b
+            .review_goal(
+                1,
+                verdict("approve"),
+                &user(),
+                &rule,
+                Some("main".into()),
+                9,
+            )
+            .unwrap();
+        let r = c.goal.review.as_ref().unwrap();
+        assert_eq!(r.state, FinalState::Approved);
+        assert_eq!(r.verdicts[1].head.as_deref(), Some(committed.as_str()));
+        assert_eq!(r.head.as_deref(), Some(committed.as_str()));
+    }
+
+    #[test]
     fn a_final_review_asks_for_fixes_once_then_the_lead_rules() {
         let rule = staged(&[("check", "checker")]);
         let mut b = goal_board();
@@ -10474,13 +10532,20 @@ mod tests {
         b.claim(3, &checker, &crew(), 5).unwrap();
         // A verdict is checked as a task's is.
         assert_eq!(
-            b.review_goal(1, verdict("changes"), &checker, &rule, 6)
+            b.review_goal(1, verdict("changes"), &checker, &rule, None, 6)
                 .unwrap_err()
                 .code(),
             "invalid_arguments"
         );
         let c = b
-            .review_goal(1, changes("important", "No sign-out"), &checker, &rule, 6)
+            .review_goal(
+                1,
+                changes("important", "No sign-out"),
+                &checker,
+                &rule,
+                None,
+                6,
+            )
             .unwrap();
         assert_eq!(
             c.kinds,
@@ -10500,11 +10565,11 @@ mod tests {
         // them (a reviewer has no more to say meanwhile).
         assert!(b.final_reviews_due(&rule).is_empty());
         let e = b
-            .review_goal(1, verdict("approve"), &checker, &rule, 7)
+            .review_goal(1, verdict("approve"), &checker, &rule, None, 7)
             .unwrap_err();
         assert_eq!(e.code(), "denied");
         let e = b
-            .review_goal(1, verdict("approve"), &lead(), &rule, 7)
+            .review_goal(1, verdict("approve"), &lead(), &rule, None, 7)
             .unwrap_err();
         assert!(e.to_string().contains("rule that none is needed"), "{e}");
         let fix = TaskDraft {
@@ -10516,7 +10581,7 @@ mod tests {
             .unwrap();
         // While it runs, the goal is not closed, nor reviewed.
         let e = b
-            .review_goal(1, verdict("approve"), &lead(), &rule, 8)
+            .review_goal(1, verdict("approve"), &lead(), &rule, None, 8)
             .unwrap_err();
         assert!(e.to_string().contains("work under way (task 4)"), "{e}");
         done_by(&mut b, 4, "impl-a", 9);
@@ -10540,7 +10605,14 @@ mod tests {
         b.claim(5, &checker, &crew(), 10).unwrap();
         // Asked again: it waits for the lead's ruling.
         let c = b
-            .review_goal(1, changes("critical", "Tokens leak"), &checker, &rule, 11)
+            .review_goal(
+                1,
+                changes("critical", "Tokens leak"),
+                &checker,
+                &rule,
+                None,
+                11,
+            )
             .unwrap();
         assert_eq!(
             c.kinds,
@@ -10553,18 +10625,18 @@ mod tests {
         );
         assert_eq!(c.tasks[0].task.status, TaskStatus::Done);
         let e = b
-            .review_goal(1, verdict("approve"), &checker, &rule, 12)
+            .review_goal(1, verdict("approve"), &checker, &rule, None, 12)
             .unwrap_err();
         assert!(e.to_string().contains("waits for the lead's ruling"), "{e}");
         let e = b
-            .review_goal(1, verdict("approve"), &lead(), &rule, 12)
+            .review_goal(1, verdict("approve"), &lead(), &rule, None, 12)
             .unwrap_err();
         assert!(e.to_string().contains("A ruling is due on goal 1"), "{e}");
         let ruled = VerdictDraft {
             ruling: Some(ruling("Ship it; the leak is in a test fixture")),
             ..verdict("approve")
         };
-        let c = b.review_goal(1, ruled, &lead(), &rule, 12).unwrap();
+        let c = b.review_goal(1, ruled, &lead(), &rule, None, 12).unwrap();
         assert_eq!(
             c.kinds,
             vec![
@@ -10592,8 +10664,15 @@ mod tests {
         b.open_final_review(1, &rule, None, 5).unwrap();
         let checker = worker("s-checker", "checker");
         b.claim(3, &checker, &crew(), 5).unwrap();
-        b.review_goal(1, changes("important", "No sign-out"), &checker, &rule, 6)
-            .unwrap();
+        b.review_goal(
+            1,
+            changes("important", "No sign-out"),
+            &checker,
+            &rule,
+            None,
+            6,
+        )
+        .unwrap();
         // The lead rules that no fix is needed: the review goes on, to you.
         let ruled = |decided: &str| VerdictDraft {
             ruling: Some(ruling(decided)),
@@ -10605,6 +10684,7 @@ mod tests {
                 ruled("Sign-out comes with the next goal"),
                 &lead(),
                 &rule,
+                None,
                 7,
             )
             .unwrap();
@@ -10624,7 +10704,7 @@ mod tests {
         // Your stage: the lead neither gives its verdict nor overrules yours.
         assert!(b.final_reviews_due(&rule).is_empty());
         let e = b
-            .review_goal(1, verdict("approve"), &lead(), &rule, 8)
+            .review_goal(1, verdict("approve"), &lead(), &rule, None, 8)
             .unwrap_err();
         assert!(e.to_string().contains("your user's verdict"), "{e}");
         let c = b
@@ -10633,24 +10713,25 @@ mod tests {
                 changes("important", "Add a sign-out test"),
                 &user(),
                 &rule,
+                None,
                 8,
             )
             .unwrap();
         assert!(c.is(GoalChangeKind::FixesAsked));
         let e = b
-            .review_goal(1, ruled("Tests later"), &lead(), &rule, 9)
+            .review_goal(1, ruled("Tests later"), &lead(), &rule, None, 9)
             .unwrap_err();
         assert_eq!(e.code(), "denied");
         assert!(e.to_string().contains("Your user asked for changes"), "{e}");
         // You may take it back: it is approved as it is.
         assert_eq!(
-            b.review_goal(1, changes("minor", "Typo"), &user(), &rule, 9)
+            b.review_goal(1, changes("minor", "Typo"), &user(), &rule, None, 9)
                 .unwrap_err()
                 .code(),
             "invalid_arguments"
         );
         let c = b
-            .review_goal(1, verdict("approve"), &user(), &rule, 9)
+            .review_goal(1, verdict("approve"), &user(), &rule, None, 9)
             .unwrap();
         assert_eq!(
             c.kinds,
@@ -10677,7 +10758,7 @@ mod tests {
         // You give the verdict of a stage a role reviews: its review task
         // is no longer wanted.
         let c = b
-            .review_goal(1, verdict("approve"), &user(), &rule, 13)
+            .review_goal(1, verdict("approve"), &user(), &rule, None, 13)
             .unwrap();
         assert_eq!(
             c.kinds,
@@ -10805,7 +10886,7 @@ mod tests {
         assert!(e.to_string().contains("has not opened yet"), "{e}");
         b.open_final_review(1, &rule, Some("a".repeat(40)), 5)
             .unwrap();
-        b.review_goal(1, verdict("approve"), &lead(), &rule, 6)
+        b.review_goal(1, verdict("approve"), &lead(), &rule, None, 6)
             .unwrap();
         // A merge: Mother Claude checks the target holds the approved
         // commit.

@@ -3706,7 +3706,7 @@ mod tests {
             }],
             ..Default::default()
         };
-        b.review_goal(1, changes, &scout, &rule, 6).unwrap();
+        b.review_goal(1, changes, &scout, &rule, None, 6).unwrap();
         work(&mut b, "Sign-out", 7);
         let again = b.open_final_review(1, &rule, None, 9).unwrap().tasks[0]
             .task

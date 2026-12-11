@@ -3737,7 +3737,7 @@ mod tests {
         // The scout passes it on to the lead's stage: that starts the lead.
         b.claim(2, &scout, &roles(), 5).unwrap();
         let passed = b
-            .review_goal(1, say("approve", "Reads well"), &scout, &rule, 6)
+            .review_goal(1, say("approve", "Reads well"), &scout, &rule, None, 6)
             .unwrap();
         assert_eq!(
             final_notice(&t, &passed),
@@ -3753,7 +3753,7 @@ mod tests {
         );
         // Its own verdict: nothing (its answer says what is next).
         let own = b
-            .review_goal(1, say("approve", ""), &lead(), &rule, 7)
+            .review_goal(1, say("approve", ""), &lead(), &rule, None, 7)
             .unwrap();
         assert_eq!(final_notice(&t, &own), None);
         assert_eq!(
@@ -3762,7 +3762,7 @@ mod tests {
         );
         // The user approves it: the finish step is the lead's.
         let approved = b
-            .review_goal(1, say("approve", ""), &user, &rule, 8)
+            .review_goal(1, say("approve", ""), &user, &rule, None, 8)
             .unwrap();
         let finish = "Merge team/login (at aaaaaaaaaaaa, the commit its review approved) into \
                       main in the team's home folder — git merge, each git command its own Bash \
@@ -3821,7 +3821,9 @@ mod tests {
             }],
             ..say("changes", "Half done")
         };
-        let asked = b.review_goal(1, changes.clone(), &scout, &rule, 6).unwrap();
+        let asked = b
+            .review_goal(1, changes.clone(), &scout, &rule, None, 6)
+            .unwrap();
         let (text, wakes) = final_notice(&t, &asked).unwrap();
         assert!(wakes);
         assert_eq!(
@@ -3867,7 +3869,7 @@ mod tests {
             ))
         );
         b.claim(4, &scout, &roles(), 10).unwrap();
-        let due = b.review_goal(1, changes, &scout, &rule, 11).unwrap();
+        let due = b.review_goal(1, changes, &scout, &rule, None, 11).unwrap();
         let (text, wakes) = final_notice(&t, &due).unwrap();
         assert!(wakes);
         assert!(

@@ -1963,11 +1963,13 @@ async fn goal_verdict(
 ) -> ApiResult<Goal> {
     let actor = Actor::User(who(state, ctx));
     let rule = team.review_rule();
+    // What the goal's sheet showed: the change up to the branch as it is.
+    let head = super::delegation::branch_tip(state, team).await;
     let (change, settled) = state
         .teams
         .boards
         .mutate_settled(&team.project, |b| {
-            b.review_goal(g, draft, &actor, &rule, now_ms())
+            b.review_goal(g, draft, &actor, &rule, head, now_ms())
         })
         .map_err(goal_error)?;
     let out = change.goal.clone();

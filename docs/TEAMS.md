@@ -1048,8 +1048,12 @@ board keeps both on the goal (`review`, `finish`), never a prompt.
 * **When it opens.** Once every task of an active goal has ended, one of
   them done (reviews aside), Mother Claude opens its final review on the
   whole change: from the goal's `base` (where the team's branch was when
-  its plan was approved) to the tip of the team's branch then (`head`) —
-  `task_diff {"goal": 1}` and `GET …/goals/1/diff` read it. Work that
+  its plan was approved) to the tip of the team's branch —
+  `task_diff {"goal": 1}` and `GET …/goals/1/diff` read it as it is. Each
+  verdict keeps the commit it read (`head`: where the branch was as it was
+  given), so a commit that lands while the review is open — the lead
+  committing a role's accepted work from a shared checkout — is what the
+  next stage reads and what the review approves. Work that
   starts in the goal meanwhile (a fix, a task the lead adds) holds it: an
   open review task is cancelled, and once that work has ended the stage
   reads the change again. The loop checks every pass, so a review lost to
