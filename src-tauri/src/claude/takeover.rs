@@ -289,6 +289,15 @@ mod tests {
             sys.processes()
                 .iter()
                 .filter(|(_, p)| p.parent() == Some(Pid::from_u32(pid)))
+                // On Windows its console host shows up first and goes with
+                // it: wait for the PowerShell it starts.
+                .filter(|(_, p)| {
+                    !cfg!(windows)
+                        || p.name()
+                            .to_string_lossy()
+                            .to_ascii_lowercase()
+                            .starts_with("powershell")
+                })
                 .map(|(c, _)| c.as_u32())
                 .collect::<Vec<_>>()
         };
