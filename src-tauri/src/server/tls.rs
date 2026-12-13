@@ -22,7 +22,7 @@
 //!   validity, Apple's limit), or the CA changed. `certs/leaf.json` records
 //!   what it covers.
 //!
-//! The `ring` rustls provider is used (no aws-lc C toolchain).
+//! The `ring` rustls provider is used (no aws-lc C toolchain): [`provider`].
 
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::path::Path;
@@ -37,6 +37,15 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::remote::{LanAddr, SkippedAddr};
+
+/// The rustls provider of our own TLS: *ring*, as before. rustls 0.23.48
+/// deprecates it because it has no post-quantum key exchange; the one
+/// rustls offers needs aws-lc's C toolchain on every computer that builds
+/// Mother Claude, so ours stays on *ring* until that is decided.
+#[allow(deprecated)]
+pub fn provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
 
 /// Leaf validity (Apple rejects server certificates valid for longer than
 /// 398 days).
@@ -645,7 +654,7 @@ mod tests {
 
     #[test]
     fn the_leaf_is_accepted_by_rustls() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let provider = std::sync::Arc::new(provider());
         let dir = tempfile::tempdir().unwrap();
         let b = ensure_cert(dir.path(), &[ip("192.168.1.5")]).unwrap();
         let certs: Vec<_> = b
@@ -658,7 +667,9 @@ mod tests {
         assert_eq!(certs.len(), 2);
         let key = pem_to_der(&b.key_pem).unwrap();
         let key = rustls::pki_types::PrivateKeyDer::Pkcs8(key.into());
-        rustls::ServerConfig::builder()
+        rustls::ServerConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(certs.clone(), key)
             .expect("rustls accepts the chain and key");
@@ -666,9 +677,12 @@ mod tests {
         // address (the CA's EKU and name constraints allow it) and nothing else.
         let mut roots = rustls::RootCertStore::empty();
         roots.add(certs[1].clone()).unwrap();
-        let verifier = rustls::client::WebPkiServerVerifier::builder(std::sync::Arc::new(roots))
-            .build()
-            .unwrap();
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            std::sync::Arc::new(roots),
+            provider,
+        )
+        .build()
+        .unwrap();
         let verify = |name: &str| {
             verifier.verify_server_cert(
                 &certs[0],

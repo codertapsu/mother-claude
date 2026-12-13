@@ -142,7 +142,7 @@ pub async fn start_lan(state: &AppState) {
         });
         return;
     }
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = tls::provider().install_default();
     refresh(state).await;
     let mut rt = state.remote.lan_rt.lock().await;
     if rt.started {

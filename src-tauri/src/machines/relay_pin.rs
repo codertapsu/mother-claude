@@ -159,7 +159,7 @@ mod tests {
     use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 
     fn provider() -> Arc<rustls::crypto::CryptoProvider> {
-        Arc::new(rustls::crypto::ring::default_provider())
+        Arc::new(crate::server::tls::provider())
     }
 
     /// A relay's self-signed certificate for `name`: (DER, its key).
