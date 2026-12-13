@@ -1570,3 +1570,126 @@ async fn a_failed_sign_in_lets_its_ready_processes_go() {
     let again = parked(&f, 1).await;
     assert_ne!(again, ready);
 }
+
+/// An added API server on a free port of its own, started with the
+/// defaults it was added with: its id and its address.
+async fn other_server(f: &Fixture, name: &str) -> (String, String) {
+    let server = control::add_server(&f.st, name, Some(0), BridgeDefaults::default())
+        .await
+        .unwrap();
+    control::start_server(&f.st, &server.id, None, TokenPolicy::Local)
+        .await
+        .unwrap();
+    let port = server.bound_port().unwrap();
+    (server.id.clone(), format!("http://127.0.0.1:{port}"))
+}
+
+/// Each API server keeps its own ready processes: the same settings asked
+/// of two servers get one each, the limit is each server's, a new
+/// conversation takes only its own server's, and a server that stops lets
+/// its own go.
+#[tokio::test]
+async fn each_server_keeps_its_own_ready_processes() {
+    let f = boot().await;
+    f.st.bridge.api.spares.set_limit(1);
+    let main = f.start(BridgeDefaults::default()).await;
+    let (other_id, other) = other_server(&f, "Other services").await;
+    let system = "Two rooms (ready).";
+
+    for text in ["m1", "m2"] {
+        let (s, _, v) = messages(&main, ask(system, text), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let mains = parked(&f, 1).await;
+
+    // The same settings asked of the other server: one of its own, and the
+    // main server's stays (one each).
+    for text in ["o1", "o2"] {
+        let (s, _, v) = messages(&other, ask(system, text), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let both = parked(&f, 2).await;
+    assert!(both.contains(&mains[0]), "{both:?}");
+    let others: Vec<String> = both.into_iter().filter(|id| *id != mains[0]).collect();
+
+    // A new conversation takes its own server's.
+    let (s, h, v) = messages(&other, ask(system, "o3"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(conversation(&h), others[0]);
+    let (s, h, v) = messages(&main, ask(system, "m3"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(conversation(&h), mains[0]);
+
+    // Each keeps one again; the other server stops and lets its own go.
+    let again = parked(&f, 2).await;
+    control::stop_server(&f.st, &other_id).await.unwrap();
+    let left = parked(&f, 1).await;
+    let gone: Vec<&String> = again.iter().filter(|id| !left.contains(id)).collect();
+    assert_eq!(gone.len(), 1, "{again:?} {left:?}");
+    for _ in 0..100 {
+        if !host_ops("spare.close", gone[0]).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(host_ops("spare.close", gone[0]).len(), 1, "let go");
+    // The one left is the main server's.
+    let (s, h, v) = messages(&main, ask(system, "m4"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(conversation(&h), left[0]);
+}
+
+/// Each API server has its own room of open conversations: past its limit
+/// a server closes its own one used longest ago, never another server's.
+#[tokio::test]
+async fn one_servers_clients_never_close_another_servers_conversations() {
+    use mother_claude_lib::bridge::claude_api::routes::MAX_OPEN;
+    let f = boot().await;
+    f.st.bridge.api.spares.set_limit(0);
+    let main = f.start(BridgeDefaults::default()).await;
+    let (other_id, other) = other_server(&f, "Other services").await;
+    let system = "Rooms (open).";
+    let open = |server: &str| -> Vec<String> {
+        let mut ids: Vec<String> =
+            f.st.bridge
+                .api
+                .open_ones(server)
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect();
+        ids.sort();
+        ids
+    };
+
+    let mut mains = Vec::new();
+    for i in 0..MAX_OPEN {
+        let (s, h, v) = messages(&main, ask(system, &format!("main {i}")), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        mains.push(conversation(&h));
+    }
+    let mut all_mains = mains.clone();
+    all_mains.sort();
+    assert_eq!(open("main"), all_mains);
+
+    // The other server's clients open more than its limit: it closes its
+    // own one used longest ago, and every one of the main server's stays.
+    let mut others = Vec::new();
+    for i in 0..=MAX_OPEN {
+        let (s, h, v) = messages(&other, ask(system, &format!("other {i}")), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        others.push(conversation(&h));
+    }
+    assert_eq!(open("main"), all_mains);
+    let open_others = open(&other_id);
+    assert_eq!(open_others.len(), MAX_OPEN);
+    assert!(!open_others.contains(&others[0]));
+    assert_eq!(host_ops("session.close", &others[0]).len(), 1);
+
+    // The main server's next one closes its own.
+    let (s, _, v) = messages(&main, ask(system, "main more"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let open_mains = open("main");
+    assert_eq!(open_mains.len(), MAX_OPEN);
+    assert!(!open_mains.contains(&mains[0]));
+    assert_eq!(open(&other_id), open_others);
+}

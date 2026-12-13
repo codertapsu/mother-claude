@@ -8,21 +8,23 @@
 //! conversation's process starts with but its folder and title: its account,
 //! model, system prompt, tools, thinking, effort, output format and
 //! `max_tokens` ([`key`]). Once a request with the same settings comes a
-//! second time ([`WANTED`]: a client whose settings change at each request
-//! gets none), one process with them is kept ready — at most [`limit`] in
-//! all (`MOTHER_CLAUDE_API_SPARES`, [`DEFAULT_LIMIT`] by default, `0` turns
-//! them off); a new one puts out the one whose settings were asked for
+//! second time to the same API server ([`WANTED`]: a client whose settings
+//! change at each request gets none), one process with them is kept ready
+//! for that server — at most [`limit`] for each server
+//! (`MOTHER_CLAUDE_API_SPARES`, [`DEFAULT_LIMIT`] by default, `0` turns them
+//! off); a new one puts out that server's one whose settings were asked for
 //! longest ago.
 //!
-//! **Who takes it.** A new conversation with those settings that begins
-//! (never a fork or a resume, which start from a transcript): it gets the id
-//! the process was started with, and its process is the ready one. A
-//! process the conversation could not use is let go and the conversation
-//! starts as before.
+//! **Who takes it.** A new conversation with those settings that begins on
+//! that server (never a fork or a resume, which start from a transcript): it
+//! gets the id the process was started with, and its process is the ready
+//! one. A process the conversation could not use is let go and the
+//! conversation starts as before. Each API server has a room of its own: one
+//! server's clients never take, nor put out, another server's.
 //!
 //! **When it closes.** When nobody asked for its settings in [`IDLE`], when
 //! the host stops, when its account's sign-in fails (none for that account
-//! until a turn works again) and when no API server runs.
+//! until a turn works again) and when its server stops.
 //!
 //! **Where it waits.** `<app data>/api-spares`, an empty folder of ours:
 //! Claude Code moves to the conversation's folder when it takes it.
@@ -57,31 +59,35 @@ const TAKEN_FOR: Duration = Duration::from_secs(2 * 60);
 
 /// What a new conversation's process starts with, for a ready one: the
 /// conversation's options but its folder, title and resume (its account's
-/// environment is added when it starts).
+/// environment is added when it starts), for the API server asked.
 pub struct Want {
     pub key: String,
+    pub server: String,
     pub account: String,
     pub options: Value,
 }
 
 impl Want {
     /// None when `account` is not one.
-    pub fn new(state: &AppState, account: &str, options: Value) -> Option<Self> {
+    pub fn new(state: &AppState, server: &str, account: &str, options: Value) -> Option<Self> {
         Some(Self {
-            key: key_for(state, account, &options)?,
+            key: key_for(state, server, account, &options)?,
+            server: server.to_string(),
             account: account.to_string(),
             options,
         })
     }
 }
 
-/// The settings a ready process is kept for, as one digest: the options,
-/// and the account as its registry has it — its directory, and the SHA-256
-/// of its token and of who signed in, so a new token or sign-in changes it
-/// (its secret is read only when a process starts).
-pub fn key_for(state: &AppState, account: &str, options: &Value) -> Option<String> {
+/// The settings a ready process is kept for, as one digest: the API server
+/// it is kept for, the options, and the account as its registry has it —
+/// its directory, and the SHA-256 of its token and of who signed in, so a
+/// new token or sign-in changes it (its secret is read only when a process
+/// starts).
+pub fn key_for(state: &AppState, server: &str, account: &str, options: &Value) -> Option<String> {
     let a = state.accounts.get(account)?;
     Some(key(
+        server,
         &json!({
             "id": a.id,
             "dir": a.dir,
@@ -92,19 +98,25 @@ pub fn key_for(state: &AppState, account: &str, options: &Value) -> Option<Strin
     ))
 }
 
-fn key(account: &Value, options: &Value) -> String {
-    super::convert::digest(&json!({ "account": account, "options": options }))
+fn key(server: &str, account: &Value, options: &Value) -> String {
+    super::convert::digest(&json!({
+        "server": server,
+        "account": account,
+        "options": options,
+    }))
 }
 
 #[derive(Debug)]
 struct Parked {
     id: String,
+    server: String,
     account: String,
 }
 
 #[derive(Debug)]
 struct Starting {
     id: String,
+    server: String,
     account: String,
 }
 
@@ -168,7 +180,7 @@ impl Spares {
         }
     }
 
-    /// How many are kept at most (`0`: none).
+    /// How many are kept at most for each API server (`0`: none).
     pub fn limit(&self) -> usize {
         if self.park.is_none() {
             return 0;
@@ -258,13 +270,25 @@ impl Spares {
                 return;
             }
             let mut put_out = None;
-            if inner.parked.len() + inner.starting.len() >= limit {
-                // The one whose settings were asked for longest ago goes.
+            let kept = inner
+                .parked
+                .values()
+                .filter(|p| p.server == want.server)
+                .count()
+                + inner
+                    .starting
+                    .values()
+                    .filter(|s| s.server == want.server)
+                    .count();
+            if kept >= limit {
+                // This server's one whose settings were asked for longest
+                // ago goes; another server's are never touched.
                 let oldest = inner
                     .parked
-                    .keys()
-                    .min_by_key(|k| inner.wanted.get(*k).map(|w| w.last))
-                    .cloned();
+                    .iter()
+                    .filter(|(_, p)| p.server == want.server)
+                    .min_by_key(|(k, _)| inner.wanted.get(*k).map(|w| w.last))
+                    .map(|(k, _)| k.clone());
                 match oldest {
                     Some(k) => put_out = inner.parked.remove(&k).map(|p| p.id),
                     // All of them are starting.
@@ -276,6 +300,7 @@ impl Spares {
                 want.key.clone(),
                 Starting {
                     id: id.clone(),
+                    server: want.server.clone(),
                     account: want.account.clone(),
                 },
             );
@@ -319,6 +344,7 @@ impl Spares {
                             want.key.clone(),
                             Parked {
                                 id: id.clone(),
+                                server: want.server.clone(),
                                 account: want.account.clone(),
                             },
                         );
@@ -362,12 +388,22 @@ impl Spares {
         inner.epoch = inner.epoch.wrapping_add(1);
     }
 
-    /// Lets every ready process go (no API server runs).
-    pub fn close_all(&self, state: &AppState) {
+    /// Lets `server`'s ready processes go (it stopped: nothing asks it for
+    /// a new conversation now).
+    pub fn close_server(&self, state: &AppState, server: &str) {
         let ids: Vec<String> = {
             let mut inner = lock(&self.inner);
-            inner.starting.clear();
-            inner.parked.drain().map(|(_, p)| p.id).collect()
+            inner.starting.retain(|_, s| s.server != server);
+            let keys: Vec<String> = inner
+                .parked
+                .iter()
+                .filter(|(_, p)| p.server == server)
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.iter()
+                .filter_map(|k| inner.parked.remove(k))
+                .map(|p| p.id)
+                .collect()
         };
         for id in ids {
             close(state, id);
@@ -512,23 +548,47 @@ mod tests {
     }
 
     #[test]
-    fn the_key_is_the_account_and_the_settings() {
-        let key = |account: &str, options: &Value| key(&json!({ "id": account }), options);
-        let a = key("default", &json!({ "model": "opus", "systemPrompt": "s" }));
+    fn the_key_is_the_server_the_account_and_the_settings() {
+        let key = |server: &str, account: &str, options: &Value| {
+            key(server, &json!({ "id": account }), options)
+        };
+        let a = key(
+            "main",
+            "default",
+            &json!({ "model": "opus", "systemPrompt": "s" }),
+        );
         assert_eq!(
             a,
-            key("default", &json!({ "systemPrompt": "s", "model": "opus" }))
-        );
-        assert_ne!(
-            a,
-            key("acc_2", &json!({ "model": "opus", "systemPrompt": "s" }))
+            key(
+                "main",
+                "default",
+                &json!({ "systemPrompt": "s", "model": "opus" })
+            )
         );
         assert_ne!(
             a,
             key(
+                "main",
+                "acc_2",
+                &json!({ "model": "opus", "systemPrompt": "s" })
+            )
+        );
+        assert_ne!(
+            a,
+            key(
+                "main",
                 "default",
                 &json!({ "model": "sonnet", "systemPrompt": "s" })
             )
+        );
+        assert_ne!(
+            a,
+            key(
+                "general",
+                "default",
+                &json!({ "model": "opus", "systemPrompt": "s" })
+            ),
+            "each server has its own"
         );
     }
 
@@ -541,6 +601,7 @@ mod tests {
                 "k1".into(),
                 Parked {
                     id: "a".into(),
+                    server: "main".into(),
                     account: "default".into(),
                 },
             );
@@ -548,6 +609,7 @@ mod tests {
                 "k2".into(),
                 Parked {
                     id: "b".into(),
+                    server: "main".into(),
                     account: "default".into(),
                 },
             );

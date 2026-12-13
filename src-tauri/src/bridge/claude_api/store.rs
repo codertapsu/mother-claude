@@ -533,10 +533,14 @@ impl Store {
         Some(conv)
     }
 
-    /// The conversations whose session is open, least recently used first.
-    pub fn open_ones(&self) -> Vec<(String, bool)> {
+    /// `server`'s conversations whose session is open, least recently used
+    /// first (each API server has a room of its own: `routes::MAX_OPEN`).
+    pub fn open_ones(&self, server: &str) -> Vec<(String, bool)> {
         let convs = lock(&self.convs);
-        let mut list: Vec<&Conv> = convs.values().filter(|c| c.open).collect();
+        let mut list: Vec<&Conv> = convs
+            .values()
+            .filter(|c| c.open && c.record.server == server)
+            .collect();
         list.sort_by_key(|c| c.last_used);
         list.into_iter()
             .map(|c| (c.record.id.clone(), c.busy || !c.waiting.is_empty()))

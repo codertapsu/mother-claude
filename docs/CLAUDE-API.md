@@ -121,9 +121,10 @@ it. So an unchanged client keeps one conversation going without knowing it.
   conversation is marked `seeded`.
 - **A model change** goes on in the same session (`session.setModel`).
 - A conversation idle for 10 minutes has its process closed; the next request
-  resumes it from its transcript. At most 8 run at once: past that the one
-  used longest ago is closed. A transcript that is gone (deleted, pruned) is
-  replaced by a session of the same id with the history written in.
+  resumes it from its transcript. Each API server keeps at most 8 open at
+  once: past that, its own one used longest ago is closed, never another
+  server's. A transcript that is gone (deleted, pruned) is replaced by a
+  session of the same id with the history written in.
 - **A new conversation** starts in a Claude Code process kept ready for its
   settings when there is one ([Ready processes](#ready-processes)).
 
@@ -374,24 +375,28 @@ off, so the answer reads as before).
 
 Starting Claude Code is most of a new conversation's wait (`open` and
 `start` below): its process, configuration, sign-in and tools. So once a
-request with the same settings comes a second time — its account, model,
-system prompt, tools, thinking, effort, output format and `max_tokens`:
-what a process starts with but its folder — Mother Claude keeps one Claude
-Code process started with them, waiting in an empty folder of its own
-(`<app data>/api-spares`; the Agent SDK's `prewarm()`,
-`claude_api::spares`). The next **new** conversation with those settings
-starts in it: Claude Code moves to the client's folder and takes the first
-message at once, and the conversation has the id the process was started
-with. Another is then kept for the one after. A fork or a resumed
-conversation starts from its transcript, as before.
+request with the same settings comes a second time to an API server — its
+account, model, system prompt, tools, thinking, effort, output format and
+`max_tokens`: what a process starts with but its folder — Mother Claude
+keeps one Claude Code process started with them for that server, waiting
+in an empty folder of its own (`<app data>/api-spares`; the Agent SDK's
+`prewarm()`, `claude_api::spares`). The server's next **new** conversation
+with those settings starts in it: Claude Code moves to the client's folder
+and takes the first message at once, and the conversation has the id the
+process was started with. Another is then kept for the one after. A fork or
+a resumed conversation starts from its transcript, as before.
 
-- At most 2 at once (`MOTHER_CLAUDE_API_SPARES`: a number up to 8, `0`
-  turns them off); a new one puts out the one whose settings were asked for
-  longest ago. Each holds about 250 MB of memory while it waits.
-- One whose settings nobody asked for in an hour is closed, as are all when
-  the bridge host stops or no API server runs, and an account's when its
-  sign-in fails (none for it until one of its turns works again). One that
-  could not start is not tried again for those settings for 10 minutes.
+- At most 2 for each API server (`MOTHER_CLAUDE_API_SPARES`: a number up to
+  8, `0` turns them off); a new one puts out that server's one whose
+  settings were asked for longest ago. Each server has its own: one
+  server's clients never take or put out another's, so a server kept for
+  one application keeps its processes ready whatever the others do. Each
+  holds about 250 MB of memory while it waits.
+- One whose settings nobody asked for in an hour is closed, as are a
+  server's when it stops, all when the bridge host stops, and an account's
+  when its sign-in fails (none for it until one of its turns works again).
+  One that could not start is not tried again for those settings for 10
+  minutes.
 - A process that cannot take the conversation (it died, Claude Code refused
   the folder) is let go and the conversation starts as before; nothing of it
   ran. The answer's `Server-Timing` says which: `open` with `desc="a ready

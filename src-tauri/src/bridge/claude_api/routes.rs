@@ -68,8 +68,9 @@ const HOST_CALL_WAIT: Duration = Duration::from_secs(30);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60 * 30);
 /// A stream says it is alive this often.
 const PING_EVERY: Duration = Duration::from_secs(10);
-/// Conversations whose Claude Code process stays open at once; past it, the
-/// one used longest ago is closed (it resumes from its transcript).
+/// Conversations whose Claude Code process stays open at once on one API
+/// server; past it, that server's one used longest ago is closed (it resumes
+/// from its transcript).
 pub const MAX_OPEN: usize = 8;
 
 /// The request being answered.
@@ -311,13 +312,13 @@ pub async fn create(
         .or_else(|| req.conversation.clone());
     let req = Arc::new(req);
     // A new conversation of this request would run as this account: a ready
-    // process kept for its settings starts it.
+    // process this server keeps for its settings starts it.
     let new_account = mount
         .defaults
         .account
         .clone()
         .unwrap_or_else(|| state.accounts.account_for_bridge(&dir.to_string_lossy()));
-    let want = want(&state, &req, &new_account);
+    let want = want(&state, &req, mount.server_id(), &new_account);
     let spare_key = want.as_ref().map(|w| w.key.as_str());
     let (id, plan) = match resolve(&cx, &dir, &req, named.as_deref(), spare_key).await {
         Ok(p) => p,
@@ -763,7 +764,7 @@ async fn prepare(
         store.with(id, |c| c.open).unwrap_or(false) && state.bridge.thread(id).await.is_some();
     let mut plan = plan;
     if !open {
-        make_room(state).await;
+        make_room(state, mount.server_id()).await;
         let resume = match &plan {
             Plan::New {
                 fork_from: Some(from),
@@ -876,10 +877,12 @@ fn reseed(state: &AppState, id: &str, req: &MessagesRequest, plan: Plan) -> Resu
     })
 }
 
-/// Closes the open conversations used longest ago while [`MAX_OPEN`] are
-/// open (never one answering or waiting on tool results).
-async fn make_room(state: &AppState) {
-    let open = state.bridge.api.open_ones();
+/// Closes `server`'s open conversations used longest ago while it has
+/// [`MAX_OPEN`] open (never one answering or waiting on tool results). Each
+/// API server has a room of its own: one server's clients never close
+/// another server's conversations.
+async fn make_room(state: &AppState, server: &str) {
+    let open = state.bridge.api.open_ones(server);
     let mut over = (open.len() + 1).saturating_sub(MAX_OPEN);
     for (id, active) in open {
         if over == 0 {
@@ -975,14 +978,14 @@ pub(super) fn with_env(mut options: Value, env: &crate::claude::accounts::Accoun
     options
 }
 
-/// What a ready process for a new conversation of this request, as
-/// `account`, starts with (none while they are off or `account` is not
-/// one).
-fn want(state: &AppState, req: &MessagesRequest, account: &str) -> Option<Want> {
+/// What a ready process for a new conversation of this request on
+/// `server`, as `account`, starts with (none while they are off or
+/// `account` is not one).
+fn want(state: &AppState, req: &MessagesRequest, server: &str, account: &str) -> Option<Want> {
     if !state.bridge.api.spares.enabled() {
         return None;
     }
-    Want::new(state, account, session_options(req))
+    Want::new(state, server, account, session_options(req))
 }
 
 /// Opens a conversation's Claude Code session: the model alone, with the
@@ -1005,10 +1008,10 @@ async fn open_session(
         ))
     })?;
     let base = session_options(req);
-    // A conversation that begins may open in the process kept ready for it
-    // (handed over with its id, for these very settings).
+    // A conversation that begins may open in the process its server kept
+    // ready for it (handed over with its id, for these very settings).
     let spare = resume.is_none()
-        && match super::spares::key_for(state, account, &base) {
+        && match super::spares::key_for(state, mount.server_id(), account, &base) {
             Some(key) => state.bridge.api.spares.opens(state, id, &key),
             None => {
                 state.bridge.api.spares.discard(state, id);

@@ -269,9 +269,13 @@ fn idle_and_waiting_conversations_are_found() {
     let store = Store::new(None, None);
     store.insert(record(A, "s", &["x"]), dir.clone());
     store.insert(record(B, "s", &["y"]), dir.clone());
-    store.with(A, |c| c.open = true);
+    store.with(A, |c| {
+        c.open = true;
+        c.record.server = "main".into();
+    });
     store.with(B, |c| {
         c.open = true;
+        c.record.server = "main".into();
         c.waiting = vec![ToolCall {
             id: "t".into(),
             name: "n".into(),
@@ -286,7 +290,9 @@ fn idle_and_waiting_conversations_are_found() {
     assert_eq!(store.idle_open(later), vec![A.to_string()]);
     assert_eq!(store.stale_waiting(later), vec![B.to_string()]);
     assert_eq!(store.state_of(B), Some((false, true)));
-    let open = store.open_ones();
+    let open = store.open_ones("main");
     assert_eq!(open.len(), 2);
     assert!(open.iter().any(|(id, active)| id == B && *active));
+    // Each server has a room of its own.
+    assert!(store.open_ones("other").is_empty());
 }
