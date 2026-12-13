@@ -462,12 +462,12 @@ mod tests {
     use super::*;
     use base64::engine::general_purpose::STANDARD;
     use web_push_native::jwt_simple::algorithms::ES256KeyPair;
-    use web_push_native::p256::elliptic_curve::sec1::ToEncodedPoint as _;
+    use web_push_native::p256::elliptic_curve::sec1::ToSec1Point as _;
 
     fn keys() -> (String, String) {
         let kp = ES256KeyPair::generate();
         let sk = web_push_native::p256::SecretKey::from_slice(&kp.to_bytes()).unwrap();
-        let point = sk.public_key().to_encoded_point(false);
+        let point = sk.public_key().to_sec1_point(false);
         (
             URL_SAFE_NO_PAD.encode(point.as_bytes()),
             URL_SAFE_NO_PAD.encode([7u8; 16]),

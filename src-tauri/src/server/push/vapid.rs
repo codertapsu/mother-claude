@@ -149,6 +149,40 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_key_loads_as_the_same_key() {
+        // RFC 6979 A.2.5's P-256 key: its scalar as vapid.json keeps it, and
+        // the public point browsers subscribed with. A key that stopped
+        // loading would be replaced, and every phone's subscription with it.
+        let hex = |s: &str| -> Vec<u8> {
+            (0..s.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+                .collect()
+        };
+        let x = hex("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721");
+        let point = hex(concat!(
+            "04",
+            "60FED4BA255A9D31C961EB74C6356D68C049B8923B61FA6CE669622E60F29FB6",
+            "7903FE1008B8BC99A41AE9E95628BC64F2F1B20C2D7E9F5177A3C294D4462299"
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let saved = format!(
+            r#"{{"privateKey":"{}","publicKey":"{}","createdAt":1}}"#,
+            URL_SAFE_NO_PAD.encode(&x),
+            URL_SAFE_NO_PAD.encode(&point)
+        );
+        std::fs::write(dir.path().join(FILE), &saved).unwrap();
+        let keys = VapidKeys::load_or_create(Some(dir.path()));
+        assert_eq!(keys.public_key(), URL_SAFE_NO_PAD.encode(&point));
+        assert_eq!(keys.key_pair().to_bytes(), x);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(FILE)).unwrap(),
+            saved,
+            "kept, not replaced"
+        );
+    }
+
+    #[test]
     fn corrupt_file_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(FILE), "{not json").unwrap();

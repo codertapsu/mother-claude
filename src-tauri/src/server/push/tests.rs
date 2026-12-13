@@ -14,7 +14,6 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
 use serde_json::Value;
-use web_push_native::Auth;
 
 use super::*;
 use crate::claude::model::{
@@ -122,7 +121,7 @@ fn subscribe_mock(
 }
 
 fn decrypt(hit: &Hit, sk: &web_push_native::p256::SecretKey) -> Value {
-    let plain = web_push_native::decrypt(hit.body.clone(), sk, &Auth::clone_from_slice(&[9u8; 16]))
+    let plain = web_push_native::decrypt(hit.body.clone(), sk, &[9u8; 16])
         .expect("decrypts with the browser key");
     serde_json::from_slice(&plain).unwrap()
 }

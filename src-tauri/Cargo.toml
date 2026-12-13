@@ -79,7 +79,7 @@ base64 = "0.23.1"
 libc = "0.2.191"
 # Web Push (VAPID + RFC 8291 payload encryption), pure Rust; delivery goes
 # through our own reqwest client.
-web-push-native = "0.5.0"
+web-push-native = "0.6.0"
 portable-pty = { version = "0.9.0", optional = true }
 # Backups of each account's data (docs/ACCOUNTS.md D6): tar + gzip archives
 # encrypted with age, so every archive opens with standard tools.

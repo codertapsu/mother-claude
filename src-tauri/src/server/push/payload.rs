@@ -364,11 +364,8 @@ pub fn build_request(
     let ua_public = web_push_native::p256::PublicKey::from_sec1_bytes(&point)
         .map_err(|_| BuildError("bad p256dh".into()))?;
     let secret = decode_b64(&sub.auth).ok_or_else(|| BuildError("bad auth".into()))?;
-    if secret.len() != 16 {
-        // `Auth::clone_from_slice` would panic on any other length.
-        return Err(BuildError("bad auth".into()));
-    }
-    let ua_auth = Auth::clone_from_slice(&secret);
+    // The browser's auth secret: 16 bytes, nothing else.
+    let ua_auth = Auth::try_from(secret.as_slice()).map_err(|_| BuildError("bad auth".into()))?;
     let mut req = WebPushBuilder::new(uri, ua_public, ua_auth)
         .with_valid_duration(JWT_VALIDITY)
         .with_vapid(keys.key_pair(), contact)
@@ -392,7 +389,7 @@ pub(crate) mod tests {
     use base64::Engine as _;
     use web_push_native::jwt_simple::algorithms::ES256KeyPair;
     use web_push_native::jwt_simple::prelude::*;
-    use web_push_native::p256::elliptic_curve::sec1::ToEncodedPoint as _;
+    use web_push_native::p256::elliptic_curve::sec1::ToSec1Point as _;
 
     fn ev(kind: PushKind) -> PushEvent {
         PushEvent::new("s1", kind, format!("{kind:?}"))
@@ -528,7 +525,7 @@ pub(crate) mod tests {
     pub(crate) fn user_agent() -> (web_push_native::p256::SecretKey, Subscription) {
         let kp = ES256KeyPair::generate();
         let sk = web_push_native::p256::SecretKey::from_slice(&kp.to_bytes()).unwrap();
-        let point = sk.public_key().to_encoded_point(false);
+        let point = sk.public_key().to_sec1_point(false);
         let sub = Subscription {
             endpoint: "https://fcm.googleapis.com/fcm/send/abc".into(),
             p256dh: URL_SAFE_NO_PAD.encode(point.as_bytes()),
@@ -583,20 +580,10 @@ pub(crate) mod tests {
             .as_secs();
         assert!(exp > now && exp <= now + 24 * 3600, "exp within 24 h");
         // The browser can decrypt it.
-        let plain = web_push_native::decrypt(
-            req.body().clone(),
-            &ua_secret,
-            &Auth::clone_from_slice(&[9u8; 16]),
-        )
-        .unwrap();
+        let plain = web_push_native::decrypt(req.body().clone(), &ua_secret, &[9u8; 16]).unwrap();
         assert_eq!(plain, body);
         // A different auth secret cannot.
-        assert!(web_push_native::decrypt(
-            req.body().clone(),
-            &ua_secret,
-            &Auth::clone_from_slice(&[1u8; 16]),
-        )
-        .is_err());
+        assert!(web_push_native::decrypt(req.body().clone(), &ua_secret, &[1u8; 16],).is_err());
     }
 
     #[test]
