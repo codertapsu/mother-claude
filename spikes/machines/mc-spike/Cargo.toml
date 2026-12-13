@@ -21,10 +21,10 @@ default = ["local-relay"]
 local-relay = ["iroh/test-utils"]
 
 [dependencies]
-iroh = "1.4.1"
+iroh = "1.7.0"
 iroh-mdns-address-lookup = "0.6.1"
 iroh-tickets = "1.0.0"
-tokio = { version = "1.54.1", features = ["full"] }
+tokio = { version = "1.54.2", features = ["full"] }
 axum = { version = "0.8.9", features = ["ws"] }
 hyper = { version = "1", features = ["http1", "server", "client"] }
 hyper-util = { version = "0.1", features = ["tokio", "service", "client-legacy", "http1"] }
@@ -35,7 +35,7 @@ bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
-rand = "0.9"
+rand = "0.10"
 directories = "6"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
