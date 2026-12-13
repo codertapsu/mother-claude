@@ -26,15 +26,23 @@
  *                |"interrupted","result":…,"error":…}
  *   {"t":"request","requestId":"…","sessionId":"…","turnId":…,"kind":…,…}
  *   {"t":"session","sessionId":"…","state":"closed","reason":"…"}
+ *   {"t":"spare","sessionId":"…","state":"exited"}         a ready process died
  *   {"t":"log","level":"…","message":"…"}
  *
  * A `request` blocks the SDK until the Rust side sends
  * `{"op":"request.respond","requestId":…,"result":…}` — that is the
  * human-in-the-loop hop, and it is the same channel for `canUseTool` tool
  * approvals and for `ask_user` questions.
+ *
+ * A **ready process** (`spare.prewarm`, `spare.close`) is a Claude Code process
+ * started ahead of a new bare conversation with the options it will run with,
+ * under the id that conversation will have; `session.create` with
+ * `"spare":true` hands the conversation to it, or starts it as usual when it
+ * cannot take it (`"warm"` in the reply says which).
  */
 import {
   query,
+  prewarm,
   createSdkMcpServer,
   tool,
   listSessions,
@@ -47,6 +55,7 @@ import {
   tagSession,
   deleteSession,
   type Query,
+  type SpareProcess,
   type Options,
   type SDKMessage,
   type SDKUserMessage,
@@ -335,6 +344,39 @@ interface Session {
 
 const sessions = new Map<string, Session>();
 
+/**
+ * A ready process: a Claude Code process started for a new bare conversation
+ * before it begins (the Agent SDK's `prewarm()`), parked in a folder of ours.
+ * Its start, configuration, sign-in and tools are behind it, so the
+ * conversation's first message goes out at once. The Rust side decides when
+ * to keep one and which conversation takes it (the conversation keeps the id
+ * it was started with); this side starts, hands over and closes them.
+ */
+interface Spare {
+  id: string;
+  /** Null while it starts. */
+  process: SpareProcess | null;
+  /** Closed or taken while it started: it is let go once it has. */
+  closed: boolean;
+}
+
+const spares = new Map<string, Spare>();
+
+/** How long a ready process may take to start. */
+const SPARE_START_MS = 60_000;
+/** How long a conversation waits for its ready process to take it, before it
+ *  starts as usual. Taking one is a round trip (tens of milliseconds). */
+const CLAIM_WAIT_MS = 10_000;
+
+function letGo(spare: Spare): void {
+  spare.closed = true;
+  try {
+    spare.process?.close();
+  } catch (err) {
+    log('warn', `closing ready process ${spare.id}: ${errorShape(err).message}`);
+  }
+}
+
 function requireSession(sessionId: unknown): Session {
   if (typeof sessionId !== 'string' || !sessionId) {
     throw new HostError('invalid_request', '`sessionId` is required.');
@@ -451,7 +493,15 @@ function bareOptions(sessionId: string, opts: SessionOptions, session: () => Ses
     settingSources: [],
     strictMcpConfig: true,
     mcpServers: clientTools.length
-      ? { [CLIENT_TOOLS_SERVER]: clientToolsServer(sessionId, clientTools, () => session().turnId) }
+      ? {
+          // A ready process registers these before its conversation exists;
+          // they are only called in its turns.
+          [CLIENT_TOOLS_SERVER]: clientToolsServer(
+            sessionId,
+            clientTools,
+            () => session()?.turnId ?? null,
+          ),
+        }
       : {},
     canUseTool: async (toolName, input): Promise<PermissionResult> =>
       toolName.startsWith(prefix)
@@ -701,11 +751,15 @@ async function pump(session: Session, onReady: () => void, onEnded: () => void):
 
 async function createSession(params: Record<string, unknown>): Promise<Record<string, unknown>> {
   const sessionId = String(params.sessionId ?? randomUUID());
+  // The ready process started for this conversation, if any: taken now, used
+  // or let go below, never left parked under a live conversation's id.
+  const spare = spares.get(sessionId);
+  if (spare) spares.delete(sessionId);
   if (sessions.has(sessionId)) {
+    if (spare) letGo(spare);
     throw new HostError('invalid_state', `Conversation ${sessionId} is already live.`);
   }
   const opts = (params.options ?? {}) as SessionOptions;
-  const input = new InputQueue();
 
   let resolveReady!: () => void;
   const ready = new Promise<void>((resolve) => {
@@ -719,8 +773,8 @@ async function createSession(params: Record<string, unknown>): Promise<Record<st
   const session: Session = {
     id: sessionId,
     cwd: opts.cwd ?? process.cwd(),
-    input,
-    // Assigned immediately below; buildOptions only reads it lazily.
+    input: new InputQueue(),
+    // Assigned below; buildOptions only reads it lazily.
     query: undefined as unknown as Query,
     turnId: null,
     closed: false,
@@ -730,21 +784,29 @@ async function createSession(params: Record<string, unknown>): Promise<Record<st
   };
   sessions.set(sessionId, session);
 
-  try {
-    session.query = query({
-      prompt: input,
-      options: buildOptions(sessionId, opts, () => session),
-    });
-  } catch (err) {
-    sessions.delete(sessionId);
-    throw err;
+  let warm = false;
+  if (spare && params.spare === true && opts.bare && !opts.resume) {
+    warm = await claimSpare(spare, session, opts);
+  } else if (spare) {
+    letGo(spare);
+  }
+  if (!warm) {
+    try {
+      session.query = query({
+        prompt: session.input,
+        options: buildOptions(sessionId, opts, () => session),
+      });
+    } catch (err) {
+      sessions.delete(sessionId);
+      throw err;
+    }
   }
 
   void pump(session, resolveReady, resolveEnded);
+  if (warm) return { sessionId, cwd: session.cwd, warm };
 
-  // Do NOT wait for `system/init`. With streaming input the SDK does not spawn
-  // its CLI until the first user message arrives, so init cannot arrive before
-  // the first turn — waiting for it made every create take the full timeout.
+  // Do NOT wait for `system/init`: it comes once the first message has
+  // started a turn, and that message only comes after this reply.
   //
   // Instead, give the conversation a brief moment to fail: an immediate crash
   // (bad executable, unusable options) ends the stream within milliseconds and
@@ -756,7 +818,59 @@ async function createSession(params: Record<string, unknown>): Promise<Record<st
     throw new HostError('claude_error', `Conversation ${sessionId} ended before it could start.`);
   }
 
-  return { sessionId, cwd: session.cwd };
+  return { sessionId, cwd: session.cwd, warm };
+}
+
+/**
+ * Hands a new conversation to the ready process started for it: whether it
+ * took it. When it cannot (refused, died, slow), nothing of the conversation
+ * has run and it starts as usual: its first message is not sent until this
+ * returns.
+ */
+async function claimSpare(spare: Spare, session: Session, opts: SessionOptions): Promise<boolean> {
+  const started = spare.process;
+  if (!started || spare.closed) {
+    // Still starting: let go once it has.
+    spare.closed = true;
+    return false;
+  }
+  let claimed: Query;
+  try {
+    claimed = started.claim({
+      prompt: session.input,
+      options: { cwd: session.cwd, ...(opts.title ? { title: opts.title } : {}) },
+    });
+  } catch (err) {
+    log('info', `conversation ${session.id} starts as usual: ${errorShape(err).message}`);
+    letGo(spare);
+    return false;
+  }
+  let timer: NodeJS.Timeout | undefined;
+  const refused = await Promise.race([
+    started.claimed.then(
+      () => null,
+      (err: unknown) => {
+        const message = errorShape(err).message;
+        // Only `model` or `maxThinkingTokens` was refused: the conversation
+        // runs (neither is sent with a claim, so this is not expected).
+        return message.startsWith('option_not_applied') ? null : message;
+      },
+    ),
+    new Promise<string>((resolve) => {
+      timer = setTimeout(() => resolve('it did not answer in time'), CLAIM_WAIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+  if (refused === null) {
+    session.query = claimed;
+    return true;
+  }
+  log('info', `conversation ${session.id} starts as usual: its ready process refused it (${refused})`);
+  // The refused claim may still be reading its input: it gets none.
+  session.input.close();
+  session.input = new InputQueue();
+  letGo(spare);
+  return false;
 }
 
 function userMessage(content: unknown, priority?: string): SDKUserMessage {
@@ -784,6 +898,65 @@ const handlers: Record<string, Handler> = {
   'host.ping': async () => ({ ok: true, pid: process.pid }),
 
   'session.create': (params) => createSession(params),
+
+  /**
+   * Starts a ready process for a new bare conversation: `options` as
+   * `session.create` will get them, but its folder, title and resume;
+   * `parkDir` the folder it waits in. Replies once it is ready.
+   */
+  'spare.prewarm': async (params) => {
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId : '';
+    if (!sessionId) throw new HostError('invalid_request', '`sessionId` is required.');
+    if (sessions.has(sessionId) || spares.has(sessionId)) {
+      throw new HostError('invalid_state', `${sessionId} is already in use.`);
+    }
+    const opts = (params.options ?? {}) as SessionOptions;
+    const parkDir = typeof params.parkDir === 'string' ? params.parkDir : '';
+    if (!opts.bare || opts.resume || !parkDir) {
+      throw new HostError(
+        'invalid_request',
+        'A ready process is started for a new bare conversation, with a folder to wait in.',
+      );
+    }
+    const spare: Spare = { id: sessionId, process: null, closed: false };
+    spares.set(sessionId, spare);
+    let started: SpareProcess;
+    try {
+      started = await prewarm({
+        options: bareOptions(
+          sessionId,
+          { ...opts, cwd: parkDir, title: undefined },
+          () => sessions.get(sessionId) as Session,
+        ),
+        initializeTimeoutMs: SPARE_START_MS,
+      });
+    } catch (err) {
+      if (spares.get(sessionId) === spare) spares.delete(sessionId);
+      throw new HostError(
+        'claude_error',
+        `A ready Claude Code could not start: ${errorShape(err).message}`,
+      );
+    }
+    spare.process = started;
+    if (spare.closed) {
+      letGo(spare);
+      throw new HostError('interrupted', 'The ready process was let go while it started.');
+    }
+    void started.exited.then(() => {
+      if (spares.get(sessionId) !== spare) return;
+      spares.delete(sessionId);
+      send({ t: 'spare', sessionId, state: 'exited' });
+    });
+    return { sessionId };
+  },
+
+  'spare.close': async (params) => {
+    const spare = spares.get(String(params.sessionId));
+    if (!spare) return { ok: true, alreadyClosed: true };
+    spares.delete(spare.id);
+    letGo(spare);
+    return { ok: true };
+  },
 
   'session.input': async (params) => {
     const session = requireSession(params.sessionId);
@@ -1063,6 +1236,7 @@ function main(): void {
     if (line.trim()) void dispatch(line);
   });
   rl.on('close', () => {
+    for (const spare of spares.values()) letGo(spare);
     for (const session of sessions.values()) {
       session.input.close();
       try {
