@@ -936,7 +936,16 @@ cargo test --manifest-path src-tauri/Cargo.toml --test bridge
 # Live: real conversations, real tokens. Needs `claude` signed in.
 npm run sidecar:build
 cargo test --manifest-path src-tauri/Cargo.toml --test bridge -- --ignored --nocapture
+
+# The host's ready processes, with the Claude Code the Agent SDK bundles,
+# against a local fake Messages API: no tokens, no sign-in.
+npm run sidecar:build
+node scripts/spare-check.mjs
 ```
+
+`spare-check.mjs` times five cold starts against five ready ones and checks
+that a process the conversation cannot use is let go and nothing is left
+running. Run it after an Agent SDK update and on each OS before a release.
 
 The live suite covers a conversation round trip, `/chat` context recall across
 turns, a vision turn with an inline PNG, and the Claude API (an answer, a

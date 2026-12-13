@@ -404,7 +404,8 @@ Measured on a Mac (Claude Code 2.1.346, the version the bridge host
 bundles): a ready process took a new conversation in about 25 ms and sent
 its first API request about 10 ms after the message, where a cold start
 took about 250 ms and 150 ms; a slower disk or a virus scanner adds to the
-cold start only.
+cold start only. `node scripts/spare-check.mjs` measures it on a computer and
+checks the host's part (docs/BRIDGE.md, Verification).
 
 **Where the time went.** Every answer carries a `Server-Timing` header
 (`claude_api::timing`), in milliseconds:
