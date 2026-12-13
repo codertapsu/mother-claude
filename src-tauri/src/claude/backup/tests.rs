@@ -345,7 +345,7 @@ fn archive_entries_outside_the_session_are_refused() {
 #[test]
 fn an_archive_entry_with_a_backslash_is_refused_on_every_system() {
     let id = SID;
-    let key = age::x25519::Identity::generate();
+    let key = new_identity();
     let mut sealed = Vec::new();
     {
         let enc = age::Encryptor::with_recipients(std::iter::once(
@@ -768,7 +768,7 @@ fn an_index_not_written_with_the_sets_key_is_refused() {
     session(w.home.base(), SID);
     push_once(&w, &not_live);
     let keys = open_keys(&w.set, &pass()).unwrap();
-    let recipient: age::x25519::Recipient = read_info(&w.set).unwrap().recipient.parse().unwrap();
+    let recipient: SetRecipient = read_info(&w.set).unwrap().recipient.parse().unwrap();
     let forged = serde_json::json!({ "sessions": {}, "config": [], "seen": {} });
 
     // No HMAC line at all.
@@ -786,7 +786,7 @@ fn an_index_not_written_with_the_sets_key_is_refused() {
         "backup_unauthenticated"
     );
     // Encrypted to another key entirely.
-    let other = age::x25519::Identity::generate().to_public();
+    let other = new_identity().to_public();
     std::fs::write(w.set.index_path(), seal(&other, &plain).unwrap()).unwrap();
     assert_eq!(
         read_index(&w.set, &keys).unwrap_err().code(),
@@ -840,7 +840,7 @@ fn set_json_never_chooses_the_key_archives_are_encrypted_to() {
     session(w.home.base(), SID);
     push_once(&w, &not_live);
     let mut info = read_info(&w.set).unwrap();
-    let attacker = age::x25519::Identity::generate();
+    let attacker = new_identity();
     info.recipient = attacker.to_public().to_string();
     write_info(&w.set, &info).unwrap();
     grow(&w.home, SID, "{\"type\":\"assistant\"}");

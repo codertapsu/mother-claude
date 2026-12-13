@@ -645,15 +645,32 @@ impl SetIndex {
     }
 }
 
+/// A backup set's key: age's X25519 key. age 0.13 deprecates X25519 for
+/// new keys in favour of its post-quantum `age::pq` keys, which Mother
+/// Claude on age 0.12 (v0.19 and older) cannot decrypt, and a set is read
+/// by every computer that pulls from it. So a set keeps X25519, as every
+/// set made so far does, until all of them can move together.
+#[allow(deprecated)]
+type SetIdentity = age::x25519::Identity;
+/// The public half of [`SetIdentity`].
+#[allow(deprecated)]
+type SetRecipient = age::x25519::Recipient;
+
+/// A new set's key (see [`SetIdentity`]).
+#[allow(deprecated)]
+fn new_identity() -> SetIdentity {
+    age::x25519::Identity::generate()
+}
+
 /// The set's key pair, and the index's HMAC key derived from its secret.
 pub struct Keys {
-    identity: age::x25519::Identity,
-    recipient: age::x25519::Recipient,
+    identity: SetIdentity,
+    recipient: SetRecipient,
     mac_key: [u8; 32],
 }
 
 impl Keys {
-    fn from_identity(identity: age::x25519::Identity) -> Self {
+    fn from_identity(identity: SetIdentity) -> Self {
         let recipient = identity.to_public();
         let mac_key = hmac_sha256(
             identity.to_string().expose_secret().as_bytes(),
@@ -731,7 +748,7 @@ fn temp_beside(path: &Path) -> PathBuf {
 }
 
 /// Encrypt `plain` to the set's key.
-fn seal(recipient: &age::x25519::Recipient, plain: &[u8]) -> Result<Vec<u8>, BackupError> {
+fn seal(recipient: &SetRecipient, plain: &[u8]) -> Result<Vec<u8>, BackupError> {
     let enc = age::Encryptor::with_recipients(std::iter::once(recipient as &dyn age::Recipient))
         .map_err(|e| BackupError::Io(e.to_string()))?;
     let mut out = Vec::new();
@@ -745,7 +762,7 @@ fn seal(recipient: &age::x25519::Recipient, plain: &[u8]) -> Result<Vec<u8>, Bac
 }
 
 /// Decrypt with the set's key.
-fn open_sealed(identity: &age::x25519::Identity, bytes: &[u8]) -> Result<Vec<u8>, BackupError> {
+fn open_sealed(identity: &SetIdentity, bytes: &[u8]) -> Result<Vec<u8>, BackupError> {
     let dec = age::Decryptor::new_buffered(bytes).map_err(|e| BackupError::Io(e.to_string()))?;
     let mut r = dec
         .decrypt(std::iter::once(identity as &dyn age::Identity))
@@ -790,7 +807,7 @@ pub fn open_or_create(
     }
     std::fs::create_dir_all(set.sessions_dir()).map_err(|e| io("creating", &set.dir, e))?;
     std::fs::create_dir_all(set.config_dir()).map_err(|e| io("creating", &set.dir, e))?;
-    let keys = Keys::from_identity(age::x25519::Identity::generate());
+    let keys = Keys::from_identity(new_identity());
     write_atomic(&set.identity_path(), &seal_identity(&keys, passphrase)?)?;
     let info = new_info(account_name, &keys);
     write_info(set, &info)?;
@@ -855,7 +872,7 @@ pub fn open_keys(set: &Set, passphrase: &Secret) -> Result<Keys, BackupError> {
         .map(str::trim)
         .find(|l| l.starts_with("AGE-SECRET-KEY-"))
         .ok_or_else(|| BackupError::Invalid("identity.age holds no key".into()))?;
-    let identity: age::x25519::Identity = line
+    let identity: SetIdentity = line
         .parse()
         .map_err(|_| BackupError::Invalid("identity.age holds no valid key".into()))?;
     Ok(Keys::from_identity(identity))
@@ -1716,7 +1733,7 @@ impl<W: Write> Write for CountingWriter<'_, W> {
 fn write_archive(
     dir: &Path,
     name_for: &dyn Fn(&str) -> String,
-    recipient: &age::x25519::Recipient,
+    recipient: &SetRecipient,
     base: &Path,
     files: &[(PathBuf, PathBuf)],
     dirs: &[PathBuf],
@@ -2695,7 +2712,7 @@ pub(crate) fn allowed_entry(name: &str, id: &str) -> bool {
 /// Unpack one session archive into `stage` (validated), returning its meta.
 fn unpack(
     archive: &[u8],
-    identity: &age::x25519::Identity,
+    identity: &SetIdentity,
     stage: &Path,
     id: &str,
 ) -> Result<Value, BackupError> {
