@@ -126,7 +126,7 @@ security-framework = "3.7.0"
 # that starts Mother Claude at sign-in (`autostart`). Already in the
 # dependency graph.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
+windows-sys = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security_Credentials", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading", "Win32_System_WindowsProgramming"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"
@@ -136,7 +136,7 @@ futures-util = "0.3.34"
 
 # The memory figures of the measurement tests (tests/measure.rs) on Windows.
 [target.'cfg(windows)'.dev-dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+windows-sys = { version = "0.101.0", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [features]
 # Foreign-session injection via PTY-driving `claude attach` (Stage 3). Uses
