@@ -39,8 +39,7 @@ import { formatDuration } from '../../shared/util';
     @if (gate(); as g) {
       <div class="gate" [attr.data-gate]="g.state">
         <div class="row head">
-          <span class="field-label">{{ 'The gate, run by Mother Claude' | t }}</span
-          >{{ ' ' }}
+          <span class="field-label">{{ 'The gate, run by Mother Claude' | t }}</span>{{ ' ' }}
           <span [class]="'badge ' + tone(g)">{{ label(g) }}</span>
           @if (g.exit !== undefined) {
             {{ ' '

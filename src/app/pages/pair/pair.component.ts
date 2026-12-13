@@ -72,8 +72,9 @@ function groupCode(code: string): string {
         <div class="card">
           <p>
             {{ 'This is the desktop app. To connect a phone, open' | t }}
-            <strong>{{ 'Phone & devices' | t }}</strong
-            >{{ ", choose LAN or Internet, and scan the QR code with the phone's camera." | t }}
+            <strong>{{ 'Phone & devices' | t }}</strong>{{
+              ", choose LAN or Internet, and scan the QR code with the phone's camera." | t
+            }}
           </p>
           <a class="btn primary" routerLink="/devices"
             ><mc-icon name="qr" /> {{ 'Open Phone & devices' | t }}</a
@@ -150,8 +151,7 @@ function groupCode(code: string): string {
               <ol class="steps">
                 <li>
                   {{ 'On your computer, open' | t }}
-                  <strong>{{ 'Mother Claude › Phone & devices' | t }}</strong
-                  >.
+                  <strong>{{ 'Mother Claude › Phone & devices' | t }}</strong>.
                 </li>
                 <li>
                   {{
@@ -220,8 +220,7 @@ function groupCode(code: string): string {
                   <ol class="steps small">
                     @if (ios()) {
                       <li>
-                        <a href="/api/pair/ca.mobileconfig">{{ 'Download the profile' | t }}</a
-                        >{{
+                        <a href="/api/pair/ca.mobileconfig">{{ 'Download the profile' | t }}</a>{{
                           ', then open Settings › General › VPN & Device Management and install it.'
                             | t
                         }}

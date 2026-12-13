@@ -138,8 +138,9 @@ describe('BridgeComponent runtime', () => {
   };
 
   const runtime = (el: HTMLElement) =>
-    ([...el.querySelectorAll('dt')].find((dt) => dt.textContent?.trim() === 'Runtime')
-      ?.nextElementSibling?.textContent ?? ''
+    (
+      [...el.querySelectorAll('dt')].find((dt) => dt.textContent?.trim() === 'Runtime')
+        ?.nextElementSibling?.textContent ?? ''
     ).trim();
 
   it('says why Claude cannot answer when the runtime died, and what to do', async () => {

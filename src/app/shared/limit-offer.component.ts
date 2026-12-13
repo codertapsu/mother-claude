@@ -54,8 +54,7 @@ function helped(s: SessionSummary): boolean {
           {{ 'has reached its {limit} —' | t: { limit: o.limit.name } }}
           @if (o.suggestion; as sug) {
             {{ o.verb === 'switch' ? ('switch to' | t) : ('continue on' | t) }}
-            <strong>{{ sug.name }}</strong
-            >?
+            <strong>{{ sug.name }}</strong>?
           } @else {
             {{
               o.verb === 'switch'

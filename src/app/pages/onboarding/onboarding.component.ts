@@ -39,8 +39,7 @@ const SKIP_KEY = 'mc_onboarding_skipped';
       </div>
       <p class="muted small">
         {{ 'You can revisit this anytime under' | t }}
-        <strong>{{ 'Computers › This {computer}' | t: { computer: computer() } }}</strong
-        >.
+        <strong>{{ 'Computers › This {computer}' | t: { computer: computer() } }}</strong>.
       </p>
     </div>
   `,

@@ -115,8 +115,7 @@
             }}
             @if (remote()?.lan?.fingerprint; as fp) {
               {{ '— check the fingerprint matches' | t }}
-              <span class="mono break">{{ fp }}</span
-              >.
+              <span class="mono break">{{ fp }}</span>.
             } @else {
               {{ "— that's expected." | t }}
             }
@@ -149,8 +148,7 @@
             </p>
           } @else {
             <p class="muted small">
-              {{ 'Pairs through' | t }} <span class="mono break">{{ publicUrl() }}</span
-              >.
+              {{ 'Pairs through' | t }} <span class="mono break">{{ publicUrl() }}</span>.
               @if (remote()?.internet?.requireApproval) {
                 {{ "You'll approve the device here after it scans." | t }}
               }
@@ -362,8 +360,8 @@
           @for (srv of exposedServers(); track srv.id) {
             <p class="notice error small" role="alert">
               {{ 'A tunnel points at the API server' | t }}
-              <a routerLink="/http-api" [queryParams]="{ server: srv.id }">{{ srv.name }}</a
-              >{{ srv.port ? ' ' + ('(port {port})' | t: { port: srv.port }) : ''
+              <a routerLink="/http-api" [queryParams]="{ server: srv.id }">{{ srv.name }}</a>{{
+                srv.port ? ' ' + ('(port {port})' | t: { port: srv.port }) : ''
               }}{{
                 ': its tokenless access is switched off until that tunnel stops. Stop it unless you meant to publish that API.'
                   | t

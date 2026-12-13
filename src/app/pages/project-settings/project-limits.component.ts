@@ -55,8 +55,7 @@ function keyOf(map: Record<string, unknown>, cwd: string): string | null {
           <p class="small teams">
             {{ 'Its teams:' | t }}
             @for (t of teams(); track t.id; let last = $last) {
-              <a [routerLink]="['/teams', t.id]">{{ t.label }}</a
-              >{{ last ? '' : ',' }}
+              <a [routerLink]="['/teams', t.id]">{{ t.label }}</a>{{ last ? '' : ',' }}
             }
           </p>
         }

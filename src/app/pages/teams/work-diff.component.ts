@@ -56,14 +56,12 @@ interface Patch {
         <div class="mono small wrap">{{ (d.changedFiles ?? []).join(', ') }}</div>
       } @else {
         <div class="small summary">
-          <span>{{ filesLine(d) }}</span
-          >{{ ' ' }} <span class="add">+{{ d.added ?? 0 }}</span
+          <span>{{ filesLine(d) }}</span>{{ ' ' }} <span class="add">+{{ d.added ?? 0 }}</span
           >{{ ' ' }} <span class="del">−{{ d.removed ?? 0 }}</span
           >{{ ' ' }}
           <span class="muted">{{
             d.commits === 1 ? ('1 commit' | t) : ('{n} commits' | t: { n: d.commits ?? 0 })
-          }}</span
-          >{{ ' ' }}
+          }}</span>{{ ' ' }}
           <span class="mono faint">{{ short(d.base) }}..{{ short(d.head) }}</span>
           @if (d.computer) {
             {{ ' ' }}<span class="muted">{{ 'on {computer}' | t: { computer: d.computer } }}</span>
@@ -83,8 +81,7 @@ interface Patch {
                 [attr.aria-expanded]="opened().has(f.path)"
                 (click)="toggle(f)"
               >
-                <span class="badge">{{ changeLabel(f) }}</span
-                >{{ ' ' }}
+                <span class="badge">{{ changeLabel(f) }}</span>{{ ' ' }}
                 <span class="mono path">{{ f.from ? f.from + ' → ' : '' }}{{ f.path }}</span>
                 <span class="spacer"></span>
                 @if (f.added !== undefined) {

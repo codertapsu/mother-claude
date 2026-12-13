@@ -252,8 +252,7 @@ export function readPct(v: string | number, field: string, message: string): num
       @for (a of view().accounts; track a.id) {
         <div class="list-row billing">
           <span class="grow">
-            <strong>{{ a.name }}</strong
-            ><br />
+            <strong>{{ a.name }}</strong><br />
             <span class="muted small"
               >{{ billingText(a.billing.billing) }} — {{ a.billing.source }}</span
             >

@@ -608,8 +608,7 @@
         'Several Claude accounts? Each with a directory of its own has its own backup; they are set up on the'
           | t
       }}
-      <a routerLink="/accounts">{{ 'Accounts page' | t }}</a
-      >.
+      <a routerLink="/accounts">{{ 'Accounts page' | t }}</a>.
     </p>
   } @else if (loadError()) {
     <mc-empty-state icon="alert" tone="red" [heading]="cantLoad()" [text]="loadError()">

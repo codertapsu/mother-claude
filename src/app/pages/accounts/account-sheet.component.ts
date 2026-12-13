@@ -152,8 +152,7 @@ import { tokenStoreText } from './token-store';
             </div>
           } @else {
             <p class="notice warn small" role="alert">
-              {{ 'Remove' | t }} <strong>{{ a.name }}</strong
-              >? {{ removeText(a) }}
+              {{ 'Remove' | t }} <strong>{{ a.name }}</strong>? {{ removeText(a) }}
             </p>
             <div class="row">
               <button class="btn danger" type="button" [disabled]="busy()" (click)="remove(a)">

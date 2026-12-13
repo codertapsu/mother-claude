@@ -170,8 +170,9 @@ export type RestoreStep = 'loading' | 'list' | 'confirm' | 'run' | 'error';
                   <strong>{{ 'Force restore.' | t }}</strong>
                   @if (counts().replaced) {
                     {{ "The backup's copy replaces {name}'s copy of" | t: { name: intoName() } }}
-                    <strong>{{ plural(counts().replaced, 'session') }}</strong
-                    >{{ kinds() ? ' (' + kinds() + ')' : '' }}.
+                    <strong>{{ plural(counts().replaced, 'session') }}</strong>{{
+                      kinds() ? ' (' + kinds() + ')' : ''
+                    }}.
                   } @else {
                     {{
                       "None of the selected sessions has a copy in {name} that differs from the backup's."

@@ -148,8 +148,7 @@ type Filter = 'all' | ActivityKind;
               <mc-icon class="ic" [name]="icon(e)" [size]="14" />
               <div class="body">
                 <div class="line">
-                  <strong class="by">{{ e.by }}</strong
-                  >{{ ' ' }}{{ what(e) }}
+                  <strong class="by">{{ e.by }}</strong>{{ ' ' }}{{ what(e) }}
                   @if (e.kind === 'goal' && e.goal !== undefined) {
                     {{ ' '
                     }}<button class="link" type="button" (click)="openGoal.emit(e.goal)">

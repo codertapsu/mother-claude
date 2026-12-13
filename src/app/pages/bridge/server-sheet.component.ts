@@ -254,8 +254,7 @@ import { API_PERMISSION_MODES } from './permission-modes';
             </div>
           } @else {
             <p class="notice warn small" role="alert">
-              {{ 'Remove' | t }} <strong>{{ s.name }}</strong
-              >? {{ removeText(s) }}
+              {{ 'Remove' | t }} <strong>{{ s.name }}</strong>? {{ removeText(s) }}
             </p>
             <div class="row">
               <button class="btn danger" type="button" [disabled]="busy()" (click)="remove(s)">

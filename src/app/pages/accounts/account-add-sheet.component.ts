@@ -217,8 +217,7 @@ type Step = 'kind' | 'details' | 'connect';
                   </p>
                 } @else {
                   <p class="small">
-                    {{ 'Added' | t }} <strong>{{ a.name }}</strong
-                    >.
+                    {{ 'Added' | t }} <strong>{{ a.name }}</strong>.
                     {{
                       'Now get its token: sign in once in the browser with the Claude account it is for.'
                         | t
@@ -228,8 +227,7 @@ type Step = 'kind' | 'details' | 'connect';
                 }
               } @else {
                 <p class="small">
-                  {{ 'Added' | t }} <strong>{{ a.name }}</strong
-                  >.
+                  {{ 'Added' | t }} <strong>{{ a.name }}</strong>.
                   {{
                     'Sign it in now: the browser opens on this {computer}, for the Claude account this directory is for.'
                       | t: { computer: computer() }
