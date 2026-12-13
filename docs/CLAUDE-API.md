@@ -368,6 +368,24 @@ off, so the answer reads as before).
    interrupted and a conversation that never answered is forgotten. Errors
    Claude Code reports (signed out, a rate limit, billing) become the API's.
 
+**Where the time went.** Every answer carries a `Server-Timing` header
+(`claude_api::timing`), in milliseconds:
+
+| Phase | What it measures |
+|---|---|
+| `mc` | Mother Claude's own work: reading the request, finding its conversation, handing the turn over |
+| `queue` | waiting for the conversation to end its last turn (only when it waited) |
+| `open` | starting or resuming the conversation's Claude Code process (only when one was started) |
+| `start` | Claude Code beginning the turn (its `system/init`): a new process's start-up lands here |
+| `ttft` | from then to the answer's first event — the API's first byte |
+| `gen` | the rest of the answer, thinking included |
+| `total` | from the request's arrival to the answer's end |
+
+A streamed answer's header goes out with its first event, so it stops at
+`ttft`. Thinking can't be turned off on the Claude 5 models (the API refuses
+`disabled`, so Claude Code runs them adaptive): `effort` is what makes an
+answer think less.
+
 ## Security notes
 
 - The Claude API is a **second consumer of the bridge**, not a second server:

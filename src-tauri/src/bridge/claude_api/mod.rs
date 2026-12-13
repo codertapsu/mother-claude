@@ -25,6 +25,7 @@ pub mod routes;
 pub mod store;
 pub mod stream;
 pub mod sweep;
+pub mod timing;
 pub mod wire;
 
 use std::path::PathBuf;

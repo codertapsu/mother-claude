@@ -14,7 +14,8 @@
 //
 // A bare conversation (the Claude API's, `options.bare`) answers with the
 // API's own stream events (`stream_event`), as Claude Code does with partial
-// messages on: "Echo (turn N): <the last line of the message's text>", with
+// messages on, each turn after its `system/init`: "Echo (turn N): <the last
+// line of the message's text>", with
 // ", seeded" when the message carries a history. "TOOL" calls the first client
 // tool (a `client_tool` request, the answer streamed after its result);
 // "STOPTEST" says "alpha STOP beta" and keeps its turn open until it is
@@ -144,6 +145,9 @@ const bareTurn = (c) => {
   const conv = bare.get(c.sessionId);
   conv.turns += 1;
   conv.turnId = c.turnId;
+  // Claude Code begins each turn with its `system/init`.
+  send({ t: 'event', sessionId: c.sessionId, turnId: c.turnId,
+         message: { type: 'system', subtype: 'init', session_id: c.sessionId } });
   const { line, all } = lastLine(c.content);
   if (all.includes('AUTHFAIL')) {
     // Claude Code signed out: a made-up assistant message, no API events.

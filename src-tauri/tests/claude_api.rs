@@ -136,6 +136,19 @@ async fn messages(
     )
 }
 
+/// The phases an answer's `Server-Timing` header names, in order.
+fn phases(h: &HeaderMap) -> Vec<String> {
+    h.get("server-timing")
+        .map(|v| {
+            v.to_str()
+                .unwrap()
+                .split(", ")
+                .map(|p| p.split(';').next().unwrap().to_string())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn conversation(h: &HeaderMap) -> String {
     h.get("x-conversation-id")
         .and_then(|v| v.to_str().ok())
@@ -203,6 +216,13 @@ async fn the_messages_api_answers_and_conversations_go_on() {
     assert!(h["request-id"].to_str().unwrap().starts_with("req_mc"));
     let id = conversation(&h);
     assert_eq!(id.len(), 36);
+    // Where its time went: a new conversation started Claude Code.
+    assert_eq!(
+        phases(&h),
+        ["mc", "open", "start", "ttft", "gen", "total"],
+        "{:?}",
+        h.get("server-timing")
+    );
     // The model alone: the client's system prompt (none), no Claude Code
     // tools, max_tokens as the output cap.
     let created = &host_ops("session.create", &id)[0];
@@ -230,6 +250,8 @@ async fn the_messages_api_answers_and_conversations_go_on() {
     assert_eq!(conversation(&h), id);
     assert_eq!(text_of(&a2), "Echo (turn 2): Again");
     assert_eq!(host_ops("session.create", &id).len(), 1, "one session");
+    // Its process was open already.
+    assert_eq!(phases(&h), ["mc", "start", "ttft", "gen", "total"]);
 
     // Streamed: the API's events, in order.
     let resp = reqwest::Client::new()
@@ -248,6 +270,8 @@ async fn the_messages_api_answers_and_conversations_go_on() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(conversation(resp.headers()), id);
+    // A stream's header goes out with its first event.
+    assert_eq!(phases(resp.headers()), ["mc", "start", "ttft"]);
     assert!(resp.headers()["content-type"]
         .to_str()
         .unwrap()

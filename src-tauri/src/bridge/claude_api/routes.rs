@@ -33,6 +33,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::convert::{self, ToolResult};
 use super::store::{Busy, Client, GroupBy, Lookup, Record, Store};
 use super::stream::{self, Event, ToolCall, Translator};
+use super::timing::{self, Clock};
 use super::wire::{self, ApiError, Message, MessagesRequest, Role};
 use crate::bridge::ops::Operation;
 use crate::bridge::{MountPolicy, ThreadRecord};
@@ -75,6 +76,8 @@ pub const MAX_OPEN: usize = 8;
 struct Cx {
     state: AppState,
     request_id: String,
+    /// Where its time goes (its `Server-Timing` header).
+    clock: Clock,
 }
 
 impl Cx {
@@ -230,6 +233,7 @@ pub async fn create(
     let cx = Cx {
         state: state.clone(),
         request_id: wire::request_id(),
+        clock: Clock::default(),
     };
     let mut body: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -347,14 +351,40 @@ pub async fn create(
     }
 
     let (done_tx, done_rx) = oneshot::channel();
+    let clock = cx.clock.clone();
     if req.stream {
         let (tx, rx) = mpsc::unbounded_channel();
-        answer(state.clone(), id, req, plan, op, cursor, Some(tx), done_tx);
+        answer(
+            state.clone(),
+            id,
+            req,
+            plan,
+            op,
+            cursor,
+            Some(tx),
+            done_tx,
+            clock,
+        );
         sse_response(cx, rx, extra).await
     } else {
-        answer(state.clone(), id, req, plan, op, cursor, None, done_tx);
+        answer(
+            state.clone(),
+            id,
+            req,
+            plan,
+            op,
+            cursor,
+            None,
+            done_tx,
+            clock,
+        );
         match done_rx.await {
-            Ok(Ok(message)) => json_response(&cx, message, extra),
+            Ok(Ok(message)) => {
+                if let Some(v) = cx.clock.header() {
+                    extra.push((HeaderName::from_static(timing::HEADER), v));
+                }
+                json_response(&cx, message, extra)
+            }
             Ok(Err(e)) => cx.fail(e),
             Err(_) => cx.fail(ApiError::api(
                 "Claude Code ended the turn without an answer.",
@@ -458,8 +488,13 @@ async fn resolve(
         } else {
             SETTLING_WAIT
         };
-        if claimed == Err(Busy::Settling) && wait_released(store, id, wait).await {
-            claimed = store.claim(dir, id);
+        if claimed == Err(Busy::Settling) {
+            let waiting = Instant::now();
+            let freed = wait_released(store, id, wait).await;
+            cx.clock.queued(waiting.elapsed());
+            if freed {
+                claimed = store.claim(dir, id);
+            }
         }
         match claimed {
             Ok(()) => {}
@@ -496,7 +531,9 @@ async fn resolve(
 
     let mut found = store.lookup(dir, &settings, &history);
     if let Lookup::Settling(id) = &found {
+        let waiting = Instant::now();
         wait_released(store, id, SETTLING_WAIT).await;
+        cx.clock.queued(waiting.elapsed());
         found = store.lookup(dir, &settings, &history);
     }
     match found {
@@ -695,6 +732,7 @@ async fn prepare(
             .filter(|o| !o.is_finished())
             .ok_or_else(|| ApiError::api("The turn waiting for these tool results ended."))?;
         give_results(state, id, results, calls).await?;
+        cx.clock.begun(Instant::now());
         store.with(id, |c| c.waiting.clear());
         return Ok((op, cursor, plan));
     }
@@ -719,7 +757,9 @@ async fn prepare(
             // the history is written into the message.
             plan = reseed(state, id, req, plan)?;
         }
+        let opening = Instant::now();
         open_session(state, mount, id, &cwd, req, account, resume).await?;
+        cx.clock.opened(opening.elapsed());
         store.with(id, |c| c.open = true);
     } else if store
         .with(id, |c| c.record.model != req.model)
@@ -749,6 +789,7 @@ async fn prepare(
     let op = crate::bridge::routes::turns::begin_turn_blocks(state, id, Value::Array(input))
         .await
         .map_err(ApiError::from)?;
+    cx.clock.begun(Instant::now());
     store.with(id, |c| c.op = Some(op.clone()));
     Ok((op, 0, plan))
 }
@@ -1084,6 +1125,7 @@ async fn drive(
     op: &Operation,
     cursor: &mut u64,
     tr: &mut Translator,
+    clock: &Clock,
     mut sink: impl FnMut(Option<Event>) -> bool,
 ) -> Result<(), ApiError> {
     let started = Instant::now();
@@ -1112,6 +1154,11 @@ async fn drive(
             match v.get("method").and_then(Value::as_str) {
                 Some("message") => {
                     let msg = v.pointer("/params/message").cloned().unwrap_or_default();
+                    if msg.get("type").and_then(Value::as_str) == Some("system")
+                        && msg.get("subtype").and_then(Value::as_str) == Some("init")
+                    {
+                        clock.ready(Instant::now());
+                    }
                     if !tr.started() {
                         if let Some(err) = sdk_error(&msg) {
                             return Err(err);
@@ -1286,6 +1333,7 @@ fn answer(
     cursor: u64,
     frames: Option<mpsc::UnboundedSender<Result<String, ApiError>>>,
     done: oneshot::Sender<Result<Value, ApiError>>,
+    clock: Clock,
 ) {
     tokio::spawn(async move {
         let mut cursor = cursor;
@@ -1293,18 +1341,24 @@ fn answer(
             Translator::new(req.stop_sequences.clone()).structured(req.output_format.is_some());
         // The message's last event waits until the answer is recorded.
         let mut last_event: Option<Event> = None;
-        let result = drive(&op, &mut cursor, &mut tr, |ev| match (&frames, ev) {
-            (_, Some(e)) if e.name == "message_stop" => {
-                last_event = Some(e);
-                true
+        let result = drive(&op, &mut cursor, &mut tr, &clock, |ev| {
+            if ev.is_some() {
+                clock.first(Instant::now());
             }
-            (Some(tx), Some(e)) => tx.send(Ok(stream::sse_frame(&e))).is_ok(),
-            (Some(tx), None) => tx.send(Ok(stream::PING_FRAME.to_string())).is_ok(),
-            (None, _) => !done.is_closed(),
+            match (&frames, ev) {
+                (_, Some(e)) if e.name == "message_stop" => {
+                    last_event = Some(e);
+                    true
+                }
+                (Some(tx), Some(e)) => tx.send(Ok(stream::sse_frame(&e))).is_ok(),
+                (Some(tx), None) => tx.send(Ok(stream::PING_FRAME.to_string())).is_ok(),
+                (None, _) => !done.is_closed(),
+            }
         })
         .await;
         match result {
             Ok(()) if tr.ended() => {
+                clock.ended(Instant::now());
                 record_answer(&state, &id, &req, &plan, &op, cursor, &tr);
                 if let (Some(tx), Some(e)) = (&frames, &last_event) {
                     let _ = tx.send(Ok(stream::sse_frame(e)));
@@ -1373,12 +1427,16 @@ async fn sse_response(
             }
         },
     );
+    let spent = cx.clock.stream_header();
     let mut resp = Response::new(axum::body::Body::from_stream(stream));
     let h = resp.headers_mut();
     h.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/event-stream; charset=utf-8"),
     );
+    if let Some(v) = spent {
+        h.insert(HeaderName::from_static(timing::HEADER), v);
+    }
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     h.insert(
         HeaderName::from_static("x-accel-buffering"),
