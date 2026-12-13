@@ -169,15 +169,29 @@ with `POST /threads {"resume": …, "account": …}`, which forks it).
 ## Several API servers
 
 Everything above is the **main** API server, the one there always was. More
-can be added on the HTTP API page (*Add API server*), each with a name, a
-loopback port of its own (the first free one from 5613 unless you pick one),
-its defaults and, above all, its own Claude account. Each is started and
-stopped on its own, keeps its own current conversation and token policy, and
-answers `503 bridge_not_started` until it is started. Added servers are saved
-with their defaults in `api-servers.json` in the app data directory (0600);
-whether one is open to tunnels is chosen at each start and never saved. The
-main server's defaults are never saved, as before. One Node host serves every
+can be added on the HTTP API page (*Add API server*, at the top of the
+page), each with a name, a port of its own (the first free one from 5613
+unless you pick one), its own reach and key ([CLAUDE-API.md](CLAUDE-API.md)
+"Access") and its defaults, its Claude account among them: one port can stay
+on this computer while another serves the local network and a third, with a
+key, a tunnel. A new server is reachable from this computer only, whatever
+the main server's reach. Each is started and stopped on its own, keeps its
+own current conversation and token policy, and answers `503
+bridge_not_started` until it is started. Added servers are saved with their
+defaults in `api-servers.json` in the app data directory (0600); whether one
+is open to tunnels is chosen at each start and never saved. The main
+server's defaults are never saved, as before. One Node host serves every
 server, and the conversations are one store.
+
+The page's list shows each server's state, port, reach, key (`keyHint`, its
+last four characters) and account, the tunnel pointed at it, and — while it
+runs — who can use it without its key, from the status alone
+(`exposureOf` in `src/app/core/api-servers.ts`): with a key, nobody (Mother
+Claude's own tokens aside); *Open to tunnels*, anyone who reaches the port,
+for everything; a server reachable
+beyond this computer without a key lets anyone there use its Claude API (the
+plan, not the tools). The selected server's panel says the same under
+*Reachable from* and *Authentication*.
 
 **One account only.** A server's *Account* is the default for new
 conversations, and a request may name another — the main server's behaviour.

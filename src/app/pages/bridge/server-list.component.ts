@@ -1,6 +1,16 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
 
-import { MAIN_SERVER, ServerAccount, ServerStatus, serverAccount } from '../../core/api-servers';
+import {
+  MAIN_SERVER,
+  ServerAccount,
+  ServerStatus,
+  exposureOf,
+  exposureWarning,
+  keyWords,
+  reachWords,
+  serverAccount,
+  tunnelHint,
+} from '../../core/api-servers';
 import { AccountsService } from '../../core/accounts.service';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { AccountRef } from '../../core/models';
@@ -12,15 +22,25 @@ interface Row {
   account: ServerAccount;
   /** Its account's chip, when it names one that exists. */
   chip: Pick<AccountRef, 'name' | 'color' | 'kind'> | null;
-  /** Running and open to tunnels: no token from anywhere. */
+  /** Running, open to tunnels and without a key: no token from anywhere. */
   open: boolean;
+  /** Where it can be reached from, and whether it has a key, in words. */
+  reach: string;
+  key: string;
+  /** Who can use it without its key, while it runs and anybody can. */
+  warning: string | null;
+  /** Who may call it through the tunnel that points at it (when the
+   * warning doesn't already say). */
+  tunnel: string | null;
 }
 
 /**
  * The API servers (docs/ACCOUNTS.md §13.6 item 5), main first: each with its
- * state, port, account (and "only this account") and the tunnel that points
- * at it; picking one shows its panel. Shown only while a server besides the
- * main one exists.
+ * state, port, where it can be reached from, its key (or none), account
+ * (and "only this account") and the tunnel that points at it — and, while it
+ * runs, who can use it without a key when anybody beyond this computer can;
+ * picking one shows its panel. Shown only while a server besides the main
+ * one exists.
  */
 @Component({
   selector: 'mc-api-server-list',
@@ -52,6 +72,10 @@ interface Row {
                 <span>{{ 'port {port}' | t: { port: r.s.port } }}</span>
                 <span class="sep" aria-hidden="true">·</span>
               }
+              <span class="reach">{{ r.reach }}</span>
+              <span class="sep" aria-hidden="true">·</span>
+              <span class="key" [class.warn-text]="!!r.warning">{{ r.key }}</span>
+              <span class="sep" aria-hidden="true">·</span>
               @if (r.chip) {
                 <mc-account-chip [account]="r.chip" />
               } @else if (r.account.missing) {
@@ -78,6 +102,12 @@ interface Row {
                   <span>{{ 'A tunnel points at it' | t }}</span>
                 }
               </span>
+              @if (r.tunnel) {
+                <span class="tunnel-who muted small">{{ r.tunnel }}</span>
+              }
+            }
+            @if (r.warning) {
+              <span class="exposed small" role="note">{{ r.warning }}</span>
             }
           </span>
         </button>
@@ -86,6 +116,9 @@ interface Row {
         <button class="btn ghost small" type="button" (click)="add.emit()">
           <mc-icon name="plus" [size]="15" /> {{ 'Add API server' | t }}
         </button>
+        <span class="muted small">{{
+          'Another port with its own reach, key and settings.' | t
+        }}</span>
       </div>
     </section>
   `,
@@ -175,8 +208,18 @@ interface Row {
       .tunnel .mono {
         color: var(--text);
       }
+      .tunnel-who {
+        padding-left: calc(13px + 0.3rem);
+      }
+      .exposed {
+        color: var(--amber);
+        font-weight: 600;
+      }
       .addrow {
         display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.2rem 0.6rem;
         padding: 0.3rem 0.2rem 0.1rem;
         border-top: 1px solid var(--border);
         margin-top: 0.35rem;
@@ -197,11 +240,16 @@ export class ApiServerListComponent {
     this.servers().map((s) => {
       const account = serverAccount(s, (id) => this.accounts.byId(id)?.name);
       const a = account.id && !account.missing ? this.accounts.byId(account.id) : undefined;
+      const warning = exposureWarning(s);
       return {
         s,
         account,
         chip: a ? { name: a.name, color: a.color, kind: a.kind } : null,
-        open: s.running && s.tokenPolicy === 'never',
+        open: s.running && exposureOf(s) === 'everything',
+        reach: reachWords(s.defaults.access),
+        key: keyWords(s),
+        warning,
+        tunnel: s.exposedByTunnel && !warning ? tunnelHint(s) : null,
       };
     }),
   );

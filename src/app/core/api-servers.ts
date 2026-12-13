@@ -25,6 +25,115 @@ const PORT_MAX = 65535;
 export type TokenPolicy = BridgeStatus['tokenPolicy'];
 const POLICIES: readonly TokenPolicy[] = ['required', 'local', 'never'];
 
+/**
+ * Who may use a server without its key (docs/CLAUDE-API.md "Access"; the
+ * server decides in `require_bridge_auth`):
+ * - `key`: it has one — every request carries it, from this computer too;
+ * - `token`: no key, but every request needs a Mother Claude token;
+ * - `here`: programs on this computer only — through a tunnel or from the
+ *   network nothing answers without a Mother Claude token;
+ * - `claudeApi`: reachable beyond this computer — anyone who reaches it uses
+ *   its Claude API (your plan), the rest needs a key;
+ * - `everything`: open to tunnels — anyone who reaches it uses all of it,
+ *   conversations with Claude Code's tools included.
+ */
+export type Exposure = 'key' | 'token' | 'here' | 'claudeApi' | 'everything';
+
+export function exposureOf(
+  s: Pick<ServerStatus, 'keyHint' | 'tokenPolicy'> & { defaults: Pick<BridgeDefaults, 'access'> },
+): Exposure {
+  if (s.keyHint) return 'key';
+  if (s.tokenPolicy === 'never') return 'everything';
+  if (s.tokenPolicy === 'required') return 'token';
+  return (s.defaults.access ?? 'local') === 'local' ? 'here' : 'claudeApi';
+}
+
+/** Where a server can be reached from, as the list of servers says it. */
+export function reachWords(access: BridgeDefaults['access']): string {
+  switch (access) {
+    case 'lan':
+      return tr('local network');
+    case 'all':
+      return tr('anywhere');
+    default:
+      return tr('this {computer} only', { computer: computerNoun() });
+  }
+}
+
+/** Whether a server has a key, as the list of servers says it. */
+export function keyWords(s: Pick<ServerStatus, 'keyHint'>): string {
+  return s.keyHint ? tr('key {hint}', { hint: s.keyHint }) : tr('no key');
+}
+
+/**
+ * Who can use a running server without its key, in plain words; null when
+ * nobody beyond this computer can (it has a key, or nothing answers there
+ * without a Mother Claude token).
+ */
+export function exposureWarning(
+  s: Pick<ServerStatus, 'keyHint' | 'tokenPolicy' | 'running' | 'exposedByTunnel'> & {
+    defaults: Pick<BridgeDefaults, 'access'>;
+  },
+): string | null {
+  if (!s.running) return null;
+  const computer = computerNoun();
+  switch (exposureOf(s)) {
+    case 'everything':
+      return s.exposedByTunnel
+        ? tr(
+            "Anyone with its tunnel's link can use all of it without a key — conversations with Claude Code's tools on this {computer} included.",
+            { computer },
+          )
+        : tr(
+            "Anyone who can reach it — through a tunnel you start later, too — can use all of it without a key, conversations with Claude Code's tools on this {computer} included.",
+            { computer },
+          );
+    case 'claudeApi':
+      if (s.defaults.access === 'lan') {
+        return tr(
+          'Anyone on your network can use your Claude plan through its Claude API, without a key.',
+        );
+      }
+      return s.exposedByTunnel
+        ? tr(
+            "Anyone with its tunnel's link, or who reaches this {computer} at a public address, can use your Claude plan through its Claude API, without a key.",
+            { computer },
+          )
+        : tr(
+            'Anyone who can reach this {computer} — at a public address or through a tunnel — can use your Claude plan through its Claude API, without a key.',
+            { computer },
+          );
+    default:
+      return null;
+  }
+}
+
+/** Who may call a server through a tunnel — its own, or the main port's
+ * (`name`: the server's, for the main port's tunnel). */
+export function tunnelHint(
+  s: Pick<ServerStatus, 'keyHint' | 'tokenPolicy'> & { defaults: Pick<BridgeDefaults, 'access'> },
+  name?: string,
+): string {
+  switch (exposureOf(s)) {
+    case 'key':
+      return tr('With its key.');
+    case 'everything':
+      return name
+        ? tr('{name} is open to tunnels: no token needed.', { name })
+        : tr('Open to tunnels: no token needed.');
+    case 'claudeApi':
+      if (s.defaults.access === 'all') {
+        return tr("Its Claude API without a key; the rest with a paired device's token.");
+      }
+      break;
+    default:
+      break;
+  }
+  return name
+    ? tr("With a paired device's token.")
+    : tr("With a paired device's token, while the tunnel points at its port.");
+}
+
 /** A server's defaults: the main server's {@link BridgeDefaults} plus
  * `accountOnly` — it runs only as `account`; sent only when true, and only
  * with an account. */
@@ -515,10 +624,7 @@ export function serverAddresses(s: ServerStatus, ctx: AddressContext): ServerAdd
       key: 'tunnel',
       label: tr('Through its tunnel'),
       url: `${s.tunnelUrl}/v1`,
-      hint:
-        s.tokenPolicy === 'never'
-          ? tr('Open to tunnels: no token needed.')
-          : tr("With a paired device's token, while the tunnel points at its port."),
+      hint: tunnelHint(s),
     });
   }
   if (!main && ctx.main.tunnelUrl) {
@@ -526,10 +632,7 @@ export function serverAddresses(s: ServerStatus, ctx: AddressContext): ServerAdd
       key: 'mainTunnel',
       label: tr("Through the main port's tunnel"),
       url: `${ctx.main.tunnelUrl}${s.prefix}/v1`,
-      hint:
-        s.tokenPolicy === 'never'
-          ? tr('{name} is open to tunnels: no token needed.', { name: s.name })
-          : tr("With a paired device's token."),
+      hint: tunnelHint(s, s.name),
     });
   }
   if (ctx.desktop) return [...own, ...viaMain, lan, ...tunnels];
@@ -541,7 +644,12 @@ export function serverAddresses(s: ServerStatus, ctx: AddressContext): ServerAdd
 }
 
 /** Who may call a server's own port without a token. */
-function tokenText(s: Pick<ServerStatus, 'tokenPolicy' | 'exposedByTunnel'>): string {
+function tokenText(s: Pick<ServerStatus, 'tokenPolicy' | 'exposedByTunnel' | 'keyHint'>): string {
+  if (s.keyHint) {
+    return tr('Every request carries its key, from this {computer} too.', {
+      computer: computerNoun(),
+    });
+  }
   switch (s.tokenPolicy) {
     case 'required':
       return tr('A token is required.');

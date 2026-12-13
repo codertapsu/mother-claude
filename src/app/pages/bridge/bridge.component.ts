@@ -19,6 +19,8 @@ import {
   ServerAddress,
   ServerDefaults,
   absorbReply,
+  exposureOf,
+  exposureWarning,
   lanBaseOf,
   normalizeServer,
   serverAccount,
@@ -80,7 +82,7 @@ interface ClaudeLine {
  * when it names one, running as one Claude account (docs/ACCOUNTS.md §13.5).
  * While there are, the screen lists them and the panel shows the one picked,
  * with its addresses; with only the main one it is the screen it always was,
- * plus a quiet *Add API server*. Phones may do all of it but open a port to
+ * with *Add API server* at its top. Phones may do all of it but open a port to
  * tunnels (the server enforces that, and a mode that skips approvals).
  */
 @Component({
@@ -120,6 +122,15 @@ interface ClaudeLine {
             (picked)="pick($event)"
             (add)="adding.set(true)"
           />
+        } @else if (s.enabled) {
+          <p class="add-server">
+            <button class="btn small" type="button" (click)="adding.set(true)">
+              <mc-icon name="plus" [size]="14" /> {{ 'Add API server' | t }}
+            </button>
+            <span class="muted small">{{
+              'Another port with its own reach, key and settings.' | t
+            }}</span>
+          </p>
         }
         @if (notice(); as n) {
           @if (n.at === 'top') {
@@ -176,8 +187,12 @@ interface ClaudeLine {
                 >
               }
             </dd>
+            @if (s.port) {
+              <dt>{{ 'Reachable from' | t }}</dt>
+              <dd>{{ reachName(s) | t }}</dd>
+            }
             <dt>{{ 'Authentication' | t }}</dt>
-            <dd [class.warn]="s.tokenPolicy === 'never'">{{ authLabel(s) }}</dd>
+            <dd [class.warn]="openWithoutKey(s)">{{ authLabel(s) }}</dd>
             @if (s.running) {
               <dt>{{ 'Started' | t }}</dt>
               <dd>{{ rel(s.startedAt) }}</dd>
@@ -203,7 +218,7 @@ interface ClaudeLine {
             </p>
           }
 
-          @if (s.tokenPolicy === 'never') {
+          @if (exposureOf(s) === 'everything') {
             <p class="warn">
               <strong>{{ 'No token is required from anywhere.' | t }}</strong>
               {{ openWarning(s) }}
@@ -214,6 +229,11 @@ interface ClaudeLine {
               {{ 'Turn off' | t }}
               <em>{{ 'Open to tunnels' | t }}</em>
               {{ 'below and restart to close it.' | t }}
+            </p>
+          } @else if (exposureWarning(s); as warning) {
+            <p class="warn">
+              {{ warning }}
+              {{ 'Give it a key under Access, then restart it.' | t }}
             </p>
           }
 
@@ -567,7 +587,7 @@ interface ClaudeLine {
           }
 
           <div class="key">
-            <span class="lbl">{{ 'Key' | t }}</span>
+            <span class="lbl">{{ 'API key' | t }}</span>
             @if (s.keyHint && keyAction() === 'keep') {
               <div class="row">
                 <span class="mono">{{ s.keyHint }}</span>
@@ -608,7 +628,7 @@ interface ClaudeLine {
                   [ngModel]="keyInput()"
                   (ngModelChange)="keyInput.set($event)"
                   [placeholder]="'No key — anyone who can reach it may call it' | t"
-                  [attr.aria-label]="'Key' | t"
+                  [attr.aria-label]="'API key' | t"
                   autocomplete="new-password"
                   spellcheck="false"
                 />
@@ -766,15 +786,6 @@ interface ClaudeLine {
           }}
         </p>
         <mc-api-clients />
-
-        @if (!multi() && s.enabled) {
-          <p class="more muted small">
-            <button class="btn ghost small" type="button" (click)="adding.set(true)">
-              <mc-icon name="plus" [size]="14" /> {{ 'Add API server' | t }}
-            </button>
-            <span>{{ 'Another API on a port of its own — for one Claude account, say.' | t }}</span>
-          </p>
-        }
 
         @if (!s.enabled) {
           <div class="card muted">
@@ -978,15 +989,12 @@ interface ClaudeLine {
       .said-top + .card.status {
         margin-top: 12px;
       }
-      .more {
+      .add-server {
         display: flex;
         align-items: center;
         flex-wrap: wrap;
         gap: 4px 10px;
-        margin: -24px 0 40px;
-      }
-      .more .btn {
-        margin-left: -0.6rem;
+        margin: 0 0 14px;
       }
       @media (max-width: 560px) {
         .form .row {
@@ -1562,16 +1570,38 @@ export class BridgeComponent {
 
   /** The Authentication line: who may call this port without a token. */
   authLabel(s: BridgeStatus): string {
-    switch (s.tokenPolicy) {
-      case 'required':
+    switch (exposureOf(s)) {
+      case 'key':
+        return tr('its key ({hint}) on every request', { hint: s.keyHint ?? '' });
+      case 'token':
         return tr('bearer token required');
-      case 'never':
+      case 'everything':
         return tr('none — anyone who can reach the port, through a tunnel too');
+      case 'claudeApi':
+        return tr('none for its Claude API, from wherever it is reachable; the rest needs a key');
       default:
         return s.exposedByTunnel
           ? tr('token required while a tunnel points at this port')
           : tr('none — any local tool can call it');
     }
+  }
+
+  /** Who may use a server without its key (docs/CLAUDE-API.md "Access"). */
+  readonly exposureOf = exposureOf;
+  /** Who can use it without its key, in words, while anybody beyond this
+   * computer can. */
+  readonly exposureWarning = exposureWarning;
+
+  /** Anybody beyond this computer may use it without a key. */
+  openWithoutKey(s: BridgeStatus): boolean {
+    const e = exposureOf(s);
+    return e === 'everything' || e === 'claudeApi';
+  }
+
+  /** Where the shown server can be reached from, in force (the form's
+   * choice takes effect at its next start). */
+  reachName(s: BridgeStatus): string {
+    return REACH_CHOICES.find((r) => r.value === (s.defaults.access ?? 'local'))?.label ?? '';
   }
 
   /** "3 operations" in flight. */
@@ -1582,9 +1612,13 @@ export class BridgeComponent {
   /** The call to paste into a terminal, matching this listener's auth policy. */
   snippet(s: BridgeStatus): string {
     const url = s.url ?? '/v1';
-    // The default policy wants a token too while a tunnel points at the port.
-    const needsToken = s.requireToken || (s.tokenPolicy === 'local' && s.exposedByTunnel);
-    const auth = needsToken ? ' \\\n  -H "Authorization: Bearer <token>"' : '';
+    // A key goes on every request; the default policy wants a token too
+    // while a tunnel points at the port.
+    const keyed = !!s.keyHint;
+    const needsToken = keyed || s.requireToken || (s.tokenPolicy === 'local' && s.exposedByTunnel);
+    const auth = needsToken
+      ? ` \\\n  -H "Authorization: Bearer ${keyed ? '<key>' : '<token>'}"`
+      : '';
     return (
       `curl -sS ${url}/chat${auth} \\\n` +
       `  -H 'Content-Type: application/json' \\\n` +

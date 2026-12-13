@@ -1449,6 +1449,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         points: [
           'Chương trình chạy trên máy tính này không cần token.',
           'Yêu cầu đến qua đường hầm cần token, và khi có đường hầm trỏ vào cổng API thì mọi yêu cầu đều cần.',
+          'Máy chủ có khóa cần khóa đó trong mọi yêu cầu, kể cả từ máy tính này.',
           'Dòng **Xác thực** trên trang **HTTP API** cho biết lúc này cần gì.',
         ],
       },
@@ -1461,15 +1462,20 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         ],
       },
       {
-        heading: 'Mỗi tài khoản một máy chủ API',
+        heading: 'Nhiều máy chủ API',
+        intro:
+          'Mỗi máy chủ API có cổng, phạm vi truy cập, khóa, tài khoản và các mặc định riêng: chẳng hạn một máy chủ chỉ cho máy tính này, một cho mạng cục bộ của bạn và một cho mọi nơi, qua ngrok.',
         steps: [
-          'Nhấn **Thêm máy chủ API**.',
+          'Nhấn **Thêm máy chủ API** ở đầu trang **HTTP API**.',
           'Điền **Tên** và, nếu có nhiều tài khoản, chọn **Tài khoản**.',
           'Để trống **Cổng** để dùng cổng trống kế tiếp.',
           'Nhấn **Thêm máy chủ API**.',
-          'Kiểm tra các mặc định của máy chủ, rồi khởi động nó, hoặc nhấn **Lưu mà không khởi động**.',
+          'Ở **Truy cập**, chọn nơi nó **Truy cập được từ** và, nếu vượt ra ngoài máy tính này, đặt cho nó một **Khóa API**.',
+          'Kiểm tra các mặc định còn lại của máy chủ, rồi khởi động nó, hoặc nhấn **Lưu mà không khởi động**.',
         ],
         points: [
+          'Máy chủ mới chỉ truy cập được từ máy tính này cho tới khi bạn đổi.',
+          'Danh sách hiện cổng của từng máy chủ, nơi truy cập được nó và nó có khóa hay không, và cho biết ai có thể dùng một máy chủ mà không cần khóa của nó.',
           '**Chỉ tài khoản này** khiến máy chủ chỉ chạy bằng một tài khoản: qua máy chủ đó, cuộc trò chuyện của các tài khoản khác coi như không tồn tại.',
           '**Quản lý** để đổi tên máy chủ, đổi cổng hoặc gỡ bỏ nó. Gỡ bỏ sẽ dừng máy chủ; các cuộc trò chuyện của nó vẫn được giữ.',
         ],
@@ -1517,7 +1523,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         steps: [
           'Ở **Truy cập**, chọn **Truy cập được từ**: **Máy tính này**, **Mạng cục bộ**, hoặc **Mọi nơi** — mọi địa chỉ của máy tính này, kể cả địa chỉ công khai, và các đường hầm như ngrok.',
           'Chọn **Cổng** (với máy chủ khác, ở mục **Quản lý**).',
-          'Nhập một **Khóa**, hoặc nhấn **Tạo** — hoặc để trống nếu không cần xác thực.',
+          'Nhập một **Khóa API**, hoặc nhấn **Tạo** — hoặc để trống nếu không cần xác thực.',
           'Nhấn **Khởi động API**, hoặc **Khởi động lại với cài đặt này**.',
         ],
         points: [

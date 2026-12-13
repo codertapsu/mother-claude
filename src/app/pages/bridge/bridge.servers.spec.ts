@@ -149,13 +149,19 @@ describe('BridgeComponent servers', () => {
       url: text(a.querySelector('.aurl')),
     }));
 
-  it('with no servers field looks as it did, plus a quiet Add API server', async () => {
+  it('with no servers field looks as it did, with Add API server at its top', async () => {
     setup();
     await render(main());
     expect(el.querySelector('mc-api-server-list')).toBeNull();
     expect(el.querySelector('mc-api-server-addresses')).toBeNull();
     expect(head()).toBe('running http://127.0.0.1:5612 Stop');
-    expect(text(el.querySelector('.more'))).toContain('Add API server');
+    const add = el.querySelector('.add-server');
+    expect(text(add)).toBe('Add API server Another port with its own reach, key and settings.');
+    // Above the status, not under the clients at the bottom.
+    expect(
+      add!.compareDocumentPosition(el.querySelector('.status')!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(el.querySelector('.more')).toBeNull();
     // No "Only this account" for the main server while it is the only one.
     expect(el.textContent).not.toContain('Only this account');
     // The main server's routes, with the request as before.
@@ -176,9 +182,9 @@ describe('BridgeComponent servers', () => {
       ]),
     );
     expect(rows()).toEqual([
-      'Main running port 5612 · automatic account',
-      'Work running port 5613 · Account Work · only this account A tunnel points at it: https://acme.ngrok.app',
-      'Personal stopped port 5614 · its account was removed · only this account',
+      'Main running port 5612 · this computer only · no key · automatic account',
+      "Work running port 5613 · this computer only · no key · Account Work · only this account A tunnel points at it: https://acme.ngrok.app With a paired device's token, while the tunnel points at its port.",
+      'Personal stopped port 5614 · this computer only · no key · its account was removed · only this account',
     ]);
     // The main server's panel, named, with its own addresses.
     expect(head()).toBe('Main running http://127.0.0.1:5612 Stop');
@@ -186,9 +192,95 @@ describe('BridgeComponent servers', () => {
       "https://<the computer's address>:6725/v1",
       'http://127.0.0.1:5612/v1',
     ]);
-    // Adding is in the list now, not under the buttons.
-    expect(el.querySelector('.more')).toBeNull();
-    expect(text(el.querySelector('mc-api-server-list'))).toContain('Add API server');
+    // Adding is in the list now, not at the top.
+    expect(el.querySelector('.add-server')).toBeNull();
+    expect(text(el.querySelector('mc-api-server-list .addrow'))).toBe(
+      'Add API server Another port with its own reach, key and settings.',
+    );
+  });
+
+  it('says where each server is reachable from, its key, and who can use it without one', async () => {
+    setup();
+    await render(
+      withServers(
+        [
+          work({
+            keyHint: '…k3Yz',
+            defaults: { account: MOCK_ACCOUNT_WORK, accountOnly: true, access: 'all' },
+          }),
+          personal({
+            running: true,
+            url: 'http://127.0.0.1:5614',
+            tokenPolicy: 'never',
+            exposedByTunnel: true,
+            tunnelUrl: 'https://open.ngrok.app',
+          }),
+          {
+            id: 'lab',
+            name: 'Lab',
+            running: true,
+            port: 5615,
+            url: 'http://127.0.0.1:5615',
+            prefix: '/servers/lab',
+            requireToken: false,
+            tokenPolicy: 'local',
+            exposedByTunnel: false,
+            defaults: { access: 'lan' },
+            threads: [],
+          },
+        ],
+        {
+          defaults: { cwd: '/Users/me/dev', access: 'all' },
+          exposedByTunnel: true,
+          tunnelUrl: 'https://main.ngrok.app',
+        },
+      ),
+    );
+    expect(rows()).toEqual([
+      "Main running port 5612 · anywhere · no key · automatic account A tunnel points at it: https://main.ngrok.app Anyone with its tunnel's link, or who reaches this computer at a public address, can use your Claude plan through its Claude API, without a key.",
+      'Work running port 5613 · anywhere · key …k3Yz · Account Work · only this account A tunnel points at it: https://acme.ngrok.app With its key.',
+      "Personal running open to tunnels port 5614 · this computer only · no key · Account Marcus (Pro) · only this account A tunnel points at it: https://open.ngrok.app Anyone with its tunnel's link can use all of it without a key — conversations with Claude Code's tools on this computer included.",
+      'Lab running port 5615 · local network · no key · automatic account Anyone on your network can use your Claude plan through its Claude API, without a key.',
+    ]);
+    // A key closes what Open to tunnels would open.
+    await click('Work');
+    expect(words(el.querySelector('.facts'))).toContain('Reachable from Anywhere');
+    expect(words(el.querySelector('.facts'))).toContain(
+      'Authentication its key (…k3Yz) on every request',
+    );
+    expect(el.querySelectorAll('.status p.warn').length).toBe(0);
+  });
+
+  it("states the shown server's reach and key in its status", async () => {
+    setup();
+    await render(
+      main({ keyHint: '…k3Yz', exposedByTunnel: true, tunnelUrl: 'https://x.ngrok.app' }),
+    );
+    expect(words(el.querySelector('.facts'))).toContain('Reachable from This computer');
+    expect(words(el.querySelector('.facts'))).toContain(
+      'Authentication its key (…k3Yz) on every request',
+    );
+    expect(text(el.querySelector('.snippet'))).toContain('Authorization: Bearer <key>');
+    expect(el.querySelectorAll('.status p.warn').length).toBe(0);
+  });
+
+  it('does not call a server with a key open, even open to tunnels', async () => {
+    setup();
+    await render(main({ tokenPolicy: 'never', keyHint: '…k3Yz' }));
+    expect(el.textContent).not.toContain('No token is required from anywhere.');
+    expect(el.querySelectorAll('.status p.warn').length).toBe(0);
+  });
+
+  it('warns while anybody beyond this computer may use the Claude API without a key', async () => {
+    setup();
+    await render(main({ defaults: { cwd: '/Users/me/dev', access: 'all' } }));
+    expect(words(el.querySelector('.facts'))).toContain(
+      'Authentication none for its Claude API, from wherever it is reachable; the rest needs a key',
+    );
+    expect(text(el.querySelector('.status p.warn'))).toBe(
+      'Anyone who can reach this computer — at a public address or through a tunnel — can use your Claude plan through its Claude API, without a key. Give it a key under Access, then restart it.',
+    );
+    expect(text(el.querySelector('.snippet'))).not.toContain('Authorization');
   });
 
   it("shows a picked server's panel, its addresses and its routes", async () => {

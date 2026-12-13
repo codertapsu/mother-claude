@@ -4208,6 +4208,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Programs on this computer need no token.',
           'A request that comes through a tunnel needs a token, and while a tunnel points at the API port every request does.',
+          'A server with a key needs that key on every request, from this computer too.',
           'The **Authentication** line on **HTTP API** says what is needed right now.',
         ],
       },
@@ -4220,15 +4221,20 @@ const TOPICS: HelpTopicSource[] = [
         ],
       },
       {
-        heading: 'An API server per account',
+        heading: 'Several API servers',
+        intro:
+          'Each API server has its own port, reach, key, account and defaults: one for this computer only, say, one for your local network and one for anywhere, through ngrok.',
         steps: [
-          'Press **Add API server**.',
+          'Press **Add API server** at the top of **HTTP API**.',
           'Fill in a **Name** and, with several accounts, pick the **Account**.',
           'Leave **Port** empty to take the next free one.',
           'Press **Add API server**.',
-          'Check its defaults, then start it, or press **Save without starting**.',
+          'Under **Access**, choose where it is **Reachable from** and, for anything beyond this computer, give it an **API key**.',
+          'Check its other defaults, then start it, or press **Save without starting**.',
         ],
         points: [
+          'A new server is reachable from this computer only until you change it.',
+          "The list shows each server's port, where it is reachable from and whether it has a key, and says who can use one without its key.",
           "**Only this account** makes a server run as one account: other accounts' conversations do not exist through it.",
           '**Manage** renames a server, changes its port or removes it. Removing stops it; its conversations are kept.',
         ],
@@ -4288,7 +4294,7 @@ const TOPICS: HelpTopicSource[] = [
         steps: [
           'Under **Access**, choose **Reachable from**: **This computer**, **Local network**, or **Anywhere** — every address of this computer, public ones too, and tunnels such as ngrok.',
           'Choose the **Port** (for another server, under **Manage**).',
-          'Type a **Key**, or press **Generate** — or leave it blank for no authentication.',
+          'Type an **API key**, or press **Generate** — or leave it blank for no authentication.',
           'Press **Start the API**, or **Restart with these settings**.',
         ],
         points: [

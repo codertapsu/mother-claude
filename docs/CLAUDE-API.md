@@ -196,7 +196,10 @@ Who may call an API server is set when it starts, on the HTTP API page
 (**Access**) or the start routes (`POST /api/bridge/start`, `POST
 /api/bridge/servers/{id}/start`): from where, and with which key. Code:
 `bridge::claude_api::access`, `bridge::claude_api::network`,
-`require_bridge_auth` (`bridge/mod.rs`).
+`require_bridge_auth` (`bridge/mod.rs`). Each API server has its own reach,
+port and key, so one server per reach keeps a port on this computer while
+another is open ([BRIDGE.md](BRIDGE.md) "Several API servers"); the page's
+list says, for each, who can use it without its key.
 
 **Reachable from** (`access` in the server's defaults):
 

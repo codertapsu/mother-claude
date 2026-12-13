@@ -323,7 +323,7 @@
   "the /v1 routes": "các route /v1",
   "to local tools.": "cho các công cụ cục bộ.",
   "Add API server": "Thêm máy chủ API",
-  "Another API on a port of its own — for one Claude account, say.": "Một API khác trên cổng riêng — chẳng hạn cho một tài khoản Claude.",
+  "Another port with its own reach, key and settings.": "Một cổng khác với phạm vi truy cập, khóa và cài đặt riêng.",
   "The API is disabled for this process": "API bị tắt cho tiến trình này",
   "it||an account": "tài khoản đó",
   "Start the API": "Khởi động API",

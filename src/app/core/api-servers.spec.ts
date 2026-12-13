@@ -4,11 +4,15 @@ import {
   ServerStatus,
   absorbReply,
   accountInUseText,
+  exposureOf,
+  exposureWarning,
+  keyWords,
   lanBaseOf,
   normalizeDefaults,
   normalizeServer,
   parsePort,
   portProblem,
+  reachWords,
   remoteServers,
   serverAccount,
   serverAddresses,
@@ -16,6 +20,7 @@ import {
   serverNameProblem,
   serverPanel,
   serversOf,
+  tunnelHint,
   tunnelServer,
   withoutServer,
 } from './api-servers';
@@ -413,6 +418,95 @@ describe('API servers: addresses', () => {
     expect(lanBaseOf(null, 'https://abc.ngrok-free.app')).toBeNull();
     expect(lanBaseOf(null, 'http://192.168.1.23:6725')).toBeNull();
     expect(lanBaseOf(null, 'not a url')).toBeNull();
+  });
+});
+
+describe('API servers: who can use one without its key', () => {
+  // "this computer": no spec before may have named the desktop's system.
+  beforeEach(() => hostOsSignal.set(undefined));
+
+  const server = (
+    over: {
+      keyHint?: string;
+      tokenPolicy?: 'required' | 'local' | 'never';
+      access?: 'local' | 'lan' | 'all';
+      running?: boolean;
+      exposedByTunnel?: boolean;
+    } = {},
+  ) => ({
+    running: over.running ?? true,
+    keyHint: over.keyHint,
+    tokenPolicy: over.tokenPolicy ?? 'local',
+    exposedByTunnel: over.exposedByTunnel ?? false,
+    defaults: over.access ? { access: over.access } : {},
+  });
+
+  it("follows the server's rule: its key first, then open to tunnels, a token, the reach", () => {
+    expect(exposureOf(server({ keyHint: '…abcd', tokenPolicy: 'never', access: 'all' }))).toBe(
+      'key',
+    );
+    expect(exposureOf(server({ tokenPolicy: 'never' }))).toBe('everything');
+    expect(exposureOf(server({ tokenPolicy: 'required', access: 'all' }))).toBe('token');
+    expect(exposureOf(server())).toBe('here');
+    expect(exposureOf(server({ access: 'local' }))).toBe('here');
+    expect(exposureOf(server({ access: 'lan' }))).toBe('claudeApi');
+    expect(exposureOf(server({ access: 'all' }))).toBe('claudeApi');
+  });
+
+  it('says it plainly while it runs and anybody beyond this computer can', () => {
+    expect(exposureWarning(server({ keyHint: '…abcd', access: 'all' }))).toBeNull();
+    expect(exposureWarning(server({ exposedByTunnel: true }))).toBeNull();
+    expect(exposureWarning(server({ tokenPolicy: 'never', running: false }))).toBeNull();
+    expect(exposureWarning(server({ tokenPolicy: 'never', exposedByTunnel: true }))).toBe(
+      "Anyone with its tunnel's link can use all of it without a key — conversations with Claude Code's tools on this computer included.",
+    );
+    expect(exposureWarning(server({ tokenPolicy: 'never' }))).toContain(
+      'through a tunnel you start later, too',
+    );
+    expect(exposureWarning(server({ access: 'lan', exposedByTunnel: true }))).toBe(
+      'Anyone on your network can use your Claude plan through its Claude API, without a key.',
+    );
+    expect(exposureWarning(server({ access: 'all', exposedByTunnel: true }))).toBe(
+      "Anyone with its tunnel's link, or who reaches this computer at a public address, can use your Claude plan through its Claude API, without a key.",
+    );
+    expect(exposureWarning(server({ access: 'all' }))).toBe(
+      'Anyone who can reach this computer — at a public address or through a tunnel — can use your Claude plan through its Claude API, without a key.',
+    );
+  });
+
+  it('names the reach and the key', () => {
+    expect([
+      reachWords(undefined),
+      reachWords('local'),
+      reachWords('lan'),
+      reachWords('all'),
+    ]).toEqual(['this computer only', 'this computer only', 'local network', 'anywhere']);
+    expect(keyWords({ keyHint: '…abcd' })).toBe('key …abcd');
+    expect(keyWords({})).toBe('no key');
+  });
+
+  it('tells who may call it through a tunnel and on its own port, its key first', () => {
+    expect(tunnelHint(server({ keyHint: '…abcd', tokenPolicy: 'never' }))).toBe('With its key.');
+    expect(tunnelHint(server({ keyHint: '…abcd' }), 'Work')).toBe('With its key.');
+    expect(tunnelHint(server({ access: 'all' }))).toBe(
+      "Its Claude API without a key; the rest with a paired device's token.",
+    );
+    expect(tunnelHint(server({ access: 'lan' }))).toBe(
+      "With a paired device's token, while the tunnel points at its port.",
+    );
+    expect(tunnelHint(server({ tokenPolicy: 'never' }), 'Work')).toBe(
+      'Work is open to tunnels: no token needed.',
+    );
+    const [, keyed] = serversOf(withServers([{ ...work, keyHint: '…abcd' }]));
+    const a = serverAddresses(keyed, {
+      desktop: true,
+      main: { port: 5612, running: true },
+      lanBase: null,
+    });
+    expect(a.find((x) => x.key === 'own')?.hint).toBe(
+      'Every request carries its key, from this computer too.',
+    );
+    expect(a.find((x) => x.key === 'tunnel')?.hint).toBe('With its key.');
   });
 });
 

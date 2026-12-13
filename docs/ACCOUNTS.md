@@ -1555,10 +1555,11 @@ says so and cannot start (`account_not_found`) until another is chosen.
 4. **Backups**: a *Storage* section — the backup folder first, *Add
    storage…* (the same suggestions as the folder), and each storage's sets
    with *Bring back…* and *Move here…*.
-5. **HTTP API**: the servers, main first, each with its state,
-   port, account and tunnel; *Add API server* (name, account, *Only this
-   account*, port, the defaults); the panel shows the selected server, with its
-   addresses (its port, through the main port, on the network).
+5. **HTTP API**: *Add API server* at the top (name, account, *Only this
+   account*, port, the defaults); the servers, main first, each with its
+   state, port, reach, key, account and tunnel, and who can use it without
+   its key; the panel shows the selected server, with its addresses (its
+   port, through the main port, on the network).
 6. **Phones** (LAN or tunnel) get all of it, as §13.9 says: Select, Move
    data, Undo, the storages, Back up now, Restore, Pull, the backup settings,
    account defaults and copy consent, and the API servers. What needs the
