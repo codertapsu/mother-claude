@@ -51,8 +51,9 @@ impl FsWatcher {
 
         for path in paths {
             if path.exists() {
-                // notify-debouncer-full 0.5: Debouncer implements Watcher itself
-                // and manages its file-id cache internally.
+                // The debouncer watches, and keeps its file-id cache, itself.
+                // Its events name paths under `path` as it was given (notify 9),
+                // not as the system resolved it.
                 debouncer.watch(path, RecursiveMode::Recursive)?;
                 tracing::debug!(path = %path.display(), "watching");
             } else {
