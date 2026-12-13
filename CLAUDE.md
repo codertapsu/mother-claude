@@ -678,7 +678,10 @@ their proxy, `view`), each changed on the computer that keeps it.
   to one (`bridge::send_message` refuses, caps `claude_api`). A request
   finds its conversation by the fingerprints of the history it sends, or
   names it (`x-conversation-id`; `latest`: its folder's last one with the
-  same settings); other settings fork it. Grouped by `X-Client-Id`, the
+  same settings); other settings fork it. A new one may start in a Claude
+  Code process kept ready for its settings (`claude_api::spares`, the SDK's
+  `prewarm()`: waiting in `<app data>/api-spares`, at most
+  `MOTHER_CLAUDE_API_SPARES`, 2). Grouped by `X-Client-Id`, the
   header is the application's own folder path inside the Clients' folder
   (`app/device/day`, `store::client_path`: safe parts, six deep, never
   outside it). An `x-api-key`

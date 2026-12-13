@@ -635,6 +635,10 @@ pub(crate) async fn halt(state: &AppState, server: &ApiServer) {
     *guard = None;
     server.note_listener(false, None);
     drop(guard);
+    // Nothing asks for a new conversation while no API server runs.
+    if !state.bridge.servers.all().iter().any(|s| s.is_running()) {
+        state.bridge.api.spares.close_all(state);
+    }
     announce(state, server, "stopped").await;
 }
 

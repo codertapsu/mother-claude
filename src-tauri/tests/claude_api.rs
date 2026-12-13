@@ -1340,3 +1340,233 @@ async fn a_server_can_be_reached_beyond_this_computer() {
     let next = relaunch(&f);
     assert_eq!(next.bridge.main().port(), Some(port));
 }
+
+/// What the host was sent, `op`, for requests whose system prompt is
+/// `system` (each test below has its own).
+fn host_ops_for(op: &str, system: &str) -> Vec<Value> {
+    std::fs::read_to_string(host_log())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|r| r["op"] == op && r["systemPrompt"] == system)
+        .collect()
+}
+
+/// The processes kept ready, once there are `n` (they start in the
+/// background).
+async fn parked(f: &Fixture, n: usize) -> Vec<String> {
+    for _ in 0..250 {
+        let ids = f.st.bridge.api.spares.parked_ids();
+        if ids.len() == n {
+            return ids;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!(
+        "expected {n} ready processes, have {:?}",
+        f.st.bridge.api.spares.parked_ids()
+    );
+}
+
+fn ask(system: &str, text: &str) -> Value {
+    json!({
+        "model": "claude-sonnet-5-5", "max_tokens": 256, "system": system,
+        "messages": [{ "role": "user", "content": text }],
+    })
+}
+
+/// Settings a client asks for again get a Claude Code process kept ready,
+/// and the next new conversation with them starts in it (its id is the
+/// process's); other settings start as before and leave it be.
+#[tokio::test]
+async fn new_conversations_start_in_a_process_kept_ready() {
+    let f = boot().await;
+    f.st.bridge.api.spares.set_limit(2);
+    let api = f.start(BridgeDefaults::default()).await;
+    let system = "Read boards (ready).";
+
+    // Asked once: nothing is kept for one request.
+    let (s, _, v) = messages(&api, ask(system, "one"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(host_ops_for("spare.prewarm", system).is_empty());
+
+    // Asked again (a new conversation of its own): one is kept, with the
+    // conversation's settings and a folder of ours to wait in.
+    let (s, _, v) = messages(&api, ask(system, "two"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let ready = parked(&f, 1).await;
+    let started = &host_ops("spare.prewarm", &ready[0])[0];
+    assert_eq!(started["systemPrompt"], system);
+    assert_eq!(started["model"], "claude-sonnet-5-5");
+    assert_eq!(started["maxOutputTokens"], 256);
+    assert_eq!(
+        started["cwd"],
+        Value::Null,
+        "the folder comes with the claim"
+    );
+    let park = started["parkDir"].as_str().unwrap();
+    assert!(park.ends_with("api-spares"), "{park}");
+    assert!(Path::new(park).is_dir());
+
+    // The next new conversation starts in it, under its id.
+    let (s, h, v) = messages(&api, ask(system, "three"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(conversation(&h), ready[0]);
+    assert_eq!(text_of(&v), "Echo (turn 1): three");
+    let created = &host_ops("session.create", &ready[0])[0];
+    assert_eq!(created["spare"], true);
+    assert_eq!(created["systemPrompt"], system);
+    assert!(created["cwd"]
+        .as_str()
+        .is_some_and(|c| c.contains("claude-api")));
+    let timing = h["server-timing"].to_str().unwrap();
+    assert!(timing.contains("desc=\"a ready Claude Code\""), "{timing}");
+    // …and another is kept for the one after it.
+    let next = parked(&f, 1).await;
+    assert_ne!(next, ready);
+
+    // It goes on as any conversation does.
+    let (s, h, v) = messages(
+        &api,
+        json!({
+            "model": "claude-sonnet-5-5", "max_tokens": 256, "system": system,
+            "messages": [
+                { "role": "user", "content": "three" },
+                { "role": "assistant", "content": v["content"] },
+                { "role": "user", "content": "four" },
+            ],
+        }),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(conversation(&h), ready[0]);
+    assert_eq!(text_of(&v), "Echo (turn 2): four");
+
+    // Other settings start as before and leave the ready one be.
+    let (s, h, v) = messages(&api, ask("Something else (ready).", "five"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let other = conversation(&h);
+    assert!(!next.contains(&other));
+    assert_eq!(host_ops("session.create", &other)[0]["spare"], false);
+    let timing = h["server-timing"].to_str().unwrap();
+    assert!(timing.contains("desc=\"starting Claude Code\""), "{timing}");
+    assert_eq!(f.st.bridge.api.spares.parked_ids(), next);
+
+    // Past the limit, the one whose settings were asked for longest ago
+    // goes.
+    f.st.bridge.api.spares.set_limit(1);
+    let (s, _, _) = messages(&api, ask("Something else (ready).", "six"), &[]).await;
+    assert_eq!(s, StatusCode::OK);
+    let replaced = parked(&f, 1).await;
+    assert_ne!(replaced, next);
+    assert_eq!(
+        host_ops("spare.prewarm", &replaced[0])[0]["systemPrompt"],
+        "Something else (ready)."
+    );
+    for _ in 0..100 {
+        if !host_ops("spare.close", &next[0]).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(host_ops("spare.close", &next[0]).len(), 1, "let go");
+}
+
+/// A process that could not start is not tried again for a while, one that
+/// died is forgotten, and none is kept while they are off: the
+/// conversations start as before.
+#[tokio::test]
+async fn ready_processes_that_fail_die_or_are_off_are_not_used() {
+    let f = boot().await;
+    f.st.bridge.api.spares.set_limit(2);
+    let api = f.start(BridgeDefaults::default()).await;
+
+    let failing = "SPAREFAIL (ready).";
+    for text in ["a", "b", "c", "d"] {
+        let (s, _, v) = messages(&api, ask(failing, text), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        host_ops_for("spare.prewarm", failing).len(),
+        1,
+        "tried once"
+    );
+    assert!(f.st.bridge.api.spares.parked_ids().is_empty());
+
+    let dying = "SPAREDIES (ready).";
+    for text in ["a", "b"] {
+        let (s, _, v) = messages(&api, ask(dying, text), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let mut died = None;
+    for _ in 0..250 {
+        if let Some(op) = host_ops_for("spare.prewarm", dying).first() {
+            died = op["sessionId"].as_str().map(str::to_string);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let died = died.expect("one was started");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(f.st.bridge.api.spares.parked_ids().is_empty(), "it died");
+    let (s, h, v) = messages(&api, ask(dying, "c"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_ne!(conversation(&h), died);
+    assert_eq!(
+        host_ops("session.create", &conversation(&h))[0]["spare"],
+        false
+    );
+
+    f.st.bridge.api.spares.set_limit(0);
+    let off = "Off (ready).";
+    for text in ["a", "b", "c"] {
+        let (s, h, v) = messages(&api, ask(off, text), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        assert_eq!(
+            host_ops("session.create", &conversation(&h))[0]["spare"],
+            false
+        );
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(host_ops_for("spare.prewarm", off).is_empty());
+}
+
+/// An account whose sign-in fails has its ready processes let go, and gets
+/// none until a turn of it works again.
+#[tokio::test]
+async fn a_failed_sign_in_lets_its_ready_processes_go() {
+    let f = boot().await;
+    f.st.bridge.api.spares.set_limit(2);
+    let api = f.start(BridgeDefaults::default()).await;
+    let system = "Signed in (ready).";
+    for text in ["a", "b"] {
+        let (s, _, v) = messages(&api, ask(system, text), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let ready = parked(&f, 1).await;
+
+    let (s, _, v) = messages(&api, ask("Another (ready).", "AUTHFAIL"), &[]).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "{v}");
+    parked(&f, 0).await;
+    for _ in 0..100 {
+        if !host_ops("spare.close", &ready[0]).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(host_ops("spare.close", &ready[0]).len(), 1, "let go");
+
+    // Held: this request's turn works, but none was started before it did.
+    let (s, _, v) = messages(&api, ask(system, "c"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(host_ops_for("spare.prewarm", system).len(), 1);
+    // A turn worked: the next request keeps one again.
+    let (s, _, v) = messages(&api, ask(system, "d"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let again = parked(&f, 1).await;
+    assert_ne!(again, ready);
+}

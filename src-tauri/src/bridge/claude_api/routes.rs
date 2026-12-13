@@ -31,6 +31,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, oneshot};
 
 use super::convert::{self, ToolResult};
+use super::spares::Want;
 use super::store::{Busy, Client, GroupBy, Lookup, Record, Store};
 use super::stream::{self, Event, ToolCall, Translator};
 use super::timing::{self, Clock};
@@ -309,7 +310,16 @@ pub async fn create(
         .filter(|v| !v.is_empty())
         .or_else(|| req.conversation.clone());
     let req = Arc::new(req);
-    let (id, plan) = match resolve(&cx, &dir, &req, named.as_deref()).await {
+    // A new conversation of this request would run as this account: a ready
+    // process kept for its settings starts it.
+    let new_account = mount
+        .defaults
+        .account
+        .clone()
+        .unwrap_or_else(|| state.accounts.account_for_bridge(&dir.to_string_lossy()));
+    let want = want(&state, &req, &new_account);
+    let spare_key = want.as_ref().map(|w| w.key.as_str());
+    let (id, plan) = match resolve(&cx, &dir, &req, named.as_deref(), spare_key).await {
         Ok(p) => p,
         Err(e) => return cx.fail(e),
     };
@@ -323,10 +333,10 @@ pub async fn create(
         .api
         .with(&id, |c| c.record.account.clone())
         .filter(|a| !a.is_empty() && state.accounts.get(a).is_some())
-        .or_else(|| mount.defaults.account.clone())
-        .unwrap_or_else(|| state.accounts.account_for_bridge(&dir.to_string_lossy()));
+        .unwrap_or(new_account);
     if let Some(only) = mount.defaults.only_account() {
         if account != only {
+            state.bridge.api.spares.discard(&state, &id);
             state.bridge.api.release(&id);
             return cx.fail(ApiError::not_found(format!(
                 "{CONVERSATION_HEADER}: no conversation {id} for this client"
@@ -337,11 +347,15 @@ pub async fn create(
         match prepare(&cx, &mount, &id, &dir, &client, &req, plan, &account).await {
             Ok(v) => v,
             Err(e) => {
+                state.bridge.api.spares.discard(&state, &id);
                 forget_unanswered(&state, &id).await;
                 state.bridge.api.release(&id);
                 return cx.fail(e);
             }
         };
+    if let Some(want) = want {
+        state.bridge.api.spares.wanted(&state, want);
+    }
     let mut extra = vec![(
         HeaderName::from_static(CONVERSATION_HEADER),
         HeaderValue::from_str(&id).unwrap_or_else(|_| HeaderValue::from_static("")),
@@ -463,6 +477,7 @@ async fn resolve(
     dir: &FsPath,
     req: &MessagesRequest,
     named: Option<&str>,
+    spare_key: Option<&str>,
 ) -> Result<(String, Plan), ApiError> {
     let store = &cx.state.bridge.api;
     let settings = settings_of(req);
@@ -522,11 +537,11 @@ async fn resolve(
             }
             // Other settings: a new conversation goes on from this one.
             store.release(id);
-            return new_conversation(cx, dir, req, settings, Some(id), append);
+            return new_conversation(cx, dir, req, settings, Some(id), append, None);
         }
         // Another history than the conversation's: a branch of its own.
         store.release(id);
-        return new_conversation(cx, dir, req, settings, None, false);
+        return new_conversation(cx, dir, req, settings, None, false, spare_key);
     }
 
     let mut found = store.lookup(dir, &settings, &history);
@@ -538,9 +553,9 @@ async fn resolve(
     }
     match found {
         Lookup::Claimed(id) => next(cx, &id, req, false),
-        Lookup::Fork(from) => new_conversation(cx, dir, req, settings, Some(&from), false),
+        Lookup::Fork(from) => new_conversation(cx, dir, req, settings, Some(&from), false, None),
         Lookup::Settling(_) | Lookup::Nothing => {
-            new_conversation(cx, dir, req, settings, None, false)
+            new_conversation(cx, dir, req, settings, None, false, spare_key)
         }
     }
 }
@@ -611,7 +626,10 @@ fn next(
 }
 
 /// A new conversation for the request, claimed: forked from `fork_from`, or
-/// begun with the request's history written into its first message.
+/// begun with the request's history written into its first message — in
+/// the process kept ready for `spare_key`'s settings when there is one (its
+/// id is the conversation's).
+#[allow(clippy::too_many_arguments)]
 fn new_conversation(
     cx: &Cx,
     dir: &FsPath,
@@ -619,6 +637,7 @@ fn new_conversation(
     settings: String,
     fork_from: Option<&str>,
     append: bool,
+    spare_key: Option<&str>,
 ) -> Result<(String, Plan), ApiError> {
     let store = &cx.state.bridge.api;
     let last_at = req.messages.len() - 1;
@@ -661,7 +680,10 @@ fn new_conversation(
         ),
         None => Default::default(),
     };
-    let id = uuid::Uuid::new_v4().to_string();
+    let id = spare_key
+        .filter(|_| fork_from.is_none())
+        .and_then(|k| store.spares.take(k))
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let now = crate::claude::registry::now_ms();
     store.insert(
         Record {
@@ -758,8 +780,8 @@ async fn prepare(
             plan = reseed(state, id, req, plan)?;
         }
         let opening = Instant::now();
-        open_session(state, mount, id, &cwd, req, account, resume).await?;
-        cx.clock.opened(opening.elapsed());
+        let ready = open_session(state, mount, id, &cwd, req, account, resume).await?;
+        cx.clock.opened(opening.elapsed(), ready);
         store.with(id, |c| c.open = true);
     } else if store
         .with(id, |c| c.record.model != req.model)
@@ -902,36 +924,17 @@ pub async fn close_conversation(state: &AppState, id: &str) {
     crate::bridge::close_thread(state, id).await;
 }
 
-/// Opens a conversation's Claude Code session: the model alone, with the
-/// client's system prompt and tools. `resume`: the transcript it goes on
-/// from (`true`: a fork of it).
-#[allow(clippy::too_many_arguments)]
-async fn open_session(
-    state: &AppState,
-    mount: &MountPolicy,
-    id: &str,
-    cwd: &str,
-    req: &MessagesRequest,
-    account: &str,
-    resume: Option<(String, bool)>,
-) -> Result<(), ApiError> {
-    let env = state.accounts.env(account).map_err(|e| {
-        ApiError::unavailable(format!(
-            "The Claude account this API runs as cannot be used: {e}"
-        ))
-    })?;
+/// What a conversation's process starts with but its folder, title and
+/// resume: the model alone, with the client's system prompt and tools.
+fn session_options(req: &MessagesRequest) -> Value {
     let mut options = json!({
         "bare": true,
-        "cwd": cwd,
         "permissionMode": "default",
         "includePartialMessages": true,
         "model": req.model,
         "systemPrompt": system_prompt(req),
         "maxOutputTokens": req.max_tokens,
     });
-    if let Some(title) = req.first_text() {
-        options["title"] = json!(title);
-    }
     if !req.tools.is_empty() && req.tool_choice.as_deref() != Some("none") {
         options["clientTools"] = Value::Array(
             req.tools
@@ -961,6 +964,62 @@ async fn open_session(
     if let Some(f) = &req.output_format {
         options["outputFormat"] = json!({ "type": "json_schema", "schema": f["schema"] });
     }
+    options
+}
+
+/// The options with the account's environment in.
+pub(super) fn with_env(mut options: Value, env: &crate::claude::accounts::AccountEnv) -> Value {
+    if !env.is_inherit() {
+        options["env"] = json!(env.overrides());
+    }
+    options
+}
+
+/// What a ready process for a new conversation of this request, as
+/// `account`, starts with (none while they are off or `account` is not
+/// one).
+fn want(state: &AppState, req: &MessagesRequest, account: &str) -> Option<Want> {
+    if !state.bridge.api.spares.enabled() {
+        return None;
+    }
+    Want::new(state, account, session_options(req))
+}
+
+/// Opens a conversation's Claude Code session: the model alone, with the
+/// client's system prompt and tools. `resume`: the transcript it goes on
+/// from (`true`: a fork of it). Whether it opened in a ready process.
+#[allow(clippy::too_many_arguments)]
+async fn open_session(
+    state: &AppState,
+    mount: &MountPolicy,
+    id: &str,
+    cwd: &str,
+    req: &MessagesRequest,
+    account: &str,
+    resume: Option<(String, bool)>,
+) -> Result<bool, ApiError> {
+    let env = state.accounts.env(account).map_err(|e| {
+        state.bridge.api.spares.discard(state, id);
+        ApiError::unavailable(format!(
+            "The Claude account this API runs as cannot be used: {e}"
+        ))
+    })?;
+    let base = session_options(req);
+    // A conversation that begins may open in the process kept ready for it
+    // (handed over with its id, for these very settings).
+    let spare = resume.is_none()
+        && match super::spares::key_for(state, account, &base) {
+            Some(key) => state.bridge.api.spares.opens(state, id, &key),
+            None => {
+                state.bridge.api.spares.discard(state, id);
+                false
+            }
+        };
+    let mut options = base;
+    options["cwd"] = json!(cwd);
+    if let Some(title) = req.first_text() {
+        options["title"] = json!(title);
+    }
     let persisted = resume.is_some();
     if let Some((from, fork)) = resume {
         options["resume"] = json!(from);
@@ -969,16 +1028,18 @@ async fn open_session(
         }
     }
     state.bridge.remember_options(id, &options);
-    if !env.is_inherit() {
-        options["env"] = json!(env.overrides());
+    let options = with_env(options, &env);
+    let mut params = json!({ "sessionId": id, "options": options });
+    if spare {
+        params["spare"] = json!(true);
     }
-    state
+    let reply = state
         .bridge
         .host
         .call(
             state,
             "session.create",
-            json!({ "sessionId": id, "options": options }),
+            params,
             crate::bridge::host::CREATE_TIMEOUT,
         )
         .await
@@ -1001,7 +1062,7 @@ async fn open_session(
         })
         .await;
     state.mark_owned(id, cwd, now).await;
-    Ok(())
+    Ok(reply.get("warm").and_then(Value::as_bool) == Some(true))
 }
 
 /// Hands the client's tool results to the calls the turn waits on.

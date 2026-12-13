@@ -245,6 +245,8 @@ pub struct Store {
     /// The sweeper (idle processes closed, tool calls nobody answers given
     /// up) runs.
     pub sweeping: std::sync::atomic::AtomicBool,
+    /// Claude Code processes kept ready for new conversations.
+    pub spares: super::spares::Spares,
 }
 
 /// What a request's history finds among a client's conversations.
@@ -307,9 +309,12 @@ pub struct ClientRecord {
 }
 
 impl Store {
-    pub fn new(default_root: Option<PathBuf>) -> Self {
+    /// `default_root`: where servers without a data folder keep their
+    /// clients; `park`: where ready processes wait (none: none is kept).
+    pub fn new(default_root: Option<PathBuf>, park: Option<PathBuf>) -> Self {
         Self {
             default_root,
+            spares: super::spares::Spares::new(park),
             ..Self::default()
         }
     }

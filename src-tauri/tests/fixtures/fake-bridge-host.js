@@ -24,6 +24,11 @@
 // StructuredOutput tool: `{"reply": "Echo (turn N): <line>"}`, the tool's
 // result before the message's end; "SORETRY" first sends an output the
 // schema refuses (tried again), "PREAMBLE" writes a sentence before the call.
+//
+// Ready processes (`spare.prewarm`, `spare.close`) are kept by id; a
+// `session.create` with `spare` that finds its id's one answers `warm`. A
+// system prompt with "SPAREFAIL" makes the start fail, one with "SPAREDIES"
+// makes the ready process die (a `spare` frame) a moment after it started.
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
@@ -55,6 +60,8 @@ const asked = new Map();
 const bare = new Map();
 // requestId -> { sessionId, turnId, tool } for client tool calls.
 const toolCalls = new Map();
+// sessionId -> options of the ready processes.
+const spares = new Map();
 
 const lastLine = (content) => {
   const blocks = Array.isArray(content) ? content : [{ type: 'text', text: String(content || '') }];
@@ -225,6 +232,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     thinkingConfig: (c.options && c.options.thinkingConfig) || null,
     outputFormat: (c.options && c.options.outputFormat) || null,
     cwd: (c.options && c.options.cwd) || null,
+    spare: Boolean(c.spare),
+    parkDir: c.parkDir || null,
     setModel: c.op === 'session.setModel' ? c.model : null,
     env: env
       ? {
@@ -237,7 +246,29 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   });
   const reply = (result) => send({ t: 'reply', id: c.id, ok: true, result });
   switch (c.op) {
-    case 'session.create':
+    case 'spare.prewarm': {
+      const prompt = (c.options && c.options.systemPrompt) || '';
+      if (prompt.includes('SPAREFAIL')) {
+        return send({
+          t: 'reply',
+          id: c.id,
+          ok: false,
+          error: { code: 'claude_error', message: 'A ready Claude Code could not start: fake' },
+        });
+      }
+      spares.set(c.sessionId, c.options);
+      if (prompt.includes('SPAREDIES')) {
+        setTimeout(() => {
+          if (spares.delete(c.sessionId)) send({ t: 'spare', sessionId: c.sessionId, state: 'exited' });
+        }, 50);
+      }
+      return setTimeout(() => reply({ sessionId: c.sessionId }), 20);
+    }
+    case 'spare.close':
+      return reply(spares.delete(c.sessionId) ? { ok: true } : { ok: true, alreadyClosed: true });
+    case 'session.create': {
+      const warm = Boolean(c.spare) && spares.has(c.sessionId);
+      spares.delete(c.sessionId);
       if (c.options && c.options.bare) {
         const from = c.options.resume && bare.get(c.options.resume);
         bare.set(c.sessionId, { options: c.options, turns: from ? from.turns : 0, turnId: null });
@@ -247,7 +278,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         lastModified: Date.now() + store.size,
       });
       live.add(c.sessionId);
-      return reply({ sessionId: c.sessionId, cwd: c.options && c.options.cwd });
+      return reply({ sessionId: c.sessionId, cwd: c.options && c.options.cwd, warm });
+    }
     case 'session.setModel': {
       const conv = bare.get(c.sessionId);
       if (conv) conv.options = { ...conv.options, model: c.model };

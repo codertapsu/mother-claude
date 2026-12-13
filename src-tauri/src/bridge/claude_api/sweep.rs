@@ -1,8 +1,9 @@
 //! Keeping the Claude API's conversations in bounds: a conversation idle
 //! for [`IDLE_CLOSE`] has its Claude Code process closed (its next request
-//! resumes it from its transcript), and tool calls a client has not answered
+//! resumes it from its transcript), tool calls a client has not answered
 //! for [`TOOL_WAIT`] are given up (the turn ends; results sent later are read
-//! as a message).
+//! as a message), and processes kept ready whose settings nobody asks for
+//! any more are let go ([`super::spares`]).
 
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -41,4 +42,5 @@ pub async fn sweep(state: &AppState, now: Instant) {
         tracing::debug!(conversation = %id, "closing an idle Claude API conversation");
         super::routes::close_conversation(state, &id).await;
     }
+    store.spares.sweep(state, now);
 }

@@ -195,6 +195,7 @@ pub async fn refresh_all(state: &AppState) {
 
 /// A turn of `id` worked: whatever failed to authenticate before works now.
 pub async fn note_auth_ok(state: &AppState, id: &str) {
+    state.bridge.api.spares.account_ok(id);
     let mut changed = false;
     state.accounts.runtime.update(id, |s| {
         changed = s.auth_failed;
@@ -210,6 +211,8 @@ pub async fn note_auth_failed(state: &AppState, id: &str) {
     if state.accounts.get(id).is_none() {
         return;
     }
+    // Its processes kept ready signed in the same way.
+    state.bridge.api.spares.account_failed(state, id);
     let mut changed = false;
     state.accounts.runtime.update(id, |s| {
         changed = !s.auth_failed;

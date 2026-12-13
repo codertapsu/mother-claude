@@ -320,7 +320,10 @@ impl BridgeState {
             servers,
             accounts: std::sync::Mutex::new(HashMap::new()),
             options: std::sync::Mutex::new(HashMap::new()),
-            api: claude_api::store::Store::new(data_dir.map(|d| d.join(claude_api::DEFAULT_DIR))),
+            api: claude_api::store::Store::new(
+                data_dir.map(|d| d.join(claude_api::DEFAULT_DIR)),
+                data_dir.map(|d| d.join(claude_api::spares::PARK_DIR)),
+            ),
         }
     }
 

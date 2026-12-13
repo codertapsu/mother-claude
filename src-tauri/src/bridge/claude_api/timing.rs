@@ -5,7 +5,8 @@
 //! * `mc`: Mother Claude's own work (reading the request, finding its
 //!   conversation, handing the turn to Claude Code);
 //! * `queue`: waiting for the conversation to finish its last turn;
-//! * `open`: starting (or resuming) the conversation's Claude Code process;
+//! * `open`: starting (or resuming) the conversation's Claude Code process,
+//!   or handing a new conversation to one kept ready (its `desc` says so);
 //! * `start`: Claude Code beginning the turn (its `system/init`) — most of a
 //!   new process's start-up lands here;
 //! * `ttft`: from then to the answer's first event (the API's first byte);
@@ -29,6 +30,8 @@ pub struct Timing {
     arrived: Instant,
     queued: Duration,
     opened: Option<Duration>,
+    /// It opened in a process kept ready.
+    ready_process: bool,
     begun: Option<Instant>,
     ready: Option<Instant>,
     first: Option<Instant>,
@@ -51,6 +54,7 @@ impl Clock {
             arrived,
             queued: Duration::ZERO,
             opened: None,
+            ready_process: false,
             begun: None,
             ready: None,
             first: None,
@@ -67,9 +71,13 @@ impl Clock {
         self.with(|t| t.queued += d);
     }
 
-    /// Time spent starting the conversation's Claude Code process.
-    pub fn opened(&self, d: Duration) {
-        self.with(|t| t.opened = Some(t.opened.unwrap_or_default() + d));
+    /// Time spent starting the conversation's Claude Code process —
+    /// `ready_process`: handing it to one kept ready.
+    pub fn opened(&self, d: Duration, ready_process: bool) {
+        self.with(|t| {
+            t.opened = Some(t.opened.unwrap_or_default() + d);
+            t.ready_process |= ready_process;
+        });
     }
 
     /// The turn is in Claude Code's hands.
@@ -131,7 +139,12 @@ impl Timing {
             ));
         }
         if let Some(o) = self.opened {
-            parts.push(format!("open;dur={};desc=\"starting Claude Code\"", ms(o)));
+            let desc = if self.ready_process {
+                "a ready Claude Code"
+            } else {
+                "starting Claude Code"
+            };
+            parts.push(format!("open;dur={};desc=\"{desc}\"", ms(o)));
         }
         if let Some(r) = self.ready {
             parts.push(format!(
@@ -177,7 +190,7 @@ mod tests {
         let t0 = Instant::now();
         let c = Clock::starting_at(t0);
         c.queued(Duration::from_millis(40));
-        c.opened(Duration::from_millis(300));
+        c.opened(Duration::from_millis(300), false);
         c.begun(at(t0, 360));
         c.ready(at(t0, 1_360));
         c.ready(at(t0, 9_000)); // a later turn's init changes nothing
@@ -193,6 +206,18 @@ mod tests {
              ttft;dur=2000;desc=\"first token\", \
              gen;dur=4000;desc=\"the rest of the answer\", \
              total;dur=7360"
+        );
+    }
+
+    #[test]
+    fn a_conversation_handed_to_a_ready_process_says_so() {
+        let t0 = Instant::now();
+        let c = Clock::starting_at(t0);
+        c.opened(Duration::from_millis(30), true);
+        c.begun(at(t0, 35));
+        assert_eq!(
+            c.stream_header().unwrap().to_str().unwrap(),
+            "mc;dur=5;desc=\"Mother Claude\", open;dur=30;desc=\"a ready Claude Code\""
         );
     }
 

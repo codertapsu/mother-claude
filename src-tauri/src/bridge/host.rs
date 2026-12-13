@@ -387,11 +387,12 @@ impl RuntimeHost {
         }
         self.abandon_generation(dead.generation, failure.as_deref());
         // Conversations do not survive their host, so every operation still
-        // running against it is dead too.
+        // running against it is dead too — and its ready processes are gone.
         state
             .bridge
             .ops
             .fail_all("runtime_unavailable", "The bridge host exited.");
+        state.bridge.api.spares.clear();
     }
 
     /// Fail the in-flight RPCs belonging to one host generation, saying why
@@ -684,6 +685,13 @@ async fn handle_frame(state: &AppState, frame: Value) {
                     "method": "thread/closed",
                     "params": { "thread_id": id, "reason": frame.get("reason") }
                 }));
+            }
+        }
+
+        // A process kept ready for a new conversation died.
+        "spare" => {
+            if let Some(id) = frame.get("sessionId").and_then(Value::as_str) {
+                state.bridge.api.spares.exited(id);
             }
         }
 

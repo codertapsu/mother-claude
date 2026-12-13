@@ -22,6 +22,7 @@ pub mod convert;
 pub mod extras;
 pub mod network;
 pub mod routes;
+pub mod spares;
 pub mod store;
 pub mod stream;
 pub mod sweep;

@@ -124,6 +124,8 @@ it. So an unchanged client keeps one conversation going without knowing it.
   resumes it from its transcript. At most 8 run at once: past that the one
   used longest ago is closed. A transcript that is gone (deleted, pruned) is
   replaced by a session of the same id with the history written in.
+- **A new conversation** starts in a Claude Code process kept ready for its
+  settings when there is one ([Ready processes](#ready-processes)).
 
 `GET /v1/conversations` lists the caller's (`limit`, `after_id`; the models
 list's page shape), `GET /v1/conversations/{id}` one with its messages (the
@@ -368,6 +370,42 @@ off, so the answer reads as before).
    interrupted and a conversation that never answered is forgotten. Errors
    Claude Code reports (signed out, a rate limit, billing) become the API's.
 
+### Ready processes
+
+Starting Claude Code is most of a new conversation's wait (`open` and
+`start` below): its process, configuration, sign-in and tools. So once a
+request with the same settings comes a second time — its account, model,
+system prompt, tools, thinking, effort, output format and `max_tokens`:
+what a process starts with but its folder — Mother Claude keeps one Claude
+Code process started with them, waiting in an empty folder of its own
+(`<app data>/api-spares`; the Agent SDK's `prewarm()`,
+`claude_api::spares`). The next **new** conversation with those settings
+starts in it: Claude Code moves to the client's folder and takes the first
+message at once, and the conversation has the id the process was started
+with. Another is then kept for the one after. A fork or a resumed
+conversation starts from its transcript, as before.
+
+- At most 2 at once (`MOTHER_CLAUDE_API_SPARES`: a number up to 8, `0`
+  turns them off); a new one puts out the one whose settings were asked for
+  longest ago. Each holds about 250 MB of memory while it waits.
+- One whose settings nobody asked for in an hour is closed, as are all when
+  the bridge host stops or no API server runs, and an account's when its
+  sign-in fails (none for it until one of its turns works again). One that
+  could not start is not tried again for those settings for 10 minutes.
+- A process that cannot take the conversation (it died, Claude Code refused
+  the folder) is let go and the conversation starts as before; nothing of it
+  ran. The answer's `Server-Timing` says which: `open` with `desc="a ready
+  Claude Code"`.
+- A client that changes its settings at every request (a time in its system
+  prompt, say) gets none; one that keeps them gets one from its second
+  request on.
+
+Measured on a Mac (Claude Code 2.1.346, the version the bridge host
+bundles): a ready process took a new conversation in about 25 ms and sent
+its first API request about 10 ms after the message, where a cold start
+took about 250 ms and 150 ms; a slower disk or a virus scanner adds to the
+cold start only.
+
 **Where the time went.** Every answer carries a `Server-Timing` header
 (`claude_api::timing`), in milliseconds:
 
@@ -375,7 +413,7 @@ off, so the answer reads as before).
 |---|---|
 | `mc` | Mother Claude's own work: reading the request, finding its conversation, handing the turn over |
 | `queue` | waiting for the conversation to end its last turn (only when it waited) |
-| `open` | starting or resuming the conversation's Claude Code process (only when one was started) |
+| `open` | starting or resuming the conversation's Claude Code process (only when one was started), or handing a new one to a [ready process](#ready-processes) (`desc="a ready Claude Code"`) |
 | `start` | Claude Code beginning the turn (its `system/init`): a new process's start-up lands here |
 | `ttft` | from then to the answer's first event — the API's first byte |
 | `gen` | the rest of the answer, thinking included |
