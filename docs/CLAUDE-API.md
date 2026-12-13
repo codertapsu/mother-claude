@@ -400,12 +400,18 @@ conversation starts from its transcript, as before.
   prompt, say) gets none; one that keeps them gets one from its second
   request on.
 
-Measured on a Mac (Claude Code 2.1.346, the version the bridge host
-bundles): a ready process took a new conversation in about 25 ms and sent
-its first API request about 10 ms after the message, where a cold start
-took about 250 ms and 150 ms; a slower disk or a virus scanner adds to the
-cold start only. `node scripts/spare-check.mjs` measures it on a computer and
-checks the host's part (docs/BRIDGE.md, Verification).
+Measured with `node scripts/spare-check.mjs` (Claude Code 2.1.346, the
+version the bridge host bundles; medians of five, docs/BRIDGE.md,
+Verification), from opening a new conversation to its first API request:
+
+| Computer | Cold start | Ready process |
+|---|---|---|
+| Mac (Apple silicon, SSD) | about 0.45 s (250 ms to open, 200 ms more) | about 35 ms (25 ms, 10 ms) |
+| Windows 11 (Defender on) | about 1.0 s (280 ms, 720 ms); 3–4 s for the first start in a while | about 0.4 s (110 ms, 300 ms) |
+
+On Windows the first message still costs a ready process about 0.3 s:
+what waits for the claim (the folder's context, the session's
+registration) runs then.
 
 **Where the time went.** Every answer carries a `Server-Timing` header
 (`claude_api::timing`), in milliseconds:
