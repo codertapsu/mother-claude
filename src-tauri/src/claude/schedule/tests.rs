@@ -14,6 +14,15 @@ fn daily(time: &str) -> Repeat {
     Repeat::Daily { time: time.into() }
 }
 
+/// A daily time that next comes `hours` after `NOW` wherever the tests run:
+/// a fixed one (09:00) falls within the next hour in some time zone.
+fn daily_after(hours: i64) -> Repeat {
+    let at = chrono::DateTime::from_timestamp_millis(NOW + hours * H)
+        .unwrap()
+        .with_timezone(&chrono::Local);
+    daily(&at.format("%H:%M").to_string())
+}
+
 fn sched(repeat: Repeat) -> Schedule {
     Schedule::new(S, "Check the build", repeat, "Mac", true, true, NOW).unwrap()
 }
@@ -121,7 +130,7 @@ fn the_store_keeps_them_across_a_restart_and_reads_them_one_by_one() {
     let dir = tempfile::tempdir().unwrap();
     let store = Schedules::load(Some(dir.path()));
     let a = store.add(sched(once(NOW + 2 * H))).unwrap();
-    let b = store.add(sched(daily("09:00"))).unwrap();
+    let b = store.add(sched(daily_after(12))).unwrap();
     let other = store
         .add(Schedule::new(OTHER, "Hello", once(NOW + H), "Mac", true, true, NOW).unwrap())
         .unwrap();
