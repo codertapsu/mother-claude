@@ -95,17 +95,42 @@ async fn status_with(binary: &str) -> AuthStatus {
 }
 
 pub(crate) async fn status_with_env(binary: &str, account: &AccountEnv) -> AuthStatus {
+    let mut command = status_command(binary);
+    if !account.is_inherit() {
+        // Another account: the scrubbed environment plus its own part. The
+        // Default's check keeps the environment it always had.
+        crate::claude::control::scrub_child_env(&mut command, account);
+    }
+    run_status(binary, command).await
+}
+
+/// Claude Code's own sign-in — the one `claude auth login` keeps and
+/// `claude auth logout` ends — leaving out what this environment carries
+/// that would answer for it instead: an API key, a token, a provider switch
+/// ([`ACCOUNT_OVERRIDE_ENV`](crate::claude::accounts::ACCOUNT_OVERRIDE_ENV)).
+pub(crate) async fn stored_status(binary: &str) -> AuthStatus {
+    run_status(binary, stored_status_command(binary)).await
+}
+
+fn stored_status_command(binary: &str) -> tokio::process::Command {
+    let mut command = status_command(binary);
+    for key in crate::claude::accounts::ACCOUNT_OVERRIDE_ENV {
+        command.env_remove(key);
+    }
+    command
+}
+
+fn status_command(binary: &str) -> tokio::process::Command {
     let mut command = crate::proc::command(binary);
     command
         .arg("auth")
         .arg("status")
         .arg("--json")
         .stdin(Stdio::null());
-    if !account.is_inherit() {
-        // Another account: the scrubbed environment plus its own part. The
-        // Default's check keeps the environment it always had.
-        crate::claude::control::scrub_child_env(&mut command, account);
-    }
+    command
+}
+
+async fn run_status(binary: &str, mut command: tokio::process::Command) -> AuthStatus {
     let run = command.output();
 
     let output = match tokio::time::timeout(std::time::Duration::from_secs(20), run).await {
@@ -218,6 +243,31 @@ mod tests {
         assert!(!status.logged_in);
         assert!(status.error.is_some());
         assert!(status.summary().contains("could not check"));
+    }
+
+    #[test]
+    fn the_stored_sign_in_is_asked_without_what_would_answer_for_it() {
+        // An API key or a token in the environment is no sign-in of Claude
+        // Code's own: each variable is taken out of the check's environment.
+        let command = stored_status_command("claude");
+        let removed: Vec<_> = command
+            .as_std()
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(key, _)| key.to_string_lossy().into_owned())
+            .collect();
+        for key in crate::claude::accounts::ACCOUNT_OVERRIDE_ENV {
+            assert!(removed.iter().any(|k| k == key), "{key} stays in the check");
+        }
+        assert!(
+            command
+                .as_std()
+                .get_envs()
+                .all(|(_, value)| value.is_none()),
+            "nothing is set"
+        );
+        // The Default's own check keeps its environment as it was.
+        assert_eq!(status_command("claude").as_std().get_envs().count(), 0);
     }
 
     #[tokio::test]

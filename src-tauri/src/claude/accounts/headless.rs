@@ -37,7 +37,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::claude::accounts::AccountEnv;
 use crate::claude::secrets::{Secret, SecretName, SecretStore};
 use crate::state::AppState;
 
@@ -287,13 +286,15 @@ pub async fn sign_out_with(
     record
 }
 
-/// Claude Code's own sign-in (in its config directory), apart from a token.
+/// Claude Code's own sign-in (in its config directory), apart from a token:
+/// an API key or a token the container's environment carries is no sign-in
+/// `claude auth logout` could end.
 pub async fn browser_signed_in() -> bool {
     browser_signed_in_with(&crate::claude::claude_bin()).await
 }
 
 async fn browser_signed_in_with(bin: &str) -> bool {
-    let status = crate::claude::auth::status_with_env(bin, &AccountEnv::Inherit).await;
+    let status = crate::claude::auth::stored_status(bin).await;
     status.logged_in && status.auth_method.as_deref() != Some("oauth_token")
 }
 
