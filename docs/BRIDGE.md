@@ -93,7 +93,11 @@ or `all` to start every saved [API server](#several-api-servers) too, each
 closed to tunnels. `MOTHER_CLAUDE_BRIDGE_ACCOUNT` (an account's id or name)
 chooses the autostarted API's account, and `MOTHER_CLAUDE_BRIDGE_ACCOUNT_ONLY=1`
 makes it run as that account only; an account that does not exist starts
-nothing rather than the wrong one.
+nothing rather than the wrong one. `MOTHER_CLAUDE_BRIDGE_GROUP_CLIENTS_BY`
+(`none`, `ip`, `key`, `user` or `header`) is how its Claude API groups its
+clients, so a server that restarts on its own (a headless one) keeps
+grouping them as before; a value that is none of those starts nothing
+either.
 
 ### Controlling it over HTTP
 
@@ -301,6 +305,7 @@ Configuration lives in the environment (see `.env.example`):
 | `MOTHER_CLAUDE_BRIDGE_AUTOSTART` | off | `1` starts the main API server at launch; `all` every saved one too, each closed to tunnels |
 | `MOTHER_CLAUDE_BRIDGE_ACCOUNT` | unset | The autostarted main server's account: an id or a name |
 | `MOTHER_CLAUDE_BRIDGE_ACCOUNT_ONLY` | off | `1`: the autostarted main server runs as that account only |
+| `MOTHER_CLAUDE_BRIDGE_GROUP_CLIENTS_BY` | `none` | How the autostarted main server's Claude API groups its clients: `none`, `ip`, `key`, `user` or `header` |
 | `MOTHER_CLAUDE_BRIDGE_PORT` | `5612` | `0` serves only `/v1` on the main port; set, it wins over a port chosen in the app |
 | `MOTHER_CLAUDE_BRIDGE_REQUIRE_TOKEN` | **off** | `1` requires a bearer token **on the loopback port** too; `never` drops it for everyone who can reach that port, tunnels included (below) |
 | `MOTHER_CLAUDE_BRIDGE_CWD` | your home directory | Default working directory for new conversations |

@@ -1316,8 +1316,9 @@ async fn with_only_the_main_server_everything_reads_as_before() {
 }
 
 /// `MOTHER_CLAUDE_BRIDGE_AUTOSTART`: `1` the main server, with the account
-/// `MOTHER_CLAUDE_BRIDGE_ACCOUNT` names (only it with `_ACCOUNT_ONLY`); `all`
-/// every saved server too, closed to tunnels. A wrong account starts nothing.
+/// `MOTHER_CLAUDE_BRIDGE_ACCOUNT` names (only it with `_ACCOUNT_ONLY`) and the
+/// grouping `MOTHER_CLAUDE_BRIDGE_GROUP_CLIENTS_BY` names; `all` every saved
+/// server too, closed to tunnels. A wrong account or grouping starts nothing.
 #[tokio::test]
 async fn autostart_starts_what_it_is_asked_to() {
     use mother_claude_lib::bridge::{autostart_with, Autostart};
@@ -1334,24 +1335,28 @@ async fn autostart_starts_what_it_is_asked_to() {
     saved.update_saved(|d| d.default_thread = Some("0a1b2c3d-0000-4000-8000-0000000000aa".into()));
     let main = f.st.bridge.main();
 
-    autostart_with(&f.st, Autostart::Off, None, false).await;
+    autostart_with(&f.st, Autostart::Off, None, false, None).await;
     assert!(!main.is_running());
-    // An account no one has, or one account only without one: nothing starts.
-    autostart_with(&f.st, Autostart::Main, Some("Nobody"), false).await;
-    autostart_with(&f.st, Autostart::Main, None, true).await;
+    // An account no one has, one account only without one, or a grouping
+    // that is none: nothing starts.
+    autostart_with(&f.st, Autostart::Main, Some("Nobody"), false, None).await;
+    autostart_with(&f.st, Autostart::Main, None, true, None).await;
+    autostart_with(&f.st, Autostart::Main, None, false, Some("by-device")).await;
     assert!(!main.is_running());
-    // By name (any case), only that one.
-    autostart_with(&f.st, Autostart::Main, Some("work"), true).await;
+    // By name (any case), only that one, its clients grouped as told.
+    autostart_with(&f.st, Autostart::Main, Some("work"), true, Some(" Header ")).await;
     assert!(main.is_running());
     assert_eq!(main.defaults().account.as_deref(), Some(work.id.as_str()));
     assert!(main.defaults().account_only);
+    assert_eq!(main.defaults().group_clients_by.as_deref(), Some("header"));
     assert!(!saved.is_running(), "`1` starts the main server alone");
     control::stop(&f.st).await.unwrap();
 
     // `all`: the saved one too, closed to tunnels, without the gone conversation.
-    autostart_with(&f.st, Autostart::All, Some(&work.id), false).await;
+    autostart_with(&f.st, Autostart::All, Some(&work.id), false, None).await;
     assert!(main.is_running());
     assert!(!main.defaults().account_only);
+    assert!(main.defaults().group_clients_by.is_none());
     assert!(saved.is_running());
     assert_eq!(saved.token_policy(), TokenPolicy::Local);
     assert!(saved.saved().default_thread.is_none());

@@ -1600,15 +1600,31 @@ impl Autostart {
 
 /// The main server's defaults at an autostart: the account
 /// `MOTHER_CLAUDE_BRIDGE_ACCOUNT` names (an id, or a name in any case), and
-/// only that one with `MOTHER_CLAUDE_BRIDGE_ACCOUNT_ONLY=1`. A name no
-/// account has, or "only" without an account, is an error: the API then does
-/// not start, rather than run under another account than the one asked for.
+/// only that one with `MOTHER_CLAUDE_BRIDGE_ACCOUNT_ONLY=1`; how the Claude
+/// API groups its clients, `MOTHER_CLAUDE_BRIDGE_GROUP_CLIENTS_BY` (one of
+/// [`claude_api::store::GROUP_BY`]), so a server its environment starts —
+/// a headless one, after every restart — groups them as it was told. A name
+/// no account has, "only" without an account, or a grouping that is none of
+/// those is an error: the API then does not start, rather than run otherwise
+/// than asked.
 pub fn autostart_defaults(
     state: &AppState,
     account: Option<&str>,
     only: bool,
+    group: Option<&str>,
 ) -> Result<control::BridgeDefaults, String> {
     let mut defaults = control::BridgeDefaults::default();
+    if let Some(group) = group.map(str::trim).filter(|g| !g.is_empty()) {
+        let group = group.to_ascii_lowercase();
+        if !claude_api::store::GROUP_BY.contains(&group.as_str()) {
+            return Err(format!(
+                "MOTHER_CLAUDE_BRIDGE_GROUP_CLIENTS_BY is none of {} ({group:?}), so the API \
+                 was not started.",
+                claude_api::store::GROUP_BY.join(", ")
+            ));
+        }
+        defaults.group_clients_by = Some(group);
+    }
     if let Some(wanted) = account.map(str::trim).filter(|a| !a.is_empty()) {
         let found = state.accounts.get(wanted).map(|a| a.id).or_else(|| {
             state
@@ -1642,8 +1658,9 @@ pub fn autostart_defaults(
 }
 
 /// Start the API at boot when `MOTHER_CLAUDE_BRIDGE_AUTOSTART` asks for it:
-/// `1` the main server (with `MOTHER_CLAUDE_BRIDGE_ACCOUNT` and
-/// `MOTHER_CLAUDE_BRIDGE_ACCOUNT_ONLY`), `all` every saved server too.
+/// `1` the main server (with `MOTHER_CLAUDE_BRIDGE_ACCOUNT`,
+/// `MOTHER_CLAUDE_BRIDGE_ACCOUNT_ONLY` and
+/// `MOTHER_CLAUDE_BRIDGE_GROUP_CLIENTS_BY`), `all` every saved server too.
 ///
 /// Off by default: the app should not publish these ports just because it
 /// opened. The flag exists for headless and CI runs, where there is no one to
@@ -1660,7 +1677,8 @@ pub async fn autostart(state: AppState) {
     );
     let account = std::env::var("MOTHER_CLAUDE_BRIDGE_ACCOUNT").ok();
     let only = env_flag("MOTHER_CLAUDE_BRIDGE_ACCOUNT_ONLY", false);
-    autostart_with(&state, mode, account.as_deref(), only).await;
+    let group = std::env::var("MOTHER_CLAUDE_BRIDGE_GROUP_CLIENTS_BY").ok();
+    autostart_with(&state, mode, account.as_deref(), only, group.as_deref()).await;
     autostart_saved(&state).await;
 }
 
@@ -1690,11 +1708,17 @@ pub async fn autostart_saved(state: &AppState) {
 }
 
 /// [`autostart`] with its settings given.
-pub async fn autostart_with(state: &AppState, mode: Autostart, account: Option<&str>, only: bool) {
+pub async fn autostart_with(
+    state: &AppState,
+    mode: Autostart,
+    account: Option<&str>,
+    only: bool,
+    group: Option<&str>,
+) {
     if mode == Autostart::Off {
         return;
     }
-    match autostart_defaults(state, account, only) {
+    match autostart_defaults(state, account, only, group) {
         Ok(defaults) => match control::start(state, defaults).await {
             Ok(_) => {
                 if let Some(port) = state.bridge.main().port() {
