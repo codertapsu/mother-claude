@@ -691,6 +691,8 @@ pub fn parse_powercfg_ac(out: &str) -> Option<u64> {
 }
 
 async fn network_checks(required: bool) -> Vec<Check> {
+    // Nothing to add on Linux.
+    #[cfg_attr(not(any(target_os = "macos", windows)), allow(unused_mut))]
     let mut out = Vec::new();
     #[cfg(target_os = "macos")]
     {
