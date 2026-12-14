@@ -14,7 +14,7 @@
 //! Built only with `--features server` (scripts/server/build.sh); never part
 //! of the desktop app.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -197,6 +197,17 @@ async fn login(args: &[String]) -> Outcome {
                      only set its time? [Y/n]: ",
                 )?;
             if !keep {
+                // Without a terminal nobody can paste the code back, and
+                // `claude auth login` would wait for it for good, its
+                // callback port open.
+                if !std::io::stdin().is_terminal() {
+                    return Err(
+                        "a browser sign-in needs a terminal to paste its code into: run \
+                         `ssh -t <server> docker exec -it <container> mother-claude-server \
+                         login`, or sign in with --token."
+                            .to_string(),
+                    );
+                }
                 println!(
                     "Claude Code shows a link: open it on your computer, sign in to the Claude \
                      account this server should use and paste the code back here."

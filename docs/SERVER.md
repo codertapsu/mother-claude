@@ -108,6 +108,9 @@ Then the time: `10m` to `365d` — `12h`, `1d`, `7d` (the default), `30d`.
 Both questions can be answered up front:
 `mother-claude-server login --token --for 1d`, or a token from a file:
 `docker exec -i … mother-claude-server login --token --for 7d < token`.
+A new browser sign-in needs the terminal (`ssh -t`, `docker exec -it`) to
+paste its code into; without one, `login` refuses it. While it runs,
+Claude Code listens on a loopback port for the browser's answer.
 
 **At that time the server signs out on its own**: a token is deleted, a
 browser sign-in signed out (`claude auth logout`). Within 30 seconds the
