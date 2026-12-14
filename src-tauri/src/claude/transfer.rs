@@ -499,22 +499,7 @@ pub fn plan(ctx: &Context<'_>, req: &Request) -> Result<Plan, TransferError> {
                     "a project is named by its absolute directory".into(),
                 ));
             }
-            let dir = ctx.from.transcript_dir(&cwd);
-            let mut ids: Vec<String> = std::fs::read_dir(&dir)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .filter_map(|e| {
-                    let name = e.file_name().to_string_lossy().into_owned();
-                    let id = name.strip_suffix(".jsonl")?.to_string();
-                    // A look-alike folder encodes the same: only sessions
-                    // that recorded this very folder.
-                    (super::ids::is_session_id(&id)
-                        && recorded_cwd(&e.path()).is_some_and(|c| paths::same_path(&c, &cwd)))
-                    .then_some(id)
-                })
-                .collect();
-            ids.sort();
+            let ids = project_sessions(ctx.from, &cwd);
             if ids.is_empty() {
                 return Err(TransferError::NotFound(format!(
                     "no sessions of {cwd} in {}",
@@ -715,20 +700,49 @@ pub type Belongs<'a> = &'a dyn Fn(&str) -> Result<(), (String, String)>;
 /// look-alike folder encodes the same; a Windows folder may be recorded in
 /// any case, with either separator: [`paths::same_path`]).
 fn project_sessions(from: &ClaudeHome, cwd: &str) -> Vec<String> {
-    let mut ids: Vec<String> = std::fs::read_dir(from.transcript_dir(cwd))
-        .into_iter()
-        .flatten()
-        .flatten()
+    let mut ids: Vec<String> = project_dirs(from, cwd)
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(dir).into_iter().flatten().flatten())
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let id = name.strip_suffix(".jsonl")?.to_string();
+            // A look-alike folder encodes the same: only sessions that
+            // recorded this very folder.
             (super::ids::is_session_id(&id)
                 && recorded_cwd(&e.path()).is_some_and(|c| paths::same_path(&c, cwd)))
             .then_some(id)
         })
         .collect();
     ids.sort();
+    ids.dedup();
     ids
+}
+
+/// The folders under `projects/` a recorded folder's transcripts are in:
+/// its encoded name, and for a Windows path that name in any case. Windows
+/// and a Mac find `C--Users-me-app` by `c--users-me-app`; a file system that
+/// tells case apart (Linux) keeps them apart.
+fn project_dirs(home: &ClaudeHome, cwd: &str) -> Vec<PathBuf> {
+    let own = home.transcript_dir(cwd);
+    if !paths::is_windows_absolute(cwd) {
+        return vec![own];
+    }
+    let Some(name) = own
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+    else {
+        return vec![own];
+    };
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(home.projects_dir())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().to_ascii_lowercase() == name)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.path())
+        .collect();
+    dirs.sort();
+    dirs
 }
 
 /// Plan a bulk request (§13.3 rules 1–3): what cannot go — a conversation
