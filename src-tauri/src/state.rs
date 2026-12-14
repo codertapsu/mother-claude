@@ -388,7 +388,13 @@ impl Inner {
 
     /// Re-check Claude's sign-in and cache the answer.
     pub async fn refresh_claude_auth(&self) -> AuthStatus {
-        let status = crate::claude::auth_status().await;
+        // The Default's environment: on a headless server, the token it was
+        // signed in with for a time (`accounts::headless`).
+        let env = self
+            .accounts
+            .env(crate::claude::accounts::DEFAULT_ID)
+            .unwrap_or(crate::claude::accounts::AccountEnv::Inherit);
+        let status = crate::claude::auth::status_for(&env).await;
         *self.claude_auth.write().await = status.clone();
         self.accounts
             .runtime

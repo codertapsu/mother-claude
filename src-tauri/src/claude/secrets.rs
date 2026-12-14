@@ -83,6 +83,9 @@ pub enum SecretName {
     /// The key an API server takes requests with, by server id
     /// (docs/CLAUDE-API.md "Access").
     ApiServerKey(String),
+    /// A headless server's Claude sign-in token, for the time its operator
+    /// chose (`accounts::headless`, docs/SERVER.md).
+    HeadlessToken,
 }
 
 impl SecretName {
@@ -94,6 +97,7 @@ impl SecretName {
             Self::BackupPassphrasePending => "backup-passphrase-pending".to_string(),
             Self::MachineKey => "machine-key".to_string(),
             Self::ApiServerKey(id) => format!("api-server-key-{id}"),
+            Self::HeadlessToken => "headless-token".to_string(),
         }
     }
 
@@ -105,6 +109,7 @@ impl SecretName {
             Self::BackupPassphrasePending => "backup-passphrase-pending".to_string(),
             Self::MachineKey => "machine-key".to_string(),
             Self::ApiServerKey(id) => format!("api-server-key-{id}"),
+            Self::HeadlessToken => "headless-token".to_string(),
         }
     }
 
@@ -112,7 +117,10 @@ impl SecretName {
     fn is_valid(&self) -> bool {
         match self {
             Self::AccountToken(id) => super::accounts::is_account_id(id),
-            Self::BackupPassphrase | Self::BackupPassphrasePending | Self::MachineKey => true,
+            Self::BackupPassphrase
+            | Self::BackupPassphrasePending
+            | Self::MachineKey
+            | Self::HeadlessToken => true,
             Self::ApiServerKey(id) => crate::bridge::servers::is_valid_id(id),
         }
     }

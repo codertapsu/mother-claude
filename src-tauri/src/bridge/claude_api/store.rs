@@ -547,6 +547,15 @@ impl Store {
             .collect()
     }
 
+    /// Every conversation whose session is open, on every server.
+    pub fn open_ids(&self) -> Vec<String> {
+        lock(&self.convs)
+            .values()
+            .filter(|c| c.open)
+            .map(|c| c.record.id.clone())
+            .collect()
+    }
+
     /// Every conversation under `root` this process knows (loaded clients).
     pub fn ids_under(&self, root: &Path) -> Vec<String> {
         lock(&self.convs)

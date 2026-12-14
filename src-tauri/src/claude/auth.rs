@@ -94,7 +94,7 @@ async fn status_with(binary: &str) -> AuthStatus {
     status_with_env(binary, &AccountEnv::Inherit).await
 }
 
-async fn status_with_env(binary: &str, account: &AccountEnv) -> AuthStatus {
+pub(crate) async fn status_with_env(binary: &str, account: &AccountEnv) -> AuthStatus {
     let mut command = crate::proc::command(binary);
     command
         .arg("auth")

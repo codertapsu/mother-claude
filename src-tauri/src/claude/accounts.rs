@@ -37,6 +37,7 @@ use super::paths;
 use super::secrets::{Secret, SecretError, SecretName, SecretStore};
 
 pub mod capture;
+pub mod headless;
 pub mod identity;
 pub mod sessions;
 pub mod signin;
@@ -1161,7 +1162,11 @@ impl AccountRegistry {
             .get(id)
             .ok_or_else(|| AccountError::NotFound(id.to_string()))?;
         match account.kind {
-            _ if account.is_default() => Ok(AccountEnv::Inherit),
+            // A headless server signed in with a token for a time
+            // (`headless`): the Default's children get it until then.
+            _ if account.is_default() => Ok(headless::token_for_default(&*self.secrets)
+                .map(AccountEnv::Token)
+                .unwrap_or(AccountEnv::Inherit)),
             AccountKind::Directory => account
                 .dir
                 .map(AccountEnv::Directory)
