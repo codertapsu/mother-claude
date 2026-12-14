@@ -121,8 +121,9 @@ a token sign-in signs Claude Code's own sign-in out.
 > token Anthropic keeps valid for a year, and Claude Code 2.1.346 has no
 > way to ask for less or to revoke one token. The time you choose is how
 > long *this server* keeps and uses it; a copy taken from the server before
-> then would work for the rest of the year. Prefer the browser sign-in,
-> which Claude Code signs out for real.
+> then would work for the rest of the year. Prefer the browser sign-in: its
+> credentials are made on the server and never leave it, and signing out
+> removes them.
 
 ```bash
 docker exec mother-claude-api mother-claude-server status    # the sign-in, its time, the API
