@@ -68,5 +68,8 @@ ENV HOME=/home/mc \
     MOTHER_CLAUDE_BRIDGE_HOST_PATH=/opt/mother-claude/sidecar/dist/bridge-host.js \
     MOTHER_CLAUDE_CLI=/usr/local/bin/claude \
     MOTHER_CLAUDE_LOG=info
+# Its binary has the commands (status, login, …) deploy.sh runs: an image
+# without this label is never asked (its binary would start a server).
+LABEL dev.motherclaude.server-commands="1"
 ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
 CMD ["/usr/local/bin/mother-claude-server"]

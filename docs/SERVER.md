@@ -37,10 +37,14 @@ GROUP_CLIENTS_BY=header scripts/server/deploy.sh root@server
 `deploy.sh` streams the image over SSH (`docker save | docker load`),
 writes the container's settings at the first deploy (below), stops the
 container it replaces, keeps it as `<name>-previous`, starts the new one
-on the same volume and waits until its API runs. It then prints
-`mother-claude-server status --check` and the listeners: only
-`127.0.0.1:5612` and `127.0.0.1:6725`. It touches nothing else on the
-server — no prune, no other container, no restart of Docker.
+on the same volume and waits until its API runs. It then prints the
+listeners — only `127.0.0.1:5612` and `127.0.0.1:6725` — and fails unless
+the API groups its clients as the settings say and
+`mother-claude-server status --check` passes. It touches nothing else on
+the server — no prune, no other container, no restart of Docker. It runs
+only images that carry `mother-claude-server`'s commands (the label
+`dev.motherclaude.server-commands`), and never asks an older one's binary
+anything: that would start a second server on the same data.
 
 | Setting | Default | |
 |---|---|---|

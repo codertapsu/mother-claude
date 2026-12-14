@@ -54,6 +54,11 @@ set -euo pipefail
 mode=$1 name=$2 volume=$3 image=$4 group=$5 memory=$6 cpus=$7
 exists() { docker container inspect "$1" >/dev/null 2>&1; }
 image_of() { docker container inspect --format '{{.Image}}' "$1"; }
+# Only an image with this label has `mother-claude-server status`: an older
+# one's binary ignores its arguments and would start a second server on
+# the same data.
+LABEL='{{index .Config.Labels "dev.motherclaude.server-commands"}}'
+has_commands() { [ "$(docker container inspect --format "$LABEL" "$1" 2>/dev/null)" = 1 ]; }
 
 wait_up() { # until its API runs
   local out=""
@@ -73,6 +78,16 @@ report() {
     return 1
   fi
 }
+grouped_as_set() { # its API groups its clients as its settings say
+  local want got
+  want=$(sed -n 's/^MOTHER_CLAUDE_BRIDGE_GROUP_CLIENTS_BY=//p' "$1" | tail -n 1 | tr -d ' \r')
+  got=$(docker exec "$name" mother-claude-server status 2>/dev/null | sed -n 's/.*clients grouped by: //p' | tail -n 1)
+  if [ "$got" != "${want:-none}" ]; then
+    echo "== its API groups clients by ${got:-?}, not ${want:-none} as $1 says"
+    return 1
+  fi
+  echo "== clients grouped by: $got"
+}
 
 if [ "$mode" = rollback ]; then
   exists "$name-previous" || { echo "there is no $name-previous to go back to"; exit 1; }
@@ -86,9 +101,18 @@ if [ "$mode" = rollback ]; then
   docker start "$name" >/dev/null
   echo "== $name is the container before again ($(docker container inspect --format '{{.Config.Image}}' "$name"))"
   [ -n "$failed" ] && docker rmi "$failed" >/dev/null 2>&1 || true
+  if ! has_commands "$name"; then
+    sleep 20
+    echo "== its image predates \`mother-claude-server status\`: its log instead"
+    docker logs --tail 20 "$name" 2>&1
+    exit
+  fi
   wait_up && report
   exit
 fi
+
+[ "$(docker image inspect --format "$LABEL" "$image")" = 1 ] \
+  || { echo "$image predates mother-claude-server's commands: not deploying it"; exit 1; }
 
 # Its settings, kept on the server.
 dir=$HOME/$name
@@ -130,6 +154,9 @@ docker run -d --name "$name" --network host --restart unless-stopped \
   --log-opt max-size=10m --log-opt max-file=3 \
   --env-file "$settings" -v "$volume:/home/mc" "$image" >/dev/null
 echo "== $name runs $image"
-wait_up && report
-echo "== its listeners:"; ss -ltnp | grep -E ':(5612|6725)\b' | awk '{print "   " $4}' || true
+wait_up || exit 1
+echo "== its listeners:"
+ss -ltnp | grep -E ':(5612|6725)\b' | awk '{print "   " $4}' || true
+grouped_as_set "$settings" || exit 1
+report
 REMOTE
