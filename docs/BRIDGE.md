@@ -95,9 +95,9 @@ chooses the autostarted API's account, and `MOTHER_CLAUDE_BRIDGE_ACCOUNT_ONLY=1`
 makes it run as that account only; an account that does not exist starts
 nothing rather than the wrong one. `MOTHER_CLAUDE_BRIDGE_GROUP_CLIENTS_BY`
 (`none`, `ip`, `key`, `user` or `header`) is how its Claude API groups its
-clients, so a server that restarts on its own (a headless one) keeps
-grouping them as before; a value that is none of those starts nothing
-either.
+clients, so a server that restarts on its own (a headless one,
+[SERVER.md](SERVER.md)) keeps grouping them as before; a value that is none
+of those starts nothing either.
 
 ### Controlling it over HTTP
 

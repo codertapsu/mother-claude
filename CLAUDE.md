@@ -39,6 +39,24 @@ layers:
    rules. One with `accountOnly` runs **only** as its account
    (docs/ACCOUNTS.md §13.5). See [docs/BRIDGE.md](docs/BRIDGE.md).
 
+**On a Linux server without a desktop** ([docs/SERVER.md](docs/SERVER.md))
+the same server runs as `mother-claude-server` (`src-tauri/src/bin/`, only
+with `--features server`, never in the app; it refuses to run off Linux,
+where it would share the desktop's data folder): in a container
+`scripts/server/` builds from a commit and deploys (the volume keeps its
+data, the settings are `~/<name>/server.env` there, the one before kept for
+`--rollback`), loopback only. Its operator signs Claude in over SSH
+(`mother-claude-server login`) for a time they choose, 10 minutes to 365
+days (`claude/accounts/headless.rs`, `server-sign-in.json`): a browser
+sign-in, which Claude Code keeps, or a `claude setup-token` token, kept as
+`SecretName::HeadlessToken` and given to the Default's children only while
+its time lasts (`AccountRegistry::env`). At that time the server signs out
+on its own — the token deleted, Claude Code's sign-in signed out — and lets
+go of the processes that hold it (ready ones at once, each open conversation
+once it is idle). The token stays valid at Anthropic for its year: the time
+only bounds this server's use of it. Only that binary calls
+`headless::enable`; the desktop never reads the record.
+
 ## The one hard invariant: owned vs foreign sessions
 
 Full two-way control (inject answers / approve permission prompts live) is only
@@ -775,7 +793,9 @@ their proxy, `view`), each changed on the computer that keeps it.
   connected (or for a Refresh) when no owned session can answer, and while it
   runs Claude Code writes its pidfile under `~/.claude/sessions` (removed on
   exit) and refreshes its own caches in `~/.claude.json`. Our code still writes
-  nothing there.
+  nothing there. On a headless server one more: at the time its operator
+  chose when signing it in, `claude auth logout` (Claude Code signing itself
+  out, `accounts::headless`) — their choice, made at the sign-in.
 
 ## Permissions (docs/PERMISSIONS.md)
 
