@@ -37,6 +37,11 @@ pub struct AuthStatus {
     pub subscription_type: Option<String>,
     #[serde(default)]
     pub config_directory: Option<String>,
+    /// When Claude Code ends its stored sign-in (ms; `loginExpiresAt`): a
+    /// browser sign-in's, 30 days after it as of CLI 2.1.348. None for a
+    /// token or an API key, which Claude Code knows no end of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_expires_at: Option<i64>,
     /// Why the check itself failed, when it did. `logged_in` is false in that
     /// case, but "we could not ask" is a different problem from "not signed in"
     /// and the difference matters when someone is debugging.
@@ -177,6 +182,9 @@ pub fn parse(value: &Value) -> AuthStatus {
         org_name: text("orgName"),
         subscription_type: text("subscriptionType"),
         config_directory: text("configDirectory"),
+        login_expires_at: text("loginExpiresAt")
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(&t).ok())
+            .map(|t| t.timestamp_millis()),
         error: None,
     }
 }
@@ -206,6 +214,22 @@ mod tests {
         assert_eq!(status.email.as_deref(), Some("someone@example.test"));
         assert_eq!(status.subscription_type.as_deref(), Some("max"));
         assert_eq!(status.summary(), "someone@example.test (max)");
+        assert_eq!(status.login_expires_at, None);
+    }
+
+    #[test]
+    fn when_claude_code_ends_its_sign_in() {
+        let status = parse(&json!({
+            "loggedIn": true,
+            "authMethod": "claude.ai",
+            "loginExpiresAt": "2027-01-12T15:35:50.235Z",
+        }));
+        assert_eq!(status.login_expires_at, Some(1_799_768_150_235));
+        // Anything but a time is no end.
+        for odd in [json!("next month"), json!(1_799_768_150), json!(null)] {
+            let status = parse(&json!({ "loggedIn": true, "loginExpiresAt": odd }));
+            assert_eq!(status.login_expires_at, None, "{odd}");
+        }
     }
 
     #[test]

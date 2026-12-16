@@ -557,6 +557,11 @@ async fn a_directory_accounts_login_runs_in_a_terminal_and_opens_the_browser() {
         .await;
     assert_eq!(a["email"], "work@example.test");
     assert!(a.get("attention").is_none());
+    // When Claude Code ends that sign-in, in its own words.
+    assert_eq!(
+        a["expires"],
+        json!({"at": 1_799_768_150_235_i64, "from": "claudeCode"})
+    );
     let run = f.sign_in_when(&id, "done", |s| s["state"] == "done").await;
     assert_eq!(run["opened"], "default", "{run}");
     assert!(run["finishedAt"].as_i64().is_some());
@@ -1160,6 +1165,14 @@ async fn setup_token_is_captured_into_the_secret_store() {
     assert_eq!(a["signIn"]["kind"], "token");
     assert_eq!(a["signIn"]["state"], "done");
     assert_eq!(a["signingIn"], false, "a login's flag only");
+    // Made just now by Mother Claude's own run: a year from now.
+    let year = 365 * 24 * 3600 * 1000_i64;
+    let made = a["expires"]["at"].as_i64().unwrap() - year;
+    assert_eq!(a["expires"]["from"], "tokenMade", "{a}");
+    assert!(
+        (made - mother_claude_lib::claude::registry::now_ms()).abs() < 60_000,
+        "{a}"
+    );
     // The desktop's own read has the sign-in URL; the token is nowhere. It
     // ran in a terminal with BROWSER=true and without the inherited token,
     // and nothing opened on its own (§15.2: the desktop asks first).
@@ -1209,6 +1222,8 @@ async fn setup_token_is_captured_into_the_secret_store() {
         mother_claude_lib::claude::accounts::AccountEnv::Token(t) => assert_eq!(t.expose(), TOKEN),
         other => panic!("{other:?}"),
     }
+    // Made who knows when: a year from now at the latest.
+    assert_eq!(f.account(&id).await["expires"]["from"], "tokenSaved");
     // A code for a capture that is not running is refused.
     let (s, v) = f
         .call(

@@ -194,6 +194,8 @@ mod tests {
             created_at: 0,
             hooks_plugin: None,
             token_sha256: None,
+            token_saved_at: None,
+            token_made_at: None,
             account_uuid: None,
             identity_sha256: identity.map(email_sha256),
             extra: BTreeMap::new(),

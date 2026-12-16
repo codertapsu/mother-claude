@@ -313,7 +313,7 @@ pub async fn paste_token(state: &AppState, id: &str, token: Secret) -> Result<Au
     }
     state
         .accounts
-        .set_token(id, &token)
+        .set_token(id, &token, super::TokenOrigin::Pasted)
         .map_err(|e| e.to_string())?;
     state.accounts.runtime.update(id, |s| {
         s.auth_failed = false;

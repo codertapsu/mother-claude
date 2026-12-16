@@ -231,6 +231,10 @@ def read_code():
     return line
 
 
+# When the CLI says a browser sign-in ends (`loginExpiresAt`, CLI 2.1.348);
+# it says none for a token.
+LOGIN_EXPIRES_AT = "2027-01-12T15:35:50.235Z"
+
 if ARGS[:2] == ["auth", "status"]:
     token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
     cfg = os.environ.get("CLAUDE_CONFIG_DIR")
@@ -242,7 +246,8 @@ if ARGS[:2] == ["auth", "status"]:
             with open(marker, encoding="utf-8") as f:
                 email = f.read().strip()
             status = {"loggedIn": True, "authMethod": "claude.ai", "email": email,
-                      "subscriptionType": "pro", "configDirectory": cfg}
+                      "subscriptionType": "pro", "configDirectory": cfg,
+                      "loginExpiresAt": LOGIN_EXPIRES_AT}
         else:
             status = {"loggedIn": False, "authMethod": "none", "configDirectory": cfg}
     else:

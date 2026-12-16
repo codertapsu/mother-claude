@@ -404,7 +404,8 @@ removing accounts stay on the desktop. §13.9 has the split.
       "createdAt": 1792000000000, "hooksPlugin": "installed" },
     { "id": "acc_9b02d3e6c1f8", "name": "Marcus (Pro)", "kind": "token",
       "tokenSha256": "3f…", "accountUuid": null, "color": "#f59e0b",
-      "createdAt": 1792000000000 }
+      "createdAt": 1792000000000, "tokenSavedAt": 1792000000000,
+      "tokenMadeAt": 1792000000000 }
   ],
   "defaults": {
     "newSession": "default",
@@ -435,7 +436,11 @@ separator, a Mac's by whole components. `accountUuid` is learned from the first 
 for the account (owned session or helper) and used to attribute the CLI's own
 usage cache (`cachedUsageUtilization`) correctly; it is an opaque id, not an
 email. `identitySha256` (the Default and directory accounts) is the SHA-256 of
-the email the account signed in as, never the email (§15.3). The file is parsed tolerantly (unknown fields kept, bad entries
+the email the account signed in as, never the email (§15.3). `tokenSavedAt`
+(a token account) is when its token was kept here, `tokenMadeAt` when it was
+kept from a `claude setup-token` Mother Claude ran (a pasted token has none):
+a token lasts a year from when it was made, so that is its end, and a pasted
+one's is a year from when it was saved at the latest. The file is parsed tolerantly (unknown fields kept, bad entries
 skipped with a log line), like every other file we read.
 
 ### 4.2 Secrets
@@ -470,7 +475,7 @@ pairs*). Since 2026-11-06 the index also holds `folderPairs`, `machines`
 
 | Route | Guard | Does |
 |---|---|---|
-| `GET /accounts` | `Authed` | the registry without secrets, each account with `signedIn`, `email`, `subscription`, `hooksPlugin`, `live` (session count) |
+| `GET /accounts` | `Authed` | the registry without secrets, each account with `signedIn`, `email`, `subscription`, `hooksPlugin`, `live` (session count), `refused` and `expires` (§5.8) |
 | `POST /accounts` | `DesktopOnly` | add a directory account `{name, dir}` or a token account `{name, token}` (the token goes straight to the Keychain) |
 | `PATCH /accounts/{id}` | `DesktopOnly` | rename, colour, make it the default for new sessions / the bridge |
 | `DELETE /accounts/{id}` | `DesktopOnly` | forget the account (never deletes its directory or its sign-in) |
@@ -594,6 +599,16 @@ the account "needs sign-in" immediately. Claude refusing the account itself
 its words, when): its processes kept ready go, and the account's view shows
 it until a turn of it works or it signs in anew. `claude auth status` still
 reports such a sign-in as signed in, and nothing is refused because of it.
+
+When the sign-in ends is the view's `expires` (`{at, from}`, at in ms):
+`claudeCode` for a directory account's browser sign-in, from `auth status`'s
+`loginExpiresAt` (30 days after the sign-in as of CLI 2.1.348; using it does
+not move it; absent for a token or an API key, and read only while signed
+in), `tokenMade` and `tokenSaved` for a token account (§4.1; a token saved
+before this was recorded has none).
+No new background check runs for it: `auth status` itself may write into a
+config directory without a `.claude.json` (seen on CLI 2.1.348), so it is
+read when it was already, at startup, after a sign-in and at a check.
 
 ### 5.9 Moving and copying (`claude/transfer.rs`)
 

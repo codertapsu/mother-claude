@@ -29,6 +29,61 @@ pub enum Attention {
     CheckFailed,
 }
 
+/// A `claude setup-token` token lasts a year from when it was made.
+pub const TOKEN_LIFETIME_MS: i64 = 365 * 24 * 3600 * 1000;
+
+/// When an account's sign-in ends, and what that is known from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Expiry {
+    /// When (ms).
+    pub at: i64,
+    pub from: ExpiryFrom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExpiryFrom {
+    /// Claude Code's own end of its stored sign-in (`claude auth status`,
+    /// `loginExpiresAt`): a browser sign-in.
+    ClaudeCode,
+    /// A year after Mother Claude's own `claude setup-token` run made the
+    /// token.
+    TokenMade,
+    /// A year after the token was saved here: at the latest, as it may
+    /// have been made before.
+    TokenSaved,
+}
+
+/// When `a`'s sign-in ends, as far as anyone here can tell: Claude Code's
+/// own time for a directory account's sign-in, a year from its token for a
+/// token account (Claude Code knows no end of a token).
+pub fn expiry(
+    a: &super::Account,
+    auth: Option<&crate::claude::auth::AuthStatus>,
+) -> Option<Expiry> {
+    match a.kind {
+        AccountKind::Token => {
+            let (from, t) = match (a.token_made_at, a.token_saved_at) {
+                (Some(made), _) => (ExpiryFrom::TokenMade, made),
+                (None, Some(saved)) => (ExpiryFrom::TokenSaved, saved),
+                (None, None) => return None,
+            };
+            Some(Expiry {
+                at: t.saturating_add(TOKEN_LIFETIME_MS),
+                from,
+            })
+        }
+        AccountKind::Directory => auth
+            .filter(|x| x.logged_in)
+            .and_then(|x| x.login_expires_at)
+            .map(|at| Expiry {
+                at,
+                from: ExpiryFrom::ClaudeCode,
+            }),
+    }
+}
+
 /// One account.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +113,9 @@ pub struct AccountView {
     /// subscription, a hold, …), until a turn of it works.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refused: Option<super::status::Refusal>,
+    /// When its sign-in ends, when that is known ([`expiry`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires: Option<Expiry>,
     pub checking: bool,
     /// A `claude auth login` of this account runs.
     pub signing_in: bool,
@@ -195,6 +253,7 @@ pub fn build(state: &AppState, desktop: bool, live: Option<&HashMap<String, u32>
                 auth_error: auth.and_then(|x| x.error.clone()),
                 attention,
                 refused: status.refused.clone(),
+                expires: expiry(a, auth),
                 checking: status.checking,
                 signing_in,
                 token_stored,
@@ -308,4 +367,73 @@ pub fn account_refs(state: &AppState) -> BTreeMap<String, AccountRef> {
         .collect();
     refs.insert(super::UNREGISTERED_TOKEN_ID.to_string(), unregistered_ref());
     refs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::claude::auth::AuthStatus;
+
+    fn account(kind: AccountKind) -> super::super::Account {
+        let mut a: super::super::Account = serde_json::from_value(serde_json::json!({
+            "id": "acc_0123456789ab", "name": "A", "kind": kind,
+        }))
+        .unwrap();
+        a.created_at = 1;
+        a
+    }
+
+    fn signed_in(ends: Option<i64>) -> AuthStatus {
+        AuthStatus {
+            logged_in: true,
+            login_expires_at: ends,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_browser_sign_in_ends_when_claude_code_says() {
+        let a = account(AccountKind::Directory);
+        assert_eq!(
+            expiry(&a, Some(&signed_in(Some(5_000)))),
+            Some(Expiry {
+                at: 5_000,
+                from: ExpiryFrom::ClaudeCode
+            })
+        );
+        // No time from Claude Code (an API key), no check yet, or signed
+        // out: nothing to say.
+        assert_eq!(expiry(&a, Some(&signed_in(None))), None);
+        assert_eq!(expiry(&a, None), None);
+        let out = AuthStatus {
+            login_expires_at: Some(5_000),
+            ..Default::default()
+        };
+        assert_eq!(expiry(&a, Some(&out)), None);
+    }
+
+    #[test]
+    fn a_token_ends_a_year_after_it_was_made_or_at_the_latest_after_it_was_saved() {
+        let mut t = account(AccountKind::Token);
+        assert_eq!(expiry(&t, None), None, "saved before the time was kept");
+        t.token_saved_at = Some(1_000);
+        assert_eq!(
+            expiry(&t, None),
+            Some(Expiry {
+                at: 1_000 + TOKEN_LIFETIME_MS,
+                from: ExpiryFrom::TokenSaved
+            })
+        );
+        t.token_made_at = Some(1_000);
+        assert_eq!(
+            expiry(&t, Some(&signed_in(Some(9)))),
+            Some(Expiry {
+                at: 1_000 + TOKEN_LIFETIME_MS,
+                from: ExpiryFrom::TokenMade
+            }),
+            "Claude Code knows no end of a token"
+        );
+        let v = serde_json::to_value(expiry(&t, None)).unwrap();
+        assert_eq!(v["from"], "tokenMade");
+    }
 }

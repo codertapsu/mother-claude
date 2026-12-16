@@ -357,7 +357,7 @@ impl SignInSink for Sink {
         // `account` is the run's own: bound when it started, never another.
         self.state
             .accounts
-            .set_token(account, &token)
+            .set_token(account, &token, super::TokenOrigin::Made)
             .map_err(|e| e.to_string())?;
         // What was known about the old (or missing) token no longer holds.
         self.state.accounts.runtime.update(account, |s| {

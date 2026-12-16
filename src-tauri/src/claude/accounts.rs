@@ -138,6 +138,14 @@ pub struct Account {
     /// SHA-256 of a token account's token (the token is in the secret store).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_sha256: Option<String>,
+    /// When its token was saved here (ms). A `claude setup-token` token
+    /// lasts a year from when it was made, so at most a year from then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_saved_at: Option<i64>,
+    /// When Mother Claude's own `claude setup-token` run made it (ms); none
+    /// for a pasted one, made who knows when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token_made_at: Option<i64>,
     /// The Anthropic account's opaque id, learned from the first
     /// `initialize.account` seen for it (never an email).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -172,6 +180,8 @@ impl Account {
             created_at: 0,
             hooks_plugin: None,
             token_sha256: None,
+            token_saved_at: None,
+            token_made_at: None,
             account_uuid: None,
             identity_sha256: None,
             extra: BTreeMap::new(),
@@ -647,9 +657,16 @@ fn validate_loaded(reg: &Registry, a: &mut Account, default_dir: &Path) -> Resul
             check_dir_free(reg, &dir, default_dir, None).map_err(|e| e.to_string())?;
             a.dir = Some(dir);
             a.token_sha256 = None;
+            a.token_saved_at = None;
+            a.token_made_at = None;
         }
         AccountKind::Token => {
             a.dir = None;
+            for t in [&mut a.token_saved_at, &mut a.token_made_at] {
+                if t.is_some_and(|t| t <= 0) {
+                    *t = None;
+                }
+            }
             if a.token_sha256
                 .as_deref()
                 .is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -659,6 +676,15 @@ fn validate_loaded(reg: &Registry, a: &mut Account, default_dir: &Path) -> Resul
         }
     }
     Ok(())
+}
+
+/// How a token came to Mother Claude: what its end can be counted from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenOrigin {
+    /// Mother Claude's own `claude setup-token` run made it just now.
+    Made,
+    /// Somebody pasted it: it may have been made long before.
+    Pasted,
 }
 
 // ─────────────────────────────── validation ───────────────────────────────
@@ -1206,6 +1232,8 @@ impl AccountRegistry {
             created_at: now_ms(),
             hooks_plugin: None,
             token_sha256: None,
+            token_saved_at: None,
+            token_made_at: None,
             account_uuid: None,
             identity_sha256: None,
             extra: BTreeMap::new(),
@@ -1249,7 +1277,9 @@ impl AccountRegistry {
             color: Some(color),
             created_at: now_ms(),
             hooks_plugin: None,
+            token_saved_at: sha.as_ref().map(|_| now_ms()),
             token_sha256: sha,
+            token_made_at: None,
             account_uuid: None,
             identity_sha256: None,
             extra: BTreeMap::new(),
@@ -1271,7 +1301,12 @@ impl AccountRegistry {
     }
 
     /// Replace a token account's token (a new `setup-token`, or a paste).
-    pub fn set_token(&self, id: &str, token: &Secret) -> Result<Account, AccountError> {
+    pub fn set_token(
+        &self,
+        id: &str,
+        token: &Secret,
+        origin: TokenOrigin,
+    ) -> Result<Account, AccountError> {
         check_token_shape(token)?;
         let mut guard = self.write();
         let account = guard
@@ -1296,6 +1331,9 @@ impl AccountRegistry {
         let mut next = guard.clone();
         let entry = next.get_mut(id).expect("checked above");
         entry.token_sha256 = Some(sha);
+        let now = now_ms();
+        entry.token_saved_at = Some(now);
+        entry.token_made_at = (origin == TokenOrigin::Made).then_some(now);
         // A new token may belong to another Anthropic account.
         entry.account_uuid = None;
         let updated = entry.clone();
@@ -2103,16 +2141,55 @@ mod tests {
             elsewhere.env(&t.id),
             Err(AccountError::TokenMissing)
         ));
-        elsewhere.set_token(&t.id, &token(5)).unwrap();
+        elsewhere
+            .set_token(&t.id, &token(5), TokenOrigin::Pasted)
+            .unwrap();
         assert_eq!(elsewhere.env(&t.id).unwrap(), AccountEnv::Token(token(5)));
         assert_eq!(
             elsewhere.get(&t.id).unwrap().token_sha256,
             Some(token(5).sha256_hex())
         );
         assert!(matches!(
-            elsewhere.set_token(DEFAULT_ID, &token(6)),
+            elsewhere.set_token(DEFAULT_ID, &token(6), TokenOrigin::Made),
             Err(AccountError::NotToken)
         ));
+    }
+
+    #[test]
+    fn a_token_keeps_when_it_was_saved_and_whether_it_was_made_here() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (reg, default_dir) = registry(tmp.path());
+        let before = now_ms();
+        let pasted = reg.add_token("Pasted", Some(&token(8)), None).unwrap();
+        assert!(pasted.token_saved_at.is_some_and(|t| t >= before));
+        assert_eq!(pasted.token_made_at, None);
+        let waiting = reg.add_token("Waiting", None, None).unwrap();
+        assert_eq!(waiting.token_saved_at, None);
+
+        let made = reg
+            .set_token(&waiting.id, &token(9), TokenOrigin::Made)
+            .unwrap();
+        assert!(made.token_made_at.is_some_and(|t| t >= before));
+        assert_eq!(made.token_saved_at, made.token_made_at);
+        // A paste over it: made who knows when.
+        let again = reg
+            .set_token(&waiting.id, &token(10), TokenOrigin::Pasted)
+            .unwrap();
+        assert!(again.token_saved_at.is_some());
+        assert_eq!(again.token_made_at, None);
+        reg.set_token(&pasted.id, &token(11), TokenOrigin::Made)
+            .unwrap();
+
+        // Kept in the registry's file.
+        let loaded = AccountRegistry::load(
+            Some(tmp.path()),
+            ClaudeHome::with_base(&default_dir),
+            Arc::new(MemoryStore::default()),
+        );
+        let p = loaded.get(&pasted.id).unwrap();
+        assert!(p.token_made_at.is_some());
+        assert_eq!(p.token_saved_at, p.token_made_at);
+        assert_eq!(loaded.get(&waiting.id).unwrap().token_made_at, None);
     }
 
     #[test]
