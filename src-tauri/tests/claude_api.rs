@@ -1572,6 +1572,69 @@ async fn a_failed_sign_in_lets_its_ready_processes_go() {
     assert_ne!(again, ready);
 }
 
+/// Claude refusing the account itself (a subscription with a payment past
+/// due: `oauth_org_not_allowed`) is the API's 403 in Claude Code's words,
+/// with no code. The account keeps it, in its view, and its ready processes
+/// go, until a turn of it works; no request is refused because of it.
+#[tokio::test]
+async fn a_refused_account_is_a_403_kept_until_a_turn_works() {
+    let f = boot().await;
+    f.st.bridge.api.spares.set_limit(2);
+    let api = f.start(BridgeDefaults::default()).await;
+    let system = "Refused (ready).";
+    for text in ["a", "b"] {
+        let (s, _, v) = messages(&api, ask(system, text), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    let ready = parked(&f, 1).await;
+
+    let (s, _, v) = messages(
+        &api,
+        ask("Another (ready).", "APIERR:oauth_org_not_allowed"),
+        &[],
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{v}");
+    assert_eq!(v["error"]["type"], "permission_error");
+    assert_eq!(
+        v["error"]["message"],
+        "Claude Code says oauth_org_not_allowed"
+    );
+    assert!(v["error"].get("code").is_none(), "{v}");
+
+    // Kept on the account and shown in its view.
+    let (s, account) = dashboard(&f, "GET", "/api/accounts/default", None).await;
+    assert_eq!(s, StatusCode::OK, "{account}");
+    assert_eq!(account["refused"]["kind"], "oauth_org_not_allowed");
+    assert_eq!(
+        account["refused"]["message"],
+        "Claude Code says oauth_org_not_allowed"
+    );
+    assert!(account["refused"]["at"].as_i64().unwrap() > 0);
+    // Its ready processes go.
+    parked(&f, 0).await;
+    for _ in 0..100 {
+        if !host_ops("spare.close", &ready[0]).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(host_ops("spare.close", &ready[0]).len(), 1, "let go");
+
+    // A turn of another kind of trouble says nothing of the account.
+    let (s, _, v) = messages(&api, ask(system, "APIERR:overloaded"), &[]).await;
+    assert_eq!(s.as_u16(), 529, "{v}");
+    assert_eq!(v["error"]["type"], "overloaded_error");
+    let (_, account) = dashboard(&f, "GET", "/api/accounts/default", None).await;
+    assert_eq!(account["refused"]["kind"], "oauth_org_not_allowed");
+
+    // Nothing is refused because of it, and a turn that works clears it.
+    let (s, _, v) = messages(&api, ask(system, "c"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, account) = dashboard(&f, "GET", "/api/accounts/default", None).await;
+    assert!(account.get("refused").is_none(), "{account}");
+}
+
 /// An added API server on a free port of its own, started with the
 /// defaults it was added with: its id and its address.
 async fn other_server(f: &Fixture, name: &str) -> (String, String) {

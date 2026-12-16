@@ -26,6 +26,33 @@ pub struct AccountStatus {
     /// A session of this account failed to authenticate since the last good
     /// check.
     pub auth_failed: bool,
+    /// Claude refused a turn of this account for the account itself (its
+    /// subscription, a hold, …) since its last turn that worked.
+    pub refused: Option<Refusal>,
+}
+
+/// Claude's refusal of an account's turns: Claude Code's kind for it, its
+/// words and when (ms).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Refusal {
+    pub kind: String,
+    pub message: String,
+    pub at: i64,
+}
+
+/// The kinds of error by which Claude refuses every turn of an account until
+/// somebody acts — a payment, a hold lifted, a verification, a cloud
+/// provider's credentials — rather than one turn's trouble.
+pub fn refuses_account(kind: &str) -> bool {
+    matches!(
+        kind,
+        "oauth_org_not_allowed"
+            | "account_on_hold"
+            | "verification_required"
+            | "billing_error"
+            | "cloud_credential_error"
+    )
 }
 
 /// Runtime state for every account. Lives in [`super::AccountRegistry`].
@@ -193,13 +220,55 @@ pub async fn refresh_all(state: &AppState) {
     super::view::publish(state).await;
 }
 
-/// A turn of `id` worked: whatever failed to authenticate before works now.
+/// A turn of `id` worked: whatever failed to authenticate before works now,
+/// and Claude serves the account again.
 pub async fn note_auth_ok(state: &AppState, id: &str) {
     state.bridge.api.spares.account_ok(id);
     let mut changed = false;
     state.accounts.runtime.update(id, |s| {
-        changed = s.auth_failed;
+        changed = s.auth_failed || s.refused.is_some();
         s.auth_failed = false;
+        s.refused = None;
+    });
+    if changed {
+        super::view::publish(state).await;
+    }
+}
+
+/// Claude refused a turn of `id` for the account itself
+/// ([`refuses_account`]): kept, with Claude Code's words, until a turn of it
+/// works or it signs in anew, and its processes kept ready let go. Nothing
+/// is refused because of it: the next turn is what tells.
+pub async fn note_refused(state: &AppState, id: &str, kind: &str, message: &str) {
+    if state.accounts.get(id).is_none() {
+        return;
+    }
+    state.bridge.api.spares.account_failed(state, id);
+    let message: String = message.chars().take(500).collect();
+    let mut changed = false;
+    state.accounts.runtime.update(id, |s| {
+        changed = s
+            .refused
+            .as_ref()
+            .is_none_or(|r| r.kind != kind || r.message != message);
+        s.refused = Some(Refusal {
+            kind: kind.to_string(),
+            message,
+            at: now_ms(),
+        });
+    });
+    if changed {
+        tracing::warn!(account = %id, kind, "Claude refused the account's turn");
+        super::view::publish(state).await;
+    }
+}
+
+/// `id` signed in anew: what Claude refused the sign-in before says
+/// nothing of this one.
+pub async fn clear_refusal(state: &AppState, id: &str) {
+    let mut changed = false;
+    state.accounts.runtime.update(id, |s| {
+        changed = s.refused.take().is_some();
     });
     if changed {
         super::view::publish(state).await;

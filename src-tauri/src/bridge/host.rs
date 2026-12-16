@@ -616,6 +616,25 @@ async fn handle_frame(state: &AppState, frame: Value) {
                             crate::claude::accounts::status::note_auth_failed(state, &a).await;
                         }
                     }
+                    // Claude refusing the account itself (its subscription,
+                    // a hold, …): kept on the account until a turn works.
+                    Some("assistant")
+                        if message
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .is_some_and(crate::claude::accounts::status::refuses_account) =>
+                    {
+                        if let (Some(a), Some(kind)) =
+                            (account, message.get("error").and_then(Value::as_str))
+                        {
+                            let text = message
+                                .pointer("/message/content/0/text")
+                                .and_then(Value::as_str)
+                                .unwrap_or(kind);
+                            crate::claude::accounts::status::note_refused(state, &a, kind, text)
+                                .await;
+                        }
+                    }
                     Some("result")
                         if message.get("subtype").and_then(Value::as_str) == Some("success")
                             && message.get("is_error").and_then(Value::as_bool) != Some(true) =>

@@ -96,6 +96,12 @@ the request was refused before any turn):
 | `invalid_request` | `invalid_request_error` 400 |
 | `server_error`, `unknown`, any other | `api_error` 500 |
 
+The account-wide ones (`oauth_org_not_allowed`, `account_on_hold`,
+`verification_required`, `billing_error`, `cloud_credential_error`) are also
+kept on the account until a turn of it works: its ready processes are let go
+and the accounts' view shows it (`refused`). Requests are never refused
+because of it: the next turn is what tells.
+
 ---
 
 ## Conversations

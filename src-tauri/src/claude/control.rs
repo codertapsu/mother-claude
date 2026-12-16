@@ -2373,6 +2373,7 @@ async fn on_assistant(state: &AppState, h: &OwnedHandle, v: &Value) {
             at,
         });
         let kind = err.to_string();
+        let refused = crate::claude::accounts::status::refuses_account(err).then(|| text.clone());
         ws::patch_session(state, &h.id, |s| {
             s.last_error = Some(LastError { kind, text, at });
         })
@@ -2381,6 +2382,10 @@ async fn on_assistant(state: &AppState, h: &OwnedHandle, v: &Value) {
             // The account's sign-in or token no longer works: say so on the
             // account at once, not only on this session.
             crate::claude::accounts::status::note_auth_failed(state, &h.account).await;
+        } else if let Some(text) = refused {
+            // Claude refuses the account itself (its subscription, a hold,
+            // …): the same, until a turn of it works.
+            crate::claude::accounts::status::note_refused(state, &h.account, err, &text).await;
         }
     }
     // The main thread's tool calls run from now until their results come

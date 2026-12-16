@@ -19,8 +19,9 @@
 // ", seeded" when the message carries a history. "TOOL" calls the first client
 // tool (a `client_tool` request, the answer streamed after its result);
 // "STOPTEST" says "alpha STOP beta" and keeps its turn open until it is
-// interrupted; "AUTHFAIL" answers as a signed-out Claude Code does; "LATER"
-// answers 300 ms after the turn began. With an
+// interrupted; "AUTHFAIL" answers as a signed-out Claude Code does,
+// "APIERR:<kind>" as it does an API error of that kind; "LATER" answers
+// 300 ms after the turn began. With an
 // `outputFormat` it answers as Claude Code 2.1.326 does, through its
 // StructuredOutput tool: `{"reply": "Echo (turn N): <line>"}`, the tool's
 // result before the message's end; "SORETRY" first sends an output the
@@ -168,6 +169,18 @@ const bareTurn = (c) => {
     event({ type: 'result', subtype: 'success', is_error: true, result: 'Not logged in · Please run /login' });
     send({ t: 'turn', sessionId: c.sessionId, turnId: c.turnId, status: 'failed',
            error: { code: 'claude_login_required', message: 'Not logged in · Please run /login' } });
+    return;
+  }
+  const apiErr = /APIERR:([a-z_]+)/.exec(all);
+  if (apiErr) {
+    // Claude Code's synthetic answer to an API error of that kind (as
+    // `oauth_org_not_allowed` for a subscription Claude refuses).
+    const text = `Claude Code says ${apiErr[1]}`;
+    const event = (message) => send({ t: 'event', sessionId: c.sessionId, turnId: c.turnId, message });
+    event({ type: 'assistant', error: apiErr[1], message: { content: [{ type: 'text', text }] } });
+    event({ type: 'result', subtype: 'success', is_error: true, result: text });
+    send({ t: 'turn', sessionId: c.sessionId, turnId: c.turnId, status: 'failed',
+           error: { message: text } });
     return;
   }
   if (conv.options.outputFormat) {

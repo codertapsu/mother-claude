@@ -133,6 +133,12 @@ docker exec mother-claude-api mother-claude-server status    # the sign-in, its 
 docker exec mother-claude-api mother-claude-server logout    # sign out now
 ```
 
+A sign-in can be valid while Claude refuses to serve it: a subscription
+with a payment past due, an account on hold. The API then answers each
+request `403 permission_error` in Claude Code's words, and `status` shows
+the refusal the server saw on its last turn until a turn works again
+(`status --check` fails meanwhile). Pay, or sign in to another account.
+
 A plain `claude auth login` in the container works too, with no time: the
 server then uses it until someone signs it out.
 

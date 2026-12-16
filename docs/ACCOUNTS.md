@@ -587,7 +587,13 @@ parallel, at startup and after a login; the login runs with the account's
 environment (in a pseudo-terminal since §15.2, `accounts/signin.rs`).
 For token accounts the status comes from the same command with the token
 set. An `authentication_failed` from an owned session or the bridge marks
-the account "needs sign-in" immediately.
+the account "needs sign-in" immediately. Claude refusing the account itself
+(`oauth_org_not_allowed`, a subscription with a payment past due;
+`account_on_hold`, `verification_required`, `billing_error`,
+`cloud_credential_error`) is kept on it as `refused` (Claude Code's kind,
+its words, when): its processes kept ready go, and the account's view shows
+it until a turn of it works or it signs in anew. `claude auth status` still
+reports such a sign-in as signed in, and nothing is refused because of it.
 
 ### 5.9 Moving and copying (`claude/transfer.rs`)
 

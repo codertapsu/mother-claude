@@ -54,6 +54,10 @@ pub struct AccountView {
     pub auth_error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attention: Option<Attention>,
+    /// Claude refused this account's last turn for the account itself (its
+    /// subscription, a hold, …), until a turn of it works.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<super::status::Refusal>,
     pub checking: bool,
     /// A `claude auth login` of this account runs.
     pub signing_in: bool,
@@ -190,6 +194,7 @@ pub fn build(state: &AppState, desktop: bool, live: Option<&HashMap<String, u32>
                 auth_method: auth.and_then(|x| x.auth_method.clone()),
                 auth_error: auth.and_then(|x| x.error.clone()),
                 attention,
+                refused: status.refused.clone(),
                 checking: status.checking,
                 signing_in,
                 token_stored,

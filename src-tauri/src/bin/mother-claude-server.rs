@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use mother_claude_lib::claude::accounts::{headless, AccountEnv};
+use mother_claude_lib::claude::accounts::{self, headless, AccountEnv};
 use mother_claude_lib::claude::secrets::{self, Secret, SecretName};
 use mother_claude_lib::{claude, persist, server, state};
 use serde_json::{json, Value};
@@ -447,6 +447,25 @@ async fn status(args: &[String]) -> Outcome {
         (None, false) => {
             println!("  Claude Code: NOT signed in");
             problems.push("Claude is not signed in");
+        }
+    }
+    // A sign-in Claude still refuses to serve (a payment past due, a hold, …)
+    // reads as signed in above: the server saw it on its last turn.
+    if let Ok((200, account)) = api(
+        reqwest::Method::GET,
+        &format!("/api/accounts/{}", accounts::DEFAULT_ID),
+        None,
+    )
+    .await
+    {
+        if let Some(refused) = account.get("refused").filter(|r| r.is_object()) {
+            println!(
+                "  Claude refused its last turn at {} ({}): {}",
+                headless::utc(refused["at"].as_i64().unwrap_or_default() / 1000),
+                refused["kind"].as_str().unwrap_or("refused"),
+                refused["message"].as_str().unwrap_or_default(),
+            );
+            problems.push("Claude refuses this account's turns");
         }
     }
 

@@ -426,6 +426,8 @@ async fn look(
         }
         watch.hold(state.bridge.api.open_ids(), now);
         state.refresh_claude_auth().await;
+        // Claude's refusal of the sign-in before says nothing of this one.
+        crate::claude::accounts::status::clear_refusal(state, account).await;
     }
     watch.looked = true;
     watch.seen = after;

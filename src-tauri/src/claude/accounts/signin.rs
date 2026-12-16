@@ -362,6 +362,7 @@ impl SignInSink for Sink {
         // What was known about the old (or missing) token no longer holds.
         self.state.accounts.runtime.update(account, |s| {
             s.auth_failed = false;
+            s.refused = None;
             s.auth = None;
         });
         tracing::info!(account = %account, "token account got a new token from setup-token");
@@ -380,10 +381,13 @@ impl SignInSink for Sink {
             let id = job.account.clone();
             // A login that finished well is a new sign-in even as the same
             // email (which is all `auth status` would show), so it clears an
-            // "authentication failed" mark.
+            // "authentication failed" mark and Claude's refusal of the last.
             let verdict = match super::status::refresh(&st, &id).await {
                 Ok(a) if a.logged_in => {
-                    st.accounts.runtime.update(&id, |s| s.auth_failed = false);
+                    st.accounts.runtime.update(&id, |s| {
+                        s.auth_failed = false;
+                        s.refused = None;
+                    });
                     Ok(())
                 }
                 Ok(a) => Err(match a.error {
