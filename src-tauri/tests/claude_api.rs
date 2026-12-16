@@ -1559,8 +1559,9 @@ async fn a_failed_sign_in_lets_its_ready_processes_go() {
     }
     assert_eq!(host_ops("spare.close", &ready[0]).len(), 1, "let go");
 
-    // Held: this request's turn works, but none was started before it did.
-    let (s, _, v) = messages(&api, ask(system, "c"), &[]).await;
+    // Held: this request's turn works, but none was started before it did
+    // (its answer comes after the request asked for one).
+    let (s, _, v) = messages(&api, ask(system, "c LATER"), &[]).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert_eq!(host_ops_for("spare.prewarm", system).len(), 1);

@@ -19,7 +19,8 @@
 // ", seeded" when the message carries a history. "TOOL" calls the first client
 // tool (a `client_tool` request, the answer streamed after its result);
 // "STOPTEST" says "alpha STOP beta" and keeps its turn open until it is
-// interrupted; "AUTHFAIL" answers as a signed-out Claude Code does. With an
+// interrupted; "AUTHFAIL" answers as a signed-out Claude Code does; "LATER"
+// answers 300 ms after the turn began. With an
 // `outputFormat` it answers as Claude Code 2.1.326 does, through its
 // StructuredOutput tool: `{"reply": "Echo (turn N): <line>"}`, the tool's
 // result before the message's end; "SORETRY" first sends an output the
@@ -192,8 +193,13 @@ const bareTurn = (c) => {
     return; // open until interrupted
   }
   const seeded = all.includes('<conversation_so_far>') ? ', seeded' : '';
-  apiMessage(c.sessionId, c.turnId, [{ type: 'text', text: `Echo (turn ${conv.turns}${seeded}): ${line}` }], 'end_turn');
-  finish(c.sessionId, c.turnId);
+  const answer = () => {
+    apiMessage(c.sessionId, c.turnId, [{ type: 'text', text: `Echo (turn ${conv.turns}${seeded}): ${line}` }], 'end_turn');
+    finish(c.sessionId, c.turnId);
+  };
+  // "LATER": the answer comes 300 ms after the turn began.
+  if (all.includes('LATER')) setTimeout(answer, 300);
+  else answer();
 };
 
 const finish = (sessionId, turnId) => {
