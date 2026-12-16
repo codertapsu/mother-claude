@@ -72,13 +72,29 @@ servers").
 Every answer carries `request-id` and `x-conversation-id`; an error is the
 API's envelope, `{"type":"error","error":{"type","message"},"request_id"}`,
 with the API's types and statuses (`invalid_request_error` 400,
-`authentication_error` 401, `permission_error` 403, `not_found_error` 404,
-`conflict_error` 409, `rate_limit_error` 429, `api_error` 500/503,
-`overloaded_error` 529) — plus Mother Claude's own `error.code` when it has
-one (`bridge_not_started`, `api_key_required`, …), which an API client
-ignores. A request that names the API (its `/messages` paths, or an
-`anthropic-version` header) gets this envelope for the bridge's own refusals
-too: not started, no key, an unknown path.
+`authentication_error` 401, `billing_error` 402, `permission_error` 403,
+`not_found_error` 404, `conflict_error` 409, `rate_limit_error` 429,
+`api_error` 500/503, `overloaded_error` 529) — plus Mother Claude's own
+`error.code` when it has one (`bridge_not_started`, `api_key_required`, …),
+which an API client ignores. A request that names the API (its `/messages`
+paths, or an `anthropic-version` header) gets this envelope for the bridge's
+own refusals too: not started, no key, an unknown path.
+
+An error Claude Code reports for the turn keeps Claude Code's words and gets
+the status its kind has at Anthropic, **never an `error.code`** (a code means
+the request was refused before any turn):
+
+| Claude Code's kind | Answer |
+|---|---|
+| `authentication_failed` (not signed in, the sign-in or token no longer works) | `authentication_error` 401 |
+| `oauth_org_not_allowed` (its subscription refused, usually a payment past due), `account_on_hold`, `verification_required` | `permission_error` 403 |
+| `cloud_credential_error` (a cloud provider's credentials) | `authentication_error` 401 |
+| `billing_error` | `billing_error` 402 |
+| `rate_limit` | `rate_limit_error` 429 |
+| `overloaded` | `overloaded_error` 529 |
+| `model_not_found` | `not_found_error` 404 |
+| `invalid_request` | `invalid_request_error` 400 |
+| `server_error`, `unknown`, any other | `api_error` 500 |
 
 ---
 

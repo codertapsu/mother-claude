@@ -1127,12 +1127,22 @@ fn sdk_error(msg: &Value) -> Option<ApiError> {
                     "Claude Code on this computer is not signed in to Claude ({text}). Sign in on \
                      the Mother Claude desktop app (Accounts) or with `claude auth login`."
                 )),
+                // Claude will not serve this account (a subscription with a
+                // payment past due, a hold, a verification it waits for):
+                // Anthropic's own answer is a 403.
+                "oauth_org_not_allowed" | "account_on_hold" | "verification_required" => {
+                    ApiError::permission(text)
+                }
+                "cloud_credential_error" => ApiError::authentication(text),
                 "rate_limit" => ApiError::rate_limited(text),
                 "billing_error" => {
                     ApiError::new(StatusCode::PAYMENT_REQUIRED, "billing_error", text)
                 }
+                "overloaded" => ApiError::overloaded(text),
+                "model_not_found" => ApiError::not_found(text),
                 "invalid_request" => ApiError::invalid(text),
                 "max_output_tokens" => return None,
+                // `server_error`, `unknown` and any kind still to come.
                 _ => ApiError::api(text),
             })
         }
@@ -1513,4 +1523,50 @@ async fn sse_response(
         h.insert(k, v);
     }
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn refused(kind: &str) -> Value {
+        json!({
+            "type": "assistant",
+            "error": kind,
+            "message": { "content": [{ "type": "text", "text": format!("Claude Code says {kind}") }] },
+        })
+    }
+
+    /// Each kind of error Claude Code reports is the API's own answer for
+    /// it, with Claude Code's words and never a code of ours (a code is
+    /// for a refusal before any turn, which a client reads differently).
+    #[test]
+    fn claude_codes_errors_are_the_apis_own() {
+        for (kind, status, kind_out) in [
+            ("oauth_org_not_allowed", 403, "permission_error"),
+            ("account_on_hold", 403, "permission_error"),
+            ("verification_required", 403, "permission_error"),
+            ("cloud_credential_error", 401, "authentication_error"),
+            ("billing_error", 402, "billing_error"),
+            ("rate_limit", 429, "rate_limit_error"),
+            ("overloaded", 529, "overloaded_error"),
+            ("model_not_found", 404, "not_found_error"),
+            ("invalid_request", 400, "invalid_request_error"),
+            ("server_error", 500, "api_error"),
+            ("unknown", 500, "api_error"),
+            ("a_kind_from_a_later_cli", 500, "api_error"),
+        ] {
+            let e = sdk_error(&refused(kind)).unwrap();
+            assert_eq!((e.status.as_u16(), e.kind), (status, kind_out), "{kind}");
+            assert_eq!(e.message, format!("Claude Code says {kind}"), "{kind}");
+            assert!(e.code.is_none(), "{kind} has no code");
+        }
+        // A sign-in that no longer works says where to sign in again.
+        let e = sdk_error(&refused("authentication_failed")).unwrap();
+        assert_eq!(e.status.as_u16(), 401);
+        assert!(e.message.contains("claude auth login"), "{}", e.message);
+        assert!(e.code.is_none());
+        // A cut-off answer is an answer, not an error.
+        assert!(sdk_error(&refused("max_output_tokens")).is_none());
+    }
 }
