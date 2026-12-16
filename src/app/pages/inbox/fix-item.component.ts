@@ -13,12 +13,13 @@ import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { MachinesService } from '../../core/machines.service';
 import { NoticeService } from '../../core/notice.service';
+import { NowService } from '../../core/now.service';
 import { PermissionsService } from '../../core/permissions.service';
 import { identityWarningText } from '../../core/sign-in';
 import { StorageService } from '../../core/storage.service';
 import { AttentionCardComponent } from '../../shared/attention-card.component';
 import { DesktopOnlyComponent } from '../../shared/desktop-only.component';
-import { capitalize } from '../../shared/util';
+import { capitalize, formatCountdown, resetClock } from '../../shared/util';
 import { askStateText, askTitle } from '../machines/asks-card.component';
 import { checkTexts, revocationText } from '../machines/machines-text';
 
@@ -98,6 +99,8 @@ interface FixText {
               <a class="btn small" routerLink="/accounts">{{ 'Sign in again…' | t }}</a>
             } @else if (i.problem === 'tokenMissing') {
               <a class="btn small primary" routerLink="/accounts">{{ 'Add it…' | t }}</a>
+            } @else if (i.accountView.kind === 'token') {
+              <a class="btn small primary" routerLink="/accounts">{{ 'New token…' | t }}</a>
             } @else {
               <a class="btn small primary" routerLink="/accounts">{{ 'Sign in…' | t }}</a>
             }
@@ -169,6 +172,7 @@ export class FixItemComponent {
   private readonly jobs = inject(DataJobsService);
   private readonly storage = inject(StorageService);
   private readonly permissions = inject(PermissionsService);
+  private readonly clock = inject(NowService);
   protected readonly isDesktop = inject(AuthService).isDesktop;
 
   readonly item = input.required<FixItem>();
@@ -245,6 +249,36 @@ export class FixItemComponent {
               heading: tr('{name} has no token on this {computer}', { name, computer }),
               why: tr('Sessions can’t run under it until its token is added here.'),
             };
+          case 'refused':
+            return {
+              heading: tr('Claude refuses {name}', { name }),
+              why: a.refused?.message ?? '',
+            };
+          case 'expiring': {
+            const at = a.expires?.at ?? 0;
+            const now = this.clock.now();
+            const token = a.kind === 'token';
+            const why = token
+              ? tr('Get a new token before then, or its sessions stop.')
+              : tr('Sign in again before then, or its sessions stop.');
+            if (at <= now) {
+              return {
+                heading: token
+                  ? tr('{name}’s token has ended', { name })
+                  : tr('{name}’s sign-in has ended', { name }),
+                why: token
+                  ? tr('Its sessions can’t run until it gets a new token.')
+                  : tr('Its sessions can’t run until it signs in again.'),
+              };
+            }
+            const params = { name, left: formatCountdown(at - now), when: resetClock(at, now) };
+            return {
+              heading: token
+                ? tr('{name}’s token ends in {left} ({when})', params)
+                : tr('{name}’s sign-in ends in {left} ({when})', params),
+              why,
+            };
+          }
           case 'authFailed':
             return {
               heading: tr('{name} can’t sign in', { name }),

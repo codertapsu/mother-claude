@@ -2,12 +2,15 @@ import { tr } from './i18n/i18n';
 import {
   AccountAttention,
   AccountDefaults,
+  AccountExpiry,
   AccountKind,
-  AccountView,
+  AccountRefusal,
   AccountsView,
+  AccountView,
   CaptureState,
   CaptureView,
   CopyConsent,
+  ExpiryFrom,
   SecretStoreKind,
 } from './models';
 import { HostOs, homeFolder, isAbsoluteAnywhere, pathDepth, pathWithin } from './paths';
@@ -53,6 +56,7 @@ const CAPTURE_STATES: readonly CaptureState[] = [
   'timedOut',
   'cancelled',
 ];
+const EXPIRY_FROM: readonly ExpiryFrom[] = ['claudeCode', 'tokenMade', 'tokenSaved'];
 const SECRET_STORES: readonly SecretStoreKind[] = [
   'keychain',
   'credentialManager',
@@ -94,6 +98,31 @@ export function normalizeCapture(raw: unknown): CaptureView | undefined {
   };
 }
 
+function normalizeRefusal(raw: unknown): AccountRefusal | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const kind = str(r['kind']);
+  const at = num(r['at']);
+  if (!kind || at === undefined) return undefined;
+  return { kind, message: str(r['message']) ?? kind, at };
+}
+
+function normalizeExpiry(raw: unknown): AccountExpiry | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  const from = EXPIRY_FROM.find((f) => f === r['from']);
+  const at = num(r['at']);
+  return from && at !== undefined && at > 0 ? { at, from } : undefined;
+}
+
+/** Within this long of its end an account's sign-in asks to be renewed. */
+export const EXPIRY_WARN_MS = 7 * 24 * 3_600_000;
+
+/** The account's sign-in ends within [`EXPIRY_WARN_MS`], or has ended. */
+export function expiresSoon(a: Pick<AccountView, 'expires'>, now: number): boolean {
+  return !!a.expires && a.expires.at - now <= EXPIRY_WARN_MS;
+}
+
 function normalizeAccount(raw: unknown): AccountView | null {
   if (!raw || typeof raw !== 'object') return null;
   const r = raw as Record<string, unknown>;
@@ -105,6 +134,8 @@ function normalizeAccount(raw: unknown): AccountView | null {
   const capture = normalizeCapture(r['capture']);
   const signIn = normalizeSignIn(r['signIn']);
   const identityWarning = normalizeIdentityWarning(r['identityWarning']);
+  const refused = normalizeRefusal(r['refused']);
+  const expires = normalizeExpiry(r['expires']);
   const live = num(r['live']);
   const color = r['color'];
   const optional = (key: string) => {
@@ -125,6 +156,8 @@ function normalizeAccount(raw: unknown): AccountView | null {
     ...optional('authMethod'),
     ...optional('authError'),
     ...(attention ? { attention } : {}),
+    ...(refused ? { refused } : {}),
+    ...(expires ? { expires } : {}),
     checking: r['checking'] === true,
     signingIn: r['signingIn'] === true,
     tokenStored: r['tokenStored'] === true,

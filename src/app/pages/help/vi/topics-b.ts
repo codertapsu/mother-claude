@@ -113,6 +113,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         where: 'desktop',
         points: [
           'Nhấn **Đăng nhập** ở dòng của tài khoản, hoặc **Lấy token** / **Token mới** với tài khoản token. Trong **Quản lý** cũng có **Đăng nhập lại** và **Kiểm tra lại đăng nhập**.',
+          'Dòng của mỗi tài khoản cho biết khi nào phiên đăng nhập của nó hết hạn: Claude Code kết thúc một lần đăng nhập qua trình duyệt sau 30 ngày, còn token dùng được một năm kể từ khi tạo. Từ một tuần trước đó, dòng này chuyển sang màu hổ phách và **Hộp thư** cũng báo.',
           'Mỗi lúc chỉ chạy một lần đăng nhập. **Hủy** sẽ dừng lần đó.',
           'Nếu lần này bạn đăng nhập vào một tài khoản Claude khác với lần trước, hoặc trùng với tài khoản Claude của một tài khoản khác, sẽ có cảnh báo. Nhấn **Giữ** nếu đúng là vậy, hoặc **Đăng nhập lại**.',
         ],

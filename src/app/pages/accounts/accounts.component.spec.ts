@@ -324,6 +324,46 @@ describe('AccountsComponent', () => {
     expect(el.querySelector('mc-account-sheet mc-sign-in-panel')).not.toBeNull();
   });
 
+  it('says when each sign-in ends, and offers to renew one Claude refuses or that ends soon', async () => {
+    asDesktop();
+    const now = Date.now();
+    const DAY = 24 * 3_600_000;
+    const view = buildAccounts(now, true);
+    view.accounts = view.accounts.map((a) => {
+      switch (a.id) {
+        case MOCK_ACCOUNT_WORK:
+          return {
+            ...a,
+            refused: {
+              kind: 'oauth_org_not_allowed',
+              message: "Claude Code can't use your Claude subscription",
+              at: now,
+            },
+          };
+        case MOCK_ACCOUNT_PRO:
+          return { ...a, expires: { at: now + 3 * DAY, from: 'tokenMade' as const } };
+        default:
+          return { ...a, expires: { at: now + 27 * DAY, from: 'claudeCode' as const } };
+      }
+    });
+    serveAccounts(backend, view);
+    const el = await render();
+    const [main, work, pro] = [...el.querySelectorAll<HTMLElement>('.acct')];
+    expect(text(main.querySelector('.expiry'))).toMatch(/^Signed in until /);
+    expect(main.querySelector('.expiry')?.getAttribute('data-tone')).toBe('muted');
+    expect(buttons(main)).not.toContain('Sign in');
+    expect(text(work)).toContain(
+      "Claude refuses its turns: Claude Code can't use your Claude subscription",
+    );
+    expect(text(work)).toContain('marcus@acme.dev');
+    expect(buttons(work)).toContain('Sign in');
+    expect(text(pro.querySelector('.expiry'))).toMatch(
+      /^Its token ends in about 3d: get a new one before /,
+    );
+    expect(pro.querySelector('.expiry')?.getAttribute('data-tone')).toBe('amber');
+    expect(buttons(pro)).toContain('New token');
+  });
+
   it('warns about a changed identity on its row, and keeps it on asking', async () => {
     asDesktop();
     const view = buildAccounts(Date.now(), true);

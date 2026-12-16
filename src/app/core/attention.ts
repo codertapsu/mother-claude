@@ -10,6 +10,7 @@ import {
   VersionOrder,
   healthAlarm,
 } from './machines';
+import { expiresSoon } from './accounts';
 import { AccountView, JobView, PermissionInfo } from './models';
 import { accountSigningIn } from './sign-in';
 
@@ -64,7 +65,9 @@ export type FixItem = FixBase &
     | {
         kind: 'signIn';
         accountView: AccountView;
-        problem: 'signedOut' | 'authFailed' | 'tokenMissing' | 'identity';
+        /** `refused`: Claude will not serve it (a payment past due, a
+         * hold…); `expiring`: its sign-in ends within a week, or ended. */
+        problem: 'signedOut' | 'authFailed' | 'tokenMissing' | 'identity' | 'refused' | 'expiring';
       }
     | { kind: 'skew'; peer: PeerMachine; what: 'app' | 'claude'; order: VersionOrder }
     | { kind: 'sync'; pair: SyncPair }
@@ -170,8 +173,9 @@ function healthItems(s: FixSources): FixItem[] {
   ];
 }
 
-/** An account signed out, refused, without its token here, or signed in
- * as someone else (none while its sign-in runs). */
+/** An account signed out, refused, without its token here, signed in as
+ * someone else, refused by Claude, or whose sign-in ends within a week
+ * (none while its sign-in runs). */
 function signInItems(s: FixSources): FixItem[] {
   const out: FixItem[] = [];
   for (const a of s.accounts) {
@@ -185,6 +189,11 @@ function signInItems(s: FixSources): FixItem[] {
       a.attention === 'tokenMissing'
     ) {
       out.push({ ...base, kind: 'signIn', tone: 'danger', problem: a.attention });
+    } else if (a.refused) {
+      out.push({ ...base, kind: 'signIn', tone: 'danger', problem: 'refused', at: a.refused.at });
+    } else if (a.signedIn && expiresSoon(a, s.now)) {
+      const ended = (a.expires?.at ?? 0) <= s.now;
+      out.push({ ...base, kind: 'signIn', tone: ended ? 'danger' : 'warn', problem: 'expiring' });
     }
   }
   return out;

@@ -2,8 +2,9 @@ import { ApiError, describeError } from '../core/api.service';
 import { isTransferRefusal, transferErrorText } from '../core/data-jobs';
 import { computerNoun, tr } from '../core/i18n/i18n';
 import { AccountView, CaptureView, CopyConsent, PlanUsage, SecretStoreKind } from '../core/models';
+import { EXPIRY_WARN_MS } from '../core/accounts';
 import { compactWindows, limitName, limitWindow, windowPct } from '../core/plan-usage';
-import { Tone, capitalize, resetsIn } from './util';
+import { Tone, calendarDate, capitalize, formatCountdown, resetClock, resetsIn } from './util';
 
 /**
  * What the account views say about an account: its kind, its sign-in, its
@@ -71,12 +72,65 @@ export function signInLine(a: AccountView): SignInLine {
     default:
       break;
   }
+  // Signed in, and Claude will not serve it (a payment past due, a hold…).
+  if (a.refused) {
+    return {
+      text: tr('Claude refuses its turns: {message}', { message: a.refused.message }),
+      tone: 'red',
+    };
+  }
   if (a.checking && !a.signedIn) return { text: tr('Checking the sign-in…'), tone: 'muted' };
   if (a.signedIn) {
     const parts = [a.email, subscriptionLabel(a.subscription)].filter(Boolean);
     return { text: parts.length ? parts.join(' · ') : tr('Signed in'), tone: 'green' };
   }
   return { text: tr('Sign-in not checked yet'), tone: 'muted' };
+}
+
+/** When the account's sign-in ends, in a line: quiet while far, amber
+ * within a week, red once it has passed; null when nobody knows. */
+export function expiryLine(a: Pick<AccountView, 'expires'>, now: number): SignInLine | null {
+  const e = a.expires;
+  if (!e) return null;
+  const date = calendarDate(e.at, now);
+  if (e.at <= now) {
+    switch (e.from) {
+      case 'claudeCode':
+        return { text: tr('Its sign-in ended {date}: sign in again', { date }), tone: 'red' };
+      case 'tokenMade':
+        return { text: tr('Its token ended about {date}: get a new one', { date }), tone: 'red' };
+      default:
+        return { text: tr('Its token ended by {date}: get a new one', { date }), tone: 'red' };
+    }
+  }
+  if (e.at - now <= EXPIRY_WARN_MS) {
+    const params = { left: formatCountdown(e.at - now), when: resetClock(e.at, now) };
+    switch (e.from) {
+      case 'claudeCode':
+        return {
+          text: tr('Its sign-in ends in {left}: sign in again before {when}', params),
+          tone: 'amber',
+        };
+      case 'tokenMade':
+        return {
+          text: tr('Its token ends in about {left}: get a new one before {when}', params),
+          tone: 'amber',
+        };
+      default:
+        return {
+          text: tr('Its token ends in {left} at the latest: get a new one before {when}', params),
+          tone: 'amber',
+        };
+    }
+  }
+  switch (e.from) {
+    case 'claudeCode':
+      return { text: tr('Signed in until {date}', { date }), tone: 'muted' };
+    case 'tokenMade':
+      return { text: tr('Its token lasts until about {date}', { date }), tone: 'muted' };
+    default:
+      return { text: tr('Its token lasts until {date} at the latest', { date }), tone: 'muted' };
+  }
 }
 
 /** Why nothing can run under the account right now ('' when it can). */

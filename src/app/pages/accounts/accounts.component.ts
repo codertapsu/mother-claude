@@ -10,7 +10,7 @@ import {
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
-import { DEFAULT_ACCOUNT, isAccountColor, needsCopy } from '../../core/accounts';
+import { DEFAULT_ACCOUNT, expiresSoon, isAccountColor, needsCopy } from '../../core/accounts';
 import { AccountsService } from '../../core/accounts.service';
 import { ApiService, describeError } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
@@ -30,6 +30,7 @@ import {
   TOKEN_NO_USAGE,
   accountKindLabel,
   elsewhereText,
+  expiryLine,
   secretStoreText,
   signInErrorText,
   signInLine,
@@ -59,6 +60,8 @@ interface Row {
   color: string;
   kind: string;
   signIn: SignInLine;
+  /** When its sign-in ends (null: nobody knows). */
+  expiry: SignInLine | null;
   live: number;
   /** "Default", "New sessions", "API": what it is the default for (in
    * English: translated where shown). */
@@ -176,6 +179,7 @@ export class AccountsComponent {
         color: isAccountColor(a.color) ? a.color : 'var(--accent)',
         kind: accountKindLabel(a),
         signIn: line,
+        expiry: a.signedIn || a.refused ? expiryLine(a, now) : null,
         signingIn: accountSigningIn(a),
         wait: signInWaitText(a, list),
         email: a.email && !line.text.includes(a.email) ? a.email : '',
@@ -185,7 +189,7 @@ export class AccountsComponent {
         tone: compact?.tone ?? 'muted',
         usageText: usageLine(usage, now) || tr('not read yet'),
         hasUsage: !!compact,
-        action: needs(a),
+        action: needs(a, now),
         hooks: elsewhereText(a),
       };
     });
@@ -451,11 +455,14 @@ export class AccountsComponent {
 }
 
 /** What an account needs from the desktop now: a sign-in for a directory
- * account that is signed out (or failed), a token for a token account. */
-function needs(a: AccountView): Row['action'] {
+ * account that is signed out (or failed), a token for a token account —
+ * also when Claude refuses it (another Claude account may be the answer)
+ * or its sign-in ends within a week. */
+function needs(a: AccountView, now: number): Row['action'] {
   if (accountSigningIn(a)) return null;
+  const renew = !!a.refused || expiresSoon(a, now);
   if (a.kind === 'token') {
-    return !a.tokenStored || a.attention === 'authFailed' ? 'token' : null;
+    return !a.tokenStored || a.attention === 'authFailed' || renew ? 'token' : null;
   }
-  return a.attention === 'signedOut' || a.attention === 'authFailed' ? 'signin' : null;
+  return a.attention === 'signedOut' || a.attention === 'authFailed' || renew ? 'signin' : null;
 }

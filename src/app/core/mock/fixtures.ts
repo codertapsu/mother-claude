@@ -101,6 +101,7 @@ export function buildAccounts(now: number, multi: boolean): AccountsView {
       subscription: 'max',
       authMethod: 'claude.ai',
       hooksPlugin: 'installed',
+      expires: { at: now + 27 * D, from: 'claudeCode' },
     }),
   ];
   if (multi) {
@@ -115,6 +116,7 @@ export function buildAccounts(now: number, multi: boolean): AccountsView {
         subscription: 'team',
         authMethod: 'claude.ai',
         hooksPlugin: 'missing',
+        expires: { at: now + 21 * D, from: 'claudeCode' },
       }),
       accountFixture({
         id: MOCK_ACCOUNT_PRO,
@@ -126,6 +128,8 @@ export function buildAccounts(now: number, multi: boolean): AccountsView {
         subscription: 'pro',
         authMethod: 'oauth_token',
         tokenStored: true,
+        // Made by Mother Claude's own sign-in when it was added.
+        expires: { at: now - 2 * D + 365 * D, from: 'tokenMade' },
       }),
     );
   }

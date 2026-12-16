@@ -2874,6 +2874,7 @@ const TOPICS: HelpTopicSource[] = [
         where: 'desktop',
         points: [
           "Press **Sign in** on the account's row, or **Get token** / **New token** for a token account. **Manage** has **Sign in again** and **Check the sign-in again** too.",
+          "Each account's row says when its sign-in ends: Claude Code ends a browser sign-in 30 days after it, and a token lasts a year from when it was made. From a week before, the line turns amber and the **Inbox** says so too.",
           'Only one sign-in runs at a time. **Cancel** stops it.',
           'If it signed in as a different Claude account than before, or as the same one as another account, a warning says so. Press **Keep** if that is right, or **Sign in again**.',
         ],

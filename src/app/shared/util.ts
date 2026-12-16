@@ -88,6 +88,18 @@ export function resetClock(resetsAt: number | undefined, now = Date.now()): stri
   return `${d.toLocaleDateString(locale(), { day: 'numeric', month: 'short' })}, ${time}`;
 }
 
+/** A day people can place: "12 Jan", or "12 Jan 2027" in another year. */
+export function calendarDate(at: number, now = Date.now()): string {
+  const d = new Date(at);
+  const sameYear = d.getFullYear() === new Date(now).getFullYear();
+  return d.toLocaleDateString(
+    locale(),
+    sameYear
+      ? { day: 'numeric', month: 'short' }
+      : { day: 'numeric', month: 'short', year: 'numeric' },
+  );
+}
+
 /** A past moment people can place: "14:32" today, else "3 Oct, 14:32". */
 export function pastClock(at: number | null | undefined, now = Date.now()): string {
   if (!at) return '';

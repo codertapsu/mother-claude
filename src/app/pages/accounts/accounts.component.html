@@ -45,6 +45,11 @@
             @if (r.email) {
               <span class="muted small">{{ r.email }}</span>
             }
+            @if (r.expiry) {
+              <span class="small state expiry" [attr.data-tone]="r.expiry.tone">{{
+                r.expiry.text
+              }}</span>
+            }
             <mc-identity-warning [account]="r.a" (started)="managing.set(r.a.id)" />
             <span class="muted small">{{ liveText(r.live) }}</span>
             @if (r.hooks) {

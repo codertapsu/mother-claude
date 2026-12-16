@@ -82,6 +82,50 @@ describe('what to fix (core/attention.ts)', () => {
     ]);
   });
 
+  it('an account Claude refuses, or whose sign-in ends within a week', () => {
+    const now = Date.now();
+    const DAY = 24 * 3_600_000;
+    const accounts = [
+      accountFixture({
+        id: 'r1',
+        name: 'Unpaid',
+        refused: { kind: 'oauth_org_not_allowed', message: 'payment past due', at: now - 60_000 },
+        // Refused comes before its end.
+        expires: { at: now + DAY, from: 'claudeCode' },
+      }),
+      accountFixture({
+        id: 'e1',
+        name: 'Soon',
+        expires: { at: now + 2 * DAY, from: 'claudeCode' },
+      }),
+      accountFixture({
+        id: 'e2',
+        name: 'Ended',
+        kind: 'token',
+        expires: { at: now - DAY, from: 'tokenMade' },
+      }),
+      // Far off, or signed out already (that one says so itself).
+      accountFixture({
+        id: 'e3',
+        name: 'Later',
+        expires: { at: now + 20 * DAY, from: 'claudeCode' },
+      }),
+      accountFixture({
+        id: 'e4',
+        name: 'Out',
+        signedIn: false,
+        expires: { at: now + DAY, from: 'claudeCode' },
+      }),
+    ];
+    const items = fixItems(sources({ accounts, now }));
+    expect(items.map((i) => (i.kind === 'signIn' ? [i.account, i.problem, i.tone] : []))).toEqual([
+      ['r1', 'refused', 'danger'],
+      ['e1', 'expiring', 'warn'],
+      ['e2', 'expiring', 'danger'],
+    ]);
+    expect(items[0].at).toBe(now - 60_000);
+  });
+
   it("a paired computer's versions apart from this one's", () => {
     const machines = machinesView({
       enabled: true,

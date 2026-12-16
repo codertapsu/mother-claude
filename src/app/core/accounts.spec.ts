@@ -69,6 +69,36 @@ describe('account helpers', () => {
     expect(secretStoreText(v?.secretStore)).toBe('Windows Credential Manager');
   });
 
+  it("keeps Claude's refusal of an account and when its sign-in ends, and drops what is neither", () => {
+    const v = normalizeAccounts({
+      accounts: [
+        {
+          id: 'default',
+          name: 'Default',
+          kind: 'directory',
+          refused: { kind: 'billing_error', message: 'Credit balance is too low', at: 5 },
+          expires: { at: 1_799_768_150_235, from: 'claudeCode' },
+        },
+        {
+          id: 'acc_0123456789ab',
+          name: 'T',
+          kind: 'token',
+          refused: { message: 'no kind' },
+          expires: { at: 9, from: 'someday' },
+        },
+      ],
+      defaults: {},
+    });
+    expect(v?.accounts[0].refused).toEqual({
+      kind: 'billing_error',
+      message: 'Credit balance is too low',
+      at: 5,
+    });
+    expect(v?.accounts[0].expires).toEqual({ at: 1_799_768_150_235, from: 'claudeCode' });
+    expect(v?.accounts[1].refused).toBeUndefined();
+    expect(v?.accounts[1].expires).toBeUndefined();
+  });
+
   it('keeps only an http(s) sign-in link of a capture', () => {
     expect(
       normalizeCapture({ state: 'running', url: 'javascript:alert(1)', asksForCode: true }),

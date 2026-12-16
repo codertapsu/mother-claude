@@ -969,6 +969,11 @@ export interface AccountView {
   authMethod?: string;
   authError?: string;
   attention?: AccountAttention;
+  /** Claude refused its last turn for the account itself, until a turn of
+   * it works. */
+  refused?: AccountRefusal;
+  /** When its sign-in ends. */
+  expires?: AccountExpiry;
   checking: boolean;
   /** A browser sign-in (`claude auth login`) is being watched. */
   signingIn: boolean;
@@ -983,6 +988,27 @@ export interface AccountView {
   /** A sign-in that runs, or the last one (docs/ACCOUNTS.md §15.2). */
   signIn?: SignInView;
   identityWarning?: IdentityWarning;
+}
+
+/** Claude refusing an account's turns for the account itself — its
+ * subscription (a payment past due), a hold, a verification — until a turn
+ * of it works: Claude Code's kind and words, and when (ms). */
+export interface AccountRefusal {
+  kind: string;
+  message: string;
+  at: number;
+}
+
+/** What an account's end is known from: `claudeCode` Claude Code's own end
+ * of a browser sign-in; `tokenMade` a year after Mother Claude's own
+ * `claude setup-token` made the token; `tokenSaved` a year after the token
+ * was saved here, so at the latest (it may have been made before). */
+export type ExpiryFrom = 'claudeCode' | 'tokenMade' | 'tokenSaved';
+
+/** When an account's sign-in ends (ms), when that is known. */
+export interface AccountExpiry {
+  at: number;
+  from: ExpiryFrom;
 }
 
 /** Which account new work runs under when nobody says. */

@@ -605,7 +605,9 @@ When the sign-in ends is the view's `expires` (`{at, from}`, at in ms):
 `loginExpiresAt` (30 days after the sign-in as of CLI 2.1.348; using it does
 not move it; absent for a token or an API key, and read only while signed
 in), `tokenMade` and `tokenSaved` for a token account (§4.1; a token saved
-before this was recorded has none).
+before this was recorded has none). The Accounts page says it on each row,
+and from a week before it, and once it has passed, it is an item in the
+Inbox with the account's *Sign in* or *New token*, as Claude's refusal is.
 No new background check runs for it: `auth status` itself may write into a
 config directory without a `.claude.json` (seen on CLI 2.1.348), so it is
 read when it was already, at startup, after a sign-in and at a check.
