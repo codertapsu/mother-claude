@@ -8,8 +8,9 @@
 //!
 //! * **Browser** (the default): `claude auth login` in the operator's own
 //!   terminal — they open the link on their computer and paste the code
-//!   back. Claude Code keeps that sign-in in its config directory and renews
-//!   it; at the time chosen Mother Claude has Claude Code sign itself out
+//!   back. Claude Code keeps that sign-in in its config directory until its
+//!   own end ([`browser_sign_in_ends`]: 30 days after it, as of CLI
+//!   2.1.348); at the time chosen Mother Claude has Claude Code sign itself out
 //!   (`claude auth logout`). That is the operator's choice, made at the
 //!   sign-in, and the one change our code has Claude Code make to its config
 //!   directory with nobody at the keyboard at that moment.
@@ -293,6 +294,17 @@ pub async fn browser_signed_in() -> bool {
     browser_signed_in_with(&crate::claude::claude_bin()).await
 }
 
+/// When Claude Code ends its own sign-in on this server (Unix seconds), as
+/// `claude auth status` says (`loginExpiresAt`); none for a token, and none
+/// while it is not signed in.
+pub async fn browser_sign_in_ends() -> Option<i64> {
+    let status = crate::claude::auth::stored_status(&crate::claude::claude_bin()).await;
+    if !status.logged_in || status.auth_method.as_deref() == Some("oauth_token") {
+        return None;
+    }
+    status.login_expires_at.map(|ms| ms.div_euclid(1000))
+}
+
 async fn browser_signed_in_with(bin: &str) -> bool {
     let status = crate::claude::auth::stored_status(bin).await;
     status.logged_in && status.auth_method.as_deref() != Some("oauth_token")
@@ -426,8 +438,9 @@ async fn look(
         }
         watch.hold(state.bridge.api.open_ids(), now);
         state.refresh_claude_auth().await;
-        // Claude's refusal of the sign-in before says nothing of this one.
-        crate::claude::accounts::status::clear_refusal(state, account).await;
+        // What failed or was refused of the sign-in before says nothing of
+        // this one.
+        crate::claude::accounts::status::signed_in_anew(state, account).await;
     }
     watch.looked = true;
     watch.seen = after;

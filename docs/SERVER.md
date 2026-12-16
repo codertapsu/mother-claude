@@ -97,8 +97,10 @@ It asks how, and for how long:
 
 1. **In a browser** (the default): Claude Code shows a link; open it on
    your computer, sign in to the account the server should use, and paste
-   the code back. Claude Code keeps that sign-in on the server and renews
-   it. When it is signed in already (an earlier `login`, or a plain
+   the code back. Claude Code keeps that sign-in on the server until its
+   own end, 30 days after it (Claude Code 2.1.348; using it does not move
+   it): `login` warns when the time you choose goes past it, and `status`
+   shows it. When it is signed in already (an earlier `login`, or a plain
    `claude auth login`), you may keep that sign-in and only set its time.
 2. **With a token**: run `claude setup-token` on a computer signed in to
    that account and paste the token (it is not shown as you type, and is
@@ -129,9 +131,14 @@ a token sign-in signs Claude Code's own sign-in out.
 > removes them.
 
 ```bash
-docker exec mother-claude-api mother-claude-server status    # the sign-in, its time, the API
+docker exec mother-claude-api mother-claude-server status    # the sign-in, its time, its end, the API
 docker exec mother-claude-api mother-claude-server logout    # sign out now
 ```
+
+`status --check` is for a watcher: it exits 1 when Claude is not signed
+in, its sign-in has ended or a turn could not sign in since (sign in
+again), Claude refuses the account's turns (below), or the API does not
+run with a key. It asks no model and uses no plan usage.
 
 A sign-in can be valid while Claude refuses to serve it: a subscription
 with a payment past due, an account on hold. The API then answers each

@@ -501,6 +501,24 @@ async fn only_the_default_sends_no_accounts_frames() {
     assert_eq!(accounts_frames(&mut ws, 500).await, 0, "then none again");
 }
 
+/// A sign-in that failed and Claude's refusal of it stay on the account
+/// until it signs in anew (the headless server's watcher, at a new
+/// `mother-claude-server login`): then both go at once.
+#[tokio::test]
+async fn a_new_sign_in_clears_a_failed_and_a_refused_one() {
+    use mother_claude_lib::claude::accounts::status;
+    let f = boot().await;
+    status::note_auth_failed(&f.st, "default").await;
+    status::note_refused(&f.st, "default", "account_on_hold", "On hold.").await;
+    let a = f.account("default").await;
+    assert_eq!(a["attention"], "authFailed", "{a}");
+    assert_eq!(a["refused"]["kind"], "account_on_hold", "{a}");
+    status::signed_in_anew(&f.st, "default").await;
+    let a = f.account("default").await;
+    assert_ne!(a["attention"], "authFailed", "{a}");
+    assert!(a.get("refused").is_none(), "{a}");
+}
+
 /// The account the running API starts its conversations under cannot be
 /// removed (every new conversation would fail); once the API is stopped it
 /// can, and the API's remembered choice goes with it.

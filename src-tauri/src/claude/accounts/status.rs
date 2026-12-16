@@ -263,12 +263,14 @@ pub async fn note_refused(state: &AppState, id: &str, kind: &str, message: &str)
     }
 }
 
-/// `id` signed in anew: what Claude refused the sign-in before says
-/// nothing of this one.
-pub async fn clear_refusal(state: &AppState, id: &str) {
+/// `id` signed in anew: a sign-in that failed before, and Claude's refusal
+/// of it, say nothing of this one.
+pub async fn signed_in_anew(state: &AppState, id: &str) {
     let mut changed = false;
     state.accounts.runtime.update(id, |s| {
-        changed = s.refused.take().is_some();
+        changed = s.auth_failed || s.refused.is_some();
+        s.auth_failed = false;
+        s.refused = None;
     });
     if changed {
         super::view::publish(state).await;

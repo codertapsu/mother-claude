@@ -37,8 +37,9 @@ mother-claude-server — Mother Claude's HTTP API on a server (docs/SERVER.md)
   mother-claude-server logout
       Sign out now.
   mother-claude-server status [--check]
-      The sign-in, its time, and the API. --check: exit 1 unless the API
-      runs with a key and Claude is signed in.
+      The sign-in, its time and Claude Code's own end of it, and the API.
+      --check: exit 1 unless the API runs with a key and Claude is signed
+      in and serves this account's turns.
   mother-claude-server start-api
       Set the API's key, read from stdin, keeping how it runs.
 ";
@@ -187,6 +188,8 @@ async fn login(args: &[String]) -> Outcome {
     };
     let since = headless::now();
     let mut record = headless::Record::new(method, since, period);
+    // When Claude Code ends a browser sign-in itself.
+    let mut ends = None;
     match method {
         headless::Method::Browser => {
             // Signed in already (an earlier login, or a plain `claude auth
@@ -224,6 +227,7 @@ async fn login(args: &[String]) -> Outcome {
             secrets
                 .delete(&SecretName::HeadlessToken)
                 .map_err(|e| format!("could not delete the token kept before: {e}"))?;
+            ends = headless::browser_sign_in_ends().await;
         }
         headless::Method::Token => {
             println!(
@@ -257,12 +261,20 @@ async fn login(args: &[String]) -> Outcome {
         headless::utc(record.until),
         headless::describe(record.until - since),
     );
+    if let Some(ends) = ends.filter(|&e| e < record.until) {
+        println!(
+            "Claude Code itself ends this sign-in at {} (in {}), before that time: sign in \
+             again before then, or sign in with a token for longer.",
+            headless::utc(ends),
+            headless::describe(ends - since),
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
 
 fn ask_method() -> Result<headless::Method, String> {
     println!("How will you sign this server in?");
-    println!("  1) In a browser on your computer (Claude Code renews the sign-in)");
+    println!("  1) In a browser on your computer (Claude Code keeps it about 30 days)");
     println!("  2) With a token from `claude setup-token` (valid a year at Anthropic)");
     loop {
         match ask("Choose 1 or 2 [1]: ")?.trim() {
@@ -405,7 +417,8 @@ async fn status(args: &[String]) -> Outcome {
     let mut problems = Vec::new();
 
     println!("Claude sign-in");
-    match headless::read(&dir) {
+    let record = headless::read(&dir);
+    match record.clone() {
         Some(r) if r.in_force(now) => println!(
             "  {} since {}, until {} ({} left){}",
             r.method.label(),
@@ -431,19 +444,45 @@ async fn status(args: &[String]) -> Outcome {
         .map(AccountEnv::Token)
         .unwrap_or(AccountEnv::Inherit);
     let auth = claude::auth::status_for(&env).await;
+    // When Claude Code ends this sign-in itself (a browser one).
+    let ends = auth.login_expires_at.map(|ms| ms.div_euclid(1000));
     match (&auth.error, auth.logged_in) {
         (Some(e), _) => {
             println!("  Claude Code: could not check ({e})");
             problems.push("Claude's sign-in could not be checked");
         }
-        (None, true) => println!(
-            "  Claude Code: signed in ({}{})",
-            auth.auth_method.as_deref().unwrap_or("signed in"),
-            auth.subscription_type
-                .as_deref()
-                .map(|s| format!(", {s}"))
+        (None, true) => {
+            println!(
+                "  Claude Code: signed in ({}{}){}",
+                auth.auth_method.as_deref().unwrap_or("signed in"),
+                auth.subscription_type
+                    .as_deref()
+                    .map(|s| format!(", {s}"))
+                    .unwrap_or_default(),
+                ends.map(|e| format!(
+                    ", until {} ({} left)",
+                    headless::utc(e),
+                    headless::describe(e - now)
+                ))
                 .unwrap_or_default(),
-        ),
+            );
+            match ends {
+                Some(e) if e <= now => problems.push("Claude Code's sign-in has ended"),
+                // It ends before the time chosen for the server.
+                Some(e)
+                    if record
+                        .as_ref()
+                        .is_some_and(|r| r.in_force(now) && r.until > e) =>
+                {
+                    println!(
+                        "  Claude Code ends its sign-in before the server's time: sign in again \
+                         before {}",
+                        headless::utc(e)
+                    )
+                }
+                _ => {}
+            }
+        }
         (None, false) => {
             println!("  Claude Code: NOT signed in");
             problems.push("Claude is not signed in");
@@ -458,6 +497,12 @@ async fn status(args: &[String]) -> Outcome {
     )
     .await
     {
+        // A turn's sign-in failed since the last check: Claude Code's
+        // stored sign-in reads as signed in all the same.
+        if account["attention"] == "authFailed" {
+            println!("  a turn could not sign in to Claude since: sign in again");
+            problems.push("Claude's sign-in no longer works");
+        }
         if let Some(refused) = account.get("refused").filter(|r| r.is_object()) {
             println!(
                 "  Claude refused its last turn at {} ({}): {}",
