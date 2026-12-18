@@ -420,9 +420,24 @@ const TOPICS: HelpTopicSource[] = [
           'Type in **Search sessions**.',
           'Choose **Live**, **Needs you** or **All**.',
           'Narrow it with **All apps** (the app a session runs in: the CLI, VS Code, JetBrains, Claude Desktop…) and **All projects**, and with several accounts or computers, **All accounts** and **All computers**.',
-          'Under **All**, press **Show ended sessions** to include earlier ones; **Load more** goes further back.',
+          'Press **Show ended sessions** to include earlier ones (it switches to **All**); **Load more** goes further back.',
         ],
         tips: ['When nothing matches, **Clear filters** shows everything again.'],
+      },
+      {
+        heading: 'Sessions a restart stopped',
+        intro:
+          'A session that was running when your computer or Mother Claude restarted stays on **Sessions**, under **Stopped by a restart**, until you continue or dismiss it. Its card says what stopped it.',
+        steps: [
+          'Press **Continue** on its card: it goes on where it stopped, with the model, effort and permission mode it ran with, and its page opens.',
+          'Or press **Dismiss** to take it off the list; **Dismiss all** does it for the whole group. The conversation stays: **Show ended sessions** and a search still find it.',
+        ],
+        points: [
+          'When only Mother Claude restarted (an update, or quitting it), only the sessions it ran are kept: sessions in a terminal or an editor ran on without it.',
+          'Under **Live** and **Needs you**, a line says how many there are; **Show** opens them.',
+          'To have them leave the list by themselves after some days, open **Settings › Session list**. By default they stay until you continue or dismiss them.',
+        ],
+        links: [{ label: 'Open Settings', path: '/settings', fragment: 'session-list' }],
       },
       {
         heading: 'Select several sessions',

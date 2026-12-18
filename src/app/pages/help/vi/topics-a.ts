@@ -421,9 +421,24 @@ const TOPICS: HelpTopicSource[] = [
           'Gõ vào ô **Tìm phiên**.',
           'Chọn **Đang chạy**, **Cần bạn** hoặc **Tất cả**.',
           'Thu hẹp kết quả bằng **Mọi ứng dụng** (ứng dụng mà phiên chạy trong đó: CLI, VS Code, JetBrains, Claude Desktop…) và **Mọi dự án**, và khi có nhiều tài khoản hay máy tính, bằng **Mọi tài khoản** và **Mọi máy tính**.',
-          'Trong **Tất cả**, nhấn **Hiện các phiên đã kết thúc** để thêm các phiên trước đó; **Tải thêm** đi xa hơn về trước.',
+          'Nhấn **Hiện các phiên đã kết thúc** để thêm các phiên trước đó (trang chuyển sang **Tất cả**); **Tải thêm** đi xa hơn về trước.',
         ],
         tips: ['Khi không có kết quả nào, **Xóa bộ lọc** hiện lại mọi thứ.'],
+      },
+      {
+        heading: 'Các phiên bị dừng do khởi động lại',
+        intro:
+          'Một phiên đang chạy khi máy tính của bạn hoặc Mother Claude khởi động lại sẽ ở lại trên trang **Phiên**, trong nhóm **Bị dừng do khởi động lại**, cho đến khi bạn tiếp tục hoặc bỏ qua nó. Thẻ của phiên cho biết điều gì đã dừng nó.',
+        steps: [
+          'Nhấn **Tiếp tục** trên thẻ: phiên làm tiếp từ chỗ nó dừng, với mô hình, mức nỗ lực và chế độ quyền mà nó đã chạy, và trang của phiên mở ra.',
+          'Hoặc nhấn **Bỏ qua** để bỏ nó khỏi danh sách; **Bỏ qua tất cả** làm vậy cho cả nhóm. Cuộc trò chuyện vẫn còn: **Hiện các phiên đã kết thúc** và ô tìm kiếm vẫn tìm thấy nó.',
+        ],
+        points: [
+          'Khi chỉ Mother Claude khởi động lại (một bản cập nhật, hoặc khi bạn thoát ứng dụng), chỉ các phiên do nó chạy được giữ lại: các phiên trong terminal hay trình soạn thảo vẫn chạy tiếp mà không cần nó.',
+          'Trong **Đang chạy** và **Cần bạn**, một dòng cho biết có bao nhiêu phiên như vậy; **Hiển thị** mở chúng.',
+          'Để chúng tự rời danh sách sau một số ngày, hãy mở **Cài đặt › Danh sách phiên**. Theo mặc định, chúng ở lại cho đến khi bạn tiếp tục hoặc bỏ qua.',
+        ],
+        links: [{ label: 'Mở Cài đặt', path: '/settings', fragment: 'session-list' }],
       },
       {
         heading: 'Chọn nhiều phiên',
