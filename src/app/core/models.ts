@@ -312,6 +312,24 @@ export interface SessionSummary {
    * paused by hand. Absent while nothing holds it. Read with
    * `sessionPaused` (usage-guard.ts). */
   paused?: SessionPaused;
+  /** It was running when the computer or Mother Claude restarted, and
+   * nobody has continued or dismissed it since (`claude::restarts`): it
+   * stays in the list until then (or for the days chosen in Settings ›
+   * Session list). Absent otherwise, and always while it runs. */
+  restart?: RestartStop;
+}
+
+/** What stopped a session a restart stopped (`claude/model.rs`
+ * `RestartStop`), and the settings it ran with, for a *Continue* as it ran. */
+export interface RestartStop {
+  /** When Mother Claude found it stopped (ms). */
+  at: number;
+  /** `computer`: the computer restarted; `app`: Mother Claude did (quit,
+   * updated, crashed). */
+  cause: 'computer' | 'app';
+  model?: string;
+  effort?: string;
+  permissionMode?: string;
 }
 
 /** How a pause holds a session (`claude/model.rs` `PausedSummary`). */
@@ -2080,6 +2098,9 @@ export type ServerFrame =
   | import('./usage-guard').UsageGuardFrame
   // The pinned sessions changed (`core/pins.ts`).
   | import('./pins').PinsFrame
+  // How long sessions a restart stopped are kept, or all dismissed
+  // (`core/restarts.ts`).
+  | import('./restarts').RestartsFrame
   | import('./schedules').SchedulesFrame;
 
 /** `machine` on `sub`/`unsub`: another computer's session (its id). */

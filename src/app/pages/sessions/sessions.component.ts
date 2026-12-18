@@ -12,6 +12,7 @@ import { MachinesService } from '../../core/machines.service';
 import { JobView, SessionSummary } from '../../core/models';
 import { anyTarget } from '../../core/move-data';
 import { PinsService } from '../../core/pins.service';
+import { RestartsService } from '../../core/restarts.service';
 import { storageGet, storageSet } from '../../core/platform';
 import { RealtimeService } from '../../core/realtime.service';
 import { MachineTag, RemoteSessionsService } from '../../core/remote-sessions.service';
@@ -108,8 +109,13 @@ const HERE = 'here';
  * longer active lately, as the pins bring it: those that need you, work or
  * will resume first, then the idle ones, the ended ones last, each in the
  * order they were pinned (`pinnedRank`) — then *Will resume* (background
- * work or a wakeup), *Idle* and *Ended recently*. The search and filters
- * apply to pinned ones as to the rest.
+ * work or a wakeup), *Idle*, *Stopped by a restart* (sessions that were
+ * running when the computer or Mother Claude restarted, kept until
+ * continued or dismissed: `core/restarts.ts`, with *Dismiss all*) and
+ * *Ended recently*. The search and filters apply to pinned ones as to the
+ * rest. Under *Live* and *Needs you* a line says how many a restart stopped
+ * and shows them; *Show ended sessions* is offered under every filter (it
+ * switches to *All*).
  *
  * Other computers' sessions (docs/PLAN-MACHINES.md §6.1) join the same
  * groups with their computer's chip, and a *Computer* filter picks every
@@ -146,6 +152,7 @@ export class SessionsComponent {
   private machinesView = inject(MachinesService);
   private route = inject(ActivatedRoute);
   private pins = inject(PinsService);
+  private restarts = inject(RestartsService);
 
   protected readonly loaded = this.realtime.sessionsLoaded;
   protected readonly connection = this.realtime.connection;
@@ -318,7 +325,8 @@ export class SessionsComponent {
     ].sort((a, b) => pinnedRank(a) - pinnedRank(b) || pinnedAt(a) - pinnedAt(b));
     const list = all.filter((s) => !this.pins.isPinned(s.id, s.machine));
     const needs = list.filter(needsYou);
-    const rest = list.filter((s) => !needsYou(s));
+    const restarted = list.filter((s) => !needsYou(s) && stoppedByRestart(s));
+    const rest = list.filter((s) => !needsYou(s) && !stoppedByRestart(s));
     const groups: Group[] = [
       {
         key: 'needs',
@@ -344,6 +352,13 @@ export class SessionsComponent {
         items: rest.filter((s) => s.status === 'idle').sort(byRecent),
       },
       {
+        // Running when the computer or Mother Claude restarted: kept until
+        // continued or dismissed.
+        key: 'restart',
+        title: tr('Stopped by a restart'),
+        items: restarted.sort(byRecent),
+      },
+      {
         key: 'ended',
         title: tr('Ended recently'),
         items: rest.filter((s) => ['ended', 'failed', 'stopped'].includes(s.status)).sort(byRecent),
@@ -361,6 +376,26 @@ export class SessionsComponent {
     }
     return groups.filter((g) => g.items.length);
   });
+
+  /** Under *Live* or *Needs you*: how many sessions a restart stopped the
+   * other filters keep (they show under *All*). */
+  protected readonly restartedHidden = computed(() => {
+    const f = this.filters();
+    if (!f.only) return 0;
+    const all: SessionFilters = { ...f, only: '' };
+    const remote = f.account ? [] : this.remoteShown().online;
+    return [...this.localShown(), ...remote].filter(
+      (s) => stoppedByRestart(s) && !needsYou(s) && sessionPasses(s, all),
+    ).length;
+  });
+  protected readonly restartedHiddenText = computed(() => {
+    const n = this.restartedHidden();
+    return n === 1
+      ? tr('1 session stopped by a restart is under All')
+      : tr('{n} sessions stopped by a restart are under All', { n });
+  });
+  /** A *Dismiss all* of the group is under way. */
+  protected readonly dismissingAll = signal(false);
 
   /** Earlier sessions are this computer's: not under another computer. */
   protected readonly historyShown = computed(() => {
@@ -546,7 +581,27 @@ export class SessionsComponent {
     this.account.set(this.account() === id ? '' : id);
   }
 
+  /** *Stopped by a restart*'s *Dismiss all*: the ones it shows (this
+   * computer's at once when no filter hides one of them). */
+  async dismissAllRestarted(items: SessionSummary[]): Promise<void> {
+    if (this.dismissingAll()) return;
+    this.dismissingAll.set(true);
+    try {
+      const here = this.all().filter(stoppedByRestart);
+      const shownHere = items.filter((s) => !s.machine);
+      await this.restarts.dismissAll(
+        items.map((s) => ({ session: s, machine: s.machine ?? null })),
+        shownHere.length === here.length,
+      );
+    } finally {
+      this.dismissingAll.set(false);
+    }
+  }
+
+  /** Earlier sessions below the current ones, under *All* (*Live* and
+   * *Needs you* are current ones only). */
   async openHistory(): Promise<void> {
+    if (this.filter() !== 'all') this.setFilter('all');
     this.historyOpen.set(true);
     if (!this.history().length) await this.loadMoreHistory();
   }
@@ -602,6 +657,12 @@ export class SessionsComponent {
       if (gen === this.historyGen) void this.loadMoreHistory();
     }, SEARCH_DEBOUNCE_MS);
   }
+}
+
+/** It was running when the computer or Mother Claude restarted, and waits
+ * to be continued or dismissed. */
+function stoppedByRestart(s: SessionSummary): boolean {
+  return !!s.restart && !s.live;
 }
 
 function oldestPending(s: SessionSummary): number {

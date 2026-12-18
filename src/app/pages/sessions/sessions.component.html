@@ -168,11 +168,39 @@
     }
   }
 
+  @if (loaded() && restartedHidden()) {
+    <p class="muted small restarted-hidden" role="status">
+      <mc-icon name="refresh" [size]="14" />
+      <span>{{ restartedHiddenText() }}</span>
+      <button class="btn small ghost" type="button" (click)="setFilter('all')">
+        {{ 'Show||sessions stopped by a restart' | t }}
+      </button>
+    </p>
+  }
+
   @for (g of groups(); track g.key) {
     <section class="group" [attr.aria-label]="g.title">
       <h2>
         {{ g.title }} <span class="gcount">{{ g.items.length }}</span>
+        @if (g.key === 'restart') {
+          <button
+            class="btn small ghost gaction"
+            type="button"
+            [disabled]="dismissingAll()"
+            (click)="dismissAllRestarted(g.items)"
+          >
+            {{ 'Dismiss all' | t }}
+          </button>
+        }
       </h2>
+      @if (g.key === 'restart') {
+        <p class="muted small ghint">
+          {{
+            'They were running when your {computer} or Mother Claude restarted. Continue one to go on where it stopped.'
+              | t: { computer: computer() }
+          }}
+        </p>
+      }
       <div class="cards">
         @for (s of g.items; track cardKey(s)) {
           <mc-session-card
@@ -188,7 +216,7 @@
     </section>
   }
 
-  @if (loaded() && historyShown() && (filter() === 'all' || historyOpen())) {
+  @if (loaded() && historyShown()) {
     <section class="history" [attr.aria-label]="'Ended sessions' | t">
       @if (!historyOpen()) {
         <button class="btn block" type="button" (click)="openHistory()">

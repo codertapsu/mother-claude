@@ -27,6 +27,7 @@ import { UpdaterComponent } from '../../shared/updater.component';
 import { SettingsPagesComponent } from './settings-pages.component';
 import { StartupSettingComponent } from './startup-setting.component';
 import { QuitSettingComponent } from './quit-setting.component';
+import { RestartSettingComponent } from './restart-setting.component';
 import { SessionTalkSettingComponent } from './session-talk-setting.component';
 import { UsageGuardSettingComponent } from './usage-guard-setting.component';
 
@@ -66,7 +67,7 @@ const INGRESS: Record<string, string> = {
 };
 
 /** What is set once: notifications, usage limits, sessions working
- * together, theme, Claude Code tools (a row with its state, opening its
+ * together, how long sessions a restart stopped stay in the list, theme, Claude Code tools (a row with its state, opening its
  * page), connection details and about. How often
  * plan usage is read is Accounts › Usage's; what else works with Mother
  * Claude (Phone & devices, Browser…) has places of its own. */
@@ -77,6 +78,7 @@ const INGRESS: Record<string, string> = {
     IconComponent,
     PageHeadComponent,
     QuitSettingComponent,
+    RestartSettingComponent,
     SessionTalkSettingComponent,
     SettingsPagesComponent,
     StartupSettingComponent,

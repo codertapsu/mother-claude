@@ -479,6 +479,7 @@ class FixtureBackend implements MockBackend {
     if (path === '/pins' || path.startsWith('/pins/')) {
       return this.pinRoutes(path, method, q.get('machine') || undefined);
     }
+    if (path === '/restarts') return this.restartRoutes(method, body);
     if (path === '/usage' || path.startsWith('/usage/')) {
       if (USAGE_MODE === 'none') {
         return json(
@@ -654,6 +655,11 @@ class FixtureBackend implements MockBackend {
       }
       if (method === 'POST' && sub === 'respond' && s) return this.respond(s, body as RespondBody);
       if (method === 'POST' && sub === 'message' && s) return json(this.message(s, body));
+      if (method === 'DELETE' && sub === 'restart' && s) {
+        const had = !!s.restart;
+        if (had) this.patch(s.id, { restart: undefined });
+        return json({ dismissed: had });
+      }
       if (method === 'POST' && sub === 'continue' && s) return this.continueSession(s, body);
       if (method === 'POST' && sub === 'interrupt' && s) {
         this.patch(s.id, { status: 'idle', activity: { kind: 'idle', label: 'Interrupted' } });
@@ -1072,6 +1078,44 @@ class FixtureBackend implements MockBackend {
       return view();
     }
     return json({ error: { code: 'not_found', message: `No mock for ${method} ${path}` } }, 404);
+  }
+
+  /** How long sessions a restart stopped stay in the list (`/restarts`):
+   * until continued or dismissed, to start with. */
+  private restartKeepDays: number | null = null;
+
+  private restartRoutes(method: string, body: unknown): Response {
+    const marked = () => this.fx.sessions.filter((x) => x.restart && !x.live);
+    const view = () =>
+      json({ keepDays: this.restartKeepDays, maxKeepDays: 365, count: marked().length });
+    if (method === 'GET') return view();
+    if (method === 'PUT') {
+      const days = (body as { keepDays?: unknown }).keepDays ?? null;
+      if (
+        days !== null &&
+        (typeof days !== 'number' || !Number.isInteger(days) || days < 1 || days > 365)
+      ) {
+        return json(
+          {
+            error: {
+              code: 'invalid_keep_days',
+              message: 'Choose between 1 and 365 days, or keep them until dismissed.',
+            },
+          },
+          422,
+        );
+      }
+      this.restartKeepDays = days as number | null;
+      this.broadcast({ t: 'restarts' });
+      return view();
+    }
+    if (method === 'DELETE') {
+      const ids = marked().map((x) => x.id);
+      for (const id of ids) this.patch(id, { restart: undefined });
+      if (ids.length) this.broadcast({ t: 'restarts' });
+      return json({ dismissed: ids.length });
+    }
+    return json({ error: { code: 'not_found', message: `No mock for ${method} /restarts` } }, 404);
   }
 
   private broadcast(frame: ServerFrame): void {
@@ -1790,6 +1834,17 @@ class FixtureBackend implements MockBackend {
     if (where) return where;
     const source = this.sessionAccounts.get(s.id) ?? DEFAULT_ACCOUNT;
     if (asked === undefined || asked === source) {
+      // One a restart stopped runs again, as it ran: it leaves the group.
+      if (!s.live && s.restart) {
+        this.patch(s.id, {
+          restart: undefined,
+          live: true,
+          owned: true,
+          status: 'idle',
+          activity: { kind: 'idle', label: 'Idle' },
+          lastActivityAt: Date.now(),
+        });
+      }
       return json({ id: s.live ? this.fork(s) : s.id });
     }
     const refusal = this.accountRefusal(asked);

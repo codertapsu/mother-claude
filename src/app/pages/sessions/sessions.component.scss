@@ -60,6 +60,21 @@
   color: var(--faint);
   font-weight: 500;
 }
+/* Stopped by a restart: Dismiss all at the end of its heading, a line
+   saying what the group is under it. */
+.gaction {
+  margin-left: auto;
+}
+.ghint {
+  margin: -0.35rem 0 0.6rem;
+}
+/* Under Live or Needs you: how many a restart stopped, and Show. */
+.restarted-hidden {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0.5rem 0;
+}
 .cards {
   display: grid;
   gap: 0.6rem;

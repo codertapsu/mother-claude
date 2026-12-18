@@ -87,6 +87,7 @@ import {
   normalizeSchedules,
 } from './schedules';
 import { PinsView, normalizePins } from './pins';
+import { RestartsView, normalizeRestarts } from './restarts';
 import {
   ActivityPage,
   ActivityQuery,
@@ -273,6 +274,8 @@ import {
  *             dismissUsagePause(id) · getPausePreview(id) ·
  *             pauseSession(id, body) · resumeSession(id)
  *   Pins      getPins() · pinSession(id, machine?) · unpinSession(id, machine?)
+ *   Restarts  getRestarts() · setRestartsKeepDays(days) · dismissRestart(id) ·
+ *             dismissAllRestarts()
  *   Accounts  getAccounts() · addAccount(body) · updateAccount(id, patch) ·
  *             removeAccount(id) · setAccountDefaults(d) ·
  *             setCopyConsent(from, to, granted) · recheckAccount(id) ·
@@ -781,6 +784,36 @@ export class ApiService {
     return normalizePins(
       await this.req<unknown>(`/pins/${enc(id)}${machineQuery(machine)}`, { method: 'DELETE' }),
     );
+  }
+
+  // ─────────────────────────────────────── Sessions a restart stopped
+
+  /** `GET /api/restarts`: how long they are kept, how many there are. */
+  async getRestarts(): Promise<RestartsView> {
+    return normalizeRestarts(await this.req<unknown>('/restarts'));
+  }
+
+  /** `PUT /api/restarts {keepDays}`: keep them that many days (1–365);
+   * `null`: until continued or dismissed. A desktop or a paired device. */
+  async setRestartsKeepDays(keepDays: number | null): Promise<RestartsView> {
+    return normalizeRestarts(
+      await this.req<unknown>('/restarts', { method: 'PUT', body: JSON.stringify({ keepDays }) }),
+    );
+  }
+
+  /** `DELETE /api/sessions/{id}/restart`: it leaves *Stopped by a
+   * restart* (false: it was not there). */
+  async dismissRestart(id: string): Promise<boolean> {
+    const r = await this.req<{ dismissed?: unknown }>(`/sessions/${enc(id)}/restart`, {
+      method: 'DELETE',
+    });
+    return r?.dismissed === true;
+  }
+
+  /** `DELETE /api/restarts`: every one leaves the list; how many did. */
+  async dismissAllRestarts(): Promise<number> {
+    const r = await this.req<{ dismissed?: unknown }>('/restarts', { method: 'DELETE' });
+    return typeof r?.dismissed === 'number' ? r.dismissed : 0;
   }
 
   // ─────────────────────────────────────────────────────────── Plugins

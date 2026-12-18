@@ -1,11 +1,14 @@
+import { Component } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Router, provideRouter } from '@angular/router';
 
+import { hostOsSignal } from '../core/i18n/i18n';
 import { ListDetailService } from '../core/list-detail';
-import { FakeBackend, useFakeServer } from '../core/mock/fake-server.testing';
+import { FakeBackend, flush, useFakeServer } from '../core/mock/fake-server.testing';
 import { ownedCaps } from '../core/mock/fixtures';
 import { setActiveMock } from '../core/mock/mock-api';
 import { SessionSummary } from '../core/models';
+import type { MachineTag } from '../core/remote-sessions.service';
 import { ViewportService } from '../core/viewport.service';
 import { SessionCardComponent } from './session-card.component';
 
@@ -231,5 +234,106 @@ describe('SessionCardComponent beside an open session (docs/UI-REDESIGN.md §9)'
     fixture.detectChanges();
     expect(el.classList).not.toContain('current');
     expect(name.getAttribute('aria-current')).toBeNull();
+  });
+});
+
+@Component({ template: '' })
+class BlankComponent {}
+
+describe('SessionCardComponent stopped by a restart', () => {
+  let backend: FakeBackend;
+  beforeEach(() => {
+    backend = new FakeBackend();
+    useFakeServer(backend, [provideRouter([{ path: 'session/:id', component: BlankComponent }])]);
+    hostOsSignal.set('macos');
+  });
+  afterEach(() => {
+    hostOsSignal.set(undefined);
+    setActiveMock(null);
+  });
+
+  const stopped = (over: Partial<SessionSummary> = {}) =>
+    base({
+      live: false,
+      status: 'ended',
+      activity: { kind: 'ended', label: 'Ended' },
+      control: { ...ownedCaps(), channel: 'none', continueOwned: true },
+      restart: {
+        at: Date.now() - 3_600_000,
+        cause: 'computer',
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        permissionMode: 'acceptEdits',
+      },
+      ...over,
+    });
+  const render = (s: SessionSummary, machine: MachineTag | null = null) => {
+    const fixture = TestBed.createComponent(SessionCardComponent);
+    fixture.componentRef.setInput('session', s);
+    fixture.componentRef.setInput('machine', machine);
+    fixture.detectChanges();
+    return fixture;
+  };
+  const text = (el: Element | null) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const buttons = (el: HTMLElement) =>
+    [...el.querySelectorAll<HTMLButtonElement>('.restart button')].map((b) => text(b));
+
+  it('says what stopped it, and continues it as it ran', async () => {
+    backend.routes.set('/sessions/s1/continue', () => ({ status: 201, body: { id: 's1' } }));
+    const fixture = render(stopped());
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.classList).toContain('restarted');
+    expect(text(el.querySelector('.restart .rtext'))).toBe('Stopped when your Mac restarted');
+    expect(buttons(el)).toEqual(['Continue', 'Dismiss']);
+    el.querySelector<HTMLButtonElement>('.restart button.primary')!.click();
+    await flush();
+    expect(backend.bodyOf('POST /sessions/s1/continue')).toEqual({
+      model: 'claude-opus-5-5',
+      effort: 'high',
+      permissionMode: 'acceptEdits',
+    });
+    expect(TestBed.inject(Router).url).toBe('/session/s1');
+  });
+
+  it('dismisses it', async () => {
+    backend.routes.set('/sessions/s1/restart', () => ({ status: 200, body: { dismissed: true } }));
+    const el = render(stopped()).nativeElement as HTMLElement;
+    const dismiss = el.querySelector<HTMLButtonElement>('.restart button.ghost')!;
+    expect(dismiss.getAttribute('aria-label')).toBe('Dismiss auth from this list');
+    dismiss.click();
+    await flush();
+    expect(backend.calls).toEqual(['DELETE /sessions/s1/restart']);
+  });
+
+  it('offers only Dismiss for one that cannot go on from here', () => {
+    const el = render(
+      stopped({ control: { ...ownedCaps(), channel: 'none', continueOwned: false } }),
+    ).nativeElement as HTMLElement;
+    expect(buttons(el)).toEqual(['Dismiss']);
+    const moved = render(
+      stopped({ livesOn: { machine: 'm2', name: 'studio-pc', since: Date.now(), epoch: 2 } }),
+    ).nativeElement as HTMLElement;
+    expect(buttons(moved)).toEqual(['Dismiss']);
+  });
+
+  it('names another computer, and waits while it is offline', () => {
+    const there = { id: 'm1', name: 'studio-pc', online: true, since: null };
+    const el = render(stopped({ restart: { at: Date.now(), cause: 'app' } }), there)
+      .nativeElement as HTMLElement;
+    expect(text(el.querySelector('.restart .rtext'))).toBe(
+      'Stopped when Mother Claude on studio-pc closed',
+    );
+    expect(buttons(el)).toEqual(['Continue', 'Dismiss']);
+    const away = render(stopped(), { ...there, online: false, since: Date.now() - 60_000 })
+      .nativeElement as HTMLElement;
+    expect(text(away.querySelector('.restart .rtext'))).toBe('Stopped when studio-pc restarted');
+    expect(buttons(away)).toEqual([]);
+  });
+
+  it('says nothing once it runs again', () => {
+    const el = render(stopped({ live: true, status: 'idle' })).nativeElement as HTMLElement;
+    expect(el.querySelector('.restart')).toBeNull();
+    expect(el.classList).not.toContain('restarted');
+    expect((render(base({})).nativeElement as HTMLElement).querySelector('.restart')).toBeNull();
   });
 });

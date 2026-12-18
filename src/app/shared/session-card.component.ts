@@ -1,4 +1,12 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input, output } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  inject,
+  input,
+  output,
+  signal,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 
 import { computerNoun, tr } from '../core/i18n/i18n';
@@ -9,6 +17,8 @@ import { PendingRef, SessionSummary } from '../core/models';
 import { NowService } from '../core/now.service';
 import type { MachineTag } from '../core/remote-sessions.service';
 import { pinKey } from '../core/pins';
+import { restartText } from '../core/restarts';
+import { RestartsService } from '../core/restarts.service';
 import { scheduledChip } from '../core/schedules';
 import { PinsService } from '../core/pins.service';
 import { sessionLink } from '../core/session-links';
@@ -74,6 +84,11 @@ interface PackedPart {
  * The pin at the end of the top row keeps the session at the top of
  * Sessions (its *Pinned* group, `PinsService`); with a mouse it shows on
  * hover, always once pinned.
+ *
+ * A session a restart stopped (the computer's or Mother Claude's,
+ * `core/restarts.ts`) says so in a line below its folder, with *Continue*
+ * (as it ran: its model, effort and mode) and *Dismiss* (it leaves the
+ * list's *Stopped by a restart*).
  */
 @Component({
   selector: 'mc-session-card',
@@ -98,6 +113,7 @@ interface PackedPart {
     '[class.offline]': 'offline()',
     '[class.away]': '!!livesText()',
     '[class.paused]': '!!paused()',
+    '[class.restarted]': '!!restart()',
     '[class.current]': 'current()',
     '[attr.data-nav-current]': "current() ? '' : null",
   },
@@ -265,6 +281,37 @@ interface PackedPart {
       <span class="ellipsis">{{ s.projectName }} · {{ path() }}</span>
     </div>
 
+    @if (restart(); as r) {
+      <div class="restart">
+        <mc-icon name="refresh" [size]="14" />
+        <span class="rtext">{{ r.text }}</span>
+        @if (!offline()) {
+          <span class="ractions">
+            @if (r.canContinue) {
+              <button
+                type="button"
+                class="btn small primary"
+                [disabled]="continuing()"
+                (click)="continueIt()"
+              >
+                <mc-icon name="play" [size]="13" />
+                {{ continuing() ? ('Continuing…' | t) : ('Continue' | t) }}
+              </button>
+            }
+            <button
+              type="button"
+              class="btn small ghost"
+              [disabled]="dismissing()"
+              [attr.aria-label]="'Dismiss {name} from this list' | t: { name: name() }"
+              (click)="dismissIt()"
+            >
+              {{ 'Dismiss||stopped session' | t }}
+            </button>
+          </span>
+        }
+      </div>
+    }
+
     <!-- An offline computer's requests wait until it is back. -->
     @if (!offline() && single(); as p) {
       <mc-pending-card
@@ -307,6 +354,11 @@ interface PackedPart {
       :host([data-selected]) {
         border-color: var(--accent);
         background: color-mix(in srgb, var(--accent-soft) 45%, var(--panel));
+      }
+      /* Stopped by a restart (a pause or being open beside the list says
+         more, below). */
+      :host(.restarted) {
+        box-shadow: inset 3px 0 0 var(--amber-border);
       }
       /* Held by the usage guard until its account's limit resets. */
       :host(.paused) {
@@ -442,6 +494,26 @@ interface PackedPart {
         color: var(--faint);
         min-width: 0;
       }
+      /* Stopped by a restart: what stopped it, Continue, Dismiss. */
+      .restart {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.4rem 0.5rem;
+        padding: 0.4rem 0.55rem;
+        border-radius: var(--radius-sm);
+        background: var(--amber-soft);
+        color: var(--amber);
+        font-size: 0.8rem;
+      }
+      .rtext {
+        flex: 1 1 12rem;
+        min-width: 0;
+      }
+      .ractions {
+        display: inline-flex;
+        gap: 0.35rem;
+      }
       .more-pending {
         display: inline-flex;
         align-items: center;
@@ -461,6 +533,7 @@ export class SessionCardComponent {
   private machines = inject(MachinesService);
   private listDetail = inject(ListDetailService);
   private pins = inject(PinsService);
+  private restarts = inject(RestartsService);
   protected readonly viewport = inject(ViewportService);
   readonly session = input.required<SessionSummary>();
   /** Show a checkbox (Sessions › Select). */
@@ -571,6 +644,35 @@ export class SessionCardComponent {
 
   protected togglePin(): void {
     void this.pins.toggle(this.session().id, this.onMachine(), this.name());
+  }
+
+  /** Stopped by a restart: what stopped it, and whether it can go on from
+   * here (one that lives on another computer now goes on there). */
+  protected readonly restart = computed(() => {
+    const s = this.session();
+    if (!s.restart || s.live) return null;
+    return {
+      text: restartText(s.restart, this.machine()?.name ?? null),
+      canContinue: !!s.control?.continueOwned && !s.livesOn,
+    };
+  });
+  protected readonly continuing = signal(false);
+  protected readonly dismissing = computed(() =>
+    this.restarts.busy().has(pinKey(this.session().id, this.onMachine())),
+  );
+
+  protected async continueIt(): Promise<void> {
+    if (this.continuing()) return;
+    this.continuing.set(true);
+    try {
+      await this.restarts.continueSession(this.session(), this.onMachine());
+    } finally {
+      this.continuing.set(false);
+    }
+  }
+
+  protected dismissIt(): void {
+    void this.restarts.dismiss(this.session(), this.onMachine());
   }
   protected readonly mode = computed(() => modeLabel(this.session().permissionMode));
   protected readonly showActivity = computed(() => {

@@ -394,4 +394,107 @@ describe('SessionsComponent accounts', () => {
     const apps = el.querySelector<HTMLSelectElement>('select[aria-label="App"]')!;
     expect(text(apps.options[0])).toBe('All apps');
   });
+
+  const stoppedByRestart = (id: string, over: Partial<SessionSummary> = {}) =>
+    card(id, undefined, {
+      live: false,
+      status: 'ended',
+      activity: { kind: 'ended', label: 'Ended' },
+      control: { ...ownedCaps(), channel: 'none', continueOwned: true },
+      restart: { at: Date.now() - 3_600_000, cause: 'computer', model: 'claude-opus-5-5' },
+      lastActivityAt: Date.now() - 3_600_000,
+      ...over,
+    });
+  const groupsOf = (el: HTMLElement) =>
+    [...el.querySelectorAll('section.group')].map((g) => ({
+      title: g.getAttribute('aria-label'),
+      cards: [...g.querySelectorAll('mc-session-card .name')].map((n) => text(n)).sort(),
+    }));
+
+  it('keeps the sessions a restart stopped apart, between Idle and Ended, until dismissed', async () => {
+    serveAccounts(backend, buildAccounts(Date.now(), false));
+    backend.routes.set('/restarts', () => ({ status: 200, body: { dismissed: 2 } }));
+    store([
+      card('a'),
+      card('d', undefined, { status: 'idle', activity: { kind: 'idle', label: 'Idle' } }),
+      stoppedByRestart('r1'),
+      stoppedByRestart('r2', { restart: { at: Date.now() - 60_000, cause: 'app' } }),
+      card('e', undefined, {
+        live: false,
+        status: 'ended',
+        activity: { kind: 'ended', label: 'Ended' },
+      }),
+    ]);
+    const el = await render();
+    expect(groupsOf(el)).toEqual([
+      { title: 'Working', cards: ['Session a'] },
+      { title: 'Idle', cards: ['Session d'] },
+      { title: 'Stopped by a restart', cards: ['Session r1', 'Session r2'] },
+      { title: 'Ended recently', cards: ['Session e'] },
+    ]);
+    const group = el.querySelector('section.group[aria-label="Stopped by a restart"]')!;
+    expect(text(group.querySelector('.ghint'))).toContain(
+      'Continue one to go on where it stopped.',
+    );
+    // Every one of this computer's shows: dismissed at once.
+    const all = group.querySelector<HTMLButtonElement>('h2 button.gaction')!;
+    expect(text(all)).toBe('Dismiss all');
+    all.click();
+    await flush();
+    expect(backend.calls.filter((c) => c.startsWith('DELETE '))).toEqual(['DELETE /restarts']);
+    // No line about them under All.
+    expect(el.querySelector('.restarted-hidden')).toBeNull();
+  });
+
+  it('dismisses one by one the ones shown when a filter hides some', async () => {
+    serveAccounts(backend, buildAccounts(Date.now(), false));
+    backend.routes.set('/sessions/r1/restart', () => ({ status: 200, body: { dismissed: true } }));
+    store([stoppedByRestart('r1'), stoppedByRestart('r2', { projectName: 'web' })]);
+    const el = await render();
+    const project = el.querySelector<HTMLSelectElement>('select[aria-label="Project"]')!;
+    project.value = 'api';
+    project.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(groupsOf(el)).toEqual([{ title: 'Stopped by a restart', cards: ['Session r1'] }]);
+    el.querySelector<HTMLButtonElement>('h2 button.gaction')!.click();
+    await flush();
+    expect(backend.calls.filter((c) => c.startsWith('DELETE '))).toEqual([
+      'DELETE /sessions/r1/restart',
+    ]);
+  });
+
+  it('under Live, says how many a restart stopped, and shows them and ended ones under All', async () => {
+    serveAccounts(backend, buildAccounts(Date.now(), false));
+    backend.routes.set('/sessions', () => ({ status: 200, body: { sessions: [] } }));
+    store([card('a'), stoppedByRestart('r1'), stoppedByRestart('r2')]);
+    const el = await render();
+    const tab = (name: string) =>
+      [...el.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')].find((b) =>
+        text(b).startsWith(name),
+      )!;
+    tab('Live').click();
+    fixture.detectChanges();
+    expect(groupsOf(el)).toEqual([{ title: 'Working', cards: ['Session a'] }]);
+    const line = el.querySelector('.restarted-hidden')!;
+    expect(text(line)).toBe('2 sessions stopped by a restart are under All Show');
+    line.querySelector('button')!.click();
+    fixture.detectChanges();
+    expect(tab('All').getAttribute('aria-pressed')).toBe('true');
+    expect(groupsOf(el).map((g) => g.title)).toEqual(['Working', 'Stopped by a restart']);
+    expect(el.querySelector('.restarted-hidden')).toBeNull();
+
+    // Ended sessions are offered under every filter, and open under All.
+    tab('Live').click();
+    fixture.detectChanges();
+    const show = el.querySelector<HTMLButtonElement>('section.history button')!;
+    expect(text(show)).toBe('Show ended sessions');
+    show.click();
+    await flush();
+    fixture.detectChanges();
+    expect(tab('All').getAttribute('aria-pressed')).toBe('true');
+    expect(text(el.querySelector('section.history h2'))).toBe('Earlier sessions');
+    expect(backend.urls.some((u) => u.startsWith('/sessions?') && u.includes('scope=all'))).toBe(
+      true,
+    );
+  });
 });
