@@ -27,6 +27,7 @@ pub mod paths;
 pub mod plugins;
 pub mod pricing;
 pub mod registry;
+pub mod restarts;
 pub mod reveal;
 pub mod schedule;
 pub mod schema;

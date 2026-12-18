@@ -1083,6 +1083,9 @@ pub fn peer_route_grant(method: &axum::http::Method, path: &str) -> Option<Grant
         // in it read; paused, resumed.
         (["sessions", _, "pause"], true, _) => Grant::View,
         (["sessions", _, "pause" | "resume"], _, true) if *method == Method::POST => Grant::Control,
+        // Its mark as a session a restart stopped (`claude::restarts`),
+        // dismissed.
+        (["sessions", _, "restart"], _, true) if *method == Method::DELETE => Grant::Control,
         // Its scheduled prompts (`claude::schedule`): read, previewed;
         // added, changed, removed and sent now.
         (["sessions", _, "schedules"], true, _) => Grant::View,
@@ -1571,6 +1574,22 @@ mod tests {
         assert_eq!(g(Method::DELETE, "sessions/s1/pause"), None);
         // The account's pauses stay this computer's.
         assert_eq!(g(Method::POST, "usage-guard/resume"), None);
+    }
+
+    #[test]
+    fn a_restart_mark_is_dismissed_with_control() {
+        use axum::http::Method;
+        let g = |m: Method, p: &str| peer_route_grant(&m, p);
+        assert_eq!(
+            g(Method::DELETE, "sessions/s1/restart"),
+            Some(Grant::Control)
+        );
+        assert_eq!(g(Method::GET, "sessions/s1/restart"), None);
+        assert_eq!(g(Method::POST, "sessions/s1/restart"), None);
+        // How long they are kept, and *Dismiss all*, stay this computer's.
+        assert_eq!(g(Method::GET, "restarts"), None);
+        assert_eq!(g(Method::PUT, "restarts"), None);
+        assert_eq!(g(Method::DELETE, "restarts"), None);
     }
 
     #[test]

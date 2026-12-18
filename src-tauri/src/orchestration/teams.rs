@@ -912,6 +912,18 @@ impl Teams {
         self.lock().teams.values().cloned().collect()
     }
 
+    /// The sessions that hold a role in a team that is not stopped: its
+    /// launcher starts, stops and resumes them (`claude::restarts` never
+    /// marks one).
+    pub fn held_sessions(&self) -> std::collections::HashSet<String> {
+        self.lock()
+            .teams
+            .values()
+            .filter(|t| !t.stopped)
+            .flat_map(|t| t.roles.values().filter_map(|s| s.session_id.clone()))
+            .collect()
+    }
+
     pub fn get(&self, id: &str) -> Option<Team> {
         self.lock().teams.get(id).cloned()
     }

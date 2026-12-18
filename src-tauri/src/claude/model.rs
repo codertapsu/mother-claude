@@ -567,6 +567,42 @@ pub struct SessionSummary {
     /// paused by hand. Absent while nothing does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<PausedSummary>,
+    /// It was running when the computer or Mother Claude restarted, and
+    /// nobody has continued or dismissed it since (`claude::restarts`): it
+    /// stays in the list until then. Absent otherwise, and always while it
+    /// runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restart: Option<RestartStop>,
+}
+
+/// What stopped a session that was running when the computer or Mother
+/// Claude restarted (`claude::restarts`), and the settings it ran with, so
+/// its *Continue* goes on as it ran.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestartStop {
+    /// When Mother Claude found it stopped (epoch ms): its first look after
+    /// the restart.
+    pub at: i64,
+    pub cause: RestartCause,
+    /// Its model, effort and permission mode when it last ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_mode: Option<String>,
+}
+
+/// What restarted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RestartCause {
+    /// The computer: every session it ran stopped.
+    Computer,
+    /// Mother Claude (quit, updated, crashed): the sessions it ran stopped
+    /// with it.
+    App,
 }
 
 /// How a pause holds a session, as the session list and its page show it
@@ -711,6 +747,7 @@ impl SessionSummary {
         const DAY_MS: i64 = 24 * 60 * 60 * 1000;
         self.live
             || !self.pending.is_empty()
+            || self.restart.is_some()
             || self
                 .last_activity_at
                 .or(self.started_at)
@@ -2021,7 +2058,34 @@ mod tests {
         assert!(s.in_active_scope(now));
         s.last_activity_at = Some(now - 25 * 60 * 60 * 1000);
         assert!(!s.in_active_scope(now));
+        // A restart stopped it: it stays until continued or dismissed.
+        s.restart = Some(RestartStop {
+            at: now - 30 * 24 * 60 * 60 * 1000,
+            cause: RestartCause::Computer,
+            model: None,
+            effort: None,
+            permission_mode: None,
+        });
+        assert!(s.in_active_scope(now));
+        s.restart = None;
         s.live = true;
         assert!(s.in_active_scope(now));
+    }
+
+    #[test]
+    fn a_restart_stop_is_camel_case_and_skips_what_it_lacks() {
+        let r = RestartStop {
+            at: 5,
+            cause: RestartCause::App,
+            model: Some("claude-opus-5-5".into()),
+            effort: None,
+            permission_mode: Some("acceptEdits".into()),
+        };
+        assert_eq!(
+            serde_json::to_value(&r).unwrap(),
+            json!({"at": 5, "cause": "app", "model": "claude-opus-5-5", "permissionMode": "acceptEdits"})
+        );
+        let s = SessionSummary::default();
+        assert!(serde_json::to_value(&s).unwrap().get("restart").is_none());
     }
 }

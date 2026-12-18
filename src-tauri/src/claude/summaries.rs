@@ -1168,6 +1168,11 @@ pub fn build_one(state: &AppState, id: &str, ctx: &BuildCtx) -> Option<SessionSu
         browser: crate::extension::session_view::summary(state, id),
         scheduled: state.schedules.summary(id),
         paused: crate::claude::usage_guard::paused_summary(state, id),
+        restart: if live {
+            None
+        } else {
+            state.restarts.summary(id, ctx.now)
+        },
     };
     if owned_handle {
         // What the control protocol reported (model, mode, effort,

@@ -24,6 +24,7 @@ pub mod pins;
 pub mod plugins;
 pub mod push;
 pub mod remote;
+pub mod restarts;
 pub mod schedules;
 pub mod transfers;
 pub mod uploads;
@@ -207,6 +208,14 @@ pub fn api_router() -> Router<AppState> {
         .route("/usage-guard/pauses/{id}/hold", post(usage::post_guard_hold))
         .route("/pins", get(pins::list))
         .route("/pins/{id}", put(pins::pin).delete(pins::unpin))
+        // ── sessions a restart stopped (claude::restarts) ──
+        .route(
+            "/restarts",
+            get(restarts::get)
+                .put(restarts::put)
+                .delete(restarts::dismiss_all),
+        )
+        .route("/sessions/{id}/restart", delete(restarts::dismiss))
         // ── capacity, routing, budgets (docs/ROUTING.md) ──
         .merge(crate::orchestration::capacity_api::router())
         .route("/inbox", get(data::inbox))

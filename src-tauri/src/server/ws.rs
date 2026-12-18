@@ -209,6 +209,11 @@ pub enum ServerEvent {
     /// The pinned sessions changed (everyone): `{t:"pins"}` — refetch `GET
     /// /api/pins` (`server::pins`).
     Pins,
+    /// How long the sessions a restart stopped are kept changed, or all of
+    /// them were dismissed (everyone): `{t:"restarts"}` — refetch `GET
+    /// /api/restarts` (`claude::restarts`). Each session's own mark comes
+    /// with its summary.
+    Restarts,
     /// A session's scheduled prompts changed — added, changed, removed, or
     /// one ran or waits (everyone): `{t:"schedules", session}` — refetch `GET
     /// /api/sessions/{session}/schedules` (`claude::schedule`).
@@ -265,6 +270,7 @@ impl ServerEvent {
             | ServerEvent::Permissions
             | ServerEvent::UsageGuard
             | ServerEvent::Pins
+            | ServerEvent::Restarts
             | ServerEvent::Schedules { .. } => Audience::All,
             ServerEvent::Teams(_) | ServerEvent::Machines { .. } | ServerEvent::Move { .. } => {
                 Audience::All

@@ -401,6 +401,24 @@ published as WebSocket diffs by `server/monitor.rs`. Every id from a request is
 validated with `claude::ids` and files are found through the index, never built
 from request input.
 
+**Sessions a restart stopped** (`claude::restarts`, `<app data
+dir>/restarts.json`, 0600, atomic, read entry by entry, written only on a
+change): the monitor remembers what runs (`restarts::note_cycle`, each
+cycle); its first look after a start marks what the previous run left —
+when the boot time moved, every session that ran then (or stopped in the
+two minutes before it last wrote: a shutdown ends terminals first), when
+only Mother Claude restarted, only its own (owned, or left over by an
+earlier run) — and a left-over process that ends while it runs is marked
+at once. Never the HTTP API's conversations, a running team's role
+sessions, sessions in our data folder or living on another computer.
+`SessionSummary::restart` keeps one in the active list (*Stopped by a
+restart*) until it runs again or is dismissed (`DELETE
+/api/sessions/{id}/restart`, a peer's `control`; `DELETE /api/restarts`) —
+or, only when the person chose days (`PUT /api/restarts {keepDays}`,
+`ManageData`, 1–365; none by default), until they are up. Its *Continue*
+is the session's own continue with the model, effort and mode it ran with
+(a mode without prompts only where the device may).
+
 Claude Code writes `idle` the moment a turn ends, whatever still runs, so
 "idle" alone does not mean done. Between turns a live session is
 `background` while background work it started runs (background agents,

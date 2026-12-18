@@ -475,7 +475,14 @@ async fn run_cycle(state: &AppState, cycle: &mut Cycle, trigger: Trigger) {
                 Err(e) => tracing::debug!(error = %e, "transcript append read failed"),
             }
         }
-        let summaries = summaries::build_all(&state, &ctx);
+        let mut summaries = summaries::build_all(&state, &ctx);
+        // What runs, and what a restart stopped (the first cycle decides).
+        crate::claude::restarts::note_cycle(
+            &state,
+            &mut summaries,
+            &ctx.bridge_ids,
+            trigger.sweep && !first,
+        );
         (summaries, appends, agents_changed, live)
     })
     .await;

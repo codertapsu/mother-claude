@@ -153,6 +153,9 @@ pub struct Inner {
     pub usage_guard: crate::claude::usage_guard::UsageGuard,
     /// The sessions pinned to the top of the list (`server/pins.rs`).
     pub pins: crate::server::pins::Pins,
+    /// The sessions a restart stopped (`claude/restarts.rs`): they stay in
+    /// the list until continued or dismissed.
+    pub restarts: crate::claude::restarts::Restarts,
     /// *Ask before quitting* (`quit.rs`): the desktop app's setting.
     pub quit: crate::quit::QuitGuard,
     /// Scheduled prompts (`claude/schedule.rs`).
@@ -265,6 +268,7 @@ impl Inner {
             usage: UsageStore::new(data_dir),
             usage_guard: crate::claude::usage_guard::UsageGuard::load(data_dir),
             pins: crate::server::pins::Pins::load(data_dir),
+            restarts: crate::claude::restarts::Restarts::load(data_dir),
             quit: crate::quit::QuitGuard::load(data_dir),
             schedules: crate::claude::schedule::Schedules::load(data_dir),
             accounts,
