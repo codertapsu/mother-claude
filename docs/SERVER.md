@@ -69,8 +69,18 @@ MOTHER_CLAUDE_BRIDGE_GROUP_CLIENTS_BY=header
 The API starts with the container (`AUTOSTART`) and groups its clients as
 `GROUP_CLIENTS_BY` says after every restart ([BRIDGE.md](BRIDGE.md#starting-it)).
 `API_SPARES` is how many Claude Code processes it keeps ready for new
-conversations ([CLAUDE-API.md](CLAUDE-API.md#ready-processes)). Any other
-variable of [BRIDGE.md](BRIDGE.md#where-it-listens) goes here too.
+conversations ([CLAUDE-API.md](CLAUDE-API.md#ready-processes)). For an
+application with sparse traffic, one more is worth adding:
+
+```
+MOTHER_CLAUDE_API_KEEP_READY=xiangqi-solver
+```
+
+It keeps one process ready at all times for the clients in that folder
+(`X-Client-Id: xiangqi-solver/…`), with their latest settings, and starts
+it again after every restart. Each open or ready process holds a few
+hundred MB, so watch the memory a small server has. Any other variable of
+[BRIDGE.md](BRIDGE.md#where-it-listens) goes here too.
 
 ### Updating and going back
 

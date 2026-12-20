@@ -426,6 +426,22 @@ a resumed conversation starts from its transcript, as before.
 - A client that changes its settings at every request (a time in its system
   prompt, say) gets none; one that keeps them gets one from its second
   request on.
+- **A client folder can keep one of its own**, for an application whose
+  traffic is sparse, so that its first read after a quiet hour still finds
+  one: `MOTHER_CLAUDE_API_KEEP_READY=xiangqi-solver` (that folder of the
+  Clients' folder and every folder inside it, whole parts only:
+  `xiangqi-solver/pc/2026-12-20`, never `xiangqi-solver-lab/pc`; several
+  separated by commas). On each API server its requests come to, it has one
+  process with the settings of its latest request, from its first request
+  on, apart from the limit above: never closed for being idle, started again
+  at once when a new conversation takes it, and within half a minute after
+  it died or its host stopped. A request from inside the folder with other
+  settings replaces it: never two for one folder, and the first request
+  with the new settings starts as usual. What it keeps is saved in
+  `<app data>/api-keep-ready.json` (0600: the settings, never a key or a
+  token), so it is back as soon as its server starts again (a restart, a
+  deploy). Like the others, it goes while its account's sign-in has failed,
+  and comes back within half a minute of a working turn or a new sign-in.
 
 Measured with `node scripts/spare-check.mjs` (Claude Code 2.1.346, the
 version the bridge host bundles; medians of five, docs/BRIDGE.md,

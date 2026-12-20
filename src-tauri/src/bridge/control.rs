@@ -611,6 +611,8 @@ pub(crate) async fn run(
     });
     server.note_listener(true, Some(port));
     drop(guard);
+    // What its client folders keep ready comes back.
+    state.bridge.api.spares.restore(state);
 
     announce(
         state,

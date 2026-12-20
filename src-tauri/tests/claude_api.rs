@@ -1572,6 +1572,134 @@ async fn a_failed_sign_in_lets_its_ready_processes_go() {
     assert_ne!(again, ready);
 }
 
+/// A client folder named to keep one ready has a process of its own from
+/// its first request, apart from the limit: a new conversation that takes it
+/// gets the next one at once, it is never closed for being idle, a request
+/// from inside the folder with other settings replaces it (never two), and
+/// it is back as soon as its server starts again after a relaunch.
+#[tokio::test]
+async fn a_client_folder_keeps_one_ready_of_its_own() {
+    let f = boot().await;
+    // Off for everyone else: what the folder keeps counts apart.
+    f.st.bridge.api.spares.set_limit(0);
+    f.st.bridge.api.spares.set_kept_folders(&["xiangqi-solver"]);
+    let defaults = BridgeDefaults {
+        group_clients_by: Some("header".into()),
+        ..BridgeDefaults::default()
+    };
+    let api = f.start(defaults.clone()).await;
+    let system = "Read boards (kept).";
+    let from = |client: &'static str| [("x-client-id", client)];
+
+    // Its first request is enough.
+    let (s, h, v) = messages(
+        &api,
+        ask(system, "one"),
+        &from("xiangqi-solver/pc-1/2026-12-20"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let first = conversation(&h);
+    assert_eq!(host_ops("session.create", &first)[0]["spare"], false);
+    let ready = parked(&f, 1).await;
+    assert_ne!(ready[0], first);
+    assert_eq!(
+        host_ops("spare.prewarm", &ready[0])[0]["systemPrompt"],
+        system
+    );
+
+    // Another device's first read starts in it, and the next one starts at
+    // once.
+    let (s, h, v) = messages(
+        &api,
+        ask(system, "two"),
+        &from("xiangqi-solver/pc-2/2026-12-20"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(conversation(&h), ready[0]);
+    assert_eq!(host_ops("session.create", &ready[0])[0]["spare"], true);
+    let next = parked(&f, 1).await;
+    assert_ne!(next, ready);
+
+    // Never closed for being idle.
+    f.st.bridge.api.spares.sweep(
+        &f.st,
+        std::time::Instant::now() + Duration::from_secs(3 * 60 * 60),
+    );
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(f.st.bridge.api.spares.parked_ids(), next);
+    assert!(host_ops("spare.close", &next[0]).is_empty());
+
+    // A folder beside it, not inside it, keeps nothing.
+    let lab = "Read boards (lab).";
+    for text in ["a", "b"] {
+        let (s, _, v) = messages(&api, ask(lab, text), &from("xiangqi-solver-lab/pc")).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(host_ops_for("spare.prewarm", lab).is_empty());
+    assert_eq!(f.st.bridge.api.spares.parked_ids(), next);
+
+    // Its settings change: the new ones are kept instead, never two.
+    let medium = "Read boards (kept, medium).";
+    let (s, _, v) = messages(
+        &api,
+        ask(medium, "three"),
+        &from("xiangqi-solver/pc-1/2026-12-20"),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let changed = parked(&f, 1).await;
+    assert_ne!(changed, next);
+    let started = &host_ops("spare.prewarm", &changed[0])[0];
+    assert_eq!(started["systemPrompt"], medium);
+    for _ in 0..100 {
+        if !host_ops("spare.close", &next[0]).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(host_ops("spare.close", &next[0]).len(), 1, "let go");
+
+    // What it keeps is saved, for the owner only.
+    let park = Path::new(started["parkDir"].as_str().unwrap());
+    let file = park.parent().unwrap().join("api-keep-ready.json");
+    let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(kept["kept"].as_array().unwrap().len(), 1);
+    assert_eq!(kept["kept"][0]["folder"], "xiangqi-solver");
+    assert_eq!(kept["kept"][0]["options"]["systemPrompt"], medium);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    // After a relaunch it is back once its server starts, before any
+    // request.
+    let again = relaunch(&f);
+    again
+        .bridge
+        .api
+        .spares
+        .set_kept_folders(&["xiangqi-solver"]);
+    control::start(&again, defaults).await.unwrap();
+    let mut back = Vec::new();
+    for _ in 0..250 {
+        back = again.bridge.api.spares.parked_ids();
+        if !back.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(back.len(), 1, "back after the relaunch");
+    assert_eq!(
+        host_ops("spare.prewarm", &back[0])[0]["systemPrompt"],
+        medium
+    );
+}
+
 /// Claude refusing the account itself (a subscription with a payment past
 /// due: `oauth_org_not_allowed`) is the API's 403 in Claude Code's words,
 /// with no code. The account keeps it, in its view, and its ready processes

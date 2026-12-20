@@ -318,7 +318,7 @@ pub async fn create(
         .account
         .clone()
         .unwrap_or_else(|| state.accounts.account_for_bridge(&dir.to_string_lossy()));
-    let want = want(&state, &req, mount.server_id(), &new_account);
+    let want = want(&state, &req, mount.server_id(), &new_account, &client.id);
     let spare_key = want.as_ref().map(|w| w.key.as_str());
     let (id, plan) = match resolve(&cx, &dir, &req, named.as_deref(), spare_key).await {
         Ok(p) => p,
@@ -681,10 +681,14 @@ fn new_conversation(
         ),
         None => Default::default(),
     };
-    let id = spare_key
+    let taken = spare_key
         .filter(|_| fork_from.is_none())
-        .and_then(|k| store.spares.take(k))
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        .and_then(|k| store.spares.take(k));
+    if taken.is_some() {
+        // One a client folder keeps starts again at once.
+        store.spares.fill(&cx.state);
+    }
+    let id = taken.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     let now = crate::claude::registry::now_ms();
     store.insert(
         Record {
@@ -979,13 +983,21 @@ pub(super) fn with_env(mut options: Value, env: &crate::claude::accounts::Accoun
 }
 
 /// What a ready process for a new conversation of this request on
-/// `server`, as `account`, starts with (none while they are off or
-/// `account` is not one).
-fn want(state: &AppState, req: &MessagesRequest, server: &str, account: &str) -> Option<Want> {
-    if !state.bridge.api.spares.enabled() {
+/// `server`, as `account`, from client folder `client`, starts with (none
+/// while they are off and the folder keeps none of its own, or `account` is
+/// not one).
+fn want(
+    state: &AppState,
+    req: &MessagesRequest,
+    server: &str,
+    account: &str,
+    client: &str,
+) -> Option<Want> {
+    let spares = &state.bridge.api.spares;
+    if !spares.enabled() && !spares.keeps(client) {
         return None;
     }
-    Want::new(state, server, account, session_options(req))
+    Want::new(state, server, account, client, session_options(req))
 }
 
 /// Opens a conversation's Claude Code session: the model alone, with the
