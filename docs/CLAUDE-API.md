@@ -199,7 +199,8 @@ Claude, an AI assistant made by Anthropic."). It runs in its client's folder
 | | Here |
 |---|---|
 | Input tokens | Claude Code adds several hundred of its own (its environment note, the tools' framing); `usage` counts them. Answers count against the account's Claude plan, like any session. |
-| `temperature`, `top_p`, `top_k`, `service_tier`, `speed`, `inference_geo`, `cache_control`, `context_management`, `diagnostics` | accepted, cannot be applied: named in `x-mother-claude-ignored` |
+| `temperature`, `top_p`, `top_k`, `service_tier`, `inference_geo`, `cache_control`, `context_management`, `diagnostics` | accepted, cannot be applied: named in `x-mother-claude-ignored` |
+| `speed` | `fast` runs the conversation in Claude Code's fast mode (`fastMode`, the Agent SDK's opt-in): on a Claude subscription it is billed to the account's usage credits, beyond the plan. Where the account or the model cannot use it (credits off or spent, a cooldown), Claude Code answers at standard speed, and `usage.speed` says which speed answered. A different `speed` is other settings: the conversation goes on in one of its own. |
 | `stop_sequences` | honoured here: the text is cut where one begins, `stop_reason: "stop_sequence"`, the turn interrupted. The model's own record of that answer may run past the stop. |
 | `max_tokens` | the process's output cap (`CLAUDE_CODE_MAX_OUTPUT_TOKENS`); `0` answers an empty message (the API's cache warm-up) |
 | `thinking` | `enabled` (`budget_tokens` ≥ 1024, below `max_tokens`), `adaptive` (with `display`), `disabled` (`between_tools` too). Left out, as in the API: adaptive on the Claude 5 models (and Claude Code's aliases, which name them), off on the models before them. Where a model cannot turn thinking off, Claude Code leaves it on rather than fail. |

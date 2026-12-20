@@ -182,7 +182,7 @@ fn settings_of(req: &MessagesRequest) -> String {
         .iter()
         .map(|t| json!({ "name": t.name, "description": t.description, "schema": t.input_schema }))
         .collect();
-    convert::digest(&json!({
+    let mut settings = json!({
         "system": system_prompt(req),
         "tools": tools,
         "toolChoiceNone": req.tool_choice.as_deref() == Some("none"),
@@ -190,7 +190,13 @@ fn settings_of(req: &MessagesRequest) -> String {
         "format": req.output_format,
         "effort": req.effort,
         "maxTokens": req.max_tokens,
-    }))
+    });
+    // Only when asked, so that a conversation begun before speed was taken
+    // keeps its fingerprint.
+    if req.fast {
+        settings["speed"] = json!("fast");
+    }
+    convert::digest(&settings)
 }
 
 /// The system prompt a conversation runs with: the client's, and what its
@@ -992,6 +998,11 @@ fn session_options(req: &MessagesRequest) -> Value {
     }
     if let Some(f) = &req.output_format {
         options["outputFormat"] = json!({ "type": "json_schema", "schema": f["schema"] });
+    }
+    if req.fast {
+        // The Agent SDK runs fast mode only when its host asks (otherwise
+        // `sdk_opt_in_required`): Claude Code's own setting.
+        options["fastMode"] = json!(true);
     }
     options
 }

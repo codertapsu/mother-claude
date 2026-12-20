@@ -250,6 +250,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     maxOutputTokens: (c.options && c.options.maxOutputTokens) || null,
     thinkingConfig: (c.options && c.options.thinkingConfig) || null,
     outputFormat: (c.options && c.options.outputFormat) || null,
+    fastMode: Boolean(c.options && c.options.fastMode),
     cwd: (c.options && c.options.cwd) || null,
     spare: Boolean(c.spare),
     parkDir: c.parkDir || null,

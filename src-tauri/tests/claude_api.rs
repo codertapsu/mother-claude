@@ -1774,6 +1774,48 @@ async fn a_server_may_keep_fewer_conversations_open() {
     assert_eq!(host_ops("session.close", &ids[0]).len(), 1);
 }
 
+/// `speed: "fast"` runs the conversation in Claude Code's fast mode (the
+/// Agent SDK's opt-in, `fastMode`), and it is one of the settings: the same
+/// history at standard speed goes on in a conversation of its own, and a
+/// process kept ready for the fast settings starts with it.
+#[tokio::test]
+async fn fast_mode_is_asked_for_with_speed() {
+    let f = boot().await;
+    f.st.bridge.api.spares.set_limit(1);
+    let api = f.start(BridgeDefaults::default()).await;
+    let system = "Read boards (fast).";
+    let fast = |text: &str| {
+        let mut b = ask(system, text);
+        b["speed"] = json!("fast");
+        b
+    };
+
+    let (s, h, a1) = messages(&api, fast("one"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{a1}");
+    assert!(h.get("x-mother-claude-ignored").is_none(), "{h:?}");
+    let first = conversation(&h);
+    assert_eq!(host_ops("session.create", &first)[0]["fastMode"], true);
+
+    // Asked again: the process kept ready has fast mode too.
+    let (s, _, v) = messages(&api, fast("two"), &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let ready = parked(&f, 1).await;
+    assert_eq!(host_ops("spare.prewarm", &ready[0])[0]["fastMode"], true);
+
+    // The same history at standard speed: other settings.
+    let mut again = ask(system, "one");
+    again["messages"] = json!([
+        { "role": "user", "content": "one" },
+        { "role": "assistant", "content": a1["content"] },
+        { "role": "user", "content": "again" },
+    ]);
+    let (s, h, v) = messages(&api, again, &[]).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let standard = conversation(&h);
+    assert_ne!(standard, first);
+    assert_eq!(host_ops("session.create", &standard)[0]["fastMode"], false);
+}
+
 /// Claude refusing the account itself (a subscription with a payment past
 /// due: `oauth_org_not_allowed`) is the API's 403 in Claude Code's words,
 /// with no code. The account keeps it, in its view, and its ready processes

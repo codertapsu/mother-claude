@@ -192,6 +192,8 @@ pub struct MessagesRequest {
     pub effort: Option<String>,
     /// `output_config.format` (`{type:"json_schema", schema}`).
     pub output_format: Option<Value>,
+    /// `speed: "fast"`: Claude Code's fast mode.
+    pub fast: bool,
     /// Mother Claude's own: the conversation to continue (`conversation_id`).
     pub conversation: Option<String>,
     /// Fields Claude Code has no way to honour (sampling, tiers): named in a
@@ -204,12 +206,11 @@ pub const MAX_STOP_SEQUENCES: usize = 32;
 
 /// Fields the API takes that Claude Code cannot honour: accepted, ignored,
 /// and named in the `x-mother-claude-ignored` header.
-const IGNORED: [&str; 9] = [
+const IGNORED: [&str; 8] = [
     "temperature",
     "top_p",
     "top_k",
     "service_tier",
-    "speed",
     "inference_geo",
     "cache_control",
     "diagnostics",
@@ -516,6 +517,16 @@ impl MessagesRequest {
             }
             None => (None, None),
         };
+        let fast = match field(obj, "speed") {
+            Some(Value::String(s)) if s == "fast" => true,
+            Some(Value::String(s)) if s == "standard" => false,
+            Some(_) => {
+                return Err(ApiError::invalid(
+                    "speed: Input should be 'standard' or 'fast'",
+                ))
+            }
+            None => false,
+        };
         for key in REFUSED {
             if field(obj, key).is_some() {
                 return Err(ApiError::invalid(format!(
@@ -556,6 +567,7 @@ impl MessagesRequest {
             tool_name,
             effort,
             output_format,
+            fast,
             conversation,
             ignored,
         })

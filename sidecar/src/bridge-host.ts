@@ -275,6 +275,13 @@ interface SessionOptions {
   thinkingConfig?: { type: string; budgetTokens?: number; display?: string };
   /** `CLAUDE_CODE_MAX_OUTPUT_TOKENS` for this conversation's process. */
   maxOutputTokens?: number;
+  /**
+   * Claude Code's fast mode for a bare conversation (the API's `speed:
+   * "fast"`). The Agent SDK runs it only when its host asks through the
+   * settings (`sdk_opt_in_required` otherwise); Claude Code falls back to
+   * standard speed where the account cannot use it.
+   */
+  fastMode?: boolean;
   /** Tools the API client defines and runs: each call goes to the Rust side. */
   clientTools?: ClientToolSpec[];
 }
@@ -526,6 +533,7 @@ function bareOptions(sessionId: string, opts: SessionOptions, session: () => Ses
     options.thinking = { type: 'disabled' };
   }
   if (opts.outputFormat) options.outputFormat = opts.outputFormat as Options['outputFormat'];
+  if (opts.fastMode) options.settings = { fastMode: true };
   if (opts.title) options.title = opts.title;
   if (opts.resume) {
     options.resume = opts.resume;

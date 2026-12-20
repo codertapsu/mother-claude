@@ -130,6 +130,31 @@ fn stop_sequences_and_sampling_are_checked() {
     assert!(ignored_header(&[]).is_none());
 }
 
+/// `speed` is the API's: `fast` asks for Claude Code's fast mode, `standard`
+/// (or none) for the usual speed, anything else is refused as the API
+/// refuses it.
+#[test]
+fn speed_asks_for_fast_mode() {
+    assert!(!parse(minimal()).unwrap().fast);
+    let mut b = minimal();
+    b["speed"] = json!("fast");
+    let r = parse(b).unwrap();
+    assert!(r.fast);
+    assert!(r.ignored.is_empty(), "{:?}", r.ignored);
+    for standard in [json!("standard"), json!(null)] {
+        let mut b = minimal();
+        b["speed"] = standard;
+        assert!(!parse(b).unwrap().fast);
+    }
+    for bad in [json!("turbo"), json!(true), json!(1)] {
+        let mut b = minimal();
+        b["speed"] = bad;
+        let e = parse(b).unwrap_err();
+        assert_eq!(e.status, StatusCode::BAD_REQUEST);
+        assert_eq!(e.message, "speed: Input should be 'standard' or 'fast'");
+    }
+}
+
 #[test]
 fn metadata_names_the_user_and_the_conversation() {
     let mut b = minimal();
