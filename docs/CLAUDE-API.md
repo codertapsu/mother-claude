@@ -143,10 +143,13 @@ it. So an unchanged client keeps one conversation going without knowing it.
   conversation is marked `seeded`.
 - **A model change** goes on in the same session (`session.setModel`).
 - A conversation idle for 10 minutes has its process closed; the next request
-  resumes it from its transcript. Each API server keeps at most 8 open at
-  once: past that, its own one used longest ago is closed, never another
-  server's. A transcript that is gone (deleted, pruned) is replaced by a
-  session of the same id with the history written in.
+  resumes it from its transcript. A client folder may have a time of its own
+  (`MOTHER_CLAUDE_API_IDLE_CLOSE=xiangqi-solver=30m`: that folder and every
+  folder inside it; `90s`, `30m`, `2h`, from a minute to a day; several
+  separated by commas). Each API server keeps at most 8 open at once: past
+  that, its own one used longest ago is closed, never another server's. A
+  transcript that is gone (deleted, pruned) is replaced by a session of the
+  same id with the history written in.
 - **A new conversation** starts in a Claude Code process kept ready for its
   settings when there is one ([Ready processes](#ready-processes)).
 

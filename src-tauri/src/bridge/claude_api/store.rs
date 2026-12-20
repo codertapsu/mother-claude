@@ -18,7 +18,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -247,6 +247,9 @@ pub struct Store {
     pub sweeping: std::sync::atomic::AtomicBool,
     /// Claude Code processes kept ready for new conversations.
     pub spares: super::spares::Spares,
+    /// Client folders whose idle conversations stay open a time of their
+    /// own (`sweep::IDLE_ENV`).
+    idle_rules: std::sync::RwLock<Vec<(String, Duration)>>,
 }
 
 /// What a request's history finds among a client's conversations.
@@ -315,8 +318,26 @@ impl Store {
         Self {
             default_root,
             spares: super::spares::Spares::new(park),
+            idle_rules: std::sync::RwLock::new(super::sweep::idle_rules_from(
+                std::env::var(super::sweep::IDLE_ENV).ok().as_deref(),
+            )),
             ..Self::default()
         }
+    }
+
+    /// The client folders' own times for idle conversations.
+    pub fn idle_rules(&self) -> Vec<(String, Duration)> {
+        self.idle_rules
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Gives client folders a time of their own, as `sweep::IDLE_ENV` does
+    /// (`xiangqi-solver=30m`).
+    pub fn set_idle_close(&self, raw: &str) {
+        *self.idle_rules.write().unwrap_or_else(|e| e.into_inner()) =
+            super::sweep::idle_rules_from(Some(raw));
     }
 
     /// Reads a client's conversations from its folder, once.
@@ -595,6 +616,22 @@ impl Store {
         lock(&self.convs)
             .values()
             .filter(|c| c.open && !c.busy && c.waiting.is_empty() && c.last_used < idle_since)
+            .map(|c| c.record.id.clone())
+            .collect()
+    }
+
+    /// Conversations whose session is open and that, as of `now`, have been
+    /// idle (not busy, not waiting on tools) for at least the time
+    /// `idle_for` gives their client folder.
+    pub fn idle_open_by(&self, now: Instant, idle_for: impl Fn(&str) -> Duration) -> Vec<String> {
+        lock(&self.convs)
+            .values()
+            .filter(|c| {
+                c.open
+                    && !c.busy
+                    && c.waiting.is_empty()
+                    && now.saturating_duration_since(c.last_used) >= idle_for(&c.record.client)
+            })
             .map(|c| c.record.id.clone())
             .collect()
     }

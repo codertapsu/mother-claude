@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Duration;
 
+use mother_claude_lib::bridge::claude_api::sweep;
 use mother_claude_lib::bridge::control::{self, BridgeDefaults};
 use mother_claude_lib::bridge::{BridgeConfig, TokenPolicy};
 use mother_claude_lib::claude::ClaudeHome;
@@ -1698,6 +1699,53 @@ async fn a_client_folder_keeps_one_ready_of_its_own() {
         host_ops("spare.prewarm", &back[0])[0]["systemPrompt"],
         medium
     );
+}
+
+/// A client folder may keep its idle conversations open a time of its own;
+/// the others' close after ten minutes, as before.
+#[tokio::test]
+async fn a_client_folder_keeps_its_idle_conversations_open_longer() {
+    let f = boot().await;
+    f.st.bridge.api.set_idle_close("xiangqi-solver=30m");
+    let api = f
+        .start(BridgeDefaults {
+            group_clients_by: Some("header".into()),
+            ..BridgeDefaults::default()
+        })
+        .await;
+    let (s, h, v) = messages(
+        &api,
+        ask("Idle (kept).", "one"),
+        &[("x-client-id", "xiangqi-solver/pc/2026-12-20")],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let kept = conversation(&h);
+    let (s, h, v) = messages(
+        &api,
+        ask("Idle (other).", "one"),
+        &[("x-client-id", "elsewhere/pc")],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let other = conversation(&h);
+    // Both free (their turns ended).
+    for _ in 0..250 {
+        let free = |id: &str| f.st.bridge.api.state_of(id) == Some((false, false));
+        if free(&kept) && free(&other) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let open = |id: &str| f.st.bridge.api.with(id, |c| c.open).unwrap_or(false);
+    assert!(open(&kept) && open(&other));
+
+    let now = std::time::Instant::now();
+    sweep::sweep(&f.st, now + Duration::from_secs(11 * 60)).await;
+    assert!(open(&kept), "30 minutes for its folder");
+    assert!(!open(&other), "ten for the others");
+    sweep::sweep(&f.st, now + Duration::from_secs(31 * 60)).await;
+    assert!(!open(&kept));
 }
 
 /// Claude refusing the account itself (a subscription with a payment past
