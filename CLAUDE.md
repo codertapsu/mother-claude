@@ -722,7 +722,8 @@ their proxy, `view`), each changed on the computer that keeps it.
   and never idle-closed, its settings in `api-keep-ready.json`, 0600).
   **Each API server has a room of its
   own**: its ready processes and its 8 open conversations
-  (`routes::MAX_OPEN`), so one server's clients never take or close
+  (`routes::MAX_OPEN`; `MOTHER_CLAUDE_API_MAX_OPEN` lowers it), so one
+  server's clients never take or close
   another's. Grouped by `X-Client-Id`, the
   header is the application's own folder path inside the Clients' folder
   (`app/device/day`, `store::client_path`: safe parts, six deep, never

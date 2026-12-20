@@ -70,8 +70,29 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(60 * 30);
 const PING_EVERY: Duration = Duration::from_secs(10);
 /// Conversations whose Claude Code process stays open at once on one API
 /// server; past it, that server's one used longest ago is closed (it resumes
-/// from its transcript).
+/// from its transcript). [`MAX_OPEN_ENV`] may lower it, for a computer with
+/// little memory.
 pub const MAX_OPEN: usize = 8;
+/// The variable that lowers [`MAX_OPEN`] (1 to 8).
+pub const MAX_OPEN_ENV: &str = "MOTHER_CLAUDE_API_MAX_OPEN";
+
+/// The open conversations [`MAX_OPEN_ENV`] allows each API server: 1 to
+/// [`MAX_OPEN`]; [`MAX_OPEN`] when it is not set or says something else.
+pub fn max_open_from(raw: Option<&str>) -> usize {
+    let Some(raw) = raw.map(str::trim).filter(|r| !r.is_empty()) else {
+        return MAX_OPEN;
+    };
+    match raw.parse::<usize>() {
+        Ok(n) if (1..=MAX_OPEN).contains(&n) => n,
+        _ => {
+            tracing::warn!(
+                value = raw,
+                "{MAX_OPEN_ENV}: not a number from 1 to {MAX_OPEN}; {MAX_OPEN} it is"
+            );
+            MAX_OPEN
+        }
+    }
+}
 
 /// The request being answered.
 #[derive(Clone)]
@@ -882,12 +903,13 @@ fn reseed(state: &AppState, id: &str, req: &MessagesRequest, plan: Plan) -> Resu
 }
 
 /// Closes `server`'s open conversations used longest ago while it has
-/// [`MAX_OPEN`] open (never one answering or waiting on tool results). Each
-/// API server has a room of its own: one server's clients never close
-/// another server's conversations.
+/// as many open as it may ([`MAX_OPEN`], or fewer: [`MAX_OPEN_ENV`]; never
+/// one answering or waiting on tool results). Each API server has a room of
+/// its own: one server's clients never close another server's
+/// conversations.
 async fn make_room(state: &AppState, server: &str) {
     let open = state.bridge.api.open_ones(server);
-    let mut over = (open.len() + 1).saturating_sub(MAX_OPEN);
+    let mut over = (open.len() + 1).saturating_sub(state.bridge.api.max_open());
     for (id, active) in open {
         if over == 0 {
             break;

@@ -1748,6 +1748,32 @@ async fn a_client_folder_keeps_its_idle_conversations_open_longer() {
     assert!(!open(&kept));
 }
 
+/// A server told to keep fewer conversations open closes its one used
+/// longest ago sooner.
+#[tokio::test]
+async fn a_server_may_keep_fewer_conversations_open() {
+    let f = boot().await;
+    f.st.bridge.api.spares.set_limit(0);
+    f.st.bridge.api.set_max_open(2);
+    let api = f.start(BridgeDefaults::default()).await;
+    let mut ids = Vec::new();
+    for i in 0..3 {
+        let (s, h, v) = messages(&api, ask("Rooms (fewer).", &format!("read {i}")), &[]).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        ids.push(conversation(&h));
+    }
+    let open: Vec<String> =
+        f.st.bridge
+            .api
+            .open_ones("main")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect();
+    assert_eq!(open.len(), 2, "{open:?}");
+    assert!(!open.contains(&ids[0]));
+    assert_eq!(host_ops("session.close", &ids[0]).len(), 1);
+}
+
 /// Claude refusing the account itself (a subscription with a payment past
 /// due: `oauth_org_not_allowed`) is the API's 403 in Claude Code's words,
 /// with no code. The account keeps it, in its view, and its ready processes

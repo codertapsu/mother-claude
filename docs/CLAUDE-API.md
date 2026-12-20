@@ -146,10 +146,12 @@ it. So an unchanged client keeps one conversation going without knowing it.
   resumes it from its transcript. A client folder may have a time of its own
   (`MOTHER_CLAUDE_API_IDLE_CLOSE=xiangqi-solver=30m`: that folder and every
   folder inside it; `90s`, `30m`, `2h`, from a minute to a day; several
-  separated by commas). Each API server keeps at most 8 open at once: past
-  that, its own one used longest ago is closed, never another server's. A
-  transcript that is gone (deleted, pruned) is replaced by a session of the
-  same id with the history written in.
+  separated by commas). Each API server keeps at most 8 open at once
+  (`MOTHER_CLAUDE_API_MAX_OPEN` lowers it, 1 to 8, for a computer with
+  little memory: each holds its own Claude Code process): past that, its
+  own one used longest ago is closed, never another server's. A transcript
+  that is gone (deleted, pruned) is replaced by a session of the same id
+  with the history written in.
 - **A new conversation** starts in a Claude Code process kept ready for its
   settings when there is one ([Ready processes](#ready-processes)).
 

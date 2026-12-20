@@ -296,3 +296,23 @@ fn idle_and_waiting_conversations_are_found() {
     // Each server has a room of its own.
     assert!(store.open_ones("other").is_empty());
 }
+
+/// A server may keep fewer conversations open (1 to 8), never more.
+#[test]
+fn the_open_conversations_may_be_fewer_never_more() {
+    use crate::bridge::claude_api::routes::{max_open_from, MAX_OPEN};
+    assert_eq!(max_open_from(None), MAX_OPEN);
+    assert_eq!(max_open_from(Some(" 5 ")), 5);
+    assert_eq!(max_open_from(Some("1")), 1);
+    assert_eq!(max_open_from(Some("0")), MAX_OPEN);
+    assert_eq!(max_open_from(Some("9")), MAX_OPEN);
+    assert_eq!(max_open_from(Some("many")), MAX_OPEN);
+    let store = Store::default();
+    assert_eq!(store.max_open(), MAX_OPEN, "not set");
+    store.set_max_open(5);
+    assert_eq!(store.max_open(), 5);
+    store.set_max_open(0);
+    assert_eq!(store.max_open(), 1);
+    store.set_max_open(20);
+    assert_eq!(store.max_open(), MAX_OPEN);
+}

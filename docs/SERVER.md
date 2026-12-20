@@ -21,8 +21,9 @@ sign-in's record and token, the API's key, the clients' conversations).
 - About 60 MB of memory idle, and about 50 MB more for each Claude Code
   process an open conversation or a ready one keeps. Measured with a fake
   model on a 2-vCPU server: 142 MB and 9 % of one CPU at one read in flight
-  (15 reads a minute), 364 MB and 27 % at four in flight (57 a minute). The
-  container is capped at 1 GB and one CPU by default.
+  (15 reads a minute), 364 MB and 27 % at four in flight (57 a minute). A
+  real conversation's process grows to about 130 MB. The container is
+  capped at 1 GB and one CPU by default.
 - A Claude account to sign it in with (below).
 
 ## Building and deploying
@@ -80,9 +81,20 @@ MOTHER_CLAUDE_API_IDLE_CLOSE=xiangqi-solver=30m
 `KEEP_READY` keeps one process ready at all times for the clients in that
 folder (`X-Client-Id: xiangqi-solver/…`), with their latest settings, and
 starts it again after every restart; `IDLE_CLOSE` keeps their idle
-conversations open 30 minutes instead of 10. Each open or ready process
-holds a few hundred MB, so watch the memory a small server has. Any other
-variable of [BRIDGE.md](BRIDGE.md#where-it-listens) goes here too.
+conversations open 30 minutes instead of 10. Count what that holds against
+the container's `MEMORY`: each open conversation and each ready process is
+a Claude Code process, and a server keeps up to 8 conversations open. With
+a process kept ready, `API_SPARES=0` is enough, and a server with few
+clients may keep fewer open:
+
+```
+MOTHER_CLAUDE_API_SPARES=0
+MOTHER_CLAUDE_API_MAX_OPEN=5
+```
+
+Past that many, the one used longest ago is closed; its next request
+resumes it from its transcript. Any other variable of
+[BRIDGE.md](BRIDGE.md#where-it-listens) goes here too.
 
 ### Updating and going back
 

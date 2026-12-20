@@ -250,6 +250,9 @@ pub struct Store {
     /// Client folders whose idle conversations stay open a time of their
     /// own (`sweep::IDLE_ENV`).
     idle_rules: std::sync::RwLock<Vec<(String, Duration)>>,
+    /// How many conversations each API server keeps open (`0`: the most,
+    /// `routes::MAX_OPEN`; `routes::MAX_OPEN_ENV` lowers it).
+    max_open: std::sync::atomic::AtomicUsize,
 }
 
 /// What a request's history finds among a client's conversations.
@@ -321,8 +324,27 @@ impl Store {
             idle_rules: std::sync::RwLock::new(super::sweep::idle_rules_from(
                 std::env::var(super::sweep::IDLE_ENV).ok().as_deref(),
             )),
+            max_open: std::sync::atomic::AtomicUsize::new(super::routes::max_open_from(
+                std::env::var(super::routes::MAX_OPEN_ENV).ok().as_deref(),
+            )),
             ..Self::default()
         }
+    }
+
+    /// How many conversations each API server keeps open at most.
+    pub fn max_open(&self) -> usize {
+        match self.max_open.load(std::sync::atomic::Ordering::Relaxed) {
+            0 => super::routes::MAX_OPEN,
+            n => n,
+        }
+    }
+
+    /// Lowers it, as `routes::MAX_OPEN_ENV` does (1 to `routes::MAX_OPEN`).
+    pub fn set_max_open(&self, n: usize) {
+        self.max_open.store(
+            n.clamp(1, super::routes::MAX_OPEN),
+            std::sync::atomic::Ordering::Relaxed,
+        );
     }
 
     /// The client folders' own times for idle conversations.
