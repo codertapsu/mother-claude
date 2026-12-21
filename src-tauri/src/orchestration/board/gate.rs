@@ -1,0 +1,447 @@
+//! A task's gate: the command Mother Claude runs between a task's end and its review.
+
+use super::*;
+
+/// Mother Claude's run of its team's gate on a worker's finished task
+/// (docs/TEAMS.md "The gate"): queued at `task_done`, run in the role's
+/// worktree, and its end decides — a pass goes on to the review (or done),
+/// a failure back to the role with the output.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GateRun {
+    /// 1 for the task's first run, one more for each after it.
+    pub run: u32,
+    pub state: GateState,
+    /// The command, as the team was started with it.
+    pub cmd: String,
+    pub queued_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<i64>,
+    /// The commit the role's worktree was at when it started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+    /// The end of what it printed, at most [`EVIDENCE_TAIL_MAX`]
+    /// characters (the whole output is in its log).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tail: String,
+    /// Why it did not run or finish (cancelled by whom, what kept it
+    /// from starting).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// A pass ends the task (done): its team does not review it, and the
+    /// gate is all that stood between its `task_done` and done.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub then_done: bool,
+    /// The task's runs before this one that failed in a row (a run that
+    /// was cancelled or could not run neither ends nor adds to them).
+    /// Without review stages, the [`ReviewRule::rounds`]th failure in a row
+    /// stays in review for the lead.
+    #[serde(skip_serializing_if = "is_zero_u8")]
+    pub failed_before: u8,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Where a gate's run is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum GateState {
+    /// It waits for its turn (one at a time on a computer).
+    #[default]
+    Queued,
+    Running,
+    Passed,
+    Failed,
+    /// It ran past the team's minutes: a failure.
+    TimedOut,
+    /// Somebody stopped it, or its task went on without it.
+    Cancelled,
+    /// It could not run (the worktree is gone, the command was not the one
+    /// confirmed, the shell would not start). A state a newer version
+    /// writes reads as this.
+    #[serde(other)]
+    Error,
+}
+
+impl GateState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::TimedOut => "timedOut",
+            Self::Cancelled => "cancelled",
+            Self::Error => "error",
+        }
+    }
+
+    /// It has yet to run, or runs.
+    pub fn pending(self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+
+    /// It ran and the work did not pass it.
+    pub fn failed(self) -> bool {
+        matches!(self, Self::Failed | Self::TimedOut)
+    }
+}
+
+impl GateRun {
+    /// The run that follows `prev` (`None`: the task's first), queued now.
+    pub(super) fn after(prev: Option<&GateRun>, cmd: String, then_done: bool, now: i64) -> Self {
+        let (run, failed_before) = match prev {
+            None => (1, 0),
+            Some(p) => (
+                p.run.saturating_add(1),
+                match p.state {
+                    GateState::Passed => 0,
+                    s if s.failed() => p.failed_before.saturating_add(1),
+                    _ => p.failed_before,
+                },
+            ),
+        };
+        Self {
+            run,
+            cmd,
+            queued_at: now,
+            then_done,
+            failed_before,
+            ..Default::default()
+        }
+    }
+
+    /// How it ended, as a notice and a packet say it ("passed", "failed
+    /// with exit code 1", "ran past its 30 minutes").
+    pub fn line(&self) -> String {
+        let note = self
+            .note
+            .as_deref()
+            .map(|n| format!(": {n}"))
+            .unwrap_or_default();
+        match self.state {
+            GateState::Queued => "waits for its turn".into(),
+            GateState::Running => "runs".into(),
+            GateState::Passed => "passed".into(),
+            GateState::Failed => match self.exit {
+                Some(code) => format!("failed with exit code {code}"),
+                None => "failed: a signal ended it".into(),
+            },
+            GateState::TimedOut => format!("did not finish{}", spaced(&self.note)),
+            GateState::Cancelled => format!("was cancelled{}", spaced(&self.note)),
+            GateState::Error => format!("could not run{note}"),
+        }
+    }
+}
+
+/// What a reviewer, the lead or the user is told while task `task`'s gate
+/// runs (or waits to): its review opens once the gate passes.
+pub(super) fn gate_runs(task: &Task, user: bool) -> String {
+    let g = task.gate.as_ref();
+    let what = match g.map(|g| g.state) {
+        Some(GateState::Running) => "runs",
+        _ => "waits for its turn",
+    };
+    format!(
+        "Task {}'s gate {what}: Mother Claude runs `{}` in its role's worktree, and its review \
+         opens once the gate passes. {}",
+        task.id,
+        g.map(|g| g.cmd.as_str()).unwrap_or_default(),
+        match user {
+            true =>
+                "You can cancel the gate, accept the task outright (status done), send it \
+                     back (status todo) or cancel the task.",
+            false => "You can send it back (status todo) or cancel it meanwhile.",
+        }
+    )
+}
+
+/// How a gate's run ended, as its job saw it ([`Board::gate_ended`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GateEnd {
+    pub state: GateState,
+    pub exit: Option<i32>,
+    /// The end of what it printed.
+    pub tail: String,
+    pub note: Option<String>,
+}
+
+/// The gate Mother Claude runs, and on whose tasks ([`ReviewRule::gate`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GateRule {
+    pub cmd: String,
+    /// The roles whose finished tasks it runs on: the workers in a
+    /// worktree of their own on this computer.
+    pub roles: Vec<String>,
+}
+
+impl Board {
+    /// The gates that wait for their turn, the longest waiting first: each
+    /// task's id and its run.
+    pub fn gates_queued(&self) -> Vec<(u64, u32, i64)> {
+        let mut out: Vec<(u64, u32, i64)> = self
+            .tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Review)
+            .filter_map(|t| {
+                let g = t.gate.as_ref()?;
+                (g.state == GateState::Queued).then_some((t.id, g.run, g.queued_at))
+            })
+            .collect();
+        out.sort_by_key(|(id, _, at)| (*at, *id));
+        out
+    }
+
+    /// The gates the board says run: each task's id and its run (after a
+    /// restart, runs nobody runs any more).
+    pub fn gates_running(&self) -> Vec<(u64, u32)> {
+        self.tasks
+            .iter()
+            .filter(|t| t.status == TaskStatus::Review)
+            .filter_map(|t| {
+                let g = t.gate.as_ref()?;
+                (g.state == GateState::Running).then_some((t.id, g.run))
+            })
+            .collect()
+    }
+
+    /// Run `run` of task `id`'s gate starts, its role's worktree at
+    /// `commit`. `None`: that run waits for nothing any more.
+    pub fn gate_started(
+        &mut self,
+        id: u64,
+        run: u32,
+        commit: Option<String>,
+        now: i64,
+    ) -> Option<Change> {
+        let task = self
+            .get_mut(id)
+            .ok()
+            .filter(|t| t.status == TaskStatus::Review)?;
+        let g = task
+            .gate
+            .as_mut()
+            .filter(|g| g.run == run && g.state == GateState::Queued)?;
+        g.state = GateState::Running;
+        g.started_at = Some(now);
+        g.commit = commit.filter(|c| is_oid(c));
+        task.log(now, SYSTEM, "gate", Some(format!("run {run} started")));
+        Some(Change {
+            task: task.clone(),
+            kinds: Vec::new(),
+            actor: Actor::System,
+            before: TaskStatus::Review,
+            held_by: None,
+        })
+    }
+
+    /// Run `run` of task `id`'s gate was cut before it ended (Mother Claude
+    /// stopped, or its team was stopped): it waits for its turn again.
+    pub fn gate_cut(&mut self, id: u64, run: u32, why: &str, now: i64) -> Option<Change> {
+        let task = self.get_mut(id).ok()?;
+        let g = task
+            .gate
+            .as_mut()
+            .filter(|g| g.run == run && g.state == GateState::Running)?;
+        g.state = GateState::Queued;
+        g.started_at = None;
+        g.commit = None;
+        task.log(
+            now,
+            SYSTEM,
+            "gate",
+            Some(format!("run {run} was cut ({why}): it runs again")),
+        );
+        Some(Change {
+            task: task.clone(),
+            kinds: Vec::new(),
+            actor: Actor::System,
+            before: task.status,
+            held_by: None,
+        })
+    }
+
+    /// How run `run` of task `id`'s gate ended ([`GateEnd`]). Passed: its
+    /// result gets the run as verified evidence, and the task goes on to
+    /// its review — whose task opens now — or is done
+    /// ([`GateRun::then_done`]). Failed or out of time: back to its role
+    /// with the output, as a reviewer's send-back ([`send_back`]: the
+    /// review's rounds count it). Cancelled, or it could not run: its
+    /// review goes on without it. Only the run's record changes when the
+    /// task left review meanwhile; `None` when that run is not the task's
+    /// pending one.
+    pub fn gate_ended(
+        &mut self,
+        id: u64,
+        run: u32,
+        end: GateEnd,
+        rule: &ReviewRule,
+        now: i64,
+    ) -> Option<Change> {
+        let facts = self.wait_facts();
+        let task = self.get_mut(id).ok()?;
+        let g = task
+            .gate
+            .as_mut()
+            .filter(|g| g.run == run && g.state.pending())?;
+        g.state = match end.state {
+            GateState::Queued | GateState::Running => GateState::Error,
+            s => s,
+        };
+        g.ended_at = Some(now);
+        g.exit = end.exit;
+        g.tail = tail_of(&end.tail, EVIDENCE_TAIL_MAX);
+        g.note = end
+            .note
+            .map(|n| clean(&n, NOTE_MAX))
+            .filter(|n| !n.is_empty());
+        let g = g.clone();
+        let before = task.status;
+        let held_by = task.claimed_by.clone();
+        task.log(now, SYSTEM, "gate", Some(format!("run {run} {}", g.line())));
+        let mut kinds = Vec::new();
+        if task.status == TaskStatus::Review {
+            match g.state {
+                GateState::Passed => {
+                    let r = task.result.get_or_insert_with(TaskReport::default);
+                    r.gate_passed = Some(true);
+                    r.evidence.push(Evidence {
+                        cmd: clean(&g.cmd, CMD_MAX),
+                        exit: g.exit,
+                        tail: g.tail.clone(),
+                        verified: true,
+                        extra: BTreeMap::new(),
+                    });
+                    if r.evidence.len() > MAX_EVIDENCE {
+                        let excess = r.evidence.len() - MAX_EVIDENCE;
+                        r.evidence.drain(..excess);
+                    }
+                    kinds.push(ChangeKind::GatePassed);
+                    if g.then_done {
+                        task.status = TaskStatus::Done;
+                        task.ended_at = Some(now);
+                        task.blocked = None;
+                        task.log(now, SYSTEM, "status", Some("review → done".into()));
+                        kinds.push(ChangeKind::Done);
+                    } else {
+                        kinds.push(ChangeKind::Review);
+                    }
+                }
+                s if s.failed() => {
+                    if let Some(r) = task.result.as_mut() {
+                        r.gate_passed = Some(false);
+                    }
+                    kinds.push(ChangeKind::GateFailed);
+                    let in_row = g.failed_before.saturating_add(1);
+                    match task.review.as_ref().map(|s| s.round) {
+                        // With stages, a failure is a round of its review.
+                        Some(round) => {
+                            let ruling = rule.ruling_after(round);
+                            send_back(task, rule, ruling, SYSTEM, now, &mut kinds);
+                        }
+                        // Without them, its role gets as many runs as a
+                        // review's rounds; then the lead decides.
+                        None if in_row >= rule.rounds() => {
+                            let row = match in_row {
+                                1 => String::new(),
+                                n => format!(" {} in a row", times(n)),
+                            };
+                            task.log(
+                                now,
+                                SYSTEM,
+                                "gate",
+                                Some(format!("failed{row}: it stays in review for the lead")),
+                            );
+                            kinds.push(ChangeKind::Review);
+                        }
+                        None => send_back(task, rule, false, SYSTEM, now, &mut kinds),
+                    }
+                }
+                _ => {
+                    kinds.push(ChangeKind::GateSkipped);
+                    kinds.push(ChangeKind::Review);
+                }
+            }
+            let want = facts.wanted(task);
+            set_wait(task, want, now);
+        }
+        Some(Change {
+            task: task.clone(),
+            kinds,
+            actor: Actor::System,
+            before,
+            held_by,
+        })
+    }
+
+    /// Somebody asks for task `id`'s gate to run again (`cmd`, as its team
+    /// runs it): a task in review whose gate does not run now. A pass leads
+    /// where the last run's would have.
+    pub fn gate_again(
+        &mut self,
+        id: u64,
+        cmd: &str,
+        actor: &Actor,
+        now: i64,
+    ) -> Result<Change, BoardError> {
+        let task = self.get_mut(id)?;
+        if task.status != TaskStatus::Review {
+            return Err(BoardError::Conflict(format!(
+                "Task {id} is {}: its gate runs again only while it is in review.",
+                task.status.as_str()
+            )));
+        }
+        if task.gate_pending() {
+            return Err(BoardError::Conflict(gate_runs(task, true)));
+        }
+        let then_done = task.gate.as_ref().is_some_and(|g| g.then_done);
+        let g = GateRun::after(task.gate.as_ref(), cmd.to_string(), then_done, now);
+        let run = g.run;
+        task.gate = Some(g);
+        let by = actor.label();
+        task.log(
+            now,
+            &by,
+            "gate",
+            Some(format!("run {run} waits for its turn")),
+        );
+        Ok(Change {
+            task: task.clone(),
+            kinds: vec![ChangeKind::GateQueued],
+            actor: actor.clone(),
+            before: TaskStatus::Review,
+            held_by: None,
+        })
+    }
+
+    /// A gate that waits for a task no longer in review (sent back,
+    /// accepted, cancelled meanwhile) is cancelled: nothing waits for it.
+    pub(super) fn settle_gates(&mut self, now: i64) -> Vec<Change> {
+        let mut out = Vec::new();
+        for task in &mut self.tasks {
+            if task.status == TaskStatus::Review {
+                continue;
+            }
+            let Some(g) = task.gate.as_mut().filter(|g| g.state.pending()) else {
+                continue;
+            };
+            g.state = GateState::Cancelled;
+            g.ended_at = Some(now);
+            g.note = Some(format!("as its task is {} now", task.status.as_str()));
+            let line = format!("run {} {}", g.run, g.line());
+            task.log(now, SYSTEM, "gate", Some(line));
+            out.push(Change {
+                task: task.clone(),
+                kinds: Vec::new(),
+                actor: Actor::System,
+                before: task.status,
+                held_by: None,
+            });
+        }
+        out
+    }
+}
