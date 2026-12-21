@@ -515,6 +515,10 @@ struct GoalCostView {
     title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     status: Option<GoalStatus>,
+    /// How often it needed the user, while the board has it
+    /// ([`super::retro::needed_you`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    needed_you: Option<u64>,
 }
 
 /// `GET /api/teams/{id}/costs` → `{goals, total, pending, estimateNote}`:
@@ -525,7 +529,8 @@ pub async fn costs(
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
     let team = team_of(&state, &id)?;
-    let (goal_of, goals): (HashMap<u64, u64>, HashMap<u64, (String, GoalStatus)>) =
+    type Known = HashMap<u64, (String, GoalStatus, u64)>;
+    let (goal_of, goals): (HashMap<u64, u64>, Known) =
         state.teams.boards.read(&team.project, |b| {
             (
                 b.tasks
@@ -534,7 +539,10 @@ pub async fn costs(
                     .collect(),
                 b.goals
                     .iter()
-                    .map(|g| (g.id, (g.title.clone(), g.status)))
+                    .map(|g| {
+                        let asked = super::retro::needed_you(b, g.id).total;
+                        (g.id, (g.title.clone(), g.status, asked))
+                    })
                     .collect(),
             )
         });
@@ -547,8 +555,9 @@ pub async fn costs(
         .map(|cost| {
             let known = cost.goal.and_then(|g| goals.get(&g));
             GoalCostView {
-                title: known.map(|(t, _)| t.clone()),
-                status: known.map(|(_, s)| *s),
+                title: known.map(|(t, _, _)| t.clone()),
+                status: known.map(|(_, s, _)| *s),
+                needed_you: known.map(|(_, _, n)| *n),
                 cost,
             }
         })

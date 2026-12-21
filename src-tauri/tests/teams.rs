@@ -11415,6 +11415,31 @@ async fn a_teams_activity_and_what_its_goals_cost() {
             .starts_with("Estimates"),
         "{costs}"
     );
+    assert!(g1["neededYou"].is_u64(), "{costs}");
+    assert!(rest.get("neededYou").is_none(), "{costs}");
+
+    // ── how a goal went ──
+    let url = format!("/teams/{team_id}/goals/1/retrospective");
+    let (s, retro) = f.call("GET", &url, &phone, None).await;
+    assert_eq!(s, StatusCode::OK, "{retro}");
+    assert_eq!(retro["goal"], 1, "{retro}");
+    assert_eq!(retro["title"], "Find the three slowest pages.", "{retro}");
+    assert_eq!(retro["cost"]["costUsd"], 3.0, "{retro}");
+    assert_eq!(retro["cost"]["tasks"], 3, "{retro}");
+    assert!(retro["tasks"]["total"].as_u64().unwrap() >= 1, "{retro}");
+    assert_eq!(retro["neededYou"]["total"], g1["neededYou"], "{retro}");
+    let (s, e) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/goals/9/retrospective"),
+            &phone,
+            None,
+        )
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::NOT_FOUND, json!("goal_not_found"))
+    );
 }
 
 /// The lead's questions on a goal: asked with `team_goal` in a call of

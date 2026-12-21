@@ -165,6 +165,10 @@ pub fn router() -> axum::Router<AppState> {
             get(get_goal_gate).delete(cancel_goal_gate),
         )
         .route("/teams/{id}/goals/{goal}/diff", get(goal_diff))
+        .route(
+            "/teams/{id}/goals/{goal}/retrospective",
+            get(super::retro::retrospective),
+        )
         .route("/teams/{id}/decisions", get(list_decisions))
         .route(
             "/teams/{id}/routines",

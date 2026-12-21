@@ -1,7 +1,7 @@
 //! Reports on task outcomes (docs/ROUTING.md, plan §7.2): cost and tokens
 //! per completed task by class × model × effort, the escalation rate, the
-//! gate pass rate and the cache-hit ratio — as JSON (`GET
-//! /api/routing/report`) and CSV.
+//! gate pass rate, the first-pass rate of reviewed work and the cache-hit
+//! ratio — as JSON (`GET /api/routing/report`) and CSV.
 //!
 //! Every task end is one attempt in the group of the model and effort it
 //! ran on, so a failed Sonnet attempt counts against Sonnet. The per-class
@@ -62,6 +62,14 @@ pub struct Row {
     pub gates_passed: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_pass_rate: Option<f64>,
+    /// Completed ends a review read in stages (`review_round`), those
+    /// accepted at their first review, and the send-backs before the rest
+    /// were accepted.
+    pub reviewed: u64,
+    pub first_pass: u64,
+    pub sent_back: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_pass_rate: Option<f64>,
     /// Escalated ends among all.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub escalation_rate: Option<f64>,
@@ -96,6 +104,11 @@ impl Row {
             TaskResult::Done => {
                 self.completed += 1;
                 self.completed_ms += (o.ended_at - o.started_at).max(0);
+                if let Some(round) = o.review_round.filter(|r| *r > 0) {
+                    self.reviewed += 1;
+                    self.first_pass += u64::from(round == 1);
+                    self.sent_back += u64::from(round - 1);
+                }
             }
             TaskResult::Failed => self.failed += 1,
             TaskResult::Escalated => self.escalated += 1,
@@ -135,6 +148,7 @@ impl Row {
         self.cache_hit_ratio =
             (inputs > 0).then(|| round(self.cache_read as f64 / inputs as f64, 4));
         self.gate_pass_rate = per(self.gates_passed as f64, self.gates).map(|r| round(r, 4));
+        self.first_pass_rate = per(self.first_pass as f64, self.reviewed).map(|r| round(r, 4));
         self.escalation_rate = per(self.escalated as f64, self.tasks).map(|r| round(r, 4));
         self.window_pct = self.window_pct.map(|w| round(w, 1));
         self.window_pct_per_completed = self
@@ -315,7 +329,8 @@ pub fn rows_csv(rows: &[Row], classes: &[Row], totals: &Row) -> String {
         "class,model,effort,tasks,completed,failed,escalated,cancelled,est_cost_usd,\
          est_cost_per_completed_usd,tokens,tokens_per_completed,input,output,cache_read,\
          cache_write,cache_hit_ratio,gate_pass_rate,escalation_rate,est_window_pct,\
-         est_window_pct_per_completed,minutes_per_completed,per_token_ends\r\n",
+         est_window_pct_per_completed,minutes_per_completed,per_token_ends,reviewed,\
+         first_pass,sent_back,first_pass_rate\r\n",
     );
     for r in rows.iter().chain(classes).chain(std::iter::once(totals)) {
         let fields = [
@@ -344,6 +359,10 @@ pub fn rows_csv(rows: &[Row], classes: &[Row], totals: &Row) -> String {
             num(r.window_pct_per_completed),
             num(r.minutes_per_completed),
             r.per_token.to_string(),
+            r.reviewed.to_string(),
+            r.first_pass.to_string(),
+            r.sent_back.to_string(),
+            num(r.first_pass_rate),
         ];
         out.push_str(&fields.join(","));
         out.push_str("\r\n");
@@ -600,6 +619,47 @@ mod tests {
         let (none, totals, _) = super::goals(&records, "ffffff", goal_of);
         assert!(none.is_empty());
         assert_eq!(totals.tasks, 0);
+    }
+
+    /// Work a review read in stages: accepted at its first review, or
+    /// after send-backs; work no stage read, or that never completed, is
+    /// not counted.
+    #[test]
+    fn reviewed_work_counts_its_first_passes_and_send_backs() {
+        let with_round = |task: &str, result: TaskResult, round: Option<u8>| {
+            let mut r = rec(
+                task,
+                Some(TaskClass::Fix),
+                "sonnet",
+                "high",
+                result,
+                None,
+                None,
+                5,
+            );
+            r.outcome.review_round = round;
+            r
+        };
+        let records = vec![
+            with_round("b#1", TaskResult::Done, Some(1)),
+            with_round("b#2", TaskResult::Done, Some(3)),
+            with_round("b#3", TaskResult::Done, None),
+            with_round("b#4", TaskResult::Failed, Some(2)),
+        ];
+        let (rows, _, totals, _) = build(&records, 0, None);
+        assert_eq!(
+            (totals.reviewed, totals.first_pass, totals.sent_back),
+            (2, 1, 2)
+        );
+        assert_eq!(totals.first_pass_rate, Some(0.5));
+        assert_eq!(rows[0].first_pass_rate, Some(0.5));
+        let csv = rows_csv(&rows, &[], &totals);
+        let header = csv.lines().next().unwrap();
+        assert!(header.ends_with("reviewed,first_pass,sent_back,first_pass_rate"));
+        assert!(csv.lines().nth(1).unwrap().ends_with(",2,1,2,0.5"), "{csv}");
+        // Nothing reviewed: no rate.
+        let (_, _, none, _) = build(&records[2..3], 0, None);
+        assert_eq!((none.reviewed, none.first_pass_rate), (0, None));
     }
 
     #[test]
