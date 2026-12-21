@@ -291,7 +291,9 @@ place, `…/deliverable`) — UTF-8 text or a PNG, JPEG, GIF or WebP told by
 its first bytes, never a web page, a secret's name (`upload::secret_file`)
 or a file in a config directory or our data folder.
 **Review stages** (`Template.review`) are the
-board's, never a prompt's: at a role's or a kind's stage Mother Claude
+board's, never a prompt's (one with `paths` takes only a task whose change
+touches them, or one Mother Claude could not read: `ReviewRule::stages_with`;
+a goal's final review is in every stage): at a role's or a kind's stage Mother Claude
 opens a review task (class `review`, `Task.review_of`) that is never
 handed to or claimed by the role that did the work (`board::may_take`; a
 stage that would be is the lead's); the verdict is `task_review` (the user's `POST

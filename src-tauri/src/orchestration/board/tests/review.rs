@@ -1014,3 +1014,49 @@ fn a_task_without_review_stages_is_written_as_before() {
         (VerdictKind::Changes, Spec::Missing, Severity::Important)
     );
 }
+
+#[test]
+fn a_stage_for_some_files_takes_a_task_when_they_changed_or_nobody_can_tell() {
+    let mut rule = staged(&[("check", "checker"), ("security", "docs")]);
+    rule.stages[1].paths = vec!["server/auth/**".into()];
+    let changed = |names: &[&str], files: u32| Changed {
+        files,
+        names: names.iter().map(|n| n.to_string()).collect(),
+        ..Default::default()
+    };
+    let finish = |changed: Option<Changed>| {
+        let mut b = Board::new("/p");
+        b.create(draft("Login", "impl-a"), &lead(), &crew(), 1)
+            .unwrap();
+        let a = worker("s-impl-a", "impl-a");
+        b.claim(1, &a, &crew(), 2).unwrap();
+        let r = TaskReport {
+            changed,
+            ..report(&[])
+        };
+        b.finish_with(1, r, Outcome::Done, &rule, &a, 3).unwrap();
+        b.get(1).unwrap().clone()
+    };
+    let ids = |t: &Task| -> Vec<String> {
+        rule.stages_for(t)
+            .into_iter()
+            .map(|s| s.id.clone())
+            .collect()
+    };
+    // A typo: the security stage does not take it.
+    let t = finish(Some(changed(&["README.md"], 1)));
+    assert_eq!(ids(&t), ["check"]);
+    assert_eq!(t.stage().unwrap().stage, "check");
+    // The code it is for: it does, after the first.
+    let t = finish(Some(changed(&["server/auth/token.rs", "README.md"], 2)));
+    assert_eq!(ids(&t), ["check", "security"]);
+    // No repository, or more files than names: it takes it all the same.
+    assert_eq!(ids(&finish(None)), ["check", "security"]);
+    assert_eq!(
+        ids(&finish(Some(changed(&["README.md"], 80)))),
+        ["check", "security"]
+    );
+    // A goal's final review is in every stage, whatever files it names.
+    assert!(rule.final_stages().iter().all(|s| s.paths.is_empty()));
+    assert_eq!(rule.final_stages().len(), 2);
+}

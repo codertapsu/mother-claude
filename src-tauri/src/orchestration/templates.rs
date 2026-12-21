@@ -85,8 +85,8 @@ pub const CHECK_ID_MAX: usize = 32;
 pub const CHECK_TITLE_MAX: usize = 80;
 /// The longest command of the gate or of a check, in bytes.
 pub const COMMAND_MAX: usize = 2000;
-/// The path globs a check may name (`paths`).
-pub const MAX_CHECK_PATHS: usize = 20;
+/// The path globs a check or a review stage may name (`paths`).
+pub const MAX_FILE_GLOBS: usize = 20;
 /// The id the template's gate (`integration.gate`) has among the checks
 /// Mother Claude runs ([`Template::checks`]): never a check's own.
 pub const GATE_CHECK: &str = "gate";
@@ -512,6 +512,12 @@ pub struct Stage {
     /// task without a class too.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<String>,
+    /// It takes a task only when the task changed a file one of these
+    /// globs matches (from the role's folder, as a check's `paths`), or
+    /// when Mother Claude could not read what it changed. Empty: whatever
+    /// it changed. A goal's final review is in every stage.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1323,6 +1329,25 @@ mod tests {
     }
 
     #[test]
+    fn a_stage_names_its_files_as_a_check_does() {
+        let mut t = builtins().remove(0);
+        let at = t.stages().len();
+        assert!(at > 0, "the first built-in reviews in stages");
+        let review = t.review.as_mut().unwrap();
+        review.stages[0].paths = vec!["server/auth/**".into()];
+        assert!(validate(&t).ok(), "{:?}", validate(&t).errors);
+        let back = serde_json::to_value(&t).unwrap();
+        assert_eq!(back["review"]["stages"][0]["paths"][0], "server/auth/**");
+        let paths = |t: &Template| -> Vec<String> {
+            validate(t).errors.iter().map(|i| i.path.clone()).collect()
+        };
+        t.review.as_mut().unwrap().stages[0].paths = vec!["../x".into()];
+        assert_eq!(paths(&t), ["review.stages[0].paths[0]"]);
+        t.review.as_mut().unwrap().stages[0].paths = vec!["src/**".into(); MAX_FILE_GLOBS + 1];
+        assert_eq!(paths(&t), ["review.stages[0].paths"]);
+    }
+
+    #[test]
     fn review_stages_warn_about_a_writer_in_a_shared_checkout() {
         let shared = "Its tasks are reviewed on their diff: in a checkout it shares, that diff \
                       may hold other roles' commits too. Give it a worktree of its own.";
@@ -1914,7 +1939,7 @@ mod tests {
                 "paths[0]",
             ),
             (
-                json!({"id": "x", "cmd": "x", "paths": vec!["src/**"; MAX_CHECK_PATHS + 1]}),
+                json!({"id": "x", "cmd": "x", "paths": vec!["src/**"; MAX_FILE_GLOBS + 1]}),
                 "paths",
             ),
         ] {

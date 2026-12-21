@@ -628,8 +628,8 @@ pub(super) fn validate_checks(t: &Template, r: &mut Report) {
             }
             _ => {}
         }
-        if c.paths.len() > MAX_CHECK_PATHS {
-            r.error(at("paths"), format!("At most {MAX_CHECK_PATHS} globs."));
+        if c.paths.len() > MAX_FILE_GLOBS {
+            r.error(at("paths"), format!("At most {MAX_FILE_GLOBS} globs."));
         }
         for (j, p) in c.paths.iter().enumerate() {
             if !is_inside_relative(p) {
@@ -738,6 +738,17 @@ pub(super) fn validate_stages(t: &Template, r: &mut Report) {
                 at("focus"),
                 format!("At most {STAGE_FOCUS_MAX} characters."),
             );
+        }
+        if s.paths.len() > MAX_FILE_GLOBS {
+            r.error(at("paths"), format!("At most {MAX_FILE_GLOBS} globs."));
+        }
+        for (j, p) in s.paths.iter().enumerate() {
+            if !is_inside_relative(p) {
+                r.error(
+                    format!("review.stages[{i}].paths[{j}]"),
+                    "A path glob is relative to its folder (no leading /, ~ or ..).",
+                );
+            }
         }
         for (j, c) in s.classes.iter().enumerate() {
             let at = format!("review.stages[{i}].classes[{j}]");

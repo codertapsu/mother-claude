@@ -396,14 +396,30 @@ impl ReviewRule {
     }
 
     /// The stages that take `task`, in order: none for a review task, or
-    /// the lead's own.
+    /// the lead's own; a stage that names `paths` only when Mother
+    /// Claude's read of its work ([`TaskReport::changed`]) touches one of
+    /// them, or cannot tell, or there is none.
     pub fn stages_for(&self, task: &Task) -> Vec<&super::super::templates::Stage> {
+        let changed = task.result.as_ref().and_then(|r| r.changed.as_ref());
+        self.stages_with(task, changed)
+    }
+
+    /// [`Self::stages_for`], with `changed` as what its work changed.
+    pub fn stages_with(
+        &self,
+        task: &Task,
+        changed: Option<&Changed>,
+    ) -> Vec<&super::super::templates::Stage> {
         if task.is_review() || task.role.is_some() && task.role == self.lead {
             return Vec::new();
         }
+        let touched = |paths: &[String]| {
+            paths.is_empty()
+                || changed.is_none_or(|ch| ch.touches(paths, cfg!(windows)) != Some(false))
+        };
         self.stages
             .iter()
-            .filter(|s| s.covers(task.class.as_deref()))
+            .filter(|s| s.covers(task.class.as_deref()) && touched(&s.paths))
             .collect()
     }
 
@@ -426,6 +442,7 @@ impl ReviewRule {
             .filter(|s| !(self.finish_by_user && s.by.trim() == BY_USER))
             .map(|s| Stage {
                 classes: Vec::new(),
+                paths: Vec::new(),
                 ..s.clone()
             })
             .collect();

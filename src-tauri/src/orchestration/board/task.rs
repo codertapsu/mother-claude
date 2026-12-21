@@ -2271,8 +2271,9 @@ impl Board {
         if evidence.len() > MAX_EVIDENCE {
             evidence.drain(..evidence.len() - MAX_EVIDENCE);
         }
-        // The stages that take it: none for the lead's own task.
-        let stages = rule.stages_for(task);
+        // The stages that take it, by what Mother Claude read it changed:
+        // none for the lead's own task.
+        let stages = rule.stages_with(task, report.changed.as_ref());
         let to = match outcome {
             Outcome::Failed => TaskStatus::Failed,
             // A worker's task goes through the stages, also when the lead

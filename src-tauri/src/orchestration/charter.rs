@@ -1213,7 +1213,8 @@ impl Charter<'_> {
                     [] => String::new(),
                     c => format!(" (class {})", c.join(", ")),
                 };
-                format!("\"{}\" by {who}{classes}", s.id)
+                let when = when_changed(&s.paths);
+                format!("\"{}\" by {who}{classes}{when}", s.id)
             })
             .collect();
         words.join(", then ")
@@ -1544,12 +1545,7 @@ fn checks_words(t: &super::templates::Template) -> Option<String> {
             Some(HOME_FOLDER) => " in the home folder".to_string(),
             Some(f) => format!(" in {}", t.folder(f).map_or(f, |s| s.title.as_str())),
         };
-        let when = match c.paths.as_slice() {
-            [] => String::new(),
-            [one] => format!(" when {one} changes"),
-            [a, b] => format!(" when {a} or {b} changes"),
-            [a, b, more @ ..] => format!(" when {a}, {b} or {} more change", more.len()),
-        };
+        let when = when_changed(&c.paths);
         match (classes.is_empty(), folder.is_empty()) {
             (true, true) => format!("`{cmd}`{when}"),
             _ => format!("`{cmd}` for{classes} tasks{folder}{when}"),
@@ -1561,6 +1557,18 @@ fn checks_words(t: &super::templates::Template) -> Option<String> {
             "the checks ({})",
             checks.iter().map(each).collect::<Vec<_>>().join("; ")
         )),
+    }
+}
+
+/// When a check runs or a stage takes a task by the files it changed
+/// (`paths`), as a charter says it: " when src/** changes"; nothing for
+/// none.
+fn when_changed(paths: &[String]) -> String {
+    match paths {
+        [] => String::new(),
+        [one] => format!(" when {one} changes"),
+        [a, b] => format!(" when {a} or {b} changes"),
+        [a, b, more @ ..] => format!(" when {a}, {b} or {} more change", more.len()),
     }
 }
 
@@ -2399,6 +2407,18 @@ mod tests {
             )),
             "{text}"
         );
+        // A stage by files says so too.
+        let mut staged = several_folders();
+        if let Some(r) = staged.template.review.as_mut() {
+            r.stages[0].paths = vec!["server/auth/**".into()];
+        }
+        if let Some(first) = staged.template.stages().first() {
+            let id = first.id.clone();
+            let lead = staged.template.role("lead").unwrap().clone();
+            let text = charter(&staged, &lead);
+            assert!(text.contains(&format!("\"{id}\" by ")), "{text}");
+            assert!(text.contains(" when server/auth/** changes"), "{text}");
+        }
         // The gate alone reads as it always did.
         assert_eq!(
             checks_words(&templates::builtins()[0]).as_deref(),
