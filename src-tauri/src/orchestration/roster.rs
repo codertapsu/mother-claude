@@ -1,15 +1,15 @@
 //! Changing a running team (docs/TEAMS.md "Changing a running team"): its
 //! roles added (`POST /api/teams/{id}/roles`), changed and removed (`PATCH`
 //! and `DELETE /api/teams/{id}/roles/{role}`), and its settings — who
-//! approves, the review stages, the gate, the finish step, the flow (`PATCH
-//! /api/teams/{id}/settings`).
+//! approves, the review stages, the gate and its checks, the finish step,
+//! the flow (`PATCH /api/teams/{id}/settings`).
 //!
 //! They rewrite what a team's sessions are told and may touch, so they are
 //! the desktop's or a paired device's (`ManageData`, never the local-script
 //! token), and need the dangerous right when the role they leave runs
 //! without permission prompts or on another computer than before, or when
-//! Mother Claude is to run a gate it did not run (`409 confirm_command`
-//! until that command is confirmed): the editor is then the team's starter,
+//! Mother Claude is to run a gate or checks it did not run (`409
+//! confirm_command` until those commands are confirmed): the editor is then the team's starter,
 //! whose rights its later launches run with. Each edit is the team's
 //! template changed, validated again and published. A role whose session
 //! runs takes the change at its next start (the guard holds a session here
@@ -42,11 +42,12 @@ const SETTINGS: [&str; 4] = ["approvals", "review", "flow", "idleStopMinutes"];
 
 /// What it changes of `integration`: not the team's branch, which a goal's
 /// base and its final review are read on.
-const INTEGRATION: [&str; 7] = [
+const INTEGRATION: [&str; 8] = [
     "review",
     "gate",
     "gateRunner",
     "gateMinutes",
+    "checks",
     "finish",
     "target",
     "mergeBy",
@@ -253,6 +254,7 @@ fn field_words(key: &str) -> &str {
         "integration.gate" => "the gate",
         "integration.gateRunner" => "who runs the gate",
         "integration.gateMinutes" => "how long the gate may run",
+        "integration.checks" => "the checks",
         "integration.finish" => "the finish step",
         "integration.target" => "the branch a goal's work goes to",
         "integration.mergeBy" => "who merges",
@@ -996,10 +998,11 @@ pub async fn remove_role(
 
 /// `PATCH /api/teams/{id}/settings {approvals?, review?, flow?,
 /// idleStopMinutes?, integration?: {review?, gate?, gateRunner?,
-/// gateMinutes?, finish?, target?, mergeBy?}, acceptCommand?}` → the team:
-/// each one given merged into its template (`null` takes one back:
-/// `review: null` leaves no review stages). A gate Mother Claude is to run
-/// anew needs its command confirmed (`acceptCommand`, as a start).
+/// gateMinutes?, checks?, finish?, target?, mergeBy?}, acceptCommand?}` →
+/// the team: each one given merged into its template (`null` takes one
+/// back: `review: null` leaves no review stages; `checks`, a list, is
+/// replaced whole). A gate or checks Mother Claude is to run anew need
+/// their commands confirmed (`acceptCommand`, as a start).
 pub async fn change_settings(
     ManageData(ctx): ManageData,
     State(state): State<AppState>,

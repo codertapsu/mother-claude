@@ -9296,10 +9296,10 @@ async fn a_running_teams_roles_are_added_changed_and_removed() {
 }
 
 /// A running team's settings change (docs/TEAMS.md "Changing a running
-/// team"): who approves, the review stages, the gate and the finish step,
-/// checked as a template is. A gate Mother Claude is to run anew — turned
-/// on, or another command — needs the dangerous right and that command
-/// confirmed, as a start does; the rest does not.
+/// team"): who approves, the review stages, the gate and its checks and the
+/// finish step, checked as a template is. A gate or checks Mother Claude is
+/// to run anew — turned on, or another command — need the dangerous right
+/// and those commands confirmed, as a start does; the rest does not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_running_teams_settings_change_and_a_new_gate_is_confirmed() {
     let f = boot().await;
@@ -9402,6 +9402,32 @@ async fn a_running_teams_settings_change_and_a_new_gate_is_confirmed() {
     let (s, v) = f.call("PATCH", &url, &f.desktop(), Some(confirmed)).await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_ne!(team().gate_sha256.as_deref(), Some(sha.as_str()));
+    // A check besides the gate too: every command, confirmed at once.
+    let checks =
+        json!({ "integration": { "checks": [{ "id": "build", "cmd": "npm run build" }] } });
+    let (s, e) = f
+        .call("PATCH", &url, &f.desktop(), Some(checks.clone()))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(
+        e["error"]["command"],
+        "npm test && npm run lint\nnpm run build"
+    );
+    assert_eq!(e["error"]["commands"][1]["cmd"], "npm run build");
+    assert_eq!(team().template.checks().len(), 1, "nothing changed");
+    let mut confirmed = checks.clone();
+    confirmed["acceptCommand"] = e["error"]["sha256"].clone();
+    let (s, v) = f.call("PATCH", &url, &f.desktop(), Some(confirmed)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(team().template.checks().len(), 2);
+    wait_for("the lead hears of the checks", || {
+        f.messages(&lead).iter().any(|m| {
+            m.starts_with(
+                "[Mother Claude · team] The user changed how this team works: the checks.",
+            )
+        })
+    })
+    .await;
     // Back to the lead: no command is kept.
     let (s, v) = f
         .call(
@@ -9437,11 +9463,13 @@ async fn a_running_teams_settings_change_and_a_new_gate_is_confirmed() {
         .filter(|e| e.action == "team.settings")
         .filter_map(|e| e.detail.clone())
         .collect();
-    assert_eq!(settings.len(), 6, "{settings:?}");
+    assert_eq!(settings.len(), 7, "{settings:?}");
     assert_eq!(settings[1]["fields"], json!(["integration.gateRunner"]));
     assert_eq!(settings[1]["dangerous"], true);
     assert_eq!(settings[1]["gateCommandSha256"], sha.as_str());
     assert_eq!(settings[2]["dangerous"], false);
+    assert_eq!(settings[4]["fields"], json!(["integration.checks"]));
+    assert_eq!(settings[4]["dangerous"], true);
 }
 
 /// An edit that needs the dangerous right — a role without permission

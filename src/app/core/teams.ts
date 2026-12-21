@@ -2406,6 +2406,7 @@ export const TEAM_INTEGRATION = [
   'gate',
   'gateRunner',
   'gateMinutes',
+  'checks',
   'finish',
   'target',
   'mergeBy',

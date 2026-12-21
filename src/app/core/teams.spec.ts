@@ -706,5 +706,17 @@ describe('teams helpers', () => {
       after: { scout: 'acc_work' },
     });
     expect(moved.change).toEqual([{ id: 'scout', account: 'acc_work' }]);
+    // The checks change with the settings, sent whole.
+    const checked: TeamTemplate = structuredClone(before);
+    checked.integration = {
+      ...before.integration,
+      checks: [{ id: 'build', cmd: 'npm run build', whole: true }],
+    };
+    expect(
+      teamEdits(before, checked, {
+        before: { frontend: 'acc_work' },
+        after: { frontend: 'acc_work' },
+      }).settings,
+    ).toEqual({ integration: { checks: [{ id: 'build', cmd: 'npm run build', whole: true }] } });
   });
 });
