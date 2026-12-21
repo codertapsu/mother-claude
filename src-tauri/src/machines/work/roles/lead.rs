@@ -890,6 +890,8 @@ fn note_status(state: &AppState, binding: &str, alive: bool, busy: bool, session
         s.session = Some(session.to_string());
         s.unreachable = false;
         s.gone = false;
+        // Heard of just now: its silence, if any, is the next look's.
+        s.silent_since = None;
         s.at = at;
     });
 }
@@ -1612,6 +1614,11 @@ pub async fn refresh(state: &AppState, team_id: &str, role: &str) {
                     .unwrap_or(false);
                 s.paused = v.get("paused").and_then(Value::as_bool).unwrap_or(false);
                 s.quiet = v.get("quiet").and_then(Value::as_bool);
+                s.silent_since = v
+                    .get("silentMs")
+                    .and_then(Value::as_i64)
+                    .filter(|ms| *ms >= 0)
+                    .map(|ms| at.saturating_sub(ms));
                 s.session = v
                     .get("session")
                     .and_then(Value::as_str)

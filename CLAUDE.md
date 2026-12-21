@@ -183,7 +183,13 @@ elsewhere only when its computer says so, `RemoteStatus::quiet`) holding
 a task that waits for nothing is asked for its result once a round
 (`Task.result_asked_at`); quiet as long again, the task waits for the
 lead's decision (`Board::no_result`, `need: decision`). A quiet lead is
-reminded of each of its own moves once.
+reminded of each of its own moves once. **A stalled team**
+(`needs::stall`, `NeedKind::Stalled`): a role quiet 20 minutes with
+moves of its own still waiting after their reminder, or silent 30 in a
+turn (`teams::silent_since`: its stream's last work, never while a card
+or a pause holds it; elsewhere as long as its computer says, `silentMs`,
+a span), told to the phone once (`launcher::note_stall`,
+`PushKind::RoleStalled`).
 **A paused team** (`orchestration::pause`, `Team.paused`) starts, hands out, idles
 out and writes to nothing (thread messages and notices wait, `409
 team_paused`); its owned sessions here are paused by hand at their safe

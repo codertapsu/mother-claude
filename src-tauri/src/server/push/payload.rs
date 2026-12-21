@@ -193,7 +193,8 @@ fn short_line(e: &PushEvent) -> String {
         | PushKind::GoalReview
         | PushKind::RoleRequest
         | PushKind::RoleFailed
-        | PushKind::GateError => {
+        | PushKind::GateError
+        | PushKind::RoleStalled => {
             let what = match e.kind {
                 PushKind::TaskDone => "Task done",
                 PushKind::TaskReview => "Task ready for review",
@@ -205,6 +206,7 @@ fn short_line(e: &PushEvent) -> String {
                 PushKind::RoleRequest => "The lead asks for a role",
                 PushKind::RoleFailed => "A role could not start",
                 PushKind::GateError => "The gate could not run",
+                PushKind::RoleStalled => "A team is stalled",
                 _ => "A role waits to start",
             };
             match safe_label(e.label.as_deref()) {
@@ -718,5 +720,18 @@ pub(crate) mod tests {
         let n = render(None, &e.session_id, std::slice::from_ref(&gate), false);
         assert_eq!(n.body, "The gate could not run · frontend");
         assert!(!n.renotify);
+        // A team stalled on a role: the role, what it stalls on only with
+        // details.
+        let mut stalled = e.clone();
+        stalled.kind = PushKind::RoleStalled;
+        stalled.label = Some("lead".into());
+        stalled.detail = Some("The Lead role has sat idle for 21 min".into());
+        let n = render(None, &e.session_id, std::slice::from_ref(&stalled), false);
+        assert_eq!(n.body, "A team is stalled · lead");
+        assert!(!n.renotify);
+        assert_eq!(
+            render(None, &e.session_id, &[stalled], true).body,
+            "A team is stalled · lead · The Lead role has sat idle for 21 min"
+        );
     }
 }

@@ -342,6 +342,11 @@ pub struct RemoteStatus {
     /// Its session sits quiet there ([`quiet`]); `None`: that computer does
     /// not say (an older Mother Claude).
     pub quiet: Option<bool>,
+    /// Since when its session there has given no sign of life in its turn
+    /// ([`silent_since`]), on this computer's clock: that computer says how
+    /// long (`silentMs`, a span: the two clocks may differ). `None`: between
+    /// turns, or that computer does not say.
+    pub silent_since: Option<i64>,
     pub session: Option<String>,
     /// Results made there.
     pub results: u32,
@@ -785,6 +790,9 @@ pub struct RoleRuntime {
     pub reminded: BTreeSet<String>,
     /// When the lead's last reminder went.
     pub reminded_at: Option<i64>,
+    /// The stall told to the phone ([`super::needs::stall`]), by its start
+    /// as first seen, while it lasts: told once.
+    pub stalled: Option<i64>,
     pub denials: u32,
     /// Board notices for a lead that was not running: delivered with its
     /// next start.
@@ -1353,6 +1361,14 @@ pub struct RoleView {
     /// told to stop: Mother Claude can't pause it).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<String>,
+    /// Since when its session has sat quiet with something of its own to
+    /// do: a task it holds, the lead's own moves (`launcher::nudge_quiet`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quiet_since: Option<i64>,
+    /// Since when its session, in a turn, has given no sign of life
+    /// ([`silent_since`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub silent_since: Option<i64>,
 }
 
 /// A paused team, for the Teams page.
@@ -1567,10 +1583,47 @@ pub async fn session_quiet(state: &AppState, id: &str) -> bool {
         .is_some_and(|s| s.live && s.status != S::Background)
 }
 
+/// Since when owned session `id` here has given no sign of life in its
+/// turn: its stream's last work, or the turn's start
+/// ([`crate::claude::control::ControlRegistry::turn_heard_at`]). `None`
+/// between turns, and while something in it waits for an answer or a pause
+/// holds it: those are told on their own.
+pub async fn silent_since(state: &AppState, id: &str) -> Option<i64> {
+    let heard = state.control.turn_heard_at(id)?;
+    let asks = state.pending.list(id).iter().any(|p| p.answerable);
+    if asks || crate::claude::usage_guard::paused_summary(state, id).is_some() {
+        return None;
+    }
+    Some(heard)
+}
+
+/// [`silent_since`] for a role's session: here, or as its computer last
+/// said. Never a foreign session's: Mother Claude does not read its turns.
+pub(crate) async fn role_silent_since(state: &AppState, slot: &RoleSlot) -> Option<i64> {
+    let id = slot.session_id.as_deref()?;
+    if let Some(r) = &slot.remote {
+        return state
+            .teams
+            .remote_status(&r.binding)
+            .filter(|s| s.alive && !s.unreachable && s.session.as_deref() == Some(id))
+            .filter(|s| s.busy && !s.paused)
+            .and_then(|s| s.silent_since);
+    }
+    if slot.foreign {
+        return None;
+    }
+    silent_since(state, id).await
+}
+
 /// A team's view (its roles' states, the board's counts).
 pub async fn view(state: &AppState, team: &Team) -> TeamView {
-    let (counts, tasks, goals) = state.teams.boards.read(&team.project, |b| {
-        (b.counts(), b.tasks.clone(), b.goals.clone())
+    let (counts, tasks, goals, moves) = state.teams.boards.read(&team.project, |b| {
+        (
+            b.counts(),
+            b.tasks.clone(),
+            b.goals.clone(),
+            super::moves::of(team, b),
+        )
     });
     let mut roles = Vec::new();
     for role in &team.template.roles {
@@ -1599,6 +1652,10 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
                 .map(|t| t.id)
                 .min()
         });
+        let silent = match alive && busy {
+            true => role_silent_since(state, &slot).await,
+            false => None,
+        };
         // Its own, and those for its kind that no role took yet.
         let me = role.role_ref();
         let queued = tasks
@@ -1722,13 +1779,30 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
                 .filter(|a| *a != team.account)
                 .map(str::to_string),
             paused,
+            quiet_since: rt.quiet_since.filter(|_| alive && !busy),
+            silent_since: silent,
         });
     }
     // What it waits for from the user (a stopped team: nothing).
     let needs = if team.stopped {
         Vec::new()
     } else {
-        let facts: Vec<super::needs::RoleFacts<'_>> = roles.iter().map(Into::into).collect();
+        // Each role's own moves, oldest first: what it stalls on.
+        let own: Vec<Vec<super::moves::Move>> = roles
+            .iter()
+            .map(|r| {
+                moves
+                    .iter()
+                    .filter(|m| m.is_for(&r.id, r.lead))
+                    .cloned()
+                    .collect()
+            })
+            .collect();
+        let facts: Vec<super::needs::RoleFacts<'_>> = roles
+            .iter()
+            .zip(&own)
+            .map(|(r, m)| super::needs::RoleFacts::from(r).with_moves(m))
+            .collect();
         super::needs::of(
             team,
             &goals,

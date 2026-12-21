@@ -473,6 +473,10 @@ pub struct OwnedLive {
     pub capabilities: Vec<String>,
     pub turn_active: bool,
     pub turn_started_at: Option<i64>,
+    /// When its stream last carried work: a message, an event, a request
+    /// from the CLI ([`ControlRegistry::turn_heard_at`]). Answers to our
+    /// own requests are no work.
+    pub last_output_at: Option<i64>,
     pub activity: Activity,
     /// Our messages written while a turn ran and not answered yet.
     pub queued: Vec<QueuedMessage>,
@@ -997,6 +1001,17 @@ impl ControlRegistry {
         self.get(id).map(|h| {
             let live = h.live();
             !live.turn_active && live.queued.is_empty()
+        })
+    }
+
+    /// An owned session in a turn: when its stream last carried work, or
+    /// the turn started if later. `None` between turns, or not ours.
+    pub fn turn_heard_at(&self, id: &str) -> Option<i64> {
+        self.get(id).and_then(|h| {
+            let live = h.live();
+            live.turn_active
+                .then(|| live.last_output_at.max(live.turn_started_at))
+                .flatten()
         })
     }
 
@@ -1707,6 +1722,12 @@ async fn dispatch(
     delta: &mut Option<PendingDelta>,
 ) {
     let kind = v.get("type").and_then(Value::as_str).unwrap_or_default();
+    if matches!(
+        kind,
+        "control_request" | "stream_event" | "system" | "assistant" | "user" | "result"
+    ) {
+        h.live().last_output_at = Some(crate::claude::registry::now_ms());
+    }
     match kind {
         "control_request" => {
             flush_delta(state, h, delta);

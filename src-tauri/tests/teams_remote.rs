@@ -36,7 +36,7 @@ use mother_claude_lib::machines::grants::{Grant, GrantPair};
 use mother_claude_lib::machines::work::roles;
 use mother_claude_lib::machines::{self, code::GitRunner, transport};
 use mother_claude_lib::orchestration::delegation::{Author, SendError};
-use mother_claude_lib::orchestration::{board, charter, delegation, launcher, work};
+use mother_claude_lib::orchestration::{board, charter, delegation, launcher, needs, teams, work};
 use mother_claude_lib::server::{self, auth::Auth, Ingress};
 use mother_claude_lib::state::{AppState, Inner, ServerConfig};
 use reqwest::StatusCode;
@@ -1716,6 +1716,54 @@ async fn team_messages_cross_the_computers_both_ways() {
     w.a.st
         .teams
         .set_remote_status(&binding, |s| s.quiet = Some(false));
+    // ── silent in its turn there for long: the team stalls on it, told
+    // once; a computer that does not say stalls nothing ──
+    assert_eq!(
+        there.silent_since, None,
+        "a session B only records is never in a turn"
+    );
+    let stalled = |v: &teams::TeamView| {
+        v.needs
+            .iter()
+            .filter(|n| n.kind == needs::NeedKind::Stalled)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let since = mother_claude_lib::claude::registry::now_ms() - needs::STALL_SILENT_MS - 60_000;
+    w.a.st.teams.set_remote_status(&binding, |s| {
+        s.busy = true;
+        s.silent_since = Some(since);
+    });
+    let v = teams::view(&w.a.st, &t).await;
+    let role = v.roles.iter().find(|r| r.id == "windows").unwrap();
+    assert_eq!(role.silent_since, Some(since));
+    let found = stalled(&v);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        (found[0].role.as_deref(), found[0].task, found[0].since),
+        (Some("windows"), Some(task), Some(since))
+    );
+    let now = mother_claude_lib::claude::registry::now_ms();
+    assert!(launcher::note_stall(&w.a.st, &t, &windows, now).await);
+    assert_eq!(w.a.st.teams.runtime(&team, "windows").stalled, Some(since));
+    // Its next look moves the start a little: still the same stall.
+    w.a.st
+        .teams
+        .set_remote_status(&binding, |s| s.silent_since = Some(since + 3));
+    assert!(
+        !launcher::note_stall(&w.a.st, &t, &windows, now).await,
+        "told once"
+    );
+    w.a.st
+        .teams
+        .set_remote_status(&binding, |s| s.silent_since = None);
+    assert!(stalled(&teams::view(&w.a.st, &t).await).is_empty());
+    assert!(
+        launcher::note_stall(&w.a.st, &t, &windows, now).await,
+        "it ended"
+    );
+    assert_eq!(w.a.st.teams.runtime(&team, "windows").stalled, None);
+    w.a.st.teams.set_remote_status(&binding, |s| s.busy = false);
     let sent = w.b.st.machines.recorded_role_messages().len();
     // Paused there: it waits with it.
     w.a.st

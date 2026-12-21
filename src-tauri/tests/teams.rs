@@ -5965,6 +5965,141 @@ async fn a_role_that_stops_without_a_result_is_asked_once_then_its_task_goes_to_
     assert_eq!(reminders().len(), 1, "each move once");
 }
 
+/// A team stalls on a role (docs/TEAMS.md "What needs you"): the lead,
+/// reminded of a move of its own, sits quiet long after it — a need, told
+/// to the phone once, gone once the lead works again. A role session's
+/// silence in its turn is what its view says, never while a card in it
+/// waits for an answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_team_stalls_on_a_lead_that_sits_idle_long_after_its_reminder() {
+    use mother_claude_lib::claude::owned;
+    use mother_claude_lib::orchestration::launcher::LEAD_REMIND_AFTER_MS;
+    use mother_claude_lib::orchestration::needs::STALL_QUIET_MS;
+    let f = boot().await;
+    let (team_id, lead) = delivery_team(&f).await;
+    let view = || async {
+        let (s, v) = f
+            .call("GET", &format!("/teams/{team_id}"), &f.desktop(), None)
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v
+    };
+    let lead_view = |v: &Value| {
+        v["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "lead")
+            .cloned()
+            .unwrap()
+    };
+    let stalls = || async {
+        needs_of(&f, &f.desktop())
+            .await
+            .into_iter()
+            .filter(|n| n["kind"] == "stalled")
+            .collect::<Vec<_>>()
+    };
+    // Its own move: the brief's goal, to plan.
+    let status = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
+    let first = status["yourMoves"][0].clone();
+    let what = first["what"].as_str().unwrap().to_string();
+    assert!(what.starts_with("Plan goal "), "{status}");
+
+    // ── reminded of it once it sat quiet ──
+    until_quiet(&f, &lead).await;
+    tick_quiet(
+        &f,
+        &team_id,
+        "lead",
+        LEAD_REMIND_AFTER_MS + 60_000,
+        "the lead reminded",
+        || f.st.teams.runtime(&team_id, "lead").reminded_at.is_some(),
+    )
+    .await;
+    wait_for("the lead reads its reminder", || {
+        f.messages(&lead)
+            .iter()
+            .any(|m| m.starts_with("[Mother Claude · board] These wait for you"))
+    })
+    .await;
+    until_quiet(&f, &lead).await;
+    // Quiet a while after it: not stalled yet, and its quiet still counts.
+    launcher::tick(&f.st).await;
+    let since = f.st.teams.runtime(&team_id, "lead").quiet_since;
+    assert!(since.is_some(), "the lead is still watched");
+    assert!(stalls().await.is_empty());
+    assert_eq!(
+        lead_view(&view().await)["quietSince"],
+        json!(since.unwrap())
+    );
+
+    // ── quiet long after it: stalled, told once ──
+    let since = mother_claude_lib::claude::registry::now_ms() - STALL_QUIET_MS - 60_000;
+    f.st.teams
+        .with_runtime(&team_id, "lead", |r| r.quiet_since = Some(since));
+    launcher::tick(&f.st).await;
+    assert_eq!(f.st.teams.runtime(&team_id, "lead").stalled, Some(since));
+    let found = stalls().await;
+    assert_eq!(found.len(), 1, "{found:?}");
+    let n = &found[0];
+    assert_eq!(n["team"], team_id.as_str());
+    assert_eq!((&n["role"], &n["goal"]), (&json!("lead"), &first["goal"]));
+    assert_eq!(n["since"], since);
+    let title = lead_view(&view().await)["title"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        n["detail"],
+        format!(
+            "The {title} role has sat idle for 21 min, though Mother Claude reminded it of what \
+             waits for it: {what}"
+        )
+    );
+    launcher::tick(&f.st).await;
+    assert_eq!(
+        f.st.teams.runtime(&team_id, "lead").stalled,
+        Some(since),
+        "told once"
+    );
+
+    // ── it works again: no longer stalled, and silent only as long as its
+    // turn says nothing ──
+    owned::send(&f.st, &lead, "slow", &[]).await.unwrap();
+    wait_for("the lead's turn", || {
+        f.st.control.turn_heard_at(&lead).is_some()
+    })
+    .await;
+    let v = view().await;
+    let silent = lead_view(&v)["silentSince"].as_i64().expect("in its turn");
+    assert!(
+        silent <= mother_claude_lib::claude::registry::now_ms(),
+        "{v}"
+    );
+    assert!(lead_view(&v).get("quietSince").is_none(), "{v}");
+    launcher::tick(&f.st).await;
+    assert_eq!(f.st.teams.runtime(&team_id, "lead").stalled, None);
+    assert!(stalls().await.is_empty());
+    until_quiet(&f, &lead).await;
+    assert!(lead_view(&view().await).get("silentSince").is_none());
+    // A card that waits for an answer in its turn is no silence.
+    owned::send(&f.st, &lead, "ask", &[]).await.unwrap();
+    wait_for("the lead's card", || !f.st.pending.list(&lead).is_empty()).await;
+    assert!(f.st.control.turn_heard_at(&lead).is_some());
+    assert!(lead_view(&view().await).get("silentSince").is_none());
+    let item = f.st.pending.list(&lead)[0].id.clone();
+    let (s, v) = f
+        .call(
+            "POST",
+            &format!("/sessions/{lead}/respond"),
+            &f.desktop(),
+            Some(json!({ "requestId": item, "decision": "deny" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+}
+
 fn ruling(decided: &str, why: &str, cost: &str) -> Value {
     json!({ "decided": decided, "why": why, "costIfWrong": cost })
 }

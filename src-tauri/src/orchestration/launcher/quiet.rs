@@ -1,12 +1,16 @@
 //! A role session that sits quiet with something of its own to do
 //! (docs/TEAMS.md "A role that stops without a result"): a worker holding a
 //! task is asked for its result once, then the task goes to the lead; the
-//! lead is reminded of its own moves, each once.
+//! lead is reminded of its own moves, each once. A role that sits quiet
+//! long after that, or silent in its turn, stalls its team: a need, told
+//! to the phone once ([`note_stall`]).
 
 use std::collections::BTreeSet;
 
 use super::*;
 use crate::orchestration::moves::{self, Move};
+use crate::orchestration::needs;
+use crate::orchestration::teams::RoleState;
 
 /// A worker that sits quiet this long holding a task that waits for
 /// nothing is asked for its result; asked, quiet this long again without
@@ -48,6 +52,16 @@ pub fn result_asked(t: &Task) -> String {
     }
 }
 
+/// `role`'s own moves on its team's board, oldest first.
+fn own_moves(state: &AppState, team: &Team, role: &RoleDef) -> Vec<Move> {
+    let mut mine = state
+        .teams
+        .boards
+        .read(&team.project, |b| moves::of(team, b));
+    mine.retain(|m| m.is_for(&role.id, role.lead));
+    mine
+}
+
 /// The lead's reminder of `moves` of its own that wait (oldest first).
 pub fn lead_reminder(moves: &[&Move]) -> String {
     let mut lines: Vec<String> = moves
@@ -82,13 +96,11 @@ pub async fn nudge_quiet(
     let slot = team.slot(&role.id);
     let held = held.filter(|t| !role.lead && !t.waits());
     let mut fresh: Vec<Move> = Vec::new();
+    let mut own = false;
     // A foreign session is a person's own: never asked anything.
     if role.lead && !slot.foreign {
-        let mut mine = state
-            .teams
-            .boards
-            .read(&team.project, |b| moves::of(team, b));
-        mine.retain(|m| m.is_for(&role.id, true));
+        let mine = own_moves(state, team, role);
+        own = !mine.is_empty();
         // A move that no longer waits is forgotten: should it come back, it
         // is reminded of again.
         let keys: BTreeSet<String> = mine.iter().map(Move::key).collect();
@@ -101,7 +113,10 @@ pub async fn nudge_quiet(
             .filter(|m| !reminded.contains(&m.key()))
             .collect();
     }
-    let watch = held.is_some() || !fresh.is_empty();
+    // The lead is watched while any move of its own waits, reminded or not:
+    // how long it sits quiet after its reminders says whether it stalls its
+    // team ([`note_stall`]).
+    let watch = held.is_some() || own;
     let quiet = watch && super::super::teams::quiet(state, &slot).await == Some(true);
     let rt = state.teams.runtime(&team.id, &role.id);
     if !quiet {
@@ -172,6 +187,67 @@ pub async fn nudge_quiet(
         r.reminded.extend(fresh.iter().map(Move::key));
         r.reminded_at = Some(now);
     });
+    true
+}
+
+/// Whether `role` stalls its team now ([`needs::stall`]), told to the
+/// phone once, when the stall begins. Whether the team's view changed: a
+/// stall began or ended.
+pub async fn note_stall(state: &AppState, team: &Team, role: &RoleDef, now: i64) -> bool {
+    let slot = team.slot(&role.id);
+    let rt = state.teams.runtime(&team.id, &role.id);
+    let silent_since = super::super::teams::role_silent_since(state, &slot).await;
+    // Its moves matter only once it sat quiet that long.
+    let moves = match rt.quiet_since.filter(|s| now - s >= needs::STALL_QUIET_MS) {
+        Some(_) => own_moves(state, team, role),
+        None => Vec::new(),
+    };
+    let facts = needs::RoleFacts {
+        id: &role.id,
+        title: &role.title,
+        state: match silent_since {
+            Some(_) => RoleState::Running,
+            None => RoleState::Idle,
+        },
+        wait_reasons: &[],
+        waiting_since: None,
+        last_error: None,
+        quiet_since: rt.quiet_since,
+        silent_since,
+        current_task: None,
+        moves: &moves,
+    };
+    // Told when it begins, not again while it lasts: its start, read from
+    // another computer's span, moves a little at each look.
+    match (needs::stall(&facts, now), rt.stalled) {
+        (Some(n), None) => {
+            let since = n.since.unwrap_or(now);
+            state
+                .teams
+                .with_runtime(&team.id, &role.id, |r| r.stalled = Some(since));
+            super::super::delegation::push_stalled(state, team, &role.id, &n.detail);
+            true
+        }
+        (None, Some(_)) => {
+            state
+                .teams
+                .with_runtime(&team.id, &role.id, |r| r.stalled = None);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// `role`'s session is not up, or a pause holds it: it stalls nothing.
+/// Whether a stall it was told for ended.
+pub(super) fn end_stall(state: &AppState, team: &Team, role: &RoleDef) -> bool {
+    let rt = state.teams.runtime(&team.id, &role.id);
+    if rt.stalled.is_none() {
+        return false;
+    }
+    state
+        .teams
+        .with_runtime(&team.id, &role.id, |r| r.stalled = None);
     true
 }
 

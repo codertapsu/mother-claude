@@ -3,7 +3,7 @@
 //! review stage of theirs or on a goal's final review, a role the lead
 //! asks for, a question only they can answer, a role that has waited long
 //! to start or could not start, a gate Mother Claude cannot run, a budget
-//! that is spent.
+//! that is spent, a team stalled on a role that sits idle or silent.
 //!
 //! It is computed from the board's and the team's own states each time it
 //! is read, and never stored: it survives a restart because they do, and
@@ -20,6 +20,7 @@ use serde::Serialize;
 use super::board::{FinalState, GateState, Goal, GoalStatus, Reviewer, Task, WaitKind};
 use super::budget::BudgetState;
 use super::capacity::span_label;
+use super::moves::Move;
 use super::teams::{self, RoleState, RoleView, Team};
 use crate::claude::paths;
 use crate::server::auth::Authed;
@@ -52,7 +53,22 @@ pub enum NeedKind {
     /// A budget is spent: its project starts no more workers today, or a
     /// role session's ends.
     Budget,
+    /// The team is stalled on a role ([`stall`]): its session sat idle long
+    /// after Mother Claude reminded it of what waits for it, or gave no sign
+    /// of life in its turn for long.
+    Stalled,
 }
+
+/// A role session that sits quiet this long with moves of its own still
+/// waiting stalls its team. Each of them was reminded on the way: a lead
+/// is reminded of a move once it sat quiet
+/// [`super::launcher::LEAD_REMIND_AFTER_MS`], and a reminder starts its
+/// quiet afresh.
+pub const STALL_QUIET_MS: i64 = 20 * 60_000;
+
+/// A role session in a turn that gives no sign of life this long stalls its
+/// team.
+pub const STALL_SILENT_MS: i64 = 30 * 60_000;
 
 /// One thing a team waits for from the user.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -102,6 +118,14 @@ pub struct RoleFacts<'a> {
     pub wait_reasons: &'a [String],
     pub waiting_since: Option<i64>,
     pub last_error: Option<&'a str>,
+    /// Since when its session has sat quiet with something of its own to do.
+    pub quiet_since: Option<i64>,
+    /// Since when its session, in a turn, has given no sign of life.
+    pub silent_since: Option<i64>,
+    /// The task its session holds.
+    pub current_task: Option<u64>,
+    /// Its own moves, oldest first ([`Move::is_for`]).
+    pub moves: &'a [Move],
 }
 
 impl<'a> From<&'a RoleView> for RoleFacts<'a> {
@@ -113,7 +137,18 @@ impl<'a> From<&'a RoleView> for RoleFacts<'a> {
             wait_reasons: &r.wait_reasons,
             waiting_since: r.waiting_since,
             last_error: r.last_error.as_deref(),
+            quiet_since: r.quiet_since,
+            silent_since: r.silent_since,
+            current_task: r.current_task,
+            moves: &[],
         }
+    }
+}
+
+impl<'a> RoleFacts<'a> {
+    /// With its own moves, oldest first.
+    pub fn with_moves(self, moves: &'a [Move]) -> Self {
+        Self { moves, ..self }
     }
 }
 
@@ -124,6 +159,59 @@ fn quoted(text: &str) -> String {
     match line.char_indices().nth(300) {
         Some((at, _)) => format!("«{}…»", &line[..at]),
         None => format!("«{line}»"),
+    }
+}
+
+/// Whether role `r` stalls its team at `now`, and how: its session gave no
+/// sign of life in its turn for [`STALL_SILENT_MS`], or sat quiet for
+/// [`STALL_QUIET_MS`] with moves of its own still waiting (the oldest is
+/// named). Since when: the last sign of life, the start of the quiet.
+pub fn stall(r: &RoleFacts<'_>, now: i64) -> Option<Need> {
+    if let Some(since) = r.silent_since.filter(|s| now - s >= STALL_SILENT_MS) {
+        let mut n = Need::new(
+            NeedKind::Stalled,
+            Some(since),
+            r.title,
+            format!(
+                "The {} role's session has given no sign of life in its turn for {}: look at \
+                 it, then interrupt or stop it if it is stuck.",
+                r.title,
+                span_label(now - since)
+            ),
+        );
+        n.role = Some(r.id.to_string());
+        n.task = r.current_task;
+        return Some(n);
+    }
+    let since = r.quiet_since.filter(|s| now - s >= STALL_QUIET_MS)?;
+    let first = r.moves.first()?;
+    let more = match r.moves.len() - 1 {
+        0 => String::new(),
+        n => format!(" (and {n} more)"),
+    };
+    let mut n = Need::new(
+        NeedKind::Stalled,
+        Some(since),
+        r.title,
+        format!(
+            "The {} role has sat idle for {}, though Mother Claude reminded it of what waits \
+             for it: {}{more}",
+            r.title,
+            span_label(now - since),
+            clipped(&first.what)
+        ),
+    );
+    n.role = Some(r.id.to_string());
+    n.goal = first.goal;
+    n.task = first.task;
+    Some(n)
+}
+
+/// A move's words as a need quotes them: at most 300 characters.
+fn clipped(text: &str) -> String {
+    match text.char_indices().nth(300) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_string(),
     }
 }
 
@@ -232,6 +320,9 @@ pub fn of(
         n.request = Some(r.id);
         out.push(n);
     }
+
+    // Roles that stall the team.
+    out.extend(roles.iter().filter_map(|r| stall(r, now)));
 
     // Roles that wait long to start, or could not start.
     for r in roles {
@@ -421,6 +512,7 @@ pub async fn list(
 mod tests {
     use super::*;
     use crate::orchestration::board::{GateRun, GoalReview, ReviewState, TaskStatus, Wait};
+    use crate::orchestration::moves::Who;
     use crate::orchestration::teams::{Decided, RoleRequest, RoleSlot};
     use crate::orchestration::templates::{self, RoleDef};
 
@@ -648,6 +740,10 @@ mod tests {
             wait_reasons: &reasons,
             waiting_since: since,
             last_error: error,
+            quiet_since: None,
+            silent_since: None,
+            current_task: None,
+            moves: &[],
         };
         let roles = [
             role("frontend", RoleState::Waiting, Some(NOW - 11 * MIN), None),
@@ -670,6 +766,162 @@ mod tests {
             "The scout role could not start: claude exited (1)"
         );
         assert_eq!(needs[1].since, None);
+    }
+
+    #[test]
+    fn a_team_stalls_on_a_role_silent_in_its_turn() {
+        let t = team();
+        let role = |id, silent: Option<i64>, task| RoleFacts {
+            id,
+            title: id,
+            state: RoleState::Running,
+            wait_reasons: &[],
+            waiting_since: None,
+            last_error: None,
+            quiet_since: None,
+            silent_since: silent,
+            current_task: task,
+            moves: &[],
+        };
+        let roles = [
+            role("backend", Some(NOW - 31 * MIN), Some(4)),
+            // Not that long yet.
+            role("frontend", Some(NOW - 29 * MIN), Some(5)),
+            // Between turns.
+            role("scout", None, None),
+        ];
+        let needs = of(&t, &[], &[], &roles, &[], NOW);
+        assert_eq!(kinds(&needs), [NeedKind::Stalled]);
+        let n = &needs[0];
+        assert_eq!(n.since, Some(NOW - 31 * MIN));
+        assert_eq!(
+            (n.title.as_str(), n.role.as_deref(), n.goal, n.task),
+            ("backend", Some("backend"), None, Some(4))
+        );
+        assert_eq!(
+            n.detail,
+            "The backend role's session has given no sign of life in its turn for 31 min: \
+             look at it, then interrupt or stop it if it is stuck."
+        );
+        assert_eq!(stall(&roles[0], NOW).as_ref(), Some(n));
+    }
+
+    #[test]
+    fn a_team_stalls_on_a_lead_quiet_long_after_its_reminder_whatever_its_move() {
+        let t = team();
+        let move_ = |what: &str, goal, task, since| Move {
+            who: Who::Lead,
+            role: None,
+            what: what.into(),
+            goal,
+            task,
+            since,
+        };
+        // One of each kind of move a lead makes, on a goal or on a task.
+        let each = [
+            move_(
+                "Plan goal 1 «Checkout»: write its tasks (task_create), then set it active.",
+                Some(1),
+                None,
+                5,
+            ),
+            move_(
+                "Goal 2 «Search» has no tasks: write them (task_create), or close it with its \
+                 report.",
+                Some(2),
+                None,
+                6,
+            ),
+            move_(
+                "Goal 3 «Cart»'s final review asked for changes: write the fix tasks \
+                 (task_create), or rule that none is needed (task_review {\"goal\": 3}, approve \
+                 with a ruling).",
+                Some(3),
+                None,
+                7,
+            ),
+            move_(
+                "Goal 4 «Wishlist» is approved. Merge it into main.",
+                Some(4),
+                None,
+                8,
+            ),
+            move_(
+                "Give your verdict on task 5's work (task_diff {\"id\": 5}, then task_review \
+                 {\"id\": 5}).",
+                Some(1),
+                Some(6),
+                9,
+            ),
+            move_(
+                "Accept task 7 «Login form», which the frontend role proposes, or decline it \
+                 (task_update).",
+                Some(1),
+                Some(7),
+                10,
+            ),
+            move_(
+                "Task 8 «Payments» needs a decision: «Stripe or Adyen?».",
+                None,
+                Some(8),
+                11,
+            ),
+            move_(
+                "Task 9 «Search» is blocked: «No index yet».",
+                None,
+                Some(9),
+                12,
+            ),
+        ];
+        let lead = |quiet: Option<i64>, moves| RoleFacts {
+            id: "lead",
+            title: "Lead",
+            state: RoleState::Idle,
+            wait_reasons: &[],
+            waiting_since: None,
+            last_error: None,
+            quiet_since: quiet,
+            silent_since: None,
+            current_task: None,
+            moves,
+        };
+        let quiet = Some(NOW - 21 * MIN);
+        for m in &each {
+            let roles = [lead(quiet, std::slice::from_ref(m))];
+            let needs = of(&t, &[], &[], &roles, &[], NOW);
+            assert_eq!(kinds(&needs), [NeedKind::Stalled], "{}", m.what);
+            let n = &needs[0];
+            assert_eq!((n.since, n.role.as_deref()), (quiet, Some("lead")));
+            assert_eq!((n.goal, n.task), (m.goal, m.task), "{}", m.what);
+            assert_eq!(
+                n.detail,
+                format!(
+                    "The Lead role has sat idle for 21 min, though Mother Claude reminded it of \
+                     what waits for it: {}",
+                    m.what
+                )
+            );
+        }
+        // The oldest is named, the others counted.
+        let n = stall(&lead(quiet, &each), NOW).unwrap();
+        assert!(
+            n.detail.ends_with("then set it active. (and 7 more)"),
+            "{}",
+            n.detail
+        );
+        assert_eq!((n.goal, n.task), (Some(1), None));
+        // Not that long yet; nothing of its own waits; not quiet.
+        assert_eq!(stall(&lead(Some(NOW - 19 * MIN), &each), NOW), None);
+        assert_eq!(stall(&lead(Some(NOW - 60 * MIN), &[]), NOW), None);
+        assert_eq!(stall(&lead(None, &each), NOW), None);
+        // A long move is cut short.
+        let long = [move_(&"x".repeat(400), None, Some(9), 1)];
+        let n = stall(&lead(quiet, &long), NOW).unwrap();
+        assert!(
+            n.detail.ends_with(&format!(": {}…", "x".repeat(300))),
+            "{}",
+            n.detail
+        );
     }
 
     #[test]

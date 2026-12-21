@@ -650,6 +650,18 @@ pub fn push_waiting(state: &AppState, team: &Team, role: &str, reasons: &[String
     );
 }
 
+/// The team is stalled on `role` (`why`, [`super::super::needs::stall`]):
+/// tell the phone (docs/TEAMS.md "What needs you").
+pub fn push_stalled(state: &AppState, team: &Team, role: &str, why: &str) {
+    crate::server::push::on_team_event(
+        state,
+        &team.id,
+        crate::server::push::PushKind::RoleStalled,
+        role,
+        why,
+    );
+}
+
 /// A role could not start (`why`): tell the phone (docs/TEAMS.md "What
 /// needs you").
 pub fn push_failed(state: &AppState, team: &Team, role: &str, why: &str) {

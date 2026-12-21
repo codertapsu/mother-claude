@@ -93,6 +93,10 @@ pub enum PushKind {
     /// The gate Mother Claude runs could not run on a task (`failed`);
     /// `label` is the task's role, `detail` its title.
     GateError,
+    /// The team is stalled on a role (`failed`): its session sat idle long
+    /// after a reminder, or silent in its turn; `label` is the role,
+    /// `detail` what it stalls on.
+    RoleStalled,
 }
 
 impl PushKind {
@@ -126,6 +130,7 @@ impl PushKind {
                 | PushKind::RoleRequest
                 | PushKind::RoleFailed
                 | PushKind::GateError
+                | PushKind::RoleStalled
         )
     }
 }
@@ -279,7 +284,8 @@ impl Suppressor {
             | PushKind::GoalReview
             | PushKind::RoleRequest
             | PushKind::RoleFailed
-            | PushKind::GateError => true,
+            | PushKind::GateError
+            | PushKind::RoleStalled => true,
         }
     }
 
@@ -435,7 +441,8 @@ pub fn wants(dev: &DevicePush, ev: &PushEvent, now: i64) -> bool {
         | PushKind::TaskBlocked
         | PushKind::RoleWaiting
         | PushKind::RoleFailed
-        | PushKind::GateError => p.failed,
+        | PushKind::GateError
+        | PushKind::RoleStalled => p.failed,
         PushKind::GoalPlan | PushKind::GoalReview | PushKind::RoleRequest => p.plan,
         PushKind::TaskQuestion => p.question,
     }

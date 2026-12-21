@@ -625,7 +625,7 @@ that turned into several commits, or was done differently, says so here and unde
 
 - [x] 1. `feat(teams): whose move it is`
 - [x] 2. `feat(teams): ask a role that stopped without a result, once`
-- [ ] 3. `feat(teams): a stalled team needs you`
+- [x] 3. `feat(teams): a stalled team needs you`
 - [ ] 4. `feat(teams): acceptance results in task_done`
 - [ ] 5. `feat(teams): what a task changed, read by Mother Claude`
 - [ ] 6. `feat(teams): a verdict names the commit it read, an approval the plan it saw`
@@ -681,3 +681,6 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-21 | `RemoteStatus` gains `quiet`, where M1 says `background`: the role's computer says whether its session sits quiet (no turn, nothing in the background, no pause, no card open). | Only that computer knows the cards open in its session; one bit says all the lead needs. |
 | 2026-12-21 | A foreign session that took a role is never asked for its result, nor its lead reminded. | It is a person's own session: Mother Claude never starts or stops it either. |
 | 2026-12-21 | Which of its moves the lead was reminded of is kept while Mother Claude runs, not on the board. | A reminder is a nudge, not a state of the work: after a restart a move may be reminded of once more. |
+| 2026-12-21 | A session's sign of life in its turn is its own stream's last work (a message, an event, a request from the CLI), where M1 says `last_activity_at`. | The stream carries everything the transcript would, a subagent's work too, and nothing that is no work; the session list's time also moves with files that are not the turn's. |
+| 2026-12-21 | A role on another computer stalls its team too: that computer says how long its session has been silent in its turn (`silentMs`, a span, not a time), and the lead's computer keeps when that began on its own clock (`RemoteStatus::silent_since`). | It is an owned session there; a span reads the same on two clocks. |
+| 2026-12-21 | The lead's stall is 20 minutes of quiet with a move of its own still waiting, the quiet counted afresh after each reminder; Mother Claude keeps watching a lead whose moves were all reminded. | A reminder goes once a move after five quiet minutes and starts the quiet again, so 20 quiet minutes with a move waiting is 20 minutes after its reminder. |

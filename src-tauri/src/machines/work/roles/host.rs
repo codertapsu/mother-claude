@@ -1469,11 +1469,15 @@ pub async fn status(
     }
     let mut v = status_view(state, &h);
     // Whether its session sits quiet between turns (the lead's computer
-    // asks it for its result after a while; an older one does not read
-    // it).
+    // asks it for its result after a while), and how long it has been
+    // silent in its turn (a stall there); an older one reads neither. A
+    // span, not a time: the two clocks may differ.
     let r = h.record();
     if let Some(s) = r.session.as_deref().filter(|_| liveness(state, &r).0) {
         v["quiet"] = json!(crate::orchestration::teams::session_quiet(state, s).await);
+        if let Some(since) = crate::orchestration::teams::silent_since(state, s).await {
+            v["silentMs"] = json!((crate::claude::registry::now_ms() - since).max(0));
+        }
     }
     if q.head {
         if let Some(head) = head_in_place(state, &h.record()).await {

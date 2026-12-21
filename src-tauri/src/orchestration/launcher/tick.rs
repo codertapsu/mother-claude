@@ -340,12 +340,14 @@ pub(super) async fn tick_team(
         )
         .cloned();
         if !alive {
-            // Down: a session that comes up starts its quiet wait afresh.
+            // Down: a session that comes up starts its quiet wait afresh,
+            // and stalls nothing.
             if rt.quiet_since.is_some() {
                 state
                     .teams
                     .with_runtime(&team.id, &role.id, |r| r.quiet_since = None);
             }
+            changed |= end_stall(state, team, role);
             if sid.is_some() && slot.stopped_at.is_none() && !rt.starting {
                 // Its session ended (by itself, or a crash): stopped.
                 state.teams.update(&team.id, |t| {
@@ -464,6 +466,7 @@ pub(super) async fn tick_team(
                     r.quiet_since = None;
                 });
             }
+            changed |= end_stall(state, team, role);
             let held = p
                 .roles
                 .get(&role.id)
@@ -485,6 +488,8 @@ pub(super) async fn tick_team(
                     r.quiet_since = None;
                 });
             }
+            // Silent in its turn for long: stalled.
+            changed |= note_stall(state, team, role, now).await;
             continue;
         }
         if !role.lead && held.is_none() {
@@ -524,8 +529,10 @@ pub(super) async fn tick_team(
                 continue;
             }
         }
-        // Quiet with something of its own to do: asked for it.
+        // Quiet with something of its own to do: asked for it, and long
+        // after, stalled.
         changed |= nudge_quiet(state, team, role, held.as_ref(), now).await;
+        changed |= note_stall(state, team, role, now).await;
         // Idle with nothing to do: stopped after the template's minutes.
         let nothing = if role.lead {
             !open && workers_up == 0
