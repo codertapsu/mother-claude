@@ -617,7 +617,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 4. `refactor(teams): move goals and rulings into board/`
 - [x] 5. `refactor(teams): move the board's tests beside what they test`
 - [x] 6. `refactor(teams): split the launcher`
-- [ ] 7. `refactor(teams): split delegation`
+- [x] 7. `refactor(teams): split delegation`
 - [ ] 8. `refactor(teams): split the templates`
 - [ ] 9. `refactor(mcp): move the team tools' definitions out of their handlers`
 

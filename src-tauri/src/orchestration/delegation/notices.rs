@@ -1,0 +1,448 @@
+//! What a change on the board tells the lead, the session that holds the task
+//! and a proposal's author.
+
+use super::*;
+
+/// What the lead (and the session that holds the task) is told about a
+/// change: `(to the lead, to the holder)`.
+pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
+    let t = &change.task;
+    let role = t.for_whom().unwrap_or_else(|| "no role".into());
+    let by_lead = matches!(
+        change.actor,
+        super::super::board::Actor::Session { lead: true, .. }
+    );
+    let by_user = matches!(change.actor, super::super::board::Actor::User(_));
+    let by_worker = matches!(
+        change.actor,
+        super::super::board::Actor::Session { lead: false, .. }
+    );
+    let who = change.actor.label();
+    let head = format!("[Mother Claude · board] Task {} ({role})", t.id);
+    let summary = t
+        .result
+        .as_ref()
+        .map(|r| quote(&r.summary))
+        .unwrap_or_default();
+    let mut to_lead = None;
+    let mut to_holder = None;
+    if change.is(ChangeKind::Created) && by_user {
+        to_lead = Some(format!(
+            "[Mother Claude · board] The user added task {} for {role}: {} (P{}).",
+            t.id, t.title, t.priority
+        ));
+    }
+    // A worker's proposal: the lead accepts or declines it.
+    if change.is(ChangeKind::Created) && by_worker {
+        let from = t
+            .parent
+            .map(|p| format!(", from task {p}"))
+            .unwrap_or_default();
+        to_lead = Some(format!(
+            "[Mother Claude · board] {who} proposes task {id} for {role}: {} (P{}){from}. Accept \
+             it with task_update {{\"id\": {id}, \"blocked\": \"\"}}, changing first what it \
+             needs, or decline it with task_update {{\"id\": {id}, \"status\": \"cancelled\", \
+             \"note\": \"why\"}}.",
+            t.title,
+            t.priority,
+            id = t.id
+        ));
+    }
+    let proposer = t.proposed_by.as_deref().unwrap_or("a worker");
+    if change.is(ChangeKind::Accepted) && by_user {
+        to_lead = Some(format!(
+            "{head}, which {proposer} proposed, was accepted by {who}."
+        ));
+    }
+    if change.is(ChangeKind::Declined) && by_user {
+        to_lead = Some(format!(
+            "{head}, which {proposer} proposed, was declined by {who}."
+        ));
+    }
+    // A finished task whose gate Mother Claude runs is news once the gate
+    // let it through (or did not run).
+    if change.is(ChangeKind::Review)
+        && !change.is(ChangeKind::Reviewed)
+        && !change.is(ChangeKind::GateFailed)
+        && !t.gate_pending()
+    {
+        let mut extra = Vec::new();
+        let mut concerns = String::new();
+        if let Some(r) = &t.result {
+            if let Some(b) = &r.branch {
+                extra.push(format!("branch {b}"));
+            }
+            if !r.changed_files.is_empty() {
+                extra.push(format!("{} files changed", r.changed_files.len()));
+            }
+            // What it ran is its claim: task_get shows each command.
+            match r.evidence.iter().filter(|e| !e.verified).count() {
+                0 => {}
+                1 => extra.push("1 command run as evidence".into()),
+                n => extra.push(format!("{n} commands run as evidence")),
+            }
+            if !r.concerns.is_empty() {
+                let list: Vec<String> = r
+                    .concerns
+                    .iter()
+                    .map(|c| format!("«{}»", quote(c)))
+                    .collect();
+                concerns = format!(" With concerns: {}.", list.join("; "));
+            }
+        }
+        if let Some(g) = t.gate.as_ref().filter(|g| !g.state.pending()) {
+            extra.push(match g.state {
+                GateState::Passed => "the gate passed: Mother Claude ran it".into(),
+                _ => format!("Mother Claude's gate {}", g.line()),
+            });
+        }
+        let extra = if extra.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", extra.join(", "))
+        };
+        let id = t.id;
+        to_lead = Some(match t.stage() {
+            None => format!(
+                "{head} is ready for review{extra}: «{summary}».{concerns} Review it, then \
+                 task_update {{\"id\": {id}, \"status\": \"done\"}} — or send it back with \
+                 status \"todo\" and a note."
+            ),
+            Some(st) if st.reviewer == Reviewer::Lead => format!(
+                "{head} is ready for your review{extra}: «{summary}».{concerns} {}",
+                your_review(id, st)
+            ),
+            Some(st) if st.reviewer == Reviewer::User => format!(
+                "{head} is finished{extra}: «{summary}».{concerns} It waits for your user's \
+                 review (stage {}); you hear when it is done.",
+                st.stage
+            ),
+            Some(st) => format!(
+                "{head} is finished{extra}: «{summary}».{concerns} It is reviewed first (stage \
+                 {}); you hear when it needs you or is done.",
+                stage_line(st)
+            ),
+        });
+    }
+    if change.is(ChangeKind::Done) && by_worker {
+        to_lead = Some(format!("{head} is done: «{summary}»."));
+    }
+    if change.is(ChangeKind::Done) && by_user && !by_lead {
+        to_lead = Some(format!("{head} was accepted by {who}."));
+    }
+    if change.is(ChangeKind::Failed) && by_worker {
+        to_lead = Some(format!("{head} failed: «{summary}»."));
+    }
+    // Mother Claude's gate on a worker's finished task: done once it
+    // passed, or back to its role (or the lead's ruling) when it failed.
+    if change.is(ChangeKind::GatePassed) && change.is(ChangeKind::Done) {
+        to_lead = Some(format!(
+            "{head} is done: «{summary}». Mother Claude ran the gate on it: it passed."
+        ));
+    }
+    if let Some(g) = t
+        .gate
+        .as_ref()
+        .filter(|_| change.is(ChangeKind::GateFailed))
+    {
+        let failed = format!("{head}: Mother Claude's gate (`{}`) {}.", g.cmd, g.line());
+        let round = t.review.as_ref().map_or(0, |r| r.round);
+        to_lead = Some(if change.is(ChangeKind::RulingDue) {
+            format!(
+                "{failed} Its review is in round {round}: its role's session and new sessions on \
+                 a stronger model did not get it through, so it waits for your ruling. Give your \
+                 verdict with one — task_review {{\"id\": {id}, \"verdict\": \"approve\" or \
+                 \"changes\", \"ruling\": {{\"decided\": …, \"why\": …, \"costIfWrong\": …}}}} \
+                 — to accept it as it is or send it back with what to do; or cancel it, split it \
+                 or give it to another role (task_update).",
+                id = t.id
+            )
+        } else if change.is(ChangeKind::Fresh) {
+            format!(
+                "{failed} That was round {round}: Mother Claude hands it to a new session of \
+                 {role}, on a stronger model, with the output."
+            )
+        } else if change.is(ChangeKind::Reopened) {
+            format!("{failed} Mother Claude hands it back to {role} with the output.")
+        } else {
+            // Without review stages, the rounds' last failure in a row.
+            let stays = match g.failed_before.saturating_add(1) {
+                1 => "It stays in review for you".to_string(),
+                n => format!(
+                    "It failed {} in a row, so it stays in review for you",
+                    times(n)
+                ),
+            };
+            format!(
+                "{failed} {stays}: send it back with what to change — task_update {{\"id\": \
+                 {id}, \"status\": \"todo\", \"note\": …}}, with \"escalate\": true for a \
+                 stronger model — accept it as it is (status \"done\") or cancel it.",
+                id = t.id
+            )
+        });
+    }
+    // A verdict: the stage the work passed, its end, or a send-back.
+    if let Some(v) = t
+        .verdicts
+        .last()
+        .filter(|_| change.is(ChangeKind::Reviewed))
+    {
+        let said = match v.summary.as_str() {
+            "" => String::new(),
+            s => format!(": «{}»", quote(s)),
+        };
+        let at = match v.stage.as_str() {
+            "" => String::new(),
+            s => format!(" at stage {s}"),
+        };
+        to_lead = Some(if change.is(ChangeKind::Done) {
+            format!("{head} was approved{at} by {who}{said}. It is done: «{summary}».")
+        } else if change.is(ChangeKind::RulingDue) {
+            format!(
+                "{head}: {who} gave {}{said}. Its review is in round {}: its role's session and \
+                 new sessions on a stronger model did not get it through, so it waits for your \
+                 ruling. Give your verdict with one — task_review {{\"id\": {id}, \"verdict\": \
+                 \"approve\" or \"changes\", \"ruling\": {{\"decided\": …, \"why\": …, \
+                 \"costIfWrong\": …}}}} — to accept it as it is or send it back with what to do; \
+                 or cancel it, split it or give it to another role (task_update).",
+                verdict_line(v),
+                v.round,
+                id = t.id
+            )
+        } else if change.is(ChangeKind::Reopened) && change.is(ChangeKind::Fresh) {
+            format!(
+                "{head} was sent back by {who} — {}{said}. That was round {}: Mother Claude hands \
+                 it to a new session of {role}, on a stronger model, with the findings.",
+                verdict_line(v),
+                v.round
+            )
+        } else if change.is(ChangeKind::Reopened) {
+            format!(
+                "{head} was sent back by {who} — {}{said}. Mother Claude hands it back to {role} \
+                 with the findings.",
+                verdict_line(v)
+            )
+        } else {
+            let passed = format!("{head} passed stage {} ({who}){said}.", v.stage);
+            match t.stage() {
+                Some(st) if st.reviewer == Reviewer::Lead => {
+                    format!("{passed} {}", your_review(t.id, st))
+                }
+                Some(st) if st.reviewer == Reviewer::User => format!(
+                    "{passed} It waits for your user's review now (stage {}); you hear when it \
+                     is done.",
+                    st.stage
+                ),
+                Some(st) => format!(
+                    "{passed} Now at stage {}; you hear when it needs you or is done.",
+                    stage_line(st)
+                ),
+                None => passed,
+            }
+        });
+    }
+    if change.is(ChangeKind::Blocked) && by_worker {
+        let question = quote(t.blocked.as_deref().unwrap_or_default());
+        let need = t.wait.as_ref().filter(|w| w.kind == WaitKind::Need);
+        let what = match need {
+            Some(w) => format!("needs {}", need_words(w.need.as_deref())),
+            None => "is blocked".to_string(),
+        };
+        to_lead = Some(match need {
+            // Access only the user gives: asked at once.
+            Some(w) if w.ask_user => format!(
+                "{head} {what}: «{question}». Mother Claude asked your user, who answers it on \
+                 the board; you hear the answer."
+            ),
+            _ => format!(
+                "{head} {what}: «{question}». Answer with task_update (blocked: \"\" and a note) \
+                 or team_send — or, when only your user can answer, pass it on with task_update \
+                 {{\"id\": {}, \"askUser\": true}}.",
+                t.id
+            ),
+        });
+    }
+    // What it needed, answered by the user (the lead passed it on).
+    if change.is(ChangeKind::Answered) && by_user {
+        let answer = t
+            .progress
+            .last()
+            .filter(|_| change.is(ChangeKind::Note))
+            .map(|n| format!(": «{}»", quote(&n.text)))
+            .unwrap_or_default();
+        to_lead = Some(format!("{head}: {who} answered what it needed{answer}."));
+    }
+    // A task it depends on ended without being done: told once.
+    if let Some(w) = t.wait.as_ref().filter(|_| change.is(ChangeKind::Stuck)) {
+        let n = w.ended.len();
+        to_lead = Some(format!(
+            "{head} cannot start: {}, which it depends on, ended without being done. Reopen {} \
+             (task_update status todo), or change what task {} depends on (task_update \
+             dependsOn).",
+            super::super::board::tasks_named(&w.ended),
+            super::super::board::it_them(n),
+            t.id
+        ));
+    }
+    if (change.is(ChangeKind::Cancelled)
+        || change.is(ChangeKind::Reprioritised)
+        || change.is(ChangeKind::Reassigned)
+        || change.is(ChangeKind::Edited))
+        && by_user
+        && to_lead.is_none()
+    {
+        let what = if change.is(ChangeKind::Cancelled) {
+            "was cancelled".to_string()
+        } else if change.is(ChangeKind::Reassigned) {
+            format!("was given to {role}")
+        } else if change.is(ChangeKind::Reprioritised) {
+            format!("is now P{}", t.priority)
+        } else {
+            "was changed".to_string()
+        };
+        to_lead = Some(format!("{head} {what} by {who}."));
+    }
+    // The session that held it.
+    if change.held_by.is_some() && !by_worker {
+        if change.is(ChangeKind::Cancelled) {
+            to_holder = Some(format!(
+                "[Mother Claude · board] Task {} was cancelled by {who}: stop working on it.",
+                t.id
+            ));
+        } else if change.is(ChangeKind::Reassigned) {
+            to_holder = Some(format!(
+                "[Mother Claude · board] Task {} was given to the {role} role: stop working on \
+                 it.",
+                t.id
+            ));
+        } else if change.is(ChangeKind::AskedUser) {
+            to_holder = Some(format!(
+                "[Mother Claude · board] Task {}: what it needs went to your user, who answers \
+                 it on the board. Wait for the answer.",
+                t.id
+            ));
+        } else if change.is(ChangeKind::Unblocked) || change.is(ChangeKind::Note) {
+            let note = t
+                .progress
+                .last()
+                .filter(|_| change.is(ChangeKind::Note))
+                .map(|n| format!(" {who} says: «{}».", quote(&n.text)))
+                .unwrap_or_default();
+            let unblocked = if change.is(ChangeKind::Unblocked) {
+                " is no longer blocked."
+            } else {
+                ":"
+            };
+            to_holder = Some(format!(
+                "[Mother Claude · board] Task {}{unblocked}{note}",
+                t.id
+            ));
+        }
+    }
+    // A ruling: the lead hears the user's, the holder anybody's.
+    if let Some(line) = ruling_of(change.is(ChangeKind::Ruled), &t.history) {
+        let said = format!("{who} ruled: «{line}».");
+        if by_user {
+            to_lead = Some(match to_lead.take() {
+                Some(n) => format!("{n} {said}"),
+                None => format!("{head}: {said}"),
+            });
+        }
+        if change.held_by.is_some() && !by_worker {
+            to_holder = Some(match to_holder.take() {
+                Some(n) => format!("{n} {said}"),
+                None => format!("[Mother Claude · board] Task {}: {said}", t.id),
+            });
+        }
+    }
+    // A review task is Mother Claude's: the lead hears of the verdict on
+    // its task (or its goal), never of the review task's own start or end.
+    if t.is_review() && (change.ended() || change.is(ChangeKind::Created)) {
+        to_lead = None;
+    }
+    // The lead never hears about what it did itself.
+    if by_lead {
+        to_lead = None;
+    }
+    (to_lead, to_holder)
+}
+
+/// The lead's part at a stage it reviews: what to read, how to answer.
+pub(super) fn your_review(id: u64, st: &ReviewState) -> String {
+    let round = match st.round {
+        0 | 1 => String::new(),
+        r => format!(" (round {r})"),
+    };
+    format!(
+        "It is at stage {}{round}, yours: read what changed (task_diff {{\"id\": {id}}}), then \
+         give your verdict with task_review {{\"id\": {id}, \"verdict\": \"approve\"}} — or \
+         \"changes\", with findings, and it goes back to its role.",
+        st.stage
+    )
+}
+
+/// Whether the lead hears of `change` only while its session runs: a step
+/// of a review Mother Claude takes on by itself (to a stage a role, a kind
+/// or the user reviews; a verdict that sends the work back), which asks
+/// nothing of the lead and so never starts it.
+pub fn lead_may_sleep(change: &Change) -> bool {
+    if change.is(ChangeKind::Done)
+        || change.is(ChangeKind::Ruled)
+        || change.is(ChangeKind::RulingDue)
+    {
+        return false;
+    }
+    let sent_back = (change.is(ChangeKind::Reviewed) || change.is(ChangeKind::GateFailed))
+        && change.is(ChangeKind::Reopened);
+    let elsewhere = change.is(ChangeKind::Review)
+        && change
+            .task
+            .stage()
+            .is_some_and(|s| s.reviewer != Reviewer::Lead);
+    sent_back || elsewhere
+}
+
+/// The ruling a change recorded, as its history's last `ruling` line says
+/// it (quoted for a notice).
+pub(super) fn ruling_of(
+    ruled: bool,
+    history: &[super::super::board::HistoryEntry],
+) -> Option<String> {
+    if !ruled {
+        return None;
+    }
+    history
+        .iter()
+        .rev()
+        .find(|h| h.action == "ruling")
+        .and_then(|h| h.detail.as_deref())
+        .map(quote)
+}
+
+/// What the role that proposed a task hears when the lead or the user
+/// decides on it: `(that role, the text)`.
+pub fn proposer_notice(change: &Change) -> Option<(String, String)> {
+    let t = &change.task;
+    let role = t.proposed_by.clone()?;
+    let who = change.actor.label();
+    let text = if change.is(ChangeKind::Accepted) {
+        format!(
+            "[Mother Claude · board] Task {} that you proposed ({}) was accepted by {who}.",
+            t.id, t.title
+        )
+    } else if change.is(ChangeKind::Declined) {
+        let why = t
+            .progress
+            .last()
+            .filter(|_| change.is(ChangeKind::Note))
+            .map(|n| format!(": «{}»", quote(&n.text)))
+            .unwrap_or_default();
+        format!(
+            "[Mother Claude · board] Task {} that you proposed ({}) was declined by {who}{why}.",
+            t.id, t.title
+        )
+    } else {
+        return None;
+    };
+    Some((role, text))
+}
