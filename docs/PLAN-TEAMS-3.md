@@ -645,7 +645,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 5. `feat(teams): read a deliverable from its task`
 - [x] 6. `feat(teams): the content, research and business templates name deliverables`
 - [x] 7. `feat(ui): questions, goals in order, deliverables`
-- [ ] 8. `docs(teams): questions, goals in order, deliverables`
+- [x] 8. `docs(teams): questions, goals in order, deliverables`
 
 ### M3 — Checks that fit the change (v0.23.0)
 
@@ -718,3 +718,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-21 | Each refusal has its status: a secret's name or a place of Claude Code's or ours `403`; a web page, by its name or its first bytes, and anything that is not UTF-8 text or a PNG, JPEG, GIF or WebP image `415`; text over 256 KB or an image over 5 MB `413`. A computer with a role in place refuses a secret's name and its own config and data folders itself. | The screen says why in words; each computer guards its own files. |
 | 2026-12-21 | The lead of every built-in outside the software category (14: content, research and business, documentation and browser operations among them) is told, after its own charter, to name the files each task must leave in its deliverables. No charter revision: a running team keeps the template it started with. | The planning playbook says when to name them; the lead's charter says that this team's work is files. A built-in's text reaches new teams only. |
 | 2026-12-21 | M2's screens: a goal's questions are answered on its sheet, with their options (the lead's recommendation marked) or in words, then kept under *What was agreed*, a withdrawn one said as such; a lane says how many wait for you. The order is chosen when a goal is added (open goals only) and changed on its sheet while it is open, saved whole. A task's deliverables are named when it is added and read in its sheet, inline: Markdown as session pages render it, plain text, or an image. The sheet does not change them later, as it changes no task's files or acceptance: the lead's `task_update` does. | What is about a goal is on its sheet, what a task delivers on the task's. |
+| 2026-12-21 | M2's docs also give the playbooks' table the planning playbook as it now reads, the role-in-place section where its deliverables are checked and read, and TEAMS.md's opening a pointer to this plan. | The playbook is how the lead learns to ask before it plans; the rest is where a reader looks first. |

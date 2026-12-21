@@ -16,7 +16,9 @@ and nothing else of it.
 How teams came to work across folders and computers, manage their work,
 review it and be managed is [PLAN-TEAMS.md](PLAN-TEAMS.md): its progress,
 what changed on the way, and what it leaves for later (*Not in this
-plan*).
+plan*). What came next — work that never stalls unseen, questions on a
+goal, goals in order, deliverables, checks that fit the change and a team
+that learns — is [PLAN-TEAMS-3.md](PLAN-TEAMS-3.md).
 
 Everything marked **verified** was checked against Claude Code 2.1.319 on
 2026-11-06 (the spike, at the end of this document).
@@ -30,7 +32,7 @@ Everything marked **verified** was checked against Claude Code 2.1.319 on
 | Role | A template's role: charter, model, effort, permission mode, worktree, path globs, read-only, budget, autostart | inside the team (a snapshot of the template as started) |
 | Role session | The role's Claude Code session: an **owned** one Mother Claude launched, or a **foreign** live session that took the role | the usual session store; named `<project>/<role>` |
 | Board | The project's tasks (packets, claims, progress, results, history) and the goals they are for | `<app data dir>/boards/<hash of the folder>.json` (0600) |
-| Goal | What the board's work is for: your brief for the team is the first; its tasks wait until its plan is approved, by the lead or by you (*Goals*) | on the board |
+| Goal | What the board's work is for: your brief for the team is the first; its tasks wait until its plan is approved, by the lead or by you (*Goals*), and until the goals it comes after are done (*Goals in order*); the lead asks you about it there (*Questions on a goal*) | on the board |
 | Thread | What the team's roles and you wrote to each other (*Team messages*) | `<app data dir>/threads/<team id>.json` (0600); it goes away with the team |
 
 Nothing is ever written in the project or in an account's config directory
@@ -833,10 +835,118 @@ the team page or a phone (`/api/teams/{id}/goals`).
   again.
 * **Approval keeps the base** (`base`): the commit the team's branch
   (`integration.branch` in the home folder, else what that folder has
-  checked out) was at when the plan was first approved, for the goal's
-  final review. None outside a git repository.
+  checked out) was at when the plan was first approved — for a goal that
+  comes after others, when the last of them is done (*Goals in order*) —
+  for the goal's final review. None outside a git repository.
+* **The lead may ask you about a goal** (*Questions on a goal*), and **a
+  goal may come after others** (*Goals in order*).
 * At most 50 goals are open at once and 200 are kept: beyond, the oldest
   ended ones that no task names go first.
+
+### Questions on a goal
+
+What only you can decide about a goal — what the product should do, a
+trade-off that costs you something — the lead asks on the goal itself
+(`team_goal {"id": 2, "ask": [...]}`, `board::question`), never in a card
+or a message: a question is a state of the goal, so it survives a
+restart, is answered from a phone as from the desktop, and stays with the
+goal as what was agreed.
+
+* **A question** has its text, up to six options (none: an answer in
+  your words), whether several may be picked (`multi`), whether your own
+  words are welcome beside the options (`freeText`), what its answer
+  changes (`why`, required) and the option the lead recommends
+  (`recommended`, by its number from 1). The lead asks at most three in a
+  call, twelve may wait on a goal at once, and a goal keeps 40, answered
+  or not. Each is numbered on its goal and keeps who asked it and when
+  (`askedBy`, `askedAt`).
+* **The lead asks on any open goal**, mostly while it plans: the planning
+  playbook has it read first and ask only what the folders cannot answer
+  (*Playbooks*). It withdraws one it no longer needs answered
+  (`"withdraw": [3]`, which keeps `withdrawnAt`), never one you answered.
+  Only the lead asks; a worker is told to write to the lead instead.
+* **You answer** on the goal's sheet (`POST …/goals/{n}/questions/{q}`
+  `{"picked": [1], "text": "…"}`): the options by their numbers (one
+  unless the question takes several) and what you wrote, one of them at
+  least; words alone when it offers no option. A question answered or
+  withdrawn already, or on a goal that ended, is `409 goal_conflict`; an
+  option it does not offer, two where it takes one, or nothing at all
+  `422 invalid_goal`. The answer keeps who gave it (`user (desktop)`, or
+  the paired device's name) and when.
+* **The lead hears each answer** as a board notice (*[Mother Claude ·
+  board] Goal 2 (Password reset): user (desktop) answered question 1
+  («Which mail provider?»): «Postmark». No question of yours waits on it
+  now.*), with how many of its questions still wait. `team_goal {"id":
+  2}` reads every question and answer, and `team_status` counts each
+  goal's open ones (`questions`).
+* **A plan waits for its answers.** Asking takes back the approval a plan
+  waited for (its history says *ask taken back*). The lead asks for the
+  approval again — or gives it, where the lead approves plans — only once
+  its questions are answered or withdrawn (`409 goal_conflict` meanwhile,
+  naming them and how to withdraw them). Yours never waits: you may
+  approve what you see.
+* **It needs you.** A goal's open questions are one need (`question`,
+  with the goal: *The lead asks you about goal 2: «Which mail provider?»
+  (and 1 more).*), since its oldest open question, and the lead's asking
+  is one push (*The lead has a question*, under the *Questions* setting).
+  While a goal that plans waits for your answers, the move is yours, not
+  the lead's (*Whose move it is*).
+* **On the screens** the goal's sheet says that the lead asks and lists
+  each open question under *The lead asks you*: its text, what it
+  changes, its options as buttons (the recommended one marked), a field
+  for your words where it takes them, and *Answer*. What was answered
+  stays under *What was agreed*, a withdrawn one said as such. A goal's
+  lane says how many wait for you (*a question for you*), and the need's
+  *Answer it* opens the goal's sheet.
+
+### Goals in order
+
+A goal may come after others (`after`, at most 8 of the board's goals):
+the lead names them when a goal builds on another's work (`team_goal
+{"id": 3, "after": [2]}`), and you do when you add a goal or on its
+sheet (`POST …/goals`, `PATCH …/goals/{n}` with `{"after": [2]}`). Add
+tonight's three goals, approve their plans, and they run one after the
+other.
+
+* **Its plan is not held**: it is written, asked for and approved at
+  once. Its **tasks** wait until each goal it comes after is done
+  (`"wait": {"kind": "after", "on": [2]}`, its *blocked* text *Waits for
+  goal 2 to be done: its goal comes after it.*), after the wait for its
+  plan and before the tasks they depend on, and start by themselves once
+  the last of them closes as done. A goal no longer on the board is not
+  waited for.
+* **Its base is where its own work starts**: for a goal that comes after
+  others, the team's branch as it is when the last of them closes as done
+  (or when its order changes so it waits for nothing), never when its
+  plan was approved — else the change of the goals before it would count
+  as its own in its final review. The goals that may start then are on
+  the dashboard at once, with a history line (*may start*).
+* **What it comes after is checked whole** (`422 invalid_goal`): each
+  goal once, on this board, not itself, and none that already comes after
+  it, through others or not (the cycle is named: *goal 2 → goal 3 → goal
+  2*). A cancelled goal is refused (`409 goal_conflict`): open it again
+  first, or leave it out. `[]` takes the order away. Only the lead and you
+  change it; the goal's history says *comes after*.
+* **An earlier goal cancelled later** leaves the goals after it waiting:
+  their tasks say *Cannot start: its goal comes after goal 2, which was
+  cancelled. Open it again, or change what its goal comes after.* The
+  lead hears it once, from that goal's change (*The work of goal 3, which
+  comes after it, cannot start now: open goal 2 again, or change what goal
+  3 comes after …*), and it is the lead's move until it does one or the
+  other. Opened again, the goals after it wait for it again.
+* **What the lead hears**: a goal's change says where it stands in the
+  order (*It comes after goal 2: its tasks start once that goal is
+  done.*), and a goal's close what it lets start (*The work of goal 3,
+  which comes after it, may start now.*). `team_status` lists each goal's
+  `after`.
+* **An older build** keeps a kind of wait it does not know as it came,
+  and the task's *blocked* text holds it there: nothing it does lets such
+  a task start early, and there only somebody's *Unblock* ends the wait.
+* **On the screens** *New goal* offers the open goals under *Comes
+  after*; a goal's sheet lists what it comes after (each a link, with
+  where it stands) and, while the goal is open, changes it (*Change what
+  it comes after*, *Save the order*). A goal's lane says *after goal #2*,
+  or *cannot start*, and a task's card *waits for goal #2*.
 
 ### Dependencies
 
@@ -1106,6 +1216,67 @@ role in a folder of another computer is read there, inside its
 the role's own list stands. The task's sheet shows it under *What it
 changed, read by Mother Claude*: the files and lines, their names, and
 those not among the files its task names.
+
+### Deliverables
+
+Where a task's work is a document, a report or an asset rather than a
+change to code, its packet names the files it must leave
+(`deliverables`: at most 10, relative to its role's checkout — its
+worktree, else its folder — with `/` between folders; never absolute,
+with `..` or in `.git`). The lead names them in `task_create` and changes
+them with `task_update` (the whole list, `[]` for none), you when you add
+a task (`POST …/tasks`, `PATCH …/tasks/{n}`). The lead of every built-in
+outside the software category is told to name them, and the planning
+playbook says when. The packet lists them and says how they are checked.
+
+* **Mother Claude checks them at `task_done`**, before the board takes
+  the finish (`work::delivered_of`). Where the role commits its work (a
+  worktree of its own here, work brought back from another computer), in
+  the commit the board records: there, a file (not a link or a
+  submodule), not empty, and not as it was where the task's work started.
+  Elsewhere (a folder the role shares, one that is no repository, a role
+  in place) each file as it is in the folder, inside it once its links
+  are resolved, not empty, and *unchanged* only when last written two
+  minutes or more before the task was first handed out (a clock elsewhere
+  may be a little off); its SHA-256 is kept (up to 5 MB). A role in place
+  on another computer is checked by that computer (`teamDeliverables`;
+  *A role in a folder of another computer*); without it, or when the
+  check cannot run, a file reads as *not checked*.
+* **`done` needs each one there.** With one missing, empty, unchanged or
+  no file, outcome `done` is refused with which and why: `doneWithConcerns`
+  or `failed` is then the honest outcome. A file not checked never
+  refuses.
+* **What was found stays with the result** (`delivered`: each path, its
+  state — `ok`, `missing`, `empty`, `unchanged`, `notAFile`,
+  `notChecked` — its size, and the object or the SHA-256 it was read
+  from). The reviewer's packet and the lead's notice say it in a line
+  (*Files it delivers, as Mother Claude found them: docs/report.md (12
+  KB); docs/notes.md is missing.*).
+* **Reading one** (`GET …/tasks/{n}/deliverables/{k}`, `k` from 1 in the
+  task's order; `orchestration::deliverables`) goes by the path the board
+  kept, never one a request names, and only once the task is finished and
+  its check found the file there. From a commit it is the object the
+  check recorded, whatever the folder holds now; from a folder it is the
+  file as it is now (on its computer for a role in place, `POST
+  /peer/teams/roles/{binding}/deliverable`), said changed when its SHA-256
+  differs from the one the check kept (`changedSince`). The answer is
+  `{task, n, path, size, from: commit|folder, kind: text|image, mime, …}`:
+  UTF-8 text up to 256 KB (`format`: `markdown` for a `.md`, else
+  `plain`), or a PNG, JPEG, GIF or WebP image up to 5 MB, told by its
+  first bytes (`data`, base64). Never a web page (by its name or its
+  first bytes), anything else that is no text, a file whose name usually
+  holds secrets, or one in a config directory or Mother Claude's data
+  folder. The refusals: `404 deliverable_not_found`, `409 not_delivered`
+  (not finished, not found there, or gone since), `409
+  deliverable_elsewhere` (its computer cannot be reached, or cannot read
+  it yet), `403 deliverable_refused`, `413 deliverable_too_large`, `415
+  deliverable_not_shown`, `422 read_failed`.
+* **On the screens** *New task* takes *Deliverables (one per line)*. A
+  task's sheet lists them under *Deliverables* with what Mother Claude
+  found (*Delivered*, *Missing*, *Empty*, *Unchanged*, *Not a file*, *Not
+  checked*, each saying why) and, for one delivered, *Read*: Markdown
+  rendered as on a session's page, plain text, or the image, with where
+  it was read from and whether it changed since.
 
 ### Review stages
 
@@ -1378,7 +1549,7 @@ checklists (`src-tauri/assets/playbooks/`), each read whole with
 
 | Step | For | What it holds |
 |---|---|---|
-| `planning` | the lead, a goal in planning | understand the goal; settle the design (what several tasks share is decided here, a question only you can answer goes in the plan); write the plan file; tasks a reviewer can judge one by one, with acceptance criteria a worker can run and what they build on; check the plan; ask for the approval |
+| `planning` | the lead, a goal in planning | understand the goal, reading the folders before asking; settle the design (what several tasks share is decided here, what only you can decide is asked on the goal, with options and a recommendation); write the plan file; tasks a reviewer can judge one by one, with acceptance criteria a worker can run, the files a task delivers and what they build on; check the plan, the brief saying what is in and out of scope, what done means and what is assumed, and no question left waiting; ask for the approval, and order goals that build on each other |
 | `task` | the role that holds a task | read the packet and ask before guessing; only what it asks (follow-ups are proposals); a test first; run what covers the change and read the role's own diff; commit; report with evidence and an outcome; what to do with a send-back |
 | `review` | a review task's holder; the lead at its stage | the report is a claim; read the diff and stay read-only; the spec verdict, then findings by severity with file and line, and what could not be checked; when to approve and when to ask for changes |
 | `finish` | the lead, once a goal's work is approved | look before integrating; keep, merge (`--no-ff --no-commit`, the gate on the merged result before the commit) or a pull request, each command its own Bash call; never squash, rebase or force; the report |
@@ -1433,16 +1604,16 @@ out of the audit log.
 
 | Tool | Who | What |
 |---|---|---|
-| `task_create` | lead; a worker proposes | write a packet for one role (`role`), or for any role of a kind (`kind`), for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`); a worker's is a proposal from the task it holds (`parent`) that waits for the lead or you (*Proposals*); the answer says when a task waits, and for what |
+| `task_create` | lead; a worker proposes | write a packet for one role (`role`), or for any role of a kind (`kind`), for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`), with the files it must deliver (`deliverables`, *Deliverables*); a worker's is a proposal from the task it holds (`parent`) that waits for the lead or you (*Proposals*); the answer says when a task waits, and for what |
 | `task_list`, `task_get` | everyone | the board (by status, role, kind or goal), one task |
 | `task_claim` | a worker, a task of its role or kind | rarely needed: handed tasks are claimed |
-| `task_update` | the holder (notes, `in_progress`, blocked with what it needs, give back); the lead (also priority, role or kind, packet, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, record a ruling, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
-| `task_done` | the holder (or the lead) | summary, branch, changed files, evidence, an answer to each acceptance criterion (`acceptance`: `done` needs every one passed, *Results and what a task needs*); outcome `doneWithConcerns` with concerns, or `failed`; a worker commits what it changed in its own worktree first (*A task's diff*), Mother Claude reads what it changed (*What a task changed*), and the gate Mother Claude runs comes before anything else (*The gate*) |
+| `task_update` | the holder (notes, `in_progress`, blocked with what it needs, give back); the lead (also priority, role or kind, packet and deliverables, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, record a ruling, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
+| `task_done` | the holder (or the lead) | summary, branch, changed files, evidence, an answer to each acceptance criterion (`acceptance`: `done` needs every one passed, *Results and what a task needs*) and each file it delivers there (*Deliverables*); outcome `doneWithConcerns` with concerns, or `failed`; a worker commits what it changed in its own worktree first (*A task's diff*), Mother Claude reads what it changed (*What a task changed*), and the gate Mother Claude runs comes before anything else (*The gate*) |
 | `task_diff` | everyone, read-only | what a task's work changed, or a goal's as a whole: every file, then patches within a byte budget (*A task's diff*); `from: "lastReview"`, what changed since its last verdict |
 | `task_review` | a review task's holder; the lead at its own stage, when a ruling is due, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's; required when one is due), the commit it read (`head`: refused once the work moved on) (*Review stages*); with `goal`, a verdict in a goal's final review (*Finishing a goal*) |
-| `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals; `team_status` also what waits for the caller (`yourMoves`, *Whose move it is*) |
+| `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals (each with its open questions and what it comes after); `team_status` also what waits for the caller (`yourMoves`, *Whose move it is*) |
 | `team_playbook` | everyone, read-only | a step's checklist: `planning`, `task`, `review` or `finish` (*Playbooks*) |
-| `team_goal` | lead | set a goal, read one with its tasks and rulings, or change one: active (approving its plan, or asking you to), done with a report (after its final review and finish step; `pullRequest` for a pull request), cancelled, a ruling (*Goals*, *Rulings*, *Finishing a goal*) |
+| `team_goal` | lead | set a goal, read one with its tasks, rulings, questions and answers, or change one: active (approving its plan, or asking you to), done with a report (after its final review and finish step; `pullRequest` for a pull request), cancelled, a ruling, what it comes after (`after`); ask you about it or withdraw a question (`ask`, `withdraw`) (*Goals*, *Questions on a goal*, *Goals in order*, *Rulings*, *Finishing a goal*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
 | `team_propose_role` | lead | ask for a role the team lacks — its charter, the files it may change, why — which you grant or decline, or which joins at once in a team that lets its lead add roles (*A role the lead asks for*) |
 | `team_send` | everyone (`to: "all"`: the lead) | write to another role, to the lead or to every role (*Team messages*) |
@@ -1929,7 +2100,9 @@ instead (above), and its work comes back as a branch.
   (*A task's diff*). The task's result names no branch: a branch of that
   computer is none here. The lead's charter says so, and that merging or
   pushing there is a task for that role, or yours. Its diff is read there
-  (*A task's diff*); no other git of Mother Claude's runs in the folder.
+  (*A task's diff*), and the files its tasks deliver are checked and read
+  there (*Deliverables*); no other git of Mother Claude's runs in the
+  folder.
 * **Nothing of the folder is ever reset or removed by Mother Claude.**
   Stopping the role, removing it there, removing the team, taking a
   permission back or unpairing only stop its session and, on a removal,
@@ -2110,7 +2283,7 @@ shows on a phone as on the desktop, and is no approval card.
 | `review` | a task's work is at a review stage of yours (`"by": "user"`; *Review stages*), past its gate | your verdict |
 | `finalReview` | a goal's final review is at your stage (*Finishing a goal*) | your verdict |
 | `roleRequest` | the lead asks for a role (*A role the lead asks for*) | grant or decline it |
-| `question` | a task's holder needs a decision or context the lead passed on to you, or access (*Results and what a task needs*) | answer it on the board |
+| `question` | a task's holder needs a decision or context the lead passed on to you, or access (*Results and what a task needs*); or the lead asks you about a goal (*Questions on a goal*: one for each goal, however many of its questions wait) | answer it on the task, or on the goal's sheet |
 | `roleWaits` | a role has waited 10 minutes or more to start, with the reasons (your limits, a usage window, a budget, another computer to update, Mother Claude's tools off) | make room, or let it wait |
 | `roleFailed` | a role could not start, and does not run (its last error) | what the error says, or start it again |
 | `gate` | the gate Mother Claude runs is not the command confirmed for the team, or its last run on a task still open could not start (*The gate*) | confirm the command (`PATCH …/settings` with `acceptCommand`), run it again, or give the gate back to the lead |
@@ -2130,8 +2303,8 @@ back once it resumes.
 
 Each kind reaches a phone as a push when it begins: *A plan waits for
 your approval*, *Task ready for review*, *A goal waits for your final
-review*, *The lead asks for a role*, *A task needs your answer*, *A role
-waits to start* (after the 10 minutes), *A role could not start* (once
+review*, *The lead asks for a role*, *A task needs your answer*, *The
+lead has a question*, *A role waits to start* (after the 10 minutes), *A role could not start* (once
 for each new error, not at each try), *The gate could not run*, *A team
 is stalled* (once, when it begins), and the budget alerts.
 
@@ -2156,7 +2329,8 @@ page its own, above the roles. The menu's Teams item and the phone's Teams
 tab carry the count of them all. Each line has its kind, how long it has
 waited, what it is about, a sentence and one button. On the team page it
 answers in place: *Read the plan* and *Review the change* open the goal's
-sheet, *Review it* and *Answer it* the task's, *Grant or decline* the role
+sheet, *Review it* and *Answer it* the task's (a question on a goal, the
+goal's), *Grant or decline* the role
 request's sheet (below), *Start it again* starts a role that could not
 start, and the gate's command is confirmed as at a start (*Confirm the
 command*: the command shown, then confirmed with its SHA-256) or the gate
@@ -2370,9 +2544,11 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/roles` (`POST`), `…/roles/{role}` (`PATCH`, `DELETE`), `…/settings` (`PATCH`) | `ManageData`; the dangerous right for a role without permission prompts, a role given another computer, or a gate Mother Claude is to run anew (`409 confirm_command`); `409 role_busy`, `409 team_changed` (*Changing a running team*) |
 | `…/role-requests` (`GET`), `…/role-requests/{n}` (`POST {allow, reason?}`) | any authenticated caller reads the roles the lead asked for; answering is `ManageData` (`404 request_not_found`, `409 request_decided`, `422 invalid_decision`; a grant is checked as an added role: *A role the lead asks for*) |
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`), `…/tasks/{n}/review` (`POST`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts, cancels and gives a verdict; what a task depends on is checked (`422 invalid_task`), a wait ends by what it waits for, never by hand (`409 task_conflict`), and a verdict naming a commit the work moved on from is `409 work_moved` |
-| `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`), `…/goals/{n}/send-back` (`POST`), `…/goals/{n}/review` (`POST`) | any authenticated caller, as the tasks: a phone sets, edits, approves (`status: active`), sends back, gives a final review's verdict, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found`, a send-back with no plan waiting or a verdict with no final review waiting for it `409 goal_conflict`, an approval naming a plan that changed since `409 plan_changed`, a verdict naming a change the team's branch moved on from `409 work_moved` |
+| `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`), `…/goals/{n}/send-back` (`POST`), `…/goals/{n}/review` (`POST`) | any authenticated caller, as the tasks: a phone sets, edits, approves (`status: active`), sends back, gives a final review's verdict, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found`, a send-back with no plan waiting or a verdict with no final review waiting for it `409 goal_conflict`, an approval naming a plan that changed since `409 plan_changed`, a verdict naming a change the team's branch moved on from `409 work_moved`; what a goal comes after is checked (`422 invalid_goal`, a cancelled one `409 goal_conflict`: *Goals in order*) |
+| `…/goals/{n}/questions/{q}` (`POST {picked?, text?}`) | any authenticated caller, as approving a plan: your answer to the lead's question (*Questions on a goal*); `404 question_not_found`, `409 goal_conflict` once it is answered or withdrawn or its goal ended, `422 invalid_goal` for an answer it does not take |
 | `…/decisions` (`GET`, `?goal=`, `?task=`) | any authenticated caller: the rulings on the board; a ruling is given with `PATCH` on its task or goal (`422 invalid_task`, `invalid_goal` when a part is missing) |
 | `…/tasks/{n}/diff`, `…/goals/{n}/diff` (`GET`, `?file=` repeated, `?max=`) | any authenticated caller: what the work changed (*A task's diff*); `404 task_not_found`/`goal_not_found`, `409 diff_not_recorded` when where it starts or ends was not recorded, `409 diff_elsewhere` for work in a folder of another computer that can't be reached or does not read it yet, `422 invalid_diff` for a path that is not a relative path in the project, `422 git_failed` |
+| `…/tasks/{n}/deliverables/{k}` (`GET`) | any authenticated caller: a file the task delivered, by the path its board kept (*Deliverables*); `404 task_not_found`/`deliverable_not_found`, `409 not_delivered`, `409 deliverable_elsewhere`, `403 deliverable_refused`, `413 deliverable_too_large`, `415 deliverable_not_shown`, `422 read_failed` |
 | `…/tasks/{n}/gate` (`GET`, `POST`, `DELETE`) | any authenticated caller reads a task's gate and its log (`404 gate_not_run`) and cancels it (`409 gate_not_running`); running it again needs the dangerous right (`409 gate_not_ours` when Mother Claude does not run that task's gate, `409 gate_not_now` while it runs or outside review). Starting or resuming a team whose gate Mother Claude runs needs the dangerous right and the command confirmed (`409 confirm_command`, `422 gate_dangerous`) |
 | `…/routines` (`GET`, `POST`), `…/routines/preview` (`POST`), `…/routines/{id}` (`PATCH`, `DELETE`), `…/routines/{id}/run` (`POST`) | any authenticated caller, as the tasks; adding, changing and filing one need the dangerous right while the team has a role without permission prompts (`403 dangerous_blocked`); `422 invalid_routine` (times that never come, a task with a goal, twenty already), `422 invalid_task` (the board's own checks), `404 routine_not_found`, `409 routine_not_filed` with why (*Routines*) |
 | `…/activity` (`GET`, `?before=`, `?limit=`, `?kind=`), `…/costs` (`GET`) | any authenticated caller: what happened in the team, and what its goals cost, estimated (*Activity and cost*; `422 invalid_kind`) |
@@ -2442,11 +2618,15 @@ Every change is audited (`team.*`) and a device's is told to the desktop.
   What a lead was reminded of, and which needs had their reminder, are kept
   while Mother Claude runs, not on the board.
 * Going back to a Mother Claude from before this (0.20) keeps when a task's
-  result was asked for, for when this one comes back, but drops a result's
-  acceptance answers and what Mother Claude read it changed once it writes
-  the board (that build writes a task's result without them). There a
-  role's `done` is held to no criterion, a verdict or an approval names
-  nothing, and nobody is asked for a result or reminded.
+  result was asked for, a goal's questions and what it comes after, and a
+  task's deliverables, for when this one comes back, but drops a result's
+  acceptance answers, what Mother Claude read it changed and what it found
+  of its deliverables once it writes the board (that build writes a task's
+  result without them). There a role's `done` is held to no criterion and
+  no file, a verdict or an approval names nothing, nobody is asked for a
+  result or reminded, the lead's questions are neither shown nor answered,
+  and a task that waits for an earlier goal stays blocked until somebody
+  unblocks it.
 * The router and admission control are the scheduler's (docs/ROUTING.md):
   each task's model comes from its routing policy, and each start from its
   admission rules; a task handed to a session is reported to it
