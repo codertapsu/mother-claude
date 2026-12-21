@@ -921,7 +921,26 @@ async fn team_status(state: &AppState, m: Member, _args: Value) -> Result<ToolOu
             })
         })
         .collect();
+    // What is the caller's to do next (docs/TEAMS.md "Whose move it is").
+    let yours: Vec<Value> = state
+        .teams
+        .boards
+        .read(&m.team.project, |b| super::moves::of(&m.team, b))
+        .into_iter()
+        .filter(|mv| mv.is_for(&m.binding.role, m.binding.lead))
+        .map(|mv| {
+            let mut v = json!({ "what": mv.what, "since": mv.since });
+            if let Some(g) = mv.goal {
+                v["goal"] = json!(g);
+            }
+            if let Some(t) = mv.task {
+                v["task"] = json!(t);
+            }
+            v
+        })
+        .collect();
     let mut out = json!({
+        "yourMoves": yours,
         "board": view.counts,
         "roles": roles,
     });

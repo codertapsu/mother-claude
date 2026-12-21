@@ -561,6 +561,18 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
         )
         .await,
     );
+    // Whose move it is: the frontend's, for the task it holds.
+    let status = json_of(&f.tool(Some(&fe), "team_status", json!({})).await);
+    let mine = status["yourMoves"].as_array().unwrap();
+    assert_eq!(mine.len(), 1, "{status}");
+    assert_eq!(mine[0]["task"], t1);
+    assert_eq!(
+        mine[0]["what"],
+        format!(
+            "Finish task {t1} «Login form» with task_done, or say what you need with \
+             task_update."
+        )
+    );
     let done = json_of(
         &f.tool(
             Some(&fe),
@@ -622,6 +634,25 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
         .await,
     );
     assert_eq!(passed["task"]["review"]["stage"], "lead", "{passed}");
+    // The lead's move now: its own stage.
+    let status = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
+    let moves = status["yourMoves"].as_array().unwrap();
+    assert!(
+        moves.iter().any(|m| m["task"] == t1
+            && m["what"].as_str().unwrap().starts_with(&format!(
+                "Give your verdict on task {t1} «Login form»'s work"
+            ))),
+        "{status}"
+    );
+    let status = json_of(&f.tool(Some(&fe), "team_status", json!({})).await);
+    assert!(
+        !status["yourMoves"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["task"] == t1),
+        "not the frontend's any more: {status}"
+    );
     wait_for("the lead's review notice", || {
         f.messages(&lead).iter().any(|m| {
             m.starts_with(&format!(

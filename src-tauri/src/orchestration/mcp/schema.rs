@@ -336,10 +336,13 @@ pub fn definitions() -> Vec<ToolDef> {
         ToolDef {
             name: "team_status".into(),
             title: Some("The team now".into()),
-            description: "The board's counts per status; per role: its state, model, the task \
-                it holds, how many wait for it, and why it waits when capacity holds it back; \
-                and the board's goals (the open ones, then the last that ended), each with its \
-                status and how many of its tasks are open and done."
+            description: "What waits for you (yourMoves: each thing that is yours to do next \
+                on the board, oldest first, with its goal or task; empty when nothing is) — \
+                read it first when you come back to the team's work; the board's counts per \
+                status; per role: its state, model, the task it holds, how many wait for it, \
+                and why it waits when capacity holds it back; and the board's goals (the open \
+                ones, then the last that ended), each with its status and how many of its \
+                tasks are open and done."
                 .into(),
             input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             annotations: read_only(),

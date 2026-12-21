@@ -623,7 +623,7 @@ that turned into several commits, or was done differently, says so here and unde
 
 ### M1 — Nothing stalls, nothing is approved blind (v0.21.0)
 
-- [ ] 1. `feat(teams): whose move it is`
+- [x] 1. `feat(teams): whose move it is`
 - [ ] 2. `feat(teams): ask a role that stopped without a result, once`
 - [ ] 3. `feat(teams): a stalled team needs you`
 - [ ] 4. `feat(teams): acceptance results in task_done`
@@ -677,3 +677,4 @@ that turned into several commits, or was done differently, says so here and unde
 |---|---|---|
 | 2026-12-21 | Approved as written. | |
 | 2026-12-21 | M0's first four commits are grouped as store, text and changes / the task and its waits / reviews and the gate / goals and rulings, and commits 6–9 are one file each. | Each commit moves one area whole, so its moves read as moves. |
+| 2026-12-21 | `team_status` answers `yourMoves`, a list, where M1 says `yourMove`. | A lead often has more than one move; the list is oldest first, and empty when nothing is its. |

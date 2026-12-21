@@ -172,8 +172,11 @@ three open at most), never a card, and never asked with a mode without
 permission prompts, another computer, an account or a budget. **What
 needs you** (`orchestration::needs`: `TeamView.needs`, `GET
 /api/teams/needs`) is computed from the board's and the team's own states
-at each read, never stored; a stopped team needs nothing. **A paused
-team** (`orchestration::pause`, `Team.paused`) starts, hands out, idles
+at each read, never stored; a stopped team needs nothing. **Whose move
+it is** (`orchestration::moves`) is computed the same way: for each open
+goal and task, who acts next (the lead, a role, the user, Mother Claude)
+and since when; `team_status` gives the caller its own (`yourMoves`).
+**A paused team** (`orchestration::pause`, `Team.paused`) starts, hands out, idles
 out and writes to nothing (thread messages and notices wait, `409
 team_paused`); its owned sessions here are paused by hand at their safe
 moments (`usage_guard::pause_session`, `409 confirm_pause` with each
