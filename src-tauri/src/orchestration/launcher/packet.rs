@@ -1,0 +1,697 @@
+//! What a role session is told: its first message, a task's packet, a review's,
+//! and the goals the lead hears of.
+
+use super::*;
+
+/// The first message of a role session started (or woken) for a task:
+/// what to do, the goal on `board` it is for, the results of the tasks it
+/// builds on, and how to report. It says it is the approved plan for the
+/// task — which also keeps a planning skill a user installed from sending
+/// the worker back to plan it again.
+pub fn packet(task: &Task, board: &Board) -> String {
+    if let Some(work) = task.review_of.and_then(|id| board.get(id)) {
+        return review_packet(task, work);
+    }
+    if let Some(goal) = task.review_of_goal.and_then(|g| board.goal(g)) {
+        return final_review_packet(task, goal, board);
+    }
+    let mut out = format!(
+        "[Mother Claude · assignment] Task {}: {}\n",
+        task.id, task.title
+    );
+    if !task.goal.is_empty() {
+        out.push_str(&format!("\nGoal: {}\n", task.goal));
+    }
+    if !task.acceptance.is_empty() {
+        out.push_str("\nAcceptance criteria:\n");
+        for a in &task.acceptance {
+            out.push_str(&format!("- {a}\n"));
+        }
+    }
+    if !task.files.is_empty() {
+        out.push_str(&format!("\nFiles: {}\n", task.files.join(", ")));
+    }
+    if !task.constraints.is_empty() {
+        out.push_str("\nConstraints:\n");
+        for c in &task.constraints {
+            out.push_str(&format!("- {c}\n"));
+        }
+    }
+    // What it is for, and what it builds on: what the board knows of them
+    // now, in short (task_get has the rest).
+    if let Some(g) = task.goal_id.and_then(|id| board.goal(id)) {
+        let plan = g
+            .plan_ref
+            .as_deref()
+            .map(|p| format!(" (its plan: {p})"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "\nPart of goal {} on the board: {}{plan}.\n",
+            g.id, g.title
+        ));
+        let brief = excerpt(&g.brief, PACKET_BRIEF_MAX);
+        if !brief.is_empty() {
+            out.push_str(&format!("«{brief}»\n"));
+        }
+    }
+    let builds_on: Vec<&Task> = task
+        .depends_on
+        .iter()
+        .filter_map(|id| board.get(*id))
+        .collect();
+    if !builds_on.is_empty() {
+        out.push_str("\nIt builds on:\n");
+        for d in builds_on {
+            let who = d.for_whom().unwrap_or_else(|| "no role".into());
+            out.push_str(&format!(
+                "- Task {}, {} ({who}, {})",
+                d.id,
+                d.title,
+                d.status.as_str()
+            ));
+            if let Some(r) = &d.result {
+                let summary = excerpt(&r.summary, PACKET_RESULT_MAX);
+                if !summary.is_empty() {
+                    out.push_str(&format!(": «{summary}»"));
+                }
+                if let Some(b) = r.branch.as_deref().filter(|b| !b.trim().is_empty()) {
+                    out.push_str(&format!(" Branch: {b}."));
+                }
+            }
+            out.push('\n');
+        }
+    }
+    if let Some(note) = task.progress.last() {
+        out.push_str(&format!("\nLast note ({}): {}\n", note.by, note.text));
+    }
+    // Sent back from its review — by a reviewer, or by the gate since —
+    // what to fix, and, past its role's rounds, that this session takes it
+    // over.
+    if let Some(g) = task.gate_sent_back() {
+        out.push_str(&gate_failed(g));
+    } else if let Some(v) = task
+        .verdicts
+        .last()
+        .filter(|v| v.verdict == VerdictKind::Changes && !task.status.ended())
+    {
+        out.push_str(&sent_back(v));
+    }
+    if let Some(r) = task.review.as_ref().filter(|r| r.fresh) {
+        out.push_str(&format!(
+            "\nYou take this task over: your role's work on it was sent back from review {}, so \
+             it goes on in a new session — this one, on a stronger model — and you own it now. \
+             What was done is in your checkout (task_diff {{\"id\": {}}} shows all of it; \
+             task_get has every verdict): keep what is right, redo what is not.\n",
+            board::times(r.round),
+            task.id
+        ));
+    }
+    out.push_str(&format!(
+        "\nThis packet is the approved plan for this task. Priority P{}{}. It is claimed for \
+         you: report with task_update {{\"id\": {}}} and finish with task_done {{\"id\": {}, \
+         \"summary\": …}}.",
+        task.priority,
+        task.class
+            .as_deref()
+            .map(|c| format!(", class {c}"))
+            .unwrap_or_default(),
+        task.id,
+        task.id
+    ));
+    out
+}
+
+/// The first message of a session started (or woken) for a review task:
+/// the work it reviews, the verdicts given on it before, and how to answer
+/// (docs/TEAMS.md "Review stages").
+pub(super) fn review_packet(task: &Task, work: &Task) -> String {
+    let w = work.id;
+    let mut out = format!(
+        "[Mother Claude · review] Task {}: {}\n",
+        task.id, task.title
+    );
+    if !task.goal.is_empty() {
+        out.push_str(&format!("\n{}\n", task.goal));
+    }
+    let who = work.for_whom().unwrap_or_else(|| "no role".into());
+    out.push_str(&format!("\nThe work: task {w}, {} ({who}).", work.title));
+    if let Some(r) = &work.result {
+        let summary = excerpt(&r.summary, PACKET_RESULT_MAX);
+        if !summary.is_empty() {
+            out.push_str(&format!(" Its report: «{summary}»."));
+        }
+        if !r.concerns.is_empty() {
+            let list: Vec<String> = r
+                .concerns
+                .iter()
+                .map(|c| format!("«{}»", excerpt(c, PACKET_RESULT_MAX)))
+                .collect();
+            out.push_str(&format!(" With concerns: {}.", list.join("; ")));
+        }
+        match r.evidence.iter().filter(|e| !e.verified).count() {
+            0 => {}
+            1 => out.push_str(" It ran 1 command as evidence (task_get shows it): its claim."),
+            n => out.push_str(&format!(
+                " It ran {n} commands as evidence (task_get shows them): its claim."
+            )),
+        }
+        if let Some(b) = r.branch.as_deref().filter(|b| !b.trim().is_empty()) {
+            out.push_str(&format!(" Branch: {b}."));
+        }
+    }
+    out.push_str(&format!(
+        "\n\nDo not trust the report: read the packet it was given (task_get {{\"id\": {w}}}) \
+         and what changed (task_diff {{\"id\": {w}}}), then check the code itself — first \
+         whether it does what its packet asks, then whether it is right.\n"
+    ));
+    if let Some((last, earlier)) = work.verdicts.split_last() {
+        out.push_str("\nVerdicts on it so far:\n");
+        for v in earlier {
+            out.push_str(&format!("- {}\n", verdict_head(v)));
+        }
+        out.push_str(&format!("- {}\n{}", verdict_head(last), verdict_body(last)));
+        if last.head.is_some() {
+            out.push_str(&format!(
+                "What changed since that verdict: task_diff {{\"id\": {w}, \"from\": \
+                 \"lastReview\"}}.\n"
+            ));
+        }
+    }
+    out.push_str(&format!(
+        "\nGive your verdict with task_review {{\"id\": {w}, \"verdict\": \"approve\" or \
+         \"changes\", \"spec\": \"ok\", \"missing\" or \"extra\", \"summary\": …, \
+         \"findings\": [{{\"severity\": \"critical\", \"important\" or \"minor\", \"file\": …, \
+         \"line\": …, \"text\": …}}], \"cannotVerify\": […]}}. Approve only when it does what \
+         its packet asks and nothing critical is left; changes needs a critical or important \
+         finding, or a spec that is not ok. Your verdict ends this review: no task_done. \
+         Priority P{}, class review.",
+        task.priority
+    ));
+    out
+}
+
+/// The first message of a session started (or woken) for a goal's final
+/// review: the goal and its plan, the tasks that did its work, the
+/// verdicts given before, and how to answer (docs/TEAMS.md "Finishing a
+/// goal").
+pub(super) fn final_review_packet(task: &Task, goal: &Goal, board: &Board) -> String {
+    let g = goal.id;
+    let mut out = format!(
+        "[Mother Claude · final review] Task {}: {}\n",
+        task.id, task.title
+    );
+    if !task.goal.is_empty() {
+        out.push_str(&format!("\n{}\n", task.goal));
+    }
+    let plan = goal
+        .plan_ref
+        .as_deref()
+        .map(|p| format!(" Its plan: {p}."))
+        .unwrap_or_default();
+    out.push_str(&format!("\nGoal {g}: {}.{plan}\n", goal.title));
+    let brief = excerpt(&goal.brief, PACKET_BRIEF_MAX);
+    if !brief.is_empty() {
+        out.push_str(&format!("«{brief}»\n"));
+    }
+    let work: Vec<&Task> = board
+        .tasks
+        .iter()
+        .filter(|t| t.goal_id == Some(g) && !t.is_review())
+        .collect();
+    if !work.is_empty() {
+        out.push_str("\nIts tasks:\n");
+        for t in work.iter().take(PACKET_GOAL_TASKS) {
+            let who = t.for_whom().unwrap_or_else(|| "no role".into());
+            out.push_str(&format!(
+                "- Task {}, {} ({who}, {})",
+                t.id,
+                t.title,
+                t.status.as_str()
+            ));
+            if let Some(r) = &t.result {
+                let summary = excerpt(&r.summary, PACKET_RESULT_MAX);
+                if !summary.is_empty() {
+                    out.push_str(&format!(": «{summary}»"));
+                }
+            }
+            out.push('\n');
+        }
+        if work.len() > PACKET_GOAL_TASKS {
+            out.push_str(&format!(
+                "… and {} more (task_list {{\"goal\": {g}}}).\n",
+                work.len() - PACKET_GOAL_TASKS
+            ));
+        }
+    }
+    out.push_str(&format!(
+        "\nDo not trust the reports: read the goal's whole change (task_diff {{\"goal\": {g}}}: \
+         from where its work started to where the team's branch is now) and check the code \
+         itself — first whether it does what the goal's brief and plan ask, then whether it is \
+         right as a whole: how its parts fit together, and what each task's own review could \
+         not see.\n"
+    ));
+    if let Some((last, earlier)) = goal.review.as_ref().and_then(|r| r.verdicts.split_last()) {
+        out.push_str("\nVerdicts in its final review so far:\n");
+        for v in earlier {
+            out.push_str(&format!("- {}\n", verdict_head(v)));
+        }
+        out.push_str(&format!("- {}\n{}", verdict_head(last), verdict_body(last)));
+    }
+    out.push_str(&format!(
+        "\nGive your verdict with task_review {{\"goal\": {g}, \"verdict\": \"approve\" or \
+         \"changes\", \"spec\": \"ok\", \"missing\" or \"extra\", \"summary\": …, \
+         \"findings\": [{{\"severity\": \"critical\", \"important\" or \"minor\", \"file\": …, \
+         \"line\": …, \"text\": …}}], \"cannotVerify\": […]}}. Approve only when the goal is \
+         done as its brief says and nothing critical is left; changes needs a critical or \
+         important finding, or a spec that is not ok — the lead then writes the fix tasks. Your \
+         verdict ends this review: no task_done. Priority P{}, class review.",
+        task.priority
+    ));
+    out
+}
+
+/// A verdict in one line: what it says, who gave it, in which round.
+pub(super) fn verdict_head(v: &Verdict) -> String {
+    let round = match v.round {
+        0 | 1 => String::new(),
+        r => format!(", round {r}"),
+    };
+    let said = match excerpt(&v.summary, PACKET_RESULT_MAX) {
+        s if s.is_empty() => String::new(),
+        s => format!(": «{s}»"),
+    };
+    format!("{}, by {}{round}{said}", verdict_line(v), v.by)
+}
+
+/// What a worker's packet says of the verdict that sent its task back:
+/// who, where, what it found, and what to do.
+pub(super) fn sent_back(v: &Verdict) -> String {
+    let at = match v.stage.as_str() {
+        "" => String::new(),
+        s => format!(" (stage {s})"),
+    };
+    let said = match excerpt(&v.summary, PACKET_RESULT_MAX) {
+        s if s.is_empty() => ".".to_string(),
+        s => format!(": «{s}»."),
+    };
+    let spec = match v.spec {
+        board::Spec::Ok => "",
+        board::Spec::Missing => " Something its packet asks is missing.",
+        board::Spec::Extra => " It does more than its packet asks.",
+    };
+    format!(
+        "\nSent back from review by {}{at}{said}{spec}\n{}Fix what it found (a minor finding at \
+         your judgement), commit, run what covers the change, and finish again with task_done: \
+         its review goes on from that stage.\n",
+        v.by,
+        verdict_body(v)
+    )
+}
+
+/// What a worker's packet says of the gate run that sent its task back:
+/// what ran where, how it ended, the end of its output, and what to do.
+pub(super) fn gate_failed(g: &GateRun) -> String {
+    let at = g
+        .commit
+        .as_deref()
+        .map(|c| format!(" at commit {}", &c[..12.min(c.len())]))
+        .unwrap_or_default();
+    let tail = match g.tail.trim() {
+        "" => "It printed nothing.".to_string(),
+        t => format!("Its output ends:\n```\n{t}\n```"),
+    };
+    format!(
+        "\nSent back by the gate: Mother Claude ran `{}` in your worktree{at}, and it {}. \
+         {tail}\nFix what fails, commit, and finish again with task_done: Mother Claude runs the \
+         gate again before anything else.\n",
+        g.cmd,
+        g.line()
+    )
+}
+
+/// A verdict's findings, one a line, and what it could not check; past
+/// [`PACKET_FINDINGS_MAX`] the rest are counted (task_get has them all).
+pub(crate) fn verdict_body(v: &Verdict) -> String {
+    let mut out = String::new();
+    let mut left = v.findings.len();
+    for (i, f) in v.findings.iter().enumerate() {
+        let severity = match f.severity {
+            board::Severity::Critical => "critical",
+            board::Severity::Important => "important",
+            board::Severity::Minor => "minor",
+        };
+        let at = match (&f.file, f.line) {
+            (Some(file), Some(line)) => format!(" {file}:{line} —"),
+            (Some(file), None) => format!(" {file} —"),
+            _ => String::new(),
+        };
+        let line = format!("{}. [{severity}]{at} {}\n", i + 1, f.text);
+        if out.len() + line.len() > PACKET_FINDINGS_MAX {
+            break;
+        }
+        out.push_str(&line);
+        left -= 1;
+    }
+    if left > 0 {
+        out.push_str(&format!(
+            "… and {left} more (task_get has every finding).\n"
+        ));
+    }
+    if !v.cannot_verify.is_empty() {
+        out.push_str(&format!(
+            "It could not check: {}.\n",
+            v.cannot_verify.join("; ")
+        ));
+    }
+    out
+}
+
+/// How much of a verdict's findings a packet gives.
+pub(super) const PACKET_FINDINGS_MAX: usize = 8_000;
+
+/// How much of a goal's brief a packet quotes (task_get and task_list
+/// have it whole).
+pub(super) const PACKET_BRIEF_MAX: usize = 600;
+
+/// How many of a goal's tasks its final review's packet lists.
+pub(super) const PACKET_GOAL_TASKS: usize = 30;
+
+/// How much of each result a task builds on a packet quotes.
+pub(super) const PACKET_RESULT_MAX: usize = 400;
+
+/// `text` on one line, at most `max` characters ("…" where it is cut).
+pub(super) fn excerpt(text: &str, max: usize) -> String {
+    let one = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() <= max {
+        return one;
+    }
+    let cut: String = one.chars().take(max).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// The lead's first message: the goals its conversation has not heard of
+/// ([`goals_text`]) and what happened while it was not running; `None`
+/// when there is neither (it starts quietly).
+pub fn lead_opening(goals: Option<String>, notices: &[String]) -> Option<String> {
+    let parts: Vec<String> = goals.into_iter().chain(notices.iter().cloned()).collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+/// When the lead hears of goals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Told {
+    /// In the first message of the team's first conversation: the brief
+    /// the team was started with.
+    TeamStart,
+    /// In the first message of a conversation new to the team (a new one,
+    /// or a session that took the role): every open goal.
+    NewConversation,
+    /// While it runs: the goals added since it last heard.
+    Since,
+}
+
+/// What a goals message carries in full: past it, goals are named by
+/// title (the first one always goes whole: the user's brief).
+pub(super) const GOALS_TEXT_BYTES: usize = 40_000;
+
+/// What the lead is told of `goals` (open ones it has not heard of, oldest
+/// first): each with its brief, then what to do with them. `None` without
+/// any.
+pub fn goals_text(team: &Team, goals: &[Goal], told: Told) -> Option<String> {
+    if goals.is_empty() {
+        return None;
+    }
+    let mut blocks: Vec<String> = Vec::new();
+    if told == Told::NewConversation {
+        blocks.push(
+            "[Mother Claude · goals] This conversation is new to the team: the board has its \
+             work so far (task_list), and these are the goals it works toward."
+                .to_string(),
+        );
+    }
+    let mut used = 0;
+    let mut by_title: Vec<&Goal> = Vec::new();
+    for g in goals {
+        let brief_goal = team.brief_goal == Some(g.id);
+        let status = g.status.as_str();
+        let (id, title) = (g.id, &g.title);
+        let head = match (told, brief_goal) {
+            (Told::TeamStart, true) => format!(
+                "[Mother Claude · team started] The user's brief for this team, goal {id} on \
+                 the board:"
+            ),
+            (Told::NewConversation, true) => {
+                format!("Goal {id} ({status}), the user's brief for this team: {title}")
+            }
+            (Told::NewConversation, false) => format!("Goal {id} ({status}): {title}"),
+            (_, true) => format!(
+                "[Mother Claude · goal] The user's brief for this team is goal {id} on the \
+                 board ({status}): {title}"
+            ),
+            (_, false) if g.by_user() => {
+                format!("[Mother Claude · goal] The user added goal {id} to the board: {title}")
+            }
+            (_, false) => {
+                format!("[Mother Claude · goal] Goal {id} is on the board ({status}): {title}")
+            }
+        };
+        // The brief whole at the team's start (the head has no title
+        // then), else when it says more than the title.
+        let brief = g.brief.trim();
+        let body = if told == Told::TeamStart && brief_goal {
+            Some(if brief.is_empty() {
+                title.as_str()
+            } else {
+                brief
+            })
+        } else {
+            Some(brief).filter(|b| !b.is_empty() && *b != title.as_str())
+        };
+        let block = match body {
+            Some(b) => format!("{head}\n\n{b}"),
+            None => head,
+        };
+        // Where its final review stands, when it is in one.
+        let block = match super::super::delegation::final_line(team, g) {
+            Some(line) => format!("{block}\n\n{line}"),
+            None => block,
+        };
+        if used > 0 && used + block.len() > GOALS_TEXT_BYTES {
+            by_title.push(g);
+            continue;
+        }
+        used += block.len();
+        blocks.push(block);
+    }
+    if !by_title.is_empty() {
+        let named: Vec<String> = by_title
+            .iter()
+            .map(|g| format!("goal {} ({}): {}", g.id, g.status.as_str(), g.title))
+            .collect();
+        blocks.push(format!(
+            "Also on the board, too long to give here (team_goal {{\"id\": …}} reads one): {}.",
+            named.join("; ")
+        ));
+    }
+    blocks.push(goals_how(goals, team.template.plans_by_user()));
+    Some(blocks.join("\n\n"))
+}
+
+/// What the lead does with the goals it is told of (`by_user`: the user
+/// approves the team's plans).
+pub(super) fn goals_how(goals: &[Goal], by_user: bool) -> String {
+    let planning: Vec<u64> = goals
+        .iter()
+        .filter(|g| g.status == GoalStatus::Planning)
+        .map(|g| g.id)
+        .collect();
+    let done = |id: &str| {
+        format!(
+            "once its tasks are done, close it with what came of it (team_goal {{\"id\": {id}, \
+             \"status\": \"done\", \"report\": \"…\"}})"
+        )
+    };
+    // Who lets a planning goal's tasks start.
+    let approve = |id: &str| match by_user {
+        true => format!(
+            "Its tasks wait until your user approves its plan: ask for that once the packets are \
+             written (team_goal {{\"id\": {id}, \"status\": \"active\"}}), and your user \
+             approves it or sends it back with a note"
+        ),
+        false => format!(
+            "Its tasks wait until the goal is active: set it active once the packets are written \
+             (team_goal {{\"id\": {id}, \"status\": \"active\"}})"
+        ),
+    };
+    match (goals, planning.as_slice()) {
+        ([_], [id]) => format!(
+            "Plan the work, write its task packets with task_create (each with goalId {id}), \
+             and follow them on the board. {}; {}.",
+            approve(&id.to_string()),
+            done(&id.to_string())
+        ),
+        ([g], []) => format!(
+            "Write the task packets it still needs with task_create (each with goalId {}), and \
+             follow them on the board; {}.",
+            g.id,
+            done(&g.id.to_string())
+        ),
+        (_, []) => format!(
+            "Write the task packets they still need with task_create (each with its goal's \
+             goalId), and follow them on the board; for each goal, {}.",
+            done("…")
+        ),
+        _ => format!(
+            "Plan the work of each goal that is planning, write its task packets with \
+             task_create (each with its goal's goalId), and follow them on the board. A goal's \
+             tasks wait for its plan: {}; for each goal, {}.",
+            match by_user {
+                true =>
+                    "once its packets are written, ask your user to approve it (team_goal \
+                         {\"id\": …, \"status\": \"active\"}), who approves it or sends it \
+                         back with a note",
+                false =>
+                    "once its packets are written, set the goal active (team_goal {\"id\": \
+                          …, \"status\": \"active\"})",
+            },
+            done("…")
+        ),
+    }
+}
+
+/// A role session's first message, and what it carries of the team's
+/// thread.
+pub(crate) struct Opening<'a> {
+    pub text: String,
+    /// The messages that waited for the role and are in `text`: they
+    /// reached it once its session took the message
+    /// ([`super::thread::Claim::reached`]); dropped, they wait again.
+    pub carried: super::super::thread::Claim<'a>,
+    /// The lead's: every goal its conversation has heard of once it took
+    /// the message (`RoleSlot::goals_told`).
+    pub goals_told: Option<Vec<u64>>,
+}
+
+/// A role session's first message: the goals the lead has not heard of
+/// and the notices that waited for it, or the packet of the task it starts
+/// for once `session` holds it (a claim that failed gives it none) — "you
+/// were working on this" when its conversation goes on with a task it held
+/// — then the messages of the team's thread that waited for it. A resumed
+/// conversation keeps the charter it started with: what changed in how the
+/// team works since then comes first, once
+/// ([`super::charter::update_for`]) — or, when its role or the team was
+/// changed while it ran, its whole charter as it is now
+/// ([`super::charter::changed`]). `place`: where it runs, when that is
+/// another computer.
+pub(crate) fn opening<'a>(
+    state: &'a AppState,
+    team: &Team,
+    role: &RoleDef,
+    session: &str,
+    task: Option<&Task>,
+    resumed: bool,
+    place: Option<&crate::machines::work::roles::lead::Place>,
+) -> Opening<'a> {
+    let slot = team.slot(&role.id);
+    let since = slot
+        .charter_rev
+        .unwrap_or(super::super::charter::FIRST_CHARTER_REV);
+    let update = resumed
+        .then(|| match since {
+            super::super::charter::NO_CHARTER_REV => {
+                super::super::charter::update_for(team, role, since, place)
+            }
+            _ if slot.charter_changed => Some(super::super::charter::changed(team, role, place)),
+            _ => super::super::charter::update_for(team, role, since, place),
+        })
+        .flatten();
+    let lead = role.lead.then(|| lead_goals(state, team, role, resumed));
+    let (goals, goals_told) = match lead {
+        Some((text, told)) => (text, Some(told)),
+        None => (None, None),
+    };
+    let body = Some(opening_body(
+        state, team, role, session, task, resumed, goals,
+    ))
+    .filter(|b| !b.is_empty());
+    let (messages, carried) = super::super::delegation::waiting_for_opening(state, team, role);
+    let text = update
+        .into_iter()
+        .chain(body)
+        .chain(messages)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Opening {
+        text,
+        carried,
+        goals_told,
+    }
+}
+
+/// What the lead's first message tells of the goals, and every goal its
+/// conversation will have heard of once it took it. A resumed conversation
+/// heard of the ones its slot names; a new one, or that of a session that
+/// takes the role, of none.
+pub(super) fn lead_goals(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    resumed: bool,
+) -> (Option<String>, Vec<u64>) {
+    let slot = team.slot(&role.id);
+    let taken = slot.charter_rev == Some(super::super::charter::NO_CHARTER_REV);
+    let fresh = !resumed || taken;
+    let known = if fresh { Vec::new() } else { slot.goals_told };
+    let goals = super::super::delegation::untold_goals(state, team, &known);
+    let told = if !fresh {
+        Told::Since
+    } else if slot.started_at.is_none() && !taken {
+        Told::TeamStart
+    } else {
+        Told::NewConversation
+    };
+    let text = goals_text(team, &goals, told);
+    let mut all = known;
+    all.extend(goals.iter().map(|g| g.id));
+    (text, all)
+}
+
+pub(super) fn opening_body(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    session: &str,
+    task: Option<&Task>,
+    resumed: bool,
+    goals: Option<String>,
+) -> String {
+    let notices = state.teams.runtime(&team.id, &role.id).pending_notices;
+    if role.lead {
+        return lead_opening(goals, &notices).unwrap_or_default();
+    }
+    // The task as the board has it now, when this session holds it: `task`
+    // was read before the start, and the claim fails when the task went to
+    // another role or session, back on the board or to its end meanwhile.
+    let current = task.and_then(|t| {
+        state.teams.boards.read(&team.project, |b| {
+            b.get(t.id)
+                .filter(|x| x.status.held() && x.claimed_by.as_deref() == Some(session))
+                .map(|x| packet(x, b))
+        })
+    });
+    // What waited for it (its team was paused) comes first.
+    let body = match current {
+        // Its conversation goes on with the task it held. One handed to it
+        // now is new to it, resumed or not.
+        Some(c) if resumed && task.is_some_and(|t| t.status.held()) => {
+            format!("[Mother Claude · resumed] You were working on this.\n\n{c}")
+        }
+        Some(c) => c,
+        None => String::new(),
+    };
+    notices
+        .into_iter()
+        .chain(Some(body).filter(|b| !b.is_empty()))
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}

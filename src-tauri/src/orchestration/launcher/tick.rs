@@ -1,0 +1,629 @@
+//! The launcher's loop: each running team's roles started, handed their next
+//! task, woken and stopped when idle.
+
+use super::*;
+
+/// How often the loop runs without being nudged.
+pub const TICK: Duration = Duration::from_secs(3);
+
+/// A role that waits this long for capacity is worth a push.
+pub const WAIT_PUSH_AFTER_MS: i64 = 10 * 60_000;
+
+pub(super) async fn dispatch(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    session: &str,
+    task: &Task,
+) {
+    let decision = choose(state, team, role, Some(task));
+    let now = now_ms();
+    let sid = session.to_string();
+    let tid = task.id;
+    let me = role.role_ref();
+    let choice = decision.choice.clone();
+    let reason = decision.reason.clone();
+    // Where its work starts, read before the packet reaches the session (a
+    // review makes none).
+    let start = match task.is_review() {
+        false => super::super::work::start_of(state, team, role).await,
+        true => None,
+    };
+    let Ok((change, text)) = state.teams.boards.mutate(&team.project, |b| {
+        let mut c = b.assign(tid, &sid, &me, now)?;
+        b.set_model(tid, choice, &reason, now);
+        if let Some((base, shared)) = start {
+            if let Some(t) = b.start_work(tid, &sid, Some(base), shared) {
+                c.task = t;
+            }
+        }
+        // Sent back past its rounds to a role whose session Mother Claude
+        // does not start (the loop stops any other first): it goes on.
+        if let Some(f) = b.took_fresh(tid, &sid, None, now) {
+            c.task = f.task;
+        }
+        let text = packet(&c.task, b);
+        Ok::<_, super::super::board::BoardError>((c, text))
+    }) else {
+        return;
+    };
+    super::super::delegation::on_change(state, &team.id, change).await;
+    if super::super::delegation::deliver(state, team, &role.id, &text).await {
+        task_started(state, team, role, session, tid);
+    } else {
+        // Nobody took it: back on the board.
+        let _ = state.teams.boards.mutate(&team.project, |b| {
+            Ok::<_, super::super::board::BoardError>(b.release(
+                &sid,
+                "its session could not take it",
+                now_ms(),
+            ))
+        });
+    }
+}
+
+/// How long a review waits for the work of a role on another computer that
+/// is still on its way here before it opens on what is here.
+pub(super) const LANDING_GRACE_MS: i64 = 10 * 60_000;
+
+/// What `role` takes next in a pass of the loop, of `tasks`: a task to do
+/// for it or its kind that it may take, that waits for nothing and that no
+/// other role took in this pass, the most urgent first. While a task of its
+/// own is in review (`in_review`) it takes only reviews, while the gate
+/// runs in its worktree (`gating`) nothing. On a computer whose team tools
+/// do not review yet (`no_reviews`) a review comes after every other task,
+/// and never to its running session (`alive`): its start waits instead,
+/// for that computer's update.
+pub(super) fn next_task<'a>(
+    tasks: &'a [Task],
+    role: &RoleDef,
+    in_review: bool,
+    gating: bool,
+    no_reviews: bool,
+    alive: bool,
+    handed: &HashSet<u64>,
+) -> Option<&'a Task> {
+    let me = role.role_ref();
+    tasks
+        .iter()
+        .filter(|t| {
+            t.status == TaskStatus::Todo
+                && t.is_for(&me)
+                && board::may_take(tasks, t, &role.id)
+                && (!in_review || t.is_review())
+                && !gating
+                && !t.waits()
+                && !handed.contains(&t.id)
+                && !(no_reviews && alive && t.is_review())
+        })
+        .min_by_key(|t| (no_reviews && t.is_review(), t.priority, t.id))
+}
+
+/// Whether `task` waits for a review task to be opened: in review at a
+/// stage a role or a kind gives, none open for it, and its work here to
+/// read (or waited for long enough).
+pub(super) fn review_due(task: &Task, now: i64) -> bool {
+    let at_stage = task.stage().is_some_and(|s| {
+        matches!(s.reviewer, Reviewer::Role | Reviewer::Kind) && s.child.is_none()
+    });
+    let on_its_way = task
+        .remote
+        .as_ref()
+        .is_some_and(|r| r.pending && !r.in_place && now - r.at < LANDING_GRACE_MS);
+    at_stage && !on_its_way && !task.gate_pending()
+}
+
+/// The idle-stop rule (docs/TEAMS.md "How a team runs", 5): a session that
+/// sat idle with nothing to do since `since` (epoch ms) is stopped once
+/// `minutes` went by (0: never). The loop applies it to role sessions; the
+/// sessions of tasks another computer handed this one follow it too
+/// (`machines::work::tasks::stop_idle`).
+pub fn idle_stop_due(since: i64, now: i64, minutes: u32) -> bool {
+    minutes > 0 && now - since >= i64::from(minutes) * 60_000
+}
+
+/// One pass of the loop over every team, then the sessions this computer
+/// runs for others: tasks they handed it, and team roles whose lead went
+/// quiet (the same idle-stop rule).
+pub async fn tick(state: &AppState) {
+    let now = now_ms();
+    // What the roles on other computers are doing (in the background: the
+    // loop reads what was last heard).
+    crate::machines::work::roles::lead::refresh_all(state);
+    // The routines due now file their tasks, which this pass hands out.
+    super::super::routines::tick(state, now).await;
+    let mut running = running_workers(state).await;
+    for team in state.teams.all() {
+        brief_to_goal(state, &team).await;
+        // Every task's wait as the board says now (a change elsewhere, or a
+        // board an older version wrote).
+        let settled = state.teams.boards.settle(&team.project);
+        super::super::delegation::on_changes(state, &team.id, settled).await;
+        if team.stopped {
+            continue;
+        }
+        tick_team(state, &team, now, &mut running).await;
+    }
+    crate::machines::work::tasks::stop_idle(state, now).await;
+    crate::machines::work::roles::host::stop_unattended(state, now).await;
+    // The gate Mother Claude runs: the next one starts, a cut one waits
+    // again (docs/TEAMS.md "The gate").
+    super::super::gate::pump(state).await;
+    // The teams whose board changed: their view, once for every change.
+    for id in state.teams.views_to_send() {
+        super::super::delegation::publish_team(state, &id).await;
+    }
+}
+
+/// The brief of a team started before goals becomes a goal of its board,
+/// active (its work began without one), once: the lead hears of it as of
+/// any goal, and no longer with every start.
+pub(super) async fn brief_to_goal(state: &AppState, team: &Team) {
+    if team.brief_goal.is_some() {
+        return;
+    }
+    let Some(brief) = team
+        .brief
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+    else {
+        return;
+    };
+    let draft = super::super::board::GoalDraft {
+        title: super::super::board::title_of(brief),
+        brief: brief.to_string(),
+        plan_ref: None,
+        status: Some(GoalStatus::Active),
+    };
+    let made = state.teams.boards.mutate(&team.project, |b| {
+        b.create_goal(
+            draft,
+            &super::super::board::Actor::System,
+            &super::super::board::GoalRule::default(),
+            now_ms(),
+        )
+    });
+    let change = match made {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(team = %team.id, "the team's brief did not become a goal: {e}");
+            return;
+        }
+    };
+    let id = change.goal.id;
+    state.teams.update(&team.id, |t| t.brief_goal = Some(id));
+    super::super::delegation::on_goal_change(state, &team.id, change).await;
+}
+
+/// What a role would start for, and how urgent it is.
+pub(super) struct Want {
+    role: String,
+    task: Option<u64>,
+    priority: u8,
+    lead: bool,
+}
+
+pub(super) async fn tick_team(
+    state: &AppState,
+    team: &Team,
+    now: i64,
+    running: &mut Vec<RunningWorker>,
+) {
+    // Paused (docs/TEAMS.md "Pausing a team"): nothing of it starts, is
+    // handed out, stops as idle or is written to; what the board itself
+    // does (a review, a final review opened) goes on.
+    let paused = team.paused.as_ref();
+    // What waits in the thread for a session that takes messages now.
+    if paused.is_none() {
+        super::super::delegation::flush_waiting(state, team).await;
+    }
+    let mut tasks: Vec<Task> = state.teams.boards.read(&team.project, |b| b.tasks.clone());
+    // A task in review at a stage a role or a kind gives gets its review
+    // task here, so one lost to a restart or a cancel comes back.
+    let due: Vec<u64> = tasks
+        .iter()
+        .filter(|t| review_due(t, now))
+        .map(|t| t.id)
+        .collect();
+    if !due.is_empty() {
+        let rule = team.review_rule();
+        let opened = state
+            .teams
+            .boards
+            .mutate(&team.project, |b| {
+                Ok::<_, board::BoardError>(
+                    due.iter()
+                        .flat_map(|id| b.open_review(*id, &rule, now))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap_or_default();
+        if !opened.is_empty() {
+            super::super::delegation::on_changes(state, &team.id, opened).await;
+            tasks = state.teams.boards.read(&team.project, |b| b.tasks.clone());
+        }
+    }
+    // A goal whose work has ended gets its final review here — a round, or
+    // its stage's review task again — so one lost to a restart comes back
+    // (docs/TEAMS.md "Finishing a goal").
+    let rule = team.review_rule();
+    let goals = state
+        .teams
+        .boards
+        .read(&team.project, |b| b.final_reviews_due(&rule));
+    if !goals.is_empty() {
+        for g in goals {
+            // The change it reads ends where the team's branch is now.
+            let head = super::super::delegation::branch_tip(state, team).await;
+            let opened = state.teams.boards.mutate(&team.project, |b| {
+                Ok::<_, board::BoardError>(b.open_final_review(g, &rule, head, now_ms()))
+            });
+            if let Ok(Some(change)) = opened {
+                super::super::delegation::on_goal_change(state, &team.id, change).await;
+            }
+        }
+        tasks = state.teams.boards.read(&team.project, |b| b.tasks.clone());
+    }
+    let open = tasks.iter().any(|t| !t.status.ended());
+    let mut wants: Vec<Want> = Vec::new();
+    let mut changed = false;
+    let mut live = Vec::new();
+    for role in &team.template.roles {
+        live.push((role, liveness(state, &team.slot(&role.id)).await));
+    }
+    let workers_up = live.iter().filter(|(r, (up, _))| !r.lead && *up).count();
+    // A role on a computer whose team tools do not review yet: its session
+    // there is handed no review, and it takes one only while stopped — its
+    // start then waits, with that computer's update as the reason
+    // (`roles::lead::start`).
+    let reviews_open = tasks
+        .iter()
+        .any(|t| t.is_review() && t.status == TaskStatus::Todo);
+    let no_review: HashSet<String> = if reviews_open {
+        team.template
+            .roles
+            .iter()
+            .filter(|r| !r.lead && team.runs_elsewhere(r))
+            .filter(|r| {
+                crate::machines::work::roles::lead::review_waits(state, team, r, &team.slot(&r.id))
+                    .is_some()
+            })
+            .map(|r| r.id.clone())
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    // A session that runs with nothing to do first: of the roles of one
+    // kind, the one that sits idle takes a task before a stopped one starts
+    // for it, and one that cannot review comes after the others.
+    live.sort_by_key(|(r, (up, busy))| (!(*up && !*busy), no_review.contains(&r.id)));
+    // The tasks handed out (or wanted for a start) in this pass: a task for
+    // a kind goes to one role of it.
+    let mut handed: HashSet<u64> = HashSet::new();
+    for (role, (alive, busy)) in live {
+        if team.folder_of(role).is_none() {
+            // Its folder was left out: it never starts.
+            continue;
+        }
+        let slot = team.slot(&role.id);
+        let rt = state.teams.runtime(&team.id, &role.id);
+        let sid = slot.session_id.clone();
+        // Goals the lead's conversation has not heard of.
+        let untold = role.lead
+            && !super::super::delegation::untold_goals(state, team, &slot.goals_told).is_empty();
+        let held = sid.as_deref().and_then(|s| {
+            tasks
+                .iter()
+                .filter(|t| t.status.held() && t.claimed_by.as_deref() == Some(s))
+                .min_by_key(|t| (t.priority, t.id))
+                .cloned()
+        });
+        // While its task is in review it takes only reviews: its next
+        // commits would blur that task's diff. While Mother Claude's gate
+        // runs in its worktree it takes nothing, and is not stopped as
+        // idle: the gate's failure comes back to it.
+        let in_review = tasks
+            .iter()
+            .any(|t| t.stage().is_some() && t.role.as_deref() == Some(role.id.as_str()));
+        let gating = tasks
+            .iter()
+            .any(|t| t.gate_pending() && t.role.as_deref() == Some(role.id.as_str()));
+        let next = next_task(
+            &tasks,
+            role,
+            in_review,
+            gating,
+            no_review.contains(&role.id),
+            alive,
+            &handed,
+        )
+        .cloned();
+        if !alive {
+            if sid.is_some() && slot.stopped_at.is_none() && !rt.starting {
+                // Its session ended (by itself, or a crash): stopped.
+                state.teams.update(&team.id, |t| {
+                    if let Some(s) = t.roles.get_mut(&role.id) {
+                        s.stopped_at = Some(now);
+                    }
+                });
+                changed = true;
+                // Mother Claude stopped it as it started, as its team tools
+                // did not load: started again only after a while, or by
+                // someone.
+                if let Some(stop) = sid
+                    .as_deref()
+                    .and_then(|s| state.control.stopped_at_start(s))
+                {
+                    let why = plugin_missing(&stop.why);
+                    state.teams.with_runtime(&team.id, &role.id, |r| {
+                        r.last_error = Some(why.clone());
+                        r.retry_after = Some(stop.at + PLUGIN_RETRY_MS);
+                    });
+                    super::super::delegation::push_failed(state, team, &role.id, &why);
+                    // Nobody works on what it held meanwhile.
+                    let held_by = sid.as_deref().unwrap_or_default();
+                    let released = state
+                        .teams
+                        .boards
+                        .mutate(&team.project, |b| {
+                            Ok::<_, board::BoardError>(b.release(
+                                held_by,
+                                "its session stopped as it started, without Mother Claude's \
+                                 plugin",
+                                now,
+                            ))
+                        })
+                        .unwrap_or_default();
+                    super::super::delegation::on_changes(state, &team.id, released).await;
+                    continue;
+                }
+            }
+            if paused.is_some() {
+                // Nothing starts: nothing waits for room either.
+                if rt.waiting.is_some() {
+                    state
+                        .teams
+                        .with_runtime(&team.id, &role.id, |r| r.waiting = None);
+                    changed = true;
+                }
+                continue;
+            }
+            if rt.starting || rt.retry_after.is_some_and(|r| r > now) {
+                continue;
+            }
+            if slot.foreign && sid.is_some() {
+                // A foreign session's role: Mother Claude never starts it.
+                // Once it has ended, work for the role starts an owned one.
+                if state
+                    .find_session(sid.as_deref().unwrap_or_default())
+                    .await
+                    .is_some_and(|s| s.live)
+                {
+                    continue;
+                }
+            }
+            // A message that waits for it and starts its session.
+            let woken = super::super::delegation::wanted_for_messages(state, team, role);
+            if role.lead {
+                let wanted = slot.session_id.is_none() && role.autostart
+                    || !rt.pending_notices.is_empty()
+                    || slot.wanted
+                    || woken
+                    || untold
+                    || (slot.session_id.is_none() && open);
+                if wanted {
+                    wants.push(Want {
+                        role: role.id.clone(),
+                        task: None,
+                        priority: 0,
+                        lead: true,
+                    });
+                }
+            } else if let Some(t) = held.as_ref().or(next.as_ref()) {
+                handed.insert(t.id);
+                wants.push(Want {
+                    role: role.id.clone(),
+                    task: Some(t.id),
+                    priority: t.priority,
+                    lead: false,
+                });
+            } else if slot.wanted || woken || (slot.session_id.is_none() && role.autostart) {
+                wants.push(Want {
+                    role: role.id.clone(),
+                    task: None,
+                    priority: 3,
+                    lead: false,
+                });
+            } else if rt.waiting.is_some() {
+                state
+                    .teams
+                    .with_runtime(&team.id, &role.id, |r| r.waiting = None);
+                changed = true;
+            }
+            continue;
+        }
+        // Up, and being given to a session that runs already (`take`):
+        // left alone until that is over, as the role may be as it was again.
+        if rt.starting {
+            continue;
+        }
+        if let Some(p) = paused {
+            // Held as its team is: handed nothing, never stopped as idle. A
+            // session that came up after the pause (a start under way then)
+            // is held too.
+            if rt.idle_since.is_some() {
+                state
+                    .teams
+                    .with_runtime(&team.id, &role.id, |r| r.idle_since = None);
+            }
+            let held = p
+                .roles
+                .get(&role.id)
+                .is_some_and(|r| sid.as_deref() == Some(r.session.as_str()));
+            if !held && super::super::pause::hold(state, &team.id, &role.id).await {
+                changed = true;
+            }
+            continue;
+        }
+        if untold {
+            // Queued behind a turn that runs, as a notice is.
+            super::super::delegation::tell_goals(state, &team.id, Told::Since).await;
+        }
+        // Up: hand it the next task when it sits idle with nothing.
+        if busy {
+            if rt.idle_since.is_some() {
+                state
+                    .teams
+                    .with_runtime(&team.id, &role.id, |r| r.idle_since = None);
+            }
+            continue;
+        }
+        if !role.lead && held.is_none() {
+            if let (Some(t), Some(s)) = (next.as_ref(), sid.as_deref()) {
+                handed.insert(t.id);
+                if t.wants_fresh() && !slot.foreign {
+                    // Sent back past its role's rounds: a new session takes
+                    // it, so this one stops (the next pass starts that one,
+                    // once it is down).
+                    if slot.stopped_at.is_none() {
+                        stop_role(
+                            state,
+                            &team.id,
+                            &role.id,
+                            "a new session of the role takes its task",
+                        )
+                        .await;
+                        ws::publish_notice(
+                            state,
+                            NoticeLevel::Info,
+                            format!(
+                                "Task {} of {} was sent back {}: a new session of the {} role \
+                                 takes it, on a stronger model",
+                                t.id,
+                                team.label,
+                                board::times(t.review.as_ref().map_or(0, |r| r.round)),
+                                role.title
+                            ),
+                            Some(s),
+                        );
+                        running.retain(|w| w.session_id != s);
+                    }
+                } else {
+                    dispatch(state, team, role, s, t).await;
+                }
+                changed = true;
+                continue;
+            }
+        }
+        // Idle with nothing to do: stopped after the template's minutes.
+        let nothing = if role.lead {
+            !open && workers_up == 0
+        } else {
+            held.is_none() && next.is_none() && !gating
+        };
+        if !nothing || slot.wanted || slot.foreign {
+            if rt.idle_since.is_some() {
+                state
+                    .teams
+                    .with_runtime(&team.id, &role.id, |r| r.idle_since = None);
+            }
+            continue;
+        }
+        let since = match rt.idle_since {
+            Some(s) => s,
+            None => {
+                state
+                    .teams
+                    .with_runtime(&team.id, &role.id, |r| r.idle_since = Some(now));
+                now
+            }
+        };
+        let minutes = team.template.idle_stop_minutes();
+        if idle_stop_due(since, now, minutes) {
+            stop_role(
+                state,
+                &team.id,
+                &role.id,
+                "the role was idle with nothing to do",
+            )
+            .await;
+            ws::publish_notice(
+                state,
+                NoticeLevel::Info,
+                format!(
+                    "Stopped the {} role of {}: idle for {minutes} min with nothing to do",
+                    role.title, team.label
+                ),
+                sid.as_deref(),
+            );
+            running.retain(|w| Some(w.session_id.as_str()) != sid.as_deref());
+            changed = true;
+        }
+    }
+    // The lead first, then by priority.
+    wants.sort_by_key(|w| (!w.lead, w.priority));
+    for w in wants {
+        match start_role(state, &team.id, &w.role, w.task, running).await {
+            Ok(sid) => {
+                let role = team.role(&w.role);
+                // A role that runs on another computer counts there.
+                if role.is_some_and(|r| !team.runs_elsewhere(r)) {
+                    running.push(RunningWorker {
+                        session_id: sid,
+                        project: team.project_of(&w.role),
+                        role: w.role.clone(),
+                        model: role.and_then(|r| r.model.clone()).unwrap_or_default(),
+                        lead: w.lead,
+                        for_machine: None,
+                    });
+                }
+            }
+            Err(StartError::Waiting(_)) => {
+                let rt = state.teams.runtime(&team.id, &w.role);
+                if let Some(wait) = rt
+                    .waiting
+                    .filter(|x| !x.pushed && now - x.since >= WAIT_PUSH_AFTER_MS)
+                {
+                    state.teams.with_runtime(&team.id, &w.role, |r| {
+                        if let Some(x) = r.waiting.as_mut() {
+                            x.pushed = true;
+                        }
+                    });
+                    super::super::delegation::push_waiting(state, team, &w.role, &wait.reasons);
+                }
+                changed = true;
+            }
+            Err(e) => {
+                tracing::debug!(team = %team.id, role = %w.role, error = %e, "role not started");
+            }
+        }
+    }
+    if changed {
+        super::super::delegation::publish_team(state, &team.id).await;
+    }
+}
+
+/// Run the loop: every [`TICK`] and whenever something nudges it. Called
+/// once from `server::serve`; later calls do nothing.
+pub fn start(state: &AppState) {
+    use std::sync::atomic::Ordering;
+    if state.teams.started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    let weak = std::sync::Arc::downgrade(state);
+    let wake = state.teams.wake.clone();
+    tokio::spawn(async move {
+        loop {
+            let Some(state) = weak.upgrade() else {
+                break;
+            };
+            tick(&state).await;
+            drop(state);
+            let _ = tokio::time::timeout(TICK, wake.notified()).await;
+        }
+    });
+}
