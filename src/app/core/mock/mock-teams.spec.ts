@@ -413,11 +413,16 @@ describe('MockTeams', () => {
   it("asks to confirm the gate's command before a team runs it unasked", async () => {
     const team = (await call('/teams')).body.teams[0] as TeamView;
     expect(team.integration.gateRunner).toBe('auto');
-    // Resuming the demo team: the command first, then its SHA-256 back.
+    // Resuming the demo team: its commands first (the gate, then the
+    // build on a goal's whole change), then their SHA-256 back.
     const asked = await call(`/teams/${team.id}/resume`, 'POST', {});
     expect(asked.status).toBe(409);
     expect(asked.body.error.code).toBe('confirm_command');
-    expect(asked.body.error.command).toBe('npm test');
+    expect(asked.body.error.command).toBe('npm test\nnpm run build');
+    expect(asked.body.error.commands).toEqual([
+      { id: 'gate', title: '', cmd: 'npm test' },
+      { id: 'build', title: 'The build', cmd: 'npm run build' },
+    ]);
     expect(asked.body.error.sha256).toMatch(/^[0-9a-f]{64}$/);
     const resumed = await call(`/teams/${team.id}/resume`, 'POST', {
       acceptCommand: asked.body.error.sha256,
@@ -623,7 +628,7 @@ describe('MockTeams', () => {
     const asked = await call(`${base}/settings`, 'PATCH', gate);
     expect(asked.status).toBe(409);
     expect(asked.body.error.code).toBe('confirm_command');
-    expect(asked.body.error.command).toBe('npm run check');
+    expect(asked.body.error.command).toBe('npm run check\nnpm run build');
     const sure = { ...gate, acceptCommand: asked.body.error.sha256 };
     const set = await call(`${base}/settings`, 'PATCH', sure);
     expect(set.status).toBe(200);

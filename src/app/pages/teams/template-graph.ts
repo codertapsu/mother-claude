@@ -10,6 +10,7 @@ import { tr } from '../../core/i18n/i18n';
 import {
   BY_LEAD,
   BY_USER,
+  Check,
   FOLDER_DESCRIPTION_MAX,
   FOLDER_ID_MAX,
   FOLDER_TITLE_MAX,
@@ -30,6 +31,7 @@ import {
   TeamTemplate,
   TemplateIssue,
   TemplateReview,
+  checksOf,
 } from '../../core/teams';
 
 /** The grid nodes snap to. */
@@ -867,6 +869,31 @@ export function setRoleFolder(t: TeamTemplate, id: string, folder: string): Team
 export function updateIntegration(t: TeamTemplate, patch: Partial<Integration>): TeamTemplate {
   if (!isObject(t.integration) && Object.values(patch).every((v) => v === undefined)) return t;
   return { ...t, integration: withFields(integrationOf(t), patch) };
+}
+
+/** A new check at the end of the template's (`integration.checks`), its id
+ * one no other check has. */
+export function addCheck(t: TeamTemplate): TeamTemplate {
+  const list = checksOf(integrationOf(t));
+  const taken = new Set(list.map((c) => c.id));
+  let n = list.length + 1;
+  while (taken.has(`check-${n}`)) n++;
+  return updateIntegration(t, { checks: [...list, { id: `check-${n}`, cmd: '' }] });
+}
+
+/** Check `n` with `patch` (a field `undefined` is left out). */
+export function updateCheck(t: TeamTemplate, n: number, patch: Partial<Check>): TeamTemplate {
+  const list = checksOf(integrationOf(t));
+  if (!list[n]) return t;
+  return updateIntegration(t, {
+    checks: list.map((c, i) => (i === n ? withFields(c, patch) : c)),
+  });
+}
+
+/** The template without check `n` (and without `checks` once none is left). */
+export function removeCheck(t: TeamTemplate, n: number): TeamTemplate {
+  const list = checksOf(integrationOf(t)).filter((_, i) => i !== n);
+  return updateIntegration(t, { checks: list.length ? list : undefined });
 }
 
 /** The template's own fields with `patch`. */

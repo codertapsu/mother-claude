@@ -14,6 +14,7 @@ import {
   STAGE_FOCUS_MAX,
   STAGE_ID_MAX,
   TASK_CLASSES,
+  parseGlobs,
 } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
 import { TemplateEditor } from './template-editor';
@@ -181,6 +182,24 @@ const STAGE_CLASSES = TASK_CLASSES.filter((c) => c !== 'review');
               ? ('Only tasks of these classes; a task without a class is of class Other.' | t)
               : ('None ticked: every task.' | t)
           }}</span>
+          <label class="field">
+            <span class="lbl">{{ 'Only when these files change' | t }}</span>
+            <textarea
+              class="mono"
+              [name]="'stage-paths-' + n"
+              rows="2"
+              spellcheck="false"
+              autocapitalize="off"
+              placeholder="server/auth/**"
+              [value]="globsText(s.paths)"
+              [readOnly]="!ed.editable()"
+              (change)="setGlobs(n, value($event))"
+            ></textarea>
+            <span class="field-hint">{{
+              'One glob per line, from the role’s folder: the stage takes a task only when it changed one of these files (or Mother Claude could not read what it changed). Empty: every task. A goal’s final review goes through every stage.'
+                | t
+            }}</span>
+          </label>
           <label class="field">
             <span class="lbl">{{ 'Id' | t }}</span>
             <input
@@ -451,6 +470,16 @@ export class TemplateReviewPanelComponent {
     const now = strs(s.classes);
     const list = on ? [...now.filter((x) => x !== c), c] : now.filter((x) => x !== c);
     this.set(n, { classes: list.length ? list : undefined });
+  }
+
+  /** Globs as typed: one per line. */
+  protected globsText(v: unknown): string {
+    return strs(v).join('\n');
+  }
+
+  protected setGlobs(n: number, text: string): void {
+    const list = parseGlobs(text);
+    this.set(n, { paths: list.length ? list : undefined });
   }
 
   protected set(n: number, patch: Partial<ReviewStage>): void {

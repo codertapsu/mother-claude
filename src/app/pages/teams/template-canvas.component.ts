@@ -17,12 +17,14 @@ import { storageGet, storageSet } from '../../core/platform';
 import {
   DANGEROUS_MODES,
   DEFAULT_MAX_ROUNDS,
+  GATE_CHECK,
   Integration,
   MAX_ROLES,
   MERGE_NODE,
   NodePosition,
   REVIEW_NODE,
   ROUNDS_MAX,
+  checkCommands,
   finishWords,
   machineWords,
 } from '../../core/teams';
@@ -119,6 +121,7 @@ function roundsOf(n: unknown): number {
 const NO_MERGE = {
   branch: '',
   gate: '',
+  checks: 0,
   gateAuto: false,
   review: false,
   staged: false,
@@ -937,6 +940,7 @@ export class TemplateCanvasComponent {
       ...NO_MERGE,
       branch: str(integ.branch),
       gate: str(integ.gate),
+      checks: checkCommands(integ).filter((c) => c.id !== GATE_CHECK).length,
       gateAuto: integ.gateRunner === 'auto',
       review: integ.review !== false,
       staged,

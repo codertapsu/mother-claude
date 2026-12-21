@@ -21,9 +21,12 @@ import { ProjectInfo, SessionSummary } from '../models';
 import { ROUTINES_MAX, Routine, RoutineTask, RoutineView } from '../routines';
 import { Repeat, normalizeRepeat } from '../schedules';
 import {
+  CHECK_ID_MAX,
   Decision,
+  GATE_CHECK,
   GoalReview,
   GoalStatus,
+  MAX_CHECKS,
   ObservedEvent,
   DANGEROUS_MODES,
   MAX_DEPENDS,
@@ -58,6 +61,8 @@ import {
   TeamNeedOf,
   VerdictDraft,
   WorkDiff,
+  checkCommands,
+  checksOf,
   gatePending,
   goalEnded,
   goalWaits,
@@ -515,12 +520,45 @@ export function validateTemplate(t: Partial<TeamTemplate>): TemplateIssue[] {
   if (i.gateMinutes !== undefined && !(i.gateMinutes >= 1 && i.gateMinutes <= 240)) {
     out.push({ path: 'integration.gateMinutes', message: 'From 1 to 240 minutes.' });
   }
-  if (i.gateRunner === 'auto' && !i.gate?.trim()) {
+  if (i.gateRunner === 'auto' && !checkCommands(i).length) {
     out.push({
       path: 'integration.gateRunner',
-      message: 'Mother Claude runs the gate only when there is one: write its command (gate).',
+      message:
+        'Mother Claude runs the gate only when there is one: write its command (gate), or a check (checks).',
     });
   }
+  // The checks (`validate_checks`), what the screens can get wrong.
+  const checks = checksOf(i);
+  if (checks.length > MAX_CHECKS) {
+    out.push({
+      path: 'integration.checks',
+      message: `At most ${MAX_CHECKS} checks besides the gate.`,
+    });
+  }
+  const seen = new Set<string>();
+  checks.forEach((c, n) => {
+    const at = (f: string) => `integration.checks[${n}].${f}`;
+    const id = typeof c.id === 'string' ? c.id : '';
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(id) || id.length > CHECK_ID_MAX || id === GATE_CHECK) {
+      out.push({
+        path: at('id'),
+        message: `Use lower case letters, digits and - (at most ${CHECK_ID_MAX}).`,
+      });
+    } else if (seen.has(id)) {
+      out.push({ path: at('id'), message: `Two checks are called "${id}".` });
+    }
+    seen.add(id);
+    if (!(typeof c.cmd === 'string' && c.cmd.trim())) {
+      out.push({ path: at('cmd'), message: 'Write the command it runs.' });
+    }
+    if (c.whole && c.folder && c.folder !== 'home') {
+      out.push({
+        path: at('folder'),
+        message:
+          'A check on a goal\'s whole change runs in the home folder: leave its folder out, or write "home".',
+      });
+    }
+  });
   if (i.finish === 'merge' || i.finish === 'pr') {
     const branch = i.branch?.trim();
     const target = i.target?.trim();
@@ -567,7 +605,7 @@ export function templateWarnings(t: Partial<TeamTemplate>): TemplateIssue[] {
     });
   }
   const i = t.integration ?? {};
-  if (i.gateRunner === 'auto' && i.gate?.trim()) {
+  if (i.gateRunner === 'auto' && checkCommands(i).length) {
     const shared = roles.filter((r) => !r.lead && !r.worktree && !r.readOnly).map((r) => r.id);
     if (roles.every((r) => r.lead || !r.worktree)) {
       out.push({
@@ -698,9 +736,7 @@ export class MockTeams {
         'Resuming a team whose gate Mother Claude runs',
       );
       if (unconfirmed) return unconfirmed;
-      if (runsGateUnasked(team)) {
-        this.gateSha.set(team.id, fakeSha256(team.integration.gate?.trim() ?? ''));
-      }
+      if (runsGateUnasked(team)) this.gateSha.set(team.id, commandsSha(team));
       if (team.stopped) this.noteTeam(team, 'resume');
       return json(this.update(team, (t) => (t.stopped = false)));
     }
@@ -763,13 +799,15 @@ export class MockTeams {
       if (!goal) return fail(404, 'goal_not_found', `No goal ${am[1]} on this board.`);
       return this.answerQuestion(team, goal, Number(am[2]), b);
     }
-    const gm = /^goals\/(\d+)(?:\/(send-back|diff|review))?$/.exec(rest);
+    const gm = /^goals\/(\d+)(?:\/(send-back|diff|review|gate))?$/.exec(rest);
     if (gm) {
       const goal = (this.goals.get(team.id) ?? []).find((g) => g.id === Number(gm[1]));
       if (!goal) return fail(404, 'goal_not_found', `No goal ${gm[1]} on this board.`);
       if (gm[2] === 'send-back' && method === 'POST') return this.sendBack(team, goal, b);
       if (gm[2] === 'diff' && method === 'GET') return this.goalDiff(team, goal, q);
       if (gm[2] === 'review' && method === 'POST') return this.reviewGoal(team, goal, b);
+      if (gm[2] === 'gate' && method === 'GET') return this.goalGateView(goal);
+      if (gm[2] === 'gate' && method === 'DELETE') return this.goalGateCancel(team, goal);
       if (!gm[2] && method === 'GET') return json(this.shownGoal(team, goal));
       if (!gm[2] && method === 'PATCH') return this.patchGoal(team, goal, b);
     }
@@ -984,9 +1022,7 @@ export class MockTeams {
     };
     this.teams.set(team.id, team);
     this.tasks.set(team.id, []);
-    if (runsGateUnasked(template)) {
-      this.gateSha.set(team.id, fakeSha256(template.integration?.gate?.trim() ?? ''));
-    }
+    if (runsGateUnasked(template)) this.gateSha.set(team.id, commandsSha(template));
     this.running.set(team.id, {
       ...structuredClone(template),
       roles: roles.map((r) => {
@@ -1276,17 +1312,17 @@ export class MockTeams {
     }
     const t = this.templateOf(team);
     const next = applyMergePatch(t, patch) as TeamTemplate;
-    const before = runsGateUnasked(t) ? (t.integration?.gate ?? '').trim() : null;
-    const after = runsGateUnasked(next) ? (next.integration?.gate ?? '').trim() : null;
-    // A gate Mother Claude is to run anew, or one whose confirmation is
-    // gone (settings that change nothing else confirm it as it is).
-    const confirmed = after !== null && this.gateSha.get(team.id) === fakeSha256(after);
+    const before = runsGateUnasked(t) ? commandsSha(t) : null;
+    const after = runsGateUnasked(next) ? commandsSha(next) : null;
+    // Commands Mother Claude is to run anew, or ones whose confirmation is
+    // gone (settings that change nothing else confirm them as they are).
+    const confirmed = after !== null && this.gateSha.get(team.id) === after;
     if (after !== null && (after !== before || !confirmed)) {
       const unconfirmed = this.confirmGate(next, b, "Having Mother Claude run a team's gate");
       if (unconfirmed) return unconfirmed;
     }
     const was = this.gateSha.get(team.id);
-    if (after !== null) this.gateSha.set(team.id, fakeSha256(after));
+    if (after !== null) this.gateSha.set(team.id, after);
     const res = this.edited(team, next, null, {});
     if (!res.ok) {
       if (was === undefined) this.gateSha.delete(team.id);
@@ -1650,13 +1686,15 @@ export class MockTeams {
       if (stall) out.push(stall);
     }
     const template = this.templateOf(t);
-    const cmd = template.integration?.gate?.trim() ?? '';
-    if (runsGateUnasked(template) && cmd && this.gateSha.get(t.id) !== fakeSha256(cmd)) {
+    const cmds = checkCommands(template.integration).map((c) => c.cmd);
+    if (runsGateUnasked(template) && this.gateSha.get(t.id) !== commandsSha(template)) {
       out.push({
         kind: 'gate',
-        title: cmd,
+        title: cmds.join('\n'),
         detail:
-          'Mother Claude runs this command on each finished task, and it is not the one confirmed for the team: confirm it, or give the gate back to the lead.',
+          cmds.length === 1
+            ? 'Mother Claude runs this command on each finished task, and it is not the one confirmed for the team: confirm it, or give the gate back to the lead.'
+            : 'Mother Claude runs these commands on each finished task, and they are not the ones confirmed for the team: confirm them, or give the gate back to the lead.',
       });
     }
     const notRun = tasks
@@ -2217,6 +2255,41 @@ export class MockTeams {
     });
   }
 
+  /** `GET /teams/{id}/goals/{goal}/gate`: the last run of the checks on
+   * its whole change, and its log. */
+  private goalGateView(goal: TeamGoal): Response {
+    const g = goal.review?.gate;
+    if (!g) return fail(404, 'gate_not_run', `No checks ran on goal ${goal.id}'s whole change.`);
+    const text = `── whole: ${g.cmd} ──\n> storefront@1.4.0 build\n> vite build\n\n${g.tail ?? ''}\n`;
+    return json({
+      gate: g,
+      log: { from: 0, to: text.length, size: text.length, text, more: false },
+    });
+  }
+
+  /** `DELETE /teams/{id}/goals/{goal}/gate`: its run stops, and its final
+   * review goes on without it. */
+  private goalGateCancel(team: TeamView, goal: TeamGoal): Response {
+    const g = goal.review?.gate;
+    if (!g || !gatePending(g)) {
+      return fail(409, 'gate_not_running', `No checks run on goal ${goal.id}'s whole change.`);
+    }
+    const now = Date.now();
+    const next: TeamGoal = {
+      ...goal,
+      updatedAt: now,
+      review: {
+        ...goal.review!,
+        gate: { ...g, state: 'cancelled', endedAt: now, note: `cancelled by ${this.by()}` },
+      },
+    };
+    this.goals.set(
+      team.id,
+      (this.goals.get(team.id) ?? []).map((x) => (x.id === goal.id ? next : x)),
+    );
+    return json(this.shownGoal(team, next));
+  }
+
   /** `POST /teams/{id}/tasks/{task}/gate`: it runs again, and passes a
    * moment later. */
   private gateAgain(team: TeamView, task: TeamTask): Response {
@@ -2685,16 +2758,29 @@ export class MockTeams {
         `${what} is restricted to the Mother Claude desktop app.`,
       );
     }
-    const command = t.integration?.gate?.trim() ?? '';
-    const sha256 = fakeSha256(command);
+    const checks = checkCommands(t.integration);
+    const command = checks.map((c) => c.cmd).join('\n');
+    const sha256 = commandsSha(t);
     const accept = typeof b['acceptCommand'] === 'string' ? b['acceptCommand'].trim() : '';
     if (accept.toLowerCase() !== sha256) {
-      return failWith(
-        409,
-        'confirm_command',
-        "Mother Claude runs this team's gate itself, in each worker's worktree after every task it finishes: code nobody approves at each run. Read the command, and confirm it only if you trust it.",
-        { command, sha256 },
-      );
+      const alone = checks.length === 1 && checks[0].id === GATE_CHECK;
+      return alone
+        ? failWith(
+            409,
+            'confirm_command',
+            "Mother Claude runs this team's gate itself, in each worker's worktree after every task it finishes: code nobody approves at each run. Read the command, and confirm it only if you trust it.",
+            { command, sha256 },
+          )
+        : failWith(
+            409,
+            'confirm_command',
+            "Mother Claude runs this team's checks itself, in each worker's worktree after every task it finishes: code nobody approves at each run. Read every command, and confirm them only if you trust them all.",
+            {
+              command,
+              sha256,
+              commands: checks.map((c) => ({ id: c.id, title: c.title ?? '', cmd: c.cmd })),
+            },
+          );
     }
     return null;
   }
@@ -3535,8 +3621,13 @@ export class MockTeams {
       account: 'default',
       stopped: false,
       createdAt: now - 45 * M,
-      // Started with Mother Claude running the gate.
-      integration: { ...(sd.integration ?? {}), gateRunner: 'auto' },
+      // Started with Mother Claude running the gate, and the build on a
+      // goal's whole change.
+      integration: {
+        ...(sd.integration ?? {}),
+        gateRunner: 'auto',
+        checks: [{ id: 'build', title: 'The build', cmd: 'npm run build', whole: true }],
+      },
       idleStopMinutes: 30,
       reviews: true,
       approvals: { plan: 'user', finish: 'user' },
@@ -3606,6 +3697,27 @@ export class MockTeams {
           base: GOAL3_BASE,
           head: GOAL3_HEAD,
           openedAt: now - 16 * M,
+          // The build passed on its whole change before its review opened.
+          gate: {
+            run: 1,
+            state: 'passed',
+            cmd: 'npm run build',
+            queuedAt: now - 16 * M,
+            startedAt: now - 16 * M,
+            endedAt: now - 15 * M,
+            commit: GOAL3_HEAD,
+            exit: 0,
+            tail: '✓ 214 modules transformed.\n✓ built in 41.20s',
+            steps: [
+              {
+                check: 'build',
+                cmd: 'npm run build',
+                state: 'passed',
+                exit: 0,
+                tail: '✓ 214 modules transformed.\n✓ built in 41.20s',
+              },
+            ],
+          },
           verdicts: [
             {
               at: now - 7 * M,
@@ -4002,7 +4114,7 @@ export class MockTeams {
       integration: team.integration,
       approvals: team.approvals,
     });
-    this.gateSha.set(team.id, fakeSha256(team.integration.gate?.trim() ?? ''));
+    this.gateSha.set(team.id, commandsSha(team));
     // The lead asks for a role nobody on the team plays.
     this.requests.set(team.id, [
       {
@@ -4358,6 +4470,15 @@ function nextTimes(r: Repeat, now: number, n: number): number[] {
     d.setDate(d.getDate() + 1);
   }
   return out;
+}
+
+/** The SHA-256 a team keeps of the commands Mother Claude runs for it
+ * (`gate::commands_sha256`): of the one command alone, else of the list;
+ * '' when it runs none. */
+function commandsSha(t: Pick<TeamTemplate, 'integration'>): string {
+  const cmds = checkCommands(t.integration).map((c) => c.cmd);
+  if (!cmds.length) return '';
+  return fakeSha256(cmds.length === 1 ? cmds[0] : JSON.stringify(cmds));
 }
 
 function fakeSha256(text: string): string {

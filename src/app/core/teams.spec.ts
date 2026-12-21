@@ -1,5 +1,6 @@
 import { SessionSummary } from './models';
 import {
+  GoalFinished,
   RoleView,
   TakeCandidates,
   TeamGoal,
@@ -7,6 +8,8 @@ import {
   TeamTask,
   TeamView,
   applyOverrides,
+  checkCommands,
+  checkName,
   columns,
   deliverablesOf,
   goalLanes,
@@ -27,7 +30,10 @@ import {
   openQuestions,
   orderLine,
   parseDeliverables,
+  parseGlobs,
   parseTemplate,
+  pushedWords,
+  runsGateUnasked,
   roleComputer,
   roleFolderHere,
   roleStatusLine,
@@ -121,6 +127,63 @@ const ids = (c: TakeCandidates) => ({
 });
 
 describe('teams helpers', () => {
+  it('lists what must pass, the gate first, and knows when Mother Claude runs it unasked', () => {
+    const integration = {
+      gate: ' npm test ',
+      checks: [
+        { id: 'lint', title: 'Lint', cmd: ' npm run lint ' },
+        { id: 'empty', cmd: '  ' },
+        { id: 'build', cmd: 'npm run build', whole: true },
+      ],
+    };
+    expect(checkCommands(integration)).toEqual([
+      { id: 'gate', cmd: 'npm test' },
+      { id: 'lint', title: 'Lint', cmd: 'npm run lint' },
+      { id: 'build', cmd: 'npm run build' },
+    ]);
+    expect(checkName(integration, 'gate')).toBe('The gate');
+    expect(checkName(integration, 'lint')).toBe('Lint');
+    expect(checkName(integration, 'build')).toBe('build');
+    // Checks alone run unasked too; the lead's run nothing of Mother Claude.
+    expect(runsGateUnasked({ integration: { ...integration, gateRunner: 'auto' } })).toBe(true);
+    expect(
+      runsGateUnasked({
+        integration: { gateRunner: 'auto', checks: [{ id: 'lint', cmd: 'npm run lint' }] },
+      }),
+    ).toBe(true);
+    expect(
+      runsGateUnasked({ integration: { gateRunner: 'auto', checks: [{ id: 'x', cmd: '' }] } }),
+    ).toBe(false);
+    expect(runsGateUnasked({ integration })).toBe(false);
+    expect(parseGlobs('src/**\n\n  *.sql \r\nsrc/**')).toEqual(['src/**', '*.sql']);
+  });
+
+  it("says where a pull request's branch was found when its goal closed", () => {
+    const f = (over: Partial<GoalFinished>): GoalFinished => ({
+      step: 'pr',
+      commit: 'a'.repeat(40),
+      target: 'main',
+      pullRequest: 'https://github.com/o/r/pull/7',
+      at: 1,
+      by: 'lead',
+      ...over,
+    });
+    expect(pushedWords(f({}))).toBe('');
+    expect(
+      pushedWords(f({ pushed: true, pushedRef: 'origin/team/x', pushedTip: 'a'.repeat(40) })),
+    ).toBe(
+      'origin/team/x is at aaaaaaaaaaaa on this computer: the commit it closed at was pushed.',
+    );
+    expect(
+      pushedWords(f({ pushed: false, pushedRef: 'origin/team/x', pushedTip: 'b'.repeat(40) })),
+    ).toBe(
+      'origin/team/x is at bbbbbbbbbbbb on this computer, not at aaaaaaaaaaaa, the commit it closed at.',
+    );
+    expect(pushedWords(f({ pushedRef: 'origin/team/x' }))).toBe(
+      'There is no origin/team/x on this computer: Mother Claude cannot tell whether aaaaaaaaaaaa was pushed.',
+    );
+  });
+
   it("keeps every team's needs oldest first, and says where each is answered", () => {
     const of = (over: Partial<TeamNeedOf>): TeamNeedOf => ({
       team: 'tm_a',

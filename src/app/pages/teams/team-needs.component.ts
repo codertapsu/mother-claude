@@ -150,6 +150,10 @@ const TONES: Readonly<Record<NeedKind, string>> = {
       .detail {
         color: var(--muted);
       }
+      /* A gate's commands, each on a line of its own. */
+      .title {
+        white-space: pre-line;
+      }
       .acts {
         gap: 0.4rem;
         flex-wrap: wrap;

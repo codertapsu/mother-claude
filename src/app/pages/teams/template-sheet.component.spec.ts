@@ -817,6 +817,73 @@ describe('TemplateSheetComponent', () => {
     expect(ed().template().approvals).toBeUndefined();
   });
 
+  it('adds checks besides the gate, and a review stage only for some files', async () => {
+    await render(
+      entry({
+        integration: { branch: 'main', gate: 'npm test', gateRunner: 'auto' },
+        review: { stages: [{ id: 'security', by: 'lead' }] },
+      }),
+    );
+    ed().select({ kind: 'merge' });
+    await settle();
+    button('Add a check').click();
+    await settle();
+    expect(ed().template().integration?.checks).toEqual([{ id: 'check-1', cmd: '' }]);
+    await type(el().querySelector('input[name="check-cmd-0"]') as HTMLInputElement, 'npm run lint');
+    await type(el().querySelector('input[name="check-title-0"]') as HTMLInputElement, 'Lint');
+    const paths = el().querySelector('textarea[name="check-paths-0"]') as HTMLTextAreaElement;
+    paths.value = 'src/**\n\n  *.ts \nsrc/**';
+    paths.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    (el().querySelector('input[name="check-class-0-test"]') as HTMLInputElement).click();
+    await settle();
+    expect(ed().template().integration?.checks).toEqual([
+      {
+        id: 'check-1',
+        cmd: 'npm run lint',
+        title: 'Lint',
+        paths: ['src/**', '*.ts'],
+        classes: ['test'],
+      },
+    ]);
+    expect(
+      (el().querySelector('input[name="check-minutes-0"]') as HTMLInputElement).placeholder,
+    ).toBe('30');
+    // On a goal's whole change: in the home folder, for no class.
+    (el().querySelector('input[name="check-whole-0"]') as HTMLInputElement).click();
+    await settle();
+    expect(ed().template().integration?.checks).toEqual([
+      { id: 'check-1', cmd: 'npm run lint', title: 'Lint', paths: ['src/**', '*.ts'], whole: true },
+    ]);
+    expect(el().querySelector('input[name="check-class-0-test"]')).toBeNull();
+    expect(text(node(MERGE_NODE))).toContain('gate: npm test · 1 check');
+    // Removed, asked first as it has a command: the field goes with the last.
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    button('Remove this check').click();
+    await settle();
+    expect(window.confirm).toHaveBeenCalledWith('Remove the check check-1?');
+    expect(ed().template().integration).toEqual({
+      branch: 'main',
+      gate: 'npm test',
+      gateRunner: 'auto',
+    });
+
+    // A review stage that takes a task only when these files changed.
+    ed().select({ kind: 'review' });
+    await settle();
+    const files = el().querySelector('textarea[name="stage-paths-0"]') as HTMLTextAreaElement;
+    files.value = 'server/auth/**\n';
+    files.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(ed().template().review?.stages).toEqual([
+      { id: 'security', by: 'lead', paths: ['server/auth/**'] },
+    ]);
+    files.value = '';
+    files.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(ed().template().review?.stages).toEqual([{ id: 'security', by: 'lead' }]);
+  });
+
   it('starts a new template from a skeleton whose id follows its name', async () => {
     backend.routes.set('/team-templates/validate', () => ({
       status: 200,

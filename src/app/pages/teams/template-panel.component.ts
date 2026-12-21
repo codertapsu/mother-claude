@@ -1,10 +1,14 @@
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 
+import { taskClassLabel } from '../../core/capacity';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
   Approvals,
   Approver,
+  CHECK_ID_MAX,
+  CHECK_TITLE_MAX,
+  Check,
   DEFAULT_APPROVERS,
   DEFAULT_GATE_MINUTES,
   FOLDER_DESCRIPTION_MAX,
@@ -15,20 +19,25 @@ import {
   GATE_MINUTES_MAX,
   HANDOFF_NOTE_MAX,
   Integration,
+  MAX_CHECKS,
   MAX_FOLDERS,
+  TASK_CLASSES,
   TEMPLATE_CATEGORIES,
   TeamTemplate,
   TemplateCategory,
   categoryOf,
   categoryWords,
+  checksOf,
   finalReviewWords,
   finishWords,
+  parseGlobs,
 } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
 import { RolePanelComponent } from './role-panel.component';
 import { TemplateEditor } from './template-editor';
 import { TemplateReviewPanelComponent } from './template-review-panel.component';
 import {
+  addCheck,
   addFolder,
   addStage,
   drawnFlow,
@@ -39,6 +48,7 @@ import {
   foldersOf,
   leadOf,
   newFolderId,
+  removeCheck,
   removeFolder,
   renameFolder,
   updateFolder,
@@ -49,11 +59,17 @@ import {
   slugId,
   stagesSummary,
   titleOf,
+  updateCheck,
   updateIntegration,
   updateTemplate,
 } from './template-graph';
 
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
+const strs = (v: unknown) =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+/** The classes a check may be for: every one but `review` (a review
+ * changes nothing to check). */
+const CHECK_CLASSES = TASK_CLASSES.filter((c) => c !== 'review');
 const value = (e: Event) => (e.target as HTMLInputElement).value;
 const checked = (e: Event) => (e.target as HTMLInputElement).checked;
 
@@ -193,6 +209,180 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             <span class="field-hint">{{ 'A run that takes longer stops and fails.' | t }}</span>
           </label>
         }
+        <div class="field">
+          <span class="lbl">{{ 'Checks' | t }}</span>
+          @for (c of checks(); track $index; let n = $index) {
+            <div class="check-card" [attr.data-check]="str(c.id)">
+              <div class="two">
+                <label class="field">
+                  <span class="lbl">{{ 'Id' | t }}</span>
+                  <input
+                    class="mono"
+                    [name]="'check-id-' + n"
+                    spellcheck="false"
+                    autocapitalize="off"
+                    [attr.maxlength]="checkIdMax"
+                    [value]="str(c.id)"
+                    [readOnly]="!ed.editable()"
+                    (input)="setCheck(n, { id: value($event).trim() })"
+                  />
+                </label>
+                <label class="field">
+                  <span class="lbl">{{ 'What it checks' | t }}</span>
+                  <input
+                    [name]="'check-title-' + n"
+                    [attr.maxlength]="checkTitleMax"
+                    [placeholder]="'Lint' | t"
+                    [value]="str(c.title)"
+                    [readOnly]="!ed.editable()"
+                    (input)="setCheck(n, { title: value($event) || undefined })"
+                  />
+                </label>
+              </div>
+              <label class="field">
+                <span class="lbl">{{ 'Command' | t }}</span>
+                <input
+                  class="mono"
+                  [name]="'check-cmd-' + n"
+                  spellcheck="false"
+                  autocapitalize="off"
+                  placeholder="npm run lint"
+                  [value]="str(c.cmd)"
+                  [readOnly]="!ed.editable()"
+                  (input)="setCheck(n, { cmd: value($event) })"
+                />
+              </label>
+              <label class="check">
+                <input
+                  type="checkbox"
+                  [name]="'check-whole-' + n"
+                  [checked]="c.whole === true"
+                  [disabled]="!ed.editable()"
+                  (change)="setWhole(n, checked($event))"
+                />
+                <span>{{ 'On a goal’s whole change, before its final review' | t }}</span>
+              </label>
+              <span class="field-hint">{{
+                c.whole
+                  ? ('Once a goal’s tasks have ended, on the team’s branch, in a folder of Mother Claude’s own: a failure goes to the lead, who writes the fix tasks.'
+                    | t)
+                  : ('On each finished task, after the gate.' | t)
+              }}</span>
+              @if (!c.whole) {
+                @if (folders().length) {
+                  <label class="field">
+                    <span class="lbl">{{ 'Folder' | t }}</span>
+                    <select
+                      [name]="'check-folder-' + n"
+                      [disabled]="!ed.editable()"
+                      (change)="setCheck(n, { folder: value($event) || undefined })"
+                    >
+                      <option value="" [selected]="!str(c.folder)">
+                        {{ 'Every folder' | t }}
+                      </option>
+                      <option value="home" [selected]="str(c.folder) === 'home'">
+                        {{ 'The home folder' | t }}
+                      </option>
+                      @for (f of folders(); track f.id) {
+                        <option [value]="f.id" [selected]="str(c.folder) === f.id">
+                          {{ f.title || f.id }}
+                        </option>
+                      }
+                    </select>
+                  </label>
+                }
+                <fieldset class="classes">
+                  <legend class="lbl">{{ 'Tasks it checks' | t }}</legend>
+                  @for (k of checkClasses; track k) {
+                    <label class="chip">
+                      <input
+                        type="checkbox"
+                        [name]="'check-class-' + n + '-' + k"
+                        [checked]="strs(c.classes).includes(k)"
+                        [disabled]="!ed.editable()"
+                        (change)="toggleCheckClass(n, c, k, checked($event))"
+                      />
+                      <span>{{ className(k) }}</span>
+                    </label>
+                  }
+                </fieldset>
+                <span class="field-hint">{{
+                  strs(c.classes).length
+                    ? ('Only tasks of these classes; a task without a class is of class Other.' | t)
+                    : ('None ticked: every task.' | t)
+                }}</span>
+              }
+              <label class="field">
+                <span class="lbl">{{ 'Only when these files change' | t }}</span>
+                <textarea
+                  class="mono"
+                  [name]="'check-paths-' + n"
+                  rows="2"
+                  spellcheck="false"
+                  autocapitalize="off"
+                  placeholder="src/**"
+                  [value]="globsText(c.paths)"
+                  [readOnly]="!ed.editable()"
+                  (change)="setGlobs(n, value($event))"
+                ></textarea>
+                <span class="field-hint">{{
+                  c.whole
+                    ? ('One glob per line, matched against what the whole goal changed. Empty: it always runs.'
+                      | t)
+                    : ('One glob per line, from the role’s folder (src/**, *.sql). Empty: whatever the task changed.'
+                      | t)
+                }}</span>
+              </label>
+              @if (gateAuto()) {
+                <label class="field">
+                  <span class="lbl">{{ 'Time limit (minutes)' | t }}</span>
+                  <input
+                    type="number"
+                    [name]="'check-minutes-' + n"
+                    min="1"
+                    [attr.max]="gateMax"
+                    step="1"
+                    [placeholder]="gateMinutes() || gateDefault"
+                    [value]="c.minutes ?? ''"
+                    [readOnly]="!ed.editable()"
+                    (change)="setCheckMinutes(n, value($event))"
+                  />
+                </label>
+              }
+              @if (ed.editable()) {
+                <div class="row">
+                  <button
+                    class="btn small ghost"
+                    type="button"
+                    [name]="'check-remove-' + n"
+                    (click)="dropCheck(n)"
+                  >
+                    {{ 'Remove this check' | t }}
+                  </button>
+                </div>
+              }
+            </div>
+          }
+          @if (ed.editable()) {
+            <div class="row">
+              <button
+                class="btn small"
+                type="button"
+                name="add-check"
+                [disabled]="checks().length >= maxChecks"
+                (click)="newCheck()"
+              >
+                <mc-icon name="plus" [size]="13" /> {{ 'Add a check' | t }}
+              </button>
+            </div>
+          }
+          <span class="field-hint">{{
+            checks().length >= maxChecks
+              ? ('A template has at most {n} checks besides the gate.' | t: { n: maxChecks })
+              : ('Commands besides the gate, each with its own result: for one folder, some kinds of task, or only when certain files changed.'
+                | t)
+          }}</span>
+        </div>
         @if (staged()) {
           <div class="field">
             <span class="lbl">{{ 'Review' | t }}</span>
@@ -642,6 +832,35 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
         font-size: 0.88rem;
         overflow-wrap: anywhere;
       }
+      .check-card {
+        display: flex;
+        flex-direction: column;
+        gap: 0.4rem;
+        padding: 0.5rem;
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+      }
+      .classes {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.3rem 0.5rem;
+        margin: 0;
+        padding: 0;
+        border: 0;
+        min-width: 0;
+      }
+      .classes legend {
+        margin-bottom: 0.35rem;
+      }
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        padding: 0.15rem 0.55rem 0.15rem 0.4rem;
+        border: 1px solid var(--border);
+        border-radius: 1rem;
+        font-size: 0.8rem;
+      }
     `,
   ],
 })
@@ -655,8 +874,13 @@ export class TemplatePanelComponent {
   protected readonly gateMax = GATE_MINUTES_MAX;
   protected readonly gateDefault = String(DEFAULT_GATE_MINUTES);
   protected readonly str = str;
+  protected readonly strs = strs;
   protected readonly value = value;
   protected readonly checked = checked;
+  protected readonly maxChecks = MAX_CHECKS;
+  protected readonly checkIdMax = CHECK_ID_MAX;
+  protected readonly checkTitleMax = CHECK_TITLE_MAX;
+  protected readonly checkClasses = CHECK_CLASSES;
 
   protected readonly t = this.ed.template;
   protected readonly integ = computed<Integration>(() => {
@@ -694,6 +918,8 @@ export class TemplatePanelComponent {
     const m = this.integ().gateMinutes;
     return typeof m === 'number' ? String(m) : '';
   });
+  /** The checks besides the gate, as written. */
+  protected readonly checks = computed(() => checksOf(this.integ()));
   /** Who reviews, stage after stage ('' without stages). */
   protected readonly staged = computed(() => stagesSummary(this.t()));
   /** What the lead does with a goal's work once it is approved. */
@@ -856,6 +1082,54 @@ export class TemplatePanelComponent {
     this.integrate(
       v === 'auto' ? { gateRunner: 'auto' } : { gateRunner: undefined, gateMinutes: undefined },
     );
+  }
+
+  protected newCheck(): void {
+    this.ed.apply(addCheck(this.t()));
+  }
+
+  protected setCheck(n: number, patch: Partial<Check>): void {
+    this.ed.apply(updateCheck(this.t(), n, patch));
+  }
+
+  /** On a goal's whole change: in the home folder, for no class. */
+  protected setWhole(n: number, on: boolean): void {
+    this.setCheck(
+      n,
+      on ? { whole: true, folder: undefined, classes: undefined } : { whole: undefined },
+    );
+  }
+
+  protected toggleCheckClass(n: number, c: Check, k: string, on: boolean): void {
+    const now = strs(c.classes);
+    const list = on ? [...now.filter((x) => x !== k), k] : now.filter((x) => x !== k);
+    this.setCheck(n, { classes: list.length ? list : undefined });
+  }
+
+  protected setGlobs(n: number, text: string): void {
+    const list = parseGlobs(text);
+    this.setCheck(n, { paths: list.length ? list : undefined });
+  }
+
+  protected setCheckMinutes(n: number, v: string): void {
+    const m = v.trim() === '' ? NaN : Number(v);
+    this.setCheck(n, { minutes: Number.isFinite(m) ? Math.round(m) : undefined });
+  }
+
+  /** Remove check `n`, asking first when it has a command. */
+  protected dropCheck(n: number): void {
+    const c = this.checks()[n];
+    if (str(c?.cmd).trim() && !confirm(tr('Remove the check {id}?', { id: str(c?.id) }))) return;
+    this.ed.apply(removeCheck(this.t(), n));
+  }
+
+  protected className(c: string): string {
+    return taskClassLabel(c);
+  }
+
+  /** Globs as typed: one per line. */
+  protected globsText(v: unknown): string {
+    return strs(v).join('\n');
   }
 
   protected setGateMinutes(v: string): void {

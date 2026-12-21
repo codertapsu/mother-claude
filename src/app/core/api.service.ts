@@ -1840,6 +1840,18 @@ export class ApiService {
     return this.req<TeamTask>(`/teams/${enc(id)}/tasks/${task}/gate`, { method: 'DELETE' });
   }
 
+  /** The last run of the checks on a goal's whole change, and the end of
+   * its log. */
+  getGoalGate(id: string, goal: number): Promise<GateView> {
+    return this.req<GateView>(`/teams/${enc(id)}/goals/${goal}/gate`);
+  }
+
+  /** Stop the checks on a goal's whole change: its final review goes on
+   * without them. */
+  cancelGoalGate(id: string, goal: number): Promise<TeamGoal> {
+    return this.req<TeamGoal>(`/teams/${enc(id)}/goals/${goal}/gate`, { method: 'DELETE' });
+  }
+
   /** Your verdict on a task's work, at a stage that is yours or the
    * lead's (or on a task the lead reviews without stages). */
   reviewTeamTask(id: string, task: number, draft: VerdictDraft): Promise<TeamTask> {

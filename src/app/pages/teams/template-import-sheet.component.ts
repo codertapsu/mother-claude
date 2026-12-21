@@ -14,10 +14,13 @@ import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
   DANGEROUS_MODES,
+  GATE_CHECK,
   HOME_FOLDER,
   RoleDef,
   TeamTemplate,
   TemplateIssue,
+  checkCommands,
+  checksOf,
 } from '../../core/teams';
 import { LeftOut, TemplateImport } from '../../core/template-file';
 import { SheetComponent } from '../../shared/sheet.component';
@@ -119,10 +122,19 @@ import { effortLabel, modeLabel } from '../../shared/util';
             @if (gate(); as g) {
               <pre class="cmd"><code>{{ g }}</code></pre>
               <p class="small gate-line">{{ gateLine() }}</p>
-            } @else {
+            } @else if (!checkCmds().length) {
               <p class="small muted gate-line">
                 {{ 'No gate: the lead checks the work its own way.' | t }}
               </p>
+            }
+            @for (c of checkCmds(); track $index) {
+              <div class="check-line">
+                <span class="small">{{ c.name }}</span>
+                <pre class="cmd"><code>{{ c.cmd }}</code></pre>
+              </div>
+            }
+            @if (checkCmds().length && !gate()) {
+              <p class="small gate-line">{{ gateLine() }}</p>
             }
             @if (finishLine(); as f) {
               <p class="small finish-line">{{ f }}</p>
@@ -276,6 +288,22 @@ export class TemplateImportSheetComponent {
 
   protected readonly roles = computed<RoleDef[]>(() => this.plan()?.template.roles ?? []);
   protected readonly gate = computed(() => this.plan()?.template.integration?.gate?.trim() ?? '');
+  /** Every check besides the gate, with what it is for: shown whole, as
+   * the gate is (one without a command runs nothing). */
+  protected readonly checkCmds = computed(() => {
+    const i = this.plan()?.template.integration;
+    const written = checksOf(i);
+    return checkCommands(i)
+      .filter((c) => c.id !== GATE_CHECK)
+      .map((c) => {
+        const w = written.find((x) => x.id === c.id);
+        const name = c.title || c.id;
+        return {
+          name: w?.whole ? tr('{check}, on a goal’s whole change', { check: name }) : name,
+          cmd: c.cmd,
+        };
+      });
+  });
 
   constructor() {
     effect(() => {
@@ -382,13 +410,21 @@ export class TemplateImportSheetComponent {
     });
   }
 
-  protected readonly gateLine = computed(() =>
-    this.plan()?.template.integration?.gateRunner === 'auto'
+  protected readonly gateLine = computed(() => {
+    const auto = this.plan()?.template.integration?.gateRunner === 'auto';
+    if (this.checkCmds().length) {
+      return auto
+        ? tr(
+            'Mother Claude runs these on the work its roles finish, with nobody asked: starting a team from it asks you to confirm every command first.',
+          )
+        : tr('The lead runs these to check the work before it merges.');
+    }
+    return auto
       ? tr(
           'Mother Claude runs it in each worker’s worktree after every task it finishes, with nobody asked: starting a team from it asks you to confirm the command first.',
         )
-      : tr('The lead runs it to check the work before it merges.'),
-  );
+      : tr('The lead runs it to check the work before it merges.');
+  });
 
   protected readonly finishLine = computed(() => {
     const i = this.plan()?.template.integration;

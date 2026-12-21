@@ -161,6 +161,9 @@ export interface Integration {
   gateRunner?: GateRunner;
   /** How long Mother Claude gives the gate, in minutes (30 when absent). */
   gateMinutes?: number;
+  /** Commands besides the gate, each with its own result, in order
+   * (`MAX_CHECKS` at most). */
+  checks?: Check[];
   /** What the lead does with a goal's work once its final review approved
    * it: leave it on the team's branch (absent), merge it into `target`, or
    * push it and open a pull request against `target`. */
@@ -171,6 +174,39 @@ export interface Integration {
 
 /** Who runs a team's gate on a worker's finished task. */
 export type GateRunner = 'lead' | 'auto';
+
+/** A check of a template (`templates::Check`, docs/TEAMS.md "Checks"): a
+ * command besides the gate, with its own result — for the tasks of one
+ * folder or of some classes, or only when certain files changed; `whole`:
+ * on a goal's whole change instead, before its final review. */
+export interface Check {
+  id: string;
+  /** What it checks, in a few words. */
+  title?: string;
+  cmd: string;
+  /** A folder slot's id, or `home`; absent: every folder, as the gate. */
+  folder?: string;
+  /** The task classes it checks; empty: every class. */
+  classes?: string[];
+  /** Globs on the files a task changed, from its role's folder; empty:
+   * whatever it changed. */
+  paths?: string[];
+  /** How long it may run, in minutes (absent: the gate's). */
+  minutes?: number;
+  /** It runs on a goal's whole change, in the home folder, instead of on
+   * each task. */
+  whole?: boolean;
+  [extra: string]: unknown;
+}
+
+/** Checks a template may have besides its gate. */
+export const MAX_CHECKS = 6;
+export const CHECK_ID_MAX = 32;
+export const CHECK_TITLE_MAX = 80;
+/** Globs a check or a review stage may name. */
+export const MAX_FILE_GLOBS = 20;
+/** The id the template's gate has among a run's checks. */
+export const GATE_CHECK = 'gate';
 
 /** A goal's finish step (`templates::FinishStep`). */
 export type FinishStep = 'keep' | 'merge' | 'pr';
@@ -187,6 +223,10 @@ export interface ReviewStage {
   /** The task classes it reviews; empty: every class (`other` takes a task
    * without a class too). */
   classes?: string[];
+  /** It takes a task only when the task changed a file one of these globs
+   * matches (or Mother Claude could not read what it changed); empty:
+   * whatever it changed. A goal's final review is in every stage. */
+  paths?: string[];
   [extra: string]: unknown;
 }
 
@@ -815,6 +855,9 @@ export interface GoalReview {
   openedAt: number;
   approvedAt?: number;
   verdicts?: Verdict[];
+  /** Mother Claude's run of the checks on its whole change: this round's
+   * review task opens once it has ended (a failure asks for changes). */
+  gate?: GateRun;
 }
 
 /** How a goal was closed as done: its finish step, as Mother Claude found
@@ -830,6 +873,13 @@ export interface GoalFinished {
   merged?: boolean;
   /** Its pull request, as the lead gave it (not checked). */
   pullRequest?: string;
+  /** With a pull request: the team's branch was pushed at `commit`, as
+   * the home repository knows it (absent: no push known there). */
+  pushed?: boolean;
+  /** The remote-tracking branch read (`origin/team/login`), and its tip
+   * then. */
+  pushedRef?: string;
+  pushedTip?: string;
   at: number;
   by: string;
 }
@@ -882,6 +932,22 @@ export interface GateRun {
   /** A pass ends the task: nothing reviews it. */
   thenDone?: boolean;
   failedBefore?: number;
+  /** Its checks in turn, when it runs more than the gate (absent: the
+   * gate alone, `cmd`). It stops at the first that does not pass. */
+  steps?: GateStep[];
+}
+
+/** One check of a run (`board::GateStep`): its id (`gate` for the
+ * template's gate), its command and how it ended. */
+export interface GateStep {
+  check: string;
+  cmd: string;
+  state: GateState;
+  exit?: number;
+  /** The end of what it printed. */
+  tail?: string;
+  /** Why it did not run or finish. */
+  note?: string;
 }
 
 /** A page of a gate run's log. */
@@ -1303,8 +1369,11 @@ export interface StartTeamBody {
 /** `409 confirm_command`'s details: the command Mother Claude would run
  * unasked, and its SHA-256 to send back once the person confirmed it. */
 export interface CommandToConfirm {
+  /** Every command, each on a line of its own. */
   command: string;
   sha256: string;
+  /** With checks besides the gate: each command with its check. */
+  commands?: { id: string; title?: string; cmd: string }[];
 }
 
 /** `POST /api/teams/projects`: a new project folder (the desktop only). */
@@ -1907,7 +1976,51 @@ export function shortCommit(id: string | undefined): string {
  * finished task with nobody's approval: starting or resuming its team needs
  * the dangerous right and the command confirmed (`runs_unasked`). */
 export function runsGateUnasked(t: Pick<TeamTemplate, 'integration'>): boolean {
-  return t.integration?.gateRunner === 'auto' && !!t.integration.gate?.trim();
+  return t.integration?.gateRunner === 'auto' && checkCommands(t.integration).length > 0;
+}
+
+/** A template's checks as written (`integration.checks`), each an object. */
+export function checksOf(i: Integration | undefined): Check[] {
+  const c = i?.checks;
+  return Array.isArray(c)
+    ? c.filter((x): x is Check => !!x && typeof x === 'object' && !Array.isArray(x))
+    : [];
+}
+
+/** What must pass, in order (`Template::checks`): the gate (`gate`), then
+ * the checks, each command trimmed and one without a command left out. */
+export function checkCommands(
+  i: Integration | undefined,
+): { id: string; title?: string; cmd: string }[] {
+  const out: { id: string; title?: string; cmd: string }[] = [];
+  const gate = typeof i?.gate === 'string' ? i.gate.trim() : '';
+  if (gate) out.push({ id: GATE_CHECK, cmd: gate });
+  for (const c of checksOf(i)) {
+    const cmd = typeof c.cmd === 'string' ? c.cmd.trim() : '';
+    if (!cmd) continue;
+    const title = typeof c.title === 'string' && c.title.trim() ? c.title.trim() : undefined;
+    out.push({ id: typeof c.id === 'string' ? c.id : '', ...(title ? { title } : {}), cmd });
+  }
+  return out;
+}
+
+/** What a check of a run is called: the template's gate, a check's title,
+ * else its id. */
+export function checkName(i: Integration | undefined, id: string): string {
+  if (id === GATE_CHECK) return tr('The gate');
+  const c = checksOf(i).find((x) => x.id === id);
+  return (typeof c?.title === 'string' && c.title.trim()) || id;
+}
+
+/** Globs typed one per line: each trimmed, empty lines and repeats left
+ * out (the server checks the rest). */
+export function parseGlobs(text: string): string[] {
+  const out: string[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const g = line.trim();
+    if (g && !out.includes(g)) out.push(g);
+  }
+  return out;
 }
 
 /** Whether a task has ended: done, failed or cancelled. */
@@ -1928,7 +2041,11 @@ export function goalWorkUnderWay(goal: number, tasks: readonly TeamTask[]): Team
 export function finalVerdictIsYours(g: TeamGoal, tasks: readonly TeamTask[]): boolean {
   const r = g.review;
   return (
-    g.status === 'active' && !!r && r.state !== 'approved' && !goalWorkUnderWay(g.id, tasks).length
+    g.status === 'active' &&
+    !!r &&
+    r.state !== 'approved' &&
+    !gatePending(r.gate) &&
+    !goalWorkUnderWay(g.id, tasks).length
   );
 }
 
@@ -1996,6 +2113,34 @@ export function finishedWords(f: GoalFinished): string {
         ? tr('Its work stays on the team’s branch at {commit}.', { commit })
         : tr('Its work stays on the team’s branch.');
   }
+}
+
+/** Where a pull request's branch was found on this computer when its goal
+ * closed (`Finished::pushed`), else '' (not read). */
+export function pushedWords(f: GoalFinished): string {
+  const ref = f.pushedRef;
+  if (!ref) return '';
+  const commit = shortCommit(f.commit);
+  if (f.pushed === true) {
+    return tr('{ref} is at {commit} on this computer: the commit it closed at was pushed.', {
+      ref,
+      commit,
+    });
+  }
+  if (f.pushed === false && f.pushedTip) {
+    return tr('{ref} is at {tip} on this computer, not at {commit}, the commit it closed at.', {
+      ref,
+      tip: shortCommit(f.pushedTip),
+      commit,
+    });
+  }
+  return tr(
+    'There is no {ref} on this computer: Mother Claude cannot tell whether {commit} was pushed.',
+    {
+      ref,
+      commit,
+    },
+  );
 }
 
 /** A thread with `message` added or replaced, oldest first, the last

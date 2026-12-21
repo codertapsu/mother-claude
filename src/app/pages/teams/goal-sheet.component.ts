@@ -27,6 +27,7 @@ import {
   finalVerdictIsYours,
   finishWords,
   finishedWords,
+  gatePending,
   goalEnded,
   goalProgress,
   goalWaits,
@@ -34,12 +35,14 @@ import {
   goalsInOrder,
   openQuestions,
   orderLine,
+  pushedWords,
   reviewerWords,
   shortCommit,
 } from '../../core/teams';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { GoalQuestionsComponent } from './goal-questions.component';
+import { TaskGateComponent } from './task-gate.component';
 import { VerdictFormComponent, movedOn } from './verdict-form.component';
 import { VerdictListComponent } from './verdict-list.component';
 import { WorkDiffComponent } from './work-diff.component';
@@ -71,6 +74,9 @@ export function goalStatusLabel(g: TeamGoal): string {
   if (g.status === 'active' && g.review) {
     if (waitsForYou(g)) return tr('Waits for your final verdict');
     if (g.review.state === 'approved') return tr('Approved: the lead finishes it');
+    if (g.review.state === 'open' && gatePending(g.review.gate)) {
+      return tr('Mother Claude runs its checks');
+    }
     if (g.review.state === 'open') return tr('In its final review');
   }
   const known = GOAL_STATUS_LABELS[g.status];
@@ -96,6 +102,7 @@ export function goalStatusLabel(g: TeamGoal): string {
     FormsModule,
     GoalQuestionsComponent,
     SheetComponent,
+    TaskGateComponent,
     TimeAgoComponent,
     TPipe,
     VerdictFormComponent,
@@ -211,12 +218,21 @@ export function goalStatusLabel(g: TeamGoal): string {
                   </p>
                 }
                 @case ('changes') {
-                  <p class="small warn-line">
-                    {{
-                      'Changes asked at stage {stage}: the lead writes the fix tasks, and that stage reads the change again once they have ended.'
-                        | t: { stage: r.at.stage }
-                    }}
-                  </p>
+                  @if (checksFailed()) {
+                    <p class="small warn-line">
+                      {{
+                        'The checks failed on its whole change: the lead writes the fix tasks, and the checks run again once they have ended, then stage {stage}.'
+                          | t: { stage: r.at.stage }
+                      }}
+                    </p>
+                  } @else {
+                    <p class="small warn-line">
+                      {{
+                        'Changes asked at stage {stage}: the lead writes the fix tasks, and that stage reads the change again once they have ended.'
+                          | t: { stage: r.at.stage }
+                      }}
+                    </p>
+                  }
                 }
                 @default {
                   <p class="small">
@@ -230,16 +246,29 @@ export function goalStatusLabel(g: TeamGoal): string {
                       {{ 'Changes asked for again: it waits for the lead’s ruling.' | t }}
                     </p>
                   }
+                  @if (checksPending()) {
+                    <p class="small muted">
+                      {{
+                        'Mother Claude runs the checks on its whole change first: its review opens once they pass.'
+                          | t
+                      }}
+                    </p>
+                  }
                   @if (finalChild(); as c) {
                     <div class="small">
                       <button class="link" type="button" (click)="openTask.emit(c.id)">
                         <span class="faint">#{{ c.id }}</span> {{ 'its review task' | t }}</button
                       >{{ ' ' }}<span class="muted">· {{ taskStatus(c) }}</span>
                     </div>
-                  } @else if (r.at.reviewer === 'role' || r.at.reviewer === 'kind') {
+                  } @else if (
+                    !checksPending() && (r.at.reviewer === 'role' || r.at.reviewer === 'kind')
+                  ) {
                     <p class="small muted">{{ 'Mother Claude opens its review task.' | t }}</p>
                   }
                 }
+              }
+              @if (r.gate) {
+                <mc-task-gate [team]="team()" [goal]="g" (goalChanged)="changed.emit($event)" />
               }
               @if (r.state !== 'approved' && underWay().length) {
                 <p class="small muted">
@@ -301,6 +330,9 @@ export function goalStatusLabel(g: TeamGoal): string {
               <p class="small">{{ finishedText(f) }}</p>
               @if (f.pullRequest) {
                 <div class="mono small wrap">{{ f.pullRequest }}</div>
+              }
+              @if (pushedText(f); as p) {
+                <p class="small pushed" [class.warn-line]="f.pushed !== true">{{ p }}</p>
               }
             </div>
           } @else if (g.status === 'active' && g.review?.state === 'approved') {
@@ -635,6 +667,14 @@ export class GoalSheetComponent {
   protected readonly underWay = computed(() =>
     goalWorkUnderWay(this.goal()?.id ?? -1, this.allTasks()),
   );
+  /** Mother Claude runs the checks on its whole change, or waits to. */
+  protected readonly checksPending = computed(() => gatePending(this.goal()?.review?.gate));
+  /** This round's checks on its whole change failed: the lead's fixes. */
+  protected readonly checksFailed = computed(() => {
+    const r = this.goal()?.review;
+    const s = r?.gate?.state;
+    return r?.state === 'changes' && (s === 'failed' || s === 'timedOut');
+  });
   /** Your verdict in its final review may be given now. */
   protected readonly finalYours = computed(() => {
     const g = this.goal();
@@ -826,6 +866,10 @@ export class GoalSheetComponent {
 
   protected finishedText(f: GoalFinished): string {
     return finishedWords(f);
+  }
+
+  protected pushedText(f: GoalFinished): string {
+    return pushedWords(f);
   }
 
   protected toggleAfter(id: number): void {

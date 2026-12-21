@@ -32,6 +32,8 @@ export interface NodeView {
    * short, '' when it stays on the branch). */
   branch: string;
   gate: string;
+  /** The checks with a command besides the gate. */
+  checks: number;
   gateAuto: boolean;
   review: boolean;
   staged: boolean;
@@ -135,7 +137,15 @@ export interface NodeView {
           @if (v().gateAuto) {
             <mc-icon class="auto" name="zap" [size]="11" />
           }
-          {{ v().gate ? ('gate: {command}' | t: { command: v().gate }) : ('no gate' | t) }}
+          @if (v().gate) {
+            {{ 'gate: {command}' | t: { command: v().gate } }}
+          } @else if (!v().checks) {
+            {{ 'no gate' | t }}
+          }
+          @if (v().checks) {
+            {{ v().gate ? ' · ' : ''
+            }}{{ v().checks === 1 ? ('1 check' | t) : ('{n} checks' | t: { n: v().checks }) }}
+          }
         </div>
         <div class="line">
           @if (v().staged) {
