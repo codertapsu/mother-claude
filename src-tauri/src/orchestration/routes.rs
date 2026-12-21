@@ -101,6 +101,11 @@ pub fn router() -> axum::Router<AppState> {
                 .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
         )
         .route("/teams/{id}/template", get(super::roster::template))
+        .route("/teams/{id}/revisions", get(super::roster::list_revisions))
+        .route(
+            "/teams/{id}/revisions/{n}",
+            get(super::roster::get_revision),
+        )
         .route("/teams/{id}/role-requests", get(super::requests::list))
         .route(
             "/teams/{id}/role-requests/{request}",

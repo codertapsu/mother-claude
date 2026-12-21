@@ -9472,6 +9472,114 @@ async fn a_running_teams_settings_change_and_a_new_gate_is_confirmed() {
     assert_eq!(settings[4]["dangerous"], true);
 }
 
+/// A running team keeps the settings each edit replaced, with the edit and
+/// who made it; going back to one is the roster's edits, refused as any
+/// are, and kept in their turn. They go with the team.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_teams_earlier_settings_are_kept_and_it_goes_back_through_the_roster() {
+    let f = boot().await;
+    let (team_id, lead) = delivery_team(&f).await;
+    let phone = f.phone();
+    let url = format!("/teams/{team_id}/settings");
+    let rev = format!("/teams/{team_id}/revisions");
+    let team = || f.st.teams.get(&team_id).unwrap();
+    // Mother Claude runs the gate (the desktop confirms it), then the lead
+    // again (the phone), then a role's model changes.
+    let auto = json!({ "integration": { "gateRunner": "auto" } });
+    let (_, e) = f
+        .call("PATCH", &url, &f.desktop(), Some(auto.clone()))
+        .await;
+    let mut confirmed = auto.clone();
+    confirmed["acceptCommand"] = e["error"]["sha256"].clone();
+    let (s, v) = f.call("PATCH", &url, &f.desktop(), Some(confirmed)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let back = json!({ "integration": { "gateRunner": null } });
+    let (s, v) = f.call("PATCH", &url, &phone, Some(back)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{team_id}/roles/frontend"),
+            &phone,
+            Some(json!({ "role": { "model": "opus" } })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // Read by any caller, the newest first.
+    let (s, list) = f.call("GET", &rev, &f.st.auth.script_token, None).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    let rows = list["revisions"].as_array().unwrap().clone();
+    let ns: Vec<u64> = rows.iter().map(|r| r["n"].as_u64().unwrap()).collect();
+    assert_eq!(ns, vec![3, 2, 1]);
+    assert_eq!(rows[0]["edit"], "change");
+    assert_eq!(rows[0]["role"], "frontend");
+    assert_eq!(rows[0]["roleTitle"], "Frontend");
+    assert_eq!(rows[0]["words"], "its model");
+    assert_eq!(rows[0]["by"], "Phone");
+    assert_eq!(rows[2]["edit"], "settings");
+    assert_eq!(rows[2]["fields"], json!(["integration.gateRunner"]));
+    assert_eq!(rows[2]["by"], "desktop");
+    assert!(rows[2]["replacedAt"].as_i64() >= rows[2]["savedAt"].as_i64());
+    assert_eq!(rows[1]["savedAt"], rows[2]["replacedAt"]);
+    let (s, one) = f.call("GET", &format!("{rev}/2"), &phone, None).await;
+    assert_eq!(s, StatusCode::OK, "{one}");
+    assert_eq!(one["template"]["integration"]["gateRunner"], "auto");
+    assert_eq!(one["accounts"], json!({}));
+    let (s, e) = f.call("GET", &format!("{rev}/9"), &phone, None).await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::NOT_FOUND, json!("revision_not_found"))
+    );
+    // Going back to it is an edit as any: the phone lacks the right a gate
+    // Mother Claude runs needs, the desktop confirms its command again.
+    let again = json!({ "integration": { "gateRunner": "auto" } });
+    let (s, e) = f.call("PATCH", &url, &phone, Some(again.clone())).await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::FORBIDDEN, json!("dangerous_blocked"))
+    );
+    let (s, e) = f
+        .call("PATCH", &url, &f.desktop(), Some(again.clone()))
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("confirm_command"))
+    );
+    let mut confirmed = again.clone();
+    confirmed["acceptCommand"] = e["error"]["sha256"].clone();
+    let (s, v) = f.call("PATCH", &url, &f.desktop(), Some(confirmed)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(team().template.runs_unasked());
+    let (_, list) = f.call("GET", &rev, &phone, None).await;
+    assert_eq!(list["revisions"][0]["n"], 4);
+    assert_eq!(list["revisions"][0]["by"], "desktop");
+    // They go with the team.
+    let dir = f.data.join("teams").join(&team_id).join("revisions");
+    assert!(dir.join("4.json").is_file());
+    let (s, _) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/stop"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    wait_for("the lead to stop", || !f.st.control.controls(&lead)).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let (s, e) = f
+            .call("DELETE", &format!("/teams/{team_id}"), &f.desktop(), None)
+            .await;
+        if s == StatusCode::NO_CONTENT {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{s}: {e}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!dir.exists());
+}
+
 /// An edit that needs the dangerous right — a role without permission
 /// prompts, here — makes its editor the team's starter: its later launches
 /// run with the editor's rights, so a device's edit is refused where it

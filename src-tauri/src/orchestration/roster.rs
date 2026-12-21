@@ -36,6 +36,10 @@ use crate::server::error::{ApiError, ApiResult};
 use crate::server::routes::Body;
 use crate::state::AppState;
 
+mod history;
+
+pub use history::{accounts_of, get_revision, list_revisions, TeamRevision};
+
 /// What `PATCH /api/teams/{id}/settings` changes at the top of a team's
 /// template (`integration` besides, as [`INTEGRATION`] says).
 const SETTINGS: [&str; 4] = ["approvals", "review", "flow", "idleStopMinutes"];
@@ -740,6 +744,7 @@ async fn apply(
             Ok(t.clone())
         })
         .ok_or_else(|| ApiError::not_found("team_not_found", "No such team."))??;
+    history::keep(state, &before, &made, &edit, &what, &decider, now);
     if let (Some(r), true) = (id.as_deref(), removal) {
         state.teams.forget_runtime(&made.id, r);
     }

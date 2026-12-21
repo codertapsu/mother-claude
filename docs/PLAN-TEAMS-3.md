@@ -661,7 +661,7 @@ that turned into several commits, or was done differently, says so here and unde
 ### M4 — A team that learns (v0.24.0)
 
 - [x] 1. `feat(teams): keep a template's earlier versions`
-- [ ] 2. `feat(teams): keep a running team's earlier settings, and go back`
+- [x] 2. `feat(teams): keep a running team's earlier settings, and go back`
 - [ ] 3. `feat(teams): how a goal went`
 - [ ] 4. `feat(teams): the lead's suggestions at a goal's close`
 - [ ] 5. `feat(teams): apply a suggestion as a roster edit`
@@ -728,3 +728,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-21 | The team's settings sheet is the template sheet a running team opens: its checks are edited there with its gate, the import sheet and the canvas's Merge node list them too, and the task's gate view shows a goal's whole-change run as well. | One editor for a template and a running team; whatever runs unasked is shown wherever a template is read whole. |
 | 2026-12-21 | A template's versions are read as templates are (`Authed`: `GET …/revisions`, and `GET …/revisions/{n}` for one whole with what validation says of it now, so it is shown before it comes back); bringing one back is a save (`ManageData`, validated, audited as `team.template.restore`). A save that changes nothing keeps no version; a version keeps when it was saved (its file's time) and replaced. The list of templates says how many each keeps (`revisions`). A removed template's versions go with it, and a template renamed because a built-in took its id keeps them. Without a data dir none are kept. | Reading an earlier version shows nothing the template list does not; a restore that skipped validation could save what a save would refuse. |
 | 2026-12-21 | Fixed after M3: a running team's checks change with its settings (`integration.checks` in `PATCH …/settings`, replaced whole, its commands confirmed as the gate's), as the editor M3.7 gave a running team already lets one change them. | The settings route and the editor's list of what a running team changes both left the checks out, so a change to them was dropped without a word. |
+| 2026-12-21 | A running team's versions are kept in `teams/<team>/revisions/` (gone with the team, as its role definitions are), one an edit and the last 20 rather than 10, since going back can take a few edits; each says the edit that replaced it, its role, the fields in words and who made it, and the roles' own accounts then. Going back has no route of its own: the team's editor opens on a version (`GET /api/teams/{id}/revisions/{n}`) and makes the edits that bring the team there, each refused, confirmed and audited as any edit, and kept in its turn. | One door for every change of a running team keeps every check it has. |

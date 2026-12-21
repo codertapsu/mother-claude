@@ -164,7 +164,9 @@ left out never starts and gets no task. **A running team changes** through
 then its starter): a role takes a change at its next start, told its whole
 charter (`RoleSlot.charter_changed`), and moves or goes only while nothing
 of it runs or waits (`409 role_busy`); an edit and a start share one lock
-(`Teams::edit`, `Teams::claim_start`). A role the lead asks for
+(`Teams::edit`, `Teams::claim_start`); each edit keeps the settings it
+replaced (`roster::history`, `<app data dir>/teams/<team>/revisions/`, the
+last 20), and going back is the same edits, refused as any are. A role the lead asks for
 (`team_propose_role`, `orchestration::requests`) joins through that same
 edit only once the user grants it — at once where the team lets its lead
 add one (`approvals.roles`) — a state on the team (`Team.role_requests`,
