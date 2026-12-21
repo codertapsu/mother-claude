@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use super::board::{BoardError, GateEnd, GateState, Task, TaskStatus};
+use super::board::{BoardError, GateEnd, GateState, GateStep, Task, TaskStatus};
 use super::teams::Team;
 use crate::machines::work::output::Output;
 use crate::machines::work::shell::{self, Ending, Shell, Sink};
@@ -299,16 +299,25 @@ async fn start(state: &AppState, team_id: &str, task_id: u64, run: u32) {
     else {
         return;
     };
-    let Some(cmd) = task.gate.as_ref().map(|g| g.cmd.clone()) else {
+    let Some(g) = task.gate.as_ref() else {
         return;
     };
+    let parts: Vec<(String, String)> = g
+        .parts()
+        .into_iter()
+        .map(|(check, cmd)| (check.to_string(), cmd.to_string()))
+        .collect();
+    let stepped = !g.steps.is_empty();
     let dir = match worktree_of(&team, &task) {
         Ok(d) => d,
         Err(why) => return not_run(state, &team, task_id, run, why).await,
     };
-    // The command its team was started (or last resumed) with, confirmed.
-    let sha = crate::claude::secrets::sha256_hex(cmd.as_bytes());
-    if team.template.gate_command() != Some(cmd.as_str())
+    // The commands its team was started (or last resumed) with, confirmed.
+    let cmds: Vec<&str> = parts.iter().map(|(_, c)| c.as_str()).collect();
+    let sha = super::board::commands_sha256(&cmds);
+    if cmds
+        .iter()
+        .any(|c| team.template.gate_command() != Some(*c))
         || team.gate_sha256.as_deref() != Some(sha.as_str())
     {
         let why = "its command is not the one confirmed when the team was started or last \
@@ -317,9 +326,11 @@ async fn start(state: &AppState, team_id: &str, task_id: u64, run: u32) {
         return not_run(state, &team, task_id, run, why).await;
     }
     let env = crate::pending::DangerEnv::current(Some(&dir.to_string_lossy()));
-    if let Some(why) = crate::pending::sensitive_command(&cmd, &env) {
-        let why = format!("the command {why}, which Mother Claude never runs unasked");
-        return not_run(state, &team, task_id, run, why).await;
+    for cmd in &cmds {
+        if let Some(why) = crate::pending::sensitive_command(cmd, &env) {
+            let why = format!("the command {why}, which Mother Claude never runs unasked");
+            return not_run(state, &team, task_id, run, why).await;
+        }
     }
     let git = state.machines.moves.git();
     let at = dir.clone();
@@ -351,41 +362,176 @@ async fn start(state: &AppState, team_id: &str, task_id: u64, run: u32) {
     super::delegation::on_change(state, &team.id, change).await;
     let log = prepare_log(state, &team.id, task_id, run);
     let timeout = state.teams.gates.timeout_for(&team);
+    let parts: Vec<Part> = parts
+        .into_iter()
+        .map(|(check, cmd)| Part {
+            check,
+            cmd,
+            timeout,
+        })
+        .collect();
     let st = state.clone();
     tokio::spawn(async move {
-        job(&st, &team, task_id, run, &cmd, &dir, log, rx, timeout).await;
+        job(&st, &team, task_id, run, &parts, stepped, &dir, log, rx).await;
     });
 }
 
-/// Run the gate and apply how it ended.
+/// One command of a run, with the time it gets.
+#[derive(Debug, Clone)]
+struct Part {
+    check: String,
+    cmd: String,
+    timeout: Duration,
+}
+
+/// How one command ended, as the run's end and its step say it: `None`
+/// when the run was cut, to run again.
+fn ended_as(
+    ending: &Result<Ending, String>,
+    tail: String,
+    stop: &Option<Stop>,
+    timeout: Duration,
+) -> Option<GateEnd> {
+    Some(match ending {
+        Ok(Ending::Exited(Some(0))) => GateEnd {
+            state: GateState::Passed,
+            exit: Some(0),
+            tail,
+            ..Default::default()
+        },
+        Ok(Ending::Exited(code)) => GateEnd {
+            state: GateState::Failed,
+            exit: *code,
+            tail,
+            ..Default::default()
+        },
+        Ok(Ending::TimedOut) => GateEnd {
+            state: GateState::TimedOut,
+            tail,
+            note: Some(format!("within {}", spoken(timeout))),
+            ..Default::default()
+        },
+        Ok(Ending::Cancelled) => match stop {
+            Some(Stop::Cut(_)) => return None,
+            Some(Stop::Cancel(why)) => GateEnd {
+                state: GateState::Cancelled,
+                tail,
+                note: Some(why.clone()),
+                ..Default::default()
+            },
+            None => GateEnd {
+                state: GateState::Cancelled,
+                tail,
+                ..Default::default()
+            },
+        },
+        Err(e) => GateEnd {
+            state: GateState::Error,
+            tail,
+            note: Some(format!(
+                "{} would not start ({e})",
+                Shell::here().kind.label()
+            )),
+            ..Default::default()
+        },
+    })
+}
+
+/// Run the gate's commands in turn, each into the run's log, and apply how
+/// the run ended: the first that does not pass ends it.
 #[allow(clippy::too_many_arguments)]
 async fn job(
     state: &AppState,
     team: &Team,
     task: u64,
     run: u32,
-    cmd: &str,
+    parts: &[Part],
+    stepped: bool,
     dir: &Path,
     log: Option<PathBuf>,
     cancel: tokio::sync::watch::Receiver<bool>,
-    timeout: Duration,
 ) {
-    let out = Arc::new(Mutex::new(Output::new(log.as_deref(), TAIL_KEEP)));
-    let into = out.clone();
-    let sink: Sink = Arc::new(move |b: &[u8]| {
-        into.lock().unwrap_or_else(|p| p.into_inner()).push(b);
-    });
     let began = std::time::Instant::now();
-    let deadline = tokio::time::Instant::now() + timeout;
-    let ending = shell::execute(Shell::here(), cmd, dir, sink, cancel, deadline).await;
-    let exit = match &ending {
-        Ok(Ending::Exited(code)) => *code,
-        _ => None,
-    };
-    let tail = {
-        let mut o = out.lock().unwrap_or_else(|p| p.into_inner());
-        o.flush();
-        o.tail(TAIL_BYTES)
+    let mut steps: Vec<GateStep> = Vec::new();
+    let mut end: Option<GateEnd> = None;
+    let mut cut = false;
+    let mut exit = None;
+    for part in parts {
+        let out = Arc::new(Mutex::new(Output::new(log.as_deref(), TAIL_KEEP)));
+        if stepped {
+            let head = format!("── {}: {} ──\n", part.check, part.cmd);
+            out.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .push(head.as_bytes());
+        }
+        let into = out.clone();
+        let sink: Sink = Arc::new(move |b: &[u8]| {
+            into.lock().unwrap_or_else(|p| p.into_inner()).push(b);
+        });
+        let deadline = tokio::time::Instant::now() + part.timeout;
+        let cancelled = *cancel.borrow();
+        let ending = match cancelled {
+            // Cancelled between two commands: the next does not start.
+            true => Ok(Ending::Cancelled),
+            false => {
+                shell::execute(
+                    Shell::here(),
+                    &part.cmd,
+                    dir,
+                    sink,
+                    cancel.clone(),
+                    deadline,
+                )
+                .await
+            }
+        };
+        if let Ok(Ending::Exited(code)) = &ending {
+            exit = *code;
+        }
+        let tail = {
+            let mut o = out.lock().unwrap_or_else(|p| p.into_inner());
+            o.flush();
+            o.tail(TAIL_BYTES)
+        };
+        let stop = state
+            .teams
+            .gates
+            .lock()
+            .as_ref()
+            .filter(|r| r.team == team.id && r.task == task && r.run == run)
+            .and_then(|r| r.stop.clone());
+        let Some(this) = ended_as(
+            &ending.map_err(|e| e.to_string()),
+            tail,
+            &stop,
+            part.timeout,
+        ) else {
+            cut = true;
+            break;
+        };
+        steps.push(GateStep {
+            check: part.check.clone(),
+            cmd: part.cmd.clone(),
+            state: this.state,
+            exit: this.exit,
+            tail: this.tail.clone(),
+            note: this.note.clone(),
+            ..Default::default()
+        });
+        let passed = this.state == GateState::Passed;
+        end = Some(this);
+        if !passed {
+            break;
+        }
+    }
+    let end = match cut {
+        true => None,
+        false => end.map(|mut e| {
+            if stepped {
+                e.steps = steps;
+            }
+            e
+        }),
     };
     let stop = state
         .teams
@@ -394,50 +540,7 @@ async fn job(
         .as_ref()
         .filter(|r| r.team == team.id && r.task == task && r.run == run)
         .and_then(|r| r.stop.clone());
-    let end = match ending {
-        Ok(Ending::Exited(Some(0))) => Some(GateEnd {
-            state: GateState::Passed,
-            exit: Some(0),
-            tail,
-            note: None,
-        }),
-        Ok(Ending::Exited(code)) => Some(GateEnd {
-            state: GateState::Failed,
-            exit: code,
-            tail,
-            note: None,
-        }),
-        Ok(Ending::TimedOut) => Some(GateEnd {
-            state: GateState::TimedOut,
-            exit: None,
-            tail,
-            note: Some(format!("within {}", spoken(timeout))),
-        }),
-        Ok(Ending::Cancelled) => match &stop {
-            Some(Stop::Cut(_)) => None,
-            Some(Stop::Cancel(why)) => Some(GateEnd {
-                state: GateState::Cancelled,
-                exit: None,
-                tail,
-                note: Some(why.clone()),
-            }),
-            None => Some(GateEnd {
-                state: GateState::Cancelled,
-                exit: None,
-                tail,
-                note: None,
-            }),
-        },
-        Err(e) => Some(GateEnd {
-            state: GateState::Error,
-            exit: None,
-            tail,
-            note: Some(format!(
-                "{} would not start ({e})",
-                Shell::here().kind.label()
-            )),
-        }),
-    };
+    let cmds: Vec<&str> = parts.iter().map(|p| p.cmd.as_str()).collect();
     let now = now_ms();
     let rule = state
         .teams
@@ -477,7 +580,7 @@ async fn job(
                 "state": outcome.map_or("cut", GateState::as_str),
                 "exit": exit,
                 "ms": began.elapsed().as_millis() as u64,
-                "commandSha256": crate::claude::secrets::sha256_hex(cmd.as_bytes()),
+                "commandSha256": super::board::commands_sha256(&cmds),
             })),
             ..crate::server::devices::audit::AuditEntry::now()
         });

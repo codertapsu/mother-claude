@@ -42,8 +42,62 @@ pub struct GateRun {
     /// stays in review for the lead.
     #[serde(skip_serializing_if = "is_zero_u8")]
     pub failed_before: u8,
+    /// Its commands in order, each with how it went, when the run has more
+    /// than one; none: the run is one command, [`Self::cmd`], as it always
+    /// was. The run's own state, exit and tail are then the run's as a
+    /// whole — the first step that did not pass, else the last — and its
+    /// `cmd` the first step's, so an older build reads it as one command.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<GateStep>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// One command of a gate run that has several ([`GateRun::steps`]), run in
+/// turn in the same worktree: the run stops at the first that does not
+/// pass, and those after it are not run.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GateStep {
+    /// What it checks: the check's id in its template (`gate` for the
+    /// template's gate).
+    pub check: String,
+    pub cmd: String,
+    pub state: GateState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit: Option<i32>,
+    /// The end of what it printed, at most [`EVIDENCE_TAIL_MAX`]
+    /// characters (the run's log has all of it).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub tail: String,
+    /// Why it did not run or finish.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl GateStep {
+    /// Step `check` of a run, to run `cmd`.
+    pub fn new(check: &str, cmd: &str) -> Self {
+        Self {
+            check: check.to_string(),
+            cmd: cmd.to_string(),
+            ..Default::default()
+        }
+    }
+}
+
+/// The SHA-256 a team keeps of the commands Mother Claude runs for it
+/// ([`Team::gate_sha256`](super::super::teams::Team)): of the command
+/// itself when there is one, as it always was, else of the list.
+pub fn commands_sha256(cmds: &[&str]) -> String {
+    match cmds {
+        [one] => crate::claude::secrets::sha256_hex(one.as_bytes()),
+        _ => crate::claude::secrets::sha256_hex(
+            serde_json::to_string(cmds).unwrap_or_default().as_bytes(),
+        ),
+    }
 }
 
 /// Where a gate's run is.
@@ -92,6 +146,43 @@ impl GateState {
 }
 
 impl GateRun {
+    /// What it runs, in order: each step's check and command, or its one
+    /// command.
+    pub fn parts(&self) -> Vec<(&str, &str)> {
+        match self.steps.is_empty() {
+            true => vec![("gate", self.cmd.as_str())],
+            false => self
+                .steps
+                .iter()
+                .map(|s| (s.check.as_str(), s.cmd.as_str()))
+                .collect(),
+        }
+    }
+
+    /// The step that did not pass, when the run has steps and one did not.
+    pub fn failing(&self) -> Option<&GateStep> {
+        self.steps
+            .iter()
+            .find(|s| s.state.failed() || s.state == GateState::Error)
+    }
+
+    /// The command a line about how it ended names: the one that did not
+    /// pass, else its first.
+    pub fn shown_cmd(&self) -> &str {
+        self.failing().map_or(self.cmd.as_str(), |s| s.cmd.as_str())
+    }
+
+    /// What it runs, in words: "`npm test`", or "`npm run lint`, then
+    /// `npm test`".
+    pub fn commands_words(&self) -> String {
+        let cmds: Vec<String> = self
+            .parts()
+            .into_iter()
+            .map(|(_, c)| format!("`{c}`"))
+            .collect();
+        cmds.join(", then ")
+    }
+
     /// The run that follows `prev` (`None`: the task's first), queued now.
     pub(super) fn after(prev: Option<&GateRun>, cmd: String, then_done: bool, now: i64) -> Self {
         let (run, failed_before) = match prev {
@@ -147,10 +238,10 @@ pub(super) fn gate_runs(task: &Task, user: bool) -> String {
         _ => "waits for its turn",
     };
     format!(
-        "Task {}'s gate {what}: Mother Claude runs `{}` in its role's worktree, and its review \
+        "Task {}'s gate {what}: Mother Claude runs {} in its role's worktree, and its review \
          opens once the gate passes. {}",
         task.id,
-        g.map(|g| g.cmd.as_str()).unwrap_or_default(),
+        g.map(|g| g.commands_words()).unwrap_or_default(),
         match user {
             true =>
                 "You can cancel the gate, accept the task outright (status done), send it \
@@ -168,6 +259,8 @@ pub struct GateEnd {
     /// The end of what it printed.
     pub tail: String,
     pub note: Option<String>,
+    /// How each step went, for a run that has steps (by their checks).
+    pub steps: Vec<GateStep>,
 }
 
 /// The gate Mother Claude runs, and on whose tasks ([`ReviewRule::gate`]).
@@ -299,6 +392,23 @@ impl Board {
             .note
             .map(|n| clean(&n, NOTE_MAX))
             .filter(|n| !n.is_empty());
+        for step in &mut g.steps {
+            if let Some(s) = end.steps.iter().find(|s| s.check == step.check) {
+                step.state = s.state;
+                step.exit = s.exit;
+                step.tail = tail_of(&s.tail, EVIDENCE_TAIL_MAX);
+                step.note = s
+                    .note
+                    .as_deref()
+                    .map(|n| clean(n, NOTE_MAX))
+                    .filter(|n| !n.is_empty());
+            }
+            // A step the run never came to.
+            if step.state.pending() {
+                step.state = GateState::Cancelled;
+                step.note = Some("not run".into());
+            }
+        }
         let g = g.clone();
         let before = task.status;
         let held_by = task.claimed_by.clone();
@@ -309,15 +419,28 @@ impl Board {
                 GateState::Passed => {
                     let r = task.result.get_or_insert_with(TaskReport::default);
                     r.gate_passed = Some(true);
-                    r.evidence.push(Evidence {
-                        cmd: clean(&g.cmd, CMD_MAX),
-                        exit: g.exit,
-                        tail: g.tail.clone(),
-                        verified: true,
-                        extra: BTreeMap::new(),
-                    });
-                    if r.evidence.len() > MAX_EVIDENCE {
-                        let excess = r.evidence.len() - MAX_EVIDENCE;
+                    // Each command it ran is verified evidence; all of this
+                    // run's are kept.
+                    let ran: Vec<(&str, Option<i32>, &str)> = match g.steps.is_empty() {
+                        true => vec![(g.cmd.as_str(), g.exit, g.tail.as_str())],
+                        false => g
+                            .steps
+                            .iter()
+                            .map(|s| (s.cmd.as_str(), s.exit, s.tail.as_str()))
+                            .collect(),
+                    };
+                    let keep = MAX_EVIDENCE.max(ran.len());
+                    for (cmd, exit, tail) in ran {
+                        r.evidence.push(Evidence {
+                            cmd: clean(cmd, CMD_MAX),
+                            exit,
+                            tail: tail.to_string(),
+                            verified: true,
+                            extra: BTreeMap::new(),
+                        });
+                    }
+                    if r.evidence.len() > keep {
+                        let excess = r.evidence.len() - keep;
                         r.evidence.drain(..excess);
                     }
                     kinds.push(ChangeKind::GatePassed);

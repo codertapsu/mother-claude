@@ -2200,7 +2200,7 @@ mod tests {
             state: GateState::Failed,
             exit: Some(1),
             tail: "FAIL login.test.ts\n  x rejects a bad password".into(),
-            note: None,
+            ..Default::default()
         };
         b.gate_ended(1, 1, end, &rule, 5).unwrap();
         let p = packet(b.get(1).unwrap(), &b);

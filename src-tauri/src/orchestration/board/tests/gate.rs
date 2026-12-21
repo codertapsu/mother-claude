@@ -19,7 +19,7 @@ fn gate_end(state: GateState, exit: Option<i32>, tail: &str) -> GateEnd {
         state,
         exit,
         tail: tail.into(),
-        note: None,
+        ..Default::default()
     }
 }
 
@@ -167,6 +167,159 @@ fn mother_claudes_gate_runs_between_task_done_and_done() {
         (g.state, g.extra["lane"].clone()),
         (GateState::Error, 3.into())
     );
+}
+
+#[test]
+fn a_run_is_its_steps_and_one_command_reads_as_it_always_did() {
+    // One command: no steps, written as before.
+    let one = GateRun {
+        run: 1,
+        cmd: "npm test".into(),
+        queued_at: 3,
+        ..Default::default()
+    };
+    assert_eq!(one.parts(), vec![("gate", "npm test")]);
+    assert_eq!(one.commands_words(), "`npm test`");
+    assert_eq!(one.shown_cmd(), "npm test");
+    let json = serde_json::to_value(&one).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({"run": 1, "state": "queued", "cmd": "npm test", "queuedAt": 3})
+    );
+    let back: GateRun = serde_json::from_value(json).unwrap();
+    assert_eq!(back, one);
+    assert_eq!(
+        commands_sha256(&["npm test"]),
+        crate::claude::secrets::sha256_hex(b"npm test"),
+        "the hash a running team keeps"
+    );
+    assert_eq!(
+        commands_sha256(&["npm run lint", "npm test"]),
+        crate::claude::secrets::sha256_hex(br#"["npm run lint","npm test"]"#)
+    );
+
+    // Several: each in turn, the run stopping at the first that fails.
+    let rule = gated(unstaged(false), &["impl-a"]);
+    let mut b = Board::new("/p");
+    b.create(draft("Parser", "impl-a"), &lead(), &crew(), 1)
+        .unwrap();
+    let a = worker("s-impl-a", "impl-a");
+    b.claim(1, &a, &crew(), 2).unwrap();
+    b.finish_with(1, report(&[]), Outcome::Done, &rule, &a, 3)
+        .unwrap();
+    let steps = vec![
+        GateStep::new("lint", "npm run lint"),
+        GateStep::new("test", "npm test"),
+        GateStep::new("build", "npm run build"),
+    ];
+    // As a run of several is queued: its own command is the first's.
+    let stepped = |b: &mut Board, steps: &[GateStep]| {
+        let g = b.get_mut(1).unwrap().gate.as_mut().unwrap();
+        g.cmd = steps[0].cmd.clone();
+        g.steps = steps.to_vec();
+    };
+    stepped(&mut b, &steps);
+    let g = b.get(1).unwrap().gate.clone().unwrap();
+    assert_eq!(
+        g.parts(),
+        vec![
+            ("lint", "npm run lint"),
+            ("test", "npm test"),
+            ("build", "npm run build")
+        ]
+    );
+    assert_eq!(
+        g.commands_words(),
+        "`npm run lint`, then `npm test`, then `npm run build`"
+    );
+    let json = serde_json::to_value(&g).unwrap();
+    assert_eq!(
+        json["steps"][1],
+        serde_json::json!({"check": "test", "cmd": "npm test", "state": "queued"})
+    );
+    b.gate_started(1, 1, None, 4).unwrap();
+    let step = |check: &str, cmd: &str, state, exit, tail: &str| GateStep {
+        state,
+        exit,
+        tail: tail.into(),
+        ..GateStep::new(check, cmd)
+    };
+    let end = GateEnd {
+        state: GateState::Failed,
+        exit: Some(1),
+        tail: "1 failed".into(),
+        steps: vec![
+            step("lint", "npm run lint", GateState::Passed, Some(0), "clean"),
+            step("test", "npm test", GateState::Failed, Some(1), "1 failed"),
+        ],
+        ..Default::default()
+    };
+    let c = b.gate_ended(1, 1, end, &rule, 5).unwrap();
+    assert!(c.kinds.contains(&ChangeKind::GateFailed), "{:?}", c.kinds);
+    let g = c.task.gate.as_ref().unwrap();
+    let states: Vec<(&str, GateState, Option<&str>)> = g
+        .steps
+        .iter()
+        .map(|s| (s.check.as_str(), s.state, s.note.as_deref()))
+        .collect();
+    assert_eq!(
+        states,
+        vec![
+            ("lint", GateState::Passed, None),
+            ("test", GateState::Failed, None),
+            ("build", GateState::Cancelled, Some("not run")),
+        ]
+    );
+    assert_eq!((g.state, g.exit), (GateState::Failed, Some(1)));
+    assert_eq!(g.failing().map(|s| s.check.as_str()), Some("test"));
+    assert_eq!(g.shown_cmd(), "npm test");
+    assert_eq!(g.cmd, "npm run lint", "an older build reads the first");
+    assert_eq!(c.task.status, TaskStatus::Todo, "back to its role");
+
+    // A run that passes: each command it ran is verified evidence.
+    b.claim(1, &a, &crew(), 6).unwrap();
+    let said = TaskReport {
+        evidence: (0..5)
+            .map(|i| Evidence {
+                cmd: format!("check {i}"),
+                exit: Some(0),
+                tail: String::new(),
+                verified: false,
+                extra: BTreeMap::new(),
+            })
+            .collect(),
+        ..report(&[])
+    };
+    b.finish_with(1, said, Outcome::Done, &rule, &a, 7).unwrap();
+    stepped(&mut b, &steps);
+    b.gate_started(1, 2, None, 8).unwrap();
+    let end = GateEnd {
+        state: GateState::Passed,
+        exit: Some(0),
+        tail: "built".into(),
+        steps: vec![
+            step("lint", "npm run lint", GateState::Passed, Some(0), "clean"),
+            step("test", "npm test", GateState::Passed, Some(0), "9 passed"),
+            step(
+                "build",
+                "npm run build",
+                GateState::Passed,
+                Some(0),
+                "built",
+            ),
+        ],
+        ..Default::default()
+    };
+    b.gate_ended(1, 2, end, &rule, 9).unwrap();
+    let r = b.get(1).unwrap().result.clone().unwrap();
+    let verified: Vec<&str> = r
+        .evidence
+        .iter()
+        .filter(|e| e.verified)
+        .map(|e| e.cmd.as_str())
+        .collect();
+    assert_eq!(verified, vec!["npm run lint", "npm test", "npm run build"]);
+    assert_eq!(r.evidence.len(), 5, "the role's own make room for them");
 }
 
 #[test]

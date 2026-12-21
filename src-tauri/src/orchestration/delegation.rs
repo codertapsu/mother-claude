@@ -1753,7 +1753,7 @@ mod tests {
             state,
             exit,
             tail: "1 failed".into(),
-            note: None,
+            ..Default::default()
         };
         let board = || {
             let mut b = Board::new("/w/app");

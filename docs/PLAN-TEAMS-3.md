@@ -649,7 +649,7 @@ that turned into several commits, or was done differently, says so here and unde
 
 ### M3 — Checks that fit the change (v0.23.0)
 
-- [ ] 1. `refactor(teams): a gate run is a list of steps`
+- [x] 1. `refactor(teams): a gate run is a list of steps`
 - [ ] 2. `feat(teams): several checks, per folder and class`
 - [ ] 3. `feat(teams): checks only when certain files changed`
 - [ ] 4. `feat(teams): a review stage only when certain files changed`
@@ -719,3 +719,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-21 | The lead of every built-in outside the software category (14: content, research and business, documentation and browser operations among them) is told, after its own charter, to name the files each task must leave in its deliverables. No charter revision: a running team keeps the template it started with. | The planning playbook says when to name them; the lead's charter says that this team's work is files. A built-in's text reaches new teams only. |
 | 2026-12-21 | M2's screens: a goal's questions are answered on its sheet, with their options (the lead's recommendation marked) or in words, then kept under *What was agreed*, a withdrawn one said as such; a lane says how many wait for you. The order is chosen when a goal is added (open goals only) and changed on its sheet while it is open, saved whole. A task's deliverables are named when it is added and read in its sheet, inline: Markdown as session pages render it, plain text, or an image. The sheet does not change them later, as it changes no task's files or acceptance: the lead's `task_update` does. | What is about a goal is on its sheet, what a task delivers on the task's. |
 | 2026-12-21 | M2's docs also give the playbooks' table the planning playbook as it now reads, the role-in-place section where its deliverables are checked and read, and TEAMS.md's opening a pointer to this plan. | The playbook is how the lead learns to ask before it plans; the rest is where a reader looks first. |
+| 2026-12-21 | A gate run keeps its steps (`GateStep`: its check, command, state, exit, tail and a note) only when it runs more than the template's gate: a run of that one command is written as before, byte for byte, and its hash is the command's own. A run of several takes the first step's command as its own, and its hash is the list's, so an older build that reads it asks for the commands to be confirmed again. A step the run never came to reads *not run*. Each step that passed is verified evidence: a task keeps the last five, or all of one run's when it had more. | A team that keeps its one gate sees no change, on disk, in an audit or on a screen. |

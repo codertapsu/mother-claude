@@ -688,7 +688,7 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
                  message; do not start other work on your own, nor change your worktree.",
                 task.gate
                     .as_ref()
-                    .map(|g| format!("`{}`", g.cmd))
+                    .map(|g| g.commands_words())
                     .unwrap_or_default()
             )
         }

@@ -339,7 +339,7 @@ pub(super) fn gate_failed(g: &GateRun) -> String {
         "\nSent back by the gate: Mother Claude ran `{}` in your worktree{at}, and it {}. \
          {tail}\nFix what fails, commit, and finish again with task_done: Mother Claude runs the \
          gate again before anything else.\n",
-        g.cmd,
+        g.shown_cmd(),
         g.line()
     )
 }
