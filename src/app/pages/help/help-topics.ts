@@ -3636,9 +3636,9 @@ const TOPICS: HelpTopicSource[] = [
         intro:
           "What your running teams wait for from you is one list, **Needs you**: first on the **Teams** tab (every team's, each with its team) and on a team's page (its own, above the roles). The menu's **Teams** item and the phone's **Teams** tab show how many.",
         points: [
-          'Each line says what it is, how long it has waited and what it is about, with one button: **Plan to approve** (**Read the plan**), **Review** (**Review it**), **Final review** (**Review the change**), **Role asked for** (**Grant or decline**), **Question** (**Answer it**), **Role waits** and **Budget** (**Capacity**), **Role could not start** (**Start it again**) and **Gate** (**Confirm the command**, or **Give the gate to the lead**).',
+          'Each line says what it is, how long it has waited and what it is about, with one button: **Plan to approve** (**Read the plan**), **Review** (**Review it**), **Final review** (**Review the change**), **Role asked for** (**Grant or decline**), **Question** (**Answer it**), **Role waits** and **Budget** (**Capacity**), **Role could not start** (**Start it again**), **Stalled** (**See the role**) and **Gate** (**Confirm the command**, or **Give the gate to the lead**).',
           "On a team's page the button answers it there; on the **Teams** tab it opens the team's page at that goal, task or request. Each team's card says how many of them are its own, such as **2 need you**.",
-          'Your phone gets a notification when each one begins.',
+          'Your phone gets a notification when each one begins, and one reminder if it still waits after the time you chose under **What still needs you** in **Teams › Capacity › Settings** (an hour unless you change it).',
           'The list is worked out from the board and the team each time it is read: it survives a restart and is the same on every device. A stopped team needs nothing.',
         ],
       },
@@ -3676,6 +3676,7 @@ const TOPICS: HelpTopicSource[] = [
           'With **Go ahead**, the lead sets each goal going itself once its tasks are written. You may approve a plan before anyone asks.',
           "A goal's sheet also lists its tasks with how many are done, the report the lead writes when it closes the goal, and the rulings given on it.",
           '**Cancel the goal** also cancels its tasks that have not ended.',
+          'If the plan changes while you read it, its sheet says so, and **Approve the plan** waits until you read it again and press **I read it again**.',
         ],
       },
       {
@@ -3718,6 +3719,8 @@ const TOPICS: HelpTopicSource[] = [
           "Press **Unblock** on a blocked task, or **Answer** when its holder needs something (below). One that waits for its goal's plan or for the tasks it builds on starts by itself, once the plan is approved and those tasks are done.",
           "In Review, press **Accept** or **Send back**. Tick **Sending it back: give it a stronger model or more effort** first to escalate it. With review stages, **Accept outright** ends its review at every stage, and at a stage that is yours or the lead's you give your verdict instead (below).",
           "Under **Result**, a finished task shows its holder's **Concerns** and **Evidence, as the role reported it**: each command it ran, with its exit code and what it printed. Mother Claude ran none of it. A gate Mother Claude ran itself shows apart, under **Evidence, run by Mother Claude**.",
+          "Under **Acceptance**, each criterion shows the answer its role gave when it finished: **Passed**, **Failed**, **Blocked** or **Not run**, with what showed it. Like its evidence, the answers are the role's claim.",
+          '**What it changed, read by Mother Claude** gives the files and lines its work changed, as Mother Claude read them itself when it finished, and names the files its task does not.',
           '**Cancel task** stops it; **Reopen** brings an ended one back.',
           "Under **Messages**, a task's sheet shows what the team wrote about it.",
         ],
@@ -3766,6 +3769,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Asking for changes needs a critical or important finding, or work that misses or exceeds its task. You cannot approve work with a critical finding, or work that misses or exceeds its task.',
           "At another's stage, **Accept outright** ends the task's review at every stage, and **Send back** returns it to its role.",
+          'Your verdict is on the work as you saw it. If its role finishes it again while you look, the sheet says so and keeps your verdict as you typed it, until you read what changed and press **I read it again**.',
         ],
       },
       {
@@ -3785,7 +3789,7 @@ const TOPICS: HelpTopicSource[] = [
           "Once a goal's tasks are done, the team reviews its whole change, from where the team's branch was when its plan was approved. Then the lead finishes the goal as the template says.",
         points: [
           "The final review goes through the template's review stages, then to you when the team asks you (**Each goal's final review**: **Ask me**). The goal says **In its final review**, then **Waits for your final verdict**, and your phone gets a notification (**Plans**).",
-          'Open the goal: under **Final review**, read **What it changed** and give **Your verdict** as on a task, here or on your phone.',
+          "Open the goal: under **Final review**, read **What it changed** and give **Your verdict** as on a task, here or on your phone. If the team's branch moves on meanwhile, your verdict waits until you read the change again, as on a task.",
           'Changes go to the lead, which writes the fix tasks; once they are done, the stage that asked reads the change again. Once changes were asked for, **Approve it as it is** takes the change without the fixes.',
           "Approved, the goal says **Approved: the lead finishes it**, and the lead does the **Finish step**: the work stays on the team's branch, or the lead merges it into another branch, or pushes it and opens a pull request. The lead runs each git or gh command itself: in a permission mode that asks, each is a card, which **Allow for…** can remember.",
           'A merge closes the goal only once Mother Claude finds it in the target branch. The closed goal keeps how it ended: the commit, the branch it was merged into, or the pull request.',
@@ -3814,6 +3818,8 @@ const TOPICS: HelpTopicSource[] = [
           "A role card's **Stop**, **Start** and **Resume** act on one role.",
           "Tap the role's session to open it and message it like any other session.",
           'A role that has to wait shows **Waiting** with the reasons; **Teams › Capacity** lists every role that waits, and why.',
+          'A role that stops between turns holding a task, without its result, is asked for it once; if it stops again without one, the task goes to the lead to decide. Its card says **Asked for its result**. The lead is reminded once of each thing that waits for it.',
+          'A role that sits quiet for 20 minutes with work of its own after that reminder, or gives no sign of life in its turn for 30, stalls its team: **Needs you** shows **Stalled**, and **See the role** shows its card, which says how long it has been quiet or silent.',
           'For each step of its work (planning a goal, doing a task, reviewing, finishing) a role reads a checklist that comes with Mother Claude, the same on every computer.',
         ],
         links: [{ label: 'See Capacity, routing and budgets', path: '/help/capacity' }],
@@ -3989,6 +3995,7 @@ const TOPICS: HelpTopicSource[] = [
         ],
         points: [
           'The defaults are 3 role sessions in all and 4 per project, with 2 GB of memory kept free. The memory and plan-usage thresholds are there too.',
+          'Under **What still needs you**, **Remind me once** says when something a team waits for from you is pushed once more: **After an hour** unless you change it, or **Never**. It is saved at once.',
         ],
       },
       {

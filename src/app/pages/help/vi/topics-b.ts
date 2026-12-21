@@ -865,9 +865,9 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         intro:
           'Những gì các nhóm đang chạy của bạn chờ ở bạn nằm trong một danh sách, **Cần bạn**: đứng đầu thẻ **Nhóm** (của mọi nhóm, mỗi mục kèm nhóm của nó) và trên trang của một nhóm (của riêng nhóm đó, phía trên các vai trò). Mục **Nhóm** trên menu và thẻ **Nhóm** trên điện thoại cho biết có bao nhiêu.',
         points: [
-          'Mỗi dòng cho biết đó là gì, đã chờ bao lâu và nói về điều gì, kèm một nút: **Kế hoạch chờ duyệt** (**Đọc kế hoạch**), **Xem xét** (**Xem xét công việc**), **Xem xét cuối** (**Xem xét thay đổi**), **Vai trò được đề nghị** (**Chấp thuận hoặc từ chối**), **Câu hỏi** (**Trả lời**), **Vai trò đang chờ** và **Ngân sách** (**Công suất**), **Vai trò không khởi động được** (**Khởi động lại**) và **Cổng kiểm tra** (**Xác nhận lệnh**, hoặc **Giao cổng kiểm tra cho trưởng nhóm**).',
+          'Mỗi dòng cho biết đó là gì, đã chờ bao lâu và nói về điều gì, kèm một nút: **Kế hoạch chờ duyệt** (**Đọc kế hoạch**), **Xem xét** (**Xem xét công việc**), **Xem xét cuối** (**Xem xét thay đổi**), **Vai trò được đề nghị** (**Chấp thuận hoặc từ chối**), **Câu hỏi** (**Trả lời**), **Vai trò đang chờ** và **Ngân sách** (**Công suất**), **Vai trò không khởi động được** (**Khởi động lại**), **Bị đình trệ** (**Xem vai trò**) và **Cổng kiểm tra** (**Xác nhận lệnh**, hoặc **Giao cổng kiểm tra cho trưởng nhóm**).',
           'Trên trang của một nhóm, nút trả lời ngay tại đó; trên thẻ **Nhóm**, nút mở trang của nhóm tại mục tiêu, tác vụ hoặc đề nghị đó. Thẻ của mỗi nhóm cho biết có bao nhiêu mục là của nó, chẳng hạn **2 cần bạn**.',
-          'Điện thoại của bạn nhận một thông báo khi từng mục bắt đầu.',
+          'Điện thoại của bạn nhận một thông báo khi từng mục bắt đầu, và một lời nhắc nếu nó vẫn còn chờ sau khoảng thời gian bạn chọn ở **Những gì vẫn cần bạn** trong **Nhóm › Công suất › Cài đặt** (một giờ, trừ khi bạn đổi).',
           'Danh sách được tính từ bảng tác vụ và nhóm mỗi lần được đọc: nó vẫn còn sau khi khởi động lại và giống nhau trên mọi thiết bị. Một nhóm đã dừng không cần gì.',
         ],
       },
@@ -905,6 +905,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Với **Cứ tiến hành**, trưởng nhóm tự cho mỗi mục tiêu bắt đầu khi đã viết xong các tác vụ của nó. Bạn có thể duyệt một kế hoạch trước khi có ai hỏi.',
           'Trang của mục tiêu còn liệt kê các tác vụ của nó cùng số tác vụ đã xong, báo cáo mà trưởng nhóm viết khi đóng mục tiêu, và các phán quyết đã đưa ra về nó.',
           '**Hủy mục tiêu** cũng hủy các tác vụ chưa kết thúc của nó.',
+          'Nếu kế hoạch thay đổi trong lúc bạn đang đọc, trang của nó sẽ báo, và **Duyệt kế hoạch** chờ đến khi bạn đọc lại và nhấn **Tôi đã đọc lại**.',
         ],
       },
       {
@@ -947,6 +948,8 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Nhấn **Bỏ chặn** trên tác vụ bị chặn, hoặc **Trả lời** khi phiên giữ nó cần điều gì đó (bên dưới). Tác vụ đang chờ kế hoạch của mục tiêu hoặc chờ các tác vụ mà nó dựa trên sẽ tự bắt đầu, khi kế hoạch được duyệt và các tác vụ đó đã xong.',
           'Ở cột Xem xét, nhấn **Chấp nhận** hoặc **Trả lại**. Muốn nâng cấp tác vụ, hãy đánh dấu **Khi trả lại: dùng mô hình mạnh hơn hoặc nỗ lực cao hơn** trước. Khi có các bước xem xét, **Chấp nhận luôn** kết thúc việc xem xét ở mọi bước, còn ở bước của bạn hoặc của trưởng nhóm, bạn đưa ra kết luận thay vào đó (bên dưới).',
           'Ở **Kết quả**, tác vụ đã xong hiện **Điều còn băn khoăn** và **Bằng chứng, theo báo cáo của vai trò** của phiên giữ nó: từng lệnh nó đã chạy, kèm mã thoát và những gì lệnh in ra. Mother Claude không chạy lệnh nào trong số đó. Cổng kiểm tra mà Mother Claude tự chạy nằm riêng, ở **Bằng chứng, do Mother Claude chạy**.',
+          'Ở **Tiêu chí nghiệm thu**, mỗi tiêu chí hiện câu trả lời mà vai trò đưa ra khi làm xong: **Đạt**, **Thất bại**, **Bị chặn** hoặc **Chưa chạy**, kèm điều đã cho thấy nó. Cũng như bằng chứng, các câu trả lời là lời khẳng định của vai trò.',
+          '**Những gì nó đã thay đổi, do Mother Claude đọc** cho biết các tệp và số dòng mà kết quả của nó đã thay đổi, theo những gì Mother Claude tự đọc khi nó làm xong, và nêu tên các tệp mà tác vụ không nhắc tới.',
           '**Hủy tác vụ** để dừng nó; **Mở lại** đưa tác vụ đã kết thúc trở lại.',
           'Ở **Tin nhắn**, trang của tác vụ hiện những gì nhóm đã viết về nó.',
         ],
@@ -995,6 +998,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         points: [
           'Yêu cầu thay đổi cần một phát hiện nghiêm trọng hoặc quan trọng, hoặc kết quả thiếu hay vượt quá yêu cầu của tác vụ. Bạn không thể duyệt kết quả có phát hiện nghiêm trọng, hoặc kết quả thiếu hay vượt quá yêu cầu của tác vụ.',
           'Ở bước của người khác, **Chấp nhận luôn** kết thúc việc xem xét tác vụ ở mọi bước, còn **Trả lại** đưa nó về vai trò của nó.',
+          'Kết luận của bạn dành cho kết quả như bạn đã thấy. Nếu vai trò làm xong nó lần nữa trong lúc bạn đang xem, trang sẽ báo và giữ nguyên kết luận bạn đã nhập, cho đến khi bạn đọc lại những gì đã thay đổi và nhấn **Tôi đã đọc lại**.',
         ],
       },
       {
@@ -1014,7 +1018,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Khi các tác vụ của một mục tiêu đã xong, nhóm xem xét toàn bộ thay đổi của nó, tính từ chỗ nhánh của nhóm đã ở khi kế hoạch được duyệt. Sau đó trưởng nhóm hoàn tất mục tiêu như mẫu quy định.',
         points: [
           'Lần xem xét cuối đi qua các bước xem xét của mẫu, rồi đến bạn khi nhóm hỏi bạn (**Lần xem xét cuối của mỗi mục tiêu**: **Hỏi tôi**). Mục tiêu ghi **Đang xem xét cuối**, rồi **Chờ kết luận cuối của bạn**, và điện thoại của bạn nhận một thông báo (**Kế hoạch**).',
-          'Mở mục tiêu: ở **Xem xét cuối**, đọc **Những gì nó đã thay đổi** và đưa ra **Kết luận của bạn** như với một tác vụ, ở đây hoặc trên điện thoại.',
+          'Mở mục tiêu: ở **Xem xét cuối**, đọc **Những gì nó đã thay đổi** và đưa ra **Kết luận của bạn** như với một tác vụ, ở đây hoặc trên điện thoại. Nếu nhánh của nhóm đi tiếp trong lúc đó, kết luận của bạn chờ đến khi bạn đọc lại thay đổi, như với một tác vụ.',
           'Yêu cầu thay đổi đến với trưởng nhóm, người viết các tác vụ sửa; khi chúng xong, bước đã yêu cầu sẽ đọc lại thay đổi. Khi đã có yêu cầu thay đổi, **Duyệt như hiện tại** nhận thay đổi mà không cần các bản sửa.',
           'Khi được duyệt, mục tiêu ghi **Đã duyệt: trưởng nhóm hoàn tất**, và trưởng nhóm thực hiện **Bước hoàn tất**: kết quả ở lại trên nhánh của nhóm, hoặc trưởng nhóm gộp nó vào một nhánh khác, hoặc đẩy nó lên và mở một pull request. Trưởng nhóm tự chạy từng lệnh git hay gh: ở chế độ quyền có hỏi, mỗi lệnh là một thẻ, và **Cho phép và ghi nhớ…** có thể ghi nhớ nó.',
           'Việc gộp chỉ đóng được mục tiêu khi Mother Claude tìm thấy nó trong nhánh đích. Mục tiêu đã đóng giữ lại cách nó kết thúc: commit, nhánh mà nó được gộp vào, hoặc pull request.',
@@ -1043,6 +1047,8 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           '**Dừng**, **Bắt đầu** và **Tiếp tục** trên ô của một vai trò chỉ tác động lên vai trò đó.',
           'Chạm vào phiên của vai trò để mở và nhắn tin cho nó như mọi phiên khác.',
           'Vai trò phải chờ sẽ hiện **Đang chờ** kèm lý do; **Nhóm › Công suất** liệt kê mọi vai trò đang chờ, và vì sao.',
+          'Vai trò dừng giữa các lượt khi đang giữ một tác vụ mà chưa có kết quả sẽ được hỏi kết quả một lần; nếu nó lại dừng mà vẫn không có, tác vụ chuyển cho trưởng nhóm quyết định. Ô của nó ghi **Đã được hỏi kết quả**. Trưởng nhóm được nhắc một lần về từng việc đang chờ nó.',
+          'Vai trò ngồi im 20 phút dù còn việc của mình sau lời nhắc đó, hoặc không có dấu hiệu hoạt động trong lượt của nó suốt 30 phút, sẽ làm nhóm bị đình trệ: **Cần bạn** hiện **Bị đình trệ**, và **Xem vai trò** hiện ô của nó, nơi ghi nó đã im lặng bao lâu.',
           'Ở mỗi bước công việc (lập kế hoạch cho một mục tiêu, làm một tác vụ, xem xét, hoàn tất), vai trò đọc một danh sách kiểm tra đi kèm Mother Claude, như nhau trên mọi máy tính.',
         ],
         links: [{ label: 'Xem Công suất, định tuyến và ngân sách', path: '/help/capacity' }],
@@ -1218,6 +1224,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         ],
         points: [
           'Mặc định là tổng cộng 3 phiên vai trò và 4 phiên mỗi dự án, luôn chừa trống 2 GB bộ nhớ. Ngưỡng bộ nhớ và ngưỡng mức dùng gói cũng nằm ở đó.',
+          'Ở **Những gì vẫn cần bạn**, **Nhắc tôi một lần** cho biết khi nào một điều mà nhóm chờ ở bạn được gửi thông báo thêm một lần: **Sau một giờ** trừ khi bạn đổi, hoặc **Không bao giờ**. Lựa chọn được lưu ngay.',
         ],
       },
       {

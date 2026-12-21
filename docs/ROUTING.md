@@ -331,6 +331,7 @@ through the plan's windows; anything else is not known (no cap passed).
 | `opusGatePct` | 85 | the Opus weekly gate |
 | `budgets` | see above | `projectDailyUsd`, `projects`, `taskUsd`, `sessionUsd` (5), `roles`, `nearPct` (80) |
 | `alerts` | desktop and push | |
+| `needsReminderMinutes` | 60 | how long a team's need waits before its one reminder push (0 never, at most 1,440; docs/TEAMS.md "What needs you") |
 | `haikuClassifier` | false | desktop only |
 | `billing` | {} | account → `perToken` / `plan`; desktop only |
 
