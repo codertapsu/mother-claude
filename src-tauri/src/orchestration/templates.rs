@@ -1254,6 +1254,26 @@ mod tests {
         }
     }
 
+    /// A team whose work is files, not code, names them on its tasks, so
+    /// Mother Claude checks them at each finish (docs/TEAMS.md
+    /// "Deliverables"): its lead is told so; a software team's diffs are
+    /// its work.
+    #[test]
+    fn a_builtin_whose_work_is_files_has_its_lead_name_them() {
+        let mut named = Vec::new();
+        for t in builtins() {
+            let told = t
+                .lead()
+                .is_some_and(|l| l.charter.contains("in its deliverables"));
+            let files = t.category.as_deref() != Some("software");
+            assert_eq!(told, files, "{}", t.id);
+            if told {
+                named.push(t.id);
+            }
+        }
+        assert_eq!(named.len(), 14, "{named:?}");
+    }
+
     #[test]
     fn validation_reports_every_problem() {
         let t = Template {

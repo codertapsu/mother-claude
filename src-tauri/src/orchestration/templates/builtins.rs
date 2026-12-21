@@ -16,6 +16,11 @@ const WRITER_HABITS: &str = "Work in small, reviewable steps and keep to the fil
 names. Check your work against the brief and the task before you report. When the packet is \
 unclear or you need a file another role owns, ask the lead instead of guessing.";
 
+/// What the lead of a built-in whose work is files, not code, is told:
+/// name them, so Mother Claude checks them (docs/TEAMS.md "Deliverables").
+const NAMES_FILES: &str = "Name the files each task must leave in its deliverables: Mother \
+Claude checks each one when the task is finished, and your user reads them from the task.";
+
 /// An example of a built-in: its brief is one of the files in `briefs/`.
 fn example(title: &str, setup: &str, brief: &str, outcome: &str) -> Example {
     Example {
@@ -84,6 +89,26 @@ fn lead(
     r.autostart = true;
     r.classes = classes(list);
     r
+}
+
+/// A built-in's lead whose team's work is files, not code: [`lead`], told
+/// to name them in each task ([`NAMES_FILES`]).
+fn files_lead(
+    id: &str,
+    title: &str,
+    description: &str,
+    charter: &str,
+    paths: &[&str],
+    list: &[&str],
+) -> RoleDef {
+    lead(
+        id,
+        title,
+        description,
+        &format!("{charter} {NAMES_FILES}"),
+        paths,
+        list,
+    )
 }
 
 /// A built-in's worker whose work is not code: it writes the files its
@@ -439,8 +464,11 @@ fn content_production() -> Template {
         "planner",
         "Planner",
         "Plans the piece, assigns the parts and accepts the result.",
-        "You plan a piece of content from the brief: its outline, the parts each role makes \
-         and the order. Review every part against the brief before you accept it.",
+        &format!(
+            "You plan a piece of content from the brief: its outline, the parts each role makes \
+             and the order. Review every part against the brief before you accept it. \
+             {NAMES_FILES}"
+        ),
         "opus",
         "high",
         "default",
@@ -549,8 +577,11 @@ fn research() -> Template {
         "lead",
         "Research lead",
         "Frames the questions and decides what is known.",
-        "You frame the research questions, split them into tasks for the researcher, and \
-         decide what is established. Every claim in the report needs a source.",
+        &format!(
+            "You frame the research questions, split them into tasks for the researcher, and \
+             decide what is established. Every claim in the report needs a source. \
+             {NAMES_FILES}"
+        ),
         "opus",
         "high",
         "default",
@@ -631,9 +662,12 @@ fn browser_operations() -> Template {
         "operator",
         "Operator",
         "Carries out web tasks in the browser on allow-listed sites.",
-        "You carry out web tasks in the user's browser on the sites the task names, one step \
-         at a time, and stop before anything irreversible (payment, sending, deleting) for the \
-         user's approval. Record what you did in runs/.",
+        &format!(
+            "You carry out web tasks in the user's browser on the sites the task names, one step \
+             at a time, and stop before anything irreversible (payment, sending, deleting) for the \
+             user's approval. Record what you did in runs/. \
+             {NAMES_FILES}"
+        ),
         "sonnet",
         "medium",
         "default",
@@ -688,8 +722,11 @@ fn documentation() -> Template {
         "editor",
         "Editor",
         "Plans the documentation and has the last word.",
-        "You plan the documentation: what is missing, what is wrong, who writes what. Edit \
-         for accuracy and plain language before you accept a page.",
+        &format!(
+            "You plan the documentation: what is missing, what is wrong, who writes what. Edit \
+             for accuracy and plain language before you accept a page. \
+             {NAMES_FILES}"
+        ),
         "opus",
         "high",
         "default",
@@ -1025,7 +1062,7 @@ fn across_computers() -> Template {
 /// A campaign from one brief: research, copy and posts, each checked
 /// against the brief and the brand before the lead accepts it.
 fn marketing_campaign() -> Template {
-    let lead = lead(
+    let lead = files_lead(
         "lead",
         "Campaign lead",
         "Sets the message and the plan, and accepts every piece.",
@@ -1112,7 +1149,7 @@ fn marketing_campaign() -> Template {
 /// A book, a guide or a long report, chapter by chapter: research, writing
 /// and a copy edit of each.
 fn long_form_writing() -> Template {
-    let editor = lead(
+    let editor = files_lead(
         "editor",
         "Editor",
         "Shapes the outline and the style, and accepts every chapter.",
@@ -1185,7 +1222,7 @@ fn long_form_writing() -> Template {
 /// An interface, documents or a website in other languages: a glossary
 /// first, then a translation per file and language, each reviewed.
 fn localization() -> Template {
-    let lead = lead(
+    let lead = files_lead(
         "lead",
         "Localization lead",
         "Keeps the glossary and the plan, and accepts every translation.",
@@ -1251,7 +1288,7 @@ fn localization() -> Template {
 /// A course, a workshop or staff training: learning goals first, then
 /// lessons and practice, each checked by a subject reviewer.
 fn course_design() -> Template {
-    let lead = lead(
+    let lead = files_lead(
         "lead",
         "Instructional designer",
         "Sets the learning goals and the outline, and accepts every lesson.",
@@ -1325,7 +1362,7 @@ fn course_design() -> Template {
 /// Data to a report: cleaning and analysis as scripts that run again, a
 /// report, and a checker who recomputes its numbers.
 fn data_analysis() -> Template {
-    let lead = lead(
+    let lead = files_lead(
         "lead",
         "Analysis lead",
         "Frames the questions, plans the analysis and accepts the findings.",
@@ -1418,7 +1455,7 @@ fn data_analysis() -> Template {
 /// Support tickets to help that answers them: the topics behind them,
 /// articles and saved replies, each checked for accuracy and privacy.
 fn support_kb() -> Template {
-    let lead = lead(
+    let lead = files_lead(
         "lead",
         "Support lead",
         "Finds what customers ask most and plans the articles.",
@@ -1501,7 +1538,7 @@ fn support_kb() -> Template {
 /// A response to a request for proposal: every requirement found, answered
 /// within the rules and priced, then checked.
 fn proposal_response() -> Template {
-    let lead = lead(
+    let lead = files_lead(
         "lead",
         "Bid lead",
         "Decides the response's strategy and keeps its compliance matrix.",
@@ -1600,7 +1637,7 @@ fn proposal_response() -> Template {
 /// A contract or a policy read against a playbook: every clause compared,
 /// the differences weighed, changes proposed, every quote checked.
 fn contract_review() -> Template {
-    let lead = lead(
+    let lead = files_lead(
         "lead",
         "Lead reviewer",
         "Plans the review, weighs the risks and writes the summary.",
@@ -1692,7 +1729,7 @@ fn contract_review() -> Template {
 /// Everything to hire for one role, without a candidate in it: the role,
 /// the job description, the interviews and the first 90 days.
 fn hiring_kit() -> Template {
-    let lead = lead(
+    let lead = files_lead(
         "lead",
         "Hiring lead",
         "Defines the role and the process, and accepts every part of the kit.",
@@ -1792,7 +1829,7 @@ fn hiring_kit() -> Template {
 /// An event planned down to the minute, within its budget: logistics, what
 /// attendees read, and a check of every fact and sum. Nothing is booked.
 fn event_planning() -> Template {
-    let lead = lead(
+    let lead = files_lead(
         "lead",
         "Event lead",
         "Owns the event's goal, budget and timeline, and accepts every part.",

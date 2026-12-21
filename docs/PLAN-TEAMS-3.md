@@ -643,7 +643,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 3. `feat(teams): goals in order`
 - [x] 4. `feat(teams): a task's deliverables, checked at task_done`
 - [x] 5. `feat(teams): read a deliverable from its task`
-- [ ] 6. `feat(teams): the content, research and business templates name deliverables`
+- [x] 6. `feat(teams): the content, research and business templates name deliverables`
 - [ ] 7. `feat(ui): questions, goals in order, deliverables`
 - [ ] 8. `docs(teams): questions, goals in order, deliverables`
 
@@ -716,3 +716,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-21 | Reading a deliverable is `Authed`, as `task_diff` is, where M2 says "a peer with `view`": no team route reaches a paired computer (`peer_route_grant` names none). A paired phone is `Authed`. | A team's board is read on its lead's computer, by its own devices. |
 | 2026-12-21 | Where its role does not commit, a deliverable is read as the file is in its folder now (for a role in place, by its computer: `POST /peer/teams/roles/{binding}/deliverable`, under `teamDeliverables`), and said changed when its SHA-256 differs from the one its check kept. In a commit, it is the object the check recorded. Nothing is shown before the task is finished, of a file its check did not find there, or of one gone since. | The board keeps a hash, not a copy: what a role that does not commit leaves may change, and saying so is honest. |
 | 2026-12-21 | Each refusal has its status: a secret's name or a place of Claude Code's or ours `403`; a web page, by its name or its first bytes, and anything that is not UTF-8 text or a PNG, JPEG, GIF or WebP image `415`; text over 256 KB or an image over 5 MB `413`. A computer with a role in place refuses a secret's name and its own config and data folders itself. | The screen says why in words; each computer guards its own files. |
+| 2026-12-21 | The lead of every built-in outside the software category (14: content, research and business, documentation and browser operations among them) is told, after its own charter, to name the files each task must leave in its deliverables. No charter revision: a running team keeps the template it started with. | The planning playbook says when to name them; the lead's charter says that this team's work is files. A built-in's text reaches new teams only. |
