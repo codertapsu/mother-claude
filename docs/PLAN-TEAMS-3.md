@@ -656,7 +656,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 5. `feat(teams): run the checks on a goal's whole change`
 - [x] 6. `feat(teams): say whether a goal's branch was pushed at the approved commit`
 - [x] 7. `feat(ui): checks, stages by files, the whole-change run`
-- [ ] 8. `docs(teams): checks`
+- [x] 8. `docs(teams): checks`
 
 ### M4 — A team that learns (v0.24.0)
 

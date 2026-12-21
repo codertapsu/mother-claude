@@ -1293,8 +1293,14 @@ before it is accepted (`review.stages`, at most four, in order):
 `by` is who reviews there: a role, a kind (any role of it), `lead` or
 `user`; `focus` (at most 500 characters) is what the reviewer looks at;
 `classes` the task classes the stage reviews (none: every class; `other`
-takes a task without a class too, as the router has it). A task
-no stage takes is reviewed as on a team without stages
+takes a task without a class too, as the router has it); `paths` (at most
+20 globs, from the role's folder, matched as a packet's `files` are) the
+files it is for: the stage takes a task only when the task changed one of
+them — or when Mother Claude could not read what it changed, the safe side
+(`ReviewRule::stages_with`). A security reviewer for `server/auth/**`,
+nobody extra for a typo. A stage that does not take a task is skipped as a
+class it does not take is; a goal's final review goes through every stage.
+A task no stage takes is reviewed as on a team without stages
 (`integration.review`), and the lead's own tasks go through none. The
 board enforces them (`orchestration::board`), never a prompt:
 
@@ -1450,6 +1456,82 @@ of a gate once it ended: a pass that ends the task, a failure that goes
 back (only while it runs), one that stays for it or for its ruling, and a
 review it gives after a run that did not finish.
 
+### Checks
+
+Besides its gate a template may name **checks** (`integration.checks`, at
+most six, in order): lint, tests, a build, each with its own result.
+
+```json
+"integration": {"gate": "npm test", "gateRunner": "auto", "checks": [
+  {"id": "api-tests", "title": "The API's tests", "cmd": "cargo test",
+   "folder": "api", "paths": ["src/**"]},
+  {"id": "lint", "cmd": "npm run lint", "classes": ["implement", "fix"]},
+  {"id": "build", "title": "The build", "cmd": "npm run build", "whole": true}
+]}
+```
+
+* **What one is for.** `id` (lower case letters, digits and `-`, at most
+  32, never `gate`), `title` (a few words), `cmd`, and what it applies to:
+  `folder` — a folder slot of the template, or `home` (absent: every
+  folder, as the gate) — so a check runs only in the repository it is
+  written for; `classes`, the task classes it checks (none: every class);
+  `paths`, at most 20 globs on the files a task changed (from its role's
+  folder, as a packet's `files`; a renamed file by either of its paths),
+  so `cargo test` runs when `src-tauri/**` changed and `npm test` when
+  `src/**` did — and when Mother Claude could not read what it changed;
+  `minutes`, its own time limit (absent: `gateMinutes`).
+* **Run as the gate is, in turn.** A task's run (*The gate*) takes the
+  template's gate (the check `gate`) and then each check for its role's
+  folder and class whose `paths` match, in the same worktree, into one log
+  with a part per check (`── lint: npm run lint ──`), and stops at the
+  first that does not pass: its output goes back to the role, and the
+  rest are *not run*. The run keeps each part (`gate.steps`: the check,
+  its command, its state, exit code, the end of its output and a note); a
+  run of the gate alone is written as before. No check applies: no run,
+  as for a role the gate skips. With the lead running the gate
+  (`gateRunner: "lead"`), the lead's charter lists the checks with what
+  each is for, and the lead runs them.
+* **One confirmation over all of them.** Starting, resuming or changing
+  such a team asks for every command at once (`409 confirm_command` with
+  `command`, every command a line, and `commands`, each with its check's
+  id and title); `acceptCommand` is the SHA-256 of the list — of the
+  gate's command alone when it is the only one, so a team started before
+  checks is not asked again (`Team::gate_sha256`). Each command passes
+  `pending::sensitive_command` first (`422 gate_dangerous`, which names the
+  check). An older Mother Claude runs only the gate, and asks for its
+  confirmation again.
+* **On a goal's whole change** (`whole: true`): instead of on each task, a
+  check runs once a goal's work has ended, before its final review —
+  each task passed alone; this proves they pass together. It runs in the
+  home folder (its `folder` is `home` or absent; its `classes` do not
+  apply), its `paths` matching what the whole goal changed, with
+  `gateRunner: "auto"` and a final review (the template's validation says
+  so), in the same one lane as the tasks' runs, the one that waited
+  longest first. It runs in **a work folder of Mother Claude's own**,
+  `<app data>/gates/<team>/whole`: a detached worktree of the home
+  repository set to the team's branch at each run
+  (`machines::code::reset_work_tree`) — the user's checkout is never
+  touched, and the files git ignores stay between runs, so dependencies
+  install once — the commands at the home folder's place in it; removing
+  the team takes it out of the repository. Its log is
+  `<app data>/gates/<team>/goal-<n>-<run>.log`.
+  * **A pass** is verified evidence on the goal (`review.gate`) and opens
+    the round's review task, which says so.
+  * **A failure**, or a run out of time, asks for changes at the round's
+    stage: the lead hears the command, the commit and the end of the
+    output, and writes the fix tasks (`task_create` with the goal); once
+    they have ended the checks run again, then the review. The lead
+    cannot rule the failure away; only you may approve the change as it
+    is.
+  * **Cancelled** (`DELETE /api/teams/{id}/goals/{n}/gate`, the goal's
+    sheet), or a run that could not start: the review goes on without it,
+    and says so.
+  * **A restart cuts a run**, which runs again; a goal closed or its work
+    under way again meanwhile ends its run.
+  * Meanwhile nobody gives the round's verdict (`409 conflict`), and the
+    goal's sheet shows the run part by part, with its log (`GET
+    …/goals/{n}/gate`).
+
 ### Finishing a goal
 
 A goal is done when its whole change is right, not only each of its
@@ -1521,7 +1603,18 @@ board keeps both on the goal (`review`, `finish`), never a prompt.
   |---|---|---|
   | `keep` (the default) | closes the goal with its report | its work stays where it is |
   | `merge` | merges `integration.branch` into `integration.target` in the home folder (`git merge`), then closes the goal | Mother Claude checks with git that the target holds the commit the review approved; until it does, `team_goal` says what is missing |
-  | `pr` | pushes the branch and opens a pull request against the target (`git push`, `gh pr create`), then closes the goal with its address (`pullRequest`, `https://…`) | the address is kept as named: Mother Claude does not check it |
+  | `pr` | pushes the branch and opens a pull request against the target (`git push`, `gh pr create`), then closes the goal with its address (`pullRequest`, `https://…`) | the address is kept as named: Mother Claude does not check it, and reads where the push left the branch (below) |
+
+* **Pushed at the approved commit?** When the lead closes a goal with a
+  pull request, Mother Claude reads where the team's branch was last
+  pushed, as the home repository knows it — the remote-tracking branch of
+  its upstream, else `origin`'s of the same name; a push updates it, and
+  nothing is asked over the network (`code::pushed_tip`) — and compares it
+  with the commit the final review approved (else the branch's tip). The
+  goal keeps it (`finish.pushed`, `pushedRef`, `pushedTip`) and its
+  history and sheet say it: *origin/team/login is at 3f2a9c1d0b4e here,
+  the commit it closed at*, at another commit, or no such branch here
+  (Mother Claude cannot tell). Nothing refuses the close.
 
 * **Closing.** The lead's `team_goal {"id": 1, "status": "done",
   "report": …}` is refused until the final review approved the goal — work

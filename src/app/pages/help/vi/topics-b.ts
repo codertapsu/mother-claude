@@ -985,6 +985,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         points: [
           'Tác vụ đã xong chuyển sang **Xem xét**, ở bước đầu tiên. Ở bước của một vai trò, Mother Claude mở một tác vụ xem xét cho vai trò đó, nằm dưới tác vụ trên bảng (**việc xem xét**): vai trò đọc thay đổi rồi duyệt, hoặc yêu cầu thay đổi kèm những gì nó phát hiện.',
           'Được duyệt ở bước cuối, tác vụ xong. Yêu cầu thay đổi trả tác vụ về vai trò của nó kèm các phát hiện; khi xong lại, nó quay về đúng bước đã trả nó lại.',
+          'Một bước có **Chỉ khi các tệp này thay đổi** chỉ nhận tác vụ mà thay đổi của nó chạm tới một trong các tệp đó, chẳng hạn `server/auth/`, và để các tác vụ khác đi tiếp sang bước sau; tác vụ mà Mother Claude không đọc được thay đổi thì vẫn đi qua bước đó, cho chắc chắn. Lần xem xét cuối của một mục tiêu đi qua mọi bước.',
           'Sau số vòng của mẫu (ba vòng nếu mẫu không nói khác), một phiên mới của vai trò tiếp nhận tác vụ, với mô hình mạnh hơn, thêm hai vòng nữa. Nếu vẫn bị trả lại sau đó, tác vụ chờ phán quyết của trưởng nhóm.',
           'Trang của tác vụ cho biết nó đang ở bước và vòng nào, ai xem xét nó ở đó, và liệt kê **Các kết luận** cùng các phát hiện của chúng.',
           'Ở **Những gì nó đã thay đổi**, nhấn **Xem những gì nó đã thay đổi** để thấy các tệp mà tác vụ đã thay đổi, số dòng thêm và bớt và các commit của nó, rồi nhấn vào một tệp để đọc thay đổi. Khi đã có kết luận, **Từ kết luận gần nhất** chỉ hiện những gì thay đổi sau đó.',
@@ -1015,7 +1016,11 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Khi đó Mother Claude chạy nó trong worktree riêng của vai trò, trên máy tính này, mỗi lần vai trò làm xong một tác vụ, mỗi lúc một cổng kiểm tra. Ô của tác vụ ghi **đang kiểm tra**, và việc xem xét nó chờ cổng kiểm tra.',
           'Lần chạy đạt được thêm vào tác vụ ở **Bằng chứng, do Mother Claude chạy**, và việc xem xét bắt đầu. Lần chạy trượt, hoặc chạy quá giới hạn thời gian, trả tác vụ về vai trò của nó kèm phần cuối của những gì lệnh in ra.',
           'Trang của tác vụ hiện **Cổng kiểm tra, do Mother Claude chạy**: lần chạy gần nhất, phần cuối kết quả của nó và **Xem toàn bộ nhật ký**. **Dừng cổng kiểm tra** để việc xem xét tiếp tục mà không có nó; **Chạy lại cổng kiểm tra** cần ứng dụng máy tính hoặc một thiết bị bạn đã cho phép thao tác nguy hiểm.',
-          'Đó là mã mà một vai trò vừa viết, chạy mà không ai duyệt từng lần: khi bắt đầu hoặc tiếp tục một nhóm như vậy, lệnh của nó được hiện trước, và bạn chỉ xác nhận nếu tin lệnh đó.',
+          'Ngoài cổng kiểm tra, một mẫu có thể có các **Kiểm tra** (**Thêm một lệnh kiểm tra**, trên **Gộp**), nhiều nhất sáu lệnh, mỗi lệnh có **Nó kiểm tra gì**, một **Thư mục** (**Mọi thư mục**, như cổng kiểm tra, hoặc một thư mục của nhóm), **Tác vụ được kiểm tra** và **Chỉ khi các tệp này thay đổi**: chẳng hạn `cargo test` chỉ khi `src-tauri/` thay đổi. Một lệnh kiểm tra vẫn chạy khi Mother Claude không biết được tác vụ đã thay đổi gì.',
+          'Mother Claude chạy cổng kiểm tra, rồi từng lệnh kiểm tra hợp với tác vụ, lần lượt, trong cùng worktree, và dừng ở lệnh đầu tiên không đạt. Khi đó trang của tác vụ hiện **Các lệnh kiểm tra, do Mother Claude chạy**: từng phần với lệnh và kết quả của nó, và **Chưa chạy** cho phần nằm sau một lần trượt. **Dừng các lệnh kiểm tra** và **Chạy lại các lệnh kiểm tra** hoạt động như các nút của cổng kiểm tra.',
+          'Một lệnh kiểm tra được đánh dấu **Trên toàn bộ thay đổi của một mục tiêu, trước bước xem xét cuối** chạy khi mọi tác vụ của mục tiêu đã xong, trên nhánh của nhóm, trong một thư mục riêng của Mother Claude: bản checkout của bạn không bao giờ bị động đến, và các tệp git bỏ qua được giữ lại giữa các lần chạy, nên các thư viện phụ thuộc chỉ cài một lần. Mục tiêu ghi **Mother Claude đang chạy các lệnh kiểm tra**, và trang của nó hiện **Các lệnh kiểm tra trên toàn bộ thay đổi, do Mother Claude chạy**.',
+          'Lần chạy đạt mở lần xem xét cuối của mục tiêu. Lần chạy trượt đến với trưởng nhóm kèm phần cuối của kết quả, để viết các tác vụ sửa, và các lệnh kiểm tra chạy lại khi chúng xong. **Dừng các lệnh kiểm tra** để lần xem xét cuối tiếp tục mà không có chúng.',
+          'Đó là mã mà một vai trò vừa viết, chạy mà không ai duyệt từng lần: khi bắt đầu hoặc tiếp tục một nhóm như vậy, các lệnh của nó được hiện trước, của cổng kiểm tra và của từng lệnh kiểm tra, và bạn chỉ xác nhận nếu tin chúng.',
         ],
       },
       {
@@ -1028,6 +1033,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Yêu cầu thay đổi đến với trưởng nhóm, người viết các tác vụ sửa; khi chúng xong, bước đã yêu cầu sẽ đọc lại thay đổi. Khi đã có yêu cầu thay đổi, **Duyệt như hiện tại** nhận thay đổi mà không cần các bản sửa.',
           'Khi được duyệt, mục tiêu ghi **Đã duyệt: trưởng nhóm hoàn tất**, và trưởng nhóm thực hiện **Bước hoàn tất**: kết quả ở lại trên nhánh của nhóm, hoặc trưởng nhóm gộp nó vào một nhánh khác, hoặc đẩy nó lên và mở một pull request. Trưởng nhóm tự chạy từng lệnh git hay gh: ở chế độ quyền có hỏi, mỗi lệnh là một thẻ, và **Cho phép và ghi nhớ…** có thể ghi nhớ nó.',
           'Việc gộp chỉ đóng được mục tiêu khi Mother Claude tìm thấy nó trong nhánh đích. Mục tiêu đã đóng giữ lại cách nó kết thúc: commit, nhánh mà nó được gộp vào, hoặc pull request.',
+          'Với một pull request, mục tiêu đã đóng còn cho biết lần đẩy của trưởng nhóm để nhánh của nhóm ở đâu, theo những gì máy tính này thấy lần gần nhất (nhánh theo dõi từ xa của nó: Mother Claude không hỏi máy chủ nào): ở đúng commit mà lần xem xét đã duyệt, ở một commit khác, hoặc không có ở đó.',
         ],
       },
       {
@@ -1104,12 +1110,12 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Một nhóm đang chạy có thể nhận vai trò mới, bỏ bớt vai trò, và được thay đổi vai trò cùng các thiết lập của nó mà không cần dừng.',
         steps: [
           'Trên trang của nhóm, nhấn **Thay đổi nhóm**, hoặc nút bút chì trên ô của một vai trò.',
-          'Nhóm mở ra dưới dạng sơ đồ mẫu: thêm một vai trò, thay đổi một vai trò (mô hình, mức nỗ lực, chế độ quyền, các tệp, chỉ dẫn, ngân sách, máy tính hoặc tài khoản) hoặc xóa một vai trò, và thay đổi thiết lập của nhóm trên **Gộp**, **Xem xét** hoặc khi không chọn gì (ai duyệt, các bước xem xét, cổng kiểm tra, bước hoàn tất).',
-          'Nhấn **Lưu thay đổi**. Khi thay đổi khiến Mother Claude chạy một lệnh cổng kiểm tra mới, **Cho chạy lệnh và lưu** hiện lệnh đó trước.',
+          'Nhóm mở ra dưới dạng sơ đồ mẫu: thêm một vai trò, thay đổi một vai trò (mô hình, mức nỗ lực, chế độ quyền, các tệp, chỉ dẫn, ngân sách, máy tính hoặc tài khoản) hoặc xóa một vai trò, và thay đổi thiết lập của nhóm trên **Gộp**, **Xem xét** hoặc khi không chọn gì (ai duyệt, các bước xem xét, cổng kiểm tra và các lệnh kiểm tra, bước hoàn tất).',
+          'Nhấn **Lưu thay đổi**. Khi thay đổi khiến Mother Claude chạy một lệnh mới, của cổng kiểm tra hay của một lệnh kiểm tra, **Cho chạy lệnh và lưu** hiện mọi lệnh trước.',
         ],
         points: [
           'Một vai trò có phiên đang chạy sẽ nhận thay đổi ở lần khởi động tiếp theo, được báo toàn bộ chỉ dẫn mới. Một vai trò chỉ chuyển sang thư mục, máy tính hoặc tài khoản khác, hoặc bị bỏ, khi phiên của nó đã dừng và không còn gì của nó đang chạy hay đang chờ.',
-          'Việc này cần ứng dụng máy tính hoặc một thiết bị đã ghép đôi; một vai trò không cần hỏi quyền, một vai trò chuyển sang máy tính khác hoặc một cổng kiểm tra do Mother Claude chạy còn cần quyền thao tác nguy hiểm.',
+          'Việc này cần ứng dụng máy tính hoặc một thiết bị đã ghép đôi; một vai trò không cần hỏi quyền, một vai trò chuyển sang máy tính khác hoặc một cổng kiểm tra hay các lệnh kiểm tra do Mother Claude chạy còn cần quyền thao tác nguy hiểm.',
         ],
       },
       {
@@ -1169,10 +1175,10 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Chọn một vai trò, một mũi tên, **Xem xét** hoặc **Gộp** để sửa trong bảng bên cạnh sơ đồ (bên dưới trên điện thoại); bảng này làm được mọi việc mà thao tác kéo làm. **JSON** hiện cùng mẫu đó dưới dạng văn bản; **Kiểm tra** đặt từng vấn đề lên vai trò hoặc mũi tên của nó và liệt kê ra, còn **Lưu** giữ lại mẫu.',
           'Khi không chọn gì, mục **Thư mục** của bảng bên cạnh nêu các thư mục ngoài dự án (**Thêm thư mục**); **Làm việc trong** và **Còn dùng** của một vai trò chọn thư mục của riêng nó. **Dùng để làm gì** chọn mục mà mẫu được liệt kê dưới đó.',
           '**Loại** của một vai trò (không phải trưởng nhóm) cho các vai trò dùng chung tác vụ: vai trò rảnh đầu tiên của loại đó nhận từng tác vụ viết cho loại, và giữ nó. Khi không chọn gì, **Ai duyệt kế hoạch của mục tiêu** và **Ai đưa ra kết luận cuối cùng cho mục tiêu** cho biết nhóm tự quyết hay sẽ hỏi bạn.',
-          '**Gộp** còn cho biết **Ai chạy cổng kiểm tra** (kèm **Giới hạn thời gian (phút)** khi Mother Claude chạy nó) và, ở **Khi một mục tiêu được duyệt**, kết quả ở lại trên nhánh của nhóm, trưởng nhóm gộp nó, hay trưởng nhóm mở một pull request (**Nhánh đích**).',
-          '**Xem xét theo từng bước**, trên **Gộp**, thêm các bước xem xét: một nút **Xem xét** giữa các vai trò và **Gộp**, với bảng liệt kê các bước theo thứ tự (**Thêm một bước**), mỗi bước có người xem xét (**Người xem xét**), **Điều cần xem xét** và **Tác vụ được xem xét**, cùng **Số vòng trước khi sang phiên mới**.',
+          '**Gộp** còn cho biết **Ai chạy cổng kiểm tra** (kèm **Giới hạn thời gian (phút)** khi Mother Claude chạy nó), liệt kê các **Kiểm tra** ngoài nó và, ở **Khi một mục tiêu được duyệt**, kết quả ở lại trên nhánh của nhóm, trưởng nhóm gộp nó, hay trưởng nhóm mở một pull request (**Nhánh đích**).',
+          '**Xem xét theo từng bước**, trên **Gộp**, thêm các bước xem xét: một nút **Xem xét** giữa các vai trò và **Gộp**, với bảng liệt kê các bước theo thứ tự (**Thêm một bước**), mỗi bước có người xem xét (**Người xem xét**), **Điều cần xem xét**, **Tác vụ được xem xét** và **Chỉ khi các tệp này thay đổi**, cùng **Số vòng trước khi sang phiên mới**.',
           '**Xuất** lưu một mẫu, kể cả mẫu có sẵn, ra tệp: ứng dụng máy tính hỏi bạn lưu ở đâu, trình duyệt thì tải nó xuống.',
-          '**Nhập…** đọc một tệp như thế và hiện toàn bộ mẫu trước khi lưu bất cứ gì: chỉ dẫn của từng vai trò, những gì nó được sửa, cách nó chạy, vai trò nào bắt đầu cùng nhóm, cổng kiểm tra và ai chạy nó, cùng mọi vấn đề. Máy tính và tài khoản trong tệp được bỏ ra và liệt kê. Nhấn **Nhập**: mẫu trở thành một mẫu của bạn và mở ra để sửa. Không có gì bắt đầu cho đến khi bạn bắt đầu một nhóm từ nó.',
+          '**Nhập…** đọc một tệp như thế và hiện toàn bộ mẫu trước khi lưu bất cứ gì: chỉ dẫn của từng vai trò, những gì nó được sửa, cách nó chạy, vai trò nào bắt đầu cùng nhóm, cổng kiểm tra, các lệnh kiểm tra và ai chạy chúng, cùng mọi vấn đề. Máy tính và tài khoản trong tệp được bỏ ra và liệt kê. Nhấn **Nhập**: mẫu trở thành một mẫu của bạn và mở ra để sửa. Không có gì bắt đầu cho đến khi bạn bắt đầu một nhóm từ nó.',
         ],
         links: [{ label: 'Mở Mẫu quy trình', path: '/teams/templates' }],
       },

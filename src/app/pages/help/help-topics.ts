@@ -3756,6 +3756,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           "A finished task goes to **Review**, at its first stage. At a role's stage Mother Claude opens a review task for that role, under the task on the board (**its review**): the role reads the change and approves it, or asks for changes with what it found.",
           'Approved at the last stage, the task is done. Changes send it back to its role with the findings; done again, it comes back to the stage that sent it.',
+          "A stage with **Only when these files change** takes only a task whose change touches one of those files, such as `server/auth/`, and lets the others go on to the next stage; a task whose change Mother Claude could not read goes through it, to be safe. A goal's final review goes through every stage.",
           "After the template's rounds (three unless it says otherwise), a new session of its role takes the task over, on a stronger model, for two more rounds. Sent back after those, it waits for the lead's ruling.",
           "A task's sheet says the stage and round it is at and who reviews it there, and lists the **Verdicts** with their findings.",
           "Under **What it changed**, press **Show what it changed** for the files the task's work changed, the lines added and removed and its commits, then a file to read its changes. Once a verdict was given, **Since the last verdict** shows only what changed after it.",
@@ -3786,7 +3787,11 @@ const TOPICS: HelpTopicSource[] = [
           "Then Mother Claude runs it in the role's own worktree, on this computer, each time the role finishes a task, one gate at a time. The task's card says **gate runs**, and its review waits for it.",
           'A pass is added to the task under **Evidence, run by Mother Claude**, and its review opens. A failure, or a run past its time limit, sends the task back to its role with the end of what the command printed.',
           "The task's sheet shows **The gate, run by Mother Claude**: its last run, the end of its output and **Show the whole log**. **Stop the gate** lets its review go on without it; **Run the gate again** takes the desktop or a device allowed dangerous actions.",
-          "It is code a role just wrote, run with nobody's approval each time: starting or resuming such a team shows its command first, and you confirm it only if you trust it.",
+          "Besides the gate, a template can have **Checks** (**Add a check**, on **Merge**), six at most, each a command with **What it checks**, a **Folder** (**Every folder**, as the gate, or one of the team's), **Tasks it checks** and **Only when these files change**: `cargo test` only when `src-tauri/` changed, for instance. A check runs when Mother Claude cannot tell what a task changed.",
+          "Mother Claude runs the gate, then each check that fits the task, in turn, in the same worktree, and stops at the first that does not pass. The task's sheet then shows **The checks, run by Mother Claude**: each part with its command and result, and **Not run** for one after a failure. **Stop the checks** and **Run the checks again** work as the gate's buttons do.",
+          "A check marked **On a goal’s whole change, before its final review** runs once all of a goal's tasks are done, on the team's branch, in a folder of Mother Claude's own: your checkout is never touched, and the files git ignores stay there between runs, so dependencies install once. The goal says **Mother Claude runs its checks**, and its sheet shows **The checks on its whole change, run by Mother Claude**.",
+          "A pass opens the goal's final review. A failure goes to the lead with the end of the output, to write the fix tasks, and the checks run again once those are done. **Stop the checks** lets the final review go on without them.",
+          "It is code a role just wrote, run with nobody's approval each time: starting or resuming such a team shows its commands first, the gate's and every check's, and you confirm them only if you trust them.",
         ],
       },
       {
@@ -3799,6 +3804,7 @@ const TOPICS: HelpTopicSource[] = [
           'Changes go to the lead, which writes the fix tasks; once they are done, the stage that asked reads the change again. Once changes were asked for, **Approve it as it is** takes the change without the fixes.',
           "Approved, the goal says **Approved: the lead finishes it**, and the lead does the **Finish step**: the work stays on the team's branch, or the lead merges it into another branch, or pushes it and opens a pull request. The lead runs each git or gh command itself: in a permission mode that asks, each is a card, which **Allow for…** can remember.",
           'A merge closes the goal only once Mother Claude finds it in the target branch. The closed goal keeps how it ended: the commit, the branch it was merged into, or the pull request.',
+          "With a pull request, the closed goal also says where the lead's push left the team's branch, as this computer last saw it (its remote-tracking branch: Mother Claude asks no server): at the commit the review approved, at another one, or not there at all.",
         ],
       },
       {
@@ -3875,12 +3881,12 @@ const TOPICS: HelpTopicSource[] = [
           'A team that runs can take new roles, lose roles and have its roles and settings changed, without stopping it.',
         steps: [
           "On the team's page, press **Change the team**, or the pencil on a role's card.",
-          'The team opens as a template diagram: add a role, change one (its model, effort, permission mode, files, instructions, budget, computer or account) or delete one, and change the team’s settings on **Merge**, **Review** or with nothing selected (who approves, the review stages, the gate, the finish step).',
-          'Press **Save changes**. When the change has Mother Claude run a new gate command, **Run it and save** shows the command first.',
+          'The team opens as a template diagram: add a role, change one (its model, effort, permission mode, files, instructions, budget, computer or account) or delete one, and change the team’s settings on **Merge**, **Review** or with nothing selected (who approves, the review stages, the gate and its checks, the finish step).',
+          "Press **Save changes**. When the change has Mother Claude run a new command, the gate's or a check's, **Run it and save** shows every command first.",
         ],
         points: [
           'A role whose session runs takes the change at its next start, told its whole new instructions. A role moves to another folder, computer or account, or goes, only once its session stopped and nothing of it runs or waits.',
-          'It takes the desktop or a paired device; a role without permission prompts, a role moved to another computer or a gate Mother Claude runs also takes the dangerous right.',
+          'It takes the desktop or a paired device; a role without permission prompts, a role moved to another computer or a gate or checks Mother Claude runs also takes the dangerous right.',
         ],
       },
       {
@@ -3940,10 +3946,10 @@ const TOPICS: HelpTopicSource[] = [
           'Select a role, an arrow, **Review** or **Merge** to change it in the panel beside the diagram (below it on a phone), which also does all a drag does. **JSON** shows the same template as text; **Check** puts each problem on its role or arrow and lists it, and **Save** keeps the template.',
           "With nothing selected, the panel's **Folders** names the folders besides the project (**Add a folder**); a role's **Works in** and **It also uses** choose its own. **What it is for** chooses the heading it is listed under.",
           "A worker's **Kind** lets roles share tasks: the first free role of the kind takes each task written for it, and keeps it. With nothing selected, **Who approves a goal’s plan** and **Who gives a goal’s final verdict** say whether the team decides or asks you.",
-          "**Merge** also says **Who runs the gate** (with a **Time limit (minutes)** when Mother Claude does) and, under **Once a goal is approved**, whether the work stays on the team's branch, the lead merges it, or the lead opens a pull request (**Target branch**).",
-          '**Review in stages**, on **Merge**, adds review stages: a **Review** node between the roles and **Merge**, whose panel lists the stages in order (**Add a stage**), each with who reviews it (**Reviewed by**), **What it looks at** and **Tasks it reviews**, and the **Rounds before a new session**.',
+          "**Merge** also says **Who runs the gate** (with a **Time limit (minutes)** when Mother Claude does), lists the **Checks** besides it and, under **Once a goal is approved**, whether the work stays on the team's branch, the lead merges it, or the lead opens a pull request (**Target branch**).",
+          '**Review in stages**, on **Merge**, adds review stages: a **Review** node between the roles and **Merge**, whose panel lists the stages in order (**Add a stage**), each with who reviews it (**Reviewed by**), **What it looks at**, **Tasks it reviews** and **Only when these files change**, and the **Rounds before a new session**.',
           '**Export** saves a template, built-in ones too, to a file: the desktop asks where, a browser downloads it.',
-          "**Import…** reads such a file and shows it whole before anything is saved: each role's instructions, what it may change, how it runs, which roles start with the team, the gate and who runs it, and any problem. The computers and accounts in it are left out and listed. Press **Import**: it becomes one of your templates and opens to edit. Nothing starts until you start a team from it.",
+          "**Import…** reads such a file and shows it whole before anything is saved: each role's instructions, what it may change, how it runs, which roles start with the team, the gate, its checks and who runs them, and any problem. The computers and accounts in it are left out and listed. Press **Import**: it becomes one of your templates and opens to edit. Nothing starts until you start a team from it.",
         ],
         links: [{ label: 'Open Templates', path: '/teams/templates' }],
       },

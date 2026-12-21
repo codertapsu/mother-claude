@@ -106,10 +106,13 @@ A team's own steps are not permissions (docs/TEAMS.md):
   team's own: states on the board, given by the lead, a role that reviews
   or you (on the goal's or the task's sheet), never a card, and no
   permission covers them.
-- **The gate Mother Claude runs** (`gateRunner: "auto"`) is code nobody
-  approves at each run: starting or resuming such a team needs the
-  dangerous right and that very command confirmed (`409
-  confirm_command`), and no permission covers it.
+- **The gate and checks Mother Claude runs** (`gateRunner: "auto"`) are
+  code nobody approves at each run — on each finished task, or on a
+  goal's whole change in a work folder of Mother Claude's own: starting,
+  resuming or changing such a team needs the dangerous right and those
+  very commands confirmed, all of them at once (`409 confirm_command`,
+  the SHA-256 of their list), and no permission covers them. A command
+  the classifier flags never runs (`422 gate_dangerous`).
 - **The finish step** is the lead's own Bash calls (`git merge`, `git
   push`, `gh pr create`), each through the one door like any command: in
   a mode that asks, a card, which **Allow for…** can remember — commands
