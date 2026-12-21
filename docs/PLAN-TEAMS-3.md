@@ -673,7 +673,7 @@ that turned into several commits, or was done differently, says so here and unde
   - [x] `fix(teams): never save the template list's own fields with a template`
   - [x] 8c. `feat(ui): a routine's history; the routines a template offers`
   - [x] 8d. `feat(ui): templates sessions propose`
-- [ ] 9. `docs(teams): a team that learns`
+- [x] 9. `docs(teams): a team that learns`
 
 ### The release (M1–M4 together)
 

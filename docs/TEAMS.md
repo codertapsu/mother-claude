@@ -334,6 +334,48 @@ as one of your templates (`POST /api/team-templates`, `ManageData`) and
 opens it in the editor: **nothing starts** until you start a team from
 it.
 
+**Earlier versions.** Each save of a template of yours keeps the version
+it replaced (`orchestration::revisions`: `<app data
+dir>/workflows/.history/<id>/<n>.json`, 0600, the last 20); a save that
+changes nothing keeps none, and the list of templates says how many each
+keeps (`revisions`). The template sheet's **Earlier versions** tab lists
+them, newest first, each with when it was saved and replaced; one opens
+whole — its roles, and what a save would refuse in it now (`GET
+/api/team-templates/{id}/revisions/{n}`) — and *Bring back* saves it as
+the newest (`POST …/revisions/{n}/restore`, `ManageData`, checked as any
+save and audited as `team.template.restore`): history is only added to.
+A removed template's versions go with it; a built-in keeps none. A
+running team keeps its own (*Changing a running team*).
+
+### A session proposes a template
+
+Describe the team you need to any session: it can draft the template
+with `team_template_propose {template, why}` (`orchestration::proposals`;
+any session's tool, never a team tool). The template is checked as a
+save would check it, every problem answered at once so that the session
+fixes them in one go — a field no template or role has among them, which
+a save would keep unread. One that passes waits under Teams › Templates,
+**Proposed by your sessions**: its name, why, which session proposed it
+in which project and when, and a line when a save would refuse it now (a
+name taken since, say); the desktop hears of it as a notice. **The
+computers and accounts it names are left out**, as an import leaves them
+out, and said; a `[Mother Claude` in its charters and descriptions is
+opened up, as in a team message.
+
+*Read it whole* opens it in the import sheet (*A template to and from a
+file*): every charter, command and routine, every word. *Save* makes it
+one of your templates (`POST /api/team-templates {template, proposal}`,
+`ManageData`), which takes it off the list and opens it in the editor:
+**nothing starts**. *Dismiss* asks first and keeps nothing of it
+(`DELETE /api/team-template-proposals/{id}`, `ManageData`). Until then
+a proposal is a file of ours that nothing reads (`<app data
+dir>/workflows/.proposed/<id>.json`, 0600): no card, no push, no team.
+Ten wait at most (one more makes the oldest go), none longer than seven
+days, and a session proposes three an hour at most, counted once kept; a
+caller Mother Claude cannot tell is refused, since they are counted by
+session. `GET /api/team-template-proposals` lists them, newest first,
+each with what a save would say of it now.
+
 ## Starting a team
 
 From the Teams page: a project, a template, where each of the template's
@@ -375,6 +417,9 @@ template's, this one, a paired computer, or any of an OS — and, under
   sheet shows it in place of its buttons, and *Run it and start the team*
   sends its SHA-256 back; *Resume* on the team's page does the same (*Run
   it and resume the team*).
+* **The routines a template offers** (*Routines*) are listed with what
+  each files and when, **none ticked**: the ones you tick become the
+  team's own (`routines`: their places in the template).
 
 ## Several folders
 
@@ -1632,6 +1677,68 @@ board keeps both on the goal (`review`, `finish`), never a prompt.
   `approvals.finish` the lead's) closes its goals as before. A review task
   of a goal is out of the goal's counts (`team_status`, the board).
 
+### How a goal went
+
+A goal's sheet says how it went — or goes so far — below its report
+(`orchestration::retro`, `GET /api/teams/{id}/goals/{n}/retrospective`):
+its tasks and how they ended; how many of those reviewed were accepted at
+their first review; the send-backs, by stage; the checks that failed, on
+its tasks and on its whole change; the new sessions its send-backs
+started; its rulings; how often it needed you (its plan's asks, its
+questions and its tasks', your verdicts and rulings); its time and its
+estimated cost (*Activity and cost*). Its worker tasks count, and its
+final review's rounds. Each role's part follows — its tasks, how many
+were sent back — and **a role is flagged** only on a record clearly
+worse than the rest of its team's: five reviewed tasks or more on the
+team's whole board (one goal rarely gives a role five), and its lowest
+likely send-back rate above the highest likely rate of the others
+(Wilson bounds, one-sided 95 %), never two raw percentages. It is
+computed at each read from the board's verdicts, histories and gate runs
+and the scheduler's outcomes, never stored, and read again whenever the
+goal changes.
+
+### Suggestions
+
+Closing a goal, the lead may say what it would change in its team for
+the next one (`team_goal {"id": 1, "status": "done", "report": …,
+"suggestions": […]}`, five at most; the finish playbook says when), each
+with why — what the goal showed:
+
+| `kind` | What it adds |
+|---|---|
+| `charterAppend` | a line at the end of a role's charter (`role`, `text`: 600 characters at most) |
+| `reviewRounds` | the rounds of review a task gets in its role's conversation before a new session (`value`: 1 to 9) |
+| `stage` | a review stage after the team's (`value`: `{id, by, focus, classes, paths}`, as a template writes it) |
+| `check` | a check after the team's (`value`: `{id, title, cmd, folder, classes, paths, minutes, whole}`) |
+
+**A suggestion never names** a permission mode, a computer, an account,
+a budget, or a role's paths or tools: its kinds cannot say them. Each is
+checked against the team's template as the lead gives it, and refused at
+once, with the close, when the team would not take it: a role it does
+not have, a charter that says it already, the rounds it has (or rounds
+that change nothing without stages or a gate Mother Claude runs), a
+stage or a check the template's own checks refuse, a command Mother
+Claude would never run. Five wait on a goal at once at most, and a goal
+keeps twenty. A `[Mother Claude` in one is opened up, as in a team
+message; the desktop hears of them as a notice.
+
+They wait on the goal's sheet, below how it went, each whole with its
+reason. **Apply** is your own edit of the team (`POST
+…/goals/{n}/suggestions/{s}/apply {acceptCommand?, alsoTemplate?}`,
+`ManageData`) on its template as it is then, with every check such an
+edit has (*Changing a running team*): a check's command shown and
+confirmed first (`409 confirm_command`), the dangerous right where the
+edit needs it, `409 role_busy`; one the team no longer takes is `422
+suggestion_not_applicable`, one decided already `409
+suggestion_decided`. A role takes a line for its charter at its next
+start. With *Also in the template* (`alsoTemplate`) the template of
+yours the team was made from takes it too, checked before the team
+changes and saved as its newest version; a built-in never changes (`409
+builtin_template`). **Dismiss** (`POST …/dismiss`, `ManageData`) leaves
+the team as it is. A decided one says who decided and when; the audit's
+`team.suggestion.apply` keeps the kind, the role and the text's SHA-256,
+never the text.
+
 ### Playbooks
 
 How each step of a team's work is done well is written down once, in
@@ -1706,11 +1813,15 @@ out of the audit log.
 | `task_review` | a review task's holder; the lead at its own stage, when a ruling is due, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's; required when one is due), the commit it read (`head`: refused once the work moved on) (*Review stages*); with `goal`, a verdict in a goal's final review (*Finishing a goal*) |
 | `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals (each with its open questions and what it comes after); `team_status` also what waits for the caller (`yourMoves`, *Whose move it is*) |
 | `team_playbook` | everyone, read-only | a step's checklist: `planning`, `task`, `review` or `finish` (*Playbooks*) |
-| `team_goal` | lead | set a goal, read one with its tasks, rulings, questions and answers, or change one: active (approving its plan, or asking you to), done with a report (after its final review and finish step; `pullRequest` for a pull request), cancelled, a ruling, what it comes after (`after`); ask you about it or withdraw a question (`ask`, `withdraw`) (*Goals*, *Questions on a goal*, *Goals in order*, *Rulings*, *Finishing a goal*) |
+| `team_goal` | lead | set a goal, read one with its tasks, rulings, questions and answers, or change one: active (approving its plan, or asking you to), done with a report (after its final review and finish step; `pullRequest` for a pull request), cancelled, a ruling, what it comes after (`after`); ask you about it or withdraw a question (`ask`, `withdraw`); with its close, what it would change in the team (`suggestions`) (*Goals*, *Questions on a goal*, *Goals in order*, *Rulings*, *Finishing a goal*, *Suggestions*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
 | `team_propose_role` | lead | ask for a role the team lacks — its charter, the files it may change, why — which you grant or decline, or which joins at once in a team that lets its lead add roles (*A role the lead asks for*) |
 | `team_send` | everyone (`to: "all"`: the lead) | write to another role, to the lead or to every role (*Team messages*) |
 | `session_summary` | lead, read-only | what a role's session is doing: activity, task, last prompt and message, cost |
+
+`team_template_propose` is any session's tool, not a team tool: a role
+session's `--allowedTools` does not name it, so a role that calls it is
+asked as for any other tool (*A session proposes a template*).
 
 ## How delegation works
 
@@ -2312,6 +2423,18 @@ Every edit is audited (`team.role.add`, `team.role.change`,
 changed — never their text —, whether it needed the dangerous right, and
 the gate command's SHA-256) and a device's is told to the desktop.
 
+**Earlier settings.** Each edit keeps the template it replaced, with the
+roles' own accounts then (`roster::history`: `<app data
+dir>/teams/<team>/revisions/<n>.json`, 0600, the last 20, gone with the
+team), and says the edit that replaced it: its role, the fields it
+changed in words, and who made it. `GET /api/teams/{id}/revisions` lists
+them and `GET …/revisions/{n}` reads one whole. Going back has no route
+of its own: in the team's editor (*Change the team*), the **Earlier
+versions** tab lists them, *Go back to this* loads one, and *Save
+changes* makes the edits that bring the team there, in the order above —
+each refused, confirmed and audited as any edit is (`409 role_busy`, the
+dangerous right, `409 confirm_command`) and kept in its turn.
+
 ### A role the lead asks for
 
 A lead that finds the team short of a role asks for it with
@@ -2543,13 +2666,33 @@ its time and whatever is open (a one-time routine is then done). *Turn
 off* keeps a routine and its place without filing; turning it back on, or
 giving it new times, counts its next time from now.
 
+**What it did**: a routine keeps its last 20 runs (`Routine.history`;
+`last` stays as it was, for an older build), read newest first with when
+and how each went and, for a filed one, its task as the board has it
+now and what that task cost, joined from the scheduler's outcomes at
+each read, never stored (`GET …/routines/{id}/history` → `{runs, total,
+pending}`). A routine's task may name deliverables, as a task does.
+
+**A template's routines.** A template may come with routines
+(`Template.routines`, five at most, each repeating: a one-time one is a
+team's own), checked on save for the template's roles and read one by
+one, so one this build cannot read is left out rather than the
+template. A start keeps only the ones its starter ticks (`routines`:
+their places in the template; *Starting a team*), checked for the roles
+the team will have before anything is made (`422 invalid_routine`), as
+the team's own; the team's copy of its template keeps none, and the
+start's audit says how many. The import sheet shows each one with the
+task it would file, every word: a role follows it as it follows a task.
+
 **On the screens**: the team page's **Routines** lists each one — what it
 files and for whom, when it repeats, when next (or *Off*, *Done*), and how
 its last run went (*Filed task 12*, *Skipped*, *Missed*, *Not filed*) with
 the task a tap away — with *File now*, *Turn off*/*Turn on*, *Change* and
-*Remove*; *New routine* opens the form: the task, then *When*, as the
-scheduled prompts' (the next three times as the team's computer counts
-them, and its time zone when it differs from the device's). A phone does
+*Remove*, and *History* once it has run (its runs, the tasks they filed
+and what they cost); *New routine* opens the form: the task, then
+*When*, as the scheduled prompts' (the next three times as the team's
+computer counts them, and its time zone when it differs from the
+device's). A phone does
 all of it as the desktop does. A team with a role that runs without
 permission prompts keeps adding, changing and filing its routines to the
 desktop and the devices with the dangerous right: their tasks run with
@@ -2591,7 +2734,8 @@ scheduler recorded (`outcomes.jsonl`, docs/ROUTING.md) by the goal
 each task is for — a task's reviews count to its goal, and so does the
 goal's final review — the goals in their order and the work of no goal
 last, each with its title and where it stands, its tasks, how they ended,
-tokens and estimated dollars; the board's total; and how many ends' usage
+tokens and estimated dollars, and how often it needed you (`neededYou`,
+as *How a goal went* counts it); the board's total; and how many ends' usage
 is still being read from their transcripts (`pending`). Which goal a task
 is for is read from the board, so the scheduler's records stay as they
 are. The dollars are estimates (`estimateNote`): shown, never a stop — no
@@ -2630,20 +2774,25 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 |---|---|
 | `GET /api/team-templates`, `POST …/validate` | any authenticated caller |
 | `POST/PUT/DELETE /api/team-templates…`, `…/{id}/duplicate` | `ManageData` (the desktop or a paired device; never the local-script token) |
+| `GET /api/team-templates/{id}/revisions`, `…/revisions/{n}`; `POST …/revisions/{n}/restore` | any authenticated caller reads a template's earlier versions; bringing one back is `ManageData`, checked as a save (`422 invalid_template`, `409 builtin_template`, `404 template_not_found`/`revision_not_found`: *Templates*) |
+| `GET /api/team-template-proposals`, `DELETE …/{id}` | any authenticated caller reads what sessions proposed; dismissing one is `ManageData` (`404 proposal_not_found`); saving one is `POST /api/team-templates {template, proposal}` (*A session proposes a template*) |
 | `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; starting or resuming a team with a role without permission prompts needs the dangerous right |
 | `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right; starting and taking are `409 team_paused` while the team is paused |
 | `…/pause` (`POST {now?, confirmed?}`), `…/unpause` (`POST`) | any authenticated caller, as a session's *Pause* and *Resume*: `409 confirm_pause` (with `roles`) until `confirmed` while work runs in its sessions, `409 team_stopped`; `409 not_paused` (*Pausing a team*) |
 | `…/template` (`GET`) | any authenticated caller: the template as the team runs it |
+| `…/revisions` (`GET`), `…/revisions/{n}` (`GET`) | any authenticated caller: the settings each edit replaced (`404 revision_not_found`); going back is edits (*Changing a running team*) |
 | `…/roles` (`POST`), `…/roles/{role}` (`PATCH`, `DELETE`), `…/settings` (`PATCH`) | `ManageData`; the dangerous right for a role without permission prompts, a role given another computer, or a gate or checks Mother Claude is to run anew (`409 confirm_command`); `409 role_busy`, `409 team_changed` (*Changing a running team*) |
 | `…/role-requests` (`GET`), `…/role-requests/{n}` (`POST {allow, reason?}`) | any authenticated caller reads the roles the lead asked for; answering is `ManageData` (`404 request_not_found`, `409 request_decided`, `422 invalid_decision`; a grant is checked as an added role: *A role the lead asks for*) |
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`), `…/tasks/{n}/review` (`POST`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts, cancels and gives a verdict; what a task depends on is checked (`422 invalid_task`), a wait ends by what it waits for, never by hand (`409 task_conflict`), and a verdict naming a commit the work moved on from is `409 work_moved` |
 | `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`), `…/goals/{n}/send-back` (`POST`), `…/goals/{n}/review` (`POST`) | any authenticated caller, as the tasks: a phone sets, edits, approves (`status: active`), sends back, gives a final review's verdict, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found`, a send-back with no plan waiting or a verdict with no final review waiting for it `409 goal_conflict`, an approval naming a plan that changed since `409 plan_changed`, a verdict naming a change the team's branch moved on from `409 work_moved`; what a goal comes after is checked (`422 invalid_goal`, a cancelled one `409 goal_conflict`: *Goals in order*) |
 | `…/goals/{n}/questions/{q}` (`POST {picked?, text?}`) | any authenticated caller, as approving a plan: your answer to the lead's question (*Questions on a goal*); `404 question_not_found`, `409 goal_conflict` once it is answered or withdrawn or its goal ended, `422 invalid_goal` for an answer it does not take |
+| `…/goals/{n}/retrospective` (`GET`) | any authenticated caller: how a goal went (*How a goal went*; `404 goal_not_found`) |
+| `…/goals/{n}/suggestions/{s}/apply` (`POST {acceptCommand?, alsoTemplate?}`), `…/dismiss` (`POST`) | `ManageData`, and what the edit it makes needs (the dangerous right, `409 confirm_command`, `409 role_busy`); `404 suggestion_not_found`, `409 suggestion_decided`, `422 suggestion_not_applicable`, `409 builtin_template` (*Suggestions*) |
 | `…/decisions` (`GET`, `?goal=`, `?task=`) | any authenticated caller: the rulings on the board; a ruling is given with `PATCH` on its task or goal (`422 invalid_task`, `invalid_goal` when a part is missing) |
 | `…/tasks/{n}/diff`, `…/goals/{n}/diff` (`GET`, `?file=` repeated, `?max=`) | any authenticated caller: what the work changed (*A task's diff*); `404 task_not_found`/`goal_not_found`, `409 diff_not_recorded` when where it starts or ends was not recorded, `409 diff_elsewhere` for work in a folder of another computer that can't be reached or does not read it yet, `422 invalid_diff` for a path that is not a relative path in the project, `422 git_failed` |
 | `…/tasks/{n}/deliverables/{k}` (`GET`) | any authenticated caller: a file the task delivered, by the path its board kept (*Deliverables*); `404 task_not_found`/`deliverable_not_found`, `409 not_delivered`, `409 deliverable_elsewhere`, `403 deliverable_refused`, `413 deliverable_too_large`, `415 deliverable_not_shown`, `422 read_failed` |
 | `…/tasks/{n}/gate` (`GET`, `POST`, `DELETE`) | any authenticated caller reads a task's gate and its log (`404 gate_not_run`) and cancels it (`409 gate_not_running`); running it again needs the dangerous right (`409 gate_not_ours` when Mother Claude does not run that task's gate, `409 gate_not_now` while it runs or outside review). Starting or resuming a team whose gate Mother Claude runs needs the dangerous right and the command confirmed (`409 confirm_command`, `422 gate_dangerous`) |
-| `…/routines` (`GET`, `POST`), `…/routines/preview` (`POST`), `…/routines/{id}` (`PATCH`, `DELETE`), `…/routines/{id}/run` (`POST`) | any authenticated caller, as the tasks; adding, changing and filing one need the dangerous right while the team has a role without permission prompts (`403 dangerous_blocked`); `422 invalid_routine` (times that never come, a task with a goal, twenty already), `422 invalid_task` (the board's own checks), `404 routine_not_found`, `409 routine_not_filed` with why (*Routines*) |
+| `…/routines` (`GET`, `POST`), `…/routines/preview` (`POST`), `…/routines/{id}` (`PATCH`, `DELETE`), `…/routines/{id}/run` (`POST`), `…/routines/{id}/history` (`GET`) | any authenticated caller, as the tasks; adding, changing and filing one need the dangerous right while the team has a role without permission prompts (`403 dangerous_blocked`); `422 invalid_routine` (times that never come, a task with a goal, twenty already), `422 invalid_task` (the board's own checks), `404 routine_not_found`, `409 routine_not_filed` with why (*Routines*) |
 | `…/activity` (`GET`, `?before=`, `?limit=`, `?kind=`), `…/costs` (`GET`) | any authenticated caller: what happened in the team, and what its goals cost, estimated (*Activity and cost*; `422 invalid_kind`) |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
@@ -2720,6 +2869,14 @@ Every change is audited (`team.*`) and a device's is told to the desktop.
   result or reminded, the lead's questions are neither shown nor answered,
   and a task that waits for an earlier goal stays blocked until somebody
   unblocks it.
+* Going back to 0.20 keeps, for when this one comes back and unread
+  there, a template's checks and the files its stages take, a goal's
+  suggestions, a template's routines and a routine's runs: that build
+  runs a team's gate alone and asks for it to be confirmed again where
+  the team has checks too (their confirmation covers the list), a stage
+  takes every task of its classes, a goal's whole change is not checked
+  and its push not read, no version of a template or a team is kept or
+  brought back, and a proposal waits unread.
 * The router and admission control are the scheduler's (docs/ROUTING.md):
   each task's model comes from its routing policy, and each start from its
   admission rules; a task handed to a session is reported to it

@@ -834,6 +834,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Ở **Kế hoạch của mỗi mục tiêu**, chọn **Hỏi tôi** để tự duyệt kế hoạch của từng mục tiêu trước khi các tác vụ của nó bắt đầu, hoặc **Cứ tiến hành** để trưởng nhóm tự cho chúng bắt đầu. Mẫu quyết định lựa chọn ban đầu; các mẫu có sẵn đều hỏi bạn.',
           'Ở **Lần xem xét cuối của mỗi mục tiêu**, chọn **Hỏi tôi** để tự đưa ra kết luận cuối cho từng mục tiêu khi các tác vụ của nó đã xong, trước khi trưởng nhóm hoàn tất nó, hoặc **Cứ tiến hành** để nhóm tự quyết. Các mẫu có sẵn đều hỏi bạn.',
           'Ở **Vai trò**, đổi **Mô hình**, **Mức nỗ lực**, **Chế độ quyền**, **Máy tính** hoặc **Bắt đầu cùng nhóm** của một vai trò nếu muốn. Nếu có nhiều tài khoản, **Nâng cao** cho một vai trò dùng tài khoản riêng.',
+          'Nếu mẫu có sẵn **Tác vụ định kỳ**, hãy đánh dấu những cái nhóm sẽ tạo trên bảng vào đúng giờ của chúng; ban đầu không cái nào được đánh dấu.',
           'Nhấn **Bắt đầu nhóm**.',
         ],
         points: [
@@ -941,6 +942,8 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           '**Tác vụ định kỳ** liệt kê từng cái với tác vụ nó tạo và cho ai, lần tới, và lần chạy trước ra sao (**Đã tạo tác vụ 12**, **Đã bỏ qua**, **Bị lỡ**, **Chưa tạo được**), kèm **Tạo tác vụ ngay**, **Tắt** hoặc **Bật**, **Thay đổi** và **Gỡ bỏ**.',
           'Một nhóm đã dừng hoặc đang tạm dừng không tạo gì. Một lần đến hạn bị lỡ khi không có gì chạy sẽ được tạo trong vòng 15 phút (tác vụ định kỳ một lần thì trong vòng một ngày); muộn hơn thì được đánh dấu **Bị lỡ**.',
           'Mỗi nhóm giữ tối đa 20 tác vụ định kỳ. Khi một vai trò của nhóm chạy không cần hỏi quyền, việc thêm, thay đổi và tạo tác vụ ngay cần ứng dụng máy tính hoặc một thiết bị được phép thao tác nguy hiểm.',
+          '**Lịch sử**, khi một tác vụ định kỳ đã chạy, liệt kê 20 lần chạy gần nhất, mới nhất trước: mỗi lần ra sao, tác vụ mà một lần đã tạo đặt lên bảng và chi phí của tác vụ đó, kèm tổng cộng.',
+          'Một mẫu có thể kèm tối đa năm tác vụ định kỳ: **Bắt đầu một nhóm** đưa chúng ra ở **Tác vụ định kỳ**, không cái nào được đánh dấu sẵn, và **Nhập…** hiện tác vụ mà mỗi cái sẽ tạo, từng chữ.',
         ],
       },
       {
@@ -1037,6 +1040,18 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         ],
       },
       {
+        heading: 'Diễn biến của một mục tiêu, và đề xuất của trưởng nhóm',
+        intro:
+          'Trang của một mục tiêu cho biết nó đã diễn ra thế nào, hoặc đến giờ ra sao, và trưởng nhóm muốn thay đổi gì trong nhóm khi đã đóng mục tiêu.',
+        points: [
+          '**Diễn biến** đếm **Tác vụ**, những tác vụ được chấp nhận ngay **Lần duyệt đầu**, số lần chúng **Bị trả lại** ở từng bước, **Kiểm tra không đạt**, **Phiên mới**, **Phán quyết**, số lần nó **Cần đến bạn**, **Thời gian** và **Chi phí ước tính**, rồi đến phần của từng vai trò.',
+          'Một vai trò chỉ bị đánh dấu khi kết quả của nó rõ ràng kém hơn phần còn lại của nhóm: từ năm tác vụ đã được xem xét trở lên, và bị trả lại thường hơn mức mà may rủi giải thích được.',
+          'Khi đóng một mục tiêu, trưởng nhóm có thể đề xuất tối đa năm thay đổi, ở **Trưởng nhóm đề xuất**: một dòng cho chỉ dẫn của một vai trò, số vòng xem xét, một bước xem xét hoặc một lệnh kiểm tra, mỗi cái kèm lý do.',
+          '**Áp dụng** thay đổi nhóm như chính bạn thay đổi, với cùng các bước kiểm tra: lệnh của một lệnh kiểm tra được hiện ra trước (**Áp dụng và cho chạy**). Đánh dấu **Cả trong mẫu “…”** để lưu nó vào cả mẫu mà nhóm được tạo ra từ đó, thành một phiên bản mới. **Bỏ qua** để nhóm giữ nguyên.',
+          'Một đề xuất không bao giờ đổi chế độ quyền, máy tính, tài khoản, ngân sách, hay các tệp và công cụ mà một vai trò được dùng. Áp dụng một đề xuất cần ứng dụng máy tính hoặc một thiết bị đã ghép đôi.',
+        ],
+      },
+      {
         heading: 'Nhắn cho các vai trò của nhóm',
         intro:
           'Các vai trò nhắn cho nhau qua Mother Claude (`team_send`), trên máy tính này và các máy khác của bạn, mà không cần hỏi bạn. **Luồng trao đổi** trên trang của nhóm hiện những gì chúng đã viết, mới nhất ở trên, và bạn cũng viết vào đó.',
@@ -1116,6 +1131,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         points: [
           'Một vai trò có phiên đang chạy sẽ nhận thay đổi ở lần khởi động tiếp theo, được báo toàn bộ chỉ dẫn mới. Một vai trò chỉ chuyển sang thư mục, máy tính hoặc tài khoản khác, hoặc bị bỏ, khi phiên của nó đã dừng và không còn gì của nó đang chạy hay đang chờ.',
           'Việc này cần ứng dụng máy tính hoặc một thiết bị đã ghép đôi; một vai trò không cần hỏi quyền, một vai trò chuyển sang máy tính khác hoặc một cổng kiểm tra hay các lệnh kiểm tra do Mother Claude chạy còn cần quyền thao tác nguy hiểm.',
+          'Mỗi lần lưu giữ lại thiết lập của nhóm như trước đó, 20 bản gần nhất: **Phiên bản cũ**, trong sơ đồ của nhóm, liệt kê chúng kèm thay đổi đã thay thế từng bản, và **Quay lại bản này** nạp một bản, để lưu như mọi thay đổi.',
         ],
       },
       {
@@ -1152,7 +1168,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         intro:
           '**Hoạt động và chi phí**, trên trang của một nhóm bên dưới **Tác vụ định kỳ**, cho thấy những gì đã diễn ra trong nhóm và chi phí của từng mục tiêu. Nhấn **Hiển thị** để mở; mỗi thiết bị nhớ mục này đang mở hay không.',
         points: [
-          '**Chi phí theo mục tiêu** liệt kê từng mục tiêu với số tác vụ đã hoàn thành trên số tác vụ đã kết thúc và chi phí ước tính của chúng, rồi đến công việc không thuộc mục tiêu nào; màn hình rộng có thêm token và chi phí trên mỗi tác vụ hoàn thành. Các lần xem xét của một mục tiêu được tính vào mục tiêu đó. Số tiền chỉ là ước tính: chúng không bao giờ dừng việc gì.',
+          '**Chi phí theo mục tiêu** liệt kê từng mục tiêu với số tác vụ đã hoàn thành trên số tác vụ đã kết thúc, chi phí ước tính của chúng và số lần nó cần đến bạn (**Cần đến bạn**), rồi đến công việc không thuộc mục tiêu nào; màn hình rộng có thêm token và chi phí trên mỗi tác vụ hoàn thành. Các lần xem xét của một mục tiêu được tính vào mục tiêu đó. Số tiền chỉ là ước tính: chúng không bao giờ dừng việc gì.',
           '**Những gì đã diễn ra** liệt kê, mới nhất trước, các thay đổi trên bảng tác vụ, ghi chú các vai trò viết trên tác vụ của mình, tin nhắn trong luồng trao đổi và những gì xảy ra với chính nhóm: khởi chạy và dừng, tạm dừng, thay đổi vai trò, các lần ghi bị từ chối, các lần chạy của cổng kiểm tra và của tác vụ định kỳ. Mỗi mục cho biết ai: bạn (từ ứng dụng máy tính hoặc một thiết bị), một vai trò, hoặc Mother Claude.',
           'Chọn **Tất cả**, **Tác vụ**, **Mục tiêu**, **Tin nhắn** hoặc **Nhóm**, và nhấn **Xem cũ hơn** để xem thêm. Một tác vụ hoặc mục tiêu chỉ cách một lần chạm.',
         ],
@@ -1179,6 +1195,8 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           '**Xem xét theo từng bước**, trên **Gộp**, thêm các bước xem xét: một nút **Xem xét** giữa các vai trò và **Gộp**, với bảng liệt kê các bước theo thứ tự (**Thêm một bước**), mỗi bước có người xem xét (**Người xem xét**), **Điều cần xem xét**, **Tác vụ được xem xét** và **Chỉ khi các tệp này thay đổi**, cùng **Số vòng trước khi sang phiên mới**.',
           '**Xuất** lưu một mẫu, kể cả mẫu có sẵn, ra tệp: ứng dụng máy tính hỏi bạn lưu ở đâu, trình duyệt thì tải nó xuống.',
           '**Nhập…** đọc một tệp như thế và hiện toàn bộ mẫu trước khi lưu bất cứ gì: chỉ dẫn của từng vai trò, những gì nó được sửa, cách nó chạy, vai trò nào bắt đầu cùng nhóm, cổng kiểm tra, các lệnh kiểm tra và ai chạy chúng, cùng mọi vấn đề. Máy tính và tài khoản trong tệp được bỏ ra và liệt kê. Nhấn **Nhập**: mẫu trở thành một mẫu của bạn và mở ra để sửa. Không có gì bắt đầu cho đến khi bạn bắt đầu một nhóm từ nó.',
+          '**Phiên bản cũ**, trên một mẫu của bạn, liệt kê các phiên bản mà những lần lưu đã thay thế, 20 bản gần nhất; mở một bản để đọc toàn bộ, và **Khôi phục…** lưu nó thành bản mới nhất.',
+          'Một phiên có thể đề xuất một mẫu: hãy mô tả nhóm bạn cần cho bất kỳ phiên nào. Những gì nó soạn hiện ở **Do các phiên của bạn đề xuất**, kèm lý do; **Đọc toàn bộ** hiện nó như **Nhập…**, bỏ ra các máy tính và tài khoản, và **Lưu** biến nó thành một mẫu của bạn. **Bỏ qua** gỡ nó đi. Không có gì bắt đầu cho đến khi bạn bắt đầu một nhóm từ mẫu này.',
         ],
         links: [{ label: 'Mở Mẫu quy trình', path: '/teams/templates' }],
       },
@@ -1280,6 +1298,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         points: [
           'Mục **Chi phí** hiện chi phí và kết quả của các tác vụ trong **7 ngày**, **30 ngày** hoặc **90 ngày**. **CSV** và **Mọi tác vụ** để tải chúng về.',
           'Với tài khoản dùng gói, chi phí là số tiền mà API lẽ ra sẽ tính.',
+          '**Được chấp nhận ngay lần duyệt đầu** cho biết bao nhiêu phần công việc được xem xét đã qua ngay lần duyệt đầu, và cột **Lần duyệt đầu** cho biết điều đó theo từng loại tác vụ, mô hình và mức nỗ lực.',
         ],
       },
       {

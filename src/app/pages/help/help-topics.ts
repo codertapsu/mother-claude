@@ -3605,6 +3605,7 @@ const TOPICS: HelpTopicSource[] = [
           "Under **Each goal's plan**, choose **Ask me** to approve each goal's plan before its tasks start, or **Go ahead** to let the lead start them. The template decides which is chosen first; the built-in ones ask you.",
           "Under **Each goal's final review**, choose **Ask me** to give each goal's final verdict yourself once its tasks are done, before the lead finishes it, or **Go ahead** to leave it to the team. The built-in ones ask you.",
           "Under **Roles**, change a role's **Model**, **Effort**, **Permission mode**, **Computer** or **Start with the team** if you like. With several accounts, **Advanced** gives a role an account of its own.",
+          'If the template comes with **Routines**, tick the ones the team should file on its board at their times; none is ticked at first.',
           'Press **Start the team**.',
         ],
         points: [
@@ -3712,6 +3713,8 @@ const TOPICS: HelpTopicSource[] = [
           '**Routines** lists each one with what it files and for whom, when next, and how its last run went (**Filed task 12**, **Skipped**, **Missed**, **Not filed**), with **File now**, **Turn off** or **Turn on**, **Change** and **Remove**.',
           'A stopped or paused team files nothing. A time missed while nothing ran is filed within 15 minutes (a one-time routine within a day); later it is marked **Missed**.',
           'A team keeps 20 routines at most. When one of its roles runs without permission prompts, adding, changing and filing its routines take the desktop or a device allowed dangerous actions.',
+          '**History**, once a routine has run, lists its last 20 runs, newest first: how each went, the task a filed one put on the board and what that task cost, with the total.',
+          'A template can come with up to five routines: **Start a team** offers them under **Routines**, none ticked, and **Import…** shows the task each one would file, every word.',
         ],
       },
       {
@@ -3808,6 +3811,18 @@ const TOPICS: HelpTopicSource[] = [
         ],
       },
       {
+        heading: 'How a goal went, and what the lead suggests',
+        intro:
+          "A goal's sheet says how it went, or how it goes so far, and what the lead would change in the team once it closed the goal.",
+        points: [
+          '**How it went** counts its **Tasks**, the ones accepted at their **First review**, the times they were **Sent back** at each stage, **Failed checks**, **New sessions**, **Rulings**, how often it **Needed you**, its **Time** and its **Est. cost**, then gives each role’s part.',
+          'A role is flagged only when its record is clearly worse than the rest of the team’s: five reviewed tasks or more, sent back more often than chance explains.',
+          'Closing a goal, the lead may suggest up to five changes, under **The lead suggests**: a line for a role’s instructions, the rounds of review, a review stage or a check, each with why.',
+          '**Apply** changes the team as your own change would, with the same checks: a check’s command is shown first (**Apply and let it run**). Tick **Also in the template “…”** to save it in the template the team was made from too, as a new version. **Dismiss** leaves the team as it is.',
+          'A suggestion never changes a permission mode, a computer, an account, a budget, or the files and tools a role may use. Applying one takes the desktop or a paired device.',
+        ],
+      },
+      {
         heading: "Write to the team's roles",
         intro:
           "Roles write to each other through Mother Claude (`team_send`), on this computer and on your others, without asking you. The team page's **Thread** shows what they wrote, newest first, and you write in it too.",
@@ -3887,6 +3902,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'A role whose session runs takes the change at its next start, told its whole new instructions. A role moves to another folder, computer or account, or goes, only once its session stopped and nothing of it runs or waits.',
           'It takes the desktop or a paired device; a role without permission prompts, a role moved to another computer or a gate or checks Mother Claude runs also takes the dangerous right.',
+          "Each save keeps the team's settings as they were, the last 20: **Earlier versions**, in the team's diagram, lists them with the change that replaced each, and **Go back to this** loads one, to save as any change.",
         ],
       },
       {
@@ -3923,7 +3939,7 @@ const TOPICS: HelpTopicSource[] = [
         intro:
           "**Activity and cost**, on a team's page under **Routines**, shows what happened in the team and what each goal cost. Press **Show** to open it; each device keeps whether it is open.",
         points: [
-          "**Cost by goal** lists each goal with its tasks completed out of those that ended and their estimated cost, then the work of no goal; a wide screen adds the tokens and the cost per completed task. A goal's reviews count to it. The dollars are estimates: they never stop anything.",
+          "**Cost by goal** lists each goal with its tasks completed out of those that ended, their estimated cost and how often it needed you (**Needed you**), then the work of no goal; a wide screen adds the tokens and the cost per completed task. A goal's reviews count to it. The dollars are estimates: they never stop anything.",
           '**What happened** lists, newest first, the board’s changes, the notes roles wrote on their tasks, the thread’s messages and what happened to the team itself: starts and stops, pauses, role changes, refused writes, the gate’s and the routines’ runs. Each says who: you (from the desktop or a device), a role, or Mother Claude.',
           'Choose **Everything**, **Tasks**, **Goals**, **Messages** or **The team**, and press **Show earlier** for more. A task or a goal is a tap away.',
         ],
@@ -3950,6 +3966,8 @@ const TOPICS: HelpTopicSource[] = [
           '**Review in stages**, on **Merge**, adds review stages: a **Review** node between the roles and **Merge**, whose panel lists the stages in order (**Add a stage**), each with who reviews it (**Reviewed by**), **What it looks at**, **Tasks it reviews** and **Only when these files change**, and the **Rounds before a new session**.',
           '**Export** saves a template, built-in ones too, to a file: the desktop asks where, a browser downloads it.',
           "**Import…** reads such a file and shows it whole before anything is saved: each role's instructions, what it may change, how it runs, which roles start with the team, the gate, its checks and who runs them, and any problem. The computers and accounts in it are left out and listed. Press **Import**: it becomes one of your templates and opens to edit. Nothing starts until you start a team from it.",
+          '**Earlier versions**, on a template of yours, lists the versions its saves replaced, the last 20; open one to read it whole, and **Bring back** saves it as the newest.',
+          'A session can propose a template: describe the team you need to any session. What it drafts appears under **Proposed by your sessions**, with why; **Read it whole** shows it as **Import…** does, its computers and accounts left out, and **Save** makes it one of your templates. **Dismiss** removes it. Nothing starts until you start a team from it.',
         ],
         links: [{ label: 'Open Templates', path: '/teams/templates' }],
       },
@@ -4052,6 +4070,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           '**Costs** shows what tasks cost and how they ended, for **7 days**, **30 days** or **90 days**. **CSV** and **Every task** download them.',
           'On a plan, the cost is what the API would have charged.',
+          '**Accepted at first review** says how much of the reviewed work passed its first review, and the **First review** column says it for each class, model and effort.',
         ],
       },
       {

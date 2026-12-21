@@ -293,7 +293,14 @@ stay ready to copy.
 | cache hits | cache reads ÷ all input tokens (input + cache reads + cache writes) |
 | escalation rate | escalated ends ÷ all ends |
 | gate pass rate | passed ÷ gates run |
+| first review | of the completed tasks a review accepted (`reviewed`), the ones accepted at their first round (`firstPass`, and `firstPassRate`), and the rounds the rest were sent back (`sentBack`): read from each end's `review_round`, so no field of the contract was added; the CSV's last four columns |
 | window share per completed | estimated 5-hour window points ÷ completed |
+
+A team's cost by goal and how one of its goals went join these ends with
+its board at each read — which goal a task was for, its verdicts, how
+often it needed the user (`neededYou`) — and keep nothing of their own
+(docs/TEAMS.md "Activity and cost", "How a goal went"): the scheduler's
+records stay as they are.
 
 ## Budgets
 
