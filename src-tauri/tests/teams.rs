@@ -1006,6 +1006,97 @@ async fn starting_a_team_checks_the_folder_the_template_and_the_rights() {
     assert!(ids.contains(&"software-delivery") && ids.contains(&id.as_str()));
 }
 
+/// A template keeps the versions its saves replaced: listed and read
+/// whole by any caller, brought back by the desktop or a phone, never by
+/// the local-script token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_templates_earlier_versions_are_listed_read_and_brought_back() {
+    let f = boot().await;
+    let (s, t) = f
+        .call(
+            "POST",
+            "/team-templates/research/duplicate",
+            &f.desktop(),
+            Some(json!({ "name": "Mine" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED);
+    let id = t["id"].as_str().unwrap().to_string();
+    let mut changed = t.clone();
+    changed["name"] = json!("Mine, changed");
+    let (s, _) = f
+        .call(
+            "PUT",
+            &format!("/team-templates/{id}"),
+            &f.desktop(),
+            Some(changed),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    let revisions = |list: &Value| -> Vec<(u64, String)> {
+        list["revisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["n"].as_u64().unwrap(), r["name"].as_str().unwrap().into()))
+            .collect()
+    };
+    let url = format!("/team-templates/{id}/revisions");
+    let (s, list) = f.call("GET", &url, &f.st.auth.script_token, None).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert_eq!(revisions(&list), vec![(1, "Mine".to_string())]);
+    let (s, one) = f.call("GET", &format!("{url}/1"), &f.phone(), None).await;
+    assert_eq!(s, StatusCode::OK, "{one}");
+    assert_eq!(one["template"]["name"], "Mine");
+    assert_eq!(one["report"]["errors"], json!([]));
+    let (_, all) = f.call("GET", "/team-templates", &f.phone(), None).await;
+    let mine = all["templates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(mine["revisions"], 1);
+    // Bringing one back is a save: never the local-script token's.
+    let (s, _) = f
+        .call(
+            "POST",
+            &format!("{url}/1/restore"),
+            &f.st.auth.script_token,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, back) = f
+        .call("POST", &format!("{url}/1/restore"), &f.phone(), None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{back}");
+    assert_eq!(back["name"], "Mine");
+    let (_, list) = f.call("GET", &url, &f.phone(), None).await;
+    assert_eq!(
+        revisions(&list),
+        vec![(2, "Mine, changed".to_string()), (1, "Mine".to_string())]
+    );
+    // What is not kept.
+    let (s, e) = f.call("GET", &format!("{url}/7"), &f.phone(), None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(e["error"]["code"], "revision_not_found");
+    let (s, e) = f
+        .call("GET", "/team-templates/nope/revisions", &f.phone(), None)
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    assert_eq!(e["error"]["code"], "template_not_found");
+    let (s, l) = f
+        .call(
+            "GET",
+            "/team-templates/research/revisions",
+            &f.phone(),
+            None,
+        )
+        .await;
+    assert_eq!((s, l["revisions"].clone()), (StatusCode::OK, json!([])));
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_start_whose_caller_gives_up_still_binds_the_role_once() {
     let f = boot().await;

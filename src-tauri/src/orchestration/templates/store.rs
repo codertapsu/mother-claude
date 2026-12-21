@@ -1,6 +1,12 @@
-//! The templates on disk: the user's own beside the built-in ones.
+//! The templates on disk: the user's own beside the built-in ones, and the
+//! earlier versions of the user's (`workflows/.history/<id>/`,
+//! [`crate::orchestration::revisions`]).
 
 use super::*;
+use crate::orchestration::revisions::{self, Revision};
+
+/// The folder, inside `workflows/`, of the templates' earlier versions.
+pub const HISTORY_DIR: &str = ".history";
 
 /// A template as listed: built in or the user's.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -12,6 +18,13 @@ pub struct Entry {
     /// What validation says now (a file written by an older or newer version
     /// may not pass).
     pub report: Report,
+    /// How many earlier versions it keeps (left out when none).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub revisions: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// Why a template could not be saved.
@@ -23,6 +36,8 @@ pub enum TemplateError {
     Builtin(String),
     #[error("No template {0:?}.")]
     NotFound(String),
+    #[error("No version {1} of the template {0:?} is kept.")]
+    NoRevision(String, u32),
     #[error("A template called {0:?} exists already.")]
     Exists(String),
     #[error("Could not save the template: {0}")]
@@ -35,6 +50,7 @@ impl TemplateError {
             Self::Invalid(_) => "invalid_template",
             Self::Builtin(_) => "builtin_template",
             Self::NotFound(_) => "template_not_found",
+            Self::NoRevision(..) => "revision_not_found",
             Self::Exists(_) => "template_exists",
             Self::Io(_) => "template_not_saved",
         }
@@ -91,11 +107,19 @@ impl TemplateStore {
                         || dir.join(format!("{id}.json")).exists()
                 });
                 tracing::info!(from = %t.id, to = %id, "a template whose id is a built-in's now goes on under another");
-                t.id = id;
+                let from = std::mem::replace(&mut t.id, id);
                 match crate::persist::write_json_private(&dir.join(format!("{}.json", t.id)), &t) {
                     Ok(()) => {
                         if let Err(e) = std::fs::remove_file(&path) {
                             tracing::warn!(path = %path.display(), error = %e, "a renamed template's old file stays");
+                        }
+                        let history = dir.join(HISTORY_DIR);
+                        if history.join(&from).is_dir() {
+                            if let Err(e) =
+                                std::fs::rename(history.join(&from), history.join(&t.id))
+                            {
+                                tracing::warn!(template = %t.id, error = %e, "a renamed template's earlier versions stay under its old id");
+                            }
                         }
                     }
                     Err(e) => {
@@ -119,6 +143,12 @@ impl TemplateStore {
         self.user.write().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// The folder of a template's earlier versions (none without a data
+    /// dir). Only for an id the store holds: never one a request names.
+    fn history(&self, id: &str) -> Option<PathBuf> {
+        self.dir.as_ref().map(|d| d.join(HISTORY_DIR).join(id))
+    }
+
     /// Every template: the built-ins first, then the user's by name.
     pub fn all(&self) -> Vec<Entry> {
         let mut out: Vec<Entry> = builtins()
@@ -127,14 +157,20 @@ impl TemplateStore {
                 report: validate(&t),
                 template: t,
                 builtin: true,
+                revisions: 0,
             })
             .collect();
         let mut user: Vec<Template> = self.read().values().cloned().collect();
         user.sort_by_key(|t| t.name.to_lowercase());
-        out.extend(user.into_iter().map(|t| Entry {
-            report: validate(&t),
-            template: t,
-            builtin: false,
+        out.extend(user.into_iter().map(|t| {
+            Entry {
+                report: validate(&t),
+                revisions: self
+                    .history(&t.id)
+                    .map_or(0, |h| revisions::numbers(&h).len()),
+                template: t,
+                builtin: false,
+            }
         }));
         out
     }
@@ -148,7 +184,9 @@ impl TemplateStore {
     }
 
     /// Create (`create: true`, the id must be free) or replace one of the
-    /// user's templates. Validation errors refuse it.
+    /// user's templates. Validation errors refuse it. The version a change
+    /// replaces is kept first, as its newest earlier one (the last
+    /// [`revisions::KEEP`]); a save that changes nothing keeps none.
     pub fn save(&self, t: Template, create: bool) -> Result<Template, TemplateError> {
         if is_builtin(&t.id) {
             return Err(TemplateError::Builtin(t.id));
@@ -164,12 +202,59 @@ impl TemplateStore {
         if !create && !user.contains_key(&t.id) {
             return Err(TemplateError::NotFound(t.id));
         }
-        if let Some(dir) = &self.dir {
-            crate::persist::write_json_private(&dir.join(format!("{}.json", t.id)), &t)
+        if let (Some(dir), Some(history)) = (&self.dir, self.history(&t.id)) {
+            let file = dir.join(format!("{}.json", t.id));
+            if let Some(old) = user.get(&t.id).filter(|old| **old != t) {
+                revisions::push(
+                    &history,
+                    revisions::KEEP,
+                    revisions::written_at(&file),
+                    crate::claude::registry::now_ms(),
+                    old,
+                )
+                .map_err(|e| {
+                    TemplateError::Io(format!("its earlier version could not be kept: {e}"))
+                })?;
+            }
+            crate::persist::write_json_private(&file, &t)
                 .map_err(|e| TemplateError::Io(e.to_string()))?;
         }
         user.insert(t.id.clone(), t.clone());
         Ok(t)
+    }
+
+    /// The earlier versions of one of the user's templates, the newest
+    /// first (a built-in has none).
+    pub fn revisions(&self, id: &str) -> Result<Vec<Revision<Template>>, TemplateError> {
+        match self.get(id) {
+            None => Err(TemplateError::NotFound(id.to_string())),
+            Some((_, true)) => Ok(Vec::new()),
+            Some((t, false)) => Ok(self
+                .history(&t.id)
+                .map(|h| revisions::list(&h))
+                .unwrap_or_default()),
+        }
+    }
+
+    /// One earlier version of one of the user's templates.
+    pub fn revision(&self, id: &str, n: u32) -> Result<Revision<Template>, TemplateError> {
+        let (t, builtin) = self
+            .get(id)
+            .ok_or_else(|| TemplateError::NotFound(id.to_string()))?;
+        (!builtin)
+            .then(|| self.history(&t.id))
+            .flatten()
+            .and_then(|h| revisions::read(&h, n))
+            .ok_or_else(|| TemplateError::NoRevision(id.to_string(), n))
+    }
+
+    /// Bring an earlier version back: saved as the newest (validation as
+    /// any save), the one it replaces kept as an earlier version in its
+    /// turn. History is only added to.
+    pub fn restore(&self, id: &str, n: u32) -> Result<Template, TemplateError> {
+        let mut t = self.revision(id, n)?.value;
+        t.id = id.to_string();
+        self.save(t, false)
     }
 
     /// Remove one of the user's templates.
@@ -187,6 +272,12 @@ impl TemplateStore {
                 if e.kind() != std::io::ErrorKind::NotFound {
                     return Err(TemplateError::Io(e.to_string()));
                 }
+            }
+        }
+        // Its earlier versions go with it.
+        if let Some(history) = self.history(id) {
+            if let Err(e) = revisions::remove_all(&history) {
+                tracing::warn!(template = id, error = %e, "a removed template's earlier versions stay");
             }
         }
         Ok(())

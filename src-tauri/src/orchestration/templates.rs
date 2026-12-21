@@ -2298,6 +2298,88 @@ mod tests {
         assert_eq!(mem.all().len(), builtins().len() + 1);
     }
 
+    /// A save keeps the version it replaces (the last 20), bringing one
+    /// back saves it as the newest, and they go with their template.
+    #[test]
+    fn a_template_keeps_its_earlier_versions_and_brings_one_back() {
+        use crate::orchestration::revisions;
+        let dir = tempfile::tempdir().unwrap();
+        let store = TemplateStore::load(Some(dir.path()));
+        let first = store.duplicate("research", Some("Mine")).unwrap();
+        let id = first.id.clone();
+        assert!(store.revisions(&id).unwrap().is_empty());
+        // A save that changes nothing keeps nothing.
+        store.save(first.clone(), false).unwrap();
+        assert!(store.revisions(&id).unwrap().is_empty());
+        let mut second = first.clone();
+        second.name = "Mine, second".into();
+        store.save(second.clone(), false).unwrap();
+        let kept = store.revisions(&id).unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].n, &kept[0].value), (1, &first));
+        assert!(kept[0].saved_at > 0 && kept[0].replaced_at >= kept[0].saved_at);
+        let listed = |s: &TemplateStore| {
+            s.all()
+                .into_iter()
+                .find(|e| e.template.id == id)
+                .map(|e| e.revisions)
+        };
+        assert_eq!(listed(&store), Some(1));
+        // Back: saved as the newest, the one it replaced kept in its turn.
+        assert_eq!(store.restore(&id, 1).unwrap(), first);
+        assert_eq!(store.get(&id).unwrap().0, first);
+        let kept = store.revisions(&id).unwrap();
+        assert_eq!(kept.iter().map(|r| r.n).collect::<Vec<_>>(), vec![2, 1]);
+        assert_eq!(kept[0].value, second);
+        // An unknown version, a built-in, an unknown template.
+        assert_eq!(
+            store.revision(&id, 9).unwrap_err().code(),
+            "revision_not_found"
+        );
+        assert_eq!(
+            store.restore("research", 1).unwrap_err().code(),
+            "revision_not_found"
+        );
+        assert!(store.revisions("research").unwrap().is_empty());
+        assert_eq!(
+            store.revisions("missing").unwrap_err().code(),
+            "template_not_found"
+        );
+        // A version that does not pass today is refused as any save is.
+        let history = dir.path().join("workflows").join(HISTORY_DIR).join(&id);
+        let mut bad = first.clone();
+        bad.roles.clear();
+        assert_eq!(revisions::push(&history, 20, 0, 0, &bad).unwrap(), 3);
+        assert_eq!(
+            store.restore(&id, 3).unwrap_err().code(),
+            "invalid_template"
+        );
+        assert_eq!(store.get(&id).unwrap().0, first);
+        // The last 20 are kept, and a fresh store reads them; they are no
+        // templates of their own.
+        for i in 0..25 {
+            let mut t = first.clone();
+            t.name = format!("Mine {i}");
+            store.save(t, false).unwrap();
+        }
+        let again = TemplateStore::load(Some(dir.path()));
+        let kept = again.revisions(&id).unwrap();
+        assert_eq!(kept.len(), revisions::KEEP);
+        assert_eq!(kept[0].value.name, "Mine 23");
+        assert_eq!(again.all().len(), builtins().len() + 1);
+        assert_eq!(listed(&again), Some(revisions::KEEP));
+        // They go with their template.
+        again.remove(&id).unwrap();
+        assert!(!history.exists());
+        // Without a data dir nothing is kept.
+        let mem = TemplateStore::load(None);
+        let t = mem.duplicate("research", None).unwrap();
+        let mut changed = t.clone();
+        changed.name = "Changed".into();
+        mem.save(changed, false).unwrap();
+        assert!(mem.revisions(&t.id).unwrap().is_empty());
+    }
+
     /// A template of the user's whose id a built-in took since it was saved
     /// goes on under the first free `<id>-2`, `<id>-3`…, its file with it;
     /// nothing of the user's is overwritten or dropped.

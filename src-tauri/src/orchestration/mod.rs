@@ -35,6 +35,7 @@ pub mod pause;
 pub mod playbook;
 pub mod projects;
 pub mod requests;
+pub mod revisions;
 pub mod roster;
 pub mod routes;
 pub mod routines;

@@ -243,7 +243,9 @@ thread holds what is written to the role, a stop waits for it and the team
 cannot be removed, `409 role_starting`), and the tasks the role's earlier
 session held go back to the board (`take::release_earlier`). Templates, teams and
 boards live in the app data dir (`workflows/`, `teams.json`, `boards/`, 0600,
-atomic), never in a project or a config directory; worktrees are Claude
+atomic), never in a project or a config directory; a template keeps the
+versions its saves replaced (`workflows/.history/<id>/`, the last 20,
+`orchestration::revisions`), and bringing one back saves it as the newest; worktrees are Claude
 Code's own (`-w <role>`, `<project>/.claude/worktrees/<role>`). The one
 folder our code makes for a team is a **new project's**, on the desktop's
 request only (`POST /api/teams/projects`, `orchestration::projects`):

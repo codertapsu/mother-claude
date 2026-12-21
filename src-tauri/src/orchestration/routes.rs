@@ -65,6 +65,12 @@ pub fn router() -> axum::Router<AppState> {
                 .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
         )
         .route("/team-templates/{id}/duplicate", post(duplicate_template))
+        .route("/team-templates/{id}/revisions", get(list_revisions))
+        .route("/team-templates/{id}/revisions/{n}", get(get_revision))
+        .route(
+            "/team-templates/{id}/revisions/{n}/restore",
+            post(restore_revision),
+        )
         .route(
             "/teams",
             get(list_teams)
@@ -189,7 +195,9 @@ fn now_ms() -> i64 {
 
 fn template_error(e: TemplateError) -> ApiError {
     match &e {
-        TemplateError::NotFound(_) => ApiError::not_found(e.code(), e.to_string()),
+        TemplateError::NotFound(_) | TemplateError::NoRevision(..) => {
+            ApiError::not_found(e.code(), e.to_string())
+        }
         TemplateError::Exists(_) | TemplateError::Builtin(_) => {
             ApiError::conflict(e.code(), e.to_string())
         }
@@ -384,6 +392,89 @@ pub async fn delete_template(
     note_device_action(&state, &ctx, &format!("removed the team template {id:?}"));
     super::delegation::publish_templates(&state);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/team-templates/{id}/revisions` → `{revisions: [{n, savedAt,
+/// replacedAt, name, roles}]}`, the newest first: the versions its saves
+/// replaced (a built-in has none).
+pub async fn list_revisions(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let all = state
+        .teams
+        .templates
+        .revisions(&id)
+        .map_err(template_error)?;
+    let rows: Vec<Value> = all
+        .iter()
+        .map(|r| {
+            json!({
+                "n": r.n,
+                "savedAt": r.saved_at,
+                "replacedAt": r.replaced_at,
+                "name": r.value.name,
+                "roles": r.value.roles.len(),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "revisions": rows })))
+}
+
+/// `GET /api/team-templates/{id}/revisions/{n}` → `{n, savedAt, replacedAt,
+/// template, report}`: one earlier version whole, and what validation says
+/// of it now.
+pub async fn get_revision(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, n)): Path<(String, u32)>,
+) -> ApiResult<Json<Value>> {
+    let r = state
+        .teams
+        .templates
+        .revision(&id, n)
+        .map_err(template_error)?;
+    let mut report = templates::validate(&r.value);
+    report.warnings.extend(machine_warnings(&state, &r.value));
+    Ok(Json(json!({
+        "n": r.n,
+        "savedAt": r.saved_at,
+        "replacedAt": r.replaced_at,
+        "template": r.value,
+        "report": report,
+    })))
+}
+
+/// `POST /api/team-templates/{id}/revisions/{n}/restore` → the template:
+/// that version saved as the newest, as a save is (validated; the version
+/// it replaces kept in its turn).
+pub async fn restore_revision(
+    ManageData(ctx): ManageData,
+    State(state): State<AppState>,
+    Path((id, n)): Path<(String, u32)>,
+) -> ApiResult<Json<Template>> {
+    let saved = state
+        .teams
+        .templates
+        .restore(&id, n)
+        .map_err(template_error)?;
+    audit(
+        &state,
+        &ctx,
+        "team.template.restore",
+        json!({ "template": saved.id, "revision": n }),
+    );
+    note_device_action(
+        &state,
+        &ctx,
+        &format!(
+            "brought back version {n} of the team template {:?}",
+            saved.name
+        ),
+    );
+    super::delegation::publish_templates(&state);
+    Ok(Json(saved))
 }
 
 #[derive(Debug, Default, Deserialize)]
