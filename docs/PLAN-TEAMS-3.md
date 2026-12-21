@@ -626,7 +626,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 1. `feat(teams): whose move it is`
 - [x] 2. `feat(teams): ask a role that stopped without a result, once`
 - [x] 3. `feat(teams): a stalled team needs you`
-- [ ] 4. `feat(teams): acceptance results in task_done`
+- [x] 4. `feat(teams): acceptance results in task_done`
 - [ ] 5. `feat(teams): what a task changed, read by Mother Claude`
 - [ ] 6. `feat(teams): a verdict names the commit it read, an approval the plan it saw`
 - [ ] 7. `feat(teams): remind once about what still needs you`
@@ -684,3 +684,5 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-21 | A session's sign of life in its turn is its own stream's last work (a message, an event, a request from the CLI), where M1 says `last_activity_at`. | The stream carries everything the transcript would, a subagent's work too, and nothing that is no work; the session list's time also moves with files that are not the turn's. |
 | 2026-12-21 | A role on another computer stalls its team too: that computer says how long its session has been silent in its turn (`silentMs`, a span, not a time), and the lead's computer keeps when that began on its own clock (`RemoteStatus::silent_since`). | It is an owned session there; a span reads the same on two clocks. |
 | 2026-12-21 | The lead's stall is 20 minutes of quiet with a move of its own still waiting, the quiet counted afresh after each reminder; Mother Claude keeps watching a lead whose moves were all reminded. | A reminder goes once a move after five quiet minutes and starts the quiet again, so 20 quiet minutes with a move waiting is 20 minutes after its reminder. |
+| 2026-12-21 | Acceptance answers bind whoever finishes a task once told (`charter::ACCEPTANCE_REV`, revision 7), the lead too; the strict check is `Board::finish_as`, which `finish_with` calls without it. An answer's number must be one the task has, each once; a request's unknown status is refused, a stored one reads as `notRun`. A task's packet numbers its criteria. | The lead may finish a task itself and then vouches for it; a check on the request keeps a typo from reading as "not run". |
+| 2026-12-21 | The lead's whole charter says only that criteria are checked one by one; the rule reaches a new lead through `task_done`'s own description, and a resumed one through revision 7's note. | The largest team's lead was 27 characters under the 6,000 Mother Claude may write in a charter. |

@@ -189,7 +189,12 @@ moves of its own still waiting after their reminder, or silent 30 in a
 turn (`teams::silent_since`: its stream's last work, never while a card
 or a pause holds it; elsewhere as long as its computer says, `silentMs`,
 a span), told to the phone once (`launcher::note_stall`,
-`PushKind::RoleStalled`).
+`PushKind::RoleStalled`). **A task's acceptance criteria are answered
+one by one** (`task_done` `acceptance`: passed, failed, blocked, notRun,
+the finisher's claim): `done` needs each passed, but only from a finisher
+whose conversation was told (`charter::knows_acceptance`, its slot's
+revision; elsewhere only once its computer lists `teamBoard3`) — never a
+rule a running role has not heard.
 **A paused team** (`orchestration::pause`, `Team.paused`) starts, hands out, idles
 out and writes to nothing (thread messages and notices wait, `409
 team_paused`); its owned sessions here are paused by hand at their safe

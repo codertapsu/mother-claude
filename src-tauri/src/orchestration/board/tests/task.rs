@@ -965,6 +965,261 @@ fn a_task_finishes_with_concerns_and_evidence() {
 }
 
 #[test]
+fn a_finisher_answers_each_acceptance_criterion() {
+    use serde_json::json;
+    use AcceptanceStatus::{Blocked, Failed, NotRun, Passed};
+    let mut b = Board::new("/p");
+    // Tasks 1–4 and 6 have three criteria (a blank one is none); 5 has
+    // none.
+    for t in ["A", "B", "C", "D", "E", "F"] {
+        let mut d = draft(t, "frontend");
+        if t != "E" {
+            d.acceptance = vec![
+                "The form shows each error".into(),
+                " ".into(),
+                "npm test passes".into(),
+                "Nothing else changes".into(),
+            ];
+        }
+        b.create(d, &lead(), &roles(), 1).unwrap();
+    }
+    assert_eq!(b.get(1).unwrap().acceptance.len(), 3);
+    let answer = |item: u32, status| AcceptanceResult {
+        item,
+        status,
+        ..Default::default()
+    };
+    let answered = |answers: Vec<AcceptanceResult>, concerns: &[&str]| TaskReport {
+        acceptance: answers,
+        ..report(concerns)
+    };
+    let rule = ReviewRule::plain(true);
+    let w1 = worker("w1", "frontend");
+    b.claim(1, &w1, &roles(), 2).unwrap();
+
+    // Told of the answers (strict): done needs each criterion answered as
+    // passed. The refusal says which did not and what the honest outcome
+    // is, and changes nothing.
+    let refusal = |b: &mut Board, answers: Vec<AcceptanceResult>| {
+        let e = b
+            .finish_as(
+                1,
+                answered(answers, &[]),
+                Outcome::Done,
+                true,
+                &rule,
+                &w1,
+                3,
+            )
+            .unwrap_err();
+        assert_eq!(e.code(), "invalid_arguments");
+        e.to_string()
+    };
+    assert_eq!(
+        refusal(&mut b, vec![]),
+        "Not every acceptance criterion of task 1 passed: criteria 1, 2 and 3 are not answered. \
+         Outcome \"done\" needs each one answered as passed, by its number (acceptance: \
+         [{\"item\": 1, \"status\": \"passed\", \"note\": \"what showed it\"}, …]). When one \
+         did not pass, the honest outcome is \"doneWithConcerns\", with your concerns, or \
+         \"failed\"."
+    );
+    let e = refusal(&mut b, vec![answer(3, Failed), answer(1, Passed)]);
+    assert!(
+        e.starts_with(
+            "Not every acceptance criterion of task 1 passed: criterion 3 failed; criterion 2 \
+             is not answered. "
+        ),
+        "{e}"
+    );
+    let e = refusal(
+        &mut b,
+        vec![answer(1, Blocked), answer(2, NotRun), answer(3, Passed)],
+    );
+    assert!(
+        e.contains(" passed: criterion 1 was blocked; criterion 2 was not run. "),
+        "{e}"
+    );
+    assert_eq!(b.get(1).unwrap().status, TaskStatus::Claimed);
+    assert!(b.get(1).unwrap().result.is_none());
+
+    // Their shape is checked for everybody: a number the task has, each
+    // once; a task without criteria takes no answers.
+    for strict in [true, false] {
+        for (answers, said) in [
+            (
+                vec![answer(4, Passed)],
+                "Task 1 has 3 acceptance criteria, numbered 1 to 3: there is no criterion 4.",
+            ),
+            (
+                vec![answer(0, Passed)],
+                "Task 1 has 3 acceptance criteria, numbered 1 to 3: there is no criterion 0.",
+            ),
+            (
+                vec![answer(2, Passed), answer(2, Failed)],
+                "Criterion 2 is answered twice: answer each one once.",
+            ),
+        ] {
+            let e = b
+                .finish_as(
+                    1,
+                    answered(answers, &[]),
+                    Outcome::Failed,
+                    strict,
+                    &rule,
+                    &w1,
+                    3,
+                )
+                .unwrap_err();
+            assert_eq!(
+                (e.code(), e.to_string().as_str()),
+                ("invalid_arguments", said)
+            );
+        }
+    }
+    let w5 = worker("w5", "frontend");
+    b.claim(5, &w5, &roles(), 2).unwrap();
+    let e = b
+        .finish_as(
+            5,
+            answered(vec![answer(1, Passed)], &[]),
+            Outcome::Done,
+            false,
+            &rule,
+            &w5,
+            3,
+        )
+        .unwrap_err();
+    assert_eq!(
+        e.to_string(),
+        "Task 5 has no acceptance criteria: leave acceptance out."
+    );
+    // Without criteria, done is done as before.
+    let c = b
+        .finish_as(5, report(&[]), Outcome::Done, true, &rule, &w5, 4)
+        .unwrap();
+    assert_eq!(c.task.status, TaskStatus::Review);
+
+    // Done with concerns is always honest: kept with the answers, in
+    // order, each note cleaned, nothing else a caller sent.
+    let mut slow = answer(3, Failed);
+    slow.note = format!("  Took {} s\n", "9".repeat(800));
+    slow.extra = [("by".to_string(), json!("w1"))].into();
+    let c = b
+        .finish_as(
+            1,
+            answered(
+                vec![slow, answer(1, Passed), answer(2, Passed)],
+                &["Criterion 3 is slow"],
+            ),
+            Outcome::DoneWithConcerns,
+            true,
+            &rule,
+            &w1,
+            4,
+        )
+        .unwrap();
+    assert_eq!(c.task.status, TaskStatus::Review);
+    let kept = &c.task.result.as_ref().unwrap().acceptance;
+    assert_eq!(
+        kept.iter().map(|a| (a.item, a.status)).collect::<Vec<_>>(),
+        [(1, Passed), (2, Passed), (3, Failed)]
+    );
+    assert!(kept[2].note.starts_with("Took 999"), "{}", kept[2].note);
+    assert_eq!(kept[2].note.chars().count(), ITEM_MAX);
+    assert!(kept.iter().all(|a| a.extra.is_empty()));
+    // So is failed.
+    let w2 = worker("w2", "frontend");
+    b.claim(2, &w2, &roles(), 5).unwrap();
+    let c = b
+        .finish_as(
+            2,
+            answered(vec![answer(1, Blocked)], &[]),
+            Outcome::Failed,
+            true,
+            &rule,
+            &w2,
+            6,
+        )
+        .unwrap();
+    assert_eq!(c.task.status, TaskStatus::Failed);
+    // A concern said with done makes it done with concerns: honest too.
+    let w3 = worker("w3", "frontend");
+    b.claim(3, &w3, &roles(), 7).unwrap();
+    let c = b
+        .finish_as(
+            3,
+            answered(vec![answer(1, Failed)], &["1 fails on Safari"]),
+            Outcome::Done,
+            true,
+            &rule,
+            &w3,
+            8,
+        )
+        .unwrap();
+    assert!(logged(
+        &c.task,
+        "status",
+        "claimed → review (with concerns)"
+    ));
+    // Every criterion passed: done.
+    let w4 = worker("w4", "frontend");
+    b.claim(4, &w4, &roles(), 9).unwrap();
+    let all = vec![answer(2, Passed), answer(3, Passed), answer(1, Passed)];
+    let c = b
+        .finish_as(
+            4,
+            answered(all, &[]),
+            Outcome::Done,
+            true,
+            &ReviewRule::plain(false),
+            &w4,
+            10,
+        )
+        .unwrap();
+    assert_eq!(c.task.status, TaskStatus::Done);
+    // A finisher never told of the answers finishes as before.
+    let w6 = worker("w6", "frontend");
+    b.claim(6, &w6, &roles(), 11).unwrap();
+    let c = b
+        .finish_with(
+            6,
+            report(&[]),
+            Outcome::Done,
+            &ReviewRule::plain(false),
+            &w6,
+            12,
+        )
+        .unwrap();
+    assert_eq!(c.task.status, TaskStatus::Done);
+    assert!(c.task.result.as_ref().unwrap().acceptance.is_empty());
+
+    // What stays unmet, in a sentence each.
+    assert!(unmet(2, &[answer(2, Passed), answer(1, Passed)]).is_empty());
+    assert!(unmet(0, &[]).is_empty());
+    assert_eq!(
+        unmet(4, &[answer(2, Failed)]),
+        ["criterion 2 failed", "criteria 1, 3 and 4 are not answered"]
+    );
+    assert_eq!(unmet(1, &[]), ["criterion 1 is not answered"]);
+    // Kept as written; a status a newer version writes never reads as
+    // passed; a request's status is one of four.
+    assert_eq!(
+        serde_json::to_value(answer(1, NotRun)).unwrap(),
+        json!({"item": 1, "status": "notRun"})
+    );
+    let read: AcceptanceResult =
+        serde_json::from_value(json!({"item": 2, "status": "waived", "by": "x"})).unwrap();
+    assert_eq!(
+        (read.status, read.extra["by"].clone()),
+        (NotRun, json!("x"))
+    );
+    assert_eq!(AcceptanceStatus::parse(" notRun "), Some(NotRun));
+    for other in ["pass", "not_run", "Passed", ""] {
+        assert_eq!(AcceptanceStatus::parse(other), None, "{other}");
+    }
+}
+
+#[test]
 fn a_task_keeps_where_its_work_started_and_ended() {
     let (a, b, c, d) = (
         "a".repeat(40),

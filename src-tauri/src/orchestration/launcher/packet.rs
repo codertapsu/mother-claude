@@ -23,9 +23,10 @@ pub fn packet(task: &Task, board: &Board) -> String {
         out.push_str(&format!("\nGoal: {}\n", task.goal));
     }
     if !task.acceptance.is_empty() {
+        // Numbered: its finisher answers each by its number.
         out.push_str("\nAcceptance criteria:\n");
-        for a in &task.acceptance {
-            out.push_str(&format!("- {a}\n"));
+        for (n, a) in task.acceptance.iter().enumerate() {
+            out.push_str(&format!("{}. {a}\n", n + 1));
         }
     }
     if !task.files.is_empty() {
@@ -154,6 +155,9 @@ pub(super) fn review_packet(task: &Task, work: &Task) -> String {
             n => out.push_str(&format!(
                 " It ran {n} commands as evidence (task_get shows them): its claim."
             )),
+        }
+        if let Some(answers) = answers_line(work, r) {
+            out.push_str(&answers);
         }
         if let Some(b) = r.branch.as_deref().filter(|b| !b.trim().is_empty()) {
             out.push_str(&format!(" Branch: {b}."));
@@ -365,6 +369,44 @@ pub(crate) fn verdict_body(v: &Verdict) -> String {
     }
     out
 }
+
+/// How a finished task's holder answered its acceptance criteria, for its
+/// reviewer: how many passed, and each one that did not with its note.
+/// `None` when it gave no answers (it finished before they were asked).
+pub(super) fn answers_line(work: &Task, r: &TaskReport) -> Option<String> {
+    if r.acceptance.is_empty() {
+        return None;
+    }
+    let n = work.acceptance.len().max(r.acceptance.len());
+    let passed = r
+        .acceptance
+        .iter()
+        .filter(|a| a.status == AcceptanceStatus::Passed)
+        .count();
+    let mut out = format!(
+        " It answered {passed} of its {n} acceptance criteria as passed (task_get shows each \
+         answer): its claim."
+    );
+    let unmet: Vec<String> = r
+        .acceptance
+        .iter()
+        .filter(|a| a.status != AcceptanceStatus::Passed)
+        .map(|a| {
+            let what = format!("criterion {} {}", a.item, a.status.verb());
+            match excerpt(&a.note, PACKET_ANSWER_MAX) {
+                note if note.is_empty() => what,
+                note => format!("{what} «{note}»"),
+            }
+        })
+        .collect();
+    if !unmet.is_empty() {
+        out.push_str(&format!(" By its account {}.", unmet.join("; ")));
+    }
+    Some(out)
+}
+
+/// How much of each answer's note a review packet quotes.
+pub(super) const PACKET_ANSWER_MAX: usize = 200;
 
 /// How much of a verdict's findings a packet gives.
 pub(super) const PACKET_FINDINGS_MAX: usize = 8_000;

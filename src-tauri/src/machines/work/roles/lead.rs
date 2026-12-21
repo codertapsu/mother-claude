@@ -372,6 +372,9 @@ pub struct Place {
     /// That computer's team tools review ([`super::REVIEW`]): the role has
     /// `task_diff`, `task_review` and `team_playbook` there.
     pub review: bool,
+    /// That computer's team tools take answers to a task's acceptance
+    /// criteria ([`super::BOARD3`]).
+    pub board3: bool,
     /// It works in place: the folder of that computer the team names,
     /// whether it has a worktree of its own in it, and the team's other
     /// folders there its session may use. `folder` is then where its
@@ -621,6 +624,7 @@ pub async fn start(
         messages: peer.capabilities.iter().any(|c| c == super::MESSAGES),
         board2: peer.capabilities.iter().any(|c| c == super::BOARD2),
         review: peer.capabilities.iter().any(|c| c == super::REVIEW),
+        board3: peer.capabilities.iter().any(|c| c == super::BOARD3),
         in_place: in_place.clone(),
     };
     let spec = RoleSpec {

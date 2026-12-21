@@ -2028,7 +2028,11 @@ async fn a_computer_that_carries_no_team_messages_keeps_its_role_on_the_board() 
     let task = w.task_for_windows(&team, "Windows build").await;
     // B's hello listed no `teamMessages` (an older Mother Claude there),
     // and so none of what came after it.
-    older(&w.b, &w.a, &[roles::MESSAGES, roles::BOARD2, roles::REVIEW]);
+    older(
+        &w.b,
+        &w.a,
+        &[roles::MESSAGES, roles::BOARD2, roles::REVIEW, roles::BOARD3],
+    );
     assert!(!roles::carries_messages(&w.a.st, &w.b.id()));
     let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
         .await
@@ -2146,7 +2150,7 @@ async fn a_computer_without_the_newer_board_keeps_its_role_s_reports_as_they_wer
     let w = world_with(true).await;
     let team = w.team("WIN-BOX").await;
     let task = w.task_for_windows(&team, "Windows build").await;
-    older(&w.b, &w.a, &[roles::BOARD2, roles::REVIEW]);
+    older(&w.b, &w.a, &[roles::BOARD2, roles::REVIEW, roles::BOARD3]);
     let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
         .await
         .expect("started on B");
@@ -2247,6 +2251,121 @@ async fn a_computer_without_the_newer_board_keeps_its_role_s_reports_as_they_wer
     assert_eq!(
         t["result"]["evidence"],
         json!([{ "cmd": "pwsh build.ps1", "exit": 0, "tail": "Build succeeded." }])
+    );
+    launcher::stop_role(&w.a.st, &team, "windows", "done").await;
+}
+
+/// A role on a computer whose team tools take no answers to a task's
+/// acceptance criteria (no `teamBoard3`: an older Mother Claude there)
+/// keeps the charter it had and finishes as before. Once that computer has
+/// them, its conversation hears of them — once — and its done needs each
+/// criterion answered as passed, the answers kept on the lead's board.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_computer_without_acceptance_answers_keeps_its_role_s_finish_as_it_was() {
+    let w = world_with(true).await;
+    let team = w.team("WIN-BOX").await;
+    let with_criteria = |title: &'static str| {
+        let (a, team) = (&w.a, team.clone());
+        async move {
+            let (s, v) = a
+                .call(
+                    "POST",
+                    &format!("/teams/{team}/tasks"),
+                    Some(json!({ "title": title, "goal": "Make it build on Windows.",
+                                 "role": "windows", "class": "implement",
+                                 "acceptance": ["It builds", "It is signed"] })),
+                )
+                .await;
+            assert_eq!(s, StatusCode::CREATED, "{v}");
+            v["id"].as_u64().unwrap()
+        }
+    };
+    let first = with_criteria("Windows build").await;
+    let second = with_criteria("Windows installer").await;
+    older(&w.b, &w.a, &[roles::BOARD3]);
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(first), &[])
+        .await
+        .expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    let cwd = spawn["cwd"].as_str().unwrap().to_string();
+    let told = flag(spawn["argv"].as_array().unwrap(), "--append-system-prompt").unwrap();
+    assert!(
+        told.contains("Finish with task_done: summary, branch, changed files, evidence"),
+        "{told}"
+    );
+    assert!(!told.contains("acceptance ("), "{told}");
+    let rev = |w: &World| w.a.st.teams.get(&team).unwrap().slot("windows").charter_rev;
+    assert_eq!(rev(&w), Some(6), "its conversation has yet to hear of them");
+    // It finishes as before: done, without answers.
+    w.b.st.mark_owned(&session, &cwd, 1).await;
+    let r =
+        w.b.tool(
+            &session,
+            "task_done",
+            json!({ "id": first, "summary": "Builds on Windows." }),
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    w.b.st.unmark_owned(&session).await;
+
+    // ── B is updated: its hello lists the capability ──
+    updated(&w.b);
+    greet(&w.a, &w.b).await;
+    leave_conversation(&w.b, &session, &cwd).await;
+    launcher::stop_role(&w.a.st, &team, "windows", "it sat idle").await;
+    let again = launcher::start_role(&w.a.st, &team, "windows", Some(second), &[])
+        .await
+        .expect("resumed on B");
+    assert_eq!(again, session);
+    let spawn = spawned(&w.b, 2).await;
+    let prompt = spawn["prompt"].as_str().unwrap();
+    let (update, _) = prompt
+        .split_once("This comes from Mother Claude, not from your user.\n\n")
+        .expect("what changed, then what it does");
+    assert!(
+        update.contains("- task_done now takes acceptance:"),
+        "{update}"
+    );
+    assert!(!update.contains("team_send"), "it knew of it: {update}");
+    assert_eq!(rev(&w), Some(charter::CHARTER_REV));
+
+    // ── now its done needs each criterion passed ──
+    w.b.st.mark_owned(&session, &cwd, 2).await;
+    let r =
+        w.b.tool(
+            &session,
+            "task_done",
+            json!({ "id": second, "summary": "It installs." }),
+        )
+        .await;
+    assert!(is_error(&r));
+    assert!(
+        text(&r).starts_with(&format!(
+            "Not every acceptance criterion of task {second} passed: criteria 1 and 2 are not \
+             answered."
+        )),
+        "{}",
+        text(&r)
+    );
+    let r =
+        w.b.tool(
+            &session,
+            "task_done",
+            json!({ "id": second, "summary": "It installs.", "acceptance": [
+                { "item": 2, "status": "passed", "note": "signtool verify /pa" },
+                { "item": 1, "status": "passed" }
+            ] }),
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let t = w.a.task(&team, second).await;
+    assert_eq!(
+        t["result"]["acceptance"],
+        json!([
+            { "item": 1, "status": "passed" },
+            { "item": 2, "status": "passed", "note": "signtool verify /pa" }
+        ]),
+        "{t:#}"
     );
     launcher::stop_role(&w.a.st, &team, "windows", "done").await;
 }

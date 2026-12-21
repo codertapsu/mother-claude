@@ -81,6 +81,18 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
                 1 => extra.push("1 command run as evidence".into()),
                 n => extra.push(format!("{n} commands run as evidence")),
             }
+            // And so are its answers: task_get shows each one.
+            if !r.acceptance.is_empty() {
+                let n = t.acceptance.len().max(r.acceptance.len());
+                let passed = r
+                    .acceptance
+                    .iter()
+                    .filter(|a| a.status == AcceptanceStatus::Passed)
+                    .count();
+                extra.push(format!(
+                    "{passed} of {n} acceptance criteria passed by its account"
+                ));
+            }
             if !r.concerns.is_empty() {
                 let list: Vec<String> = r
                     .concerns

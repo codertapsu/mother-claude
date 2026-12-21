@@ -28,9 +28,9 @@ do what it says, show that it works, and report what you did.
 
 ## Check it
 
-- Run what covers the change: the packet's acceptance commands, then the
-  tests of what you touched. Read what they print: a warning or a skipped
-  test is worth a look too.
+- Run what covers the change: the check of each acceptance criterion,
+  then the tests of what you touched. Read what they print: a warning or a
+  skipped test is worth a look too.
 - In a worktree of your own, commit your work: Mother Claude reads
   commits, and refuses a finish while tracked files are not committed.
 - Read your change as its reviewer will: `task_diff {"id": N}` shows what
@@ -44,12 +44,15 @@ do what it says, show that it works, and report what you did.
 
 - `summary`: what you changed, where and why, in a few sentences a
   reviewer can check;
+- `acceptance`: your answer to each acceptance criterion, by its number in
+  the packet — `passed`, `failed`, `blocked` or `notRun` — with a `note` on
+  what showed it;
 - `evidence`: each command you ran to check it, with its exit code and the
   end of what it printed (`tail`) — only what you ran for this task, and
   only what it really printed. "Should pass" is not evidence;
-- `outcome`: `done`; `doneWithConcerns` with your `concerns` when something
-  is not right or you are not sure of it; `failed` when you cannot do it,
-  saying why.
+- `outcome`: `done` only when every criterion passed; `doneWithConcerns`
+  with your `concerns` when one did not, or something is not right or you
+  are not sure of it; `failed` when you cannot do it, saying why.
 
 Then wait: the work is checked and reviewed, and Mother Claude hands you
 your next task.
@@ -69,7 +72,8 @@ verdict).
 
 ## Never
 
-- Claim a check you did not run, or a result you did not read.
+- Claim a check you did not run, a criterion you did not check, or a
+  result you did not read.
 - Change tests, settings, hooks or the build to make a check pass, unless
   the packet asks for it.
 - Push or merge, or ask another session to review your work: your review

@@ -116,6 +116,138 @@ pub struct TaskReport {
     /// its claim, never a run of Mother Claude's.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<Evidence>,
+    /// How its finisher found each of the task's acceptance criteria, by
+    /// number, in order: its claim, as the rest of the report is.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub acceptance: Vec<AcceptanceResult>,
+}
+
+/// How a finisher found one of its task's acceptance criteria.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AcceptanceStatus {
+    Passed,
+    Failed,
+    /// Something kept it from checking it (an access, a service that is
+    /// down).
+    Blocked,
+    /// It did not check it. (A status a newer version writes reads as
+    /// this: never as passed.)
+    #[default]
+    #[serde(other)]
+    NotRun,
+}
+
+impl AcceptanceStatus {
+    pub const ALL: [Self; 4] = [Self::Passed, Self::Failed, Self::Blocked, Self::NotRun];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Blocked => "blocked",
+            Self::NotRun => "notRun",
+        }
+    }
+
+    /// A request's status: one of [`Self::ALL`], never another read as not
+    /// run.
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.as_str() == s.trim())
+    }
+
+    /// What became of a criterion, after its name: "criterion 2 failed".
+    pub fn verb(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Blocked => "was blocked",
+            Self::NotRun => "was not run",
+        }
+    }
+}
+
+/// A finisher's answer to one of its task's acceptance criteria
+/// (`task_done` `acceptance`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AcceptanceResult {
+    /// The criterion, by its number in the task's list (1 first).
+    pub item: u32,
+    pub status: AcceptanceStatus,
+    /// What showed it: a command and what it printed, where it looked.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// A finisher's answers as the board keeps them: each criterion of `task`
+/// at most once, by its number, in order, its note cleaned and nothing
+/// else a caller sent — or why they cannot be kept.
+fn answers_of(
+    task: &Task,
+    given: &[AcceptanceResult],
+) -> Result<Vec<AcceptanceResult>, BoardError> {
+    let n = task.acceptance.len();
+    if n == 0 && !given.is_empty() {
+        return Err(BoardError::Invalid(format!(
+            "Task {} has no acceptance criteria: leave acceptance out.",
+            task.id
+        )));
+    }
+    let mut out: Vec<AcceptanceResult> = Vec::with_capacity(given.len());
+    for a in given {
+        let item = a.item;
+        if item == 0 || item as usize > n {
+            let numbered = match n {
+                1 => "1 acceptance criterion".to_string(),
+                n => format!("{n} acceptance criteria, numbered 1 to {n}"),
+            };
+            return Err(BoardError::Invalid(format!(
+                "Task {} has {numbered}: there is no criterion {item}.",
+                task.id
+            )));
+        }
+        if out.iter().any(|o| o.item == item) {
+            return Err(BoardError::Invalid(format!(
+                "Criterion {item} is answered twice: answer each one once."
+            )));
+        }
+        out.push(AcceptanceResult {
+            item,
+            status: a.status,
+            note: clean(&a.note, ITEM_MAX),
+            extra: BTreeMap::new(),
+        });
+    }
+    out.sort_by_key(|a| a.item);
+    Ok(out)
+}
+
+/// What keeps `answers` from making a task of `n` criteria done: each
+/// criterion that did not pass, then those not answered — in a sentence
+/// each ("criterion 2 failed", "criteria 3 and 4 are not answered").
+/// Empty: every one passed.
+pub fn unmet(n: usize, answers: &[AcceptanceResult]) -> Vec<String> {
+    let mut out: Vec<String> = answers
+        .iter()
+        .filter(|a| a.status != AcceptanceStatus::Passed)
+        .map(|a| format!("criterion {} {}", a.item, a.status.verb()))
+        .collect();
+    let open: Vec<String> = (1..=n as u32)
+        .filter(|i| !answers.iter().any(|a| a.item == *i))
+        .map(|i| i.to_string())
+        .collect();
+    match open.as_slice() {
+        [] => {}
+        [one] => out.push(format!("criterion {one} is not answered")),
+        [rest @ .., last] => out.push(format!(
+            "criteria {} and {last} are not answered",
+            rest.join(", ")
+        )),
+    }
+    out
 }
 
 /// A command a role ran to check its work, as it reported it.
@@ -1872,6 +2004,25 @@ impl Board {
         actor: &Actor,
         now: i64,
     ) -> Result<Change, BoardError> {
+        self.finish_as(id, report, outcome, false, rule, actor, now)
+    }
+
+    /// [`Self::finish_with`], and with `strict` — its finisher's
+    /// conversation was told so (`charter::ACCEPTANCE_REV`) — `done` on a
+    /// task with acceptance criteria needs each one answered as passed:
+    /// otherwise the refusal says which did not and what the honest
+    /// outcome is. The answers' shape is checked either way.
+    #[allow(clippy::too_many_arguments)]
+    pub fn finish_as(
+        &mut self,
+        id: u64,
+        report: TaskReport,
+        outcome: Outcome,
+        strict: bool,
+        rule: &ReviewRule,
+        actor: &Actor,
+        now: i64,
+    ) -> Result<Change, BoardError> {
         let task = self.get_mut(id)?;
         if let Some(of) = task.review_of {
             return Err(BoardError::Conflict(format!(
@@ -1918,6 +2069,20 @@ impl Board {
             return Err(BoardError::Invalid(
                 "Say what concerns you (concerns) when you finish with concerns.".into(),
             ));
+        }
+        let acceptance = answers_of(task, &report.acceptance)?;
+        if strict && outcome == Outcome::Done {
+            let unmet = unmet(task.acceptance.len(), &acceptance);
+            if !unmet.is_empty() {
+                return Err(BoardError::Invalid(format!(
+                    "Not every acceptance criterion of task {id} passed: {}. Outcome \"done\" \
+                     needs each one answered as passed, by its number (acceptance: \
+                     [{{\"item\": 1, \"status\": \"passed\", \"note\": \"what showed it\"}}, \
+                     …]). When one did not pass, the honest outcome is \"doneWithConcerns\", \
+                     with your concerns, or \"failed\".",
+                    unmet.join("; ")
+                )));
+            }
         }
         let mut evidence: Vec<Evidence> = report
             .evidence
@@ -1966,6 +2131,7 @@ impl Board {
             gate_passed: report.gate_passed.filter(|_| gate.is_none()),
             concerns,
             evidence,
+            acceptance,
         });
         let by = actor.label();
         task.log(

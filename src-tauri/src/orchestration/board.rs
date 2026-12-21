@@ -76,6 +76,9 @@ const TITLE_MAX: usize = 200;
 const GOAL_MAX: usize = 8000;
 const ITEM_MAX: usize = 500;
 const ITEMS_MAX: usize = 50;
+/// A task's acceptance criteria, at most: as many answers as a finisher
+/// may give.
+pub const MAX_CRITERIA: usize = ITEMS_MAX;
 const FILES_MAX: usize = 500;
 const NOTE_MAX: usize = 2000;
 const SUMMARY_MAX: usize = 8000;

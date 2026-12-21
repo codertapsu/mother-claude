@@ -21,22 +21,37 @@ use crate::machines::work::roles::lead::Place;
 /// charter it started with, so when a part changes in a way a conversation
 /// under way must hear, the revision goes up and [`UPDATES`] says what
 /// changed: a role resumed from an older revision is told once
-/// ([`update_for`]). Revision 1 is the text of v0.17.8; 2 (v0.18.0): the
-/// roles write to each other with `team_send`; 3 (v0.19.0): the lead sets
-/// the board's goals with `team_goal`, and workers propose tasks; 4
-/// (v0.19.0): a worker says what it needs and finishes with concerns and
+/// ([`update_for`]). Revision 1 is the text of v0.17.8; 2–6 came with
+/// v0.18.0 — 2: the roles write to each other with `team_send`; 3: the
+/// lead sets the board's goals with `team_goal`, and workers propose
+/// tasks; 4: a worker says what it needs and finishes with concerns and
 /// evidence, and the lead passes a question on to the user and records its
-/// rulings; 5 (v0.20.0): reviews — a task's diff and verdicts, a checklist
-/// for each step (`team_playbook`), and how the team's review stages, its
-/// gate, a goal's final review and its finish step go; 6 (v0.21.0): the
-/// lead asks for a role the team lacks (`team_propose_role`).
-pub const CHARTER_REV: u32 = 6;
+/// rulings; 5: reviews — a task's diff and verdicts, a checklist for each
+/// step (`team_playbook`), and how the team's review stages, its gate, a
+/// goal's final review and its finish step go; 6: the lead asks for a role
+/// the team lacks (`team_propose_role`). 7 (v0.21.0): a finished task
+/// answers each of its acceptance criteria ([`ACCEPTANCE_REV`]).
+pub const CHARTER_REV: u32 = 7;
+
+/// The revision from which a role's conversation knows that `task_done`
+/// answers each acceptance criterion and that `done` needs every one
+/// passed: only such a finisher is held to it
+/// (`board::Board::finish_as`).
+pub const ACCEPTANCE_REV: u32 = 7;
+
+/// Whether a role whose slot says its conversation knows revision `rev`
+/// (`RoleSlot::charter_rev`; absent: one from before revisions were kept)
+/// was told how a task's acceptance criteria are answered.
+pub fn knows_acceptance(rev: Option<u32>) -> bool {
+    rev.unwrap_or(FIRST_CHARTER_REV) >= ACCEPTANCE_REV
+}
 
 /// The revision a charter built for `place` carries whole: what a role's
 /// conversation knows once it starts with it (or is told what changed). A
 /// computer whose tools lack what a revision tells of — team messages; a
-/// task's need, concerns and evidence; the tools a review takes — gets the
-/// charter without it, and its role hears of it once that computer has it.
+/// task's need, concerns and evidence; the tools a review takes; answers
+/// to a task's acceptance criteria — gets the charter without it, and its
+/// role hears of it once that computer has it.
 pub fn rev_for(place: Option<&Place>) -> u32 {
     match place {
         Some(p) if !p.messages => FIRST_CHARTER_REV,
@@ -44,6 +59,8 @@ pub fn rev_for(place: Option<&Place>) -> u32 {
         Some(p) if !p.board2 => 3,
         // Revision 4: before the review tools and the playbooks.
         Some(p) if !p.review => 4,
+        // Revision 6: before answers to the acceptance criteria.
+        Some(p) if !p.board3 => 6,
         _ => CHARTER_REV,
     }
 }
@@ -185,7 +202,40 @@ const UPDATES: &[Update] = &[
         rev: 6,
         note: roles_note,
     },
+    Update {
+        rev: 7,
+        note: acceptance_note,
+    },
 ];
+
+/// Revision 7: a finished task answers each of its acceptance criteria,
+/// and `done` needs every one passed. A worker hears how to answer them;
+/// the lead, that the answers are a worker's claim and hold for its own
+/// `task_done` too. A role on a computer whose tools do not take the
+/// answers hears of them once that computer's do.
+fn acceptance_note(_team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<String> {
+    if role.lead {
+        return Some(
+            "Workers now answer each of a task's acceptance criteria, by its number, when they \
+             finish it (task_done acceptance: passed, failed, blocked or notRun, with a note on \
+             what showed it): a task finished as done passed every one by its worker's account, \
+             and one that did not comes with concerns. task_get shows the answers: the worker's \
+             claim, as its report is. Write criteria a worker can check one by one; and when \
+             you finish a task with task_done yourself, answer them too."
+                .to_string(),
+        );
+    }
+    if place.is_some_and(|p| !p.board3) {
+        return None;
+    }
+    Some(
+        "task_done now takes acceptance: your answer to each of the task's acceptance criteria, \
+         by its number in the packet — passed, failed, blocked or notRun, with a note on what \
+         showed it. Outcome \"done\" needs every one answered as passed; when one did not \
+         pass, finish with \"doneWithConcerns\" and your concerns, or \"failed\"."
+            .to_string(),
+    )
+}
 
 /// Revision 6: the lead asks for a role the team lacks, and hears whether
 /// it joins. The lead's alone: a worker asks the lead.
@@ -937,9 +987,9 @@ impl Charter<'_> {
              through these steps, each with a checklist to read first — {checklists}:\n  \
              1. {plan}\n  \
              2. Write all its tasks at once with task_create, each for the goal (goalId) and one \
-             role{or_kind}, with acceptance criteria a worker can check by running something \
-             and the tasks it builds on (dependsOn): Mother Claude hands each out once those \
-             are done.\n  \
+             role{or_kind}, with acceptance criteria a worker can check one by one by running \
+             something and the tasks it builds on (dependsOn): Mother Claude hands each out once \
+             those are done.\n  \
              3. {approve}\n  \
              4. {review}\n  \
              5. {finish}\n\
@@ -1225,7 +1275,21 @@ impl Charter<'_> {
             ),
             false => (String::new(), String::new()),
         };
-        let (report, finish) = match self.place.is_none_or(|p| p.board2) {
+        let board2 = self.place.is_none_or(|p| p.board2);
+        let (report, finish) = match board2 {
+            true if self.place.is_none_or(|p| p.board3) => (
+                "Report progress with task_update (note). When you cannot go on, say what you \
+                 need with task_update (blocked: what you need; need: context, decision or \
+                 access): Mother Claude tells the lead, who answers or asks your user, and asks \
+                 your user at once for access.",
+                "Finish with task_done: summary, branch, changed files, acceptance (your answer \
+                 to each acceptance criterion, by its number: passed, failed, blocked or notRun, \
+                 with a note on what showed it), evidence (the commands you ran to check the \
+                 work, each with its exit code and the end of its output), and outcome \"done\" \
+                 only when every criterion passed — \"doneWithConcerns\" with your concerns when \
+                 one did not, or something is not right or you are not sure of it; \"failed\" \
+                 when you cannot do it.",
+            ),
             true => (
                 "Report progress with task_update (note). When you cannot go on, say what you \
                  need with task_update (blocked: what you need; need: context, decision or \
@@ -1553,6 +1617,7 @@ mod tests {
         Place {
             board2: messages,
             review: messages,
+            board3: messages,
             machine_name: "DESKTOP-PC".into(),
             folder: r"D:\mc\machines\work\roles\rb_0123\shop".into(),
             lead_machine: "MacBook".into(),
@@ -1611,6 +1676,7 @@ mod tests {
             messages: true,
             board2: true,
             review: true,
+            board3: true,
             in_place: Some(crate::machines::work::roles::InPlace {
                 folder: team.folder_of(r).unwrap().path,
                 worktree: r.worktree,
@@ -1762,6 +1828,7 @@ mod tests {
         let board1 = Place {
             board2: false,
             review: false,
+            board3: false,
             ..place(true)
         };
         assert_eq!(update_for(&cross, backend, 3, Some(&board1)), None);
@@ -1855,6 +1922,7 @@ mod tests {
         // line (its computer brings the rest back).
         let before = Place {
             review: false,
+            board3: false,
             ..place(true)
         };
         assert_eq!(update_for(&cross, backend, 4, Some(&before)), None);
@@ -1867,6 +1935,46 @@ mod tests {
         assert_eq!(rev_for(Some(&before)), 4);
         assert_eq!(rev_for(Some(&board1)), 3);
         assert_eq!(rev_for(Some(&older)), FIRST_CHARTER_REV);
+        // Revision 7: a worker hears how it answers each acceptance
+        // criterion; the lead, that the answers are a worker's claim and
+        // hold for its own task_done too. A computer whose tools take no
+        // answers keeps its role's charter as it was.
+        let told = update_for(&team, worker, 6, None).unwrap();
+        assert!(
+            told.contains(
+                "- task_done now takes acceptance: your answer to each of the task's acceptance \
+                 criteria, by its number in the packet — passed, failed, blocked or notRun"
+            ),
+            "{told}"
+        );
+        assert!(
+            told.contains("finish with \"doneWithConcerns\" and your concerns, or \"failed\"."),
+            "{told}"
+        );
+        let told = update_for(&team, lead, 6, None).unwrap();
+        assert!(
+            told.contains("Workers now answer each of a task's acceptance criteria"),
+            "{told}"
+        );
+        assert!(
+            told.contains("when you finish a task with task_done yourself, answer them too."),
+            "{told}"
+        );
+        let unanswered = Place {
+            board3: false,
+            ..place(true)
+        };
+        assert_eq!(rev_for(Some(&unanswered)), 6);
+        assert_eq!(update_for(&cross, backend, 6, Some(&unanswered)), None);
+        assert!(update_for(&cross, backend, 6, Some(&there))
+            .unwrap()
+            .contains("task_done now takes acceptance"));
+        // Held to it: a conversation told of it, never one from before.
+        assert!(knows_acceptance(Some(CHARTER_REV)));
+        assert!(knows_acceptance(Some(ACCEPTANCE_REV)));
+        for before in [None, Some(NO_CHARTER_REV), Some(FIRST_CHARTER_REV), Some(6)] {
+            assert!(!knows_acceptance(before), "{before:?}");
+        }
         // Two changes: one for everybody, one only the lead hears.
         let updates = [
             Update {
@@ -2124,9 +2232,17 @@ mod tests {
                 ("here", None),
                 ("elsewhere", Some(place(true))),
                 (
+                    "elsewhere, before acceptance",
+                    Some(Place {
+                        board3: false,
+                        ..place(true)
+                    }),
+                ),
+                (
                     "elsewhere, before reviews",
                     Some(Place {
                         review: false,
+                        board3: false,
                         ..place(true)
                     }),
                 ),
@@ -2135,6 +2251,7 @@ mod tests {
                     Some(Place {
                         board2: false,
                         review: false,
+                        board3: false,
                         ..place(true)
                     }),
                 ),
@@ -2312,6 +2429,20 @@ mod tests {
                 cross.role("backend").unwrap(),
                 Some(&Place {
                     review: false,
+                    board3: false,
+                    ..place(true)
+                }),
+            ),
+        );
+        // On one whose team tools take no answers to a task's acceptance
+        // criteria yet.
+        pin(
+            "elsewhere-before-acceptance.backend".into(),
+            charter_for(
+                &cross,
+                cross.role("backend").unwrap(),
+                Some(&Place {
+                    board3: false,
                     ..place(true)
                 }),
             ),

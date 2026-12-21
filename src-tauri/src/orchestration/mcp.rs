@@ -24,9 +24,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::board::{
-    tasks_named, Actor, BoardError, Evidence, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus,
-    Outcome, RemoteWork, Ruling, Task, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait,
-    WaitKind, MAX_CANNOT_VERIFY, MAX_CONCERNS, MAX_EVIDENCE, MAX_FINDINGS, NEEDS,
+    tasks_named, AcceptanceResult, AcceptanceStatus, Actor, BoardError, Evidence, GoalChangeKind,
+    GoalDraft, GoalPatch, GoalStatus, Outcome, RemoteWork, Ruling, Task, TaskDraft, TaskPatch,
+    TaskReport, TaskStatus, Wait, WaitKind, MAX_CANNOT_VERIFY, MAX_CONCERNS, MAX_CRITERIA,
+    MAX_EVIDENCE, MAX_FINDINGS, NEEDS,
 };
 use super::teams::{Binding, Team};
 use super::templates::{RoleDef, TASK_CLASSES};
@@ -179,6 +180,34 @@ pub fn strict_status(args: &Value) -> Result<(), String> {
              cancelled)."
         )),
     }
+}
+
+/// Each answer in an `acceptance` argument must name its status (a stored
+/// board reads an unknown one as `notRun`; a request must never).
+pub fn strict_acceptance(args: &Value) -> Result<(), String> {
+    let Some(answers) = args.get("acceptance").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for a in answers {
+        let which = match a.get("item") {
+            Some(i) => format!("Criterion {i}"),
+            None => "An acceptance answer".to_string(),
+        };
+        match a.get("status") {
+            Some(Value::String(s)) if AcceptanceStatus::parse(s).is_some() => {}
+            None | Some(Value::Null) => {
+                return Err(format!(
+                    "{which}: give its status (passed, failed, blocked or notRun)."
+                ))
+            }
+            Some(other) => {
+                return Err(format!(
+                    "{which}: {other} is not a status (passed, failed, blocked, notRun)."
+                ))
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A goal's `status` argument must name a goal's status (a stored board
@@ -528,7 +557,10 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         concerns: Vec<String>,
         #[serde(default)]
         evidence: Vec<Evidence>,
+        #[serde(default)]
+        acceptance: Vec<AcceptanceResult>,
     }
+    strict_acceptance(&args).map_err(ToolError::invalid)?;
     let a: Args = parse({
         let mut a = args.clone();
         if let Some(o) = a.as_object_mut() {
@@ -538,6 +570,9 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     })?;
     let who = actor(&m);
     let rule = m.team.review_rule();
+    // `done` needs each acceptance criterion passed once the caller's
+    // conversation was told so: never a rule a running role has not heard.
+    let strict = super::charter::knows_acceptance(m.team.slot(&m.binding.role).charter_rev);
     // Where its work ended: the checkout here of the role it is for (a
     // role elsewhere brought its commit back: `set_remote`). The holder of
     // a task in its own worktree commits its work first: its review reads
@@ -581,12 +616,13 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         gate_passed: a.gate_passed,
         concerns: a.concerns,
         evidence: a.evidence,
+        acceptance: a.acceptance,
     };
     let (change, settled) = state
         .teams
         .boards
         .mutate_settled(&m.team.project, |board| {
-            let mut c = board.finish_with(id, report, a.outcome, &rule, &who, now_ms())?;
+            let mut c = board.finish_as(id, report, a.outcome, strict, &rule, &who, now_ms())?;
             if let Some(super::work::End::Read { state: s, own }) = &end {
                 if let Some(t) = board.end_work(id, s.head.clone(), s.is_dirty(), !own) {
                     c.task = t;
@@ -1773,6 +1809,55 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("2,000 characters"));
+    }
+
+    #[test]
+    fn a_finished_task_answers_each_acceptance_criterion() {
+        let defs = definitions();
+        let done = defs.iter().find(|d| d.name == "task_done").unwrap();
+        let a = &done.input_schema["properties"]["acceptance"];
+        assert_eq!(a["maxItems"], MAX_CRITERIA);
+        assert_eq!(a["items"]["required"], json!(["item", "status"]));
+        assert_eq!(a["items"]["properties"]["item"]["minimum"], 1);
+        assert_eq!(
+            a["items"]["properties"]["status"]["enum"],
+            json!(AcceptanceStatus::ALL.map(|s| s.as_str()))
+        );
+        assert!(
+            done.description
+                .contains("outcome \"done\" only when every criterion passed"),
+            "{}",
+            done.description
+        );
+        // A request names each status: a stored board reads an unknown
+        // one as not run, a request never.
+        assert_eq!(strict_acceptance(&json!({})), Ok(()));
+        assert_eq!(
+            strict_acceptance(&json!({ "acceptance": [
+                { "item": 1, "status": "passed" },
+                { "item": 2, "status": "notRun" }
+            ] })),
+            Ok(())
+        );
+        for (answer, said) in [
+            (
+                json!({ "item": 2, "status": "pass" }),
+                "Criterion 2: \"pass\" is not a status (passed, failed, blocked, notRun).",
+            ),
+            (
+                json!({ "item": 3 }),
+                "Criterion 3: give its status (passed, failed, blocked or notRun).",
+            ),
+            (
+                json!({ "status": 1 }),
+                "An acceptance answer: 1 is not a status (passed, failed, blocked, notRun).",
+            ),
+        ] {
+            assert_eq!(
+                strict_acceptance(&json!({ "acceptance": [answer] })),
+                Err(said.to_string())
+            );
+        }
     }
 
     #[test]

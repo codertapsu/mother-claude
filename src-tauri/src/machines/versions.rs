@@ -32,6 +32,7 @@ pub const NAMED: &[&str] = &[
     super::work::roles::IN_PLACE,
     super::work::roles::BOARD2,
     super::work::roles::REVIEW,
+    super::work::roles::BOARD3,
     protocol::INTRODUCTIONS,
     protocol::REVOKE_EVERYWHERE,
 ];
@@ -189,6 +190,7 @@ mod tests {
         for team in [
             super::super::work::roles::BOARD2,
             super::super::work::roles::REVIEW,
+            super::super::work::roles::BOARD3,
         ] {
             assert!(s.lacks.contains(&team.to_string()), "{team}: {s:?}");
         }

@@ -581,7 +581,8 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
                 "id": t1,
                 "summary": "Form with validation",
                 "branch": "worktree-frontend",
-                "changedFiles": ["src/app/login.ts"]
+                "changedFiles": ["src/app/login.ts"],
+                "acceptance": [{ "item": 1, "status": "passed", "note": "Tried it" }]
             }),
         )
         .await,
@@ -5717,6 +5718,182 @@ async fn a_worker_says_what_it_needs_and_the_user_answers_what_only_they_can() {
         })
     })
     .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_answers_each_acceptance_criterion_and_done_needs_them_all() {
+    use mother_claude_lib::orchestration::charter::{knows_acceptance, ACCEPTANCE_REV};
+    let f = boot().await;
+    let (team_id, lead) = delivery_team(&f).await;
+    let task_with_criteria = |role: &str, title: &str| {
+        let f = &f;
+        let lead = lead.clone();
+        let (role, title) = (role.to_string(), title.to_string());
+        async move {
+            let out = f
+                .tool(
+                    Some(&lead),
+                    "task_create",
+                    json!({
+                        "title": title,
+                        "goal": format!("{title}, done."),
+                        "role": role,
+                        "acceptance": ["It shows an error for a wrong password", "npm test passes"]
+                    }),
+                )
+                .await;
+            json_of(&out)["task"]["id"].as_u64().unwrap()
+        }
+    };
+    let t1 = task_with_criteria("frontend", "Login form").await;
+    launcher::tick(&f.st).await;
+    let fe = f
+        .role_session(&team_id, "frontend")
+        .expect("frontend started");
+    // Its packet numbers the criteria, and its new conversation was told
+    // how to answer them.
+    wait_for("the numbered criteria", || {
+        f.messages(&fe).iter().any(|m| {
+            m.contains(
+                "Acceptance criteria:\n1. It shows an error for a wrong password\n2. npm test \
+                 passes\n",
+            )
+        })
+    })
+    .await;
+    let rev =
+        f.st.teams
+            .get(&team_id)
+            .unwrap()
+            .slot("frontend")
+            .charter_rev;
+    assert!(knows_acceptance(rev), "{rev:?}");
+    assert!(f
+        .argv_of(&fe)
+        .iter()
+        .any(|a| a.contains("acceptance (your answer to each acceptance criterion")));
+
+    // ── done without answers, or with one that did not pass: refused ──
+    let e = error_of(
+        &f.tool(
+            Some(&fe),
+            "task_done",
+            json!({ "id": t1, "summary": "The form" }),
+        )
+        .await,
+    );
+    assert!(
+        e.starts_with(&format!(
+            "Not every acceptance criterion of task {t1} passed: criteria 1 and 2 are not \
+             answered. Outcome \"done\" needs each one answered as passed"
+        )),
+        "{e}"
+    );
+    assert!(e.ends_with("(invalid_arguments)"), "{e}");
+    let e = error_of(
+        &f.tool(
+            Some(&fe),
+            "task_done",
+            json!({ "id": t1, "summary": "The form",
+                    "acceptance": [{ "item": 1, "status": "pass" }] }),
+        )
+        .await,
+    );
+    assert!(
+        e.starts_with("Criterion 1: \"pass\" is not a status (passed, failed, blocked, notRun)."),
+        "{e}"
+    );
+    let answers = json!([
+        { "item": 2, "status": "failed", "note": "1 test fails: login.spec.ts" },
+        { "item": 1, "status": "passed", "note": "Tried a wrong password" }
+    ]);
+    let e = error_of(
+        &f.tool(
+            Some(&fe),
+            "task_done",
+            json!({ "id": t1, "summary": "The form", "acceptance": answers }),
+        )
+        .await,
+    );
+    assert!(e.contains(" passed: criterion 2 failed. "), "{e}");
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let status = |id: u64| {
+        f.st.teams
+            .boards
+            .read(&project, |b| b.get(id).map(|t| t.status.as_str()))
+            .unwrap()
+    };
+    assert_eq!(status(t1), "claimed", "nothing changed");
+
+    // ── done with concerns is honest: the answers go to review with it ──
+    let done = json_of(
+        &f.tool(
+            Some(&fe),
+            "task_done",
+            json!({ "id": t1, "summary": "The form", "acceptance": answers,
+                    "outcome": "doneWithConcerns", "concerns": ["One test fails"] }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["status"], "review", "{done}");
+    assert_eq!(
+        done["task"]["result"]["acceptance"],
+        json!([
+            { "item": 1, "status": "passed", "note": "Tried a wrong password" },
+            { "item": 2, "status": "failed", "note": "1 test fails: login.spec.ts" }
+        ])
+    );
+    // The lead and the reviewer read them as the worker's claim.
+    wait_for("the lead hears the answers", || {
+        f.messages(&lead).iter().any(|m| {
+            m.starts_with(&format!(
+                "[Mother Claude · board] Task {t1} (frontend) is finished (1 of 2 acceptance \
+                 criteria passed by its account): «The form». With concerns: «One test fails». \
+                 It is reviewed first (stage reviewer, by the reviewer role)"
+            ))
+        })
+    })
+    .await;
+    tick_until(&f.st, "the reviewer starts", || {
+        f.role_session(&team_id, "reviewer").is_some()
+    })
+    .await;
+    let reviewer = f.role_session(&team_id, "reviewer").unwrap();
+    wait_for("the reviewer reads the answers", || {
+        f.messages(&reviewer).iter().any(|m| {
+            m.starts_with("[Mother Claude · review]")
+                && m.contains(
+                    "It answered 1 of its 2 acceptance criteria as passed (task_get shows each \
+                     answer): its claim. By its account criterion 2 failed «1 test fails: \
+                     login.spec.ts».",
+                )
+        })
+    })
+    .await;
+
+    // ── a conversation from before the answers is never held to them ──
+    let t2 = task_with_criteria("backend", "Login API").await;
+    launcher::tick(&f.st).await;
+    let be = f
+        .role_session(&team_id, "backend")
+        .expect("backend started");
+    wait_for("the backend's packet", || {
+        f.messages(&be).iter().any(|m| m.contains("Login API"))
+    })
+    .await;
+    f.st.teams.update(&team_id, |t| {
+        t.roles.get_mut("backend").unwrap().charter_rev = Some(ACCEPTANCE_REV - 1);
+    });
+    let done = json_of(
+        &f.tool(
+            Some(&be),
+            "task_done",
+            json!({ "id": t2, "summary": "The API" }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["status"], "review", "{done}");
+    assert!(done["task"]["result"].get("acceptance").is_none(), "{done}");
 }
 
 /// Wait until session `id` sits quiet between turns (`teams::quiet`).

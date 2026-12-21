@@ -191,11 +191,13 @@ pub fn definitions() -> Vec<ToolDef> {
             title: Some("Finish a task".into()),
             description: "Finish the task you hold. Say what you did in summary (the lead \
                 reads it before your diff), the branch it is on (a worktree role's \
-                worktree-<role>) and the files you changed; evidence: the commands you ran to \
-                check it, each with its exit code and the end of its output; gatePassed when \
-                you ran the integration gate. outcome \"doneWithConcerns\" with your concerns \
-                when something is not right or you are not sure of it (the task then goes to \
-                review), \"failed\" when you could not do it — say why. A worker's finished \
+                worktree-<role>) and the files you changed; acceptance: your answer to each of \
+                the task's acceptance criteria, by its number; evidence: the commands you ran \
+                to check it, each with its exit code and the end of its output; gatePassed when \
+                you ran the integration gate. outcome \"done\" only when every criterion \
+                passed; \"doneWithConcerns\" with your concerns when one did not, or something \
+                is not right or you are not sure of it (the task then goes to review); \
+                \"failed\" when you could not do it — say why. A worker's finished \
                 task goes to the lead's review when the team reviews; when Mother Claude runs \
                 the team's gate, it runs it in your worktree first, and a failure comes back \
                 to you with its output. Then wait for Mother Claude's next message."
@@ -221,6 +223,21 @@ pub fn definitions() -> Vec<ToolDef> {
                             "additionalProperties": false
                         },
                         "description": "The commands you ran to check the work."
+                    },
+                    "acceptance": {
+                        "type": "array",
+                        "maxItems": MAX_CRITERIA,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "item": { "type": "integer", "minimum": 1, "description": "The criterion's number in the task's list, 1 first." },
+                                "status": { "type": "string", "enum": ["passed", "failed", "blocked", "notRun"] },
+                                "note": { "type": "string", "description": "What showed it: the command and what it printed, or where you looked." }
+                            },
+                            "required": ["item", "status"],
+                            "additionalProperties": false
+                        },
+                        "description": "Your answer to each of the task's acceptance criteria. outcome \"done\" needs every one passed."
                     },
                     "branch": { "type": "string" },
                     "changedFiles": { "type": "array", "items": { "type": "string" } },

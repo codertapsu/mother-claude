@@ -601,6 +601,8 @@ export function capabilityText(cap: string): string {
       return tr('report what a team’s task needs, with concerns and evidence');
     case 'teamReview':
       return tr('review a team’s work');
+    case 'teamBoard3':
+      return tr('answer each acceptance criterion of a team’s task');
     case 'introductions':
       return tr('be introduced to your other computers');
     case 'revokeEverywhere':

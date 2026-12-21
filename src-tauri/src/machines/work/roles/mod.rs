@@ -108,6 +108,12 @@ pub const BOARD2: &str = "teamBoard2";
 /// told of them in its charter and is handed review tasks; on a computer
 /// without it a review task for the role waits for that computer's update.
 pub const REVIEW: &str = "teamReview";
+/// The capability a computer lists when the team tools it serves its roles
+/// take a finished task's answers to its acceptance criteria (`task_done`
+/// `acceptance`). A role there is told of them in its charter, and its
+/// `done` then needs every criterion passed; on a computer without it the
+/// role finishes as before (its tools there would not take them).
+pub const BOARD3: &str = "teamBoard3";
 /// The folder under `machines/work/` holding the roles' folders.
 pub const DIR: &str = "roles";
 /// A role's record in its folder (on the computer that runs it).

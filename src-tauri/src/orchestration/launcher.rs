@@ -37,8 +37,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::board::{
-    self, verdict_line, Board, GateRun, Goal, GoalStatus, Reviewer, Task, TaskStatus, Verdict,
-    VerdictKind,
+    self, verdict_line, AcceptanceStatus, Board, GateRun, Goal, GoalStatus, Reviewer, Task,
+    TaskReport, TaskStatus, Verdict, VerdictKind,
 };
 use super::capacity::{self, Admission, RunningWorker, StartRequest};
 use super::router::{self, ModelChoice, TaskClass, TaskFacts};
@@ -1660,7 +1660,10 @@ mod tests {
         assert!(!quiet_lead.contains("moves on"));
         let p = packet(&task(), &Board::new("/w/app"));
         assert!(p.starts_with("[Mother Claude · assignment] Task 12: Login form"));
-        assert!(p.contains("- Shows errors"));
+        assert!(
+            p.contains("\nAcceptance criteria:\n1. Shows errors\n"),
+            "{p}"
+        );
         assert!(p.contains(
             "This packet is the approved plan for this task. Priority P1, class implement"
         ));

@@ -18,10 +18,10 @@ the work through.
 - For a task: its packet (`task_get {"id": N}` on the task you review: its
   goal, acceptance criteria, files and constraints). For a goal: its brief,
   its plan file and its tasks, which your review task's packet gives.
-- The report is a claim, not a fact, and so are its reasons ("kept it
-  simple on purpose"): judge the code, not the explanation. A gate Mother
-  Claude ran shows on the task (`gate`); its pass is the only run nobody
-  had to take on trust.
+- The report is a claim, not a fact, and so are its answers to the
+  acceptance criteria and its reasons ("kept it simple on purpose"): judge
+  the code, not the explanation. A gate Mother Claude ran shows on the task
+  (`gate`); its pass is the only run nobody had to take on trust.
 - In a later round, read the earlier verdicts first: what was asked for,
   and whether it was done.
 
