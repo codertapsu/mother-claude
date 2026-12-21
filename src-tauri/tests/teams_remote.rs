@@ -3896,9 +3896,17 @@ async fn a_role_removed_while_its_computer_is_away_is_taken_away_once_it_is_back
     // B still knows the role: its folder is in a team that is gone.
     assert_eq!(on_b(), 1);
     assert_eq!(roles::host::in_place_in(&w.b.st, &s(&there.api)).len(), 1);
-    assert!(w.a.st.devices.audit.recent(200).iter().any(|e| {
-        e.action == "team.remote.remove" && e.detail.as_ref().is_some_and(|d| d["there"] == false)
-    }));
+    // Its audit line comes once the removal here is done, after it was kept.
+    let audited = || {
+        w.a.st.devices.audit.recent(200).iter().any(|e| {
+            e.action == "team.remote.remove"
+                && e.detail.as_ref().is_some_and(|d| d["there"] == false)
+        })
+    };
+    while !audited() {
+        assert!(Instant::now() < deadline, "the removal was not audited");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     // Asked again a minute later, while B is still away: kept on.
     let minute = roles::removals::RETRY_MS;
     let first = removal[0].at + minute;
