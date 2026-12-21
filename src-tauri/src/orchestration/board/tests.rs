@@ -11,6 +11,7 @@ mod order;
 mod question;
 mod review;
 mod store;
+mod suggestion;
 mod task;
 mod text;
 mod wait;

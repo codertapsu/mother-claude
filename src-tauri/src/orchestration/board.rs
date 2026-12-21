@@ -55,6 +55,7 @@ mod order;
 mod question;
 mod review;
 mod store;
+mod suggestion;
 mod task;
 mod text;
 mod wait;
@@ -69,6 +70,7 @@ use order::*;
 pub use question::*;
 pub use review::*;
 pub use store::*;
+pub use suggestion::*;
 pub use task::*;
 pub use text::*;
 pub use wait::*;
@@ -150,6 +152,16 @@ pub const MAX_OPEN_QUESTIONS: usize = 12;
 pub const MAX_QUESTIONS: usize = 40;
 /// The questions the lead asks in one call, at most.
 pub const ASK_AT_ONCE: usize = 3;
+/// The suggestions the lead gives as it closes a goal, at most: as many
+/// wait for the user on a goal at once.
+pub const MAX_SUGGESTIONS: usize = 5;
+/// The suggestions a goal keeps, decided or not.
+pub const MAX_SUGGESTIONS_KEPT: usize = 20;
+/// The longest suggestion: a line for a role's charter, or the change in a
+/// line.
+const SUGGESTION_MAX: usize = 600;
+/// The longest reason a suggestion gives: what the goal showed.
+const SUGGESTION_WHY_MAX: usize = 600;
 
 fn is_zero(n: &u64) -> bool {
     *n == 0

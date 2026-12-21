@@ -24,11 +24,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::board::{
-    goals_named, it_them, questions_named, tasks_named, AcceptanceResult, AcceptanceStatus, Actor,
-    BoardError, Evidence, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus, Outcome, QuestionDraft,
-    RemoteWork, Ruling, Task, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind,
-    MAX_CANNOT_VERIFY, MAX_CONCERNS, MAX_CRITERIA, MAX_DELIVERABLES, MAX_EVIDENCE, MAX_FINDINGS,
-    NEEDS,
+    goals_named, it_them, questions_named, suggestions_of, tasks_named, AcceptanceResult,
+    AcceptanceStatus, Actor, BoardError, Evidence, GoalChangeKind, GoalDraft, GoalPatch,
+    GoalStatus, Outcome, QuestionDraft, RemoteWork, Ruling, SuggestionDraft, Task, TaskDraft,
+    TaskPatch, TaskReport, TaskStatus, Wait, WaitKind, MAX_CANNOT_VERIFY, MAX_CONCERNS,
+    MAX_CRITERIA, MAX_DELIVERABLES, MAX_EVIDENCE, MAX_FINDINGS, NEEDS,
 };
 use super::teams::{Binding, Team};
 use super::templates::{RoleDef, TASK_CLASSES};
@@ -1061,6 +1061,7 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         ask: Option<Vec<QuestionDraft>>,
         withdraw: Option<Vec<u64>>,
         after: Option<Vec<u64>>,
+        suggestions: Option<Vec<SuggestionDraft>>,
     }
     let id = match args.get("id") {
         None | Some(Value::Null) => None,
@@ -1091,7 +1092,8 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             || a.report.is_some()
             || a.ruling.is_some()
             || a.pull_request.is_some()
-            || a.after.is_some();
+            || a.after.is_some()
+            || a.suggestions.is_some();
         if other {
             return Err(ToolError::invalid(
                 "Ask or withdraw questions in a call of their own (team_goal {\"id\": …, \
@@ -1167,6 +1169,11 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
                 "A pull request is named when the goal is closed (status done).",
             ));
         }
+        if a.suggestions.is_some() {
+            return Err(ToolError::invalid(
+                "Suggestions go with a goal's close (status done, with its report).",
+            ));
+        }
         let draft = GoalDraft {
             title: a.title.unwrap_or_default(),
             brief: a.brief.unwrap_or_default(),
@@ -1216,7 +1223,24 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         // The lead's own plan: it names no revision.
         plan_rev: None,
         after: a.after,
+        suggestions: a.suggestions,
     };
+    // What the lead would change in its team: only a change the team would
+    // take waits for the user, so each is checked against its template
+    // first (the board checks the rest as it takes the close).
+    let suggested = patch.suggestions.as_deref().unwrap_or_default();
+    if !suggested.is_empty() {
+        if patch.status != Some(GoalStatus::Done) {
+            return Err(ToolError::invalid(
+                "Suggestions go with the goal's close (status done, with its report).",
+            ));
+        }
+        let parsed = suggestions_of(suggested).map_err(board_error)?;
+        for (k, s) in parsed.iter().enumerate() {
+            super::suggestions::check(&m.team, s)
+                .map_err(|e| ToolError::invalid(format!("Suggestion {}: {e}", k + 1)))?;
+        }
+    }
     if patch == GoalPatch::default() {
         // Only an id: the goal, its tasks and its rulings.
         let (goal, tasks, rulings) = state.teams.boards.read(&project, |b| {
@@ -1261,6 +1285,7 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         && change.before == GoalStatus::Planning
         && goal.status == GoalStatus::Active;
     let closed = change.is(GoalChangeKind::Status) && goal.status == GoalStatus::Done;
+    let suggested = change.is(GoalChangeKind::Suggested);
     heard(id);
     audit_goal(
         state,
@@ -1295,6 +1320,13 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         }
     }
     let mut said = Vec::new();
+    if suggested {
+        said.push(
+            "Your suggestions wait for your user on the goal: they change the team only if your \
+             user applies them, and you hear of nothing until then."
+                .to_string(),
+        );
+    }
     if asked_active && goal.status == GoalStatus::Planning {
         said.push(match goal.asked_at {
             Some(_) => format!(

@@ -1727,6 +1727,7 @@ mod tests {
             review: None,
             finish: None,
             questions: Vec::new(),
+            suggestions: Vec::new(),
             after: Vec::new(),
             plan_rev: None,
             extra: BTreeMap::new(),

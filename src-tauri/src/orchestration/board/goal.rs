@@ -112,6 +112,10 @@ pub struct Goal {
     /// ([`Question`]): what was agreed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<Question>,
+    /// What the lead would change in the team after it, given with its
+    /// close ([`Suggestion`]): the user applies each, or not.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<Suggestion>,
     pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -506,6 +510,9 @@ pub enum GoalChangeKind {
     /// The checks on its whole change were cancelled or could not run:
     /// its final review goes on without them.
     ChecksSkipped,
+    /// The lead closed it with suggestions for its team
+    /// ([`Goal::suggestions`]).
+    Suggested,
 }
 
 /// What a goal's changes take on the board's team (`delegation::goal_rule`):
@@ -588,6 +595,9 @@ pub struct GoalPatch {
     pub plan_rev: Option<String>,
     /// The goals it comes after, all of them ([`Goal::after`]): empty, none.
     pub after: Option<Vec<u64>>,
+    /// With its close (status done), the lead's: what it would change in
+    /// the team ([`Suggestion`]). Only the lead gives them.
+    pub suggestions: Option<Vec<SuggestionDraft>>,
 }
 
 /// The revision of a goal's plan, which an approval names (`planRev`): a
@@ -1624,6 +1634,27 @@ impl Board {
                 )));
             }
         }
+        // What the lead would change in its team: given with the goal's
+        // close, and only by the lead.
+        let suggested = match patch.suggestions.as_deref() {
+            None | Some([]) => Vec::new(),
+            Some(drafts) => {
+                if !lead {
+                    return Err(BoardError::Denied(
+                        "Only the lead suggests changes to its team, as it closes a goal.".into(),
+                    ));
+                }
+                if to != Some(GoalStatus::Done) {
+                    return Err(BoardError::Invalid(
+                        "Suggestions go with the goal's close (status done, with its report)."
+                            .into(),
+                    ));
+                }
+                let new = suggestions_of(drafts)?;
+                self.room_for_suggestions(goal, new.len())?;
+                new
+            }
+        };
         // An approval that names the plan its giver read: refused once that
         // plan has changed (its brief, its plan's place or a task's packet).
         if let (Some(seen), Some(GoalStatus::Active), GoalStatus::Planning) =
@@ -1791,6 +1822,20 @@ impl Board {
                 // Open again: it has not ended.
                 goal.finish = None;
             }
+        }
+        if !suggested.is_empty() {
+            let mut next = goal.suggestions.iter().map(|s| s.id).max().unwrap_or(0);
+            let mut ids = Vec::new();
+            for mut s in suggested {
+                next += 1;
+                s.id = next;
+                s.suggested_at = now;
+                s.suggested_by = by.clone();
+                ids.push(s.id);
+                goal.suggestions.push(s);
+            }
+            goal.log(now, &by, "suggested", Some(suggestions_named(&ids)));
+            kinds.push(GoalChangeKind::Suggested);
         }
         // What it comes after is done now: its work starts here.
         if kinds.contains(&GoalChangeKind::Ordered)

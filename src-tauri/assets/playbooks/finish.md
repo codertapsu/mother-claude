@@ -60,6 +60,25 @@ The first thing your user reads. Say:
 `"pullRequest": "https://…"` for a pull request. Refused? The answer says
 what is missing: do that, never work around it.
 
+## Suggestions
+
+What this goal taught you about the team, if anything: a change that
+would have made it go better. Give it with the close, in `suggestions`
+(at most five, each with its `why`, what the goal showed):
+
+- `charterAppend`: a line for a role's charter (`role`, `text`), for a
+  mistake it made more than once or a rule it lacked;
+- `reviewRounds`: the rounds of review a task gets before a new session of
+  its role takes it (`value`, 1 to 9);
+- `stage`: a review stage to add after the team's (`value`, as the
+  template writes one);
+- `check`: a check to add (`value`, as the template writes one).
+
+Your user reads each beside how the goal went, and applies it or not:
+nothing changes until they do. A permission mode, a computer, an account,
+a budget, a role's paths or its tools are never suggested. One suggestion
+that names what happened is worth more than five vague ones; none is fine.
+
 ## Never
 
 - Force-push, rebase or reset a branch others use, or delete a branch or a

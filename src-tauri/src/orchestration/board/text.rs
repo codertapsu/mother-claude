@@ -58,6 +58,30 @@ pub fn short_commit(commit: &str) -> &str {
     &commit[..12.min(commit.len())]
 }
 
+/// `text` with every `[Mother Claude` opened up (`[ Mother Claude`): only
+/// Mother Claude's own first line of a message carries its mark, so what a
+/// role writes cannot pass for a notice, an assignment or the user's word.
+pub fn unmarked(text: &str) -> String {
+    const MARK: &str = "[mother claude";
+    let lower = text.to_ascii_lowercase();
+    if !lower.contains(MARK) {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut i = 0;
+    while i < text.len() {
+        if lower[i..].starts_with(MARK) {
+            out.push_str("[ ");
+            i += 1;
+        } else {
+            let ch = text[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8().max(1);
+        }
+    }
+    out
+}
+
 /// Text as the board keeps it: control characters out (line breaks and
 /// tabs stay), trimmed, at most `max` characters.
 pub fn clean(s: &str, max: usize) -> String {

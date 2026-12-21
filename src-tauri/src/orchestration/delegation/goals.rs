@@ -629,6 +629,26 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
             );
         }
     }
+    // The lead closed it with suggestions for the team: the desktop hears,
+    // and the user reads them on the goal.
+    if change.is(GoalChangeKind::Suggested) {
+        let g = &change.goal;
+        let n = g.open_suggestions().count();
+        crate::server::ws::publish_notice(
+            state,
+            crate::claude::model::NoticeLevel::Info,
+            format!(
+                "The lead of {} closed goal {} ({}) with {n} {} for the team: read {} on the \
+                 goal, and apply what you agree with.",
+                team.label,
+                g.id,
+                g.title,
+                if n == 1 { "suggestion" } else { "suggestions" },
+                super::super::board::it_them(n)
+            ),
+            None,
+        );
+    }
     // Its final review waits for the user: the phone and the desktop hear.
     let for_user = (change.is(GoalChangeKind::FinalReview)
         || change.is(GoalChangeKind::ChecksPassed)

@@ -223,6 +223,13 @@ the board's goals at that read, never a field of the scheduler contract;
 verdicts, histories and gate runs: a role is flagged only on a record
 clearly worse than the rest of its team's (five reviewed tasks or more,
 its lowest likely send-back rate above their highest).
+**The lead's suggestions** at a goal's close (`team_goal` `suggestions`,
+`Goal.suggestions`: a line for a role's charter, the review rounds, a
+stage, a check; five at most) are checked against the team's template as
+given (`orchestration::suggestions`, a check's command as the gate's) and
+wait on the goal: they change the team only once the user applies one, and
+their kinds cannot name a permission mode, a computer, an account, a
+budget, or a role's paths or tools.
 **A template from a file** (`core/template-file.ts`) is shown whole before
 it is saved, the computers and accounts it names left out; it starts
 nothing.

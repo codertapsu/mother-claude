@@ -154,29 +154,7 @@ pub fn render(team: &Team, m: &Message) -> String {
     format!("[Mother Claude · message] {who}{all}{about}:\n\n{}", m.text)
 }
 
-/// `text` with every `[Mother Claude` opened up (`[ Mother Claude`): only
-/// Mother Claude's own first line of a message carries its mark, so what a
-/// role writes cannot pass for a notice, an assignment or the user's word.
-pub(super) fn unmarked(text: &str) -> String {
-    const MARK: &str = "[mother claude";
-    let lower = text.to_ascii_lowercase();
-    if !lower.contains(MARK) {
-        return text.to_string();
-    }
-    let mut out = String::with_capacity(text.len() + 8);
-    let mut i = 0;
-    while i < text.len() {
-        if lower[i..].starts_with(MARK) {
-            out.push_str("[ ");
-            i += 1;
-        } else {
-            let ch = text[i..].chars().next().unwrap_or(' ');
-            out.push(ch);
-            i += ch.len_utf8().max(1);
-        }
-    }
-    out
-}
+pub(super) use super::super::board::unmarked;
 
 /// The text of a message as the thread keeps it: control characters out,
 /// trimmed, Mother Claude's own mark opened up; refused when nothing is

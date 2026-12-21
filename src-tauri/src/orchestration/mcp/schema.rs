@@ -407,7 +407,8 @@ pub fn definitions() -> Vec<ToolDef> {
                 (report: what came of it, required) — when some are done, in a team that \
                 reviews goals once its final review approved it, and after its finish step: a \
                 merge into the target, which Mother Claude checks, or a pull request you name \
-                (pullRequest) — cancelled when it is dropped (its open tasks are cancelled with it), planning \
+                (pullRequest), and with suggestions, what you would change in the team after \
+                it, which your user applies or not — cancelled when it is dropped (its open tasks are cancelled with it), planning \
                 to rework its plan; ruling records what you decided about it (decided, why, \
                 costIfWrong). after: the goals it comes after, when it builds on their work: its \
                 plan may be approved meanwhile, and its tasks start once they are done. With id \
@@ -445,7 +446,24 @@ pub fn definitions() -> Vec<ToolDef> {
                         }
                     },
                     "withdraw": { "type": "array", "items": { "type": "integer" }, "description": "With id: the numbers of your questions on it that need no answer now." },
-                    "after": { "type": "array", "items": { "type": "integer" }, "maxItems": 8, "description": "The goals it comes after, all of them (at most 8; [] takes the order away): its tasks start once each is done." }
+                    "after": { "type": "array", "items": { "type": "integer" }, "maxItems": 8, "description": "The goals it comes after, all of them (at most 8; [] takes the order away): its tasks start once each is done." },
+                    "suggestions": {
+                        "type": "array",
+                        "maxItems": 5,
+                        "description": "With status done: what this goal taught you the team should change, at most 5, each with why (what the goal showed). charterAppend: a line for a role's charter (role, text); reviewRounds: the rounds of review a task gets from its role's conversation (value, 1 to 9); stage: a review stage to add after the team's (value: {id, by, focus, classes, paths}); check: a check to add (value: {id, title, cmd, folder, classes, paths, minutes, whole}). Your user reads each on the goal and applies it or not: nothing changes until they do. A permission mode, a computer, an account, a budget, a role's paths or its tools are never suggested.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": { "type": "string", "enum": ["charterAppend", "reviewRounds", "stage", "check"] },
+                                "role": { "type": "string", "description": "charterAppend: the role whose charter it adds to." },
+                                "text": { "type": "string", "description": "charterAppend: the line it adds (at most 600 characters); else the change in a line." },
+                                "value": { "type": ["integer", "object"], "description": "reviewRounds: the rounds; stage, check: the one it adds, as a template writes it." },
+                                "why": { "type": "string", "description": "What the goal showed: your user reads it before deciding (at most 600 characters)." }
+                            },
+                            "required": ["kind", "why"],
+                            "additionalProperties": false
+                        }
+                    }
                 },
                 "additionalProperties": false
             }),
