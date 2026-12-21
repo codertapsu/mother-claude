@@ -46,6 +46,14 @@ use super::router::ModelChoice;
 use super::templates::FinishStep;
 use crate::machines::code::is_oid;
 
+mod change;
+mod store;
+mod text;
+
+pub use change::*;
+pub use store::*;
+pub use text::*;
+
 /// Tasks kept per board; the oldest ended ones go first beyond it.
 pub const MAX_TASKS: usize = 2000;
 /// Progress notes kept per task (the newest).
@@ -289,18 +297,6 @@ impl Evidence {
             extra: BTreeMap::new(),
         })
     }
-}
-
-/// The last `max` characters of `s`, cleaned as the board keeps text
-/// ([`clean`] keeps the first ones).
-fn tail_of(s: &str, max: usize) -> String {
-    let kept: String = s
-        .chars()
-        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
-        .collect();
-    let kept = kept.trim();
-    let n = kept.chars().count();
-    kept.chars().skip(n.saturating_sub(max)).collect()
 }
 
 /// What a role on another computer brought back when it finished the task
@@ -570,11 +566,6 @@ impl GateRun {
             GateState::Error => format!("could not run{note}"),
         }
     }
-}
-
-/// `note` after a space ("within 30 min", "by desktop"), or nothing.
-fn spaced(note: &Option<String>) -> String {
-    note.as_deref().map(|n| format!(" {n}")).unwrap_or_default()
 }
 
 /// What a reviewer, the lead or the user is told while task `task`'s gate
@@ -1188,24 +1179,6 @@ pub fn need_words(need: Option<&str>) -> &'static str {
     }
 }
 
-/// Tasks as the board's texts name them: "task 3", "tasks 3, 4".
-pub fn tasks_named(ids: &[u64]) -> String {
-    let list: Vec<String> = ids.iter().map(u64::to_string).collect();
-    match list.as_slice() {
-        [one] => format!("task {one}"),
-        _ => format!("tasks {}", list.join(", ")),
-    }
-}
-
-/// "it" for one, "them" for more.
-pub fn it_them(n: usize) -> &'static str {
-    if n == 1 {
-        "it"
-    } else {
-        "them"
-    }
-}
-
 /// Why task `id` cannot be unblocked by hand while it waits (`w`), and what
 /// lets it start.
 fn still_waits(id: u64, w: &Wait) -> String {
@@ -1340,15 +1313,6 @@ fn set_wait(task: &mut Task, want: Option<Wait>, now: i64) -> bool {
 /// How the board's history names Mother Claude.
 const SYSTEM: &str = "Mother Claude";
 
-/// How many times, in words: "once", "twice", "3 times".
-pub fn times(n: u8) -> String {
-    match n {
-        1 => "once".into(),
-        2 => "twice".into(),
-        n => format!("{n} times"),
-    }
-}
-
 /// How a history line names a review stage and who reviews there.
 pub fn stage_line(s: &ReviewState) -> String {
     match (s.needs_ruling, s.round) {
@@ -1477,11 +1441,6 @@ fn looks_at(stage: Option<&super::templates::Stage>) -> String {
             false => format!(" It looks at: {f}."),
         })
         .unwrap_or_default()
-}
-
-/// A commit as a line names it: its first 12 characters.
-pub fn short_commit(commit: &str) -> &str {
-    &commit[..12.min(commit.len())]
 }
 
 /// What a goal's final review takes next ([`Board::open_final_review`]).
@@ -2285,92 +2244,6 @@ impl BoardError {
     }
 }
 
-/// What happened to a task (one operation can do several things).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum ChangeKind {
-    Created,
-    Claimed,
-    Started,
-    Note,
-    Blocked,
-    Unblocked,
-    /// A task it depends on ended without being done: it cannot start
-    /// (Mother Claude's; the lead hears of it, once).
-    Stuck,
-    /// A worker's proposal, accepted by the lead or the user.
-    Accepted,
-    /// A worker's proposal, declined (ended) before it was accepted.
-    Declined,
-    /// Its holder (or the lead) said what it needs to go on
-    /// ([`WaitKind::Need`]).
-    Needs,
-    /// Its question went to the user: the lead passed it on, or it is for
-    /// access.
-    AskedUser,
-    /// What it needed was answered: its question unblocked by the lead,
-    /// the user or its holder.
-    Answered,
-    /// The lead or the user recorded a ruling on it (its history's last
-    /// `ruling` line).
-    Ruled,
-    /// A reviewer gave a verdict on its work (its last [`Verdict`]): with
-    /// [`ChangeKind::Review`] it went on to the next stage, with
-    /// [`ChangeKind::Done`] it is done, with [`ChangeKind::Reopened`] it
-    /// went back to its role.
-    Reviewed,
-    /// Sent back in its role's last round (or a new session's but the
-    /// last): a new session of the role takes it, on a stronger model.
-    Fresh,
-    /// Sent back after the new sessions' rounds too: it waits for the
-    /// lead's ruling.
-    RulingDue,
-    /// Mother Claude queued its gate's run (at `task_done`, or run again).
-    GateQueued,
-    /// Its gate passed: with [`ChangeKind::Review`] its review goes on,
-    /// with [`ChangeKind::Done`] it is done.
-    GatePassed,
-    /// Its gate failed or ran out of time: with [`ChangeKind::Reopened`]
-    /// it went back to its role with the output, with
-    /// [`ChangeKind::RulingDue`] it waits for the lead's ruling.
-    GateFailed,
-    /// Its gate was cancelled or could not run: its review goes on without
-    /// it ([`ChangeKind::Review`]).
-    GateSkipped,
-    Review,
-    Done,
-    Failed,
-    Cancelled,
-    Reopened,
-    Escalated,
-    Edited,
-    Reprioritised,
-    Reassigned,
-}
-
-/// A task after an operation, and what the operation did.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Change {
-    pub task: Task,
-    pub kinds: Vec<ChangeKind>,
-    pub actor: Actor,
-    /// Its status before.
-    pub before: TaskStatus,
-    /// The session that held it before (a reassignment or cancel tells it).
-    pub held_by: Option<String>,
-}
-
-impl Change {
-    pub fn is(&self, k: ChangeKind) -> bool {
-        self.kinds.contains(&k)
-    }
-
-    /// It ended with this operation.
-    pub fn ended(&self) -> bool {
-        self.task.status.ended() && !self.before.ended()
-    }
-}
-
 /// What happened to a goal (one operation can do several things).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2445,25 +2318,6 @@ impl GoalChange {
     pub fn is(&self, k: GoalChangeKind) -> bool {
         self.kinds.contains(&k)
     }
-}
-
-/// Text as the board keeps it: control characters out (line breaks and
-/// tabs stay), trimmed, at most `max` characters.
-pub fn clean(s: &str, max: usize) -> String {
-    let kept: String = s
-        .chars()
-        .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
-        .collect();
-    kept.trim().chars().take(max).collect()
-}
-
-fn clean_list(items: &[String], max_items: usize, max_len: usize) -> Vec<String> {
-    items
-        .iter()
-        .map(|s| clean(s, max_len))
-        .filter(|s| !s.is_empty())
-        .take(max_items)
-        .collect()
 }
 
 fn valid_class(c: &str) -> bool {
@@ -5999,113 +5853,6 @@ impl Board {
         let excess = self.tasks.len() - MAX_TASKS;
         let drop: Vec<u64> = ended.into_iter().take(excess).map(|(_, id)| id).collect();
         self.tasks.retain(|t| !drop.contains(&t.id));
-    }
-}
-
-/// The first eight characters of a session id.
-pub fn short_id(id: &str) -> String {
-    id.chars().take(8).collect()
-}
-
-// ─────────────────────────────── the store ───────────────────────────────
-
-/// The boards, one per project, cached in memory and written on every
-/// change.
-#[derive(Debug, Default)]
-pub struct BoardStore {
-    dir: Option<PathBuf>,
-    boards: Mutex<HashMap<String, Board>>,
-}
-
-/// The file name of a project's board: a hash of the folder as Claude Code
-/// compares it (a Windows folder in any case, with either separator).
-pub fn board_key(project: &str) -> String {
-    use sha2::Digest;
-    let digest = sha2::Sha256::digest(crate::claude::paths::path_key(project).as_bytes());
-    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
-}
-
-impl BoardStore {
-    pub fn new(data_dir: Option<&Path>) -> Self {
-        Self {
-            dir: data_dir.map(|d| d.join("boards")),
-            boards: Mutex::new(HashMap::new()),
-        }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Board>> {
-        self.boards.lock().unwrap_or_else(|p| p.into_inner())
-    }
-
-    fn path(&self, key: &str) -> Option<PathBuf> {
-        self.dir.as_ref().map(|d| d.join(format!("{key}.json")))
-    }
-
-    fn load<'a>(&self, map: &'a mut HashMap<String, Board>, project: &str) -> &'a mut Board {
-        let key = board_key(project);
-        map.entry(key.clone()).or_insert_with(|| {
-            self.path(&key)
-                .and_then(|p| crate::persist::read_json::<Board>(&p))
-                .filter(|b| crate::claude::paths::same_path(&b.project, project))
-                .unwrap_or_else(|| Board::new(project))
-        })
-    }
-
-    /// Read a project's board.
-    pub fn read<R>(&self, project: &str, f: impl FnOnce(&Board) -> R) -> R {
-        let mut map = self.lock();
-        f(self.load(&mut map, project))
-    }
-
-    /// Change a project's board; written when `f` succeeds. A failed write
-    /// is logged (the change stays in memory and goes out with the next).
-    pub fn mutate<R, E>(
-        &self,
-        project: &str,
-        f: impl FnOnce(&mut Board) -> Result<R, E>,
-    ) -> Result<R, E> {
-        let mut map = self.lock();
-        let board = self.load(&mut map, project);
-        let out = f(board)?;
-        self.save(project, board);
-        Ok(out)
-    }
-
-    /// [`Self::mutate`] for a change that may set or clear other tasks'
-    /// waits (a goal's plan approved, or put back to planning): the board is
-    /// settled in the same write ([`Board::settle`]), and the tasks that
-    /// changed come back with `f`'s answer, for `delegation::on_change`.
-    pub fn mutate_settled<R, E>(
-        &self,
-        project: &str,
-        f: impl FnOnce(&mut Board) -> Result<R, E>,
-    ) -> Result<(R, Vec<Change>), E> {
-        let mut map = self.lock();
-        let board = self.load(&mut map, project);
-        let out = f(board)?;
-        let settled = board.settle(crate::claude::registry::now_ms());
-        self.save(project, board);
-        Ok((out, settled))
-    }
-
-    /// Settle a project's board ([`Board::settle`]: the loop does, every
-    /// pass), written only when a wait changed: the tasks that did.
-    pub fn settle(&self, project: &str) -> Vec<Change> {
-        let mut map = self.lock();
-        let board = self.load(&mut map, project);
-        let settled = board.settle(crate::claude::registry::now_ms());
-        if !settled.is_empty() {
-            self.save(project, board);
-        }
-        settled
-    }
-
-    fn save(&self, project: &str, board: &Board) {
-        if let Some(path) = self.path(&board_key(project)) {
-            if let Err(e) = crate::persist::write_json_private(&path, board) {
-                tracing::warn!(error = %e, "could not save the task board");
-            }
-        }
     }
 }
 

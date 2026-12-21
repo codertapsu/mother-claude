@@ -611,7 +611,7 @@ that turned into several commits, or was done differently, says so here and unde
 
 ### M0 — Refactor: split the large files
 
-- [ ] 1. `refactor(teams): move the board's store, text and changes into board/`
+- [x] 1. `refactor(teams): move the board's store, text and changes into board/`
 - [ ] 2. `refactor(teams): move the task and its waits into board/`
 - [ ] 3. `refactor(teams): move reviews and the gate into board/`
 - [ ] 4. `refactor(teams): move goals and rulings into board/`
