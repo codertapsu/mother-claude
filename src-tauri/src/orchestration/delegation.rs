@@ -119,11 +119,19 @@ pub fn publish_task(state: &AppState, team_id: &str, task: &super::board::Task) 
     })));
 }
 
-/// Publish one goal of a team's board.
+/// Publish one goal of a team's board, as the screens are given it (with
+/// its plan's revision while it is in planning).
 pub fn publish_goal(state: &AppState, team_id: &str, goal: &Goal) {
+    let goal = match state.teams.get(team_id) {
+        Some(team) => state
+            .teams
+            .boards
+            .read(&team.project, |b| b.shown_goal(goal)),
+        None => goal.clone(),
+    };
     state.broadcast(ServerEvent::Teams(Box::new(TeamsFrame {
         team_id: Some(team_id.to_string()),
-        goal: Some(goal.clone()),
+        goal: Some(goal),
         ..Default::default()
     })));
 }

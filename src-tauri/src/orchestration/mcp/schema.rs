@@ -305,7 +305,9 @@ pub fn definitions() -> Vec<ToolDef> {
                 goal is approved and the lead does its finish step; changes: the lead writes \
                 the fix tasks and the review reads the change again once they have ended — \
                 asked a second time, it waits for the lead's ruling. Once changes were asked \
-                for, the lead may rule that none is needed: approve, with a ruling."
+                for, the lead may rule that none is needed: approve, with a ruling. head: the \
+                commit you read, as task_diff gave it (its head); when the work moved on since, \
+                your verdict is refused (work_moved): read it again."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -331,7 +333,8 @@ pub fn definitions() -> Vec<ToolDef> {
                         }
                     },
                     "cannotVerify": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_CANNOT_VERIFY, "description": "What you could not check, and why." },
-                    "ruling": ruling_property()
+                    "ruling": ruling_property(),
+                    "head": { "type": "string", "description": "The commit you read: the head task_diff gave you." }
                 },
                 "required": ["verdict"],
                 "additionalProperties": false

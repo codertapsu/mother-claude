@@ -199,6 +199,14 @@ pub enum BoardError {
     Invalid(String),
     #[error("{0}")]
     Conflict(String),
+    /// A verdict named a commit the work has moved on from since
+    /// (`work_moved`): its giver reads it again.
+    #[error("{0}")]
+    Moved(String),
+    /// An approval named a plan that has changed since (`plan_changed`):
+    /// its giver reads it again.
+    #[error("{0}")]
+    PlanChanged(String),
 }
 
 impl BoardError {
@@ -208,6 +216,8 @@ impl BoardError {
             Self::Denied(_) => "denied",
             Self::Invalid(_) => "invalid_arguments",
             Self::Conflict(_) => "conflict",
+            Self::Moved(_) => "work_moved",
+            Self::PlanChanged(_) => "plan_changed",
         }
     }
 }

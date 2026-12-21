@@ -31,6 +31,9 @@ the work through.
   a later round of a task's review, `"from": "lastReview"` shows only what
   changed since its last verdict. Ask for files by name (`files`) when the
   answer leaves some out.
+- Files changed outside the ones its packet names (your packet says, as
+  Mother Claude read them): ask why. A lock file or a test may belong to
+  the work; a change nothing explains may be `extra`.
 - Stay read-only: change no file, commit nothing, switch no branch.
 - Look outside the change only for a risk you can name (a caller of a
   function whose behaviour changed, a format others read), and say what you
@@ -65,7 +68,8 @@ what should be checked.
 ## Give it
 
 `task_review {"id": N, "verdict": …, "spec": …, "findings": [ … ],
-"cannotVerify": [ … ], "summary": "…"}`, or `"goal": G` instead of `id`:
+"cannotVerify": [ … ], "summary": "…", "head": "…"}`, or `"goal": G`
+instead of `id`:
 
 - `approve` when the spec is `ok` and nothing critical or important is
   left; minor findings go with it.
@@ -74,6 +78,10 @@ what should be checked.
   once it is fixed.
 - The lead, when Mother Claude says a ruling is due: your verdict carries
   it — what you decided, why, and what it costs if it is wrong.
+
+`head` is the commit you read: the `head` `task_diff` gave you. When the
+work moved on since (its role finished it again, the branch went on),
+Mother Claude refuses the verdict (`work_moved`): read it again.
 
 Do it yourself: never ask another session for a second opinion. The other
 stages are the other opinions.

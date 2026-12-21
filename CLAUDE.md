@@ -298,7 +298,12 @@ Mother Claude opens it on the whole change (the goal's base to the
 team's branch) in the template's stages, the user's last with
 `approvals.finish`, a role that did the goal's work never reviewing it
 (`board::may_take`); its changes are fix tasks the lead writes, asked
-again a ruling. Then the **finish step** (`integration.finish`) is the
+again a ruling. **A verdict names the commit it read and an approval
+the plan it saw** (`VerdictDraft.head`, the `head` `task_diff` gives;
+`planRev`, computed at each read while a goal plans, `Board::shown_goal`):
+once the work or the team's branch moved on, or the plan changed, it is
+refused (`409 work_moved`, `409 plan_changed`); one that names neither is
+taken as before. Then the **finish step** (`integration.finish`) is the
 lead's own Bash calls, never ours: a merge Mother Claude checks with
 `code::contains` against the commit the review approved
 (`delegation::goal_rule`, `GoalRule::merged`) before the lead's done is

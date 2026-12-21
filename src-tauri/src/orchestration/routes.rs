@@ -193,6 +193,9 @@ pub(super) fn board_error(e: BoardError) -> ApiError {
         BoardError::Invalid(_) => ApiError::unprocessable("invalid_task", e.to_string()),
         BoardError::Conflict(_) => ApiError::conflict("task_conflict", e.to_string()),
         BoardError::NoGoal(_) => ApiError::not_found("goal_not_found", e.to_string()),
+        BoardError::Moved(_) | BoardError::PlanChanged(_) => {
+            ApiError::conflict(e.code(), e.to_string())
+        }
     }
 }
 
@@ -1996,7 +1999,7 @@ async fn goal_verdict(
     );
     super::delegation::on_goal_change(state, &team.id, change).await;
     super::delegation::on_changes(state, &team.id, settled).await;
-    Ok(out)
+    Ok(shown(state, team, &out))
 }
 
 // ─────────────────────────────── goals ───────────────────────────────
@@ -2010,7 +2013,10 @@ pub async fn list_goals(
 ) -> ApiResult<Json<Value>> {
     let team = team_of(&state, &id)?;
     let goals: Vec<Goal> = state.teams.boards.read(&team.project, |b| {
-        b.goals_in_order().into_iter().cloned().collect()
+        b.goals_in_order()
+            .into_iter()
+            .map(|g| b.shown_goal(g))
+            .collect()
     });
     Ok(Json(json!({ "goals": goals })))
 }
@@ -2025,9 +2031,18 @@ pub async fn get_goal(
     state
         .teams
         .boards
-        .read(&team.project, |b| b.goal(goal).cloned())
+        .read(&team.project, |b| b.goal(goal).map(|g| b.shown_goal(g)))
         .map(Json)
         .ok_or_else(|| board_error(BoardError::NoGoal(goal)))
+}
+
+/// `goal` as the screens are given it ([`super::board::Board::shown_goal`]):
+/// with its plan's revision while it is in planning.
+fn shown(state: &AppState, team: &Team, goal: &Goal) -> Goal {
+    state
+        .teams
+        .boards
+        .read(&team.project, |b| b.shown_goal(goal))
 }
 
 /// `POST /api/teams/{id}/goals {title, brief?, planRef?, status?}` → `201`
@@ -2066,7 +2081,7 @@ pub async fn create_goal(
         &format!("added goal {} to the team on {}", goal.id, team.label),
     );
     super::delegation::on_goal_change(&state, &id, change).await;
-    Ok((StatusCode::CREATED, Json(goal)).into_response())
+    Ok((StatusCode::CREATED, Json(shown(&state, &team, &goal))).into_response())
 }
 
 /// `PATCH /api/teams/{id}/goals/{goal} {title?, brief?, status?, planRef?,
@@ -2131,7 +2146,7 @@ pub async fn patch_goal(
     );
     super::delegation::on_goal_change(&state, &id, change).await;
     super::delegation::on_changes(&state, &id, settled).await;
-    Ok(Json(out))
+    Ok(Json(shown(&state, &team, &out)))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -2201,7 +2216,7 @@ pub async fn send_back_goal(
         ),
     );
     super::delegation::on_goal_change(&state, &id, change).await;
-    Ok(Json(out))
+    Ok(Json(shown(&state, &team, &out)))
 }
 
 // ─────────────────────────────── the thread ───────────────────────────────

@@ -619,6 +619,197 @@ fn a_final_verdict_keeps_the_commit_its_stage_read() {
 }
 
 #[test]
+fn a_final_verdict_on_a_change_the_branch_moved_on_from_is_refused() {
+    let rule = staged(&[("check", "checker")]);
+    let mut b = goal_board();
+    done_by(&mut b, 1, "impl-a", 3);
+    done_by(&mut b, 2, "impl-b", 5);
+    let (read, tip) = ("c".repeat(40), "d".repeat(40));
+    b.open_final_review(1, &rule, Some(read.clone()), 6)
+        .unwrap();
+    let checker = worker("s-checker", "checker");
+    b.claim(3, &checker, &crew(), 7).unwrap();
+    let named = |head: &str| VerdictDraft {
+        head: Some(head.into()),
+        ..verdict("approve")
+    };
+    let before = serde_json::to_value(&b).unwrap();
+    // The team's branch went on since the verdict's giver read it.
+    let e = b
+        .review_goal(1, named(&read), &checker, &rule, Some(tip.clone()), 8)
+        .unwrap_err();
+    assert_eq!(e.code(), "work_moved");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "Goal 1's change moved on since it was read: the verdict names {}, and the team's \
+             branch is at {} now. Read it again (task_diff {{\"goal\": 1}}) and give your \
+             verdict on it as it is, with that head.",
+            &read[..12],
+            &tip[..12]
+        )
+    );
+    let e = b
+        .review_goal(1, named(&read[..7]), &user(), &rule, Some(tip.clone()), 8)
+        .unwrap_err();
+    assert!(
+        e.to_string()
+            .ends_with("now. Look at it again, then give your verdict."),
+        "{e}"
+    );
+    // Where the branch is could not be read: the head its review keeps.
+    let e = b
+        .review_goal(1, named(&tip), &checker, &rule, Some("main".into()), 8)
+        .unwrap_err();
+    assert_eq!(e.code(), "work_moved");
+    assert!(
+        e.to_string().contains(&format!("at {} now", &read[..12])),
+        "{e}"
+    );
+    let e = b
+        .review_goal(1, named("tip"), &checker, &rule, Some(tip.clone()), 8)
+        .unwrap_err();
+    assert_eq!(e.code(), "invalid_arguments");
+    assert_eq!(
+        serde_json::to_value(&b).unwrap(),
+        before,
+        "a refused verdict changes nothing"
+    );
+    // The tip it read is the one it is at: taken, and kept.
+    let c = b
+        .review_goal(1, named(&tip[..9]), &checker, &rule, Some(tip.clone()), 9)
+        .unwrap();
+    let r = c.goal.review.as_ref().unwrap();
+    assert_eq!(r.verdicts[0].head.as_deref(), Some(tip.as_str()));
+    assert_eq!(r.head.as_deref(), Some(tip.as_str()));
+}
+
+#[test]
+fn an_approval_names_the_plan_it_saw_and_one_that_changed_is_refused() {
+    let mut b = Board::new("/p");
+    let rule = GoalRule::default();
+    let planning = GoalDraft {
+        brief: "Sign in and out.".into(),
+        ..set("Login")
+    };
+    b.create_goal(planning, &lead(), &rule, 1).unwrap();
+    for title in ["Form", "Session"] {
+        let d = TaskDraft {
+            goal_id: Some(1),
+            acceptance: vec!["It signs in".into()],
+            ..draft(title, "frontend")
+        };
+        b.create(d, &lead(), &roles(), 2).unwrap();
+    }
+    let seen = b.plan_rev(1).unwrap();
+    assert_eq!(seen.len(), 16);
+    assert!(seen.bytes().all(|c| c.is_ascii_hexdigit()));
+    assert_eq!(
+        b.plan_rev(1),
+        Some(seen.clone()),
+        "the same plan, the same revision"
+    );
+    // Shown to the screens while it plans; never kept.
+    let shown = b.shown_goal(b.goal(1).unwrap());
+    assert_eq!(shown.plan_rev.as_deref(), Some(seen.as_str()));
+    assert_eq!(
+        serde_json::to_value(&shown).unwrap()["planRev"],
+        seen.as_str()
+    );
+    let kept = serde_json::to_value(b.goal(1).unwrap()).unwrap();
+    assert!(kept.get("planRev").is_none(), "{kept}");
+    let back: Goal = serde_json::from_value(serde_json::to_value(&shown).unwrap()).unwrap();
+    assert_eq!(back.plan_rev, None);
+    assert!(!b.shown_goal(&back).extra.contains_key("planRev"));
+    // What its approver read: the brief, the plan's place, each task's
+    // packet, the tasks themselves — not the goal's title.
+    let rev = |b: &Board| b.plan_rev(1).unwrap();
+    let mut c = b.clone();
+    let title = GoalPatch {
+        title: Some("Log in".into()),
+        ..Default::default()
+    };
+    c.update_goal(1, title, &lead(), &rule, 3).unwrap();
+    assert_eq!(rev(&c), seen);
+    let changes: [fn(&mut Board); 5] = [
+        |b| {
+            let p = GoalPatch {
+                brief: Some("Sign in only.".into()),
+                ..Default::default()
+            };
+            b.update_goal(1, p, &lead(), &GoalRule::default(), 3)
+                .unwrap();
+        },
+        |b| {
+            let p = GoalPatch {
+                plan_ref: Some("docs/login.md".into()),
+                ..Default::default()
+            };
+            b.update_goal(1, p, &lead(), &GoalRule::default(), 3)
+                .unwrap();
+        },
+        |b| {
+            let p = TaskPatch {
+                acceptance: Some(vec!["It signs in and out".into()]),
+                ..Default::default()
+            };
+            b.update(2, p, &lead(), &roles(), 3).unwrap();
+        },
+        |b| {
+            b.update(2, status(TaskStatus::Cancelled), &lead(), &roles(), 3)
+                .unwrap();
+        },
+        |b| {
+            let d = TaskDraft {
+                goal_id: Some(1),
+                ..draft("Logout", "backend")
+            };
+            b.create(d, &lead(), &roles(), 3).unwrap();
+        },
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        let mut c = b.clone();
+        change(&mut c);
+        assert_ne!(rev(&c), seen, "change {i}");
+    }
+    // An approval that names another plan is refused, and changes nothing.
+    let approve = |plan: Option<&str>| GoalPatch {
+        status: Some(GoalStatus::Active),
+        plan_rev: plan.map(str::to_string),
+        ..Default::default()
+    };
+    let mut changed = b.clone();
+    changes[0](&mut changed);
+    let before = serde_json::to_value(&changed).unwrap();
+    let e = changed
+        .update_goal(1, approve(Some(&seen)), &user(), &rule, 4)
+        .unwrap_err();
+    assert_eq!(e.code(), "plan_changed");
+    assert_eq!(
+        e.to_string(),
+        "Goal 1's plan changed since it was read: its brief, its plan or its tasks are not what \
+         they were. Read it again, then approve it as it is."
+    );
+    assert_eq!(serde_json::to_value(&changed).unwrap(), before);
+    // The plan it names, or none (as before), is approved.
+    let now = changed.plan_rev(1).unwrap();
+    for plan in [Some(now.as_str()), None] {
+        let mut ok = changed.clone();
+        let c = ok.update_goal(1, approve(plan), &user(), &rule, 5).unwrap();
+        assert_eq!(c.goal.status, GoalStatus::Active, "{plan:?}");
+        assert_eq!(ok.shown_goal(&c.goal).plan_rev, None, "only while it plans");
+    }
+    // A revision on anything but an approval from planning is not looked at.
+    let mut ok = changed.clone();
+    let rename = GoalPatch {
+        title: Some("Log in".into()),
+        plan_rev: Some(seen.clone()),
+        ..Default::default()
+    };
+    ok.update_goal(1, rename, &user(), &rule, 5).unwrap();
+}
+
+#[test]
 fn a_final_review_asks_for_fixes_once_then_the_lead_rules() {
     let rule = staged(&[("check", "checker")]);
     let mut b = goal_board();

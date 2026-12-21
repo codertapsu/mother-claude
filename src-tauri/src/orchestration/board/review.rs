@@ -179,6 +179,38 @@ pub struct VerdictDraft {
     pub cannot_verify: Vec<String>,
     /// What the lead or the user decided with it ([`Decision`]).
     pub ruling: Option<Ruling>,
+    /// The commit its giver read (the `head` `task_diff` gave): refused
+    /// once the work has moved on from it (`work_moved`). None: a verdict
+    /// on the work as it is, as before.
+    pub head: Option<String>,
+}
+
+/// The commit a verdict names, checked: hex digits, at least seven of
+/// them, in lower case.
+pub(super) fn named_head(raw: &str) -> Result<String, BoardError> {
+    let head = raw.trim().to_ascii_lowercase();
+    if (7..=64).contains(&head.len()) && head.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(head);
+    }
+    Err(BoardError::Invalid(format!(
+        "{:?} is not a commit: head is the one task_diff gave you (its head), whole or its \
+         first 7 characters at least.",
+        raw.chars().take(80).collect::<String>()
+    )))
+}
+
+/// Where the work is now, when a verdict names a commit it has moved on
+/// from: `now`, the head the board keeps (`None`: not recorded, which
+/// takes any).
+pub(super) fn moved_from<'a>(
+    named: Option<&str>,
+    now: Option<&'a str>,
+) -> Result<Option<(String, &'a str)>, BoardError> {
+    let Some(named) = named else {
+        return Ok(None);
+    };
+    let named = named_head(named)?;
+    Ok(now.filter(|h| !h.starts_with(&named)).map(|h| (named, h)))
 }
 
 /// A finding as a reviewer gives it.
@@ -897,6 +929,24 @@ impl Board {
                     )));
                 }
             }
+        }
+        // A verdict on the commit its giver read: refused once the work has
+        // moved on from it (its role finished it again meanwhile).
+        let now_at = work.work.as_ref().and_then(|w| w.head.as_deref());
+        if let Some((read, now_at)) = moved_from(draft.head.as_deref(), now_at)? {
+            let again = match user {
+                true => "Look at it again, then give your verdict.".to_string(),
+                false => format!(
+                    "Read it again (task_diff {{\"id\": {wid}}}) and give your verdict on it as it \
+                     is, with that head."
+                ),
+            };
+            return Err(BoardError::Moved(format!(
+                "Task {wid}'s work moved on since it was read: the verdict names {}, and its work \
+                 is at {} now. {again}",
+                short_commit(&read),
+                short_commit(now_at)
+            )));
         }
         let (verdict, spec, findings, cannot_verify) = draft.checked()?;
         let ruling = match &draft.ruling {

@@ -415,6 +415,105 @@ fn a_verdict_is_checked_before_anything_changes() {
 }
 
 #[test]
+fn a_verdict_on_a_commit_the_work_moved_on_from_is_refused() {
+    let rule = staged(&[("final", "lead")]);
+    let mut b = finished(&rule, "impl-a");
+    let (read, now) = ("a1".repeat(20), "b2".repeat(20));
+    let named = |head: &str| VerdictDraft {
+        head: Some(head.into()),
+        ..verdict("approve")
+    };
+    // No head recorded: a verdict on the work as it is, as before.
+    let mut unrecorded = b.clone();
+    assert!(unrecorded
+        .review(1, named(&read), &lead(), &rule, 4)
+        .unwrap()[0]
+        .is(ChangeKind::Done));
+    b.end_work(1, Some(now.clone()), false, false).unwrap();
+    let before = serde_json::to_value(&b).unwrap();
+    for bad in [
+        "",
+        "HEAD",
+        "b2b2b2",
+        "main~1",
+        &"g".repeat(40),
+        &"b".repeat(65),
+    ] {
+        let e = b.review(1, named(bad), &lead(), &rule, 4).unwrap_err();
+        assert_eq!(e.code(), "invalid_arguments", "{bad:?}");
+        assert!(e.to_string().contains("is not a commit"), "{e}");
+    }
+    // Its role finished it again since the verdict's giver read it.
+    let e = b.review(1, named(&read), &lead(), &rule, 4).unwrap_err();
+    assert_eq!(e.code(), "work_moved");
+    assert_eq!(
+        e.to_string(),
+        format!(
+            "Task 1's work moved on since it was read: the verdict names {}, and its work is at \
+             {} now. Read it again (task_diff {{\"id\": 1}}) and give your verdict on it as it \
+             is, with that head.",
+            &read[..12],
+            &now[..12]
+        )
+    );
+    let e = b
+        .review(1, named(&read[..7]), &user(), &rule, 4)
+        .unwrap_err();
+    assert_eq!(e.code(), "work_moved");
+    assert!(
+        e.to_string()
+            .ends_with("now. Look at it again, then give your verdict."),
+        "{e}"
+    );
+    // Moved on is said before what else is wrong with it.
+    let e = b
+        .review(1, changes("minor", "A nit"), &lead(), &rule, 4)
+        .unwrap_err();
+    assert_eq!(e.code(), "invalid_arguments");
+    let e = b
+        .review(
+            1,
+            VerdictDraft {
+                head: Some(read.clone()),
+                ..changes("minor", "A nit")
+            },
+            &lead(),
+            &rule,
+            4,
+        )
+        .unwrap_err();
+    assert_eq!(e.code(), "work_moved");
+    assert_eq!(
+        serde_json::to_value(&b).unwrap(),
+        before,
+        "a refused verdict changes nothing"
+    );
+    // The commit it is at: whole, its first characters, in capitals.
+    for head in [
+        now.clone(),
+        now[..7].to_string(),
+        now.to_uppercase(),
+        format!(" {now} "),
+    ] {
+        let mut ok = b.clone();
+        let out = ok.review(1, named(&head), &lead(), &rule, 5).unwrap();
+        assert!(out[0].is(ChangeKind::Done), "{head}");
+    }
+    // A review task's verdict names the work it reviews.
+    let rule = staged(&[("peer", "checker")]);
+    let mut b = finished(&rule, "impl-a");
+    b.end_work(1, Some(now.clone()), false, false).unwrap();
+    b.open_review(1, &rule, 4);
+    let checker = worker("s-checker", "checker");
+    b.claim(2, &checker, &crew(), 4).unwrap();
+    let e = b.review(2, named(&read), &checker, &rule, 5).unwrap_err();
+    assert_eq!(e.code(), "work_moved");
+    assert!(e.to_string().starts_with("Task 1's work moved on"), "{e}");
+    let out = b.review(2, named(&now), &checker, &rule, 6).unwrap();
+    assert!(out.iter().any(|c| c.task.id == 1 && c.is(ChangeKind::Done)));
+}
+
+#[test]
 fn the_user_reviews_at_their_stage_and_a_team_without_stages_takes_verdicts_too() {
     let rule = staged(&[("peer", "implementer"), ("you", "user")]);
     let mut b = finished(&rule, "impl-a");

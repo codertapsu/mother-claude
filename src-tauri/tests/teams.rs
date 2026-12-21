@@ -2017,6 +2017,218 @@ async fn a_finished_task_says_what_it_changed_as_mother_claude_read_it() {
     .await;
 }
 
+/// A verdict names the commit its giver read: once the work has moved on
+/// from it, the answer is to read it again (`409 work_moved`), for a
+/// reviewer's `task_review` and for the user's verdict alike; a verdict
+/// that names none is taken as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_verdict_names_the_commit_it_read() {
+    let f = boot().await;
+    let base = repository(&f.project);
+    let (team_id, lead) = delivery_team(&f).await;
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+    let (t1, fe) = task_for(&f, &team_id, &lead, "frontend", "Login form").await;
+    let wt = f.project.join(".claude/worktrees/frontend");
+    git(
+        &f.project,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "worktree-frontend",
+            wt.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(wt.join("src/app/login.ts"), "export const login = 2;\n").unwrap();
+    git(&wt, &["commit", "-q", "-am", "the form"]);
+    let head = git(&wt, &["rev-parse", "HEAD"]);
+    let done = json_of(
+        &f.tool(
+            Some(&fe),
+            "task_done",
+            json!({ "id": t1, "summary": "The form" }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["work"]["head"], head.as_str(), "{done}");
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let review = || {
+        f.st.teams.boards.read(&project, |b| {
+            b.tasks
+                .iter()
+                .find(|r| r.review_of == Some(t1) && r.status.held())
+                .map(|r| (r.id, r.claimed_by.clone().unwrap_or_default()))
+        })
+    };
+    tick_until(&f.st, "the reviewer holds the review", || {
+        review().is_some()
+    })
+    .await;
+    let (r, reviewer) = review().unwrap();
+    // The head task_diff gives is the one a verdict names.
+    let d = json_of(
+        &f.tool(Some(&reviewer), "task_diff", json!({ "id": t1 }))
+            .await,
+    );
+    assert_eq!(d["head"], head.as_str(), "{d}");
+    let verdict = |head: &str| {
+        json!({ "id": r, "verdict": "approve", "spec": "ok", "summary": "As asked",
+                "head": head })
+    };
+    // A commit the work moved on from: read it again.
+    let e = error_of(&f.tool(Some(&reviewer), "task_review", verdict(&base)).await);
+    assert_eq!(
+        e,
+        format!(
+            "Task {t1}'s work moved on since it was read: the verdict names {}, and its work is \
+             at {} now. Read it again (task_diff {{\"id\": {t1}}}) and give your verdict on it \
+             as it is, with that head. (work_moved)",
+            &base[..12],
+            &head[..12]
+        )
+    );
+    let e = error_of(
+        &f.tool(Some(&reviewer), "task_review", verdict("HEAD"))
+            .await,
+    );
+    assert!(e.ends_with("(invalid_arguments)"), "{e}");
+    let out = json_of(
+        &f.tool(Some(&reviewer), "task_review", verdict(&head[..8]))
+            .await,
+    );
+    assert_eq!(out["task"]["review"]["stage"], "lead", "{out}");
+
+    // ── the user's verdict at the lead's stage ──
+    let url = format!("/teams/{team_id}/tasks/{t1}/review");
+    let (status, e) = f
+        .call(
+            "POST",
+            &url,
+            &f.desktop(),
+            Some(json!({ "verdict": "approve", "head": base })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "work_moved");
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .ends_with("now. Look at it again, then give your verdict."),
+        "{e}"
+    );
+    let (_, t) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/{t1}"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(t["status"], "review", "a refused verdict changes nothing");
+    // One that names no commit is taken, as before.
+    let (status, out) = f
+        .call(
+            "POST",
+            &url,
+            &f.desktop(),
+            Some(json!({ "verdict": "approve" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(out["status"], "done", "{out}");
+}
+
+/// An approval names the plan its giver saw (`planRev`, on a goal in
+/// planning): once the lead changed it, the answer is to read it again
+/// (`409 plan_changed`); an approval that names none is taken as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_approval_names_the_plan_it_saw() {
+    let f = boot().await;
+    let desk = f.desktop();
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": f.project(),
+                "template": "software-delivery",
+                "brief": "Build the login page."
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's first message", || !f.messages(&lead).is_empty()).await;
+    let packet = |title: &str| {
+        json!({ "title": title, "goal": format!("{title}, done."), "role": "frontend",
+                "goalId": 1 })
+    };
+    json_of(
+        &f.tool(Some(&lead), "task_create", packet("Login form"))
+            .await,
+    );
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+    let goal_url = format!("/teams/{team_id}/goals/1");
+    let (status, list) = f
+        .call("GET", &format!("/teams/{team_id}/goals"), &desk, None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let seen = list["goals"][0]["planRev"]
+        .as_str()
+        .expect("a planning goal's revision")
+        .to_string();
+    let (_, goal) = f.call("GET", &goal_url, &desk, None).await;
+    assert_eq!(goal["planRev"], seen.as_str(), "{goal}");
+    // The lead adds a task while its user reads the plan.
+    json_of(
+        &f.tool(Some(&lead), "task_create", packet("Logout button"))
+            .await,
+    );
+    let approve = |rev: &str| json!({ "status": "active", "planRev": rev });
+    let (status, e) = f
+        .call("PATCH", &goal_url, &desk, Some(approve(&seen)))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "plan_changed");
+    assert_eq!(
+        e["error"]["message"],
+        "Goal 1's plan changed since it was read: its brief, its plan or its tasks are not what \
+         they were. Read it again, then approve it as it is."
+    );
+    let (_, goal) = f.call("GET", &goal_url, &desk, None).await;
+    assert_eq!(goal["status"], "planning", "{goal}");
+    let now = goal["planRev"].as_str().unwrap().to_string();
+    assert_ne!(now, seen);
+    // The plan as it is now: approved, and no revision once it is active.
+    let (status, goal) = f.call("PATCH", &goal_url, &desk, Some(approve(&now))).await;
+    assert_eq!(status, StatusCode::OK, "{goal}");
+    assert_eq!(goal["status"], "active", "{goal}");
+    assert!(goal.get("planRev").is_none(), "{goal}");
+    let (_, list) = f
+        .call("GET", &format!("/teams/{team_id}/goals"), &desk, None)
+        .await;
+    assert!(list["goals"][0].get("planRev").is_none(), "{list}");
+}
+
 /// A team message as the session it goes to reads it.
 fn told(who: &str, text: &str) -> String {
     format!("[Mother Claude · message] {who}:\n\n{text}")

@@ -108,6 +108,11 @@ pub struct Goal {
     pub ended_at: Option<i64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<HistoryEntry>,
+    /// The revision of its plan while it is in planning ([`plan_rev`]), on
+    /// the goals the screens are given ([`Board::shown_goal`]): computed
+    /// at each read, never kept, and what an approval names (`planRev`).
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub plan_rev: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -451,6 +456,38 @@ pub struct GoalPatch {
     /// The pull request its work went to, given when it is closed (done):
     /// an `https` address.
     pub pull_request: Option<String>,
+    /// With an approval (status active, from planning): the revision of
+    /// the plan its giver read ([`plan_rev`]), refused once that plan has
+    /// changed (`plan_changed`). None: the plan as it is, as before.
+    pub plan_rev: Option<String>,
+}
+
+/// The revision of a goal's plan, which an approval names (`planRev`): a
+/// hash of its brief, its plan's place and the packets of its tasks that
+/// were not cancelled — what the one who approves it read. Computed at
+/// each read, never kept.
+pub fn plan_rev<'a>(goal: &Goal, work: impl Iterator<Item = &'a Task>) -> String {
+    let tasks: Vec<Value> = work
+        .filter(|t| t.status != TaskStatus::Cancelled)
+        .map(|t| {
+            serde_json::json!({
+                "id": t.id,
+                "title": t.title,
+                "goal": t.goal,
+                "role": t.role,
+                "kind": t.kind,
+                "class": t.class,
+                "priority": t.priority,
+                "acceptance": t.acceptance,
+                "files": t.files,
+                "constraints": t.constraints,
+                "dependsOn": t.depends_on,
+            })
+        })
+        .collect();
+    let plan = serde_json::json!({ "brief": goal.brief, "planRef": goal.plan_ref, "tasks": tasks });
+    let hash = crate::claude::secrets::sha256_hex(plan.to_string().as_bytes());
+    hash[..16].to_string()
 }
 
 impl Board {
@@ -466,6 +503,21 @@ impl Board {
     /// The goal a final review task reviews.
     pub fn reviewed_goal(&self, id: u64) -> Option<u64> {
         self.get(id).and_then(|t| t.review_of_goal)
+    }
+
+    /// The revision of goal `g`'s plan ([`plan_rev`]).
+    pub fn plan_rev(&self, g: u64) -> Option<String> {
+        self.goal(g).map(|goal| plan_rev(goal, self.work_of(g)))
+    }
+
+    /// `goal` as the screens are given it: with its plan's revision while
+    /// it is in planning ([`Goal::plan_rev`]).
+    pub fn shown_goal(&self, goal: &Goal) -> Goal {
+        let mut out = goal.clone();
+        out.extra.remove("planRev");
+        out.plan_rev =
+            (goal.status == GoalStatus::Planning).then(|| plan_rev(goal, self.work_of(goal.id)));
+        out
     }
 
     /// What goal `g`'s final review takes next (docs/TEAMS.md "Finishing a
@@ -814,6 +866,27 @@ impl Board {
                 }
                 _ => {}
             },
+        }
+        // A verdict on the change its giver read: refused once the team's
+        // branch has moved on from it.
+        let now_at = head
+            .as_deref()
+            .filter(|h| is_oid(h))
+            .or(review.head.as_deref());
+        if let Some((read, now_at)) = moved_from(draft.head.as_deref(), now_at)? {
+            let again = match user {
+                true => "Look at it again, then give your verdict.".to_string(),
+                false => format!(
+                    "Read it again (task_diff {{\"goal\": {g}}}) and give your verdict on it as it \
+                     is, with that head."
+                ),
+            };
+            return Err(BoardError::Moved(format!(
+                "Goal {g}'s change moved on since it was read: the verdict names {}, and the \
+                 team's branch is at {} now. {again}",
+                short_commit(&read),
+                short_commit(now_at)
+            )));
         }
         let (verdict, spec, findings, cannot_verify) = draft.checked()?;
         let ruling = match &draft.ruling {
@@ -1313,6 +1386,18 @@ impl Board {
                 ask = true;
             } else if before.ended() {
                 to = Some(GoalStatus::Planning);
+            }
+        }
+        // An approval that names the plan its giver read: refused once that
+        // plan has changed (its brief, its plan's place or a task's packet).
+        if let (Some(seen), Some(GoalStatus::Active), GoalStatus::Planning) =
+            (patch.plan_rev.as_deref(), to, before)
+        {
+            if seen.trim() != plan_rev(goal, self.work_of(id)) {
+                return Err(BoardError::PlanChanged(format!(
+                    "Goal {id}'s plan changed since it was read: its brief, its plan or its \
+                     tasks are not what they were. Read it again, then approve it as it is."
+                )));
             }
         }
         let open_tasks: Vec<u64> = self

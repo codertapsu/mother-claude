@@ -1114,6 +1114,8 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         report: a.report,
         ruling: a.ruling,
         pull_request: a.pull_request,
+        // The lead's own plan: it names no revision.
+        plan_rev: None,
     };
     if patch == GoalPatch::default() {
         // Only an id: the goal, its tasks and its rulings.
