@@ -1,10 +1,14 @@
 //! A task's deliverables, checked at its `task_done`: in the commit Mother
 //! Claude recorded (a regular file, not empty, changed since its work
 //! started; never a link, a folder or a submodule), or in a folder as the
-//! files are (inside it once links are resolved).
+//! files are (inside it once links are resolved) — and read later: the
+//! object the check recorded, or the file as it is in its folder.
 
 use super::*;
-use crate::machines::code::{in_commit, in_folder, CodeError, FileCheck, FileState};
+use crate::machines::code::check::sha256_hex;
+use crate::machines::code::{
+    in_commit, in_folder, read_blob, read_in_folder, CodeError, FileCheck, FileState,
+};
 
 struct Repo {
     w: World,
@@ -223,7 +227,7 @@ fn in_a_folder_a_deliverable_is_the_file_as_it_is() {
     assert_eq!(found[0].bytes, 13);
     assert_eq!(
         found[0].sha256.as_deref(),
-        Some(crate::machines::code::check::sha256_hex(b"the findings\n").as_str())
+        Some(sha256_hex(b"the findings\n").as_str())
     );
     assert!(found[0].blob.is_none());
     assert!(
@@ -252,4 +256,113 @@ fn in_a_folder_a_deliverable_is_the_file_as_it_is() {
         vec![("report.md", FileState::Ok)]
     );
     assert!(in_folder(&w.dir.join("nowhere"), &one, None).is_err());
+}
+
+#[test]
+fn a_read_is_the_object_its_check_recorded() {
+    let r = Repo::new();
+    let big = "x".repeat(100);
+    let head = r.commit(&[("report.md", "the findings\n"), ("big.md", &big)]);
+    let blob = r.git(&["rev-parse", &format!("{head}:report.md")]);
+    // The folder moved on since: a read is what the commit held.
+    put(&r.top, "report.md", "changed since\n");
+    let read = read_blob(&runner(), &r.top, &blob, 1 << 20).expect("a read");
+    assert_eq!(read.state, FileState::Ok);
+    assert_eq!(read.bytes.as_deref(), Some(b"the findings\n".as_slice()));
+    assert_eq!(read.size, 13);
+    assert_eq!(
+        read.sha256.as_deref(),
+        Some(sha256_hex(b"the findings\n").as_str())
+    );
+    assert!(read.real.is_none(), "an object is no file");
+    // From a folder below the top too.
+    std::fs::create_dir_all(r.top.join("app")).expect("mkdir");
+    let below = read_blob(&runner(), &r.top.join("app"), &blob, 1 << 20).expect("a read");
+    assert_eq!(below.bytes, read.bytes);
+    // Larger than asked: its size, nothing of it.
+    let large = r.git(&["rev-parse", &format!("{head}:big.md")]);
+    let read = read_blob(&runner(), &r.top, &large, 50).expect("a read");
+    assert_eq!(
+        (read.state, read.size, read.bytes),
+        (FileState::Ok, 100, None)
+    );
+    // An object the repository does not have, and one that is no file.
+    let none = read_blob(&runner(), &r.top, &"0".repeat(40), 1 << 20).expect("a read");
+    assert_eq!(none.state, FileState::Missing);
+    let tree = r.git(&["rev-parse", &format!("{head}^{{tree}}")]);
+    let tree = read_blob(&runner(), &r.top, &tree, 1 << 20).expect("a read");
+    assert_eq!(tree.state, FileState::NotAFile);
+    // Only an object id, and only in a repository.
+    for bad in ["HEAD", "--output=x", "report.md"] {
+        let e = read_blob(&runner(), &r.top, bad, 1 << 20).unwrap_err();
+        assert!(matches!(e, CodeError::Invalid { .. }), "{bad}: {e}");
+    }
+    let plain = r.w.dir.join("plain");
+    std::fs::create_dir_all(&plain).expect("mkdir");
+    let e = read_blob(&runner(), &plain, &blob, 1 << 20).unwrap_err();
+    assert!(matches!(e, CodeError::NotARepository(_)), "{e}");
+}
+
+#[test]
+fn a_read_in_a_folder_is_the_file_as_it_is_now() {
+    let w = World::new();
+    let folder = w.dir.join("plain");
+    put(&folder, "report.md", "the findings\n");
+    put(&folder, "empty.md", "");
+    put(&folder, "sub/notes.md", "notes\n");
+    put(&w.dir, "outside.md", "not the folder's\n");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(w.dir.join("outside.md"), folder.join("away.md"))
+            .expect("a link out");
+        std::os::unix::fs::symlink("report.md", folder.join("here.md")).expect("a link in");
+    }
+    let read = |rel: &str| read_in_folder(&folder, rel, 1 << 20).expect("a read");
+    let report = read("report.md");
+    assert_eq!(report.state, FileState::Ok);
+    assert_eq!(report.bytes.as_deref(), Some(b"the findings\n".as_slice()));
+    assert_eq!(
+        report.sha256.as_deref(),
+        Some(sha256_hex(b"the findings\n").as_str())
+    );
+    let real = report.real.expect("where it is");
+    let root = std::fs::canonicalize(&folder).expect("the folder");
+    assert!(
+        real.starts_with(&root) && real.ends_with("report.md"),
+        "{real:?}"
+    );
+    let empty = read("empty.md");
+    assert_eq!(
+        (empty.state, empty.bytes.as_deref()),
+        (FileState::Empty, Some(b"".as_slice()))
+    );
+    assert_eq!(read("sub").state, FileState::NotAFile);
+    assert_eq!(read("missing.md").state, FileState::Missing);
+    assert_eq!(
+        read("sub/notes.md").bytes.as_deref(),
+        Some(b"notes\n".as_slice())
+    );
+    #[cfg(unix)]
+    {
+        assert_eq!(read("away.md").state, FileState::NotAFile);
+        assert_eq!(read("away.md").bytes, None);
+        assert_eq!(
+            read("here.md").bytes.as_deref(),
+            Some(b"the findings\n".as_slice())
+        );
+    }
+    // Larger than asked: its size, nothing of it.
+    let large = read_in_folder(&folder, "report.md", 5).expect("a read");
+    assert_eq!(
+        (large.state, large.size, large.bytes, large.sha256),
+        (FileState::Ok, 13, None, None)
+    );
+    for bad in ["../outside.md", "/etc/passwd", ".git/config", ""] {
+        let e = read_in_folder(&folder, bad, 1 << 20).unwrap_err();
+        assert!(
+            matches!(e, CodeError::Invalid { what: "path", .. }),
+            "{bad}: {e}"
+        );
+    }
+    assert!(read_in_folder(&w.dir.join("nowhere"), "report.md", 1 << 20).is_err());
 }

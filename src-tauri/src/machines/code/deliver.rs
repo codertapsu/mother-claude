@@ -2,24 +2,26 @@
 //! (docs/TEAMS.md "Deliverables"): the files its packet names, relative to
 //! its role's folder — in the commit Mother Claude recorded when the role
 //! commits its work ([`in_commit`]), else as each file is in the folder
-//! ([`in_folder`]). Read only.
+//! ([`in_folder`]) — and, later, one of them read for the people who look
+//! at the task: the object that check recorded ([`read_blob`]), else the
+//! file as it is in the folder now ([`read_in_folder`]). Read only.
 //!
-//! Git plumbing through [`GitRunner`] (`ls-tree`): the commits are ones
-//! Mother Claude read itself, checked as full object ids all the same, and
-//! every path passed [`safe_rel_path`], follows `--` and is matched
-//! literally (`--literal-pathspecs`). `ls-tree` runs no filter, diff driver
-//! or hook of the repository's. In a folder a file counts only inside it
-//! once its links are resolved.
+//! Git plumbing through [`GitRunner`] (`ls-tree`, `cat-file`): the commits
+//! and objects are ones Mother Claude read itself, checked as full object
+//! ids all the same, and every path passed [`safe_rel_path`], follows `--`
+//! and is matched literally (`--literal-pathspecs`). Neither runs a filter,
+//! diff driver or hook of the repository's. In a folder a file counts only
+//! inside it once its links are resolved.
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::check::{hex, is_oid, safe_rel_path};
-use super::git::{GitOp, GitRunner};
+use super::check::{hex, is_oid, safe_rel_path, sha256_hex};
+use super::git::{trim_text, GitOp, GitRunner};
 use super::repo::repo_info;
 use super::types::{io_err, CodeError};
 
@@ -232,8 +234,14 @@ pub fn in_folder(
     since: Option<i64>,
 ) -> Result<Vec<FileCheck>, CodeError> {
     check_asked(paths)?;
-    // Compared, never shown: the system's own form (on Windows `\\?\`),
-    // which resolves every link, also on a long path.
+    let root = root_of(folder)?;
+    Ok(paths.iter().map(|p| file_in(&root, p, since)).collect())
+}
+
+/// `folder` with its links resolved — compared, never shown: the system's
+/// own form (on Windows `\\?\`), which resolves every link, also on a long
+/// path — or why it cannot be read.
+fn root_of(folder: &Path) -> Result<PathBuf, CodeError> {
     let root = std::fs::canonicalize(folder)
         .map_err(io_err(format!("read the folder {}", folder.display())))?;
     if !root.is_dir() {
@@ -242,27 +250,34 @@ pub fn in_folder(
             source: std::io::Error::other("not a folder"),
         });
     }
-    Ok(paths.iter().map(|p| file_in(&root, p, since)).collect())
+    Ok(root)
+}
+
+/// The file `rel` names in the folder `root` (its links resolved), once its
+/// own links are resolved: inside the folder and a regular file — or what
+/// it is instead, not there or no file of the folder's (a link that leads
+/// out of it, a folder).
+fn resolve_in(root: &Path, rel: &str) -> Result<(PathBuf, std::fs::Metadata), FileState> {
+    // Component by component: below a `\\?\` root a `/` is no separator.
+    let joined = rel.split('/').fold(root.to_path_buf(), |p, c| p.join(c));
+    let real = std::fs::canonicalize(&joined).map_err(|_| FileState::Missing)?;
+    if !real.starts_with(root) {
+        return Err(FileState::NotAFile);
+    }
+    let meta = std::fs::metadata(&real).map_err(|_| FileState::Missing)?;
+    if !meta.is_file() {
+        return Err(FileState::NotAFile);
+    }
+    Ok((real, meta))
 }
 
 /// [`in_folder`]'s check of one file, in the folder `root` (its links
 /// resolved).
 fn file_in(root: &Path, rel: &str, since: Option<i64>) -> FileCheck {
-    // Component by component: below a `\\?\` root a `/` is no separator.
-    let joined = rel.split('/').fold(root.to_path_buf(), |p, c| p.join(c));
-    let Ok(real) = std::fs::canonicalize(&joined) else {
-        return FileCheck::of(rel, FileState::Missing);
+    let (real, meta) = match resolve_in(root, rel) {
+        Ok(found) => found,
+        Err(state) => return FileCheck::of(rel, state),
     };
-    // A link that leads out of the folder is no file of its.
-    if !real.starts_with(root) {
-        return FileCheck::of(rel, FileState::NotAFile);
-    }
-    let Ok(meta) = std::fs::metadata(&real) else {
-        return FileCheck::of(rel, FileState::Missing);
-    };
-    if !meta.is_file() {
-        return FileCheck::of(rel, FileState::NotAFile);
-    }
     let bytes = meta.len();
     let written = meta
         .modified()
@@ -304,4 +319,135 @@ pub fn sha256_of(path: &Path) -> Option<String> {
         }
     }
     Some(hex(&hasher.finalize()))
+}
+
+/// One delivered file, as a read found it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FileRead {
+    /// `Ok` (or `Empty`); else what it is instead: `Missing` — no longer
+    /// there, or no object of the repository's — or `NotAFile`.
+    pub state: FileState,
+    /// Its size.
+    pub size: u64,
+    /// What it holds; `None` when it is larger than the read's limit, or
+    /// there is nothing to read.
+    pub bytes: Option<Vec<u8>>,
+    /// The SHA-256 of what it holds, when that was read.
+    pub sha256: Option<String>,
+    /// In a folder: the file, its links resolved (compared, never shown).
+    pub real: Option<PathBuf>,
+}
+
+impl FileRead {
+    fn of(state: FileState) -> Self {
+        Self {
+            state,
+            ..Self::default()
+        }
+    }
+
+    /// `bytes`, unless there are more than `max` of them (a file that grew
+    /// while it was read is never shown cut).
+    fn held(bytes: Vec<u8>, max: u64, real: Option<PathBuf>) -> Self {
+        let size = bytes.len() as u64;
+        if size > max {
+            return Self {
+                state: FileState::Ok,
+                size,
+                real,
+                ..Self::default()
+            };
+        }
+        Self {
+            state: match size {
+                0 => FileState::Empty,
+                _ => FileState::Ok,
+            },
+            size,
+            sha256: Some(sha256_hex(&bytes)),
+            bytes: Some(bytes),
+            real,
+        }
+    }
+}
+
+/// The object `blob` — a file a task's check found in a commit — of the
+/// repository `folder` is in, at most `max` bytes of it: what that commit
+/// held, whatever the folder holds now. `Missing` when the repository has
+/// no such object (any more), `NotAFile` when it is no file.
+pub fn read_blob(
+    git: &GitRunner,
+    folder: &Path,
+    blob: &str,
+    max: u64,
+) -> Result<FileRead, CodeError> {
+    if !is_oid(blob) {
+        return Err(CodeError::Invalid {
+            what: "file object",
+            value: blob.to_string(),
+        });
+    }
+    let op = git.begin()?;
+    repo_info(&op, folder)?;
+    let found = op
+        .cmd(folder)
+        .args(["cat-file", "--batch-check=%(objecttype) %(objectsize)"])
+        .input(format!("{blob}\n"))
+        .raw()?;
+    // `blob 120`, or `<id> missing`.
+    let found = trim_text(&found);
+    let mut parts = found.split_whitespace();
+    let (kind, size) = match (parts.next(), parts.next().map(str::parse::<u64>)) {
+        (Some(kind), Some(Ok(size))) => (kind, size),
+        _ => return Ok(FileRead::of(FileState::Missing)),
+    };
+    if kind != "blob" {
+        return Ok(FileRead::of(FileState::NotAFile));
+    }
+    if size > max {
+        return Ok(FileRead {
+            state: FileState::Ok,
+            size,
+            ..FileRead::default()
+        });
+    }
+    let cap = usize::try_from(max.saturating_add(1)).unwrap_or(usize::MAX);
+    let (bytes, _) = op
+        .cmd(folder)
+        .args(["cat-file", "blob", blob])
+        .raw_capped(cap)?;
+    Ok(FileRead::held(bytes, max, None))
+}
+
+/// The file `rel` in `folder` as it is now, at most `max` bytes of it:
+/// inside the folder once its links are resolved and a regular file, as
+/// [`in_folder`] checks it — `Missing` or `NotAFile` otherwise.
+pub fn read_in_folder(folder: &Path, rel: &str, max: u64) -> Result<FileRead, CodeError> {
+    if !safe_rel_path(rel) {
+        return Err(CodeError::Invalid {
+            what: "path",
+            value: rel.to_string(),
+        });
+    }
+    let root = root_of(folder)?;
+    let (real, meta) = match resolve_in(&root, rel) {
+        Ok(found) => found,
+        Err(state) => return Ok(FileRead::of(state)),
+    };
+    if meta.len() > max {
+        return Ok(FileRead {
+            state: FileState::Ok,
+            size: meta.len(),
+            real: Some(real),
+            ..FileRead::default()
+        });
+    }
+    let Ok(file) = std::fs::File::open(&real) else {
+        return Ok(FileRead::of(FileState::Missing));
+    };
+    let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    file.take(max.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(io_err(format!("read {rel}")))?;
+    Ok(FileRead::held(bytes, max, Some(real)))
 }

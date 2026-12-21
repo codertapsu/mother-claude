@@ -11380,6 +11380,24 @@ async fn a_task_delivers_the_files_it_names() {
         json!({ "path": "docs/login.md", "state": "ok", "bytes": 16, "blob": blob })
     );
     assert_eq!(done["task"]["result"]["delivered"][1]["state"], "ok");
+    // Read from the task, by the phone too: as the commit held it, whatever
+    // the worktree holds since.
+    std::fs::write(wt.join("docs/login.md"), "Not delivered.\n").unwrap();
+    let (status, d) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/{t1}/deliverables/1"),
+            &f.phone(),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    assert_eq!(
+        d,
+        json!({ "task": t1, "n": 1, "path": "docs/login.md", "size": 16, "from": "commit",
+                "kind": "text", "format": "markdown", "mime": "text/markdown",
+                "text": "How to sign in.\n", "blob": blob })
+    );
     wait_for("the lead hears the files are there", || {
         f.messages(&lead).iter().any(|m| {
             m.starts_with(&format!(
@@ -11425,4 +11443,164 @@ async fn a_task_delivers_the_files_it_names() {
         mother_claude_lib::machines::code::sha256_of(&f.project.join("docs/plan.md")).unwrap()
     );
     assert!(found.get("blob").is_none(), "{found}");
+}
+
+/// A delivered file of a role that does not commit (the lead, in the
+/// project folder) is read from its task as it is now, said changed since
+/// Mother Claude's check when it is — only a file the task names, only
+/// once it is finished, and never a name that usually holds secrets, a web
+/// page (by its name or its first bytes), a file too large or one that is
+/// no text or image.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delivered_file_is_read_from_its_task() {
+    let f = boot().await;
+    repository(&f.project);
+    let (team_id, lead) = delivery_team(&f).await;
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+    let files = [
+        "docs/plan.md",
+        ".env.local",
+        "site/index.html",
+        "data/big.txt",
+        "pic.png",
+        "page.md",
+        "doc.pdf",
+    ];
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "The plan", "goal": "Write the plan.", "role": "lead",
+                    "deliverables": files }),
+        )
+        .await;
+    let t = json_of(&out)["task"]["id"].as_u64().unwrap();
+    let read = |n: usize| {
+        let path = format!("/teams/{team_id}/tasks/{t}/deliverables/{n}");
+        let f = &f;
+        async move { f.call("GET", &path, &f.phone(), None).await }
+    };
+    let (status, e) = read(1).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "not_delivered");
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    let put = |rel: &str, bytes: &[u8]| {
+        let at = f.project.join(rel);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, bytes).unwrap();
+    };
+    put("docs/plan.md", b"# The plan\n\nFirst the form.\n");
+    put(".env.local", b"TOKEN=not-for-a-screen\n");
+    put("site/index.html", b"<p>hello</p>\n");
+    put("data/big.txt", &vec![b'a'; 300 << 10]);
+    put("pic.png", &png);
+    put("page.md", b"<!DOCTYPE html>\n<script>alert(1)</script>\n");
+    put("doc.pdf", b"%PDF-1.7\n\0\0binary");
+    let done = json_of(
+        &f.tool(
+            Some(&lead),
+            "task_done",
+            json!({ "id": t, "summary": "The plan" }),
+        )
+        .await,
+    );
+    assert!(
+        done["task"]["result"]["delivered"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|d| d["state"] == "ok"),
+        "{done}"
+    );
+    let sha =
+        |rel: &str| mother_claude_lib::machines::code::sha256_of(&f.project.join(rel)).unwrap();
+    let (status, d) = read(1).await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    assert_eq!(
+        d,
+        json!({ "task": t, "n": 1, "path": "docs/plan.md", "size": 28, "from": "folder",
+                "kind": "text", "format": "markdown", "mime": "text/markdown",
+                "text": "# The plan\n\nFirst the form.\n", "sha256": sha("docs/plan.md"),
+                "changedSince": false })
+    );
+    let (status, d) = read(5).await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    assert_eq!(d["kind"], "image");
+    assert_eq!(d["mime"], "image/png");
+    use base64::Engine as _;
+    assert_eq!(
+        d["data"],
+        base64::engine::general_purpose::STANDARD.encode(&png)
+    );
+    for (n, status, code) in [
+        (2, StatusCode::FORBIDDEN, "deliverable_refused"),
+        (
+            3,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "deliverable_not_shown",
+        ),
+        (4, StatusCode::PAYLOAD_TOO_LARGE, "deliverable_too_large"),
+        (
+            6,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "deliverable_not_shown",
+        ),
+        (
+            7,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "deliverable_not_shown",
+        ),
+        (8, StatusCode::NOT_FOUND, "deliverable_not_found"),
+        (0, StatusCode::NOT_FOUND, "deliverable_not_found"),
+    ] {
+        let (got, e) = read(n).await;
+        assert_eq!(
+            (got, e["error"]["code"].as_str()),
+            (status, Some(code)),
+            "{n}: {e}"
+        );
+    }
+    let (_, e) = read(2).await;
+    let message = e["error"]["message"].as_str().unwrap();
+    assert!(message.contains(".env.local usually holds secrets"), "{e}");
+    assert!(!message.contains("not-for-a-screen"), "{e}");
+    let (_, e) = read(4).await;
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("data/big.txt is 300 KB: "),
+        "{e}"
+    );
+    // Changed since the check: shown as it is now, and said so.
+    put("docs/plan.md", b"# The plan\n\nFirst the button.\n");
+    let (status, d) = read(1).await;
+    assert_eq!(status, StatusCode::OK, "{d}");
+    assert_eq!(d["text"], "# The plan\n\nFirst the button.\n");
+    assert_eq!(d["changedSince"], true);
+    assert_eq!(d["sha256"], sha("docs/plan.md"));
+    // Gone since: nothing to show.
+    std::fs::remove_file(f.project.join("docs/plan.md")).unwrap();
+    let (status, e) = read(1).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "not_delivered");
+    let (status, e) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/999/deliverables/1"),
+            &f.phone(),
+            None,
+        )
+        .await;
+    assert_eq!(
+        (status, e["error"]["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("task_not_found"))
+    );
 }

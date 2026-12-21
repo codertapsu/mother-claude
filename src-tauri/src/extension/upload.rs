@@ -89,8 +89,9 @@ fn identity(_meta: &std::fs::Metadata) -> Option<(u64, u64)> {
     None
 }
 
-/// File names that usually hold secrets.
-fn secret_file(name: &str) -> bool {
+/// File names that usually hold secrets (a task's deliverables are never
+/// shown either: `orchestration::deliverables`).
+pub(crate) fn secret_file(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     n == ".env"
         || n.starts_with(".env.")
@@ -184,9 +185,9 @@ fn roots(cwd: Option<&str>, folders: &[String]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Every account's config directory (and the Default's `~/.claude.json`),
-/// resolved.
-fn config_dirs(state: &AppState) -> Vec<PathBuf> {
+/// Every account's config directory (and the Default's `~/.claude.json`)
+/// and Mother Claude's data folder, as given and resolved.
+pub(crate) fn config_dirs(state: &AppState) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = state
         .accounts
         .homes()

@@ -2257,6 +2257,99 @@ pub async fn deliverables(
     }
 }
 
+/// `POST /peer/teams/roles/{binding}/deliverable`'s body: one file a task
+/// of a role that works in place here delivered.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliverableBody {
+    /// Relative to the role's checkout here.
+    pub path: String,
+}
+
+/// `POST /peer/teams/roles/{binding}/deliverable`: one file a task of a
+/// role that works in place here delivered, as it is in the role's
+/// checkout here now (`code::read_in_folder`: inside the checkout once
+/// links are resolved, a regular file) — `{state, size, sha256, data}`,
+/// its bytes in base64 up to 5 MiB — for the lead's computer to show
+/// (`orchestration::deliverables`). Never a file whose name usually holds
+/// secrets, or one in a config directory or Mother Claude's data folder
+/// here (`403 deliverable_refused`). The lead's computer needs this
+/// computer's `run` and `control` grants, as for the diff.
+pub async fn deliverable(
+    state: &AppState,
+    ctx: &ClientContext,
+    from: &str,
+    binding: &str,
+    b: DeliverableBody,
+) -> ApiResult<Value> {
+    use base64::Engine as _;
+    let h = hosted_of(state, binding, from)?;
+    let r = h.record();
+    if r.in_place.is_none() {
+        return Err(ApiError::conflict(
+            "role_not_in_place",
+            "That role works at your computer's code: its work is on your computer.",
+        ));
+    }
+    check_control(state, ctx)?;
+    if !code::safe_rel_path(&b.path) {
+        return Err(ApiError::unprocessable(
+            "invalid_deliverables",
+            "A task's deliverable is a relative path inside the role's folder.",
+        ));
+    }
+    let this = m::this_name(state);
+    let name = b.path.rsplit('/').next().unwrap_or(&b.path);
+    if crate::extension::upload::secret_file(name) {
+        return Err(ApiError::forbidden(
+            "deliverable_refused",
+            format!("{name} usually holds secrets: {this} never shows it to another computer."),
+        ));
+    }
+    let Some((at, _)) = checkout_in_place(&r) else {
+        return Err(ApiError::conflict(
+            "role_not_in_place",
+            "That role has no folder here.",
+        ));
+    };
+    let rel = b.path.clone();
+    let read =
+        tokio::task::spawn_blocking(move || code::read_in_folder(&at, &rel, code::HASHED_MAX))
+            .await
+            .map_err(|e| ApiError::internal(e.to_string()))?
+            .map_err(|e| {
+                ApiError::unprocessable(
+                    "folder_unreadable",
+                    format!("The role's folder on {this} could not be read: {e}"),
+                )
+            })?;
+    let forbidden = crate::extension::upload::config_dirs(state);
+    if read.real.as_deref().is_some_and(|real| {
+        forbidden
+            .iter()
+            .any(|d| dunce::simplified(real).starts_with(d))
+    }) {
+        return Err(ApiError::forbidden(
+            "deliverable_refused",
+            format!(
+                "{} is in a Claude Code configuration folder or Mother Claude's own data on \
+                 {this}: never shown.",
+                b.path
+            ),
+        ));
+    }
+    let data = read
+        .bytes
+        .as_deref()
+        .map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes));
+    Ok(json!({
+        "state": read.state,
+        "size": read.size,
+        "sha256": read.sha256,
+        "data": data,
+    }))
+}
+
 // ─── the role's board calls, through the lead ──────────────────────────────────
 
 /// A team tool the role session here called: done on the lead's board, on

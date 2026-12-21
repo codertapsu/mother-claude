@@ -120,6 +120,10 @@ pub fn router() -> axum::Router<AppState> {
         )
         .route("/teams/{id}/tasks/{task}/diff", get(task_diff))
         .route(
+            "/teams/{id}/tasks/{task}/deliverables/{n}",
+            get(task_deliverable),
+        )
+        .route(
             "/teams/{id}/tasks/{task}/gate",
             get(get_gate).post(run_gate).delete(cancel_gate),
         )
@@ -1785,6 +1789,22 @@ pub async fn task_diff(
         .await
         .map(Json)
         .map_err(super::work::DiffError::into_api)
+}
+
+/// `GET /api/teams/{id}/tasks/{task}/deliverables/{n}` → the `n`th file
+/// (from 1) the task names to deliver, as Mother Claude's check at its
+/// `task_done` found it: text or an image, never a web page
+/// (`deliverables::read`).
+pub async fn task_deliverable(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, task, n)): Path<(String, u64, usize)>,
+) -> ApiResult<Json<Value>> {
+    let team = team_of(&state, &id)?;
+    super::deliverables::read(&state, &team, task, n)
+        .await
+        .map(Json)
+        .map_err(super::deliverables::ReadError::into_api)
 }
 
 /// `GET /api/teams/{id}/goals/{goal}/diff?file=&max=` → what the goal's

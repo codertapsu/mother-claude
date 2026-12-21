@@ -283,6 +283,13 @@ links resolved inside it and its SHA-256 kept — on the role's computer
 for one in place (`POST /peer/teams/roles/{binding}/deliverables`, `run`
 and `control`, listed `teamDeliverables`); `done` is refused while one is
 missing, empty, unchanged or no file, and one not checked never refuses.
+One is read from its task (`orchestration::deliverables`, `GET
+/api/teams/{id}/tasks/{task}/deliverables/{n}`) by the path the board kept,
+only once that check found it: the object it recorded, else the file as it
+is now (`changedSince` by its SHA-256; read on its computer for a role in
+place, `…/deliverable`) — UTF-8 text or a PNG, JPEG, GIF or WebP told by
+its first bytes, never a web page, a secret's name (`upload::secret_file`)
+or a file in a config directory or our data folder.
 **Review stages** (`Template.review`) are the
 board's, never a prompt's: at a role's or a kind's stage Mother Claude
 opens a review task (class `review`, `Task.review_of`) that is never

@@ -1166,6 +1166,104 @@ pub async fn deliverables(
     Ok(out)
 }
 
+/// One file a task of a role that works in place on another computer
+/// delivered, read there (`POST /peer/teams/roles/{binding}/deliverable`)
+/// as it is in the role's checkout there now, at most 5 MiB of it: for
+/// this computer to show (`orchestration::deliverables`). `Err` keeps that
+/// computer's refusal (`deliverable_refused`: a name that usually holds
+/// secrets, a place of Claude Code's or Mother Claude's there); else, as
+/// `deliverable_elsewhere`, why it cannot read it (not updated, not
+/// reached). Nothing of the answer is taken but a file's state, its size,
+/// a SHA-256 and at most 5 MiB of bytes.
+pub async fn deliverable(
+    state: &AppState,
+    team: &Team,
+    role: &str,
+    path: &str,
+) -> Result<code::FileRead, ApiError> {
+    use base64::Engine as _;
+    let elsewhere = |message: String| ApiError::conflict("deliverable_elsewhere", message);
+    let Some(r) = team.slot(role).remote.filter(|r| r.in_place) else {
+        return Err(elsewhere(format!(
+            "The {role} role's work is in a folder of another computer, where it has no session \
+             now."
+        )));
+    };
+    let name = m::peer_name(state, &r.machine);
+    let reads = state
+        .machines
+        .store_read(|f| {
+            f.peer(&r.machine)
+                .map(|p| p.capabilities.iter().any(|c| c == super::DELIVERABLES))
+        })
+        .unwrap_or(false);
+    if !reads {
+        return Err(elsewhere(format!(
+            "Update Mother Claude on {name}: it does not show the files a task delivers yet."
+        )));
+    }
+    let body = json!({ "path": path });
+    let at = format!("/peer/teams/roles/{}/deliverable", r.binding);
+    let answer = moves::call(
+        state,
+        &r.machine,
+        "POST",
+        &at,
+        Some(&body),
+        &acting(state, team),
+        DELIVERED_WAIT,
+    )
+    .await;
+    let v = match answer {
+        Ok((200, v)) => v,
+        Ok((s, v)) => {
+            let e = moves::refusal(s, &v, &name);
+            return Err(match e.code.as_str() {
+                "deliverable_refused" => e,
+                _ => elsewhere(e.message),
+            });
+        }
+        Err(e) => {
+            return Err(elsewhere(format!(
+                "{name} can't be reached right now ({e})."
+            )))
+        }
+    };
+    let unreadable = || elsewhere(format!("{name}'s answer could not be read."));
+    let file_state: code::FileState = v
+        .get("state")
+        .and_then(|s| serde_json::from_value(s.clone()).ok())
+        .ok_or_else(unreadable)?;
+    let size = v.get("size").and_then(Value::as_u64).unwrap_or(0);
+    let sha256 = v
+        .get("sha256")
+        .and_then(Value::as_str)
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase);
+    let bytes = match v.get("data").and_then(Value::as_str) {
+        // Never more than a read here holds: base64 is 4 bytes for 3.
+        Some(d) if d.len() as u64 <= code::HASHED_MAX.div_ceil(3) * 4 => Some(
+            base64::engine::general_purpose::STANDARD
+                .decode(d)
+                .map_err(|_| unreadable())?,
+        ),
+        Some(_) => return Err(unreadable()),
+        None => None,
+    };
+    let sha256 = match &bytes {
+        // What came is what is shown: its hash is this computer's own.
+        Some(b) => Some(crate::claude::secrets::sha256_hex(b)),
+        None => sha256,
+    };
+    Ok(code::FileRead {
+        state: file_state,
+        size,
+        bytes,
+        sha256,
+        real: None,
+    })
+}
+
 /// The diff of a task's work in the folder of a role that works in place on
 /// another computer, read there (`POST /peer/teams/roles/{binding}/diff`):
 /// from `base` to `head` — both read there, as the task was handed out and

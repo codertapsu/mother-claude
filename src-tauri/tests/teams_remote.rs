@@ -2921,6 +2921,26 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
         found[0]["sha256"].as_str().is_some_and(|h| h.len() == 64),
         "{t:#}"
     );
+    // Read from A's board: B reads it in its worktree there and sends it
+    // back, the same file as at the check — or, changed since, says so.
+    let deliverable = format!("/teams/{team}/tasks/{first}/deliverables/1");
+    let (st, d) = w.a.call("GET", &deliverable, None).await;
+    assert_eq!(st, StatusCode::OK, "{d}");
+    assert_eq!(
+        d,
+        json!({ "task": first, "n": 1, "path": "build.ps1", "size": 22, "from": "folder",
+                "kind": "text", "format": "plain", "mime": "text/plain",
+                "text": "cargo build --release\n", "sha256": found[0]["sha256"],
+                "changedSince": false })
+    );
+    put(&tree, "build.ps1", "cargo build --locked\n");
+    let (st, d) = w.a.call("GET", &deliverable, None).await;
+    assert_eq!(st, StatusCode::OK, "{d}");
+    assert_eq!(
+        (d["text"].as_str(), d["changedSince"].as_bool()),
+        (Some("cargo build --locked\n"), Some(true))
+    );
+    put(&tree, "build.ps1", "cargo build --release\n");
     // ── its diff: from where it started to where it ended, both read on B,
     // and read there ──
     assert_eq!(t["work"], json!({ "base": api_head, "head": head }));
