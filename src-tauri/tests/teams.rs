@@ -12745,3 +12745,216 @@ async fn a_suggestion_is_applied_as_the_users_own_edit_of_the_team() {
         .iter()
         .any(|e| e.action == "team.suggestion.dismiss"));
 }
+
+/// A template's routines (docs/TEAMS.md "Routines"): repeating ones only,
+/// checked when it is saved; a start keeps only the ones its starter chose,
+/// by their place in the template, checked before anything is made; and a
+/// routine keeps its last runs, newest first, each filed one with its task
+/// as the board has it now and what it cost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_templates_routines_are_offered_at_the_start_and_keep_their_history() {
+    use mother_claude_lib::claude::index::window::WindowUsage;
+    use mother_claude_lib::orchestration::delegation::outcome_id;
+    use mother_claude_lib::orchestration::metrics::{TaskOutcome, TaskResult};
+    use mother_claude_lib::orchestration::outcomes::OutcomeRecord;
+    use mother_claude_lib::orchestration::router::ModelChoice;
+    use mother_claude_lib::orchestration::routines;
+
+    let f = boot().await;
+    let desk = f.desktop();
+    let phone = f.phone();
+    let now = mother_claude_lib::claude::registry::now_ms();
+    let template = |routines: Value| {
+        json!({
+            "id": "rhythm",
+            "name": "Rhythm",
+            "roles": [
+                {"id": "lead", "title": "Lead", "lead": true, "autostart": true},
+                {"id": "writer", "title": "Writer"}
+            ],
+            "routines": routines
+        })
+    };
+
+    // ── a template's routine repeats ──
+    let once = json!([{ "repeat": { "kind": "once", "at": now + 3_600_000 },
+                        "task": { "title": "Once" } }]);
+    let (s, v) = f
+        .call(
+            "POST",
+            "/team-templates/validate",
+            &desk,
+            Some(template(once.clone())),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["ok"], false, "{v}");
+    assert_eq!(v["errors"][0]["path"], "routines[0].repeat", "{v}");
+    let (s, e) = f
+        .call("POST", "/team-templates", &desk, Some(template(once)))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    let (s, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &desk,
+            Some(template(json!([
+                { "repeat": { "kind": "daily", "time": "09:00" },
+                  "task": { "title": "Read the overnight alerts", "role": "writer" } },
+                { "repeat": { "kind": "daily", "time": "18:00" },
+                  "task": { "title": "Write the day's notes", "role": "writer",
+                            "deliverables": ["notes/today.md"] },
+                  "skipIfOpen": true }
+            ]))),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    assert_eq!(
+        t["routines"][1]["task"]["deliverables"][0], "notes/today.md",
+        "{t}"
+    );
+
+    // ── the start keeps only what its starter chose, checked first ──
+    let start =
+        |picks: Value| json!({ "project": f.project(), "template": "rhythm", "routines": picks });
+    let (s, e) = f
+        .call("POST", "/teams", &desk, Some(start(json!([5]))))
+        .await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::UNPROCESSABLE_ENTITY, json!("invalid_routine")),
+        "{e}"
+    );
+    assert!(
+        e["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no routine 5"),
+        "{e}"
+    );
+    let (_, teams) = f.call("GET", "/teams", &desk, None).await;
+    assert_eq!(teams["teams"], json!([]), "nothing was made: {teams}");
+    let (s, team) = f
+        .call("POST", "/teams", &desk, Some(start(json!([1]))))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let kept = f.st.teams.get(&team_id).unwrap().routines;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    let own = team_template(&f, &team_id).await;
+    assert_eq!(own["id"], "rhythm", "{own}");
+    assert!(
+        own.get("routines").is_none(),
+        "the team's copy offers none: {own}"
+    );
+    let r = &kept[0];
+    assert!(
+        routines::is_routine_id(&r.id) && r.enabled && r.skip_if_open,
+        "{r:?}"
+    );
+    assert_eq!(r.task.title, "Write the day's notes");
+    assert_eq!(r.task.deliverables, ["notes/today.md"]);
+    assert_eq!(r.created_by, "desktop");
+    let started =
+        f.st.devices
+            .audit
+            .recent(50)
+            .into_iter()
+            .find(|a| a.action == "team.start")
+            .expect("the start's audit line");
+    assert_eq!(started.detail.unwrap()["routines"], 1);
+    let rid = r.id.clone();
+    let at = r.next_at.expect("its next time");
+    assert!(at > now, "{r:?}");
+
+    // ── filed at its time; skipped while its task is open ──
+    routines::tick(&f.st, at + 1000).await;
+    let filed = filed_by(&f, &team_id, &rid).await;
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    let t1 = filed[0]["id"].as_u64().unwrap();
+    assert_eq!(filed[0]["deliverables"][0], "notes/today.md", "{filed:?}");
+    let next = f.st.teams.get(&team_id).unwrap().routines[0]
+        .next_at
+        .expect("a daily routine goes on");
+    assert!(next > at);
+    routines::tick(&f.st, next + 1000).await;
+    assert_eq!(filed_by(&f, &team_id, &rid).await.len(), 1, "skipped");
+
+    // ── its history: newest first, with its task and what it cost ──
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let ended = mother_claude_lib::claude::registry::now_ms();
+    f.st.scheduler.outcomes().push(OutcomeRecord {
+        outcome: TaskOutcome {
+            task_id: outcome_id(&project, t1),
+            project: project.clone(),
+            role: Some("writer".into()),
+            class: None,
+            choice: ModelChoice::new("sonnet", Some("medium")),
+            session_id: None,
+            started_at: ended - 60_000,
+            ended_at: ended,
+            result: TaskResult::Done,
+            gate_passed: None,
+            escalations: 0,
+            review_round: None,
+        },
+        recorded_at: ended,
+        account: Some("default".into()),
+        pays_per_token: Some(false),
+        usage: Some(WindowUsage {
+            input: 1_000,
+            output: 500,
+            cost_usd: 0.75,
+            ..Default::default()
+        }),
+        cost_usd: Some(0.75),
+        window_pct: None,
+        note: None,
+        escalation: None,
+        joined: true,
+    });
+    let url = format!("/teams/{team_id}/routines/{rid}/history");
+    let (s, h) = f.call("GET", &url, &phone, None).await;
+    assert_eq!(s, StatusCode::OK, "{h}");
+    let runs = h["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 2, "{h}");
+    assert_eq!(runs[0]["outcome"], "skipped", "{h}");
+    assert!(runs[0].get("cost").is_none(), "{h}");
+    assert_eq!(
+        (
+            runs[1]["outcome"].clone(),
+            runs[1]["task"].clone(),
+            runs[1]["title"].clone(),
+            runs[1]["status"].clone()
+        ),
+        (
+            json!("filed"),
+            json!(t1),
+            json!("Write the day's notes"),
+            json!("todo")
+        ),
+        "{h}"
+    );
+    assert_eq!(runs[1]["cost"]["costUsd"], 0.75, "{h}");
+    assert_eq!(runs[1]["cost"]["tasks"], 1, "{h}");
+    assert_eq!(h["total"]["costUsd"], 0.75, "{h}");
+    assert_eq!(h["pending"], 0, "{h}");
+    let (_, list) = f
+        .call("GET", &format!("/teams/{team_id}/routines"), &phone, None)
+        .await;
+    let listed = routine_in(&list["routines"], &rid);
+    assert_eq!(listed["history"].as_array().unwrap().len(), 2, "{list}");
+    assert_eq!(listed["last"]["outcome"], "skipped", "{list}");
+    for bad in ["rt_000000000000", "nope"] {
+        let (s, e) = f
+            .call(
+                "GET",
+                &format!("/teams/{team_id}/routines/{bad}/history"),
+                &phone,
+                None,
+            )
+            .await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{bad}: {e}");
+    }
+}

@@ -637,6 +637,15 @@ pub struct Template {
     /// reviews it, as `integration.review` says).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<Review>,
+    /// The routines its team may come with (docs/TEAMS.md "Routines"; at
+    /// most [`super::routines::TEMPLATE_ROUTINES_MAX`], each repeating):
+    /// offered when a team is started from it, kept only as its starter
+    /// chooses, never started by themselves. Each is read alone.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "super::routines::read_defs"
+    )]
+    pub routines: Vec<super::routines::RoutineDef>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1433,6 +1442,55 @@ mod tests {
         assert_eq!(paths(&t), ["review.stages[0].paths[0]"]);
         t.review.as_mut().unwrap().stages[0].paths = vec!["src/**".into(); MAX_FILE_GLOBS + 1];
         assert_eq!(paths(&t), ["review.stages[0].paths"]);
+    }
+
+    #[test]
+    fn a_templates_routines_repeat_and_file_what_its_roles_take() {
+        let mut t = builtins().remove(0);
+        assert!(validate(&t).ok(), "{:?}", validate(&t).errors);
+        let worker = t.roles.iter().find(|r| !r.lead).unwrap().id.clone();
+        let def =
+            |v: Value| -> super::super::routines::RoutineDef { serde_json::from_value(v).unwrap() };
+        let good = def(json!({
+            "repeat": { "kind": "daily", "time": "09:00" },
+            "task": { "title": "Update the dependencies", "role": worker },
+            "skipIfOpen": true
+        }));
+        t.routines = vec![good.clone()];
+        assert!(validate(&t).ok(), "{:?}", validate(&t).errors);
+        let v = serde_json::to_value(&t).unwrap();
+        assert_eq!(v["routines"][0]["skipIfOpen"], true, "{v}");
+        let back: Template = serde_json::from_value(v).unwrap();
+        assert_eq!(back, t);
+        let paths = |t: &Template| -> Vec<String> {
+            validate(t).errors.iter().map(|i| i.path.clone()).collect()
+        };
+        t.routines = vec![
+            good.clone(),
+            def(
+                json!({ "repeat": { "kind": "once", "at": 4_000_000_000_000i64 },
+                        "task": { "title": "Once" } }),
+            ),
+            def(
+                json!({ "repeat": { "kind": "weekly", "days": [9], "time": "09:00" },
+                        "task": { "title": "On no day" } }),
+            ),
+            def(json!({ "repeat": { "kind": "daily", "time": "09:00" },
+                        "task": { "title": "Nobody's", "role": "nobody" } })),
+            def(json!({ "repeat": { "kind": "daily", "time": "09:00" },
+                        "task": { "title": "With a goal", "goalId": 1 } })),
+        ];
+        assert_eq!(
+            paths(&t),
+            [
+                "routines[1].repeat",
+                "routines[2].repeat",
+                "routines[3].task",
+                "routines[4].task"
+            ]
+        );
+        t.routines = vec![good; super::super::routines::TEMPLATE_ROUTINES_MAX + 1];
+        assert_eq!(paths(&t), ["routines"]);
     }
 
     #[test]

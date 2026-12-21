@@ -302,6 +302,31 @@ pub fn goals(
     (out, totals.finish(), pending)
 }
 
+/// The ends of `board`'s tasks `ids`, by task, their total, and how many
+/// ends' usage is still being read: what a routine's tasks cost. Shown,
+/// never a stop.
+pub fn tasks(
+    records: &[OutcomeRecord],
+    board: &str,
+    ids: &[u64],
+) -> (BTreeMap<u64, Row>, Row, u64) {
+    let mut by: BTreeMap<u64, Row> = BTreeMap::new();
+    let mut total = Row::new("all", "all", "all");
+    let mut pending = 0;
+    for r in records {
+        let Some(task) = task_on(&r.outcome.task_id, board).filter(|t| ids.contains(t)) else {
+            continue;
+        };
+        by.entry(task)
+            .or_insert_with(|| Row::new("all", "all", "all"))
+            .add(r);
+        total.add(r);
+        pending += u64::from(!r.joined);
+    }
+    let by = by.into_iter().map(|(t, row)| (t, row.finish())).collect();
+    (by, total.finish(), pending)
+}
+
 // ─────────────────────────────── CSV ──────────────────────────────────────────
 
 /// One CSV cell: quoted when needed, and a text cell that a spreadsheet

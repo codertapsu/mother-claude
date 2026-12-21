@@ -4,7 +4,12 @@
 //! local time) — filed by Mother Claude's own timer: no model, no tokens.
 //!
 //! * **Kept with its team** (`Team.routines`, `teams.json`), at most
-//!   [`ROUTINES_MAX`] a team.
+//!   [`ROUTINES_MAX`] a team, each with its last [`HISTORY_KEEP`] runs
+//!   (`Routine.history`; `last` stays, as an older build reads it).
+//! * **A template's routines** (`Template.routines`, [`RoutineDef`]):
+//!   repeating ones a template comes with, offered when a team is started
+//!   from it and kept only as its starter chooses (`POST /api/teams`
+//!   `routines`); never started by themselves.
 //! * **Filing** ([`tick`], at each pass of the launcher's loop): a due
 //!   routine's next time is kept *before* its task is filed, so a crash
 //!   never files it twice. The task is Mother Claude's (`Actor::System`),
@@ -20,7 +25,9 @@
 //!   recorded as missed, and a repeating one waits for its next time.
 //! * **Routes** (`GET/POST /api/teams/{id}/routines`, `POST
 //!   …/routines/preview`, `PATCH/DELETE …/routines/{rid}`, `POST
-//!   …/routines/{rid}/run`): any authenticated caller, as the board's
+//!   …/routines/{rid}/run`, `GET …/routines/{rid}/history`: its runs with
+//!   each filed task as the board has it and what it cost, read at each
+//!   request): any authenticated caller, as the board's
 //!   tasks; making, changing or running one needs the dangerous right when
 //!   the team has a role without permission prompts (its tasks run with
 //!   nobody asked). Each change and each run is an audit line; the team's
@@ -35,10 +42,11 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::board::TaskDraft;
+use super::board::{RoleRef, TaskDraft};
 use super::router::ModelChoice;
 use super::routes::{audit, board_error, team_of, who};
 use super::teams::Team;
+use super::templates::{RoleDef, Template};
 use crate::claude::schedule::{self, Repeat, LATE_ONCE_MS, LATE_REPEAT_MS};
 use crate::server::auth::{note_device_action, require_dangerous, Authed};
 use crate::server::context::ClientContext;
@@ -51,6 +59,10 @@ use crate::state::AppState;
 pub const ROUTINES_MAX: usize = 20;
 /// A one-time routine that filed its task is kept this long, then dropped.
 pub const KEEP_DONE_MS: i64 = 7 * 24 * 3600 * 1000;
+/// The runs a routine keeps (`Routine.history`): the last ones.
+pub const HISTORY_KEEP: usize = 20;
+/// The routines a template may come with.
+pub const TEMPLATE_ROUTINES_MAX: usize = 5;
 
 fn now_ms() -> i64 {
     crate::claude::registry::now_ms()
@@ -85,6 +97,10 @@ pub struct RoutineTask {
     pub constraints: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<ModelChoice>,
+    /// The files its task delivers (`Task.deliverables`): paths in its
+    /// role's folder, checked when the task is finished.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deliverables: Vec<String>,
     /// Fields a request may not give (refused), or a newer build wrote
     /// (kept).
     #[serde(flatten)]
@@ -104,6 +120,7 @@ impl RoutineTask {
             files: self.files.clone(),
             constraints: self.constraints.clone(),
             model: self.model.clone(),
+            deliverables: self.deliverables.clone(),
             ..Default::default()
         }
     }
@@ -157,6 +174,10 @@ pub struct Routine {
     pub next_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<RoutineRun>,
+    /// Its last runs, oldest first ([`HISTORY_KEEP`]); the last of them is
+    /// `last`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<RoutineRun>,
     /// The last task it filed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_task: Option<u64>,
@@ -217,6 +238,125 @@ impl Routine {
             r => r.next_after(now),
         }
     }
+}
+
+/// A routine a template comes with (`Template.routines`): a repeating one,
+/// offered when a team is started from the template and kept, as the
+/// team's own, only when its starter chooses it. Never started by itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineDef {
+    pub repeat: Repeat,
+    pub task: RoutineTask,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_if_open: bool,
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// A template's routines as a file holds them, each read alone: one this
+/// build cannot read (a newer build's kind of time) is left out with a
+/// warning, never the template with it.
+pub fn read_defs<'de, D>(d: D) -> Result<Vec<RoutineDef>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw: Vec<Value> = Vec::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .filter_map(|v| match serde_json::from_value(v) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                tracing::warn!(error = %e, "a template's routine this build cannot read is left out");
+                None
+            }
+        })
+        .collect())
+}
+
+/// What is wrong with routine `d` of template `t`, by the part it is in
+/// (`repeat`, `task`): a template's routines repeat (a one-time one is a
+/// team's own), and file a task its board would take for the template's
+/// roles. `None`: nothing.
+pub fn def_problem(t: &Template, d: &RoutineDef, now: i64) -> Option<(&'static str, String)> {
+    if d.repeat.once() {
+        return Some((
+            "repeat",
+            "A template's routine repeats: a one-time one is a team's own.".into(),
+        ));
+    }
+    if let Err(e) = d.repeat.clone().checked(now) {
+        return Some(("repeat", e));
+    }
+    if let Some(why) = task_fields(&d.task) {
+        return Some(("task", why));
+    }
+    if let Some(m) = &d.task.model {
+        if crate::claude::owned::validate_model(&m.model).is_err() {
+            return Some(("task", format!("{:?} is not a model name.", m.model)));
+        }
+    }
+    let roster: Vec<RoleRef> = t.roles.iter().map(RoleDef::role_ref).collect();
+    task_takes(&roster, &d.task)
+        .err()
+        .map(|e| ("task", e.to_string()))
+}
+
+/// The routines of `template` its starter chose (`picks`, by their place in
+/// it), as a team's own: checked for the roles the team will have
+/// (`roster`), each from its next time after `now`.
+pub fn chosen(
+    template: &Template,
+    roster: &[RoleRef],
+    picks: &[usize],
+    by: &str,
+    now: i64,
+) -> ApiResult<Vec<Routine>> {
+    let mut out: Vec<Routine> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for &n in picks {
+        if !seen.insert(n) {
+            continue;
+        }
+        let Some(d) = template.routines.get(n) else {
+            return Err(invalid(format!(
+                "The template has {} routines: there is no routine {n} (they count from 0).",
+                template.routines.len()
+            )));
+        };
+        if d.repeat.once() {
+            return Err(invalid("A template's routine repeats."));
+        }
+        let repeat = d.repeat.clone().checked(now).map_err(invalid)?;
+        if let Some(why) = task_fields(&d.task) {
+            return Err(invalid(why));
+        }
+        if let Some(m) = &d.task.model {
+            crate::claude::owned::validate_model(&m.model)?;
+        }
+        task_takes(roster, &d.task).map_err(|e| {
+            invalid(format!(
+                "The template's routine «{}» cannot be filed for this team: {e}",
+                d.task.title
+            ))
+        })?;
+        out.push(Routine {
+            id: new_id(),
+            next_at: Routine::first_after(&repeat, now),
+            repeat,
+            task: d.task.clone(),
+            skip_if_open: d.skip_if_open,
+            enabled: true,
+            last: None,
+            history: Vec::new(),
+            last_task: None,
+            runs: 0,
+            created_at: now,
+            created_by: by.to_string(),
+            extra: BTreeMap::new(),
+        });
+    }
+    Ok(out)
 }
 
 pub fn is_routine_id(s: &str) -> bool {
@@ -428,6 +568,9 @@ fn record(state: &AppState, team: &Team, rid: &str, next: Option<Option<i64>>, l
                 x.runs = x.runs.saturating_add(1);
                 x.last_task = last.task;
             }
+            x.history.push(last.clone());
+            let over = x.history.len().saturating_sub(HISTORY_KEEP);
+            x.history.drain(..over);
             x.last = Some(last);
         }
     });
@@ -456,31 +599,39 @@ fn check_right(ctx: &ClientContext, team: &Team) -> ApiResult<()> {
     Ok(())
 }
 
-/// Whether `task` can be filed on `team`'s board as the team is now: a
+/// What a routine's task may not name, as a refusal: `None` when it names
+/// only what it takes.
+fn task_fields(task: &RoutineTask) -> Option<String> {
+    if task.extra.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = task.extra.keys().map(String::as_str).collect();
+    Some(format!(
+        "A routine's task takes a title, what to do, acceptance, a role or a kind, a class, a \
+         priority, files, constraints, a model and deliverables — not {}: a goal, what a task \
+         depends on and where it comes from change on the board meanwhile.",
+        names.join(", ")
+    ))
+}
+
+/// Whether `task` can be filed on a board whose roles are `roster`: a
 /// scratch board checks it as the real one would.
+fn task_takes(roster: &[RoleRef], task: &RoutineTask) -> Result<(), super::board::BoardError> {
+    let mut scratch = super::board::Board::default();
+    scratch
+        .create(task.draft(), &super::board::Actor::System, roster, now_ms())
+        .map(|_| ())
+}
+
+/// Whether `task` can be filed on `team`'s board as the team is now.
 fn check_task(team: &Team, task: &RoutineTask) -> ApiResult<()> {
-    if !task.extra.is_empty() {
-        let names: Vec<&str> = task.extra.keys().map(String::as_str).collect();
-        return Err(invalid(format!(
-            "A routine's task takes a title, what to do, acceptance, a role or a kind, a class, \
-             a priority, files, constraints and a model — not {}: a goal, what a task depends on \
-             and where it comes from change on the board meanwhile.",
-            names.join(", ")
-        )));
+    if let Some(why) = task_fields(task) {
+        return Err(invalid(why));
     }
     if let Some(m) = &task.model {
         crate::claude::owned::validate_model(&m.model)?;
     }
-    let mut scratch = super::board::Board::default();
-    scratch
-        .create(
-            task.draft(),
-            &super::board::Actor::System,
-            &team.roster(),
-            now_ms(),
-        )
-        .map(|_| ())
-        .map_err(board_error)
+    task_takes(&team.roster(), task).map_err(board_error)
 }
 
 /// `GET /api/teams/{id}/routines`: `{routines, zone}`, each whole.
@@ -528,6 +679,7 @@ pub async fn create(
         skip_if_open: body.skip_if_open,
         enabled: body.enabled,
         last: None,
+        history: Vec::new(),
         last_task: None,
         runs: 0,
         created_at: now,
@@ -733,6 +885,59 @@ pub async fn run_now(
     Ok(Json(json!({ "routine": routine, "task": task })))
 }
 
+/// `GET /api/teams/{id}/routines/{rid}/history` → `{runs, total,
+/// pending}`: its last runs, newest first — each filed one with its task as
+/// the board has it now (`title`, `status`) and what it cost (`cost`, the
+/// scheduler's estimates) — what they all cost, and how many of their ends
+/// are still being read. Computed at each read, never kept.
+pub async fn history(
+    Authed(_): Authed,
+    State(state): State<AppState>,
+    Path((id, rid)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    let team = team_of(&state, &id)?;
+    let r = is_routine_id(&rid)
+        .then(|| team.routines.iter().find(|r| r.id == rid).cloned())
+        .flatten()
+        .ok_or_else(unknown)?;
+    let mut runs = r.history;
+    // One an older build kept has only its last run.
+    if runs.is_empty() {
+        runs.extend(r.last);
+    }
+    let filed = |run: &RoutineRun| run.task.filter(|_| run.outcome == RunOutcome::Filed);
+    let ids: Vec<u64> = runs.iter().filter_map(filed).collect();
+    let tasks: BTreeMap<u64, (String, super::board::TaskStatus)> =
+        state.teams.boards.read(&team.project, |b| {
+            ids.iter()
+                .filter_map(|id| b.get(*id).map(|t| (*id, (t.title.clone(), t.status))))
+                .collect()
+        });
+    let records = state.scheduler.outcomes.all();
+    let key = super::board::board_key(&team.project);
+    let (costs, total, pending) = super::reports::tasks(&records, &key, &ids);
+    let shown: Vec<Value> = runs
+        .iter()
+        .rev()
+        .map(|run| {
+            let mut v = json!(run);
+            if let Some(t) = filed(run) {
+                if let Some((title, status)) = tasks.get(&t) {
+                    v["title"] = json!(title);
+                    v["status"] = json!(status);
+                }
+                if let Some(c) = costs.get(&t) {
+                    v["cost"] = json!(c);
+                }
+            }
+            v
+        })
+        .collect();
+    Ok(Json(
+        json!({ "runs": shown, "total": total, "pending": pending }),
+    ))
+}
+
 /// The audit line of a change: the ids, its times, whether it is on.
 fn audit_change(state: &AppState, ctx: &ClientContext, action: &str, team: &Team, r: &Routine) {
     audit(
@@ -800,6 +1005,7 @@ mod tests {
             enabled: true,
             next_at: Some(5),
             last: None,
+            history: Vec::new(),
             last_task: None,
             runs: 0,
             created_at: 1,
@@ -812,5 +1018,165 @@ mod tests {
             "{v}"
         );
         assert_eq!(serde_json::from_value::<Routine>(v).unwrap(), r);
+    }
+
+    fn run(at: i64, outcome: RunOutcome, task: Option<u64>) -> RoutineRun {
+        RoutineRun {
+            at,
+            due: at,
+            outcome,
+            task,
+            detail: None,
+        }
+    }
+
+    #[test]
+    fn a_routines_history_round_trips_and_an_older_one_reads_without_it() {
+        let older = json!({
+            "id": "rt_0123456789ab",
+            "repeat": { "kind": "daily", "time": "09:00" },
+            "task": { "title": "Check the logs" },
+            "last": { "at": 5, "due": 5, "outcome": "filed", "task": 3 }
+        });
+        let r: Routine = serde_json::from_value(older).unwrap();
+        assert!(r.history.is_empty() && r.last.is_some());
+        let mut r = r;
+        r.history = vec![
+            run(1, RunOutcome::Skipped, None),
+            run(5, RunOutcome::Filed, Some(3)),
+        ];
+        let v = serde_json::to_value(&r).unwrap();
+        assert_eq!(v["history"][1]["task"], 3, "{v}");
+        assert_eq!(v["history"][0]["outcome"], "skipped", "{v}");
+        assert_eq!(serde_json::from_value::<Routine>(v).unwrap(), r);
+    }
+
+    fn template_with(routines: Value) -> Template {
+        serde_json::from_value(json!({
+            "id": "learning",
+            "name": "Learning",
+            "roles": [
+                { "id": "lead", "title": "Lead", "lead": true },
+                { "id": "dev", "title": "Developer" }
+            ],
+            "routines": routines
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_templates_routines_are_read_one_by_one() {
+        let t = template_with(json!([
+            { "repeat": { "kind": "daily", "time": "09:00" },
+              "task": { "title": "Check the logs", "role": "dev",
+                        "deliverables": ["notes/logs.md"] },
+              "skipIfOpen": true },
+            { "repeat": { "kind": "fortnightly", "day": 3 },
+              "task": { "title": "From a newer build" } },
+            "not a routine",
+            { "repeat": { "kind": "cron", "expr": "0 9 * * 1" },
+              "task": { "title": "Plan the week" },
+              "someday": 1 }
+        ]));
+        let titles: Vec<&str> = t.routines.iter().map(|d| d.task.title.as_str()).collect();
+        assert_eq!(titles, ["Check the logs", "Plan the week"]);
+        assert!(t.routines[0].skip_if_open);
+        assert_eq!(t.routines[0].task.deliverables, ["notes/logs.md"]);
+        assert_eq!(t.routines[1].extra.get("someday"), Some(&json!(1)));
+        let v = serde_json::to_value(&t).unwrap();
+        assert_eq!(v["routines"][1]["someday"], 1, "{v}");
+        assert_eq!(v["routines"][0]["skipIfOpen"], true, "{v}");
+        // None: none written.
+        let none = template_with(json!([]));
+        assert!(serde_json::to_value(&none)
+            .unwrap()
+            .get("routines")
+            .is_none());
+    }
+
+    #[test]
+    fn what_a_templates_routine_may_be() {
+        let now = 1_800_000_000_000;
+        let t = template_with(json!([]));
+        let def = |v: Value| -> RoutineDef { serde_json::from_value(v).unwrap() };
+        let good = def(json!({
+            "repeat": { "kind": "weekly", "days": [1, 4], "time": "08:30" },
+            "task": { "title": "Review the open issues", "role": "dev" }
+        }));
+        assert_eq!(def_problem(&t, &good, now), None);
+        let cases = [
+            (
+                json!({ "repeat": { "kind": "once", "at": now + 3_600_000 },
+                        "task": { "title": "Once" } }),
+                "repeat",
+                "a one-time one",
+            ),
+            (
+                json!({ "repeat": { "kind": "cron", "expr": "61 * * * *" },
+                        "task": { "title": "Bad time" } }),
+                "repeat",
+                "",
+            ),
+            (
+                json!({ "repeat": { "kind": "daily", "time": "09:00" },
+                        "task": { "title": "Somebody else's", "role": "designer" } }),
+                "task",
+                "designer",
+            ),
+            (
+                json!({ "repeat": { "kind": "daily", "time": "09:00" },
+                        "task": { "title": "A goal's", "goalId": 2 } }),
+                "task",
+                "goalId",
+            ),
+            (
+                json!({ "repeat": { "kind": "daily", "time": "09:00" },
+                        "task": { "title": "", "role": "dev" } }),
+                "task",
+                "",
+            ),
+            (
+                json!({ "repeat": { "kind": "daily", "time": "09:00" },
+                        "task": { "title": "A model", "model": { "model": "-p" } } }),
+                "task",
+                "not a model name",
+            ),
+        ];
+        for (v, part, says) in cases {
+            let d = def(v.clone());
+            let (at, why) = def_problem(&t, &d, now).unwrap_or_else(|| panic!("{v}"));
+            assert_eq!(at, part, "{v}: {why}");
+            assert!(why.contains(says), "{v}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_start_keeps_only_the_routines_its_starter_chose() {
+        let now = 1_800_000_000_000;
+        let t = template_with(json!([
+            { "repeat": { "kind": "daily", "time": "09:00" },
+              "task": { "title": "Check the logs", "role": "dev" } },
+            { "repeat": { "kind": "daily", "time": "18:00" },
+              "task": { "title": "Write the day's notes" }, "skipIfOpen": true }
+        ]));
+        let all: Vec<RoleRef> = t.roles.iter().map(RoleDef::role_ref).collect();
+        assert!(chosen(&t, &all, &[], "Desktop", now).unwrap().is_empty());
+        let kept = chosen(&t, &all, &[1, 1], "Desktop", now).unwrap();
+        assert_eq!(kept.len(), 1);
+        let r = &kept[0];
+        assert!(is_routine_id(&r.id) && r.enabled && r.skip_if_open, "{r:?}");
+        assert_eq!(
+            (r.task.title.as_str(), r.created_by.as_str(), r.created_at),
+            ("Write the day's notes", "Desktop", now)
+        );
+        assert!(r.next_at.is_some_and(|n| n > now), "{r:?}");
+        let both = chosen(&t, &all, &[0, 1], "Desktop", now).unwrap();
+        assert_ne!(both[0].id, both[1].id);
+        let err = chosen(&t, &all, &[2], "Desktop", now).unwrap_err();
+        assert!(err.to_string().contains("no routine 2"), "{err}");
+        // A team without the developer's role cannot keep its routine.
+        let lead_only: Vec<RoleRef> = all.iter().filter(|r| r.id == "lead").cloned().collect();
+        let err = chosen(&t, &lead_only, &[0], "Desktop", now).unwrap_err();
+        assert!(err.to_string().contains("Check the logs"), "{err}");
     }
 }

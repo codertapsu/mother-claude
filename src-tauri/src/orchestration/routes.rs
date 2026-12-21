@@ -199,6 +199,10 @@ pub fn router() -> axum::Router<AppState> {
             post(super::routines::run_now),
         )
         .route(
+            "/teams/{id}/routines/{routine}/history",
+            get(super::routines::history),
+        )
+        .route(
             "/teams/{id}/messages",
             get(list_messages).post(post_message),
         )
@@ -565,6 +569,9 @@ pub struct StartBody {
     /// team whose gate Mother Claude runs starts only with it
     /// (`409 confirm_command`).
     pub accept_command: Option<String>,
+    /// The template's routines its team keeps, by their place in it (from
+    /// 0): none unless chosen.
+    pub routines: Vec<usize>,
 }
 
 /// What a resume may carry.
@@ -1155,6 +1162,19 @@ pub async fn start_team(
         .map(|b| super::board::clean(b, super::board::BRIEF_MAX))
         .filter(|b| !b.is_empty());
     let starter = who(&state, &ctx);
+    // The template's routines its starter chose, for the roles the team
+    // has (a role whose optional folder was left out has none).
+    let roster: Vec<super::board::RoleRef> = template
+        .roles
+        .iter()
+        .filter(|r| teams::folder_in(&project, &folders, r).is_some())
+        .map(templates::RoleDef::role_ref)
+        .collect();
+    let routines = super::routines::chosen(&template, &roster, &body.routines, &starter, now_ms())?;
+    // They are the team's own from now on: its copy of the template offers
+    // none, so no later edit of the team is checked against routines its
+    // starter did not choose.
+    template.routines.clear();
     // The brief is a goal of the board: the lead hears of it once, as of
     // every goal, and the board's work is for it.
     let brief_goal = match &brief {
@@ -1198,7 +1218,7 @@ pub async fn start_team(
         gate_sha256,
         role_requests: Vec::new(),
         paused: None,
-        routines: Vec::new(),
+        routines,
         extra: BTreeMap::new(),
     };
     let id = team.id.clone();
@@ -1214,6 +1234,7 @@ pub async fn start_team(
             "folders": team.folders.len(),
             "goal": team.brief_goal,
             "gateCommandSha256": team.gate_sha256,
+            "routines": team.routines.len(),
         }),
     );
     note_device_action(

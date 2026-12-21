@@ -212,7 +212,13 @@ only the pauses it made, and stopping the team ends it. **Routines**
 on the scheduled prompts' times (`schedule::Repeat`), as Mother Claude
 (`Actor::System`), the next time kept before the task is filed; a stopped
 or paused team files nothing, and a missed time is filed within the
-scheduled prompts' grace or recorded as missed. **A team's activity**
+scheduled prompts' grace or recorded as missed. Each keeps its last 20
+runs (`Routine.history`), read with what their tasks cost at each request
+(`GET …/routines/{r}/history`, `reports::tasks`); a template may come with
+routines (`Template.routines`: five at most, each repeating, each read
+alone), and a start keeps only the ones its starter chose (`routines`,
+their places in the template) as the team's own — its copy of the
+template keeps none. **A team's activity**
 (`orchestration::activity`) is read at each request, never stored: its
 board's histories and progress notes, its thread and the audit's `team.*`
 lines that name it (a guard's refusal by file name, never its path);

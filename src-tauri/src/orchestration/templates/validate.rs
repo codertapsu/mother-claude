@@ -405,6 +405,21 @@ pub fn validate(t: &Template) -> Report {
             );
         }
     }
+    // The routines its team may come with: repeating ones, offered at the
+    // start (docs/TEAMS.md "Routines").
+    use super::super::routines::{def_problem, TEMPLATE_ROUTINES_MAX};
+    if t.routines.len() > TEMPLATE_ROUTINES_MAX {
+        r.error(
+            "routines",
+            format!("At most {TEMPLATE_ROUTINES_MAX} routines."),
+        );
+    }
+    let now = crate::claude::registry::now_ms();
+    for (i, d) in t.routines.iter().enumerate() {
+        if let Some((part, why)) = def_problem(t, d, now) {
+            r.error(format!("routines[{i}].{part}"), why);
+        }
+    }
     r
 }
 
