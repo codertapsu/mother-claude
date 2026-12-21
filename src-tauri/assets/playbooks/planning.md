@@ -6,10 +6,11 @@ approved, so give it the time it needs.
 
 ## 1. Understand the goal
 
-- Read it whole: `team_goal {"id": G}` gives its brief and its tasks so far.
-- Read what it touches: the code, its tests, the project's own instructions
+- Read it whole: `team_goal {"id": G}` gives its brief, its tasks so far
+  and the questions asked on it, with their answers.
+- Read before you ask: the code, its tests, the project's own instructions
   (CLAUDE.md, README, contributing notes) and the plans already in the
-  repository.
+  repository. Never ask your user what the folders answer.
 - Say in one sentence what is true once the goal is done. If you cannot,
   the brief is not clear enough yet: see step 2.
 
@@ -20,12 +21,16 @@ approved, so give it the time it needs.
 - Decide what several tasks share before anybody writes code: names,
   signatures, data shapes, files. A worker sees only its own task, so
   whatever two tasks must agree on is decided here.
-- A question only your user can answer (what the product should do, a
-  trade-off that costs them something) goes into the plan's open questions.
-  Where your user approves plans, they answer it when they approve, or send
-  the plan back with a note. Otherwise decide it yourself and record the
-  ruling (`ruling` on `team_goal`: what you decided, why, and what it costs
-  if it is wrong).
+- Ask your user what only they can decide (what the product should do, a
+  trade-off that costs them something) on the goal itself:
+  `team_goal {"id": G, "ask": [...]}`, at most three at a time. For each:
+  the choice (two to six `options`, or none for an answer in their words),
+  what you found, what is missing and what the answer changes (`why`), and
+  the option you recommend (`recommended`). Ask early, before the tasks
+  that depend on the answer; plan the rest meanwhile. They answer on their
+  phone or desktop, and you hear each answer.
+- Decide the rest yourself, and record the ruling (`ruling` on
+  `team_goal`: what you decided, why, and what it costs if it is wrong).
 
 ## 3. Write the plan
 
@@ -38,7 +43,7 @@ holds:
   each once, with the exact values;
 - the tasks in order, each with what it takes from earlier tasks and what
   it gives later ones;
-- the open questions, if any.
+- what your user answered, and what you assumed.
 
 ## 4. Write the tasks
 
@@ -69,6 +74,11 @@ kind (`kind`) when roles share the work:
   saying which.
 - The plan is shorter than the code it describes: decisions, not the code
   itself.
+- The goal's brief says, in a line each: **in scope**, **out of scope**,
+  **done means** and **assumptions** (`team_goal {"id": G, "brief": …}`),
+  so whoever approves the plan reads what they agree to.
+- No question of yours waits on the goal: its approval waits for the
+  answers. Withdraw one you no longer need (`withdraw: [its number]`).
 
 ## 6. Ask for the approval
 

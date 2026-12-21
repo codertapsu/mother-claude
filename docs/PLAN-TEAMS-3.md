@@ -639,7 +639,7 @@ that turned into several commits, or was done differently, says so here and unde
 ### M2 — Questions, goals in order, deliverables (v0.22.0)
 
 - [x] 1. `feat(teams): the lead asks questions on a goal`
-- [ ] 2. `feat(teams): the planning playbook asks before it plans`
+- [x] 2. `feat(teams): the planning playbook asks before it plans`
 - [ ] 3. `feat(teams): goals in order`
 - [ ] 4. `feat(teams): a task's deliverables, checked at task_done`
 - [ ] 5. `feat(teams): read a deliverable from its task`
@@ -706,3 +706,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-21 | M1 to M4 ship as one release once M4 is done, not four: no release between the milestones. | Your call: building and releasing on both computers takes too long to repeat four times. |
 | 2026-12-21 | The lead may ask on any goal that is open, not only one that plans, and may withdraw a question it no longer needs answered (`team_goal` `withdraw`). Asking takes back the approval a plan waited for; the lead's own approval (where the lead approves plans) waits for the answers too, the user's never does. A goal keeps 40 questions at most. A question also keeps who asked it (`askedBy`) and when it was withdrawn (`withdrawnAt`); `freeText` is kept only beside options. | A question can come up mid-work; a question asked by mistake must not hold a plan for ever; the user may approve what they see. |
 | 2026-12-21 | A goal's open questions are one need, with how many more wait, and one push of a new kind (*The lead has a question*, under the Questions setting). They are the user's move, and a goal that plans waits for them instead of for the lead. `team_status` counts them on each goal (`questions`). | One line per goal on the screens; the lead is not nudged while it waits for answers. |
+| 2026-12-21 | Charter revision 8 is the lead's alone, and its whole charter does not change: a new lead learns of questions from `team_goal`'s description and the planning playbook, a resumed one from the revision's note. `PLUGIN_VERSION` stays: the plugin's version follows the app's, which the release raises. | The largest team's lead charter is within 27 characters of the 6,000 Mother Claude may write. |

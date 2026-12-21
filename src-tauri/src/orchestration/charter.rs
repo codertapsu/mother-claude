@@ -30,8 +30,10 @@ use crate::machines::work::roles::lead::Place;
 /// step (`team_playbook`), and how the team's review stages, its gate, a
 /// goal's final review and its finish step go; 6: the lead asks for a role
 /// the team lacks (`team_propose_role`). 7 (v0.21.0): a finished task
-/// answers each of its acceptance criteria ([`ACCEPTANCE_REV`]).
-pub const CHARTER_REV: u32 = 7;
+/// answers each of its acceptance criteria ([`ACCEPTANCE_REV`]); 8: the
+/// lead asks its user questions on a goal, and writes what a plan agrees
+/// to into its brief.
+pub const CHARTER_REV: u32 = 8;
 
 /// The revision from which a role's conversation knows that `task_done`
 /// answers each acceptance criterion and that `done` needs every one
@@ -206,7 +208,27 @@ const UPDATES: &[Update] = &[
         rev: 7,
         note: acceptance_note,
     },
+    Update {
+        rev: 8,
+        note: questions_note,
+    },
 ];
+
+/// Revision 8: the lead asks its user questions on a goal, and a plan's
+/// approval waits for their answers; before it asks for one, the goal's
+/// brief says what is in and out of scope, what done means and what it
+/// assumes. The lead's alone: a worker asks the lead.
+fn questions_note(_team: &Team, role: &RoleDef, _place: Option<&Place>) -> Option<String> {
+    role.lead.then(|| {
+        "You can ask your user questions on a goal now, for what only they can decide: \
+         team_goal {\"id\": N, \"ask\": [{\"text\": …, \"options\": […], \"recommended\": …, \
+         \"why\": …}]}, three at a time. They answer from their phone or desktop, you hear each \
+         answer, and the plan's approval waits for their answers (withdraw takes yours back). \
+         Before you ask for a plan's approval, write into the goal's brief what is in scope, what \
+         is out, what done means and what you assumed. team_playbook planning says how."
+            .to_string()
+    })
+}
 
 /// Revision 7: a finished task answers each of its acceptance criteria,
 /// and `done` needs every one passed. A worker hears how to answer them;
@@ -1975,6 +1997,19 @@ mod tests {
         for before in [None, Some(NO_CHARTER_REV), Some(FIRST_CHARTER_REV), Some(6)] {
             assert!(!knows_acceptance(before), "{before:?}");
         }
+        // Revision 8: the lead hears that it may ask its user questions on
+        // a goal, and what a plan's brief says before its approval; a
+        // worker hears nothing new.
+        let told = update_for(&team, lead, 7, None).unwrap();
+        assert!(
+            told.contains("You can ask your user questions on a goal now"),
+            "{told}"
+        );
+        assert!(
+            told.contains("what is in scope, what is out, what done means and what you assumed"),
+            "{told}"
+        );
+        assert_eq!(update_for(&team, worker, 7, None), None);
         // Two changes: one for everybody, one only the lead hears.
         let updates = [
             Update {
