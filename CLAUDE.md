@@ -347,7 +347,10 @@ taken as before. Then the **finish step** (`integration.finish`) is the
 lead's own Bash calls, never ours: a merge Mother Claude checks with
 `code::contains` against the commit the review approved
 (`delegation::goal_rule`, `GoalRule::merged`) before the lead's done is
-accepted, a pull request kept as named (`Goal.finish`). A task waits for
+accepted, a pull request kept as named (`Goal.finish`) with where the
+lead's push left the team's branch, read here only
+(`code::pushed_tip`: its remote-tracking branch, never the network;
+`GoalRule::pushed`, `Finished::pushed`). A task waits for
 its goal's plan, for the goals its goal comes after (`Goal.after`, the
 goal's base read once they are done, never at its approval) and for the
 tasks it depends on (`Task.wait`, `dependsOn`; `Board::settle` keeps it in line and

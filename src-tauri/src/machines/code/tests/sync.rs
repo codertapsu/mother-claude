@@ -5,8 +5,8 @@
 
 use super::*;
 use crate::machines::code::{
-    changes, keep_and_put_back, limits_only, prune_snapshots, read_state, root_commits, undo,
-    BranchAction, CodeError, PutBack, PutBackError, Reset, TreeState,
+    changes, keep_and_put_back, limits_only, prune_snapshots, pushed_tip, read_state, root_commits,
+    undo, BranchAction, CodeError, PutBack, PutBackError, Reset, TreeState,
 };
 
 const SYNC: &str = "sy_0123456789abcdef";
@@ -440,4 +440,61 @@ fn old_steps_are_pruned_and_the_newest_kept() {
     );
     assert_eq!(refs(&w.src), 4);
     assert_eq!(prune_snapshots(&git, &w.src, SYNC, 2).expect("prune"), 0);
+}
+
+#[test]
+fn where_a_branch_was_pushed_is_read_here_from_its_remote_tracking_branch() {
+    let w = World::new();
+    w.seed_with(&[&[("a.txt", "1")]]);
+    w.clones();
+    let src = &w.src;
+    let head = |dir: &Path| w.fx.git(dir, &["rev-parse", "HEAD"]);
+    let commit = |dir: &Path, rel: &str, text: &str| {
+        put(dir, rel, text);
+        w.fx.git(dir, &["add", "-A"]);
+        w.fx.git(dir, &["commit", "-q", "-m", rel]);
+    };
+    let read = |branch: &str| pushed_tip(&runner(), src, branch).expect("read");
+    w.fx.git(src, &["checkout", "-q", "-b", "team/login"]);
+    commit(src, "b.txt", "2");
+    // Never pushed: origin's branch of that name, not there.
+    assert_eq!(
+        read("refs/heads/team/login"),
+        ("origin/team/login".into(), None)
+    );
+    // Pushed: where the push left it, and a later commit does not move it.
+    w.fx.git(src, &["push", "-q", "-u", "origin", "team/login"]);
+    let pushed = head(src);
+    commit(src, "c.txt", "3");
+    assert_ne!(head(src), pushed);
+    assert_eq!(
+        read("refs/heads/team/login"),
+        ("origin/team/login".into(), Some(pushed.clone()))
+    );
+    // Its upstream wins over the name.
+    w.fx.git(
+        src,
+        &["push", "-q", "-u", "origin", "team/login:review/login"],
+    );
+    assert_eq!(
+        read("refs/heads/team/login"),
+        ("origin/review/login".into(), Some(head(src)))
+    );
+    // Pushed without an upstream: origin's branch of that name.
+    w.fx.git(src, &["checkout", "-q", "-b", "team/other"]);
+    w.fx.git(src, &["push", "-q", "origin", "team/other"]);
+    assert_eq!(
+        read("refs/heads/team/other"),
+        ("origin/team/other".into(), Some(head(src)))
+    );
+    // Only a branch.
+    for bad in ["team/login", "refs/heads/a..b", "refs/remotes/origin/main"] {
+        assert!(
+            matches!(
+                pushed_tip(&runner(), src, bad),
+                Err(CodeError::Invalid { .. })
+            ),
+            "{bad}"
+        );
+    }
 }

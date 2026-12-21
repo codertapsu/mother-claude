@@ -252,6 +252,18 @@ pub struct Finished {
     /// it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pull_request: Option<String>,
+    /// With a pull request: whether the team's branch was pushed at
+    /// `commit`, as the home repository knows it ([`PushCheck`], never
+    /// asked over the network); none when it could not be read or that
+    /// repository knows of no push.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pushed: Option<bool>,
+    /// The remote-tracking branch read (`origin/team/login`), and its tip
+    /// then (none: no such branch here).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pushed_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pushed_tip: Option<String>,
     pub at: i64,
     pub by: String,
     #[serde(flatten)]
@@ -269,6 +281,20 @@ pub struct MergeCheck {
     pub target_tip: Option<String>,
     /// The target holds `commit` (`code::contains`).
     pub holds: bool,
+}
+
+/// What Mother Claude read for a goal of a team that opens a pull request
+/// when it is closed ([`GoalRule::pushed`]): where the team's branch was
+/// last pushed, as the home repository knows it (`code::pushed_tip`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PushCheck {
+    /// The commit that should be there: the one the goal's final review
+    /// approved, else the tip of the team's branch.
+    pub commit: String,
+    /// The remote-tracking branch read (`origin/team/login`).
+    pub tracking: String,
+    /// Its tip here; none when there is no such branch.
+    pub tip: Option<String>,
 }
 
 /// A goal in a list (`team_status`), its tasks counted.
@@ -365,9 +391,19 @@ pub(super) fn finished(
         .merged
         .as_ref()
         .filter(|m| m.holds && approved.as_ref().is_none_or(|a| *a == m.commit));
+    let push = rule.pushed.as_ref().filter(|_| pull_request.is_some());
+    let pushed = push.and_then(|p| {
+        let tip = p.tip.as_deref()?;
+        Some(tip == approved.as_deref().unwrap_or(&p.commit))
+    });
     Finished {
         step: rule.finish,
-        commit: approved.or_else(|| rule.merged.as_ref().map(|m| m.commit.clone())),
+        pushed,
+        pushed_ref: push.map(|p| p.tracking.clone()),
+        pushed_tip: push.and_then(|p| p.tip.clone()),
+        commit: approved
+            .or_else(|| rule.merged.as_ref().map(|m| m.commit.clone()))
+            .or_else(|| push.map(|p| p.commit.clone())),
         target: rule
             .target
             .clone()
@@ -391,12 +427,31 @@ pub(super) fn finish_line(f: &Finished) -> String {
         .unwrap_or_default();
     match (f.step, f.merged, &f.pull_request) {
         (_, true, _) => format!("merged into {target}{at}, which Mother Claude checked"),
-        (_, false, Some(p)) => {
-            format!("pull request {p}, as named (Mother Claude does not check it)")
-        }
+        (_, false, Some(p)) => format!(
+            "pull request {p}, as named (Mother Claude does not check it){}",
+            pushed_words(f)
+        ),
         (FinishStep::Merge, false, None) => format!("closed without a merge into {target} found"),
         (FinishStep::Pr, false, None) => "closed without a pull request named".to_string(),
         (FinishStep::Keep, false, None) => format!("its work stays on the team's branch{at}"),
+    }
+}
+
+/// Where a pull request's branch was found, as a goal's history says it:
+/// "; origin/team/x is at aaaaaaaaaaaa here, the commit it closed at";
+/// nothing when it was not read.
+fn pushed_words(f: &Finished) -> String {
+    let Some(r) = f.pushed_ref.as_deref() else {
+        return String::new();
+    };
+    let at = f.commit.as_deref().map(short_commit).unwrap_or_default();
+    match (f.pushed, f.pushed_tip.as_deref()) {
+        (Some(true), _) => format!("; {r} is at {at} here, the commit it closed at"),
+        (Some(false), Some(tip)) => format!(
+            "; {r} is at {} here, not at {at}, the commit it closed at",
+            short_commit(tip)
+        ),
+        _ => format!("; there is no {r} here: Mother Claude cannot tell whether {at} was pushed"),
     }
 }
 
@@ -475,6 +530,8 @@ pub struct GoalRule {
     pub target: Option<String>,
     /// For a merge, read when a goal is closed (done).
     pub merged: Option<MergeCheck>,
+    /// For a pull request, read when a goal is closed (done).
+    pub pushed: Option<PushCheck>,
 }
 
 /// A goal after an operation, and what the operation did.

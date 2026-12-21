@@ -1284,6 +1284,75 @@ fn a_goal_closes_once_its_finish_step_is_done() {
         "finish",
         "pull request https://github.com/o/r/pull/7, as named (Mother Claude does not check it)"
     ));
+    let f = c.goal.finish.as_ref().unwrap();
+    assert_eq!((f.pushed, f.pushed_ref.as_deref()), (None, None));
+    // Where its branch was pushed, as the home repository knows it:
+    // at the approved commit, elsewhere, or no such branch here.
+    let pushed = |tip: Option<&str>, commit: &str| GoalRule {
+        pushed: Some(PushCheck {
+            commit: commit.into(),
+            tracking: "origin/team/login".into(),
+            tip: tip.map(str::to_string),
+        }),
+        ..to_pr.clone()
+    };
+    let b_tip = "b".repeat(40);
+    let mut c = c;
+    for (rule, is, says) in [
+        (
+            pushed(Some(&approved), &approved),
+            Some(true),
+            "; origin/team/login is at aaaaaaaaaaaa here, the commit it closed at",
+        ),
+        (
+            pushed(Some(&b_tip), &approved),
+            Some(false),
+            "; origin/team/login is at bbbbbbbbbbbb here, not at aaaaaaaaaaaa, the commit it \
+             closed at",
+        ),
+        (
+            pushed(None, &approved),
+            None,
+            "; there is no origin/team/login here: Mother Claude cannot tell whether \
+             aaaaaaaaaaaa was pushed",
+        ),
+        // The review's approval is what counts, not a tip read meanwhile.
+        (
+            pushed(Some(&b_tip), &b_tip),
+            Some(false),
+            "; origin/team/login is at bbbbbbbbbbbb here, not at aaaaaaaaaaaa, the commit it \
+             closed at",
+        ),
+    ] {
+        b.update_goal(1, to(GoalStatus::Active), &user(), &to_pr, 10)
+            .unwrap();
+        c = b
+            .update_goal(1, pr("https://github.com/o/r/pull/7"), &lead(), &rule, 10)
+            .unwrap();
+        let f = c.goal.finish.as_ref().unwrap();
+        assert_eq!(f.pushed, is, "{says}");
+        assert_eq!(f.commit.as_deref(), Some(approved.as_str()));
+        let line = c
+            .goal
+            .history
+            .iter()
+            .rev()
+            .find(|h| h.action == "finish")
+            .and_then(|h| h.detail.clone())
+            .unwrap_or_default();
+        assert_eq!(
+            line,
+            format!(
+                "pull request https://github.com/o/r/pull/7, as named (Mother Claude does not \
+                 check it){says}"
+            )
+        );
+    }
+    let text = serde_json::to_string(c.goal.finish.as_ref().unwrap()).unwrap();
+    assert!(
+        text.contains(r#""pushed":false,"pushedRef":"origin/team/login","pushedTip":"#),
+        "{text}"
+    );
     b.update_goal(1, to(GoalStatus::Active), &user(), &to_pr, 11)
         .unwrap();
     let c = b

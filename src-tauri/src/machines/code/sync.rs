@@ -225,6 +225,37 @@ pub fn tip_of(git: &GitRunner, repo: &Path, branch: &str) -> Result<Option<Strin
     op.rev(&info.top, &format!("{branch}^{{commit}}"))
 }
 
+/// Where `branch` (`refs/heads/…`) was last pushed, as this repository
+/// knows it — read here, never asked over the network: the
+/// remote-tracking branch of its upstream, else `origin`'s of the same
+/// name (a push updates it). That branch's short name (`origin/team/x`)
+/// and its tip here, none when there is no such branch.
+pub fn pushed_tip(
+    git: &GitRunner,
+    repo: &Path,
+    branch: &str,
+) -> Result<(String, Option<String>), CodeError> {
+    if !valid_branch(branch) {
+        return Err(CodeError::Invalid {
+            what: "branch",
+            value: branch.to_string(),
+        });
+    }
+    let op = git.begin()?;
+    let info = repo_info(&op, repo)?;
+    let out = op.git(&info.top, &["for-each-ref", "--format=%(upstream)", branch])?;
+    let upstream = out.lines().next().unwrap_or_default().trim();
+    let tracking = upstream
+        .strip_prefix("refs/remotes/")
+        .filter(|rest| valid_branch(&format!("refs/heads/{rest}")))
+        .map_or_else(
+            || format!("origin/{}", &branch["refs/heads/".len()..]),
+            str::to_string,
+        );
+    let tip = op.rev(&info.top, &format!("refs/remotes/{tracking}^{{commit}}"))?;
+    Ok((tracking, tip))
+}
+
 /// Keeps the newest `keep` snapshots of `session` (a sync's steps) and
 /// deletes the refs of the older ones: the newest are what the next step
 /// chains on (F6); the rest only grow the haves. Answers how many went.

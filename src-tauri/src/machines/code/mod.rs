@@ -71,7 +71,7 @@ pub use review::{
 pub use snapshot::{drop_snapshot, haves, snapshot};
 pub use sync::{
     changes, keep_and_put_back, kept_prefix, known_commits, limits_only, prune_snapshots,
-    read_state, root_commits, tip_of, Changes, Checkout, Kept, PutBack, PutBackError,
+    pushed_tip, read_state, root_commits, tip_of, Changes, Checkout, Kept, PutBack, PutBackError,
 };
 pub use task::{
     contains, drop_task_refs, land_task_branch, remove_task_tree, result_session, role_branch,

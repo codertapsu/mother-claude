@@ -70,7 +70,7 @@ use serde_json::json;
 use super::board::{
     need_words, short_commit, stage_line, times, verdict_line, AcceptanceStatus, Change,
     ChangeKind, DeliveredState, FinalState, GateState, Goal, GoalChange, GoalChangeKind, GoalRule,
-    GoalStatus, MergeCheck, Question, ReviewState, Reviewer, TaskStatus, WaitKind,
+    GoalStatus, MergeCheck, PushCheck, Question, ReviewState, Reviewer, TaskStatus, WaitKind,
 };
 use super::events::TeamsFrame;
 use super::metrics::{self, TaskOutcome, TaskResult};
@@ -2301,10 +2301,11 @@ mod tests {
         t.template.integration.finish = Some(FinishStep::Pr);
         assert_eq!(
             finish_words(&t, &approved.goal),
-            "Push team/login and open a pull request against main — git push, then gh pr \
-             create, each its own Bash call — then close it with its report and the pull \
-             request's address: team_goal {\"id\": 1, \"status\": \"done\", \"report\": …, \
-             \"pullRequest\": \"https://…\"}."
+            "Push team/login (at aaaaaaaaaaaa, the commit its review approved) and open a \
+             pull request against main — git push, then gh pr create, each its own Bash call — \
+             then close it with its report and the pull request's address: team_goal {\"id\": \
+             1, \"status\": \"done\", \"report\": …, \"pullRequest\": \"https://…\"}. Mother \
+             Claude reads where your push left team/login."
         );
         t.template.integration.finish = None;
         assert_eq!(

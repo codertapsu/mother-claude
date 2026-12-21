@@ -30,13 +30,16 @@ pub async fn goal_rule(
         branch: t.team_branch().map(str::to_string),
         target: t.finish_target().map(str::to_string),
         merged: None,
+        pushed: None,
     };
     if ordered || matches!(to, Some(GoalStatus::Active | GoalStatus::Done)) {
         rule.base = branch_tip(state, team).await;
     }
     if let (Some(GoalStatus::Done), Some(g)) = (to, goal) {
-        if rule.finish == FinishStep::Merge {
-            rule.merged = merge_check(state, team, g).await;
+        match rule.finish {
+            FinishStep::Merge => rule.merged = merge_check(state, team, g).await,
+            FinishStep::Pr => rule.pushed = push_check(state, team, g).await,
+            FinishStep::Keep => {}
         }
     }
     rule
@@ -52,28 +55,27 @@ pub fn finish_words(team: &Team, g: &Goal) -> String {
     let branch = t.team_branch().unwrap_or("the team's branch");
     let target = t.finish_target().unwrap_or("its target");
     let close = format!("team_goal {{\"id\": {id}, \"status\": \"done\", \"report\": …");
+    let commit = g
+        .review
+        .as_ref()
+        .filter(|r| r.state == FinalState::Approved)
+        .and_then(|r| r.head.as_deref())
+        .map(|h| format!(" (at {}, the commit its review approved)", short_commit(h)))
+        .unwrap_or_default();
     match t.finish_step() {
         FinishStep::Keep => format!(
             "Close it with its report — what came of it: {close}}}. Its work stays where it is."
         ),
-        FinishStep::Merge => {
-            let commit = g
-                .review
-                .as_ref()
-                .filter(|r| r.state == FinalState::Approved)
-                .and_then(|r| r.head.as_deref())
-                .map(|h| format!(" (at {}, the commit its review approved)", short_commit(h)))
-                .unwrap_or_default();
-            format!(
-                "Merge {branch}{commit} into {target} in the team's home folder — git merge, \
-                 each git command its own Bash call — then close it with its report: \
-                 {close}}}. Mother Claude checks that {target} holds it."
-            )
-        }
+        FinishStep::Merge => format!(
+            "Merge {branch}{commit} into {target} in the team's home folder — git merge, each \
+             git command its own Bash call — then close it with its report: {close}}}. Mother \
+             Claude checks that {target} holds it."
+        ),
         FinishStep::Pr => format!(
-            "Push {branch} and open a pull request against {target} — git push, then gh pr \
-             create, each its own Bash call — then close it with its report and the pull \
-             request's address: {close}, \"pullRequest\": \"https://…\"}}."
+            "Push {branch}{commit} and open a pull request against {target} — git push, then \
+             gh pr create, each its own Bash call — then close it with its report and the pull \
+             request's address: {close}, \"pullRequest\": \"https://…\"}}. Mother Claude \
+             reads where your push left {branch}."
         ),
     }
 }
@@ -368,6 +370,38 @@ pub(super) async fn merge_check(state: &AppState, team: &Team, g: u64) -> Option
             commit,
             target_tip: tip,
             holds,
+        })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Where the team's branch (`integration.branch`) was last pushed, as its
+/// home repository knows it (`code::pushed_tip`: never over the network),
+/// and the commit that should be there: goal `g`'s approved one, else the
+/// branch's tip now. None when either could not be read.
+pub(super) async fn push_check(state: &AppState, team: &Team, g: u64) -> Option<PushCheck> {
+    use crate::machines::code;
+    let branch = format!("refs/heads/{}", team.template.team_branch()?);
+    let approved = state.teams.boards.read(&team.project, |b| {
+        b.goal(g)
+            .and_then(|x| x.review.as_ref())
+            .filter(|r| r.state == FinalState::Approved)
+            .and_then(|r| r.head.clone())
+    });
+    let commit = match approved {
+        Some(c) => c,
+        None => branch_tip(state, team).await?,
+    };
+    let git = state.machines.moves.git();
+    let repo = std::path::PathBuf::from(&team.project);
+    tokio::task::spawn_blocking(move || {
+        let (tracking, tip) = code::pushed_tip(&git, &repo, &branch).ok()?;
+        Some(PushCheck {
+            commit,
+            tracking,
+            tip,
         })
     })
     .await
