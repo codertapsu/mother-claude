@@ -1,0 +1,496 @@
+//! The team tools' definitions: their names, what each is for, and the
+//! arguments each takes.
+
+use super::*;
+
+pub(super) fn read_only() -> Option<ToolAnnotations> {
+    Some(ToolAnnotations {
+        read_only_hint: Some(true),
+        idempotent_hint: Some(true),
+        open_world_hint: Some(false),
+        ..Default::default()
+    })
+}
+
+pub(super) fn writes() -> Option<ToolAnnotations> {
+    Some(ToolAnnotations {
+        read_only_hint: Some(false),
+        destructive_hint: Some(false),
+        open_world_hint: Some(false),
+        ..Default::default()
+    })
+}
+
+pub(super) fn id_property() -> Value {
+    json!({ "type": ["integer", "string"], "description": "The task's number (task_list shows it)." })
+}
+
+/// A ruling, as `task_update` and `team_goal` take it.
+pub(super) fn ruling_property() -> Value {
+    json!({
+        "type": "object",
+        "description": "Lead: what you decided rather than let the work stall, recorded on the board for your user (a goal's rulings are listed with its report).",
+        "properties": {
+            "decided": { "type": "string", "description": "What you decided." },
+            "why": { "type": "string", "description": "Why: what you weighed." },
+            "costIfWrong": { "type": "string", "description": "What it costs if it is wrong, and how it would be undone." }
+        },
+        "required": ["decided", "why", "costIfWrong"],
+        "additionalProperties": false
+    })
+}
+
+/// The team tools, in the order `tools/list` shows them.
+pub fn definitions() -> Vec<ToolDef> {
+    let classes = json!(TASK_CLASSES);
+    vec![
+        ToolDef {
+            name: "task_create".into(),
+            title: Some("Write a task packet".into()),
+            description: "Write a task packet on the team's board for ONE role, or for any \
+                role of a kind (kind: the first of them that is free takes it, and keeps it). \
+                Mother Claude starts (or wakes) that role's session as capacity allows and \
+                hands it the packet, already claimed. The worker sees only the packet and the project, \
+                so make it self-contained: a one-line title, the goal (what and why, and what \
+                done looks like), acceptance criteria it can check, the files it should touch \
+                (inside its role's paths, see team_roles), constraints, a priority (0 highest … \
+                3, default 2), a class, the goal it is for (goalId: team_status lists the goals; \
+                a goal still planning keeps its tasks waiting until its plan is approved) and \
+                the tasks it builds on (dependsOn: Mother Claude hands it out once each of them \
+                is done, so a goal's whole plan can be written at once). One task per role and \
+                change; split work that spans roles. A worker's task is a proposal: work it \
+                found beyond the task it holds (parent), which waits until the lead or the user \
+                accepts it — propose such work rather than doing it on the side. A proposal is \
+                for its task's goal unless it names another and never more urgent than that \
+                task; a role has at most 5 waiting. Returns the task with its number."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "One line: what to do." },
+                    "goal": { "type": "string", "description": "What and why, and what done looks like." },
+                    "acceptance": { "type": "array", "items": { "type": "string" }, "description": "Checks the result must pass." },
+                    "role": { "type": "string", "description": "The role that does it (a role id from team_roles)." },
+                    "kind": { "type": "string", "description": "Instead of role: any role of this kind (team_roles lists each role's kind)." },
+                    "class": { "type": "string", "enum": classes, "description": "What kind of work it is (picks the model)." },
+                    "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
+                    "files": { "type": "array", "items": { "type": "string" }, "description": "Files to read or change, relative to the project." },
+                    "constraints": { "type": "array", "items": { "type": "string" } },
+                    "goalId": { "type": "integer", "minimum": 1, "description": "The goal it is for: an open goal's number (team_status lists them)." },
+                    "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "The tasks it builds on (their numbers): it starts once each of them is done." },
+                    "parent": { "type": "integer", "minimum": 1, "description": "A worker's proposal: the task you hold that it comes from (by default the one you hold)." }
+                },
+                "required": ["title", "goal"],
+                "additionalProperties": false
+            }),
+            annotations: writes(),
+        },
+        ToolDef {
+            name: "task_list".into(),
+            title: Some("List the board's tasks".into()),
+            description: "The tasks on the team's board, open ones first (by priority), with \
+                their status (todo, claimed, in_progress, review, done, failed, cancelled), \
+                role (or kind), priority, goal, what they depend on, what holds them back \
+                (blocked) and who holds them. Filter by status, role (its own tasks and those \
+                for its kind that no role took), kind, goal, or mine: true for the tasks this \
+                session holds. Use task_get for a task's whole \
+                packet and history."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "status": { "type": "array", "items": { "type": "string", "enum": ["todo", "claimed", "in_progress", "review", "done", "failed", "cancelled"] } },
+                    "role": { "type": "string" },
+                    "kind": { "type": "string" },
+                    "mine": { "type": "boolean" },
+                    "goal": { "type": "integer", "minimum": 1, "description": "Only the tasks of this goal." }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only(),
+        },
+        ToolDef {
+            name: "task_get".into(),
+            title: Some("Read a task".into()),
+            description: "One task's whole packet (goal, acceptance criteria, files, \
+                constraints), its progress notes, result and history."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "id": id_property() },
+                "required": ["id"],
+                "additionalProperties": false
+            }),
+            annotations: read_only(),
+        },
+        ToolDef {
+            name: "task_claim".into(),
+            title: Some("Claim a task".into()),
+            description: "Take a todo task of your own role, or of your kind that no role \
+                took. Rarely needed: a task Mother Claude hands you is already claimed for you. Claiming the task you hold \
+                changes nothing."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "id": id_property() },
+                "required": ["id"],
+                "additionalProperties": false
+            }),
+            annotations: writes(),
+        },
+        ToolDef {
+            name: "task_update".into(),
+            title: Some("Update a task".into()),
+            description: "Report on the task you hold: a progress note (note), status \
+                in_progress, blocked when you cannot go on (blocked: what you need; need: \
+                context, decision or access — Mother Claude tells the lead, and asks your user \
+                at once for access; an empty blocked clears it), or give it back (status todo). \
+                The lead also answers what a task needs (blocked: \"\" with a note) or passes \
+                the question on to your user when only they can answer it (askUser: true), \
+                records what it decided rather than let the work stall (ruling: decided, why, \
+                costIfWrong), reprioritises (priority), reassigns (role; or kind, for any role \
+                of that kind), edits the packet (title, goal, acceptance, files, constraints, \
+                class), moves it to another goal (goalId; 0 for none), changes what it builds on (dependsOn: the whole list, [] for \
+                nothing), accepts a worker's proposal (blocked: \"\", after changing what it \
+                needs) or declines it (status cancelled, with a note saying why), accepts a task \
+                in review (status done: the tasks that depend on it may start then), sends one \
+                back (status todo with a note; escalate: true for a stronger \
+                model or more effort) and cancels (status cancelled). Finish your own task \
+                with task_done, not here."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": id_property(),
+                    "status": { "type": "string", "enum": ["todo", "in_progress", "done", "failed", "cancelled"] },
+                    "note": { "type": "string" },
+                    "blocked": { "type": "string" },
+                    "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
+                    "role": { "type": "string" },
+                    "kind": { "type": "string", "description": "For any role of this kind instead of one role (nobody holds it then)." },
+                    "title": { "type": "string" },
+                    "goal": { "type": "string" },
+                    "acceptance": { "type": "array", "items": { "type": "string" } },
+                    "files": { "type": "array", "items": { "type": "string" } },
+                    "constraints": { "type": "array", "items": { "type": "string" } },
+                    "class": { "type": "string", "enum": classes },
+                    "escalate": { "type": "boolean" },
+                    "goalId": { "type": "integer", "minimum": 0, "description": "The goal it is for (0: none)." },
+                    "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "What it builds on, the whole list ([] for nothing): it starts once each is done." },
+                    "need": { "type": "string", "enum": NEEDS, "description": "With blocked: what you need to go on — context (something you do not know), a decision (a choice that is not yours to make) or access (to a system, an account or a secret, which only your user gives)." },
+                    "askUser": { "type": "boolean", "description": "The lead: pass the task's question on to your user, who answers it on the board." },
+                    "ruling": ruling_property()
+                },
+                "required": ["id"],
+                "additionalProperties": false
+            }),
+            annotations: writes(),
+        },
+        ToolDef {
+            name: "task_done".into(),
+            title: Some("Finish a task".into()),
+            description: "Finish the task you hold. Say what you did in summary (the lead \
+                reads it before your diff), the branch it is on (a worktree role's \
+                worktree-<role>) and the files you changed; evidence: the commands you ran to \
+                check it, each with its exit code and the end of its output; gatePassed when \
+                you ran the integration gate. outcome \"doneWithConcerns\" with your concerns \
+                when something is not right or you are not sure of it (the task then goes to \
+                review), \"failed\" when you could not do it — say why. A worker's finished \
+                task goes to the lead's review when the team reviews; when Mother Claude runs \
+                the team's gate, it runs it in your worktree first, and a failure comes back \
+                to you with its output. Then wait for Mother Claude's next message."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": id_property(),
+                    "summary": { "type": "string" },
+                    "outcome": { "type": "string", "enum": ["done", "doneWithConcerns", "failed"] },
+                    "concerns": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_CONCERNS, "description": "What is not right, or what you are not sure of: a sentence each." },
+                    "evidence": {
+                        "type": "array",
+                        "maxItems": MAX_EVIDENCE,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "cmd": { "type": "string" },
+                                "exit": { "type": "integer" },
+                                "tail": { "type": "string", "description": "The end of what it printed (at most 2,000 characters)." }
+                            },
+                            "required": ["cmd"],
+                            "additionalProperties": false
+                        },
+                        "description": "The commands you ran to check the work."
+                    },
+                    "branch": { "type": "string" },
+                    "changedFiles": { "type": "array", "items": { "type": "string" } },
+                    "gatePassed": { "type": "boolean" }
+                },
+                "required": ["id", "summary"],
+                "additionalProperties": false
+            }),
+            annotations: writes(),
+        },
+        ToolDef {
+            name: "task_diff".into(),
+            title: Some("What a task's work changed".into()),
+            description: "What a task's work changed, read from git by Mother Claude (never \
+                from a branch or commit anybody names): from the commit its role's checkout was \
+                at when the task was first handed out to the one it was at when the task was \
+                done — while the task is open, where that checkout is now. Every changed file \
+                with its lines added and removed, then each file's patch (ten lines of \
+                context) as far as max bytes allow (60,000 by default, at most 200,000; 0 for \
+                the list alone); patches that did not fit are named in omitted: ask for them \
+                with files (paths as the list gives them, at most 20). goal instead of id: the \
+                goal's whole change, from where the team's branch was when its plan was \
+                approved to where it is now (once the goal is done, to where its work ended \
+                when it closed). A folder that is not a git repository has no \
+                diff: you get the files its role said it changed. Read-only."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": id_property(),
+                    "goal": { "type": ["integer", "string"], "description": "A goal's number instead of a task's (team_status lists them)." },
+                    "files": { "type": "array", "items": { "type": "string" }, "maxItems": code::MAX_ASKED, "description": "Only these files' patches." },
+                    "max": { "type": "integer", "minimum": 0, "maximum": code::MAX_BUDGET, "description": "The patches' byte budget." },
+                    "from": { "type": "string", "enum": ["base", "lastReview"], "description": "Where a task's diff starts: base (where its work started, the default) or lastReview (where its work was at its last verdict: what changed since)." }
+                },
+                "additionalProperties": false
+            }),
+            annotations: read_only(),
+        },
+        ToolDef {
+            name: "task_review".into(),
+            title: Some("Give a review's verdict".into()),
+            description: "Give your verdict on a finished task's work at the review stage it \
+                waits at: as the holder of its review task (Mother Claude hands you one: id is \
+                the task under review, or your review task), as the lead at the lead's stage, \
+                or as the lead of a team that reviews without stages. Read its packet \
+                (task_get) and what its work changed (task_diff) first, and do not take its \
+                report on trust. verdict approve: it does what its packet asks and is right — \
+                it goes on to its next stage, or it is done. changes: it goes back to its role \
+                with your findings, and its review resumes at this stage once it is done \
+                again; changes needs a critical or important finding, or spec missing or \
+                extra. Approve with a critical finding, or with spec missing or extra, is \
+                refused. spec: does it do what its packet asks — ok, missing (something asked \
+                is not done) or extra (it does more than asked). Each finding: severity \
+                (critical: wrong or unsafe, must be fixed; important: to fix before it is \
+                accepted; minor: worth knowing), the file and line when there is one, and what \
+                is wrong. cannotVerify: what you could not check, and why. A role never reviews \
+                its own work. A task sent back in its role's last round (the team's maxRounds, \
+                three by default) goes to a new session of its role on a stronger model for two \
+                rounds more; sent back after those, it waits for the lead's ruling, and the \
+                lead's verdict then carries one. goal instead of id: your verdict on a goal's \
+                whole change (task_diff {goal}) in its final review, which Mother Claude opens \
+                once the goal's tasks have ended — as the holder of its review task, as the lead \
+                at the lead's stage or when a ruling is due. approve: its next stage, or the \
+                goal is approved and the lead does its finish step; changes: the lead writes \
+                the fix tasks and the review reads the change again once they have ended — \
+                asked a second time, it waits for the lead's ruling. Once changes were asked \
+                for, the lead may rule that none is needed: approve, with a ruling."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": ["integer", "string"], "description": "The task under review (or the review task you hold)." },
+                    "goal": { "type": ["integer", "string"], "description": "A goal's number instead: your verdict in its final review." },
+                    "verdict": { "type": "string", "enum": ["approve", "changes"] },
+                    "spec": { "type": "string", "enum": ["ok", "missing", "extra"], "description": "Does it do what its packet asks (ok when left out)." },
+                    "summary": { "type": "string", "description": "Your verdict in a few sentences." },
+                    "findings": {
+                        "type": "array",
+                        "maxItems": MAX_FINDINGS,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "severity": { "type": "string", "enum": ["critical", "important", "minor"] },
+                                "file": { "type": "string", "description": "The file, relative to its role's folder." },
+                                "line": { "type": "integer", "minimum": 1 },
+                                "text": { "type": "string", "description": "What is wrong, and what would fix it." }
+                            },
+                            "required": ["severity", "text"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "cannotVerify": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_CANNOT_VERIFY, "description": "What you could not check, and why." },
+                    "ruling": ruling_property()
+                },
+                "required": ["verdict"],
+                "additionalProperties": false
+            }),
+            annotations: writes(),
+        },
+        ToolDef {
+            name: "team_roles".into(),
+            title: Some("Who is on the team".into()),
+            description: "The team's roles: each one's id (the address for team_send), title, \
+                session name, state (notStarted, waiting, starting, running, idle, stopped), \
+                what it is for, the files it may change, whether it is read-only or works in \
+                a worktree, its kind (the roles of one kind share the tasks written for the \
+                kind), and which role you are."
+                .into(),
+            input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            annotations: read_only(),
+        },
+        ToolDef {
+            name: "team_status".into(),
+            title: Some("The team now".into()),
+            description: "The board's counts per status; per role: its state, model, the task \
+                it holds, how many wait for it, and why it waits when capacity holds it back; \
+                and the board's goals (the open ones, then the last that ended), each with its \
+                status and how many of its tasks are open and done."
+                .into(),
+            input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            annotations: read_only(),
+        },
+        ToolDef {
+            name: "team_playbook".into(),
+            title: Some("A step's checklist".into()),
+            description: "The checklist for a step of a team's work, as Mother Claude's teams \
+                do it: planning (the lead takes a goal from its brief to an approved plan), \
+                task (doing a task you were handed, through to task_done), review (giving a \
+                verdict on a task's work or a goal's whole change with task_review), finish \
+                (the lead integrates a goal's approved work and closes it). Read it as you \
+                start that step, and follow it."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "step": { "type": "string", "enum": ["planning", "task", "review", "finish"], "description": "The step you are starting." }
+                },
+                "required": ["step"],
+                "additionalProperties": false
+            }),
+            annotations: read_only(),
+        },
+        ToolDef {
+            name: "team_goal".into(),
+            title: Some("Set or change a goal".into()),
+            description: "Lead only. The goals the board's work is for (the user's brief for \
+                the team is one). Without id, set a new goal: title, brief (what it is for and \
+                what done looks like), planRef (where its plan is written in the repository). \
+                With only id, read a goal, its tasks and its rulings. With id and what \
+                changes, change it: status active once its task packets are written (each names it with goalId; \
+                its tasks wait until then, and when your user approves the team's plans this \
+                asks them: they approve it or send it back), done once its tasks have ended \
+                (report: what came of it, required) — when some are done, in a team that \
+                reviews goals once its final review approved it, and after its finish step: a \
+                merge into the target, which Mother Claude checks, or a pull request you name \
+                (pullRequest) — cancelled when it is dropped (its open tasks are cancelled with it), planning \
+                to rework its plan; ruling records what you decided about it (decided, why, \
+                costIfWrong). team_status lists the goals."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": ["integer", "string"], "description": "The goal's number; leave it out to set a new goal." },
+                    "title": { "type": "string", "description": "One line: what the goal is." },
+                    "brief": { "type": "string", "description": "What it is for, and what done looks like." },
+                    "status": { "type": "string", "enum": ["planning", "active", "done", "cancelled"] },
+                    "planRef": { "type": "string", "description": "Where its plan is written: a path in the repository." },
+                    "report": { "type": "string", "description": "What came of it: a goal is closed as done with one." },
+                    "pullRequest": { "type": "string", "description": "With status done, when the team's work goes to a pull request: its address (https://…)." },
+                    "ruling": ruling_property()
+                },
+                "additionalProperties": false
+            }),
+            annotations: writes(),
+        },
+        ToolDef {
+            name: "team_request_role".into(),
+            title: Some("Start a role's session".into()),
+            description: "Lead only. Ask Mother Claude to start a role's session now, without \
+                a task. It starts when capacity allows; the answer says whether it started or \
+                waits, and why. Rarely needed: a role with a task on the board starts by \
+                itself, and so does one you write to with team_send."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "role": { "type": "string" } },
+                "required": ["role"],
+                "additionalProperties": false
+            }),
+            annotations: writes(),
+        },
+        ToolDef {
+            name: "team_propose_role".into(),
+            title: Some("Ask for a role the team lacks".into()),
+            description: "Lead only. Ask for a role the team lacks — a skill none of its roles \
+                has, or more hands of a kind: its id, title, what it is for (description), its \
+                charter, the files it may change (paths; or readOnly) and why the team needs it \
+                now. Your user grants or declines it, and you hear of their answer, unless your \
+                team lets you add roles: then it joins at once. Where it runs, its account, \
+                folders beyond the team's, a budget and running without permission prompts stay \
+                your user's to set. At most 3 of your requests wait at once, and a team has at \
+                most 12 roles. Once it joins, hand it tasks as any role's."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Its id: lower-case letters, digits and -, as the team's roles' ids (team_roles lists them)." },
+                    "title": { "type": "string", "description": "Its name, as people read it." },
+                    "description": { "type": "string", "description": "One line: what it is for." },
+                    "charter": { "type": "string", "description": "Its standing instructions: what it does and how, what it never does." },
+                    "why": { "type": "string", "description": "Why the team needs it now: your user reads it before deciding." },
+                    "paths": { "type": "array", "items": { "type": "string" }, "description": "The files it may change: globs relative to its folder. Needed unless it is read-only." },
+                    "readOnly": { "type": "boolean", "description": "It changes nothing (a reviewer, a researcher)." },
+                    "worktree": { "type": "boolean", "description": "It works in a git worktree of its own: give one to each role that writes beside others." },
+                    "kind": { "type": "string", "description": "A kind it shares tasks with (team_roles lists each role's kind)." },
+                    "folder": { "type": "string", "description": "The team's folder it works in (a folder's id); absent: the home folder." },
+                    "addFolders": { "type": "array", "items": { "type": "string" }, "description": "The team's other folders it may use as well." },
+                    "model": { "type": "string", "description": "The model it usually runs on: opus, sonnet, haiku or fable." },
+                    "effort": { "type": "string", "description": "Its usual effort: low, medium, high, xhigh or max." },
+                    "permissionMode": { "type": "string", "enum": ["default", "acceptEdits", "plan"] },
+                    "classes": { "type": "array", "items": { "type": "string", "enum": classes }, "description": "The kinds of task it usually takes." }
+                },
+                "required": ["id", "title", "description", "charter", "why"],
+                "additionalProperties": false
+            }),
+            annotations: writes(),
+        },
+        ToolDef {
+            name: "team_send".into(),
+            title: Some("Write to another role".into()),
+            description: "Write a message to another role of your team: a question, an \
+                answer, a hand-over note. `to` is a role's id (team_roles lists them) or \
+                \"lead\"; the lead may also write to \"all\". Mother Claude hands it to that \
+                role's session at once when it runs (it reads it at its next step) and with \
+                its next start when it does not: a message from the lead starts a stopped \
+                role, anybody's starts the lead, and a worker's to a stopped worker waits \
+                until that role next starts. Name the task it is about (task) when there is \
+                one. At most 4,000 characters; point to a file or a task for more. Your user \
+                reads the team's thread. The board stays the record of the work: progress and \
+                results go there (task_update, task_done). The answer says who got it and who \
+                gets it later, and why."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "description": "A role's id, \"lead\", or (the lead only) \"all\"." },
+                    "message": { "type": "string", "description": "What you have to say, at most 4,000 characters." },
+                    "task": { "type": ["integer", "string"], "description": "The number of the task it is about, when there is one." }
+                },
+                "required": ["to", "message"],
+                "additionalProperties": false
+            }),
+            annotations: writes(),
+        },
+        ToolDef {
+            name: "session_summary".into(),
+            title: Some("What a role's session is doing".into()),
+            description: "Lead only, read-only. What a role's session is doing now: running \
+                or not, its activity, the task it holds, its last prompt and last message, \
+                and its cost so far. It does not disturb the session; to write to it use \
+                team_send."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "role": { "type": "string" } },
+                "required": ["role"],
+                "additionalProperties": false
+            }),
+            annotations: read_only(),
+        },
+    ]
+}

@@ -619,7 +619,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 6. `refactor(teams): split the launcher`
 - [x] 7. `refactor(teams): split delegation`
 - [x] 8. `refactor(teams): split the templates`
-- [ ] 9. `refactor(mcp): move the team tools' definitions out of their handlers`
+- [x] 9. `refactor(mcp): move the team tools' definitions out of their handlers`
 
 ### M1 — Nothing stalls, nothing is approved blind (v0.21.0)
 
