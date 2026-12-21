@@ -1140,6 +1140,34 @@ mod tests {
         )
     }
 
+    #[tokio::test]
+    async fn reminders_count_from_the_first_look_after_a_start_whatever_the_setting() {
+        use super::super::needs::{Need, NeedKind};
+        const MIN: i64 = 60_000;
+        let st = test_state();
+        let mut never = st.scheduler.limits();
+        never.needs_reminder_minutes = 0;
+        st.scheduler.set_limits(never);
+        // Off at the start: the loop looks all the same, and sends nothing.
+        assert!(remind_needs(&st, 0).await.is_empty());
+        // Turned on later, a need that came due since that look is reminded
+        // of: only what waited before it is let go.
+        let plan = Need {
+            kind: NeedKind::Plan,
+            since: Some(MIN),
+            title: "Login".into(),
+            detail: "It waits.".into(),
+            goal: Some(1),
+            task: None,
+            role: None,
+            request: None,
+        };
+        let due = st
+            .teams
+            .reminders(|r| r.due("t", std::slice::from_ref(&plan), 60, 90 * MIN).len());
+        assert_eq!(due, 1);
+    }
+
     #[test]
     fn a_role_that_starts_without_prompts_takes_nothing_from_a_sender_without_the_right() {
         use super::super::delegation::wanted_for_messages;

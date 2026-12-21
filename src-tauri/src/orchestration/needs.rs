@@ -487,8 +487,8 @@ pub const REMINDER_LOOK_MS: i64 = 60_000;
 /// they chose (`scheduler.json` `needsReminderMinutes`): each need once —
 /// by what it is about, not since when, which a role on another computer
 /// moves a little at each look — and never one that had waited that long
-/// before Mother Claude first looked, so a restart sends none again. Kept
-/// while Mother Claude runs.
+/// before Mother Claude first looked after its start (reminders on or
+/// not), so a restart sends none again. Kept while Mother Claude runs.
 #[derive(Debug, Default)]
 pub struct Reminders {
     /// The loop's first look.

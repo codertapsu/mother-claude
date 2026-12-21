@@ -32,7 +32,9 @@ fn push_of(n: &Need) -> Option<(PushKind, String, String)> {
 /// pushes went out).
 pub async fn remind_needs(state: &AppState, now: i64) -> Vec<(String, Need)> {
     let minutes = state.scheduler.limits().needs_reminder_minutes;
-    if minutes == 0 || !state.teams.reminders(|r| r.look(now)) {
+    // The first look counts from the start whether reminders are on or not:
+    // turned on later, what came due since then is reminded of, once.
+    if !state.teams.reminders(|r| r.look(now)) || minutes == 0 {
         return Vec::new();
     }
     let teams = state.teams.all();
