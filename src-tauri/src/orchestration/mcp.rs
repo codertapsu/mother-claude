@@ -609,6 +609,24 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             .and_then(|w| w.branch.clone()),
         None => a.branch,
     };
+    // What its work changed, read by Mother Claude between the commits the
+    // board keeps once this task_done recorded where it ended (the same
+    // calls on a copy) — read before the board takes it, so its review's
+    // packet and the lead's notice already say so.
+    let changed = match &held {
+        Some(t) => {
+            let mut after = t.clone();
+            if let Some(super::work::End::Read { state: s, own }) = &end {
+                after.end_work_here(s.head.clone(), s.is_dirty(), !own);
+            }
+            if let Some(w) = &work {
+                after.end_work_from(w);
+                after.remote = Some(w.clone());
+            }
+            super::work::changed_of(state, &m.team, &after).await
+        }
+        None => None,
+    };
     let report = TaskReport {
         summary: a.summary,
         branch,
@@ -617,6 +635,7 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         concerns: a.concerns,
         evidence: a.evidence,
         acceptance: a.acceptance,
+        changed,
     };
     let (change, settled) = state
         .teams

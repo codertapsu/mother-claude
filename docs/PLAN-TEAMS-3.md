@@ -627,7 +627,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 2. `feat(teams): ask a role that stopped without a result, once`
 - [x] 3. `feat(teams): a stalled team needs you`
 - [x] 4. `feat(teams): acceptance results in task_done`
-- [ ] 5. `feat(teams): what a task changed, read by Mother Claude`
+- [x] 5. `feat(teams): what a task changed, read by Mother Claude`
 - [ ] 6. `feat(teams): a verdict names the commit it read, an approval the plan it saw`
 - [ ] 7. `feat(teams): remind once about what still needs you`
 - [ ] 8. `feat(ui): acceptance, real changes, stalled, "this changed while you were looking"`
@@ -686,3 +686,5 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-21 | The lead's stall is 20 minutes of quiet with a move of its own still waiting, the quiet counted afresh after each reminder; Mother Claude keeps watching a lead whose moves were all reminded. | A reminder goes once a move after five quiet minutes and starts the quiet again, so 20 quiet minutes with a move waiting is 20 minutes after its reminder. |
 | 2026-12-21 | Acceptance answers bind whoever finishes a task once told (`charter::ACCEPTANCE_REV`, revision 7), the lead too; the strict check is `Board::finish_as`, which `finish_with` calls without it. An answer's number must be one the task has, each once; a request's unknown status is refused, a stored one reads as `notRun`. A task's packet numbers its criteria. | The lead may finish a task itself and then vouches for it; a check on the request keeps a typo from reading as "not run". |
 | 2026-12-21 | The lead's whole charter says only that criteria are checked one by one; the rule reaches a new lead through `task_done`'s own description, and a resumed one through revision 7's note. | The largest team's lead was 27 characters under the 6,000 Mother Claude may write in a charter. |
+| 2026-12-21 | What a task changed is read before the board takes its `task_done`, between the commits the board will keep: the same calls on a copy of the task (`Task::end_work_here`, `end_work_from`, which `Board::end_work` and `set_remote` now use). A role in place on another computer gets 15 seconds for it, inside its own `task_done`. | The launcher hands a review out within its three-second tick: read after the board took the finish, the reviewer's packet could miss it, often so for a read on another computer. |
+| 2026-12-21 | A task's files match a changed path from the repository's top or from its role's folder below it; an absolute one counts below its role's checkout or folder, and one elsewhere names nothing. Names compare without case on Windows only, as the guard's do. The lead's notice gives Mother Claude's count in place of the role's list when there is one. | A packet's files are written from where its role works; the lead hears one count, the one Mother Claude read. |

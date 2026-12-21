@@ -265,11 +265,15 @@ computer is read there and its diff too (`host::diff`, `POST
 `machines::code::range_diff`: `--no-ext-diff --no-textconv`, the
 repository's filters off for a status, and a path a session asks for
 matched literally after `--`; never a ref, an id or an option a session
-wrote. **Review stages** (`Template.review`) are the board's, never a
-prompt's: at a role's or a kind's stage Mother Claude opens a review task
-(class `review`, `Task.review_of`) that is never handed to or claimed by
-the role that did the work (`board::may_take`; a stage that would be is
-the lead's); the verdict is `task_review` (the user's `POST
+wrote. At each `task_done` Mother Claude reads that range's summary
+itself, before the board takes the finish (`work::changed_of`,
+`TaskReport.changed`: files, lines, names, and the ones the packet's
+`files` do not match by the guard's matcher) — for the lead and the
+reviewer, never a refusal. **Review stages** (`Template.review`) are the
+board's, never a prompt's: at a role's or a kind's stage Mother Claude
+opens a review task (class `review`, `Task.review_of`) that is never
+handed to or claimed by the role that did the work (`board::may_take`; a
+stage that would be is the lead's); the verdict is `task_review` (the user's `POST
 /api/teams/{id}/tasks/{task}/review`), a send-back returns the task to its
 role with the findings and resumes it at that stage — after the template's
 rounds (`Review.max_rounds`) in a new session of the role, never its

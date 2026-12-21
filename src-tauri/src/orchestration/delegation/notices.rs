@@ -72,8 +72,24 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             if let Some(b) = &r.branch {
                 extra.push(format!("branch {b}"));
             }
-            if !r.changed_files.is_empty() {
-                extra.push(format!("{} files changed", r.changed_files.len()));
+            // What it changed: Mother Claude's own read where there is
+            // one, else the files its role said.
+            match &r.changed {
+                Some(c) => {
+                    extra.push(format!(
+                        "{} changed by Mother Claude's read",
+                        c.files_words()
+                    ));
+                    match c.outside_total {
+                        0 => {}
+                        1 => extra.push("1 of them outside the files its packet names".into()),
+                        n => extra.push(format!("{n} of them outside the files its packet names")),
+                    }
+                }
+                None if !r.changed_files.is_empty() => {
+                    extra.push(format!("{} files changed", r.changed_files.len()));
+                }
+                None => {}
             }
             // What it ran is its claim: task_get shows each command.
             match r.evidence.iter().filter(|e| !e.verified).count() {

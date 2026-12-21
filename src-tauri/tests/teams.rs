@@ -1884,6 +1884,139 @@ async fn a_tasks_diff_runs_from_where_its_work_started_to_where_it_ended() {
     );
 }
 
+/// What a finished task changed, Mother Claude reads itself with git at its
+/// `task_done`: the board keeps it beside its role's own list, and the
+/// lead's notice and the reviewer's packet say so — with the files its
+/// packet did not name, a fact for the reviewer that refuses nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_task_says_what_it_changed_as_mother_claude_read_it() {
+    let f = boot().await;
+    repository(&f.project);
+    let (team_id, lead) = delivery_team(&f).await;
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "Login form", "goal": "Login form, done.", "role": "frontend",
+                    "files": ["src/app/login.ts", "src/app/form.ts"] }),
+        )
+        .await;
+    let t1 = json_of(&out)["task"]["id"].as_u64().unwrap();
+    launcher::tick(&f.st).await;
+    let fe = f
+        .role_session(&team_id, "frontend")
+        .expect("frontend started");
+    wait_for("the packet", || {
+        f.messages(&fe).iter().any(|m| m.contains("Login form"))
+    })
+    .await;
+    let wt = f.project.join(".claude/worktrees/frontend");
+    git(
+        &f.project,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "worktree-frontend",
+            wt.to_str().unwrap(),
+        ],
+    );
+    std::fs::write(wt.join("src/app/login.ts"), "export const login = 2;\n").unwrap();
+    std::fs::write(wt.join("src/app/form.ts"), "export const form = 1;\n").unwrap();
+    std::fs::write(wt.join("package-lock.json"), "{}\n").unwrap();
+    git(&wt, &["add", "-A"]);
+    git(&wt, &["commit", "-q", "-m", "the form"]);
+    // Its role names one file; Mother Claude reads three.
+    let done = json_of(
+        &f.tool(
+            Some(&fe),
+            "task_done",
+            json!({ "id": t1, "summary": "The form", "changedFiles": ["src/app/form.ts"] }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["status"], "review", "{done}");
+    assert_eq!(
+        done["task"]["result"]["changedFiles"],
+        json!(["src/app/form.ts"])
+    );
+    assert_eq!(
+        done["task"]["result"]["changed"],
+        json!({
+            "files": 3, "added": 3, "removed": 1,
+            "names": ["package-lock.json", "src/app/form.ts", "src/app/login.ts"],
+            "outside": ["package-lock.json"], "outsideTotal": 1
+        })
+    );
+    wait_for("the lead hears what it changed", || {
+        f.messages(&lead).iter().any(|m| {
+            m.starts_with(&format!(
+                "[Mother Claude · board] Task {t1} (frontend) is finished (3 files changed by \
+                 Mother Claude's read, 1 of them outside the files its packet names): «The \
+                 form». It is reviewed first (stage reviewer, by the reviewer role)"
+            ))
+        })
+    })
+    .await;
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let review = || {
+        f.st.teams.boards.read(&project, |b| {
+            b.tasks
+                .iter()
+                .find(|r| r.review_of == Some(t1) && r.status.held())
+                .and_then(|r| r.claimed_by.clone())
+        })
+    };
+    tick_until(&f.st, "the reviewer holds the review", || {
+        review().is_some()
+    })
+    .await;
+    let reviewer = review().unwrap();
+    wait_for("the reviewer reads what it changed", || {
+        f.messages(&reviewer).iter().any(|m| {
+            m.contains(
+                "Its report: «The form». Mother Claude read its change: 3 files, +3 −1. 1 of \
+                 them is outside the files its packet names: package-lock.json — check why it \
+                 changed.\n",
+            )
+        })
+    })
+    .await;
+
+    // ── a finished task that changed nothing is said too ──
+    let (t2, be) = task_for(&f, &team_id, &lead, "backend", "Login API").await;
+    let done = json_of(
+        &f.tool(
+            Some(&be),
+            "task_done",
+            json!({ "id": t2, "summary": "Nothing to change" }),
+        )
+        .await,
+    );
+    assert_eq!(
+        done["task"]["result"]["changed"],
+        json!({ "files": 0, "added": 0, "removed": 0 })
+    );
+    wait_for("the lead hears it changed nothing", || {
+        f.messages(&lead).iter().any(|m| {
+            m.starts_with(&format!(
+                "[Mother Claude · board] Task {t2} (backend) is finished (no file changed by \
+                 Mother Claude's read): «Nothing to change»."
+            ))
+        })
+    })
+    .await;
+}
+
 /// A team message as the session it goes to reads it.
 fn told(who: &str, text: &str) -> String {
     format!("[Mother Claude · message] {who}:\n\n{text}")
@@ -7408,8 +7541,8 @@ async fn a_gate_out_of_time_cancelled_or_cut_off_and_run_again() {
     wait_for("the lead's notice", || {
         f.messages(&lead).iter().any(|m| {
             m.contains(
-                "Task 1 (dev) is ready for review (Mother Claude's gate was cancelled by \
-                 desktop): «Again.»",
+                "Task 1 (dev) is ready for review (2 files changed by Mother Claude's read, \
+                 Mother Claude's gate was cancelled by desktop): «Again.»",
             )
         })
     })

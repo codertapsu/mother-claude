@@ -1970,6 +1970,129 @@ mod tests {
     }
 
     #[test]
+    fn a_review_packet_says_what_mother_claude_read_the_work_changed() {
+        use super::super::board::{Actor, Changed, Outcome, ReviewRule, TaskDraft, TaskReport};
+        let t = team();
+        let roles = t.roster();
+        let lead = Actor::Session {
+            session: "s-lead".into(),
+            role: "lead".into(),
+            lead: true,
+        };
+        let rule = ReviewRule {
+            reviews: true,
+            stages: vec![super::super::templates::Stage {
+                id: "check".into(),
+                by: "scout".into(),
+                ..Default::default()
+            }],
+            roles: roles.clone(),
+            lead: Some("lead".into()),
+            ..Default::default()
+        };
+        let mut b = Board::new(&t.project);
+        b.create(
+            TaskDraft {
+                title: "The API".into(),
+                goal: "POST /login".into(),
+                role: Some("backend".into()),
+                files: vec!["src/login.rs".into()],
+                ..Default::default()
+            },
+            &lead,
+            &roles,
+            1,
+        )
+        .unwrap();
+        let be = t.role("backend").unwrap().role_ref();
+        b.assign(1, "s-be", &be, 2).unwrap();
+        let backend = Actor::Session {
+            session: "s-be".into(),
+            role: "backend".into(),
+            lead: false,
+        };
+        let changed = Changed {
+            files: 3,
+            added: 40,
+            removed: 12,
+            names: vec![
+                "Cargo.lock".into(),
+                "src/login.rs".into(),
+                "src/x.rs".into(),
+            ],
+            outside: vec!["Cargo.lock".into(), "src/x.rs".into()],
+            outside_total: 2,
+            ..Default::default()
+        };
+        let report = TaskReport {
+            summary: "The API is in".into(),
+            changed: Some(changed.clone()),
+            ..Default::default()
+        };
+        b.finish_with(1, report, Outcome::Done, &rule, &backend, 3)
+            .unwrap();
+        assert_eq!(
+            b.get(1).unwrap().result.as_ref().unwrap().changed.as_ref(),
+            Some(&changed),
+            "the board keeps Mother Claude's read"
+        );
+        let child = b.open_review(1, &rule, 4)[0].task.id;
+        let p = packet(b.get(child).unwrap(), &b);
+        assert!(
+            p.contains(
+                "Its report: «The API is in». Mother Claude read its change: 3 files, +40 −12. \
+                 2 of them are outside the files its packet names: Cargo.lock, src/x.rs — check \
+                 why they changed.\n"
+            ),
+            "{p}"
+        );
+        // One outside, many outside, none changed, some left uncommitted.
+        let work = b.get(1).unwrap().clone();
+        let line = |c: Changed, dirty: bool| {
+            let mut w = work.clone();
+            w.work.get_or_insert_with(Default::default).dirty = dirty;
+            let r = TaskReport {
+                changed: Some(c),
+                ..Default::default()
+            };
+            changed_line(&w, &r).unwrap()
+        };
+        let one = Changed {
+            files: 1,
+            added: 2,
+            removed: 0,
+            outside: vec!["Cargo.lock".into()],
+            outside_total: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            line(one, false),
+            " Mother Claude read its change: 1 file, +2 −0. 1 of them is outside the files its \
+             packet names: Cargo.lock — check why it changed."
+        );
+        let many = Changed {
+            files: 30,
+            outside: (0..20).map(|i| format!("f{i}.rs")).collect(),
+            outside_total: 25,
+            ..Default::default()
+        };
+        assert!(line(many, false).contains(
+            "25 of them are outside the files its packet names: f0.rs, f1.rs, f2.rs, f3.rs, \
+             f4.rs and 20 more — check why they changed."
+        ));
+        assert_eq!(
+            line(Changed::default(), true),
+            " Mother Claude read its change: no file changed since its work started (what its \
+             role left uncommitted is not in it)."
+        );
+        assert_eq!(
+            changed_line(&work, &TaskReport::default()),
+            None,
+            "nothing read, nothing said"
+        );
+    }
+
+    #[test]
     fn a_packet_says_what_the_gate_printed_when_it_sent_the_task_back() {
         use super::super::board::{
             Actor, FindingDraft, GateEnd, GateRule, GateState, Outcome, ReviewRule, TaskDraft,

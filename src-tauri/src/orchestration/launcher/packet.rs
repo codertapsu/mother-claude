@@ -159,6 +159,9 @@ pub(super) fn review_packet(task: &Task, work: &Task) -> String {
         if let Some(answers) = answers_line(work, r) {
             out.push_str(&answers);
         }
+        if let Some(changed) = changed_line(work, r) {
+            out.push_str(&changed);
+        }
         if let Some(b) = r.branch.as_deref().filter(|b| !b.trim().is_empty()) {
             out.push_str(&format!(" Branch: {b}."));
         }
@@ -404,6 +407,52 @@ pub(super) fn answers_line(work: &Task, r: &TaskReport) -> Option<String> {
     }
     Some(out)
 }
+
+/// What Mother Claude read a finished task's work changed, for its
+/// reviewer: its files and lines, and the ones outside the files its
+/// packet names — a fact to weigh, never a refusal. `None` when nothing
+/// was read.
+pub(super) fn changed_line(work: &Task, r: &TaskReport) -> Option<String> {
+    let c = r.changed.as_ref()?;
+    let loose = match work.work.as_ref().is_some_and(|w| w.dirty) {
+        true => " (what its role left uncommitted is not in it)",
+        false => "",
+    };
+    if c.files == 0 {
+        return Some(format!(
+            " Mother Claude read its change: no file changed since its work started{loose}."
+        ));
+    }
+    let mut out = format!(" Mother Claude read its change: {}{loose}.", c.counts());
+    if c.outside_total > 0 {
+        let shown: Vec<String> = c
+            .outside
+            .iter()
+            .take(PACKET_OUTSIDE)
+            .map(|p| excerpt(p, PACKET_NAME_MAX))
+            .collect();
+        let more = match (c.outside_total as usize).saturating_sub(shown.len()) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        let (they, it) = match c.outside_total {
+            1 => ("1 of them is".to_string(), "it"),
+            n => (format!("{n} of them are"), "they"),
+        };
+        out.push_str(&format!(
+            " {they} outside the files its packet names: {}{more} — check why {it} changed.",
+            shown.join(", ")
+        ));
+    }
+    Some(out)
+}
+
+/// The files outside its packet's a review packet names (task_get has
+/// more).
+pub(super) const PACKET_OUTSIDE: usize = 5;
+
+/// How much of a file's name a packet gives.
+pub(super) const PACKET_NAME_MAX: usize = 120;
 
 /// How much of each answer's note a review packet quotes.
 pub(super) const PACKET_ANSWER_MAX: usize = 200;

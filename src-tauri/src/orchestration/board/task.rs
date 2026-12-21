@@ -120,6 +120,12 @@ pub struct TaskReport {
     /// number, in order: its claim, as the rest of the report is.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub acceptance: Vec<AcceptanceResult>,
+    /// What its work changed, as Mother Claude read it with git at this
+    /// `task_done`: not its finisher's claim. None when there was nothing
+    /// to read (no repository, no start or end recorded, a read that
+    /// failed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed: Option<Changed>,
 }
 
 /// How a finisher found one of its task's acceptance criteria.
@@ -366,6 +372,73 @@ pub struct Work {
     pub shared: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// The files a [`Changed`] names, at most.
+pub const CHANGED_NAMES: usize = 50;
+/// The files outside its packet's a [`Changed`] names, at most.
+pub const CHANGED_OUTSIDE: usize = 20;
+/// The longest file name a [`Changed`] keeps.
+const CHANGED_NAME_MAX: usize = 300;
+
+/// What a task's work changed, as Mother Claude read it itself with git at
+/// its `task_done` (docs/TEAMS.md "What a task changed"): between the two
+/// commits its [`Work`] keeps, never a list its finisher gave. A fact for
+/// its reviewer and the lead: nothing is refused for it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Changed {
+    /// The files it changed, and the lines added and removed in them (a
+    /// binary file counts none).
+    pub files: u32,
+    pub added: u64,
+    pub removed: u64,
+    /// The first [`CHANGED_NAMES`] of those files, by their path in the
+    /// repository.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    /// Of them, the ones that match none of the files the task's packet
+    /// names (the ownership guard's matcher; a renamed file by either of
+    /// its paths): the first [`CHANGED_OUTSIDE`], and how many in all.
+    /// None when the packet names no file.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outside: Vec<String>,
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub outside_total: u32,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+
+impl Changed {
+    /// `path` as a [`Changed`] keeps it: no control character, at most
+    /// [`CHANGED_NAME_MAX`] characters.
+    pub fn name(path: &str) -> String {
+        path.chars()
+            .map(|c| if c.is_control() { '?' } else { c })
+            .take(CHANGED_NAME_MAX)
+            .collect()
+    }
+
+    /// "3 files"; "no file" when it changed none.
+    pub fn files_words(&self) -> String {
+        match self.files {
+            0 => "no file".to_string(),
+            1 => "1 file".to_string(),
+            n => format!("{n} files"),
+        }
+    }
+
+    /// "3 files, +40 −12"; "no file" when it changed none.
+    pub fn counts(&self) -> String {
+        match self.files {
+            0 => self.files_words(),
+            _ => format!("{}, +{} −{}", self.files_words(), self.added, self.removed),
+        }
+    }
 }
 
 /// Where a worker's proposal comes from ([`Board::proposer`]).
@@ -667,6 +740,47 @@ impl Task {
             (None, Some(k)) => Some(format!("any {k}")),
             (None, None) => None,
         }
+    }
+
+    /// Where its work ended, read in its role's checkout here as it was
+    /// finished ([`Board::end_work`]): `head` (`None`: it could not be
+    /// read), whether tracked files were left uncommitted there, and
+    /// whether that checkout is shared. Where it started stays as it was.
+    pub fn end_work_here(&mut self, head: Option<String>, dirty: bool, shared: bool) {
+        let w = self.work.get_or_insert_with(Work::default);
+        w.head = head.filter(|h| is_oid(h));
+        w.dirty = dirty;
+        w.shared = shared;
+    }
+
+    /// Where its work ended, as its role on another computer brought it
+    /// back with a `task_done` ([`Board::set_remote`]; `self.remote` is
+    /// still the one before it). Its range here runs from where its work
+    /// began, as its first result for this task said (a later round goes
+    /// on from the same base; one still on its way when the task was done
+    /// brought no commit), to the commit it brought back, which holds what
+    /// the role left uncommitted too.
+    pub fn end_work_from(&mut self, work: &RemoteWork) {
+        let Some(tip) = work.tip.clone().filter(|t| is_oid(t)) else {
+            return;
+        };
+        let first = self.remote.as_ref().is_none_or(|r| r.tip.is_none());
+        let w = self.work.get_or_insert_with(Work::default);
+        if work.in_place {
+            // In place nothing came here: it ends where that computer read
+            // its folder at the task_done (what it left uncommitted there
+            // is not in the commit); it started where that computer read
+            // it as the task was handed out (`start_work`).
+            w.head = Some(tip);
+            w.dirty = work.uncommitted;
+            return;
+        }
+        if first && w.base.is_none() {
+            w.base = work.base.clone().filter(|b| is_oid(b));
+        }
+        w.head = Some(tip);
+        w.dirty = false;
+        w.shared = false;
     }
 
     /// The row `task_list` and the board columns show.
@@ -1314,34 +1428,7 @@ impl Board {
         if let (Some(b), Some(r), false) = (&work.branch, task.result.as_mut(), work.in_place) {
             r.branch = Some(b.clone());
         }
-        // Its range here: from where its work began, as its first result
-        // for this task said (a later round goes on from the same base;
-        // one still on its way when the task was done brought no commit),
-        // to the commit it brought back. That commit holds what the role
-        // left uncommitted too. In place nothing came here.
-        let tip = work.tip.clone().filter(|t| is_oid(t));
-        match tip {
-            Some(tip) if !work.in_place => {
-                let first = task.remote.as_ref().is_none_or(|r| r.tip.is_none());
-                let w = task.work.get_or_insert_with(Work::default);
-                if first && w.base.is_none() {
-                    w.base = work.base.clone().filter(|b| is_oid(b));
-                }
-                w.head = Some(tip);
-                w.dirty = false;
-                w.shared = false;
-            }
-            // In place it ends where that computer read its folder at the
-            // task_done (what it left uncommitted there is not in the
-            // commit); it started where that computer read it as the task
-            // was handed out (`start_work`).
-            Some(tip) => {
-                let w = task.work.get_or_insert_with(Work::default);
-                w.head = Some(tip);
-                w.dirty = work.uncommitted;
-            }
-            None => {}
-        }
+        task.end_work_from(&work);
         if task.remote.as_ref() != Some(&work) {
             task.log(now, "Mother Claude", "branch", Some(detail));
         }
@@ -1392,10 +1479,7 @@ impl Board {
         shared: bool,
     ) -> Option<Task> {
         let task = self.get_mut(id).ok()?;
-        let w = task.work.get_or_insert_with(Work::default);
-        w.head = head.filter(|h| is_oid(h));
-        w.dirty = dirty;
-        w.shared = shared;
+        task.end_work_here(head, dirty, shared);
         Some(task.clone())
     }
 
@@ -2132,6 +2216,8 @@ impl Board {
             concerns,
             evidence,
             acceptance,
+            // Mother Claude's read, never the finisher's.
+            changed: report.changed,
         });
         let by = actor.label();
         task.log(

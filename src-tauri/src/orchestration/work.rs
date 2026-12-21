@@ -15,10 +15,12 @@
 //! the lead's board keeps both commits as for every other role.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::board::{BoardError, Task, TaskStatus, Work};
+use super::board::{BoardError, Changed, Task, TaskStatus, Work, CHANGED_NAMES, CHANGED_OUTSIDE};
+use super::guard::{glob_matches, Parts};
 use super::teams::Team;
 use super::templates::RoleDef;
 use crate::machines::code::{self, CodeError, DiffRequest, HeadState, MAX_ASKED, MAX_BUDGET};
@@ -582,6 +584,196 @@ pub async fn goal_diff(
     Ok(merge(out, diff, &files, notes))
 }
 
+/// How long the computer a role works in place on gets to read what a
+/// task changed: inside that role's `task_done`, which waits there.
+const CHANGED_WAIT: Duration = Duration::from_secs(15);
+
+/// What `task`'s work changed (docs/TEAMS.md "What a task changed"), read
+/// with git between the two commits its [`Work`] keeps — `task` as its
+/// `task_done` records them — in its role's repository here, or there for
+/// a role that works in place on another computer. `None`: nothing to read
+/// (no role, no start or end recorded), or the read failed (logged).
+pub async fn changed_of(state: &AppState, team: &Team, task: &Task) -> Option<Changed> {
+    let work = task.work.as_ref()?;
+    let (base, head) = (work.base.as_deref()?, work.head.as_deref()?);
+    let role = task.role.as_deref().and_then(|r| team.role(r))?;
+    let folder = team.folder_of(role).map(|f| f.path);
+    let in_place = match &task.remote {
+        Some(w) => w.in_place,
+        None => team.in_place_on(role).is_some(),
+    };
+    if in_place {
+        let read = tokio::time::timeout(
+            CHANGED_WAIT,
+            crate::machines::work::roles::lead::diff(
+                state,
+                team,
+                &role.id,
+                base,
+                Some(head),
+                &[],
+                Some(0),
+            ),
+        )
+        .await;
+        let diff = match read {
+            Ok(Ok((diff, _))) => diff,
+            Ok(Err(e)) => {
+                tracing::warn!(task = task.id, error = %e, "what a task changed could not be read where its role works");
+                return None;
+            }
+            Err(_) => {
+                tracing::warn!(
+                    task = task.id,
+                    "what a task changed was not read in time where its role works"
+                );
+                return None;
+            }
+        };
+        let fold = folder
+            .as_deref()
+            .is_some_and(crate::claude::paths::is_windows_absolute);
+        let roots: Vec<String> = folder.into_iter().collect();
+        return Some(changed_from(&diff, &task.files, &roots, None, fold));
+    }
+    let repo = PathBuf::from(team.project_of(&role.id));
+    let diff = match range(state, &repo, base, head, &[], Some(0)).await {
+        Ok(diff) => diff,
+        Err(e) => {
+            tracing::warn!(task = task.id, error = %e, "what a task changed could not be read");
+            return None;
+        }
+    };
+    let prefix = prefix_in(state, &repo).await;
+    let mut roots = vec![team.base_of(role)];
+    roots.extend(folder);
+    Some(changed_from(
+        &diff,
+        &task.files,
+        &roots,
+        prefix.as_deref(),
+        cfg!(windows),
+    ))
+}
+
+/// [`Changed`] from a diff read without patches. `files`: the files the
+/// task's packet names — relative to its role's checkout or to the
+/// repository's top, or absolute below one of `roots` (its checkout, its
+/// folder); `prefix`: where its role's folder is below the repository's
+/// top; `fold_case`: names compare without case (Windows).
+pub fn changed_from(
+    diff: &code::RangeDiff,
+    files: &[String],
+    roots: &[String],
+    prefix: Option<&str>,
+    fold_case: bool,
+) -> Changed {
+    let globs: Vec<String> = files.iter().filter_map(|f| packet_glob(f, roots)).collect();
+    let mut outside = Vec::new();
+    let mut outside_total = 0u32;
+    if !globs.is_empty() {
+        let named = |path: &str| names_it(&globs, path, prefix, fold_case);
+        for f in &diff.files {
+            if named(&f.path) || f.from.as_deref().is_some_and(named) {
+                continue;
+            }
+            outside_total = outside_total.saturating_add(1);
+            if outside.len() < CHANGED_OUTSIDE {
+                outside.push(Changed::name(&f.path));
+            }
+        }
+    }
+    Changed {
+        files: u32::try_from(diff.files_total).unwrap_or(u32::MAX),
+        added: diff.added,
+        removed: diff.removed,
+        names: diff
+            .files
+            .iter()
+            .take(CHANGED_NAMES)
+            .map(|f| Changed::name(&f.path))
+            .collect(),
+        outside,
+        outside_total,
+        extra: Default::default(),
+    }
+}
+
+/// A file a task's packet names as a glob relative to its role's checkout:
+/// as written, or — absolute — below one of `roots` (all of it when it is
+/// the root itself); `None` for an empty one or one elsewhere.
+fn packet_glob(file: &str, roots: &[String]) -> Option<String> {
+    let file = file.trim();
+    if file.is_empty() {
+        return None;
+    }
+    let Some(abs) = Parts::absolute(file) else {
+        return Some(file.to_string());
+    };
+    roots
+        .iter()
+        .filter_map(|r| Parts::absolute(r))
+        .find_map(|root| abs.below(&root))
+        .map(|below| match below.is_empty() {
+            true => "*".to_string(),
+            false => below.join("/"),
+        })
+}
+
+/// Whether one of `globs` names `path` (a path in the repository, from its
+/// top): as it is, or below its role's folder (`prefix`).
+fn names_it(globs: &[String], path: &str, prefix: Option<&str>, fold_case: bool) -> bool {
+    let whole: Vec<String> = path
+        .split('/')
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
+        .collect();
+    let same = |a: &str, b: &str| match fold_case {
+        true => a.to_lowercase() == b.to_lowercase(),
+        false => a == b,
+    };
+    let below = prefix.and_then(|p| {
+        let pre: Vec<&str> = p.split('/').filter(|c| !c.is_empty()).collect();
+        let inside = !pre.is_empty()
+            && whole.len() > pre.len()
+            && pre.iter().zip(&whole).all(|(a, b)| same(a, b));
+        inside.then(|| whole[pre.len()..].to_vec())
+    });
+    globs.iter().any(|g| {
+        glob_matches(g, &whole, fold_case)
+            || below
+                .as_ref()
+                .is_some_and(|b| glob_matches(g, b, fold_case))
+    })
+}
+
+/// [`prefix_of`], off the runtime.
+async fn prefix_in(state: &AppState, folder: &Path) -> Option<String> {
+    let git = state.machines.moves.git();
+    let folder = folder.to_path_buf();
+    tokio::task::spawn_blocking(move || prefix_of(&git, &folder))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// Where `folder` is below the top of its repository, `/`-separated;
+/// `None` at the top, or when it cannot be read.
+fn prefix_of(git: &code::GitRunner, folder: &Path) -> Option<String> {
+    let top = code::top_of(git, folder).ok()?;
+    // Git names the top with its links resolved (macOS's /var is
+    // /private/var): the folder too, before they are compared.
+    let top = crate::claude::paths::canonicalize(&top).unwrap_or(top);
+    let here = crate::claude::paths::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let below: Vec<String> = here
+        .strip_prefix(&top)
+        .ok()?
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    (!below.is_empty()).then(|| below.join("/"))
+}
+
 /// The answer of a task whose folder is no git repository.
 fn no_git_task(task: &Task) -> Value {
     json!({
@@ -769,6 +961,214 @@ mod tests {
         };
         assert!(commit_first(&many).contains("30 tracked files in your worktree are"));
         assert!(commit_first(&many).contains("(a, b and 28 more)"));
+    }
+
+    /// A diff of `paths` (each with the path it was renamed from), one line
+    /// added to each.
+    fn diff_of(paths: &[(&str, Option<&str>)]) -> code::RangeDiff {
+        code::RangeDiff {
+            base: "a".repeat(40),
+            head: "b".repeat(40),
+            commits: 1,
+            linear: true,
+            files: paths
+                .iter()
+                .map(|(path, from)| code::DiffFile {
+                    path: path.to_string(),
+                    from: from.map(str::to_string),
+                    change: match from {
+                        Some(_) => code::FileChange::Renamed,
+                        None => code::FileChange::Modified,
+                    },
+                    added: Some(1),
+                    removed: Some(0),
+                    patch: None,
+                    cut: false,
+                })
+                .collect(),
+            files_total: paths.len(),
+            added: paths.len() as u64,
+            removed: 0,
+            omitted: vec![],
+            budget: 0,
+        }
+    }
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn outside_is_what_matches_none_of_the_files_its_packet_names() {
+        let d = diff_of(&[
+            ("Cargo.lock", None),
+            ("docs/new.md", Some("docs/old.md")),
+            ("src/app/form.ts", None),
+            ("src/app/sub/deep.ts", None),
+        ]);
+        // A packet that names no file: nothing is outside it.
+        let c = changed_from(&d, &[], &[], None, false);
+        assert_eq!((c.files, c.added, c.removed), (4, 4, 0));
+        assert_eq!(c.names.len(), 4);
+        assert!(c.outside.is_empty() && c.outside_total == 0, "{c:?}");
+        // A folder, a glob, a folder written loosely, a name at any depth.
+        for files in [
+            &["src/app"][..],
+            &["src/app/**"],
+            &[" ./src/app/ "],
+            &["*.ts"],
+        ] {
+            let c = changed_from(&d, &strings(files), &[], None, false);
+            assert_eq!(c.outside, ["Cargo.lock", "docs/new.md"], "{files:?}");
+            assert_eq!(c.outside_total, 2);
+        }
+        let c = changed_from(&d, &strings(&["src/app", "docs/old.md"]), &[], None, false);
+        assert_eq!(c.outside, ["Cargo.lock"], "a rename by its old path");
+        // Names fold only where the computer's do.
+        let files = strings(&["SRC/App", "cargo.LOCK", "docs"]);
+        assert_eq!(changed_from(&d, &files, &[], None, true).outside_total, 0);
+        assert_eq!(changed_from(&d, &files, &[], None, false).outside_total, 3);
+        // An absolute path counts below its role's checkout or its folder.
+        let roots = strings(&["/work/shop/.claude/worktrees/fe", "/work/shop"]);
+        let files = strings(&[
+            "/work/shop/Cargo.lock",
+            "/work/shop/.claude/worktrees/fe/src/app",
+            "/elsewhere/docs",
+        ]);
+        let c = changed_from(&d, &files, &roots, None, false);
+        assert_eq!(c.outside, ["docs/new.md"]);
+        let all = changed_from(&d, &strings(&["/work/shop/"]), &roots, None, false);
+        assert_eq!(all.outside_total, 0, "its whole folder");
+        // One elsewhere only names nothing here: nothing is said outside.
+        let none = changed_from(&d, &strings(&["/elsewhere/x"]), &roots, None, false);
+        assert_eq!(none.outside_total, 0);
+        // Its role's folder below the repository's top: a file by its path
+        // from there, or from the top.
+        let sub = diff_of(&[("app/src/a.rs", None), ("lib/b.rs", None)]);
+        let c = changed_from(&sub, &strings(&["src/a.rs"]), &[], Some("app"), false);
+        assert_eq!(c.outside, ["lib/b.rs"]);
+        let c = changed_from(
+            &sub,
+            &strings(&["app/src/a.rs", "lib"]),
+            &[],
+            Some("app"),
+            false,
+        );
+        assert_eq!(c.outside_total, 0);
+        let c = changed_from(&sub, &strings(&["src/a.rs"]), &[], None, false);
+        assert_eq!(
+            c.outside_total, 2,
+            "no folder below the top: from the top only"
+        );
+    }
+
+    #[test]
+    fn a_large_change_keeps_its_counts_and_its_first_names() {
+        let names: Vec<String> = (0..60).map(|i| format!("f{i:02}.rs")).collect();
+        let pairs: Vec<(&str, Option<&str>)> = names.iter().map(|n| (n.as_str(), None)).collect();
+        let mut d = diff_of(&pairs);
+        d.files_total = 1500;
+        let c = changed_from(&d, &strings(&["src"]), &[], None, false);
+        assert_eq!(c.files, 1500, "every file it changed");
+        assert_eq!(c.names.len(), CHANGED_NAMES);
+        assert_eq!(c.names[0], "f00.rs");
+        assert_eq!(c.outside.len(), CHANGED_OUTSIDE);
+        assert_eq!(c.outside_total, 60, "of the files listed");
+        // A name is kept without its control characters.
+        let odd = diff_of(&[("a\nb\u{7}.rs", None)]);
+        assert_eq!(changed_from(&odd, &[], &[], None, false).names, ["a?b?.rs"]);
+    }
+
+    fn git_in(dir: &Path, args: &[&str]) -> String {
+        let op = code::GitRunner::new().isolated().begin().unwrap();
+        op.git(dir, args)
+            .unwrap_or_else(|e| panic!("git {}: {e}", args.join(" ")))
+            .trim()
+            .to_string()
+    }
+
+    #[test]
+    fn what_a_task_changed_is_read_with_git_without_its_patches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path();
+        let put = |path: &str, bytes: &[u8]| {
+            let file = repo.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+        };
+        git_in(repo, &["init", "-q", "-b", "main"]);
+        put("app/src/login.ts", b"export const login = 1;\n");
+        put(
+            "app/docs/old.md",
+            b"# Notes\nThe same text, kept whole.\nAnd more of it.\n",
+        );
+        put("Cargo.lock", b"one\n");
+        git_in(repo, &["add", "-A"]);
+        git_in(repo, &["commit", "-q", "-m", "base"]);
+        let base = git_in(repo, &["rev-parse", "HEAD"]);
+        put("app/src/login.ts", b"export const login = 2;\n");
+        put(
+            "app/src/form.ts",
+            b"export const form = 1;\nexport const more = 2;\n",
+        );
+        git_in(repo, &["mv", "app/docs/old.md", "app/docs/new.md"]);
+        put("Cargo.lock", b"one\ntwo\n");
+        put("app/logo.png", &[0x89, b'P', b'N', b'G', 0, 1, 2, 0, 3]);
+        git_in(repo, &["add", "-A"]);
+        git_in(repo, &["commit", "-q", "-m", "the form"]);
+        let head = git_in(repo, &["rev-parse", "HEAD"]);
+
+        let git = code::GitRunner::new().isolated();
+        let app = repo.join("app");
+        let ask = DiffRequest {
+            base: &base,
+            head: &head,
+            files: &[],
+            max: Some(0),
+        };
+        let diff = code::range_diff(&git, &app, &ask).unwrap();
+        assert!(diff.files.iter().all(|f| f.patch.is_none()), "{diff:?}");
+        // The role's folder is below the repository's top (macOS's temp
+        // folder is behind a link, which git resolves).
+        let prefix = prefix_of(&git, &app);
+        assert_eq!(prefix.as_deref(), Some("app"));
+        assert_eq!(prefix_of(&git, repo), None, "at the top");
+        assert_eq!(prefix_of(&git, &repo.join("nowhere")), None);
+        let files = strings(&["src/**", "docs/old.md"]);
+        let c = changed_from(&diff, &files, &[], prefix.as_deref(), false);
+        assert_eq!(c.files, 5, "{c:?}");
+        assert_eq!((c.added, c.removed), (4, 1), "a binary file counts no line");
+        let mut names = c.names.clone();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "Cargo.lock",
+                "app/docs/new.md",
+                "app/logo.png",
+                "app/src/form.ts",
+                "app/src/login.ts"
+            ]
+        );
+        let mut outside = c.outside.clone();
+        outside.sort();
+        assert_eq!(outside, ["Cargo.lock", "app/logo.png"], "{c:?}");
+        assert_eq!(c.outside_total, 2);
+        // The same commits read as no change.
+        let same = DiffRequest {
+            base: &head,
+            head: &head,
+            files: &[],
+            max: Some(0),
+        };
+        let none = changed_from(
+            &code::range_diff(&git, &app, &same).unwrap(),
+            &files,
+            &[],
+            None,
+            false,
+        );
+        assert_eq!((none.files, none.counts()), (0, "no file".to_string()));
     }
 
     #[test]

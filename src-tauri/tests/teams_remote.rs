@@ -1008,6 +1008,22 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
         ["build.ps1", "src/main.rs"],
         "A's own change came with the code it got: {d:#}"
     );
+    // What it changed, A read at its task_done between the same commits.
+    let changed = &t["result"]["changed"];
+    assert_eq!(
+        changed["names"],
+        json!(["build.ps1", "src/main.rs"]),
+        "{t:#}"
+    );
+    assert_eq!(changed["files"], 2);
+    assert_eq!(
+        (&changed["added"], &changed["removed"]),
+        (&d["added"], &d["removed"])
+    );
+    assert!(
+        changed.get("outside").is_none(),
+        "its packet names no file: {changed}"
+    );
     // Never checked out or merged: A's checkout is as it was.
     assert_eq!(git(&w.r.a, &["rev-parse", "HEAD"]), a_head);
     assert_eq!(git(&w.r.a, &["status", "--porcelain", "-uall"]), a_status);
@@ -1036,6 +1052,10 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     assert_eq!(
         w.a.task(&team, second).await["work"],
         json!({ "base": tip1, "head": tip2 })
+    );
+    assert_eq!(
+        w.a.task(&team, second).await["result"]["changed"]["names"],
+        json!(["src/paths.rs"])
     );
     let r =
         w.b.tool(&session, "task_diff", json!({ "id": second }))
@@ -2815,6 +2835,15 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
     );
     assert_eq!(w.a.task(&team, first).await["status"], "in_progress");
     git(&tree, &["commit", "-q", "-a", "-m", "main calls the build"]);
+    // Its packet names one file: the lead (here, the user) says so.
+    let (st, v) =
+        w.a.call(
+            "PATCH",
+            &format!("/teams/{team}/tasks/{first}"),
+            Some(json!({ "files": ["build.ps1"] })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
     // A file git does not track is not counted: no diff holds it.
     put(&tree, "src/paths.rs", "pub const SEP: char = '\\\\';\n");
     let head = git(&tree, &["rev-parse", "HEAD"]);
@@ -2863,6 +2892,17 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
     assert_eq!(t["work"], json!({ "base": api_head, "head": head }));
     let d = diff_of(&w.a, &team, first, "").await;
     assert!(d.get("now").is_none(), "{d:#}");
+    // What it changed, A's board read through B at its task_done: the
+    // same files and lines, and the one its packet did not name.
+    assert_eq!(
+        t["result"]["changed"],
+        json!({
+            "files": 2, "added": d["added"], "removed": d["removed"],
+            "names": ["build.ps1", "src/main.rs"],
+            "outside": ["src/main.rs"], "outsideTotal": 1
+        }),
+        "{t:#}"
+    );
     assert_eq!(
         (d["commits"].as_u64(), d["linear"].as_bool()),
         (Some(2), Some(true))
