@@ -1,7 +1,8 @@
-//! Mother Claude runs a team's gate (docs/TEAMS.md "The gate"): with
-//! `integration.gateRunner: auto`, a worker's `task_done` queues the gate
-//! (`Board::finish_with`), and this runs it in the role's own worktree on
-//! this computer — one gate at a time on a computer, with the time the
+//! Mother Claude runs a team's gate and checks (docs/TEAMS.md "The gate",
+//! "Checks"): with `integration.gateRunner: auto`, a worker's `task_done`
+//! queues a run of those for its folder and class (`Board::finish_with`),
+//! and this runs them in turn in the role's own worktree on this computer —
+//! one run at a time on a computer, each command with the time the
 //! template gives it — through what runs another computer's commands
 //! (`machines::work::shell`: a scrubbed environment, the whole process tree
 //! ended on a cancel or a timeout). Its end goes back to the board
@@ -11,9 +12,10 @@
 //! Its whole output is kept in `<app data>/gates/<team>/<task>-<run>.log`
 //! (0600; the last [`LOGS_KEPT`] runs of a task, gone with the team). The
 //! board keeps its state, so a run Mother Claude's restart (or its team's
-//! stop) cut waits for its turn again. It runs only the command the person
-//! who started or last resumed the team confirmed (`Team::gate_sha256`),
-//! and never one the classifier flags (`pending::sensitive_command`).
+//! stop) cut waits for its turn again. It runs only the commands the
+//! person who started, last resumed or last changed the team confirmed
+//! (`Team::gate_sha256`), and never one the classifier flags
+//! (`pending::sensitive_command`).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -63,8 +65,8 @@ pub struct Gates {
     running: Mutex<Option<Running>>,
     /// Signalled whenever a run ends.
     ended: tokio::sync::Notify,
-    /// The time each gate gets, in place of its template's minutes (tests
-    /// shorten it).
+    /// The time each command gets, in place of its template's minutes
+    /// (tests shorten it).
     timeout: Mutex<Option<Duration>>,
 }
 
@@ -80,17 +82,18 @@ impl Gates {
             .map(|r| (r.team.clone(), r.task, r.run))
     }
 
-    /// Give every gate `d` instead of its template's minutes (`None`: the
-    /// template's again). For tests.
+    /// Give every command `d` instead of its template's minutes (`None`:
+    /// the template's again). For tests.
     pub fn set_timeout(&self, d: Option<Duration>) {
         *self.timeout.lock().unwrap_or_else(|p| p.into_inner()) = d;
     }
 
-    fn timeout_for(&self, team: &Team) -> Duration {
+    /// The time a command its template gives `minutes` gets.
+    fn timeout_for(&self, minutes: u32) -> Duration {
         self.timeout
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .unwrap_or_else(|| Duration::from_secs(u64::from(team.template.gate_minutes()) * 60))
+            .unwrap_or_else(|| Duration::from_secs(u64::from(minutes) * 60))
     }
 
     /// Stop the gate that runs, when it is run `run` of task `task` of
@@ -312,21 +315,27 @@ async fn start(state: &AppState, team_id: &str, task_id: u64, run: u32) {
         Ok(d) => d,
         Err(why) => return not_run(state, &team, task_id, run, why).await,
     };
-    // The commands its team was started (or last resumed) with, confirmed.
-    let cmds: Vec<&str> = parts.iter().map(|(_, c)| c.as_str()).collect();
-    let sha = super::board::commands_sha256(&cmds);
-    if cmds
+    // Each a check of its template as it is now, whose commands were
+    // confirmed when the team was started, last resumed or last changed.
+    let checks = team.template.checks();
+    let known = parts
         .iter()
-        .any(|c| team.template.gate_command() != Some(*c))
-        || team.gate_sha256.as_deref() != Some(sha.as_str())
-    {
-        let why = "its command is not the one confirmed when the team was started or last \
-                   resumed: resume the team to confirm it"
-            .to_string();
-        return not_run(state, &team, task_id, run, why).await;
+        .all(|(check, cmd)| checks.iter().any(|c| &c.id == check && &c.cmd == cmd));
+    if !known || team.gate_sha256.is_none() || team.gate_sha256 != team.template.checks_sha256() {
+        let why = match parts.len() {
+            1 => {
+                "its command is not the one confirmed when the team was started or last \
+                  resumed: resume the team to confirm it"
+            }
+            _ => {
+                "its commands are not the ones confirmed when the team was started or last \
+                  resumed: resume the team to confirm them"
+            }
+        };
+        return not_run(state, &team, task_id, run, why.to_string()).await;
     }
     let env = crate::pending::DangerEnv::current(Some(&dir.to_string_lossy()));
-    for cmd in &cmds {
+    for (_, cmd) in &parts {
         if let Some(why) = crate::pending::sensitive_command(cmd, &env) {
             let why = format!("the command {why}, which Mother Claude never runs unasked");
             return not_run(state, &team, task_id, run, why).await;
@@ -361,13 +370,18 @@ async fn start(state: &AppState, team_id: &str, task_id: u64, run: u32) {
     };
     super::delegation::on_change(state, &team.id, change).await;
     let log = prepare_log(state, &team.id, task_id, run);
-    let timeout = state.teams.gates.timeout_for(&team);
     let parts: Vec<Part> = parts
         .into_iter()
-        .map(|(check, cmd)| Part {
-            check,
-            cmd,
-            timeout,
+        .map(|(check, cmd)| {
+            let minutes = checks.iter().find(|c| c.id == check).map_or_else(
+                || team.template.gate_minutes(),
+                |c| team.template.check_minutes(c),
+            );
+            Part {
+                check,
+                cmd,
+                timeout: state.teams.gates.timeout_for(minutes),
+            }
         })
         .collect();
     let st = state.clone();

@@ -2167,10 +2167,7 @@ mod tests {
             }],
             roles: roles.clone(),
             lead: Some("lead".into()),
-            gate: Some(GateRule {
-                cmd: "npm test".into(),
-                roles: vec!["backend".into()],
-            }),
+            gate: Some(GateRule::gate("npm test", &["backend"])),
             ..Default::default()
         };
         let mut b = Board::new(&t.project);

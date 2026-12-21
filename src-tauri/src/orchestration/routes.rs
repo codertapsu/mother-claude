@@ -30,7 +30,7 @@ use super::board::{
     GoalStatus, TaskDraft, TaskPatch,
 };
 use super::teams::{self, RoleOverride, Starter, Team, TeamFolder};
-use super::templates::{self, Template, TemplateError};
+use super::templates::{self, Template, TemplateError, GATE_CHECK};
 use crate::claude::owned::{self, Caller, EFFORT_LEVELS, PERMISSION_MODES};
 use crate::server::auth::{note_device_action, require_dangerous, Authed, ManageData};
 use crate::server::context::ClientContext;
@@ -465,10 +465,12 @@ pub struct ResumeBody {
 /// A team whose gate Mother Claude runs (`Template::runs_unasked`, docs/
 /// TEAMS.md "The gate"): run on every worker's finished task with nobody's
 /// approval, so it starts (`what`) only for a caller with the dangerous
-/// right, on a command the classifier lets through where it would run
-/// (`folder`), and once the person confirmed that very command — its
-/// SHA-256 as `acceptCommand`, else `409 confirm_command {command,
-/// sha256}`. The SHA-256 the team keeps; `None` for any other team.
+/// right, on commands the classifier lets through where they would run
+/// (`folder`), and once the person confirmed those very commands — the
+/// SHA-256 of their list as `acceptCommand`, else `409 confirm_command
+/// {command, sha256}`, `command` each on a line of its own, and with
+/// checks besides the gate `commands`, each with its check's id and title.
+/// The SHA-256 the team keeps; `None` for any other team.
 pub(super) fn confirm_gate(
     ctx: &ClientContext,
     template: &Template,
@@ -482,27 +484,51 @@ pub(super) fn confirm_gate(
     if !ctx.may_dangerous() {
         require_dangerous(ctx, what)?;
     }
-    let cmd = template.gate_command().unwrap_or_default();
+    let checks = template.checks();
+    let gate_alone = matches!(checks.as_slice(), [c] if c.id == GATE_CHECK);
     let env = crate::pending::DangerEnv::current(Some(folder));
-    if let Some(why) = crate::pending::sensitive_command(cmd, &env) {
-        return Err(ApiError::unprocessable(
-            "gate_dangerous",
-            format!(
-                "Mother Claude does not run this gate itself: the command {why}. Have the lead \
-                 run it (gateRunner \"lead\"), or change it."
-            ),
-        ));
+    for c in &checks {
+        if let Some(why) = crate::pending::sensitive_command(&c.cmd, &env) {
+            let which = match c.id == GATE_CHECK {
+                true => "this gate".to_string(),
+                false => format!("the check {}", c.id),
+            };
+            return Err(ApiError::unprocessable(
+                "gate_dangerous",
+                format!(
+                    "Mother Claude does not run {which} itself: the command {why}. Have the lead \
+                     run it (gateRunner \"lead\"), or change it."
+                ),
+            ));
+        }
     }
-    let sha = crate::claude::secrets::sha256_hex(cmd.as_bytes());
+    let sha = template.checks_sha256().unwrap_or_default();
     if !accept.is_some_and(|a| a.trim().eq_ignore_ascii_case(&sha)) {
-        return Err(ApiError::conflict(
-            "confirm_command",
-            "Mother Claude runs this team's gate itself, in each worker's worktree after every \
-             task it finishes: code nobody approves at each run. Read the command, and confirm it \
-             only if you trust it.",
-        )
-        .with("command", json!(cmd))
-        .with("sha256", json!(sha)));
+        let cmds: Vec<&str> = checks.iter().map(|c| c.cmd.as_str()).collect();
+        let e = match gate_alone {
+            true => ApiError::conflict(
+                "confirm_command",
+                "Mother Claude runs this team's gate itself, in each worker's worktree after \
+                 every task it finishes: code nobody approves at each run. Read the command, and \
+                 confirm it only if you trust it.",
+            ),
+            false => ApiError::conflict(
+                "confirm_command",
+                "Mother Claude runs this team's checks itself, in each worker's worktree after \
+                 every task it finishes: code nobody approves at each run. Read every command, \
+                 and confirm them only if you trust them all.",
+            )
+            .with(
+                "commands",
+                json!(checks
+                    .iter()
+                    .map(|c| json!({ "id": c.id, "title": c.title, "cmd": c.cmd }))
+                    .collect::<Vec<_>>()),
+            ),
+        };
+        return Err(e
+            .with("command", json!(cmds.join("\n")))
+            .with("sha256", json!(sha)));
     }
     require_dangerous(ctx, what)?;
     Ok(Some(sha))
@@ -1682,14 +1708,22 @@ pub async fn run_gate(
             },
         ));
     };
+    let steps = gate.steps_for(&held);
+    if steps.is_empty() {
+        return Err(ApiError::conflict(
+            "gate_not_ours",
+            format!(
+                "None of this team's checks is for task {task}: none is for its role's folder \
+                 and its class."
+            ),
+        ));
+    }
     require_dangerous(&ctx, "Running a team's gate")?;
     let by = Actor::User(who(&state, &ctx));
     let change = state
         .teams
         .boards
-        .mutate_settled(&team.project, |b| {
-            b.gate_again(task, &gate.cmd, &by, now_ms())
-        })
+        .mutate_settled(&team.project, |b| b.gate_again(task, steps, &by, now_ms()))
         .map_err(|e| match e {
             BoardError::Conflict(m) => ApiError::conflict("gate_not_now", m),
             e => board_error(e),

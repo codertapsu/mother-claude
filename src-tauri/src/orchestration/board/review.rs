@@ -692,13 +692,13 @@ impl Board {
         let gate = match work.gate.as_ref() {
             Some(g) if g.state == GateState::Passed => {
                 format!(
-                    " Mother Claude ran the gate on it (`{}`): it passed.",
-                    g.cmd
+                    " Mother Claude ran the gate on it ({}): it passed.",
+                    g.commands_words()
                 )
             }
             Some(g) => format!(
                 " Mother Claude's run of the gate (`{}`) {}.",
-                g.cmd,
+                g.shown_cmd(),
                 g.line()
             ),
             None => String::new(),

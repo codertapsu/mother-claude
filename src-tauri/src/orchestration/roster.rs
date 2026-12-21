@@ -620,12 +620,11 @@ async fn apply(
             }
         }
     }
-    // A gate Mother Claude runs: its command confirmed once more when it is
-    // new to the team, or another.
+    // A gate Mother Claude runs: its commands confirmed once more when they
+    // are new to the team, or others.
     after.gate_sha256 = None;
     if after.template.runs_unasked() {
-        let cmd = after.template.gate_command().unwrap_or_default();
-        let sha = crate::claude::secrets::sha256_hex(cmd.as_bytes());
+        let sha = after.template.checks_sha256().unwrap_or_default();
         let kept = before.template.runs_unasked() && before.gate_sha256.as_deref() == Some(&sha);
         after.gate_sha256 = match kept {
             true => Some(sha),

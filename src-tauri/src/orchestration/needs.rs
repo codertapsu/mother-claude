@@ -382,20 +382,26 @@ pub fn of(
         }
     }
 
-    // The gate Mother Claude runs: a command nobody confirmed, and the last
+    // The gate Mother Claude runs: commands nobody confirmed, and the last
     // run that could not start on a task still open.
-    if let Some(cmd) = team
-        .template
-        .gate_command()
-        .filter(|_| team.template.runs_unasked() && !gate_confirmed(team))
-    {
+    if team.template.runs_unasked() && !gate_confirmed(team) {
+        let checks = team.template.checks();
+        let cmds: Vec<&str> = checks.iter().map(|c| c.cmd.as_str()).collect();
+        let why = match cmds.len() {
+            1 => {
+                "Mother Claude runs this command on each finished task, and it is not the one \
+                  confirmed for the team: confirm it, or give the gate back to the lead."
+            }
+            _ => {
+                "Mother Claude runs these commands on each finished task, and they are not the \
+                  ones confirmed for the team: confirm them, or give the gate back to the lead."
+            }
+        };
         out.push(Need::new(
             NeedKind::Gate,
             None,
-            cmd,
-            "Mother Claude runs this command on each finished task, and it is not the one \
-             confirmed for the team: confirm it, or give the gate back to the lead."
-                .into(),
+            &cmds.join("\n"),
+            why.into(),
         ));
     }
     let not_run = tasks
@@ -489,14 +495,13 @@ pub fn of(
     out
 }
 
-/// Whether the gate Mother Claude runs for `team` is the command confirmed
-/// when it started, was last resumed or last changed
-/// ([`Team::gate_sha256`]).
+/// Whether the commands Mother Claude runs for `team` (its gate and
+/// checks) are the ones confirmed when it started, was last resumed or
+/// last changed ([`Team::gate_sha256`]).
 pub fn gate_confirmed(team: &Team) -> bool {
-    team.template.gate_command().is_some_and(|cmd| {
-        team.gate_sha256.as_deref()
-            == Some(crate::claude::secrets::sha256_hex(cmd.as_bytes()).as_str())
-    })
+    team.template
+        .checks_sha256()
+        .is_some_and(|sha| team.gate_sha256.as_deref() == Some(sha.as_str()))
 }
 
 /// How often the loop looks at what still needs the user, for its

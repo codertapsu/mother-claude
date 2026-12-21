@@ -1052,20 +1052,20 @@ impl Charter<'_> {
                 .filter(|r| !r.read_only)
                 .all(|r| gated.contains(&r.id.as_str()));
         // Mother Claude's gate, first: on whose tasks it runs.
-        let mc_gate = match &auto {
-            Some(g) if every => Some(format!("runs the gate (`{}`) on each first", g.cmd)),
-            Some(g) if !gated.is_empty() => Some(format!(
-                "runs the gate (`{}`) first on the tasks of workers in a worktree here",
-                g.cmd
+        let words = checks_words(t);
+        let mc_gate = match (&auto, &words) {
+            (Some(_), Some(w)) if every => Some(format!("runs {w} on each first")),
+            (Some(_), Some(w)) if !gated.is_empty() => Some(format!(
+                "runs {w} first on the tasks of workers in a worktree here"
             )),
             _ => None,
         };
         // What the lead does itself before a task's work counts as merged.
         let mut own = Vec::new();
-        if let Some(g) = t.gate_command().filter(|_| !every) {
+        if let Some(w) = words.filter(|_| !every) {
             own.push(match gated.is_empty() {
-                true => format!("run the gate (`{g}`) on it"),
-                false => format!("run the gate (`{g}`) on it where Mother Claude did not"),
+                true => format!("run {w} on it"),
+                false => format!("run {w} on it where Mother Claude did not"),
             });
         }
         if self.merges() {
@@ -1506,6 +1506,56 @@ fn tool_list(lead: bool, send: bool, review: bool) -> String {
         tools.push("session_summary");
     }
     and_list(tools.into_iter().map(str::to_string).collect())
+}
+
+/// The longest command of a check a charter names whole.
+const CHECK_WORDS_MAX: usize = 200;
+
+/// What must pass on a worker's finished task (`Template::checks`), as a
+/// charter names it: "the gate (`npm test`)" for the gate alone, as always;
+/// else "the checks (`npm run lint`; `cargo test` for implement tasks in
+/// The API)", each command cut at [`CHECK_WORDS_MAX`] characters. `None`:
+/// nothing.
+fn checks_words(t: &super::templates::Template) -> Option<String> {
+    use super::templates::{GATE_CHECK, HOME_FOLDER};
+    let checks = t.checks();
+    if let [c] = checks.as_slice() {
+        if c.id == GATE_CHECK {
+            return Some(format!("the gate (`{}`)", c.cmd));
+        }
+    }
+    let each = |c: &super::templates::Check| {
+        let cmd: String = match c.cmd.chars().count() > CHECK_WORDS_MAX {
+            true => c.cmd.chars().take(CHECK_WORDS_MAX).collect::<String>() + "…",
+            false => c.cmd.clone(),
+        };
+        let classes: Vec<String> = c
+            .classes
+            .iter()
+            .filter(|x| x.as_str() != "review")
+            .cloned()
+            .collect();
+        let classes = match classes.is_empty() {
+            true => String::new(),
+            false => format!(" {}", and_list(classes)),
+        };
+        let folder = match c.folder_slot() {
+            None => String::new(),
+            Some(HOME_FOLDER) => " in the home folder".to_string(),
+            Some(f) => format!(" in {}", t.folder(f).map_or(f, |s| s.title.as_str())),
+        };
+        match (classes.is_empty(), folder.is_empty()) {
+            (true, true) => format!("`{cmd}`"),
+            _ => format!("`{cmd}` for{classes} tasks{folder}"),
+        }
+    };
+    match checks.is_empty() {
+        true => None,
+        false => Some(format!(
+            "the checks ({})",
+            checks.iter().map(each).collect::<Vec<_>>().join("; ")
+        )),
+    }
 }
 
 /// `a`, `a and b`, `a, b and c`.
@@ -2303,6 +2353,53 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn the_lead_hears_of_every_check_with_what_it_is_for() {
+        use crate::orchestration::templates::{Check, GateRunner};
+        let mut team = several_folders();
+        let i = &mut team.template.integration;
+        i.gate = None;
+        i.gate_runner = Some(GateRunner::Auto);
+        i.checks = vec![
+            Check {
+                id: "lint".into(),
+                cmd: "npm run lint".into(),
+                folder: Some("home".into()),
+                ..Default::default()
+            },
+            Check {
+                id: "api-tests".into(),
+                cmd: "cargo test".into(),
+                folder: Some("api".into()),
+                classes: vec!["implement".into(), "fix".into()],
+                ..Default::default()
+            },
+            Check {
+                id: "long".into(),
+                cmd: "x".repeat(CHECK_WORDS_MAX + 50),
+                ..Default::default()
+            },
+        ];
+        let lead = team.template.role("lead").unwrap().clone();
+        let text = charter(&team, &lead);
+        let cut = format!("`{}…`", "x".repeat(CHECK_WORDS_MAX));
+        assert!(
+            text.contains(&format!(
+                "the checks (`npm run lint` for tasks in the home folder; `cargo test` for \
+                 implement and fix tasks in The API; {cut})"
+            )),
+            "{text}"
+        );
+        // The gate alone reads as it always did.
+        assert_eq!(
+            checks_words(&templates::builtins()[0]).as_deref(),
+            templates::builtins()[0]
+                .gate_command()
+                .map(|g| format!("the gate (`{g}`)"))
+                .as_deref()
+        );
     }
 
     #[test]

@@ -2230,11 +2230,15 @@ impl Board {
             Outcome::Done if rule.reviews && !lead => TaskStatus::Review,
             Outcome::Done | Outcome::DoneWithConcerns => TaskStatus::Done,
         };
-        // Mother Claude's gate comes first: its pass leads on to where the
-        // task was going (`then_done`).
+        // Mother Claude's gate and checks come first: their pass leads on
+        // to where the task was going (`then_done`). None that apply to
+        // the task: nothing runs.
         let gate = match outcome {
             Outcome::Failed => None,
-            _ => rule.gates(task).map(|g| g.cmd.clone()),
+            _ => rule
+                .gates(task)
+                .map(|g| g.steps_for(task))
+                .filter(|steps| !steps.is_empty()),
         };
         let then_done = gate.is_some() && to == TaskStatus::Done;
         let to = match then_done {
@@ -2298,8 +2302,8 @@ impl Board {
             }
         };
         let mut kinds = vec![kind];
-        if let Some(cmd) = gate {
-            let g = GateRun::after(task.gate.as_ref(), cmd, then_done, now);
+        if let Some(steps) = gate {
+            let g = GateRun::queued(task.gate.as_ref(), steps, then_done, now);
             let line = format!("run {} waits for its turn", g.run);
             task.gate = Some(g);
             task.log(now, SYSTEM, "gate", Some(line));

@@ -7702,6 +7702,185 @@ async fn mother_claude_runs_the_gate_in_the_workers_worktree_before_its_review()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn checks_run_each_in_its_folders_worktree_confirmed_as_one() {
+    let f = boot().await;
+    repository(&f.project);
+    let work = tempfile::tempdir().unwrap();
+    let api = work.path().join("shop-api");
+    std::fs::create_dir_all(api.join(".git")).unwrap();
+    repository(&api);
+    const WEB: &str = "echo web-ok; pwd";
+    const API: &str = "echo api-ok; pwd";
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "checked",
+                "name": "Checked",
+                "folders": [{"id": "api", "title": "The API"}],
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "web", "title": "Web", "worktree": true, "model": "sonnet"},
+                    {"id": "back", "title": "Backend", "folder": "api", "worktree": true,
+                     "model": "sonnet"}
+                ],
+                "integration": {
+                    "gateRunner": "auto", "review": false,
+                    "checks": [
+                        {"id": "web", "title": "The web app", "cmd": WEB, "folder": "home"},
+                        {"id": "api", "cmd": API, "folder": "api"}
+                    ]
+                }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    let start = |accept: Value| {
+        json!({ "project": f.project(), "template": "checked", "acceptCommand": accept,
+                "folders": { "api": { "path": api.to_string_lossy() } } })
+    };
+    // One confirmation for every command, each on a line of its own.
+    let (status, e) = f
+        .call("POST", "/teams", &f.desktop(), Some(start(Value::Null)))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "confirm_command");
+    assert_eq!(e["error"]["command"], format!("{WEB}\n{API}"));
+    let listed: Vec<(Value, Value)> = e["error"]["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["id"].clone(), c["cmd"].clone()))
+        .collect();
+    assert_eq!(
+        listed,
+        [(json!("web"), json!(WEB)), (json!("api"), json!(API))]
+    );
+    let sha = e["error"]["sha256"].as_str().unwrap().to_string();
+    assert_eq!(
+        sha,
+        mother_claude_lib::claude::secrets::sha256_hex(json!([WEB, API]).to_string().as_bytes())
+    );
+    let (status, team) = f
+        .call("POST", "/teams", &f.desktop(), Some(start(json!(sha))))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        f.st.teams.get(&team_id).unwrap().gate_sha256.as_deref(),
+        Some(sha.as_str())
+    );
+    let project = f.st.teams.get(&team_id).unwrap().project.clone();
+    let task = |id: u64| f.st.teams.boards.read(&project, |b| b.get(id).cloned());
+
+    // A task for each folder's worker.
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's launch", || !f.argv_of(&lead).is_empty()).await;
+    for (title, role) in [("The page", "web"), ("The endpoint", "back")] {
+        f.tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": title, "goal": "Build it.", "role": role }),
+        )
+        .await;
+    }
+    launcher::tick(&f.st).await;
+    let web = f.role_session(&team_id, "web").expect("web started");
+    let back = f.role_session(&team_id, "back").expect("back started");
+    // The fake logs where each runs: the backend in the API's folder.
+    let packet = |m: &Value| {
+        m.pointer("/in/message/content/0/text")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.starts_with("[Mother Claude · assignment] Task"))
+    };
+    tick_until(&f.st, "both packets", || {
+        f.messages(&web)
+            .iter()
+            .any(|m| m.starts_with("[Mother Claude · assignment] Task"))
+            && log_in(&api)
+                .iter()
+                .any(|l| l["session"] == back.as_str() && packet(l))
+    })
+    .await;
+    let web_wt = worktree_for(&f, "web");
+    let back_wt = api.join(".claude/worktrees/back");
+    git(
+        &api,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "worktree-back",
+            back_wt.to_str().unwrap(),
+        ],
+    );
+    let web_head = commit_in(&web_wt, &[("page.ts", "export const page = 1;\n")], "page");
+    let back_head = commit_in(&back_wt, &[("api.rs", "pub fn api() {}\n")], "api");
+    // Each finishes from its own worktree: the team knows a session by its
+    // role's folder.
+    for (session, id, wt) in [(&web, 1, &web_wt), (&back, 2, &back_wt)] {
+        let ctx = ToolCtx {
+            state: f.st.clone(),
+            caller: Caller {
+                session_id: Some(session.clone()),
+                pid: None,
+                cwd: Some(wt.to_string_lossy().into_owned()),
+                owned: true,
+            },
+        };
+        let out = mcp::registry()
+            .call("task_done", ctx, json!({ "id": id, "summary": "Done." }))
+            .await
+            .unwrap();
+        let done = json_of(&out);
+        assert_eq!(done["task"]["gate"]["state"], "queued", "{done}");
+    }
+    let next = |id: u64| {
+        task(id).and_then(|t| t.gate).map(|g| {
+            g.parts()
+                .iter()
+                .map(|(c, m)| format!("{c}: {m}"))
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(next(1).unwrap(), [format!("web: {WEB}")]);
+    assert_eq!(next(2).unwrap(), [format!("api: {API}")]);
+
+    // Each ran its own check, in its own folder's worktree, and passed.
+    tick_until(&f.st, "both checked", || {
+        [1, 2]
+            .iter()
+            .all(|id| task(*id).is_some_and(|t| t.status.as_str() == "done"))
+    })
+    .await;
+    for (id, head, said, place) in [
+        (1, &web_head, "web-ok", ".claude/worktrees/web"),
+        (2, &back_head, "api-ok", "shop-api/.claude/worktrees/back"),
+    ] {
+        let t = task(id).unwrap();
+        let g = t.gate.clone().unwrap();
+        assert_eq!(
+            (g.state.as_str(), g.commit.as_deref()),
+            ("passed", Some(head.as_str())),
+            "task {id}"
+        );
+        assert_eq!(g.steps.len(), 1, "task {id}");
+        let tail = &g.steps[0].tail;
+        assert!(
+            tail.contains(said) && tail.contains(place),
+            "task {id}: {tail}"
+        );
+        let e = t.result.unwrap().evidence.last().cloned().unwrap();
+        assert!(e.verified && e.tail.contains(said), "task {id}: {e:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_gate_out_of_time_cancelled_or_cut_off_and_run_again() {
     use mother_claude_lib::orchestration::board::BoardError;
     let f = boot().await;

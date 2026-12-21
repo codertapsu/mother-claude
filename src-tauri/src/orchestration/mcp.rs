@@ -683,13 +683,10 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
                 (None, _) => "it waits for the lead's review".to_string(),
             };
             format!(
-                "Mother Claude runs the gate ({}) in your worktree first: a failure comes back to \
-                 you with its output; once it passes, {then}. Wait for Mother Claude's next \
-                 message; do not start other work on your own, nor change your worktree.",
-                task.gate
-                    .as_ref()
-                    .map(|g| g.commands_words())
-                    .unwrap_or_default()
+                "Mother Claude runs {} in your worktree first: a failure comes back to you with \
+                 its output; once it passes, {then}. Wait for Mother Claude's next message; do \
+                 not start other work on your own, nor change your worktree.",
+                task.gate.as_ref().map(|g| g.named()).unwrap_or_default()
             )
         }
         (TaskStatus::Review, Some(st)) => format!(

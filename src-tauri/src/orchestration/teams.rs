@@ -529,24 +529,30 @@ impl Team {
         }
     }
 
-    /// The gate Mother Claude runs on its workers' finished tasks: when the
-    /// template has it run it (`Template::runs_unasked`), on the tasks of
-    /// each worker in a worktree of its own on this computer (elsewhere, or
-    /// in a shared checkout, the lead runs it as before).
+    /// The gate and checks Mother Claude runs on its workers' finished
+    /// tasks: when the template has it run them (`Template::runs_unasked`),
+    /// on the tasks of each worker in a worktree of its own on this
+    /// computer (elsewhere, or in a shared checkout, the lead runs them as
+    /// before), each check on its folder's and classes' tasks.
     pub fn gate_rule(&self) -> Option<super::board::GateRule> {
         if !self.template.runs_unasked() {
             return None;
         }
-        let cmd = self.template.gate_command()?.to_string();
-        let roles = self
+        let gated: Vec<&RoleDef> = self
             .template
             .roles
             .iter()
             .filter(|r| !r.lead && r.worktree && !self.runs_elsewhere(r))
             .filter(|r| self.folder_of(r).is_some())
-            .map(|r| r.id.clone())
             .collect();
-        Some(super::board::GateRule { cmd, roles })
+        Some(super::board::GateRule {
+            checks: self.template.checks(),
+            roles: gated.iter().map(|r| r.id.clone()).collect(),
+            folders: gated
+                .iter()
+                .filter_map(|r| Some((r.id.clone(), r.folder_slot()?.to_string())))
+                .collect(),
+        })
     }
 
     /// Why a role never starts in this team: its folder was left out when

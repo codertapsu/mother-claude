@@ -301,14 +301,18 @@ rounds (`Review.max_rounds`) in a new session of the role, never its
 conversation resumed (`ReviewState::fresh`), then only on the lead's ruling
 (`needs_ruling`) — a role whose task is in review takes only reviews, and
 with stages the lead accepts only at its own last stage. **A gate Mother
-Claude runs** (`integration.gateRunner: auto`, `orchestration::gate`) is
-code nobody approves at each run: starting or resuming such a team needs
-the dangerous right and that very command confirmed (`409
-confirm_command` until `acceptCommand` is its SHA-256, kept as
-`Team::gate_sha256`; nothing else runs), and a command
-`pending::sensitive_command` flags never runs. It runs only in a worker's
-own worktree on this computer (else the lead runs the gate), one at a
-time, between its `task_done` and the review (`Board::gate_ended`: a pass
+Claude runs** (`integration.gateRunner: auto`, `orchestration::gate`) —
+the template's gate and its checks (`integration.checks`,
+`Template::checks`: each for a folder and some task classes) — is code
+nobody approves at each run: starting or resuming such a team needs the
+dangerous right and those very commands confirmed (`409 confirm_command`
+until `acceptCommand` is the SHA-256 of their list, of the gate's command
+alone when it is the only one, kept as `Team::gate_sha256`; nothing else
+runs), and a command `pending::sensitive_command` flags never runs. A run
+takes the checks for its task's folder and class, in turn, only in a
+worker's own worktree on this computer (else the lead runs them), one run
+at a time, between its `task_done` and the review, and stops at the first
+that does not pass (`Board::gate_ended`: a pass
 is the only verified evidence; a failure sends the task back with the
 output, a round of its review). **Who approves
 a goal's plan** (`Template.approvals`: the lead, or the user) is the

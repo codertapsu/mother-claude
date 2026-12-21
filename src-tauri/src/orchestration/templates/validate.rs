@@ -362,11 +362,15 @@ pub fn validate(t: &Template) -> Report {
     if t.integration
         .gate
         .as_deref()
-        .is_some_and(|g| g.len() > 2000)
+        .is_some_and(|g| g.len() > COMMAND_MAX)
     {
-        r.error("integration.gate", "At most 2000 characters.");
+        r.error(
+            "integration.gate",
+            format!("At most {COMMAND_MAX} characters."),
+        );
     }
     validate_gate(t, &mut r);
+    validate_checks(t, &mut r);
     if t.idle_stop_minutes.is_some_and(|m| m > 24 * 60) {
         r.error("idleStopMinutes", "At most 1440 (a day); 0 never stops.");
     }
@@ -527,10 +531,11 @@ pub(super) fn validate_gate(t: &Template, r: &mut Report) {
     if i.gate_runner != Some(GateRunner::Auto) {
         return;
     }
-    if t.gate_command().is_none() {
+    if t.checks().is_empty() {
         r.error(
             "integration.gateRunner",
-            "Mother Claude runs the gate only when there is one: write its command (gate).",
+            "Mother Claude runs the gate only when there is one: write its command (gate), or a \
+             check (checks).",
         );
         return;
     }
@@ -557,6 +562,89 @@ pub(super) fn validate_gate(t: &Template, r: &mut Report) {
                 shared.join(", ")
             ),
         );
+    }
+}
+
+/// The problems of the checks besides the gate (`integration.checks`).
+pub(super) fn validate_checks(t: &Template, r: &mut Report) {
+    let checks = &t.integration.checks;
+    if checks.len() > MAX_CHECKS {
+        r.error(
+            "integration.checks",
+            format!("At most {MAX_CHECKS} checks besides the gate."),
+        );
+    }
+    let mut ids: Vec<&str> = Vec::new();
+    for (i, c) in checks.iter().enumerate() {
+        let at = |f: &str| format!("integration.checks[{i}].{f}");
+        if !is_id(&c.id, CHECK_ID_MAX) {
+            r.error(
+                at("id"),
+                format!("Use lower case letters, digits and - (at most {CHECK_ID_MAX})."),
+            );
+        } else if c.id == GATE_CHECK {
+            r.error(
+                at("id"),
+                "\"gate\" is the gate's own (integration.gate): call the check something else.",
+            );
+        } else if ids.contains(&c.id.as_str()) {
+            r.error(at("id"), format!("Two checks are called {:?}.", c.id));
+        }
+        ids.push(&c.id);
+        if c.title.chars().count() > CHECK_TITLE_MAX {
+            r.error(
+                at("title"),
+                format!("At most {CHECK_TITLE_MAX} characters."),
+            );
+        }
+        if c.cmd.trim().is_empty() {
+            r.error(at("cmd"), "Write the command it runs.");
+        } else if c.cmd.len() > COMMAND_MAX {
+            r.error(at("cmd"), format!("At most {COMMAND_MAX} characters."));
+        }
+        if c.minutes
+            .is_some_and(|m| !(1..=GATE_MINUTES_MAX).contains(&m))
+        {
+            r.error(
+                at("minutes"),
+                format!("From 1 to {GATE_MINUTES_MAX} minutes."),
+            );
+        }
+        match c.folder_slot() {
+            Some(f) if f != HOME_FOLDER && t.folder(f).is_none() => r.error(
+                at("folder"),
+                format!("No folder is called {f:?} (or write \"home\" for the home folder)."),
+            ),
+            // Only a worker's task is checked: the lead's never is.
+            _ if !t
+                .roles
+                .iter()
+                .any(|x| !x.lead && !x.read_only && c.covers_folder(x.folder_slot())) =>
+            {
+                r.warn(
+                    at("folder"),
+                    "No role but the lead changes files in that folder: the check never runs.",
+                )
+            }
+            _ => {}
+        }
+        for (j, class) in c.classes.iter().enumerate() {
+            let at = format!("integration.checks[{i}].classes[{j}]");
+            if class == "review" {
+                r.warn(
+                    at,
+                    "A review changes nothing to check: this class is ignored.",
+                );
+            } else if !TASK_CLASSES.contains(&class.as_str()) {
+                r.warn(
+                    at,
+                    format!(
+                        "{class:?} is not a task class ({}); it is ignored.",
+                        TASK_CLASSES.join(", ")
+                    ),
+                );
+            }
+        }
     }
 }
 

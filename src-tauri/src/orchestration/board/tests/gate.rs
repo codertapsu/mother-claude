@@ -6,12 +6,17 @@ use super::*;
 /// `roles`.
 fn gated(rule: ReviewRule, roles: &[&str]) -> ReviewRule {
     ReviewRule {
-        gate: Some(GateRule {
-            cmd: "npm test".into(),
-            roles: roles.iter().map(|r| r.to_string()).collect(),
-        }),
+        gate: Some(GateRule::gate("npm test", roles)),
         ..rule
     }
+}
+
+/// A run of the template's gate (`npm test`) alone.
+fn the_gate() -> Vec<GateStep> {
+    vec![GateStep::new(
+        crate::orchestration::templates::GATE_CHECK,
+        "npm test",
+    )]
 }
 
 fn gate_end(state: GateState, exit: Option<i32>, tail: &str) -> GateEnd {
@@ -29,6 +34,90 @@ fn noted(state: GateState, note: &str) -> GateEnd {
         note: Some(note.into()),
         ..Default::default()
     }
+}
+
+#[test]
+fn a_run_takes_the_checks_for_its_roles_folder_and_its_class() {
+    use crate::orchestration::templates::Check;
+    let check = |id: &str, cmd: &str, folder: Option<&str>, classes: &[&str]| Check {
+        id: id.into(),
+        cmd: cmd.into(),
+        folder: folder.map(Into::into),
+        classes: classes.iter().map(|c| c.to_string()).collect(),
+        ..Default::default()
+    };
+    let mut gate = GateRule::gate("npm test", &["impl-a", "impl-b"]);
+    gate.checks
+        .push(check("lint", "npm run lint", Some("home"), &[]));
+    gate.checks
+        .push(check("api", "cargo test", Some("api"), &["implement"]));
+    gate.folders.insert("impl-b".into(), "api".into());
+    let task = |role: &str, class: Option<&str>| Task {
+        role: Some(role.into()),
+        class: class.map(Into::into),
+        ..Default::default()
+    };
+    let ids =
+        |t: &Task| -> Vec<String> { gate.steps_for(t).into_iter().map(|s| s.check).collect() };
+    assert_eq!(ids(&task("impl-a", None)), ["gate", "lint"]);
+    assert_eq!(ids(&task("impl-b", Some("implement"))), ["gate", "api"]);
+    assert_eq!(ids(&task("impl-b", Some("test"))), ["gate"]);
+
+    // Queued: a run of several keeps its steps, the first's command its
+    // own; the gate alone is one command, as it always was; one check
+    // besides the gate keeps its step, so its run knows which it is.
+    let mut b = Board::new("/p");
+    b.create(
+        TaskDraft {
+            class: Some("implement".into()),
+            ..draft("Parser", "impl-b")
+        },
+        &lead(),
+        &crew(),
+        1,
+    )
+    .unwrap();
+    let w = worker("s-impl-b", "impl-b");
+    b.claim(1, &w, &crew(), 2).unwrap();
+    let rule = ReviewRule {
+        gate: Some(gate.clone()),
+        ..unstaged(true)
+    };
+    let c = b
+        .finish_with(1, report(&[]), Outcome::Done, &rule, &w, 3)
+        .unwrap();
+    let g = c.task.gate.clone().unwrap();
+    let steps: Vec<(&str, &str)> = g.parts();
+    assert_eq!(steps, [("gate", "npm test"), ("api", "cargo test")]);
+    assert_eq!(
+        (g.cmd.as_str(), g.named().as_str()),
+        ("npm test", "the checks (`npm test`, then `cargo test`)")
+    );
+    let alone = GateRun::queued(None, vec![GateStep::new("gate", "npm test")], false, 4);
+    assert!(alone.steps.is_empty() && alone.cmd == "npm test");
+    assert_eq!(alone.named(), "the gate (`npm test`)");
+    let lint = GateRun::queued(None, vec![GateStep::new("lint", "npm run lint")], false, 4);
+    assert_eq!(lint.parts(), [("lint", "npm run lint")]);
+    assert_eq!(lint.named(), "the check (`npm run lint`)");
+
+    // None that apply: no run, as for a role the gate skips.
+    let only_api = GateRule {
+        checks: vec![check("api", "cargo test", Some("api"), &[])],
+        ..gate.clone()
+    };
+    let rule = ReviewRule {
+        gate: Some(only_api),
+        ..unstaged(false)
+    };
+    b.create(draft("Lexer", "impl-a"), &lead(), &crew(), 5)
+        .unwrap();
+    let a = worker("s-impl-a", "impl-a");
+    b.claim(2, &a, &crew(), 6).unwrap();
+    let c = b
+        .finish_with(2, report(&[]), Outcome::Done, &rule, &a, 7)
+        .unwrap();
+    assert_eq!(c.task.status, TaskStatus::Done);
+    assert!(c.task.gate.is_none() && !c.kinds.contains(&ChangeKind::GateQueued));
 }
 
 #[test]
@@ -501,7 +590,7 @@ fn without_stages_the_gate_fails_its_rounds_then_stays_for_the_lead() {
     // A run cancelled neither ends the count nor adds to it.
     let c = run(&mut b, 2, noted(GateState::Cancelled, "by desktop"), 20);
     assert_eq!(c.kinds, vec![ChangeKind::GateSkipped, ChangeKind::Review]);
-    let c = b.gate_again(1, "npm test", &user, 22).unwrap();
+    let c = b.gate_again(1, the_gate(), &user, 22).unwrap();
     assert_eq!(c.task.gate.as_ref().unwrap().failed_before, 1);
     // Out of time is a failure.
     let c = run(&mut b, 3, noted(GateState::TimedOut, "within 30 min"), 30);
@@ -542,7 +631,7 @@ fn without_stages_the_gate_fails_its_rounds_then_stays_for_the_lead() {
     let c = run(&mut b, 5, gate_end(GateState::Passed, Some(0), "ok"), 50);
     assert_eq!(c.kinds, vec![ChangeKind::GatePassed, ChangeKind::Review]);
     assert!(!c.task.gate.as_ref().unwrap().then_done, "the lead reviews");
-    let c = b.gate_again(1, "npm test", &user, 52).unwrap();
+    let c = b.gate_again(1, the_gate(), &user, 52).unwrap();
     assert_eq!(c.task.gate.as_ref().unwrap().failed_before, 0);
 }
 
@@ -571,7 +660,7 @@ fn a_gate_that_did_not_run_lets_the_review_go_on_and_runs_again_on_request() {
     );
     // It runs again on request, once at a time, and its pass leads
     // where the first one's would have.
-    let c = b.gate_again(1, "npm test", &user, 7).unwrap();
+    let c = b.gate_again(1, the_gate(), &user, 7).unwrap();
     assert_eq!(c.kinds, vec![ChangeKind::GateQueued]);
     let g = c.task.gate.as_ref().unwrap();
     assert_eq!(
@@ -579,7 +668,7 @@ fn a_gate_that_did_not_run_lets_the_review_go_on_and_runs_again_on_request() {
         (2, GateState::Queued, false, 7)
     );
     assert!(logged(&c.task, "gate", "run 2 waits for its turn"));
-    let e = b.gate_again(1, "npm test", &user, 8).unwrap_err();
+    let e = b.gate_again(1, the_gate(), &user, 8).unwrap_err();
     assert_eq!(e.code(), "conflict");
     assert!(
         e.to_string().contains("Task 1's gate waits for its turn"),
@@ -592,7 +681,7 @@ fn a_gate_that_did_not_run_lets_the_review_go_on_and_runs_again_on_request() {
         .unwrap();
     let g = b.get(1).unwrap().gate.clone().unwrap();
     assert_eq!(g.line(), format!("could not run: {why}"));
-    b.gate_again(1, "npm test", &user, 10).unwrap();
+    b.gate_again(1, the_gate(), &user, 10).unwrap();
     let c = b
         .gate_ended(1, 3, gate_end(GateState::Running, None, ""), &rule, 11)
         .unwrap();
@@ -600,7 +689,7 @@ fn a_gate_that_did_not_run_lets_the_review_go_on_and_runs_again_on_request() {
     // Only while in review.
     b.update_with(1, status(TaskStatus::Cancelled), &user, &crew(), &rule, 12)
         .unwrap();
-    let e = b.gate_again(1, "npm test", &user, 13).unwrap_err();
+    let e = b.gate_again(1, the_gate(), &user, 13).unwrap_err();
     assert!(
         e.to_string()
             .contains("Task 1 is cancelled: its gate runs again only while it is in review"),

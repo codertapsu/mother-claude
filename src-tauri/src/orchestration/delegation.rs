@@ -1730,10 +1730,7 @@ mod tests {
     fn the_lead_hears_of_mother_claudes_gate_once_it_ended() {
         use crate::orchestration::board::{GateEnd, GateRule, GateState, ReviewRule};
         let t = team();
-        let gate = Some(GateRule {
-            cmd: "npm test".into(),
-            roles: vec!["frontend".into()],
-        });
+        let gate = Some(GateRule::gate("npm test", &["frontend"]));
         let unstaged = |reviews: bool, max_rounds: u8| ReviewRule {
             roles: roles(),
             lead: Some("lead".into()),

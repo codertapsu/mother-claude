@@ -1,6 +1,7 @@
 //! A task's gate: the command Mother Claude runs between a task's end and its review.
 
 use super::*;
+use crate::orchestration::templates::{Check, GATE_CHECK};
 
 /// Mother Claude's run of its team's gate on a worker's finished task
 /// (docs/TEAMS.md "The gate"): queued at `task_done`, run in the role's
@@ -147,10 +148,10 @@ impl GateState {
 
 impl GateRun {
     /// What it runs, in order: each step's check and command, or its one
-    /// command.
+    /// command (the template's gate).
     pub fn parts(&self) -> Vec<(&str, &str)> {
         match self.steps.is_empty() {
-            true => vec![("gate", self.cmd.as_str())],
+            true => vec![(GATE_CHECK, self.cmd.as_str())],
             false => self
                 .steps
                 .iter()
@@ -181,6 +182,37 @@ impl GateRun {
             .map(|(_, c)| format!("`{c}`"))
             .collect();
         cmds.join(", then ")
+    }
+
+    /// What it runs, as a line names it: "the gate (`npm test`)", "the
+    /// check (`cargo test`)", "the checks (`npm run lint`, then
+    /// `npm test`)".
+    pub fn named(&self) -> String {
+        match self.steps.len() {
+            0 => format!("the gate ({})", self.commands_words()),
+            1 => format!("the check ({})", self.commands_words()),
+            _ => format!("the checks ({})", self.commands_words()),
+        }
+    }
+
+    /// The run of `steps` that follows `prev` (`None`: the task's first),
+    /// queued now. The template's gate alone is one command, kept as it
+    /// always was: its `cmd`, no steps.
+    pub(super) fn queued(
+        prev: Option<&GateRun>,
+        steps: Vec<GateStep>,
+        then_done: bool,
+        now: i64,
+    ) -> Self {
+        let cmd = steps.first().map(|s| s.cmd.clone()).unwrap_or_default();
+        let steps = match steps.as_slice() {
+            [one] if one.check == GATE_CHECK => Vec::new(),
+            _ => steps,
+        };
+        Self {
+            steps,
+            ..Self::after(prev, cmd, then_done, now)
+        }
     }
 
     /// The run that follows `prev` (`None`: the task's first), queued now.
@@ -263,13 +295,49 @@ pub struct GateEnd {
     pub steps: Vec<GateStep>,
 }
 
-/// The gate Mother Claude runs, and on whose tasks ([`ReviewRule::gate`]).
+/// The gate and checks Mother Claude runs, and on whose tasks
+/// ([`ReviewRule::gate`]).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GateRule {
-    pub cmd: String,
+    /// Its template's, in order: the gate first (`Template::checks`).
+    pub checks: Vec<Check>,
     /// The roles whose finished tasks it runs on: the workers in a
     /// worktree of their own on this computer.
     pub roles: Vec<String>,
+    /// The folder slot each of them works in, when it is not the home
+    /// folder.
+    pub folders: BTreeMap<String, String>,
+}
+
+impl GateRule {
+    /// A rule with the template's gate (`cmd`) alone, on the tasks of
+    /// `roles` in the home folder.
+    pub fn gate(cmd: &str, roles: &[&str]) -> Self {
+        Self {
+            checks: vec![Check {
+                id: GATE_CHECK.into(),
+                cmd: cmd.into(),
+                ..Default::default()
+            }],
+            roles: roles.iter().map(|r| r.to_string()).collect(),
+            folders: BTreeMap::new(),
+        }
+    }
+
+    /// What a run on `task`'s work runs, in order: the checks for its
+    /// role's folder and its class. None apply: nothing runs.
+    pub fn steps_for(&self, task: &Task) -> Vec<GateStep> {
+        let slot = task
+            .role
+            .as_deref()
+            .and_then(|r| self.folders.get(r))
+            .map(String::as_str);
+        self.checks
+            .iter()
+            .filter(|c| c.covers(slot, task.class.as_deref()))
+            .map(|c| GateStep::new(&c.id, &c.cmd))
+            .collect()
+    }
 }
 
 impl Board {
@@ -501,13 +569,13 @@ impl Board {
         })
     }
 
-    /// Somebody asks for task `id`'s gate to run again (`cmd`, as its team
-    /// runs it): a task in review whose gate does not run now. A pass leads
-    /// where the last run's would have.
+    /// Somebody asks for task `id`'s gate to run again (`steps`, as its
+    /// team runs them now): a task in review whose gate does not run now. A
+    /// pass leads where the last run's would have.
     pub fn gate_again(
         &mut self,
         id: u64,
-        cmd: &str,
+        steps: Vec<GateStep>,
         actor: &Actor,
         now: i64,
     ) -> Result<Change, BoardError> {
@@ -522,7 +590,7 @@ impl Board {
             return Err(BoardError::Conflict(gate_runs(task, true)));
         }
         let then_done = task.gate.as_ref().is_some_and(|g| g.then_done);
-        let g = GateRun::after(task.gate.as_ref(), cmd.to_string(), then_done, now);
+        let g = GateRun::queued(task.gate.as_ref(), steps, then_done, now);
         let run = g.run;
         task.gate = Some(g);
         let by = actor.label();

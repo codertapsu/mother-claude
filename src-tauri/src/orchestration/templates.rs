@@ -77,6 +77,17 @@ pub const FRESH_ROUNDS: u8 = 2;
 pub const DEFAULT_GATE_MINUTES: u32 = 30;
 /// The longest `integration.gateMinutes` may give.
 pub const GATE_MINUTES_MAX: u32 = 240;
+/// The checks a template may name besides its gate (`integration.checks`).
+pub const MAX_CHECKS: usize = 6;
+/// The longest check id.
+pub const CHECK_ID_MAX: usize = 32;
+/// The longest check title.
+pub const CHECK_TITLE_MAX: usize = 80;
+/// The longest command of the gate or of a check, in bytes.
+pub const COMMAND_MAX: usize = 2000;
+/// The id the template's gate (`integration.gate`) has among the checks
+/// Mother Claude runs ([`Template::checks`]): never a check's own.
+pub const GATE_CHECK: &str = "gate";
 
 /// The categories the Templates page groups by (`category`): what a
 /// template's team is for. Another word is listed under "Other".
@@ -278,6 +289,11 @@ pub struct Integration {
     /// ([`DEFAULT_GATE_MINUTES`] when absent).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_minutes: Option<u32>,
+    /// What else must pass before a worker's task is reviewed, after the
+    /// gate and in order ([`MAX_CHECKS`] at most, docs/TEAMS.md "Checks"):
+    /// each for a folder and some task classes, or for every task.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<Check>,
     /// What the lead does with a goal's work once its final review
     /// approved it (docs/TEAMS.md "Finishing a goal"): leave it on the
     /// team's branch (absent), merge it into `target`, or push it and open
@@ -333,6 +349,61 @@ pub enum GateRunner {
     #[default]
     #[serde(other)]
     Lead,
+}
+
+/// A command that must pass on a worker's finished task besides the gate
+/// (`integration.checks`, docs/TEAMS.md "Checks"): with `gateRunner: auto`,
+/// Mother Claude runs it after the gate in the role's own worktree, on the
+/// tasks of the folder and the classes it is for; the lead runs it where
+/// Mother Claude does not, as it runs the gate.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Check {
+    pub id: String,
+    /// What it checks, in a few words ("Lint", "The API's tests").
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    pub cmd: String,
+    /// The folder whose roles' tasks it checks: one of the template's
+    /// folder slots, or `home`. Absent: every folder, as the gate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// The task classes it checks; empty: every class. `other` takes a
+    /// task without a class too.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub classes: Vec<String>,
+    /// How long it may run, in minutes (absent: the gate's,
+    /// `gateMinutes`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Check {
+    /// The folder it is for (`folder`, not empty: a slot's id, or `home`);
+    /// `None`: every folder.
+    pub fn folder_slot(&self) -> Option<&str> {
+        self.folder
+            .as_deref()
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+    }
+
+    /// Whether it checks the work of a role in folder `slot` (`None`: the
+    /// home folder).
+    pub fn covers_folder(&self, slot: Option<&str>) -> bool {
+        match self.folder_slot() {
+            None => true,
+            Some(HOME_FOLDER) => slot.is_none(),
+            Some(f) => slot == Some(f),
+        }
+    }
+
+    /// Whether it checks a task of class `class` done in folder `slot`.
+    pub fn covers(&self, slot: Option<&str>, class: Option<&str>) -> bool {
+        self.covers_folder(slot) && covers_class(&self.classes, class)
+    }
 }
 
 /// One step of a template's flow (the arrows of the visual editor): when a
@@ -438,19 +509,25 @@ pub struct Stage {
 }
 
 impl Stage {
-    /// Whether it reviews a task of `class`. A task without one is of class
-    /// `other`, as the router has it: the classifier found none.
+    /// Whether it reviews a task of `class`.
     pub fn covers(&self, class: Option<&str>) -> bool {
-        let class = class
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .unwrap_or(OTHER_CLASS);
-        self.classes.is_empty() || self.classes.iter().any(|x| x == class)
+        covers_class(&self.classes, class)
     }
 }
 
 /// The class of a task the classifier could not tell.
 pub const OTHER_CLASS: &str = "other";
+
+/// Whether a list of task classes (a stage's, a check's; empty: every
+/// class) takes a task of `class`. A task without one is of class `other`,
+/// as the router has it: the classifier found none.
+fn covers_class(classes: &[String], class: Option<&str>) -> bool {
+    let class = class
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .unwrap_or(OTHER_CLASS);
+    classes.is_empty() || classes.iter().any(|x| x == class)
+}
 
 /// How a team reviews a worker's finished task in stages that the team
 /// cannot skip (docs/TEAMS.md "Review stages"). A task no stage takes is
@@ -636,12 +713,50 @@ impl Template {
             .filter(|g| !g.is_empty())
     }
 
-    /// Whether Mother Claude runs code of its own accord for it: its gate,
-    /// on every worker's finished task, approved by nobody at each run —
-    /// so starting or resuming it needs the dangerous right and the
-    /// command confirmed (docs/TEAMS.md "The gate").
+    /// Whether Mother Claude runs code of its own accord for it: its gate
+    /// and checks, on every worker's finished task, approved by nobody at
+    /// each run — so starting or resuming it needs the dangerous right and
+    /// the commands confirmed (docs/TEAMS.md "The gate").
     pub fn runs_unasked(&self) -> bool {
-        self.integration.gate_runner == Some(GateRunner::Auto) && self.gate_command().is_some()
+        self.integration.gate_runner == Some(GateRunner::Auto) && !self.checks().is_empty()
+    }
+
+    /// What must pass on a worker's finished task, in order (docs/TEAMS.md
+    /// "Checks"): its gate (`integration.gate`, the check [`GATE_CHECK`] on
+    /// every task), then its checks — each command trimmed, one without a
+    /// command left out.
+    pub fn checks(&self) -> Vec<Check> {
+        let gate = self.gate_command().map(|cmd| Check {
+            id: GATE_CHECK.into(),
+            cmd: cmd.into(),
+            ..Default::default()
+        });
+        let rest = self.integration.checks.iter().filter_map(|c| {
+            let cmd = c.cmd.trim();
+            (!cmd.is_empty()).then(|| Check {
+                cmd: cmd.to_string(),
+                ..c.clone()
+            })
+        });
+        gate.into_iter().chain(rest).collect()
+    }
+
+    /// The SHA-256 of the commands of [`Self::checks`] as a person confirms
+    /// them (`Team::gate_sha256`): of the gate's own command when it is the
+    /// only one, as it always was. `None`: there are none.
+    pub fn checks_sha256(&self) -> Option<String> {
+        let checks = self.checks();
+        let cmds: Vec<&str> = checks.iter().map(|c| c.cmd.as_str()).collect();
+        (!cmds.is_empty()).then(|| super::board::commands_sha256(&cmds))
+    }
+
+    /// How long Mother Claude gives `check`: its own minutes, else the
+    /// gate's ([`Self::gate_minutes`]).
+    pub fn check_minutes(&self, check: &Check) -> u32 {
+        check
+            .minutes
+            .filter(|m| (1..=GATE_MINUTES_MAX).contains(m))
+            .unwrap_or_else(|| self.gate_minutes())
     }
 
     /// How long Mother Claude gives the gate ([`Integration::gate_minutes`]).
@@ -1696,6 +1811,128 @@ mod tests {
         let r = validate(&many);
         let errors: Vec<&str> = r.errors.iter().map(|i| i.path.as_str()).collect();
         assert_eq!(errors, ["folders", "roles[0].addFolders"], "{:?}", r.errors);
+    }
+
+    #[test]
+    fn checks_follow_the_gate_each_for_its_folder_and_classes() {
+        let t = parse(
+            &json!({
+                "id": "checked",
+                "name": "Checked",
+                "folders": [{"id": "api", "title": "The API"}],
+                "integration": {
+                    "gate": " npm test ", "gateRunner": "auto", "gateMinutes": 20,
+                    "checks": [
+                        {"id": "lint", "title": "Lint", "cmd": " npm run lint ", "folder": "home",
+                         "minutes": 5},
+                        {"id": "api-tests", "cmd": "cargo test", "folder": "api",
+                         "classes": ["implement"], "future": 1}
+                    ]
+                },
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true},
+                    {"id": "web", "title": "Web", "worktree": true},
+                    {"id": "api", "title": "API", "folder": "api", "worktree": true}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let r = validate(&t);
+        assert!(r.ok(), "{:?}", r.errors);
+        assert!(r.warnings.is_empty(), "{:?}", r.warnings);
+        // The gate first, then the checks, each command trimmed.
+        let checks = t.checks();
+        let ids: Vec<&str> = checks.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, [GATE_CHECK, "lint", "api-tests"]);
+        let cmds: Vec<&str> = checks.iter().map(|c| c.cmd.as_str()).collect();
+        assert_eq!(cmds, ["npm test", "npm run lint", "cargo test"]);
+        assert_eq!(
+            t.checks_sha256().unwrap(),
+            super::super::board::commands_sha256(&cmds)
+        );
+        assert_eq!(
+            (t.check_minutes(&checks[0]), t.check_minutes(&checks[1])),
+            (20, 5)
+        );
+        assert_eq!(t.check_minutes(&checks[2]), 20);
+        // Home is the home folder's; a slot is its roles'; classes as a
+        // stage's.
+        assert!(checks[1].covers(None, Some("fix")) && !checks[1].covers(Some("api"), None));
+        assert!(checks[2].covers(Some("api"), Some("implement")));
+        assert!(!checks[2].covers(Some("api"), Some("test")) && !checks[2].covers(None, None));
+        assert!(checks[0].covers(Some("api"), None) && checks[0].covers(None, Some("test")));
+        let back = serde_json::to_value(&t).unwrap();
+        assert_eq!(back["integration"]["checks"][1]["future"], 1);
+        assert!(back["integration"]["checks"][1].get("title").is_none());
+        // With the gate alone, its hash is the command's own, as a running
+        // team keeps it: nobody is asked again.
+        let mut alone = t.clone();
+        alone.integration.checks.clear();
+        assert_eq!(
+            alone.checks_sha256().unwrap(),
+            crate::claude::secrets::sha256_hex(b"npm test")
+        );
+        // Checks without a gate run too; nothing at all runs nothing.
+        let mut no_gate = t.clone();
+        no_gate.integration.gate = None;
+        assert!(no_gate.runs_unasked() && validate(&no_gate).ok());
+        no_gate.integration.checks.clear();
+        assert!(!no_gate.runs_unasked() && no_gate.checks_sha256().is_none());
+        // Each problem, where it is.
+        let paths =
+            |r: &Report| -> Vec<String> { r.errors.iter().map(|i| i.path.clone()).collect() };
+        let check = |v: Value| -> Template {
+            let mut b = back.clone();
+            b["integration"]["checks"] = json!([v]);
+            serde_json::from_value(b).unwrap()
+        };
+        for (v, at) in [
+            (json!({"id": "Lint", "cmd": "x"}), "id"),
+            (json!({"id": "gate", "cmd": "x"}), "id"),
+            (
+                json!({"id": "x", "title": "t".repeat(CHECK_TITLE_MAX + 1), "cmd": "x"}),
+                "title",
+            ),
+            (json!({"id": "x", "cmd": "  "}), "cmd"),
+            (
+                json!({"id": "x", "cmd": "x".repeat(COMMAND_MAX + 1)}),
+                "cmd",
+            ),
+            (json!({"id": "x", "cmd": "x", "minutes": 0}), "minutes"),
+            (json!({"id": "x", "cmd": "x", "folder": "docs"}), "folder"),
+        ] {
+            let r = validate(&check(v.clone()));
+            assert_eq!(paths(&r), [format!("integration.checks[0].{at}")], "{v}");
+        }
+        let mut two = back.clone();
+        two["integration"]["checks"][1]["id"] = "lint".into();
+        let r = validate(&serde_json::from_value(two).unwrap());
+        assert_eq!(paths(&r), ["integration.checks[1].id"]);
+        let mut many = back.clone();
+        many["integration"]["checks"] = json!((0..=MAX_CHECKS)
+            .map(|i| json!({"id": format!("c{i}"), "cmd": "true"}))
+            .collect::<Vec<_>>());
+        let r = validate(&serde_json::from_value(many).unwrap());
+        assert_eq!(paths(&r), ["integration.checks"]);
+        // A folder nobody but the lead changes, a class that is none.
+        let r = validate(&check(
+            json!({"id": "x", "cmd": "x", "classes": ["review", "magic"]}),
+        ));
+        assert!(r.ok(), "{:?}", r.errors);
+        let warned: Vec<&str> = r.warnings.iter().map(|i| i.path.as_str()).collect();
+        assert_eq!(
+            warned,
+            [
+                "integration.checks[0].classes[0]",
+                "integration.checks[0].classes[1]"
+            ]
+        );
+        let mut lead_only = check(json!({"id": "x", "cmd": "x", "folder": "api"}));
+        lead_only.roles.retain(|r| r.id != "api");
+        let r = validate(&lead_only);
+        assert!(r.ok(), "{:?}", r.errors);
+        assert_eq!(r.warnings[0].path, "integration.checks[0].folder");
     }
 
     #[test]
