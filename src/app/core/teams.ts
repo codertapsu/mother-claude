@@ -409,14 +409,80 @@ export interface Evidence {
   verified?: boolean;
 }
 
+/** How a finisher found one of its task's acceptance criteria. (A status a
+ * newer version writes reads as `notRun`: never as passed.) */
+export type AcceptanceStatus = 'passed' | 'failed' | 'blocked' | 'notRun';
+
+/** A finisher's answer to one of its task's acceptance criteria, at its
+ * `task_done`: its claim, not a check of Mother Claude's. */
+export interface AcceptanceResult {
+  /** The criterion, by its number in the task's list (1 first). */
+  item: number;
+  status: AcceptanceStatus;
+  /** What showed it. */
+  note?: string;
+}
+
+/** What a task's work changed, as Mother Claude read it between the commits
+ * it recorded at the task's `task_done` (`board::Changed`) — never a list
+ * its role gave. */
+export interface WorkChanged {
+  files: number;
+  added: number;
+  removed: number;
+  /** The first 50 of those files. */
+  names?: string[];
+  /** Of them, the ones the files its task names do not match: the first 20,
+   * and how many in all. None when its task names no file. */
+  outside?: string[];
+  outsideTotal?: number;
+}
+
 export interface TaskResult {
   summary: string;
   branch?: string;
+  /** The files its role said it changed: its claim. */
   changedFiles?: string[];
   gatePassed?: boolean;
   /** What its holder is not sure of, or found wrong: done with concerns. */
   concerns?: string[];
   evidence?: Evidence[];
+  /** Its role's answers to the task's acceptance criteria. */
+  acceptance?: AcceptanceResult[];
+  /** What its work changed, read by Mother Claude. */
+  changed?: WorkChanged;
+}
+
+/** How each answer to an acceptance criterion reads. */
+export const ACCEPTANCE_LABELS: Readonly<Record<AcceptanceStatus, string>> = {
+  passed: 'Passed',
+  failed: 'Failed',
+  blocked: 'Blocked',
+  notRun: 'Not run',
+};
+
+/** A criterion of a task's acceptance, with its role's answer to it. */
+export interface AcceptanceItem {
+  /** Its number in the task's list (1 first). */
+  item: number;
+  /** The criterion; none for an answer to one no longer in the list. */
+  text?: string;
+  answer?: AcceptanceResult;
+}
+
+/** A task's acceptance criteria, each with its role's answer, then any
+ * answer to a criterion no longer in its list (the list changed since). */
+export function acceptanceOf(t: TeamTask): AcceptanceItem[] {
+  const answers = t.result?.acceptance ?? [];
+  const items: AcceptanceItem[] = (t.acceptance ?? []).map((text, i) => ({
+    item: i + 1,
+    text,
+    answer: answers.find((a) => a.item === i + 1),
+  }));
+  const stale = answers
+    .filter((a) => a.item < 1 || a.item > items.length)
+    .map((a) => ({ item: a.item, answer: a }));
+  return [...items, ...stale];
 }
 
 /** Why a task nobody holds must not start yet, or what its holder needs to

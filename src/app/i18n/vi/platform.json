@@ -1431,5 +1431,13 @@
   "{to} builds on what {from} finished.": "{to} tiếp tục từ kết quả {from} làm xong.",
   "{to} checks what {from} finished.": "{to} kiểm tra kết quả {from} làm xong.",
   "{who} approves it.": "{who} duyệt nó.",
-  "{who} reads the change and sends it back with findings.": "{who} đọc thay đổi và trả lại kèm các phát hiện."
+  "{who} reads the change and sends it back with findings.": "{who} đọc thay đổi và trả lại kèm các phát hiện.",
+  "Blocked": "Bị chặn",
+  "Criterion {n}, no longer in its list": "Tiêu chí {n}, không còn trong danh sách",
+  "The answers are its role’s, given when it finished.": "Các câu trả lời là của vai trò, đưa ra khi nó làm xong.",
+  "What it changed, read by Mother Claude": "Những gì nó đã thay đổi, do Mother Claude đọc",
+  "No change: its work ends where it started.": "Không có thay đổi: công việc kết thúc đúng nơi nó bắt đầu.",
+  "{files} and {n} more": "{files} và {n} tệp khác",
+  "Not among the files its task names: {files} and {n} more": "Không nằm trong các tệp nhiệm vụ nêu: {files} và {n} tệp khác",
+  "Not among the files its task names: {files}": "Không nằm trong các tệp nhiệm vụ nêu: {files}"
 }

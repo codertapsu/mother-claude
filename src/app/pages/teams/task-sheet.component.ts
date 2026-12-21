@@ -15,6 +15,8 @@ import { ApiService, describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
+  ACCEPTANCE_LABELS,
+  AcceptanceResult,
   Evidence,
   PRIORITY_LABELS,
   STATUS_LABELS,
@@ -23,6 +25,8 @@ import {
   TeamMessage,
   TeamTask,
   TeamView,
+  WorkChanged,
+  acceptanceOf,
   isProposal,
   isReview,
   messageAuthor,
@@ -42,10 +46,12 @@ import { WorkDiffComponent } from './work-diff.component';
 /** The role select's value for "any role of this kind". */
 const KIND = 'kind:';
 
-/** One task: its goal, what it builds on and waits for, its packet,
- * progress, the team's messages about it, its result (with the concerns and
- * the evidence its holder reported, apart from the gate runs Mother Claude
- * made itself), the gate Mother Claude ran on it, its
+/** One task: its goal, what it builds on and waits for, its packet (each
+ * acceptance criterion with its role's answer), progress, the team's
+ * messages about it, its result (with the concerns and the evidence its
+ * holder reported, apart from the gate runs Mother Claude made itself, and
+ * what Mother Claude read its work to have changed: the files its task does
+ * not name among them), the gate Mother Claude ran on it, its
  * review and what its work changed, and its history; and what the user can
  * do with it (reprioritise, reassign, change what it builds on, note,
  * answer what its holder needs, accept or decline a proposal, give a
@@ -149,14 +155,28 @@ const KIND = 'kind:';
           @if (t.goal) {
             <p class="goal">{{ t.goal }}</p>
           }
-          @if (t.acceptance?.length) {
-            <div>
+          @if (acceptance().length) {
+            <div class="acceptance">
               <div class="field-label">{{ 'Acceptance' | t }}</div>
               <ul>
-                @for (a of t.acceptance; track $index) {
-                  <li>{{ a }}</li>
+                @for (a of acceptance(); track $index) {
+                  <li [class.stale]="a.text === undefined">
+                    {{ a.text ?? ('Criterion {n}, no longer in its list' | t: { n: a.item }) }}
+                    @if (a.answer; as r) {
+                      {{ ' '
+                      }}<span [class]="'badge ' + acceptanceTone(r)">{{ acceptanceLabel(r) }}</span>
+                      @if (r.note) {
+                        <div class="small muted wrap">{{ r.note }}</div>
+                      }
+                    }
+                  </li>
                 }
               </ul>
+              @if (answered()) {
+                <div class="small faint">
+                  {{ 'The answers are its role’s, given when it finished.' | t }}
+                </div>
+              }
             </div>
           }
           @if (t.files?.length) {
@@ -190,7 +210,28 @@ const KIND = 'kind:';
               @if (t.result.branch) {
                 <div class="mono small">{{ 'branch {name}' | t: { name: t.result.branch } }}</div>
               }
-              @if (t.result.changedFiles?.length) {
+              @if (t.result.changed; as c) {
+                <div class="changed">
+                  <div class="field-label">{{ 'What it changed, read by Mother Claude' | t }}</div>
+                  @if (c.files) {
+                    <div class="small">
+                      <span>{{ filesLine(c.files) }}</span>{{ ' '
+                      }}<span class="add">+{{ c.added }}</span
+                      >{{ ' ' }}<span class="del">−{{ c.removed }}</span>
+                    </div>
+                    @if (c.names?.length) {
+                      <div class="mono small wrap names">{{ namesLine(c) }}</div>
+                    }
+                    @if (c.outsideTotal) {
+                      <div class="small warn-line wrap outside">{{ outsideLine(c) }}</div>
+                    }
+                  } @else {
+                    <div class="small muted">
+                      {{ 'No change: its work ends where it started.' | t }}
+                    </div>
+                  }
+                </div>
+              } @else if (t.result.changedFiles?.length) {
                 <div class="mono small wrap">{{ t.result.changedFiles.join(', ') }}</div>
               }
               @if (t.result.concerns?.length) {
@@ -529,8 +570,21 @@ const KIND = 'kind:';
         color: var(--amber);
       }
       .evidence,
-      .concerns {
+      .concerns,
+      .changed {
         margin-top: 0.4rem;
+      }
+      .acceptance li + li {
+        margin-top: 0.15rem;
+      }
+      .acceptance .stale {
+        color: var(--muted);
+      }
+      .add {
+        color: var(--green);
+      }
+      .del {
+        color: var(--red);
       }
       .run summary {
         display: flex;
@@ -652,6 +706,13 @@ export class TaskSheetComponent {
   });
   /** It has a verdict that recorded where its work was. */
   protected readonly reviewed = computed(() => !!this.task()?.verdicts?.some((v) => !!v.head));
+  /** Its acceptance criteria, each with its role's answer. */
+  protected readonly acceptance = computed(() => {
+    const t = this.task();
+    return t ? acceptanceOf(t) : [];
+  });
+  /** Its role answered at least one of them. */
+  protected readonly answered = computed(() => this.acceptance().some((a) => !!a.answer));
   /** Its result's evidence: what its role says it ran — a claim — apart
    * from the gate runs Mother Claude made itself, which are verified. */
   protected readonly evidence = computed(() => {
@@ -688,6 +749,43 @@ export class TaskSheetComponent {
 
   protected statusLabel(t: TeamTask): string {
     return tr(STATUS_LABELS[t.status] ?? t.status);
+  }
+
+  protected acceptanceLabel(r: AcceptanceResult): string {
+    return tr(ACCEPTANCE_LABELS[r.status] ?? ACCEPTANCE_LABELS.notRun);
+  }
+
+  protected acceptanceTone(r: AcceptanceResult): string {
+    switch (r.status) {
+      case 'passed':
+        return 'ok';
+      case 'failed':
+        return 'danger';
+      case 'blocked':
+        return 'warn';
+      default:
+        return '';
+    }
+  }
+
+  protected filesLine(n: number): string {
+    return n === 1 ? tr('1 file') : tr('{n} files', { n });
+  }
+
+  /** The files its work changed, as far as Mother Claude named them. */
+  protected namesLine(c: WorkChanged): string {
+    const names = (c.names ?? []).join(', ');
+    const more = c.files - (c.names?.length ?? 0);
+    return more > 0 ? tr('{files} and {n} more', { files: names, n: more }) : names;
+  }
+
+  /** The files it changed that its task does not name. */
+  protected outsideLine(c: WorkChanged): string {
+    const files = (c.outside ?? []).join(', ');
+    const more = (c.outsideTotal ?? 0) - (c.outside?.length ?? 0);
+    return more > 0
+      ? tr('Not among the files its task names: {files} and {n} more', { files, n: more })
+      : tr('Not among the files its task names: {files}', { files });
   }
 
   protected statusOf(t: TeamTask): string {

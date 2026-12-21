@@ -168,6 +168,22 @@ index 0000000..77ab0f2
 +}
 `,
   },
+  // Outside the files its task names: what Mother Claude says of it.
+  'package.json': {
+    path: 'package.json',
+    change: 'modified',
+    added: 1,
+    removed: 0,
+    patch: `diff --git a/package.json b/package.json
+index 3b18e51..9c0d2a4 100644
+--- a/package.json
++++ b/package.json
+@@ -12,2 +12,3 @@
+   "dependencies": {
++    "bcryptjs": "^3.0.2",
+     "hono": "^4.7.0",
+`,
+  },
 };
 
 /** Goal 3's change (signing out everywhere), by file. */
@@ -3371,6 +3387,7 @@ export class MockTeams {
         dependsOn: [1],
         goal: 'POST /api/login checks the password and sets the session cookie.',
         acceptance: ['Wrong password answers 401', 'Tests cover both cases'],
+        files: ['src/server/auth/**'],
         work: { base: BASE, head: HEAD },
         gate: {
           run: 2,
@@ -3426,6 +3443,24 @@ export class MockTeams {
             { cmd: 'npm test', exit: 0, tail: GATE_TAIL, verified: true },
           ],
           gatePassed: true,
+          acceptance: [
+            { item: 1, status: 'passed', note: 'login.test.ts: "a wrong password answers 401"' },
+            { item: 2, status: 'passed', note: 'npm test -- src/server/auth: 6 passed' },
+          ],
+          // Mother Claude's own read of its work: PATCHES.
+          changed: {
+            files: 4,
+            added: 30,
+            removed: 3,
+            names: [
+              'package.json',
+              'src/server/auth/login.test.ts',
+              'src/server/auth/login.ts',
+              'src/server/auth/password.ts',
+            ],
+            outside: ['package.json'],
+            outsideTotal: 1,
+          },
         },
         model: { model: 'sonnet', effort: 'medium' },
       }),

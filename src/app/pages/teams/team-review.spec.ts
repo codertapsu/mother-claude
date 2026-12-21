@@ -395,6 +395,100 @@ describe('TeamComponent: reviews, the gate and what a task changed', () => {
     expect([...diff.querySelectorAll('button.file')].length).toBe(1);
   });
 
+  it('lists each acceptance answer, and what Mother Claude read the work to change', async () => {
+    tasks = [
+      task(2, 'review', {
+        acceptance: [
+          'Wrong password answers 401',
+          'Tests cover both cases',
+          'A locked account answers 423',
+        ],
+        files: ['src/login.ts'],
+        work: { base: BASE, head: HEAD },
+        result: {
+          summary: 'Form done',
+          changedFiles: ['src/claimed.ts'],
+          acceptance: [
+            { item: 1, status: 'passed', note: 'login.test.ts: 2 passed' },
+            { item: 2, status: 'failed' },
+            { item: 3, status: 'blocked', note: 'No locked account in the test data.' },
+            // The list changed since: its fourth is gone.
+            { item: 4, status: 'notRun' },
+          ],
+          changed: {
+            files: 3,
+            added: 20,
+            removed: 2,
+            names: ['package.json', 'src/login.ts'],
+            outside: ['package.json'],
+            outsideTotal: 2,
+          },
+        },
+      }),
+    ];
+    const el = await render();
+    card(el, 2)?.click();
+    await settle();
+    const s = sheet(el);
+    const items = [...s.querySelectorAll('.acceptance li')];
+    // Each criterion, its role's answer and what showed it.
+    expect(
+      items.map((li) => [
+        text(li)
+          .replace(text(li.querySelector('.badge')) + text(li.querySelector('.muted')), '')
+          .trim(),
+        li.querySelector('.badge')?.className,
+        text(li.querySelector('.badge')),
+        text(li.querySelector('.muted')),
+      ]),
+    ).toEqual([
+      ['Wrong password answers 401', 'badge ok', 'Passed', 'login.test.ts: 2 passed'],
+      ['Tests cover both cases', 'badge danger', 'Failed', ''],
+      [
+        'A locked account answers 423',
+        'badge warn',
+        'Blocked',
+        'No locked account in the test data.',
+      ],
+      ['Criterion 4, no longer in its list', 'badge', 'Not run', ''],
+    ]);
+    expect(text(s.querySelector('.acceptance .faint'))).toBe(
+      'The answers are its role’s, given when it finished.',
+    );
+
+    const changed = s.querySelector('.result .changed') as HTMLElement;
+    expect(text(changed.querySelector('.field-label'))).toBe(
+      'What it changed, read by Mother Claude',
+    );
+    expect(text(changed.querySelector('.small'))).toBe('3 files +20 −2');
+    expect(text(changed.querySelector('.names'))).toBe('package.json, src/login.ts and 1 more');
+    expect(text(changed.querySelector('.outside'))).toBe(
+      'Not among the files its task names: package.json and 1 more',
+    );
+    // Mother Claude's read stands for the list its role gave.
+    expect(text(s.querySelector('.result'))).not.toContain('src/claimed.ts');
+  });
+
+  it('says a finished task changed nothing, and lists criteria nobody answered', async () => {
+    tasks = [
+      task(2, 'review', {
+        acceptance: ['It answers 401'],
+        work: { base: BASE, head: BASE },
+        result: { summary: 'Nothing to do', changed: { files: 0, added: 0, removed: 0 } },
+      }),
+    ];
+    const el = await render();
+    card(el, 2)?.click();
+    await settle();
+    const s = sheet(el);
+    expect([...s.querySelectorAll('.acceptance li')].map(text)).toEqual(['It answers 401']);
+    expect(s.querySelector('.acceptance .badge')).toBeNull();
+    expect(s.querySelector('.acceptance .faint')).toBeNull();
+    expect(text(s.querySelector('.result .changed .muted'))).toBe(
+      'No change: its work ends where it started.',
+    );
+  });
+
   it('runs the gate again, and stops a gate that runs', async () => {
     tasks = [task(2, 'review', { gate: { ...atReviewer()[0].gate!, state: 'failed', exit: 1 } })];
     backend.routes.set(`/teams/${team.id}/tasks/2/gate`, (method) => {
