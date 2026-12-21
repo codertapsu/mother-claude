@@ -83,6 +83,9 @@ describe('TemplateSheetComponent', () => {
     [...el().querySelectorAll('mc-template-node')].map((n) => n.getAttribute('data-node'));
   const button = (label: string) =>
     [...el().querySelectorAll('button')].find((b) => text(b) === label) as HTMLButtonElement;
+  const tab = (label: string) =>
+    [...el().querySelectorAll('[role="tab"]')].find((t) => text(t) === label) as
+      HTMLButtonElement | undefined;
   const viewport = () => el().querySelector('.viewport') as HTMLElement;
   const centre = (e: Element) => {
     const r = e.getBoundingClientRect();
@@ -909,6 +912,73 @@ describe('TemplateSheetComponent', () => {
     expect(localStorage.getItem('mc_template_hint')).toBe('1');
   });
 
+  it('keeps the versions its saves replaced, and brings one back as the newest', async () => {
+    const was: TeamTemplate = {
+      id: 'video',
+      name: 'Video (before)',
+      roles: entry().roles.slice(0, 2),
+    };
+    const now = Date.now();
+    backend.routes.set('/team-templates/video/revisions', () => ({
+      status: 200,
+      body: {
+        revisions: [
+          {
+            n: 2,
+            savedAt: now - 3_600_000,
+            replacedAt: now - 60_000,
+            name: 'Video (before)',
+            roles: 2,
+          },
+          { n: 1, savedAt: 0, replacedAt: now - 3_600_000, name: 'Video', roles: 3 },
+        ],
+      },
+    }));
+    backend.routes.set('/team-templates/video/revisions/2', () => ({
+      status: 200,
+      body: { n: 2, savedAt: now - 3_600_000, replacedAt: now - 60_000, template: was, report: ok },
+    }));
+    backend.routes.set('/team-templates/video/revisions/2/restore', () => ({
+      status: 200,
+      body: was,
+    }));
+    await render(entry({ revisions: 2 }));
+    let saved = 0;
+    fixture.componentInstance.saved.subscribe(() => saved++);
+    tab('Earlier versions')!.click();
+    await settle();
+    const rows = () => [...el().querySelectorAll('button[name="version"]')] as HTMLButtonElement[];
+    expect(rows().map((r) => text(r.querySelector('.what')))).toEqual([
+      'Version 2: Video (before)',
+      'Version 1: Video',
+    ]);
+    rows()[0].click();
+    await settle();
+    expect(rows()[0].getAttribute('aria-expanded')).toBe('true');
+    expect(text(el().querySelector('.whole'))).toContain('Video (before) — Planner, Writer');
+    button('Bring back').click();
+    await settle();
+    expect(text(el())).toContain('Save version 2 as the newest?');
+    expect(backend.calls).not.toContain('POST /team-templates/video/revisions/2/restore');
+    button('Bring it back').click();
+    await settle();
+    await settle();
+    expect(backend.calls).toContain('POST /team-templates/video/revisions/2/restore');
+    expect(saved).toBe(1);
+    expect(ed().template().name).toBe('Video (before)');
+    expect(text(el())).toContain('That version is back, saved as the newest.');
+  });
+
+  it('shows no earlier versions for a built-in, a new template or one that keeps none', async () => {
+    await render(entry({ builtin: true, revisions: 2 }), 'view');
+    expect(tab('Earlier versions')).toBeUndefined();
+    await render(null, 'new');
+    expect(tab('Earlier versions')).toBeUndefined();
+    await render(entry());
+    expect(tab('Earlier versions')).toBeUndefined();
+    expect(tab('Visual')).toBeDefined();
+  });
+
   describe('changing a running team', () => {
     const view = (over: Partial<TeamView> = {}): TeamView => ({
       id: 'tm_1',
@@ -1011,6 +1081,50 @@ describe('TemplateSheetComponent', () => {
       });
       expect(backend.bodyOf('PATCH /teams/tm_1/settings')).toEqual({ flow: [] });
       expect(changed.length).toBe(1);
+      expect(closed).toBe(1);
+    });
+
+    it('goes back to earlier settings by the edits any change makes', async () => {
+      serve(() => null);
+      const before = structuredClone(running);
+      before.roles[1] = { ...before.roles[1], model: 'haiku' };
+      const row = {
+        n: 1,
+        savedAt: 0,
+        replacedAt: Date.now() - 60_000,
+        edit: 'change',
+        role: 'writer',
+        roleTitle: 'Writer',
+        words: 'its model',
+        by: 'Phone',
+        roles: 3,
+      };
+      backend.routes.set('/teams/tm_1/revisions', () => ({
+        status: 200,
+        body: { revisions: [row] },
+      }));
+      backend.routes.set('/teams/tm_1/revisions/1', () => ({
+        status: 200,
+        body: { ...row, template: before, accounts: {} },
+      }));
+      await open();
+      tab('Earlier versions')!.click();
+      await settle();
+      const version = el().querySelector('button[name="version"]') as HTMLButtonElement;
+      expect(text(version.querySelector('.what'))).toBe('Phone changed Writer: its model');
+      version.click();
+      await settle();
+      button('Go back to this').click();
+      await settle();
+      expect(text(el())).toContain('Nothing has changed yet');
+      expect(sent()).toEqual([]);
+      button('Save changes').click();
+      await settle();
+      await settle();
+      expect(sent()).toEqual(['PATCH /teams/tm_1/roles/writer']);
+      expect(backend.bodyOf('PATCH /teams/tm_1/roles/writer')).toEqual({
+        role: { model: 'haiku' },
+      });
       expect(closed).toBe(1);
     });
 

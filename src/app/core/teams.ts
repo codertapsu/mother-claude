@@ -418,6 +418,55 @@ export interface TemplateReport {
 export interface TemplateEntry extends TeamTemplate {
   builtin: boolean;
   report: TemplateReport;
+  /** How many earlier versions it keeps (absent: none). */
+  revisions?: number;
+}
+
+/** An earlier version of a template, as listed (`GET
+ * /api/team-templates/{id}/revisions`, the newest first). */
+export interface TemplateRevisionRow {
+  n: number;
+  /** When it was saved (0: nobody knows). */
+  savedAt: number;
+  /** When a later save replaced it. */
+  replacedAt: number;
+  name: string;
+  /** How many roles it had. */
+  roles: number;
+}
+
+/** An earlier version of a template whole, and what validation says of it
+ * now (`GET …/revisions/{n}`). */
+export interface TemplateRevision {
+  n: number;
+  savedAt: number;
+  replacedAt: number;
+  template: TeamTemplate;
+  report: TemplateReport;
+}
+
+/** A running team's settings an edit replaced, as listed (`GET
+ * /api/teams/{id}/revisions`, the newest first), with that edit. */
+export interface TeamRevisionRow {
+  n: number;
+  savedAt: number;
+  replacedAt: number;
+  /** `add`, `change`, `remove` or `settings` (another: a newer build's). */
+  edit: string;
+  role?: string | null;
+  roleTitle?: string | null;
+  /** What it changed, in words. */
+  words?: string;
+  /** Who made it: `desktop`, a device's name, `lead`. */
+  by: string;
+  roles: number;
+}
+
+/** A team's earlier settings whole (`GET …/revisions/{n}`): its template
+ * then, and each role's own account then. */
+export interface TeamRevision extends TeamRevisionRow {
+  template: TeamTemplate;
+  accounts?: Record<string, string>;
 }
 
 export interface ModelChoice {

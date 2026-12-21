@@ -266,6 +266,25 @@ index 0000000..5e0b8a2
 
 type Body = Record<string, unknown>;
 
+/** A template's version a save replaced. */
+interface MockVersion {
+  n: number;
+  savedAt: number;
+  replacedAt: number;
+  template: TeamTemplate;
+}
+
+/** A running team's settings an edit replaced, and that edit. */
+interface MockTeamVersion extends MockVersion {
+  edit: string;
+  role?: string;
+  roleTitle?: string;
+  words?: string;
+  by: string;
+  roles: number;
+  accounts: Record<string, string>;
+}
+
 /** What the teams mock needs from the fixture backend. */
 export interface TeamsHost {
   readonly desktop: boolean;
@@ -649,6 +668,10 @@ export class MockTeams {
   private readonly made = new Set<string>();
   /** Each team's template as it runs (its start's changes in it). */
   private readonly running = new Map<string, TeamTemplate>();
+  /** The versions the user's templates' saves replaced, oldest first. */
+  private readonly versions = new Map<string, MockVersion[]>();
+  /** The settings a running team's edits replaced, oldest first. */
+  private readonly teamVersions = new Map<string, MockTeamVersion[]>();
   /** The roles each team's lead asked for, answered or not, oldest first. */
   private readonly requests = new Map<string, RoleRequest[]>();
   /** The gate command confirmed for each team (its SHA-256). */
@@ -665,8 +688,14 @@ export class MockTeams {
   route(path: string, method: string, body: unknown, q?: URLSearchParams): Response | null {
     const b = (body && typeof body === 'object' ? body : {}) as Body;
     if (path === '/team-templates' && method === 'GET') {
-      return json({ templates: [...builtins(), ...this.user.values()] });
+      const own = [...this.user.values()].map((t) => {
+        const kept = this.versions.get(t.id)?.length;
+        return kept ? { ...t, revisions: kept } : t;
+      });
+      return json({ templates: [...builtins(), ...own] });
     }
+    const rv = /^\/team-templates\/([^/]+)\/revisions(?:\/(\d+)(?:\/(restore))?)?$/.exec(path);
+    if (rv) return this.templateVersion(decodeURIComponent(rv[1]), rv[2], !!rv[3], method);
     if (path === '/team-templates/validate' && method === 'POST') {
       const t = (b['template'] ?? b) as Partial<TeamTemplate>;
       const errors = validateTemplate(t);
@@ -745,6 +774,28 @@ export class MockTeams {
     const rm = /^roles\/([^/]+)\/(start|stop|take)$/.exec(rest);
     if (rm) return this.roleAction(team, decodeURIComponent(rm[1]), rm[2], method, b);
     if (rest === 'template' && method === 'GET') return json(this.templateOf(team));
+    if (rest === 'revisions' && method === 'GET') {
+      const list = this.teamVersions.get(team.id) ?? [];
+      return json({
+        revisions: [...list].reverse().map((v) => {
+          const row: Partial<MockTeamVersion> = { ...v };
+          delete row.template;
+          delete row.accounts;
+          return row;
+        }),
+      });
+    }
+    const tv = /^revisions\/(\d+)$/.exec(rest ?? '');
+    if (tv && method === 'GET') {
+      const v = this.teamVersions.get(team.id)?.find((x) => x.n === Number(tv[1]));
+      return v
+        ? json(v)
+        : fail(
+            404,
+            'revision_not_found',
+            `No earlier version ${tv[1]} of this team's settings is kept.`,
+          );
+    }
     if (rest === 'roles' && method === 'POST') return this.addRole(team, b);
     const em = /^roles\/([^/]+)$/.exec(rest);
     if (em && method === 'PATCH') return this.changeRole(team, decodeURIComponent(em[1]), b);
@@ -847,6 +898,8 @@ export class MockTeams {
     if (!create && !this.user.has(t.id)) {
       return fail(404, 'template_not_found', `No template "${t.id}".`);
     }
+    const was = this.user.get(t.id);
+    if (was) this.keepVersion(was, t);
     this.user.set(t.id, {
       ...t,
       builtin: false,
@@ -854,6 +907,92 @@ export class MockTeams {
     });
     this.host.broadcast({ t: 'teams', templates: true });
     return json(t, create ? 201 : 200);
+  }
+
+  /** The version a save replaces, kept as the server keeps it: none when
+   * nothing changed, the last 20. */
+  private keepVersion(was: TemplateEntry, next: TeamTemplate): void {
+    const before: Partial<TemplateEntry> = { ...was };
+    delete before.builtin;
+    delete before.report;
+    delete before.revisions;
+    if (templateJson(before as TeamTemplate) === templateJson(next)) return;
+    const list = this.versions.get(was.id) ?? [];
+    const now = Date.now();
+    list.push({
+      n: (list.at(-1)?.n ?? 0) + 1,
+      savedAt: list.at(-1)?.replacedAt ?? 0,
+      replacedAt: now,
+      template: structuredClone(before as TeamTemplate),
+    });
+    this.versions.set(was.id, list.slice(-20));
+  }
+
+  /** `…/revisions`, `…/revisions/{n}` and `…/revisions/{n}/restore` of a
+   * template. */
+  private templateVersion(id: string, n: string | undefined, restore: boolean, method: string) {
+    const list = this.versions.get(id) ?? [];
+    if (!n && method === 'GET') {
+      if (!this.user.has(id) && !builtins().some((t) => t.id === id)) {
+        return fail(404, 'template_not_found', `No template "${id}".`);
+      }
+      return json({
+        revisions: [...list].reverse().map((v) => ({
+          n: v.n,
+          savedAt: v.savedAt,
+          replacedAt: v.replacedAt,
+          name: v.template.name,
+          roles: v.template.roles.length,
+        })),
+      });
+    }
+    const v = list.find((x) => x.n === Number(n));
+    if (!v)
+      return fail(404, 'revision_not_found', `No version ${n} of the template "${id}" is kept.`);
+    if (!restore && method === 'GET') {
+      const report = {
+        errors: validateTemplate(v.template),
+        warnings: templateWarnings(v.template),
+      };
+      return json({ ...v, report });
+    }
+    if (restore && method === 'POST')
+      return this.saveTemplate(structuredClone(v.template) as Body, false);
+    return null;
+  }
+
+  /** A running team's settings an edit replaces, with that edit in words. */
+  private keepTeamVersion(team: TeamView, before: TeamTemplate, after: TeamTemplate): void {
+    const was = new Map(before.roles.map((r) => [r.id, r]));
+    const now = new Map(after.roles.map((r) => [r.id, r]));
+    const added = after.roles.find((r) => !was.has(r.id));
+    const removed = before.roles.find((r) => !now.has(r.id));
+    const changed = after.roles.find(
+      (r) => was.has(r.id) && JSON.stringify(was.get(r.id)) !== JSON.stringify(r),
+    );
+    const [edit, role] = added
+      ? ['add', added]
+      : removed
+        ? ['remove', removed]
+        : changed
+          ? ['change', changed]
+          : ['settings', undefined];
+    const list = this.teamVersions.get(team.id) ?? [];
+    const at = Date.now();
+    list.push({
+      n: (list.at(-1)?.n ?? 0) + 1,
+      savedAt: list.at(-1)?.replacedAt ?? team.createdAt,
+      replacedAt: at,
+      edit,
+      role: role?.id,
+      roleTitle: role?.title,
+      words: edit === 'change' || edit === 'settings' ? 'what the editor changed' : undefined,
+      by: this.host.desktop ? 'desktop' : 'Phone',
+      roles: before.roles.length,
+      template: structuredClone(before),
+      accounts: {},
+    });
+    this.teamVersions.set(team.id, list.slice(-20));
   }
 
   /** A paired phone may write templates (`ManageData`). */
@@ -1162,6 +1301,7 @@ export class MockTeams {
         `${dangerous} is restricted to the Mother Claude desktop app.`,
       );
     }
+    this.keepTeamVersion(team, this.templateOf(team), next);
     this.running.set(team.id, structuredClone(next));
     const view = this.update(team, (t) => {
       t.roles = next.roles.map((r) => {

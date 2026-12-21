@@ -15,6 +15,7 @@ import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
   CommandToConfirm,
+  TeamRevision,
   TeamTemplate,
   TeamView,
   TemplateEntry,
@@ -32,12 +33,13 @@ import { EditorIssue, TemplateEditor } from './template-editor';
 import { TemplateExamplesComponent } from './template-examples.component';
 import { selectionOf, titleOf } from './template-graph';
 import { TemplatePanelComponent } from './template-panel.component';
+import { TemplateVersionsComponent, VersionsOf } from './template-versions.component';
 
 /** `team`: a running team's template, changed in place (docs/TEAMS.md
  * "Changing a running team"). */
 export type TemplateSheetMode = 'view' | 'edit' | 'new' | 'team';
 
-type View = 'how' | 'visual' | 'json';
+type View = 'how' | 'visual' | 'json' | 'versions';
 
 /** A skeleton for a new template. */
 const NEW_TEMPLATE: TeamTemplate = {
@@ -105,6 +107,7 @@ function ownAccounts(team: TeamView): Record<string, string> {
     TemplateCanvasComponent,
     TemplateExamplesComponent,
     TemplatePanelComponent,
+    TemplateVersionsComponent,
     TPipe,
   ],
   providers: [TemplateEditor],
@@ -113,7 +116,7 @@ function ownAccounts(team: TeamView): Record<string, string> {
       <div class="shell">
         <div class="bar">
           <div class="tabs" role="tablist" [attr.aria-label]="'Template views' | t">
-            @for (v of views; track v; let i = $index) {
+            @for (v of views(); track v; let i = $index) {
               <button
                 type="button"
                 role="tab"
@@ -125,7 +128,15 @@ function ownAccounts(team: TeamView): Record<string, string> {
                 (click)="view.set(v)"
                 (keydown)="tabKey($event, i)"
               >
-                {{ v === 'how' ? ('How it works' | t) : v === 'visual' ? ('Visual' | t) : 'JSON' }}
+                {{
+                  v === 'how'
+                    ? ('How it works' | t)
+                    : v === 'visual'
+                      ? ('Visual' | t)
+                      : v === 'versions'
+                        ? ('Earlier versions' | t)
+                        : 'JSON'
+                }}
               </button>
             }
           </div>
@@ -168,6 +179,14 @@ function ownAccounts(team: TeamView): Record<string, string> {
                 </section>
               }
             </div>
+          } @else if (view() === 'versions') {
+            @if (versionsOf(); as of) {
+              <mc-template-versions
+                [of]="of"
+                (restored)="onRestored($event)"
+                (goBack)="goBackTo($event)"
+              />
+            }
           } @else if (view() === 'visual') {
             @if (ed.parseError()) {
               <div class="notice warn small stale-json">
@@ -250,6 +269,9 @@ function ownAccounts(team: TeamView): Record<string, string> {
         }
         @if (error()) {
           <p class="notice error small" role="alert">{{ error() }}</p>
+        }
+        @if (note()) {
+          <p class="notice small" role="status">{{ note() }}</p>
         }
         @if (command(); as c) {
           <mc-gate-confirm
@@ -463,9 +485,24 @@ export class TemplateSheetComponent {
 
   private readonly uid = nextId++;
   protected readonly panelId = `mc-template-view-${this.uid}`;
-  protected readonly views: readonly View[] = ['how', 'visual', 'json'];
+  /** Whose earlier versions the sheet shows: a running team's settings,
+   * or a template of the user's that keeps some. */
+  protected readonly versionsOf = computed<VersionsOf | null>(() => {
+    if (this.isTeam()) {
+      const team = this.team();
+      return team ? { team: team.id } : null;
+    }
+    const e = this.entry();
+    if (this.mode() === 'new' || !e || e.builtin || !e.revisions) return null;
+    return { template: e.id, restore: true };
+  });
+  protected readonly views = computed<readonly View[]>(() =>
+    this.versionsOf() ? ['how', 'visual', 'json', 'versions'] : ['how', 'visual', 'json'],
+  );
   protected readonly view = signal<View>('visual');
   protected readonly error = signal('');
+  /** What going back to a version did, said once. */
+  protected readonly note = signal('');
   protected readonly busy = signal(false);
   /** The edit the last check was made at (−1: none). */
   private readonly checkedAt = signal(-1);
@@ -526,6 +563,7 @@ export class TemplateSheetComponent {
         // change, on its canvas.
         this.view.set(this.readOnly() ? 'how' : 'visual');
         this.error.set('');
+        this.note.set('');
         this.checkedAt.set(-1);
         if (!this.readOnly()) void this.loadPeers();
       });
@@ -538,6 +576,7 @@ export class TemplateSheetComponent {
     if (!team) return;
     this.view.set('visual');
     this.error.set('');
+    this.note.set('');
     this.command.set(null);
     this.checkedAt.set(-1);
     this.loading.set(true);
@@ -600,7 +639,8 @@ export class TemplateSheetComponent {
   }
 
   protected tabKey(e: KeyboardEvent, i: number): void {
-    const n = this.views.length;
+    const views = this.views();
+    const n = views.length;
     let next = -1;
     if (e.key === 'ArrowRight') next = (i + 1) % n;
     else if (e.key === 'ArrowLeft') next = (i - 1 + n) % n;
@@ -608,7 +648,7 @@ export class TemplateSheetComponent {
     else if (e.key === 'End') next = n - 1;
     if (next < 0) return;
     e.preventDefault();
-    const v = this.views[next];
+    const v = views[next];
     this.view.set(v);
     queueMicrotask(() => document.getElementById(this.tabId(v))?.focus());
   }
@@ -729,6 +769,33 @@ export class TemplateSheetComponent {
     } finally {
       this.busy.set(false);
     }
+  }
+
+  /** A template's version came back as its newest save. */
+  protected onRestored(t: TeamTemplate): void {
+    this.ed.load(t, { readOnly: this.readOnly(), isNew: false });
+    this.checkedAt.set(-1);
+    this.view.set(this.readOnly() ? 'how' : 'visual');
+    this.note.set(tr('That version is back, saved as the newest.'));
+    this.saved.emit();
+  }
+
+  /** `team` mode: a team's earlier settings in the editor, to save as the
+   * edits that bring the team back to them. */
+  protected goBackTo(v: TeamRevision): void {
+    this.ed.load(structuredClone(v.template), {
+      readOnly: false,
+      isNew: false,
+      running: { roles: new Set((this.baseline?.roles ?? []).map((r) => r.id)) },
+      accounts: v.accounts ?? {},
+    });
+    this.checkedAt.set(-1);
+    this.view.set('visual');
+    this.note.set(
+      tr(
+        'The settings from before that change are in the editor. Nothing has changed yet: saving makes the edits that bring the team back to them.',
+      ),
+    );
   }
 
   protected async duplicate(): Promise<void> {

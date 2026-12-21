@@ -155,11 +155,15 @@ import type {
   TeamMessageBody,
   TeamNeedOf,
   TeamPauseBody,
+  TeamRevision,
+  TeamRevisionRow,
   TeamTask,
   TeamTemplate,
   TeamView,
   TemplateEntry,
   TemplateReport,
+  TemplateRevision,
+  TemplateRevisionRow,
   VerdictDraft,
   WorkDiff,
 } from './teams';
@@ -1625,6 +1629,29 @@ export class ApiService {
 
   duplicateTeamTemplate(id: string, name?: string): Promise<TeamTemplate> {
     return this.post<TeamTemplate>(`/team-templates/${enc(id)}/duplicate`, { name });
+  }
+
+  /** The versions a template's saves replaced, the newest first. */
+  teamTemplateRevisions(id: string): Promise<{ revisions: TemplateRevisionRow[] }> {
+    return this.req<{ revisions: TemplateRevisionRow[] }>(`/team-templates/${enc(id)}/revisions`);
+  }
+
+  teamTemplateRevision(id: string, n: number): Promise<TemplateRevision> {
+    return this.req<TemplateRevision>(`/team-templates/${enc(id)}/revisions/${n}`);
+  }
+
+  /** Version `n` saved again as the newest. */
+  restoreTeamTemplateRevision(id: string, n: number): Promise<TeamTemplate> {
+    return this.post<TeamTemplate>(`/team-templates/${enc(id)}/revisions/${n}/restore`, {});
+  }
+
+  /** A running team's settings its edits replaced, the newest first. */
+  teamRevisions(id: string): Promise<{ revisions: TeamRevisionRow[] }> {
+    return this.req<{ revisions: TeamRevisionRow[] }>(`/teams/${enc(id)}/revisions`);
+  }
+
+  teamRevision(id: string, n: number): Promise<TeamRevision> {
+    return this.req<TeamRevision>(`/teams/${enc(id)}/revisions/${n}`);
   }
 
   getTeams(): Promise<{ teams: TeamView[] }> {
