@@ -1941,6 +1941,53 @@ describe('TeamComponent', () => {
       expect(backend.calls).toContain(`POST /teams/${team.id}/roles/scout/start`);
     });
 
+    it("opens a goal's sheet at its questions when the lead asks about the goal", async () => {
+      goals = [
+        goal(2, {
+          title: 'Password reset',
+          status: 'planning',
+          questions: [
+            {
+              id: 1,
+              text: 'Which mail provider?',
+              options: ['Postmark', 'SES'],
+              why: 'It decides the templates.',
+              recommended: 1,
+              askedAt: Date.now() - 4 * 60_000,
+              askedBy: 'lead',
+            },
+          ],
+        }),
+      ];
+      backend.routes.set(`/teams/${team.id}`, () => ({
+        status: 200,
+        body: {
+          ...team,
+          needs: [
+            {
+              kind: 'question',
+              since: Date.now() - 4 * 60_000,
+              title: 'Password reset',
+              detail: 'The lead asks you about goal 2: «Which mail provider?».',
+              goal: 2,
+            },
+          ],
+        } satisfies TeamView,
+      }));
+      const el = await render(true);
+      expect(text(answer(el, 'question'))).toBe('Answer it');
+      answer(el, 'question').click();
+      await settle();
+      const sheet = el.querySelector('mc-goal-sheet') as HTMLElement;
+      expect(
+        text(sheet.querySelector('mc-goal-questions .question[data-question="1"] .text')),
+      ).toBe('Which mail provider?');
+      expect((sheet.querySelector('dialog') as HTMLDialogElement).open).toBe(true);
+      expect(el.querySelector<HTMLDialogElement>('mc-task-sheet dialog')?.open ?? false).toBe(
+        false,
+      );
+    });
+
     it('grants a role the lead asks for, or declines it, with what you tell the lead', async () => {
       const granted: TeamView = {
         ...team,

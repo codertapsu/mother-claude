@@ -438,6 +438,87 @@ export interface WorkChanged {
   outsideTotal?: number;
 }
 
+/** What Mother Claude found of a file a task names to deliver
+ * (`board::DeliveredState`). (A state a newer version writes reads as
+ * `notChecked`: never as there.) */
+export type DeliveredState = 'ok' | 'missing' | 'empty' | 'unchanged' | 'notAFile' | 'notChecked';
+
+/** One file a task names to deliver, as Mother Claude found it at the
+ * task's `task_done` (`board::Delivered`): never its finisher's claim. */
+export interface Delivered {
+  /** As the task names it. */
+  path: string;
+  state: DeliveredState;
+  /** Its size. */
+  bytes?: number;
+  /** Read in the commit the board recorded: its object there. */
+  blob?: string;
+  /** Read in its folder: its content's SHA-256. */
+  sha256?: string;
+}
+
+/** How many files a task names to deliver, at most (`MAX_DELIVERABLES`). */
+export const MAX_DELIVERABLES = 10;
+
+/** How each state of a deliverable reads. */
+export const DELIVERED_LABELS: Readonly<Record<DeliveredState, string>> = {
+  ok: 'Delivered',
+  missing: 'Missing',
+  empty: 'Empty',
+  unchanged: 'Unchanged',
+  notAFile: 'Not a file',
+  notChecked: 'Not checked',
+};
+
+/** A file a task names to deliver, with what Mother Claude found of it. */
+export interface DeliverableItem {
+  /** Its number in the task's list (1 first): what reading it names. */
+  n: number;
+  path: string;
+  /** What the check at its `task_done` found; none before it finished. */
+  found?: Delivered;
+}
+
+/** The files a task names to deliver, in its order, each with what the
+ * check at its `task_done` found of it. */
+export function deliverablesOf(t: TeamTask): DeliverableItem[] {
+  const found = t.result?.delivered ?? [];
+  return (t.deliverables ?? []).map((path, i) => ({
+    n: i + 1,
+    path,
+    found: found.find((d) => d.path === path),
+  }));
+}
+
+/** The deliverable may be read from its task: the task finished and the
+ * check found the file there (the server reads only that). */
+export function mayReadDeliverable(t: TeamTask, d: DeliverableItem): boolean {
+  return !!t.result && d.found?.state === 'ok';
+}
+
+/** A deliverable as Mother Claude shows it (`GET …/deliverables/{n}`):
+ * UTF-8 text, or an image told by its first bytes. */
+export interface DeliverableView {
+  task: number;
+  n: number;
+  path: string;
+  size: number;
+  /** `commit`: the object the board recorded; `folder`: the file as it is
+   * now in its folder. */
+  from: 'commit' | 'folder';
+  kind: 'text' | 'image';
+  /** Text: Markdown (by its name) or as it is. */
+  format?: 'markdown' | 'plain';
+  mime: string;
+  text?: string;
+  /** An image's bytes, in base64. */
+  data?: string;
+  blob?: string;
+  sha256?: string;
+  /** Read from its folder: it differs from what the check found. */
+  changedSince?: boolean;
+}
+
 export interface TaskResult {
   summary: string;
   branch?: string;
@@ -451,6 +532,8 @@ export interface TaskResult {
   acceptance?: AcceptanceResult[];
   /** What its work changed, read by Mother Claude. */
   changed?: WorkChanged;
+  /** The files its task names to deliver, as Mother Claude found them. */
+  delivered?: Delivered[];
 }
 
 /** How each answer to an acceptance criterion reads. */
@@ -489,13 +572,14 @@ export function acceptanceOf(t: TeamTask): AcceptanceItem[] {
  * go on (`board::Wait`): Mother Claude's own, also written as the task's
  * `blocked` text — but for a need, whose text is the holder's question. */
 export interface TaskWait {
-  /** `goal` (its goal's plan is not approved yet), `deps` (tasks it builds
-   * on are not done), `proposal` (a worker proposed it), `need`; another
-   * kind a newer version wrote. */
+  /** `goal` (its goal's plan is not approved yet), `after` (its goal comes
+   * after goals that are not done), `deps` (tasks it builds on are not
+   * done), `proposal` (a worker proposed it), `need`; another kind a newer
+   * version wrote. */
   kind: string;
-  /** The goal, or the tasks, it waits for. */
+  /** The goal, the goals or the tasks it waits for. */
   on?: number[];
-  /** Of those tasks, the ones that ended without being done. */
+  /** Of those goals or tasks, the ones that ended without being done. */
   ended?: number[];
   /** What the holder needs (`TASK_NEEDS`). */
   need?: string;
@@ -518,6 +602,63 @@ export interface Decision extends Ruling {
   goal?: number;
 }
 
+/** Your answer to a question the lead asked on a goal. */
+export interface QuestionAnswer {
+  at: number;
+  by: string;
+  /** The options picked, by their numbers (1 first). */
+  picked?: number[];
+  /** What you wrote. */
+  text?: string;
+}
+
+/** A question the lead asks you about a goal (`board::Question`): a state
+ * on the goal, answered on its sheet from any device, and kept with it as
+ * what was agreed. */
+export interface GoalQuestion {
+  /** Its number on its goal, from 1. */
+  id: number;
+  text: string;
+  /** The answers it offers; none: an answer in words. */
+  options?: string[];
+  /** More than one option may be picked. */
+  multi?: boolean;
+  /** An answer in words is welcome beside the options. */
+  freeText?: boolean;
+  /** What its answer changes: why the lead asks. */
+  why?: string;
+  /** The option the lead recommends, by its number (1 first). */
+  recommended?: number;
+  askedAt: number;
+  askedBy: string;
+  answer?: QuestionAnswer;
+  /** When the lead took it back unanswered. */
+  withdrawnAt?: number;
+}
+
+/** `POST /api/teams/{id}/goals/{goal}/questions/{q}`: the options picked,
+ * by their numbers, and what you wrote; one of them at least. */
+export interface AnswerBody {
+  picked?: number[];
+  text?: string;
+}
+
+/** The longest answer in words (`board::ANSWER_MAX`). */
+export const ANSWER_MAX = 4000;
+
+/** How many goals a goal comes after, at most (`board::MAX_AFTER`). */
+export const MAX_AFTER = 8;
+
+/** It waits for your answer: neither answered nor withdrawn. */
+export function questionOpen(q: GoalQuestion): boolean {
+  return !q.answer && q.withdrawnAt === undefined;
+}
+
+/** A goal's questions that wait for your answer, oldest first. */
+export function openQuestions(g: TeamGoal): GoalQuestion[] {
+  return (g.questions ?? []).filter(questionOpen);
+}
+
 /** A goal of a team's board: what its tasks are for. */
 export interface TeamGoal {
   id: number;
@@ -525,6 +666,9 @@ export interface TeamGoal {
   /** What it is for, and what done looks like. */
   brief?: string;
   status: GoalStatus;
+  /** The goals it comes after: its tasks start once each of them is done,
+   * from where their work left the team's branch. */
+  after?: number[];
   /** Where its plan is written: a path in the repository. */
   planRef?: string;
   /** What came of it. */
@@ -540,6 +684,8 @@ export interface TeamGoal {
   review?: GoalReview;
   /** How it was closed as done. */
   finish?: GoalFinished;
+  /** What the lead asked you about it, and your answers: what was agreed. */
+  questions?: GoalQuestion[];
   createdBy: string;
   createdAt: number;
   updatedAt: number;
@@ -553,6 +699,8 @@ export interface GoalDraft {
   brief?: string;
   planRef?: string;
   status?: GoalStatus;
+  /** The goals it comes after. */
+  after?: number[];
 }
 
 /** `PATCH /api/teams/{id}/goals/{goal}`: what changes. */
@@ -566,6 +714,8 @@ export interface GoalPatch {
   /** With `status: 'active'` on a planning goal: the plan revision the
    * approval is for (`409 plan_changed` once it changed). */
   planRev?: string;
+  /** The goals it comes after: the whole list (`[]` for none). */
+  after?: number[];
 }
 
 /** What a role on another computer brought back for a task: the branch its
@@ -838,6 +988,9 @@ export interface TeamTask {
   priority: number;
   status: TaskStatus;
   files?: string[];
+  /** The files it must deliver, relative to its role's folder: Mother
+   * Claude checks them when it is finished. */
+  deliverables?: string[];
   constraints?: string[];
   claimedBy?: string;
   progress?: TaskNote[];
@@ -1205,6 +1358,8 @@ export interface TaskDraft {
   class?: string;
   priority?: number;
   files?: string[];
+  /** The files it must deliver. */
+  deliverables?: string[];
   constraints?: string[];
   goalId?: number;
   dependsOn?: number[];
@@ -1226,6 +1381,8 @@ export interface TaskPatch {
   goalId?: number;
   /** What it builds on: the whole list. */
   dependsOn?: number[];
+  /** The files it must deliver: the whole list (`[]` for none). */
+  deliverables?: string[];
   ruling?: Ruling;
 }
 
@@ -1425,6 +1582,97 @@ export function tasksNamed(ids: readonly number[]): string {
   return tr('tasks {list} and {last}', { list, last: ids[ids.length - 1] });
 }
 
+/** "goal 3", "goals 3 and 4", "goals 3, 4 and 5". */
+export function goalsNamed(ids: readonly number[]): string {
+  if (ids.length === 1) return tr('goal {id}', { id: ids[0] });
+  const list = ids.slice(0, -1).join(', ');
+  return tr('goals {list} and {last}', { list, last: ids[ids.length - 1] });
+}
+
+/** What goal `g` waits for in the order (`Board::waits_for`,
+ * `cancelled_after`): the goals it comes after that are not done, and of
+ * them the cancelled ones. A goal no longer on the board is not waited
+ * for. */
+export function goalWaits(
+  g: TeamGoal,
+  goals: readonly TeamGoal[],
+): { on: number[]; cancelled: number[] } {
+  const on: number[] = [];
+  const cancelled: number[] = [];
+  for (const a of g.after ?? []) {
+    const x = goals.find((y) => y.id === a);
+    if (!x || x.status === 'done') continue;
+    on.push(a);
+    if (x.status === 'cancelled') cancelled.push(a);
+  }
+  return { on, cancelled };
+}
+
+/** Where an open goal stands in the order, in your words; empty when it
+ * waits for no other goal. */
+export function orderLine(g: TeamGoal, goals: readonly TeamGoal[]): string {
+  if (goalEnded(g)) return '';
+  const { on, cancelled } = goalWaits(g, goals);
+  if (cancelled.length === 1) {
+    return tr(
+      'It comes after {goals}, which was cancelled: its tasks cannot start until that goal is open again and done, or until this one no longer comes after it.',
+      { goals: goalsNamed(cancelled) },
+    );
+  }
+  if (cancelled.length) {
+    return tr(
+      'It comes after {goals}, which were cancelled: its tasks cannot start until they are open again and done, or until this one no longer comes after them.',
+      { goals: goalsNamed(cancelled) },
+    );
+  }
+  if (on.length === 1) {
+    return tr('It comes after {goals}: its tasks start once that goal is done.', {
+      goals: goalsNamed(on),
+    });
+  }
+  if (on.length) {
+    return tr('It comes after {goals}: its tasks start once they are done.', {
+      goals: goalsNamed(on),
+    });
+  }
+  return '';
+}
+
+/** The paths typed, one per line: the paths, or why not
+ * (`board::deliverables_of`). */
+export function parseDeliverables(text: string): { paths: string[]; problem: string } {
+  const paths: string[] = [];
+  for (const raw of lines(text)) {
+    const p = raw.startsWith('./') ? raw.slice(2) : raw;
+    if (p.includes('\\')) {
+      return { paths: [], problem: tr('Write {path} with / between folders.', { path: p }) };
+    }
+    const parts = p.split('/');
+    if (
+      p.startsWith('/') ||
+      /^[A-Za-z]:/.test(p) ||
+      parts.some((x) => x === '' || x === '.' || x === '..' || x.toLowerCase() === '.git') ||
+      p.length > 300
+    ) {
+      return {
+        paths: [],
+        problem: tr(
+          '{path} is no path in its role’s folder: name a file relative to that folder, with / between folders.',
+          { path: p },
+        ),
+      };
+    }
+    if (!paths.includes(p)) paths.push(p);
+  }
+  if (paths.length > MAX_DELIVERABLES) {
+    return {
+      paths: [],
+      problem: tr('A task names at most {n} files to deliver.', { n: MAX_DELIVERABLES }),
+    };
+  }
+  return { paths, problem: '' };
+}
+
 /** The task numbers typed ("3, 4" or "#3 #4"): the numbers, or why not. */
 export function parseDepends(text: string): { ids: number[]; problem: string } {
   const parts = text
@@ -1464,10 +1712,11 @@ export function isProposal(t: TeamTask): boolean {
   return t.wait?.kind === 'proposal';
 }
 
-/** The task waits for Mother Claude (its goal's plan, the tasks it builds
- * on): nobody unblocks it by hand. */
+/** The task waits for Mother Claude (its goal's plan, the goals its goal
+ * comes after, the tasks it builds on): nobody unblocks it by hand. */
 export function waitsForBoard(t: TeamTask): boolean {
-  return t.wait?.kind === 'goal' || t.wait?.kind === 'deps';
+  const kind = t.wait?.kind;
+  return kind === 'goal' || kind === 'after' || kind === 'deps';
 }
 
 /** Why a task does not start or go on, in the user's words: its wait, else
@@ -1479,6 +1728,27 @@ export function waitLine(t: TeamTask, team?: TeamView): string {
       return w.on?.length
         ? tr('Waits for the plan of goal {goal} to be approved.', { goal: w.on[0] })
         : tr("Waits for its goal's plan to be approved.");
+    case 'after': {
+      const ended = w.ended ?? [];
+      if (ended.length === 1) {
+        return tr(
+          'Cannot start: its goal comes after {goals}, which was cancelled. Open it again, or change what its goal comes after.',
+          { goals: goalsNamed(ended) },
+        );
+      }
+      if (ended.length) {
+        return tr(
+          'Cannot start: its goal comes after {goals}, which were cancelled. Open them again, or change what its goal comes after.',
+          { goals: goalsNamed(ended) },
+        );
+      }
+      const on = w.on ?? [];
+      return on.length === 1
+        ? tr('Waits for {goals} to be done: its goal comes after it.', { goals: goalsNamed(on) })
+        : tr('Waits for {goals} to be done: its goal comes after them.', {
+            goals: goalsNamed(on),
+          });
+    }
     case 'deps': {
       const ended = w.ended ?? [];
       if (ended.length) {
@@ -1797,8 +2067,9 @@ export function needOnCapacity(n: TeamNeed): boolean {
 }
 
 /** Where a need is answered: Capacity, or its team's page opened on what it
- * is about (`?goal=`, `?task=`, `?request=`, a stalled one's `?role=`; the
- * page lists the rest first). */
+ * is about (`?goal=` for a plan, a final review or the lead's questions on
+ * a goal; `?task=`, `?request=`, a stalled one's `?role=`; the page lists
+ * the rest first). */
 export function needLink(n: TeamNeedOf): {
   path: string[];
   query: Record<string, number | string>;
@@ -1806,6 +2077,9 @@ export function needLink(n: TeamNeedOf): {
   if (needOnCapacity(n)) return { path: ['/teams', 'capacity'], query: {} };
   const query: Record<string, number | string> = {};
   if (n.kind === 'plan' || n.kind === 'finalReview') {
+    if (n.goal !== undefined) query['goal'] = n.goal;
+  } else if (n.kind === 'question' && n.task === undefined) {
+    // The lead's questions on a goal: on the goal's sheet.
     if (n.goal !== undefined) query['goal'] = n.goal;
   } else if (n.kind === 'roleRequest') {
     if (n.request !== undefined) query['request'] = n.request;

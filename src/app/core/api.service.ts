@@ -131,7 +131,9 @@ import {
   normalizePreflight,
 } from './moves';
 import type {
+  AnswerBody,
   Decision,
+  DeliverableView,
   DiffQuery,
   GateView,
   GoalDraft,
@@ -1809,6 +1811,13 @@ export class ApiService {
     });
   }
 
+  /** The `n`th file (from 1) a finished task names to deliver, as Mother
+   * Claude shows it: the object its check recorded, else the file as it is
+   * now; text or an image only. */
+  getTaskDeliverable(id: string, task: number, n: number): Promise<DeliverableView> {
+    return this.req<DeliverableView>(`/teams/${enc(id)}/tasks/${task}/deliverables/${n}`);
+  }
+
   /** What a task's work changed: the summary alone (`max: 0`), a file's
    * patch (`file`), or what changed since its last verdict (`from`). */
   getTaskDiff(id: string, task: number, q: DiffQuery = {}): Promise<WorkDiff> {
@@ -1860,6 +1869,12 @@ export class ApiService {
       method: 'PATCH',
       body: JSON.stringify(patch),
     });
+  }
+
+  /** Your answer to a question the lead asked on a goal: the options
+   * picked (their numbers) and what you wrote. The lead hears it. */
+  answerGoalQuestion(id: string, goal: number, q: number, body: AnswerBody): Promise<TeamGoal> {
+    return this.post<TeamGoal>(`/teams/${enc(id)}/goals/${goal}/questions/${q}`, body);
   }
 
   /** Send a plan the lead asked you to approve back to it, saying what to

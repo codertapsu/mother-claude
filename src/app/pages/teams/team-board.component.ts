@@ -18,7 +18,10 @@ import {
   goalEnded,
   goalLanes,
   goalProgress,
+  goalWaits,
   needWords,
+  openQuestions,
+  orderLine,
   reviewerWords,
 } from '../../core/teams';
 import { ViewportService } from '../../core/viewport.service';
@@ -38,7 +41,8 @@ interface Chip {
 /**
  * The team page's board: the tasks in a column per status on a wide
  * screen, one status at a time on a phone — in a lane per goal, with how
- * far each goal is, once the board has goals (an ended goal's lane folded).
+ * far each goal is, the goals it waits for and the lead's questions on it,
+ * once the board has goals (an ended goal's lane folded).
  * A review task is under the task it reviews (a goal's final review in its
  * lane's head), never a card of its own nor in a count.
  * A task opens in its sheet (with the thread's messages about it), a goal in
@@ -113,6 +117,21 @@ interface Chip {
                 } @else {
                   <span class="muted small">{{ 'No tasks yet' | t }}</span>
                 }
+              }
+              @if (afterChip(g); as c) {
+                <span [class]="'badge after ' + c.tone" [attr.title]="c.title ?? null">{{
+                  c.text
+                }}</span>
+              }
+              @if (questionsOf(g); as n) {
+                <button
+                  class="badge warn questions-chip"
+                  type="button"
+                  [attr.data-questions]="g.id"
+                  (click)="goalId.set(g.id)"
+                >
+                  {{ n === 1 ? ('a question for you' | t) : ('{n} questions for you' | t: { n }) }}
+                </button>
               }
               @if (finalReviewOf(g); as r) {
                 <button
@@ -205,6 +224,7 @@ interface Chip {
     <mc-new-goal-sheet
       [open]="newGoalOpen()"
       [team]="team()"
+      [goals]="goals()"
       (closed)="newGoalOpen.set(false)"
       (created)="goalCreated($event)"
     />
@@ -233,9 +253,11 @@ interface Chip {
       [team]="team()"
       [goal]="goal()"
       [allTasks]="tasks()"
+      [goals]="goals()"
       (closed)="goalId.set(null)"
       (changed)="goalChanged.emit($event)"
       (openTask)="showTask($event)"
+      (openGoal)="goalId.set($event)"
     />
   `,
   styles: [
@@ -360,10 +382,12 @@ interface Chip {
         overflow-wrap: anywhere;
       }
       .review-task:hover,
-      .review-chip:hover {
+      .review-chip:hover,
+      .questions-chip:hover {
         border-color: var(--accent);
       }
-      .review-chip {
+      .review-chip,
+      .questions-chip {
         cursor: pointer;
         font: inherit;
         font-size: 0.75rem;
@@ -459,6 +483,20 @@ export class TeamBoardComponent {
       out.push({ text: tr('proposed'), tone: 'warn' });
     } else if (w?.kind === 'goal') {
       out.push({ text: tr('waits for the plan'), tone: '', title: t.blocked });
+    } else if (w?.kind === 'after') {
+      const on = w.on ?? [];
+      out.push(
+        w.ended?.length
+          ? { text: tr('cannot start'), tone: 'danger', title: t.blocked }
+          : {
+              text:
+                on.length === 1
+                  ? tr('waits for goal #{id}', { id: on[0] })
+                  : tr('waits for goals {list}', { list: on.map((g) => `#${g}`).join(', ') }),
+              tone: '',
+              title: t.blocked,
+            },
+      );
     } else if (w?.kind === 'deps') {
       out.push(
         w.ended?.length
@@ -505,6 +543,29 @@ export class TeamBoardComponent {
       });
     }
     return out;
+  }
+
+  /** The goals an open goal waits for in the order, as a badge: which,
+   * or that it cannot start (one of them was cancelled). */
+  protected afterChip(g: TeamGoal): Chip | null {
+    if (goalEnded(g)) return null;
+    const { on, cancelled } = goalWaits(g, this.goals());
+    if (!on.length) return null;
+    const title = orderLine(g, this.goals());
+    if (cancelled.length) return { text: tr('cannot start'), tone: 'danger', title };
+    return {
+      text:
+        on.length === 1
+          ? tr('after goal #{id}', { id: on[0] })
+          : tr('after goals {list}', { list: on.map((x) => `#${x}`).join(', ') }),
+      tone: '',
+      title,
+    };
+  }
+
+  /** How many of the lead's questions on an open goal wait for you. */
+  protected questionsOf(g: TeamGoal): number {
+    return goalEnded(g) ? 0 : openQuestions(g).length;
   }
 
   /** The open review of a task: under its card. */

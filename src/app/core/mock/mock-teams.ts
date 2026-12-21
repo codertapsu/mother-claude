@@ -1,9 +1,11 @@
 // Dev-only: teams of sessions (docs/TEAMS.md) for `?mock=1` — the built-in
 // templates and the user's own, a demo team on "storefront" with its roles
 // in every state (running, idle, waiting for capacity with the reasons, not
-// started), a board in every column with two goals (one whose plan waits
-// for you), tasks that wait for others, a proposal, a question for you and
-// a result with concerns and evidence, a task at its reviewer's stage (its
+// started), a board in every column with goals (one whose plan waits for
+// you, one that comes after another, with the lead's questions for you),
+// tasks that wait for others, a proposal, a question for you, a result with
+// concerns and evidence, a task that delivered two files (a Markdown note
+// and an image, readable from it), a task at its reviewer's stage (its
 // gate passed, a verdict that sent it back once, its review task) and one
 // at the lead's (your verdict), a goal whose final review waits for your
 // verdict and one finished, a ruling and a thread, a role the lead asks
@@ -48,6 +50,7 @@ import {
   TASK_STATUSES,
   TEAM_INTEGRATION,
   TEAM_SETTINGS,
+  DeliverableView,
   DiffFile,
   ReviewState,
   RoleRequest,
@@ -57,15 +60,18 @@ import {
   WorkDiff,
   gatePending,
   goalEnded,
+  goalWaits,
   goalWorkUnderWay,
   goalsInOrder,
   isReview,
   needsInOrder,
   needsOfTeam,
+  openQuestions,
   runsGateUnasked,
   taskEnded,
   templateJson,
   verdictProblem,
+  waitsForBoard,
 } from '../teams';
 import BUILTIN_TEMPLATES from './builtin-templates.json';
 
@@ -76,6 +82,23 @@ const M = 60_000;
 const BASE = '9fceb02d0ae598e95dc970b74767f19372d61af8';
 const ROUND_1 = '5d41402abc4b2a76b9719d911017c592ae7d1f3a';
 const HEAD = 'c3a1e5f04b2d6e8f9a0b1c2d3e4f5a6b7c8d9e0f';
+
+/** What the demo's finished tasks delivered, as `GET …/deliverables/{n}`
+ * shows each (the rest of its answer is the board's). */
+const DELIVERED_FILES: Readonly<Record<string, Partial<DeliverableView>>> = {
+  'docs/notes/auth-map.md': {
+    kind: 'text',
+    format: 'markdown',
+    mime: 'text/markdown',
+    text: "# Where auth lives\n\nThe scout's map of the sign-in code, for the login tasks.\n\n| Part | Where |\n| --- | --- |\n| Sessions | `src/server/auth/session.ts` (`MAX_AGE`: 30 days) |\n| Sign-out | `src/server/auth/logout.ts` |\n| Password hashes | none yet: the users table has no password column |\n\n## What the login tasks need\n\n- A `password_hash` column (a migration).\n- `bcrypt`, which the newsletter service uses already.\n- The cookie is `sid`, `HttpOnly`, `SameSite=Lax`.\n",
+  },
+  // Four bands: the browser, the server, the session store, the cookie.
+  'docs/notes/auth-flow.png': {
+    kind: 'image',
+    mime: 'image/png',
+    data: 'iVBORw0KGgoAAAANSUhEUgAAABgAAAAQCAIAAACDRijCAAAAKklEQVR42mOwbvpGFcQwjA1SOhqHFX2dx40VvXdxwYpGDRo1aNQgvAYBAMX8RP9ICDu+AAAAAElFTkSuQmCC',
+  },
+};
 
 /** Goal 3's whole change: where its plan was approved, and the tip of the
  * team's branch when its final review opened. */
@@ -709,6 +732,8 @@ export class MockTeams {
       return this.routine(team, rest.slice('routines'.length + 1), method, b);
     }
     if (rest === 'tasks' && method === 'POST') return this.createTask(team, b);
+    const dm = /^tasks\/(\d+)\/deliverables\/(\d+)$/.exec(rest);
+    if (dm && method === 'GET') return this.deliverable(team, Number(dm[1]), Number(dm[2]));
     const wm = /^tasks\/(\d+)\/(diff|gate|review)$/.exec(rest);
     if (wm) {
       const task = (this.tasks.get(team.id) ?? []).find((t) => t.id === Number(wm[1]));
@@ -732,6 +757,12 @@ export class MockTeams {
       });
     }
     if (rest === 'goals' && method === 'POST') return this.createGoal(team, b);
+    const am = /^goals\/(\d+)\/questions\/(\d+)$/.exec(rest);
+    if (am && method === 'POST') {
+      const goal = (this.goals.get(team.id) ?? []).find((g) => g.id === Number(am[1]));
+      if (!goal) return fail(404, 'goal_not_found', `No goal ${am[1]} on this board.`);
+      return this.answerQuestion(team, goal, Number(am[2]), b);
+    }
     const gm = /^goals\/(\d+)(?:\/(send-back|diff|review))?$/.exec(rest);
     if (gm) {
       const goal = (this.goals.get(team.id) ?? []).find((g) => g.id === Number(gm[1]));
@@ -1534,6 +1565,17 @@ export class MockTeams {
           goal: g.id,
         });
       }
+      const asks = openQuestions(g);
+      if (asks.length) {
+        const more = asks.length > 1 ? ` (and ${asks.length - 1} more)` : '';
+        out.push({
+          kind: 'question',
+          since: Math.min(...asks.map((q) => q.askedAt)),
+          title: g.title,
+          detail: `The lead asks you about goal ${g.id}: «${asks[0].text.split(/\s+/).join(' ')}»${more}.`,
+          goal: g.id,
+        });
+      }
       if (g.review?.state === 'open' && g.review.at.reviewer === 'user') {
         out.push({
           kind: 'finalReview',
@@ -1923,6 +1965,10 @@ export class MockTeams {
     const deps = Array.isArray(b['dependsOn']) ? (b['dependsOn'] as number[]) : [];
     const problem = this.goalProblem(team, goalId) ?? this.depsProblem(team, deps);
     if (problem) return fail(422, 'invalid_task', problem);
+    const deliverables = deliverablesProblem(
+      Array.isArray(b['deliverables']) ? (b['deliverables'] as string[]) : [],
+    );
+    if (typeof deliverables === 'string') return fail(422, 'invalid_task', deliverables);
     const now = Date.now();
     const id = this.nextTask.get(team.id) ?? 1;
     this.nextTask.set(team.id, id + 1);
@@ -1939,6 +1985,7 @@ export class MockTeams {
       priority: typeof b['priority'] === 'number' ? b['priority'] : 2,
       status: 'todo',
       files: (b['files'] as string[] | undefined) ?? [],
+      ...(deliverables.length ? { deliverables } : {}),
       constraints: (b['constraints'] as string[] | undefined) ?? [],
       escalations: 0,
       createdAt: now,
@@ -1985,9 +2032,11 @@ export class MockTeams {
         ? 'A ruling says what was decided (decided), why (why) and what it costs if it is wrong (costIfWrong).'
         : undefined);
     if (problem) return fail(422, 'invalid_task', problem);
-    if (p.blocked === '' && (next.wait?.kind === 'goal' || next.wait?.kind === 'deps')) {
-      return fail(409, 'task_conflict', stillWaits(next.id, next.wait));
+    if (p.blocked === '' && waitsForBoard(next)) {
+      return fail(409, 'task_conflict', stillWaits(next.id, next.wait as TaskWait));
     }
+    const deliverables = p.deliverables ? deliverablesProblem(p.deliverables) : undefined;
+    if (typeof deliverables === 'string') return fail(422, 'invalid_task', deliverables);
     // The status it has already is no change (the server's `filter`).
     if (
       p.status === 'cancelled' &&
@@ -2029,6 +2078,10 @@ export class MockTeams {
     if (p.goalId !== undefined && goalId !== next.goalId) {
       next.goalId = goalId;
       log('goal', goalId === undefined ? 'none' : `goal ${goalId}`);
+    }
+    if (Array.isArray(deliverables)) {
+      next.deliverables = deliverables.length ? deliverables : undefined;
+      log('edited', 'deliverables');
     }
     if (p.dependsOn) {
       next.dependsOn = p.dependsOn.length ? [...p.dependsOn] : undefined;
@@ -2886,6 +2939,11 @@ export class MockTeams {
     if (t.wait?.kind === 'proposal') return t.wait;
     const g = t.goalId !== undefined ? this.goal(team, t.goalId) : undefined;
     if (g?.status === 'planning') return { kind: 'goal', on: [g.id] };
+    if (g && !goalEnded(g)) {
+      const { on, cancelled } = goalWaits(g, this.goals.get(team.id) ?? []);
+      if (on.length)
+        return { kind: 'after', on, ...(cancelled.length ? { ended: cancelled } : {}) };
+    }
     const tasks = this.tasks.get(team.id) ?? [];
     const on: number[] = [];
     const over: number[] = [];
@@ -2972,6 +3030,8 @@ export class MockTeams {
       return fail(422, 'invalid_goal', 'A new goal is planning or active.');
     }
     const goals = this.goals.get(team.id) ?? [];
+    const after = this.checkAfter(team, undefined, b['after']);
+    if (!Array.isArray(after)) return afterRefused(after);
     const brief = typeof b['brief'] === 'string' ? b['brief'].trim() : '';
     const now = Date.now();
     const id = Math.max(0, ...goals.map((g) => g.id)) + 1;
@@ -2982,6 +3042,11 @@ export class MockTeams {
       b['status'] === 'active' ? 'active' : 'planning',
       now,
     );
+    if (after.length) {
+      goal.after = after;
+      // Its work starts once they are done: its base is read then.
+      if (goalWaits(goal, goals).on.length) goal.base = undefined;
+    }
     if (typeof b['planRef'] === 'string' && b['planRef'].trim()) goal.planRef = b['planRef'].trim();
     this.goals.set(team.id, [...goals, goal]);
     this.publish({ t: 'teams', teamId: team.id, goal: this.shownGoal(team, goal) });
@@ -3019,6 +3084,8 @@ export class MockTeams {
       );
     }
     const report = typeof b['report'] === 'string' ? b['report'].trim() : undefined;
+    const after = b['after'] !== undefined ? this.checkAfter(team, goal.id, b['after']) : undefined;
+    if (after && !Array.isArray(after)) return afterRefused(after);
     const seen = typeof b['planRev'] === 'string' ? b['planRev'].trim() : '';
     if (
       seen &&
@@ -3075,12 +3142,18 @@ export class MockTeams {
       next.report = report || undefined;
       log('report');
     }
+    if (after && after.join(',') !== (next.after ?? []).join(',')) {
+      next.after = after.length ? after : undefined;
+      log('comes after', after.length ? goalsCalled(after) : 'no other goal');
+    }
+    // Its own work may start: what it comes after is done.
+    const free = !goalWaits(next, this.goals.get(team.id) ?? []).on.length;
     if (to && to !== goal.status) {
       log('status', `${goal.status} → ${to}`);
       next.status = to;
       next.endedAt = to === 'done' || to === 'cancelled' ? now : undefined;
       if (to !== 'planning') next.askedAt = undefined;
-      if (to === 'active' && !next.base) next.base = '9fceb02d0ae598e95dc970b74767f19372d61af8';
+      if (to === 'active' && !next.base && free) next.base = BASE;
       if (to === 'cancelled') {
         const cancelled = tasks.map((t) => {
           if (!open.includes(t)) return t;
@@ -3103,10 +3176,190 @@ export class MockTeams {
     }
     if (ruling) this.rule(team, ruling, now, (line) => log('ruling', line), undefined, goal.id);
     this.saveGoal(team, next);
-    // Its plan approved: the tasks that waited for it may start.
+    if (to === 'done' && goal.status !== 'done') this.startAfter(team, next.id, now);
+    // Its plan approved (or the goals it comes after done): the tasks that
+    // waited for it may start.
     this.settle(team, now);
     this.update(team, () => undefined);
     return json(this.shownGoal(team, next));
+  }
+
+  /** What goal `id` (none: a new one) may come after, from what was asked,
+   * or why not (`Board::check_after`). */
+  private checkAfter(
+    team: TeamView,
+    id: number | undefined,
+    asked: unknown,
+  ): number[] | AfterRefusal {
+    const invalid = (message: string): AfterRefusal => ({ message, conflict: false });
+    if (asked === undefined || asked === null) return [];
+    if (!Array.isArray(asked) || asked.some((a) => typeof a !== 'number')) {
+      return invalid('after: the numbers of the goals it comes after.');
+    }
+    const after = [...new Set(asked as number[])];
+    if (after.length > 8) return invalid('A goal comes after at most 8 others.');
+    const goals = this.goals.get(team.id) ?? [];
+    for (const a of after) {
+      if (a === id) return invalid(`Goal ${a} cannot come after itself.`);
+      const g = goals.find((x) => x.id === a);
+      if (!g) return invalid(`No goal ${a} on this board: a goal comes after goals already set.`);
+      if (g.status === 'cancelled') {
+        return {
+          message: `Goal ${a} was cancelled: a goal does not come after a cancelled one. Open it again first, or leave it out.`,
+          conflict: true,
+        };
+      }
+    }
+    if (id !== undefined) {
+      // None of them may come after it, however far down.
+      const seen = new Set<number>();
+      const reaches = (g: number): boolean => {
+        if (g === id) return true;
+        if (seen.has(g)) return false;
+        seen.add(g);
+        return (goals.find((x) => x.id === g)?.after ?? []).some(reaches);
+      };
+      if (after.some(reaches)) {
+        return invalid(
+          `That would be a cycle, which never starts: goal ${id} would end up coming after itself.`,
+        );
+      }
+    }
+    return after;
+  }
+
+  /** Goal `id` is done: the active goals that came after it alone get the
+   * base their work starts from. */
+  private startAfter(team: TeamView, id: number, now: number): void {
+    const goals = this.goals.get(team.id) ?? [];
+    for (const g of goals) {
+      if (g.status !== 'active' || g.base || !(g.after ?? []).includes(id)) continue;
+      if (goalWaits(g, goals).on.length) continue;
+      const next: TeamGoal = structuredClone(g);
+      next.base = HEAD;
+      next.updatedAt = now;
+      this.saveGoal(team, next);
+    }
+  }
+
+  /** `POST /teams/{id}/goals/{goal}/questions/{q}`: your answer to a
+   * question the lead asked on a goal; the lead hears it. */
+  private answerQuestion(team: TeamView, goal: TeamGoal, id: number, b: Body): Response {
+    if (goalEnded(goal)) {
+      return fail(
+        409,
+        'goal_conflict',
+        `Goal ${goal.id} is ${goal.status}: its questions need no answer now.`,
+      );
+    }
+    const q = (goal.questions ?? []).find((x) => x.id === id);
+    if (!q) return fail(404, 'question_not_found', `Goal ${goal.id} has no question ${id}.`);
+    if (q.answer) {
+      return fail(409, 'goal_conflict', `Question ${id} on goal ${goal.id} is answered already.`);
+    }
+    if (q.withdrawnAt !== undefined) {
+      return fail(
+        409,
+        'goal_conflict',
+        `The lead withdrew question ${id} on goal ${goal.id}: it needs no answer now.`,
+      );
+    }
+    const options = q.options ?? [];
+    const picked: number[] = [];
+    for (const n of Array.isArray(b['picked']) ? (b['picked'] as unknown[]) : []) {
+      if (!options.length) {
+        return fail(
+          422,
+          'invalid_goal',
+          `Question ${id} offers no options: answer it in words (text).`,
+        );
+      }
+      if (typeof n !== 'number' || n < 1 || n > options.length) {
+        return fail(
+          422,
+          'invalid_goal',
+          `Question ${id}'s options are 1 to ${options.length}: there is no option ${String(n)}.`,
+        );
+      }
+      if (!picked.includes(n)) picked.push(n);
+    }
+    if (picked.length > 1 && !q.multi) {
+      return fail(422, 'invalid_goal', `Question ${id} takes one option.`);
+    }
+    const text = typeof b['text'] === 'string' ? b['text'].trim().slice(0, 4000) : '';
+    if (!picked.length && !text) {
+      return fail(
+        422,
+        'invalid_goal',
+        options.length
+          ? 'Pick an option (picked: its number), or answer in words (text).'
+          : 'Answer it in words (text).',
+      );
+    }
+    const now = Date.now();
+    const by = this.host.desktop ? 'desktop' : 'phone';
+    const next: TeamGoal = structuredClone(goal);
+    next.questions = (next.questions ?? []).map((x) =>
+      x.id === id
+        ? {
+            ...x,
+            answer: {
+              at: now,
+              by,
+              ...(picked.length ? { picked } : {}),
+              ...(text ? { text } : {}),
+            },
+          }
+        : x,
+    );
+    next.history = [
+      ...(next.history ?? []),
+      { at: now, by: this.by(), action: 'answered', detail: `question ${id}` },
+    ];
+    next.updatedAt = now;
+    this.saveGoal(team, next);
+    this.update(team, () => undefined);
+    return json(this.shownGoal(team, next));
+  }
+
+  /** `GET /teams/{id}/tasks/{task}/deliverables/{n}`: a file a finished
+   * task delivered, as the server shows it — only one its check found. */
+  private deliverable(team: TeamView, id: number, n: number): Response {
+    const task = (this.tasks.get(team.id) ?? []).find((t) => t.id === id);
+    if (!task) return fail(404, 'task_not_found', `No task ${id} on this board.`);
+    const path = (task.deliverables ?? [])[n - 1];
+    if (!path) {
+      return fail(404, 'deliverable_not_found', `Task ${id} names no file ${n} to deliver.`);
+    }
+    if (!task.result) {
+      return fail(
+        409,
+        'not_delivered',
+        `Task ${id} is not finished: Mother Claude reads what it delivered once it is.`,
+      );
+    }
+    const found = (task.result.delivered ?? []).find((d) => d.path === path);
+    if (found?.state !== 'ok') {
+      return fail(
+        409,
+        'not_delivered',
+        `${path} was not delivered: Mother Claude found it ${found?.state ?? 'unchecked'} when the task finished.`,
+      );
+    }
+    const file = DELIVERED_FILES[path];
+    if (!file) {
+      return fail(409, 'not_delivered', `${path} is no longer in its folder.`);
+    }
+    const from = found.blob ? 'commit' : 'folder';
+    return json({
+      task: id,
+      n,
+      path,
+      size: found.bytes ?? 0,
+      from,
+      ...file,
+      ...(from === 'commit' ? { blob: found.blob } : { sha256: found.sha256, changedSince: false }),
+    });
   }
 
   /** The plan the lead asked you to approve goes back to it with a note. */
@@ -3318,11 +3571,25 @@ export class MockTeams {
         status: 'planning',
         planRef: 'docs/plans/password-reset.md',
         askedAt: now - 5 * M,
+        questions: [
+          {
+            id: 1,
+            text: 'Which service sends the reset email?',
+            options: ['Postmark, as the newsletter does', 'Amazon SES', "The host's SMTP server"],
+            recommended: 1,
+            why: 'Postmark is set up already; another service needs its own keys and a sender check first.',
+            askedAt: now - 13 * M,
+            askedBy: lead,
+            answer: { at: now - 11 * M, by: 'desktop', picked: [1] },
+          },
+        ],
         createdBy: lead,
         createdAt: now - 14 * M,
         updatedAt: now - 5 * M,
         history: [
           { at: now - 14 * M, by: lead, action: 'created' },
+          { at: now - 13 * M, by: lead, action: 'asked', detail: 'question 1' },
+          { at: now - 11 * M, by: 'user (desktop)', action: 'answered', detail: 'question 1' },
           { at: now - 5 * M, by: lead, action: 'asked' },
         ],
       },
@@ -3449,6 +3716,44 @@ export class MockTeams {
           { at: now - 19 * M, by: lead, action: 'status', detail: 'active → done' },
         ],
       },
+      // It comes after goal 1; the lead asks before it plans.
+      {
+        id: 5,
+        title: 'Two-step sign-in',
+        brief: 'A second step after the password, for the accounts that want one.',
+        status: 'planning',
+        after: [1],
+        questions: [
+          {
+            id: 1,
+            text: 'Who must use the second step?',
+            options: ['Every account', 'Only the accounts that turn it on', 'Only admins'],
+            recommended: 2,
+            why: 'For every account, each one sets it up at its next sign-in; turned on by choice, it is one switch on the account page.',
+            askedAt: now - 3 * M,
+            askedBy: lead,
+          },
+          {
+            id: 2,
+            text: 'Which kinds of second step should it offer?',
+            options: ['A code from an authenticator app', 'A code by email', 'A passkey'],
+            multi: true,
+            freeText: true,
+            recommended: 1,
+            why: 'Each kind is tasks of its own; a code by email needs the reset email’s sender first.',
+            askedAt: now - 3 * M,
+            askedBy: lead,
+          },
+        ],
+        createdBy: 'user (desktop)',
+        createdAt: now - 6 * M,
+        updatedAt: now - 3 * M,
+        history: [
+          { at: now - 6 * M, by: 'user (desktop)', action: 'created' },
+          { at: now - 6 * M, by: 'user (desktop)', action: 'comes after', detail: 'goal 1' },
+          { at: now - 3 * M, by: lead, action: 'asked', detail: 'questions 1, 2' },
+        ],
+      },
     ]);
     this.decisions.set(team.id, [
       {
@@ -3487,7 +3792,24 @@ export class MockTeams {
       task(1, 'Map the auth code', 'scout', 'done', {
         class: 'search',
         goalId: 1,
-        result: { summary: 'Auth lives in src/server/auth; sessions in a cookie.' },
+        deliverables: ['docs/notes/auth-map.md', 'docs/notes/auth-flow.png'],
+        result: {
+          summary: 'Auth lives in src/server/auth; sessions in a cookie.',
+          delivered: [
+            {
+              path: 'docs/notes/auth-map.md',
+              state: 'ok',
+              bytes: 468,
+              blob: '3b18e512dba79e4c8300dd08aeb37f8e728b8dad',
+            },
+            {
+              path: 'docs/notes/auth-flow.png',
+              state: 'ok',
+              bytes: 99,
+              blob: '9a71f81a4b4754b686fd37cbb3c72e068ef1fb6e',
+            },
+          ],
+        },
         model: { model: 'haiku', effort: 'low' },
         modelReason: "the role's default",
       }),
@@ -3844,6 +4166,16 @@ function waitText(w: TaskWait): string {
   switch (w.kind) {
     case 'goal':
       return `Waits for the plan of goal ${w.on?.[0] ?? ''} to be approved.`;
+    case 'after': {
+      const ended = w.ended ?? [];
+      const on = w.on ?? [];
+      if (ended.length) {
+        const open = on.filter((g) => !ended.includes(g));
+        const also = open.length ? ` It waits for ${goalsCalled(open)} too.` : '';
+        return `Cannot start: its goal comes after ${goalsCalled(ended)}, which ${ended.length === 1 ? 'was' : 'were'} cancelled (open ${ended.length === 1 ? 'it' : 'them'} again, or change what its goal comes after).${also}`;
+      }
+      return `Waits for ${goalsCalled(on)} to be done: its goal comes after ${on.length === 1 ? 'it' : 'them'}.`;
+    }
     case 'deps':
       return w.ended?.length
         ? `Cannot start: ${named(w.ended)} ended without being done (reopen ${w.ended.length === 1 ? 'it' : 'them'}, or change dependsOn).`
@@ -3862,11 +4194,60 @@ function stillWaits(id: number, w: TaskWait): string {
   if (w.kind === 'goal') {
     return `Task ${id} waits for the plan of goal ${w.on?.[0] ?? ''} to be approved, and starts once it is; or give it another goal (goalId).`;
   }
+  if (w.kind === 'after') {
+    const on = w.on ?? [];
+    const ended = w.ended ?? [];
+    if (ended.length) {
+      return `Task ${id} cannot start: its goal comes after ${goalsCalled(ended)}, which ${ended.length === 1 ? 'was' : 'were'} cancelled. Open ${ended.length === 1 ? 'it' : 'them'} again, or change what its goal comes after (team_goal after).`;
+    }
+    return `Task ${id} waits for ${goalsCalled(on)} to be done, as its goal comes after ${on.length === 1 ? 'it' : 'them'}, and starts once ${on.length === 1 ? 'it is' : 'they are'}; or change what its goal comes after (team_goal after).`;
+  }
   if (w.ended?.length) {
     return `Task ${id} cannot start: ${named(w.ended)} ended without being done. Reopen ${w.ended.length === 1 ? 'it' : 'them'}, or change what it depends on (dependsOn).`;
   }
   const on = w.on ?? [];
   return `Task ${id} waits for ${named(on)} to be done, and starts once ${on.length === 1 ? 'it is' : 'they are'}; or change what it depends on (dependsOn).`;
+}
+
+/** Why a goal may not come after what was asked: a conflict (a cancelled
+ * goal) or a bad request. */
+interface AfterRefusal {
+  message: string;
+  conflict: boolean;
+}
+
+function afterRefused(r: AfterRefusal): Response {
+  return r.conflict ? fail(409, 'goal_conflict', r.message) : fail(422, 'invalid_goal', r.message);
+}
+
+/** Goals as the board's texts name them: "goal 3", "goals 3, 4". */
+function goalsCalled(ids: readonly number[]): string {
+  return ids.length === 1 ? `goal ${ids[0]}` : `goals ${ids.join(', ')}`;
+}
+
+/** The deliverables a task names, as the board keeps them, or why not
+ * (`board::deliverables_of`). */
+function deliverablesProblem(given: readonly string[]): string[] | string {
+  const out: string[] = [];
+  for (const raw of given) {
+    let p = String(raw).trim();
+    if (!p) continue;
+    if (p.startsWith('./')) p = p.slice(2);
+    if (p.includes('\\')) return `Deliverable "${p}": write it with / between folders.`;
+    const parts = p.split('/');
+    if (
+      p.length > 300 ||
+      p.startsWith('/') ||
+      parts.some((x) => x === '' || x === '.' || x === '..' || x.toLowerCase() === '.git')
+    ) {
+      return `Deliverable "${p}" is no path in its role's folder: name a file relative to that folder, with / between folders (no .., no leading /, nothing in .git), at most 300 characters.`;
+    }
+    if (!out.includes(p)) out.push(p);
+  }
+  if (out.length > 10) {
+    return 'A task names at most 10 files to deliver: split it, or name the ones its review needs.';
+  }
+  return out;
 }
 
 /** A ruling with each of its parts. */

@@ -29,12 +29,17 @@ import {
   finishedWords,
   goalEnded,
   goalProgress,
+  goalWaits,
   goalWorkUnderWay,
+  goalsInOrder,
+  openQuestions,
+  orderLine,
   reviewerWords,
   shortCommit,
 } from '../../core/teams';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
+import { GoalQuestionsComponent } from './goal-questions.component';
 import { VerdictFormComponent, movedOn } from './verdict-form.component';
 import { VerdictListComponent } from './verdict-list.component';
 import { WorkDiffComponent } from './work-diff.component';
@@ -73,20 +78,23 @@ export function goalStatusLabel(g: TeamGoal): string {
 }
 
 /**
- * One goal of the board: its brief, where its plan is written, its tasks,
- * its final review on the whole change (its stage, its verdicts, what the
- * change is) and how it was finished, the report of what came of it and
- * the rulings given on it; and what the user can do with it — approve the
- * plan the lead asked about, send it back with what to change, give a
- * verdict in its final review, record a ruling, cancel it. A phone can do
- * each. An approval names the plan's revision as it was shown here, and a
- * verdict the commit the change read ended at: once either moved on while
- * you were looking, it waits until you say you read it again.
+ * One goal of the board: its brief, where its plan is written, the lead's
+ * questions on it (answered here) and what was agreed, the goals it comes
+ * after, its tasks, its final review on the whole change (its stage, its
+ * verdicts, what the change is) and how it was finished, the report of
+ * what came of it and the rulings given on it; and what the user can do
+ * with it — answer the lead's questions, change what it comes after,
+ * approve the plan the lead asked about, send it back with what to change,
+ * give a verdict in its final review, record a ruling, cancel it. A phone
+ * can do each. An approval names the plan's revision as it was shown here,
+ * and a verdict the commit the change read ended at: once either moved on
+ * while you were looking, it waits until you say you read it again.
  */
 @Component({
   selector: 'mc-goal-sheet',
   imports: [
     FormsModule,
+    GoalQuestionsComponent,
     SheetComponent,
     TimeAgoComponent,
     TPipe,
@@ -104,6 +112,16 @@ export function goalStatusLabel(g: TeamGoal): string {
               >{{ 'by {who}' | t: { who: g.createdBy } }} · <mc-time [ms]="g.createdAt"
             /></span>
           </div>
+          @if (questionsWaiting()) {
+            <p class="notice warn ask">
+              {{
+                questionsWaiting() === 1
+                  ? ('The lead asks you a question about this goal: answer it below.' | t)
+                  : ('The lead asks you {n} questions about this goal: answer them below.'
+                    | t: { n: questionsWaiting() })
+              }}
+            </p>
+          }
           @if (asked()) {
             <p class="notice warn ask">
               {{
@@ -128,6 +146,35 @@ export function goalStatusLabel(g: TeamGoal): string {
             <div>
               <div class="field-label">{{ 'Plan file' | t }}</div>
               <div class="mono small wrap plan">{{ g.planRef }}</div>
+            </div>
+          }
+          @if (g.questions?.length) {
+            <mc-goal-questions [team]="team().id" [goal]="g" (changed)="changed.emit($event)" />
+          }
+          @if (g.after?.length) {
+            <div class="order">
+              <div class="field-label">{{ 'Comes after' | t }}</div>
+              <ul class="tasks">
+                @for (a of afterGoals(); track a.id) {
+                  <li class="small" [attr.data-after]="a.id">
+                    @if (a.goal; as x) {
+                      <button class="link" type="button" (click)="openGoal.emit(x.id)">
+                        <span class="faint">#{{ x.id }}</span> {{ x.title }}</button
+                      >{{ ' '
+                      }}<span
+                        [class.muted]="x.status === 'done'"
+                        [class.warn-line]="x.status !== 'done'"
+                        >· {{ statusLabel(x) }}</span
+                      >
+                    } @else {
+                      <span class="faint">#{{ a.id }}</span>
+                    }
+                  </li>
+                }
+              </ul>
+              @if (order(); as line) {
+                <p class="small order-line" [class.warn-line]="orderStuck()">{{ line }}</p>
+              }
             </div>
           }
           <div>
@@ -313,6 +360,43 @@ export function goalStatusLabel(g: TeamGoal): string {
                 ></textarea>
               </label>
             }
+            @if (afterChoices().length) {
+              <details class="rule order-edit">
+                <summary class="muted small">{{ 'Change what it comes after' | t }}</summary>
+                <div class="stack">
+                  <p class="small muted">
+                    {{
+                      'Its tasks start once each goal it comes after is done; its plan can be approved before.'
+                        | t
+                    }}
+                  </p>
+                  @for (c of afterChoices(); track c.id) {
+                    <label class="check small">
+                      <input
+                        type="checkbox"
+                        [attr.name]="'after-' + c.id"
+                        [checked]="afterPick().includes(c.id)"
+                        (change)="toggleAfter(c.id)"
+                      />
+                      <span
+                        ><span class="faint">#{{ c.id }}</span> {{ c.title }}</span
+                      >
+                    </label>
+                  }
+                  <div class="row">
+                    <span class="spacer"></span>
+                    <button
+                      class="btn small"
+                      type="button"
+                      [disabled]="busy() || !afterChanged()"
+                      (click)="saveAfter()"
+                    >
+                      {{ 'Save the order' | t }}
+                    </button>
+                  </div>
+                </div>
+              </details>
+            }
             <details class="rule">
               <summary class="muted small">{{ 'Record a ruling' | t }}</summary>
               <div class="stack">
@@ -484,6 +568,14 @@ export function goalStatusLabel(g: TeamGoal): string {
       .warn-line {
         color: var(--amber);
       }
+      .order-line {
+        margin: 0.2rem 0 0;
+      }
+      .check {
+        display: flex;
+        gap: 0.4rem;
+        align-items: center;
+      }
     `,
   ],
 })
@@ -495,10 +587,14 @@ export class GoalSheetComponent {
   readonly goal = input<TeamGoal | null>(null);
   /** The board's tasks: the goal's show here. */
   readonly allTasks = input<TeamTask[]>([]);
+  /** The board's goals: what it comes after, and what it may. */
+  readonly goals = input<TeamGoal[]>([]);
   readonly closed = output<void>();
   readonly changed = output<TeamGoal>();
   /** A task of the goal (or one a ruling was given on) was clicked. */
   readonly openTask = output<number>();
+  /** A goal it comes after was clicked. */
+  readonly openGoal = output<number>();
 
   protected readonly note = signal('');
   protected readonly decided = signal('');
@@ -576,6 +672,51 @@ export class GoalSheetComponent {
   });
   /** What the lead does once the final review approved the goal. */
   protected readonly finishStep = computed(() => finishWords(this.team().integration));
+  /** How many of the lead's questions wait for your answer. */
+  protected readonly questionsWaiting = computed(() => {
+    const g = this.goal();
+    return g && !goalEnded(g) ? openQuestions(g).length : 0;
+  });
+
+  /** The goals it comes after, each as the board has it (none: no longer
+   * there). */
+  protected readonly afterGoals = computed(() =>
+    (this.goal()?.after ?? []).map((id) => ({
+      id,
+      goal: this.goals().find((x) => x.id === id),
+    })),
+  );
+  /** Where it stands in the order, in your words. */
+  protected readonly order = computed(() => {
+    const g = this.goal();
+    return g ? orderLine(g, this.goals()) : '';
+  });
+  /** A goal it comes after was cancelled: its work cannot start. */
+  protected readonly orderStuck = computed(() => {
+    const g = this.goal();
+    return !!g && goalWaits(g, this.goals()).cancelled.length > 0;
+  });
+  /** What it may come after: the board's other goals that were not
+   * cancelled, and any it comes after already (to leave out). */
+  protected readonly afterChoices = computed(() => {
+    const g = this.goal();
+    if (!g) return [];
+    const now = g.after ?? [];
+    return goalsInOrder(this.goals()).filter(
+      (x) => x.id !== g.id && (x.status !== 'cancelled' || now.includes(x.id)),
+    );
+  });
+  /** What it comes after as you set it here: its own list until you
+   * change it (and again once the goal's list changes). */
+  protected readonly afterPick = linkedSignal<string, number[]>({
+    source: () => `${this.goal()?.id}|${(this.goal()?.after ?? []).join(',')}`,
+    computation: () => [...(this.goal()?.after ?? [])],
+  });
+  protected readonly afterChanged = computed(() => {
+    const now = [...(this.goal()?.after ?? [])].sort((a, b) => a - b);
+    const picked = [...this.afterPick()].sort((a, b) => a - b);
+    return now.join(',') !== picked.join(',');
+  });
 
   /** The plan's revision when it was shown here: approving names it.
    * Kept while the plan changes, until you say you read it again. */
@@ -685,6 +826,16 @@ export class GoalSheetComponent {
 
   protected finishedText(f: GoalFinished): string {
     return finishedWords(f);
+  }
+
+  protected toggleAfter(id: number): void {
+    this.afterPick.update((a) => (a.includes(id) ? a.filter((x) => x !== id) : [...a, id]));
+  }
+
+  /** What it comes after, as you set it: the whole list. */
+  protected async saveAfter(): Promise<void> {
+    if (!this.afterChanged()) return;
+    await this.patch({ after: [...this.afterPick()].sort((a, b) => a - b) });
   }
 
   protected taskStatus(t: TeamTask): string {

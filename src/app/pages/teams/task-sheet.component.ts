@@ -12,11 +12,15 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
 import { ApiService, describeError } from '../../core/api.service';
+import { formatBytes } from '../../core/data-jobs';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
   ACCEPTANCE_LABELS,
   AcceptanceResult,
+  DELIVERED_LABELS,
+  DeliverableItem,
+  DeliveredState,
   Evidence,
   PRIORITY_LABELS,
   STATUS_LABELS,
@@ -27,6 +31,7 @@ import {
   TeamView,
   WorkChanged,
   acceptanceOf,
+  deliverablesOf,
   isProposal,
   isReview,
   messageAuthor,
@@ -34,11 +39,13 @@ import {
   parseDepends,
   roleTitles,
   teamKinds,
+  mayReadDeliverable,
   waitLine,
   waitsForBoard,
 } from '../../core/teams';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
+import { DeliverableViewComponent } from './deliverable-view.component';
 import { TaskGateComponent } from './task-gate.component';
 import { TaskReviewComponent, verdictIsYours } from './task-review.component';
 import { WorkDiffComponent } from './work-diff.component';
@@ -47,7 +54,9 @@ import { WorkDiffComponent } from './work-diff.component';
 const KIND = 'kind:';
 
 /** One task: its goal, what it builds on and waits for, its packet (each
- * acceptance criterion with its role's answer), progress, the team's
+ * acceptance criterion with its role's answer, each file it must deliver
+ * with what Mother Claude found of it, readable here once found), progress,
+ * the team's
  * messages about it, its result (with the concerns and the evidence its
  * holder reported, apart from the gate runs Mother Claude made itself, and
  * what Mother Claude read its work to have changed: the files its task does
@@ -60,6 +69,7 @@ const KIND = 'kind:';
 @Component({
   selector: 'mc-task-sheet',
   imports: [
+    DeliverableViewComponent,
     FormsModule,
     RouterLink,
     SheetComponent,
@@ -183,6 +193,55 @@ const KIND = 'kind:';
             <div>
               <div class="field-label">{{ 'Files' | t }}</div>
               <div class="mono small wrap">{{ t.files.join(', ') }}</div>
+            </div>
+          }
+          @if (deliverables().length) {
+            <div class="deliverables">
+              <div class="field-label">{{ 'Deliverables' | t }}</div>
+              <ul class="files">
+                @for (d of deliverables(); track d.n) {
+                  <li [attr.data-deliverable]="d.n">
+                    <div class="row file">
+                      <span class="mono small wrap path">{{ d.path }}</span>
+                      @if (d.found; as f) {
+                        {{ ' '
+                        }}<span
+                          [class]="'badge ' + deliveredTone(f.state)"
+                          [attr.title]="deliveredWhy(f.state)"
+                          >{{ deliveredLabel(f.state) }}</span
+                        >
+                        @if (f.bytes) {
+                          {{ ' ' }}<span class="small faint">{{ size(f.bytes) }}</span>
+                        }
+                      }
+                      <span class="spacer"></span>
+                      @if (mayRead(t, d)) {
+                        <button
+                          class="btn small"
+                          type="button"
+                          [attr.aria-expanded]="reading() === d.n"
+                          (click)="read(d.n)"
+                        >
+                          {{ reading() === d.n ? ('Hide' | t) : ('Read' | t) }}
+                        </button>
+                      }
+                    </div>
+                    @if (reading() === d.n) {
+                      <mc-deliverable-view
+                        [team]="team().id"
+                        [task]="t.id"
+                        [n]="d.n"
+                        [version]="t.updatedAt"
+                      />
+                    }
+                  </li>
+                }
+              </ul>
+              @if (!t.result) {
+                <div class="small faint">
+                  {{ 'Mother Claude checks each one when the task is finished.' | t }}
+                </div>
+              }
             </div>
           }
           @if (t.constraints?.length) {
@@ -537,6 +596,21 @@ const KIND = 'kind:';
       .result {
         margin: 0;
       }
+      .files {
+        list-style: none;
+        padding: 0;
+      }
+      .files li + li {
+        margin-top: 0.3rem;
+      }
+      .file {
+        gap: 0.35rem;
+        flex-wrap: wrap;
+        min-width: 0;
+      }
+      .path {
+        min-width: 0;
+      }
       .warn-line {
         color: var(--amber);
       }
@@ -706,6 +780,18 @@ export class TaskSheetComponent {
   });
   /** It has a verdict that recorded where its work was. */
   protected readonly reviewed = computed(() => !!this.task()?.verdicts?.some((v) => !!v.head));
+  /** The files it must deliver, each with what Mother Claude found. */
+  protected readonly deliverables = computed(() => {
+    const t = this.task();
+    return t ? deliverablesOf(t) : [];
+  });
+  /** The deliverable open for reading, by its number; another task's
+   * sheet starts with none. */
+  protected readonly reading = linkedSignal<number | undefined, number | null>({
+    source: () => this.task()?.id,
+    computation: () => null,
+  });
+
   /** Its acceptance criteria, each with its role's answer. */
   protected readonly acceptance = computed(() => {
     const t = this.task();
@@ -749,6 +835,52 @@ export class TaskSheetComponent {
 
   protected statusLabel(t: TeamTask): string {
     return tr(STATUS_LABELS[t.status] ?? t.status);
+  }
+
+  protected mayRead(t: TeamTask, d: DeliverableItem): boolean {
+    return mayReadDeliverable(t, d);
+  }
+
+  protected read(n: number): void {
+    this.reading.update((now) => (now === n ? null : n));
+  }
+
+  protected deliveredLabel(s: DeliveredState): string {
+    const known = DELIVERED_LABELS[s];
+    return known ? tr(known) : s;
+  }
+
+  protected deliveredTone(s: DeliveredState): string {
+    switch (s) {
+      case 'ok':
+        return 'ok';
+      case 'notChecked':
+        return '';
+      default:
+        return 'danger';
+    }
+  }
+
+  /** What each state means, said on hover. */
+  protected deliveredWhy(s: DeliveredState): string {
+    switch (s) {
+      case 'ok':
+        return tr('There, not empty, and changed by its work.');
+      case 'missing':
+        return tr('Not there when its task finished.');
+      case 'empty':
+        return tr('There, with nothing in it.');
+      case 'unchanged':
+        return tr('The same as where its work started.');
+      case 'notAFile':
+        return tr('A link, a folder or a submodule, not a file.');
+      default:
+        return tr('Mother Claude could not check it: it kept nothing from being done.');
+    }
+  }
+
+  protected size(n: number): string {
+    return formatBytes(n);
   }
 
   protected acceptanceLabel(r: AcceptanceResult): string {

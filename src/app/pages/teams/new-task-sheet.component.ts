@@ -12,6 +12,7 @@ import {
   goalEnded,
   goalsInOrder,
   lines,
+  parseDeliverables,
   parseDepends,
   teamKinds,
 } from '../../core/teams';
@@ -21,7 +22,8 @@ import { SheetComponent } from '../../shared/sheet.component';
 const KIND = 'kind:';
 
 /** Write a task packet from the dashboard (the lead hears about it): for a
- * role or any role of a kind, for a goal, building on other tasks. */
+ * role or any role of a kind, for a goal, building on other tasks, with
+ * the files it must deliver. */
 @Component({
   selector: 'mc-new-task-sheet',
   imports: [FormsModule, SheetComponent, TPipe],
@@ -127,6 +129,26 @@ const KIND = 'kind:';
           ></textarea>
         </label>
         <label class="field">
+          <span class="field-label">{{ 'Deliverables (one per line)' | t }}</span>
+          <textarea
+            name="deliverables"
+            rows="2"
+            class="mono"
+            [attr.aria-invalid]="!!delivers().problem"
+            placeholder="docs/report.md"
+            [ngModel]="deliverables()"
+            (ngModelChange)="deliverables.set($event)"
+          ></textarea>
+          @if (delivers().problem) {
+            <span class="problem" role="alert">{{ delivers().problem }}</span>
+          } @else {
+            <span class="field-hint">{{
+              'Files its role must leave in its folder: Mother Claude checks each one when the task is finished, and you read them from the task.'
+                | t
+            }}</span>
+          }
+        </label>
+        <label class="field">
           <span class="field-label">{{ 'Constraints (one per line)' | t }}</span>
           <textarea
             name="constraints"
@@ -144,7 +166,7 @@ const KIND = 'kind:';
           <button
             class="btn primary"
             type="submit"
-            [disabled]="busy() || !title().trim() || !!depends().problem"
+            [disabled]="busy() || !title().trim() || !!depends().problem || !!delivers().problem"
           >
             {{ busy() ? ('Adding…' | t) : ('Add the task' | t) }}
           </button>
@@ -187,6 +209,8 @@ export class NewTaskSheetComponent {
   protected readonly priority = signal(2);
   protected readonly klass = signal('');
   protected readonly files = signal('');
+  protected readonly deliverables = signal('');
+  protected readonly delivers = computed(() => parseDeliverables(this.deliverables()));
   protected readonly constraints = signal('');
   /** The goal it is for, as the select has it ('' for none). */
   protected readonly goalId = signal('');
@@ -222,6 +246,7 @@ export class NewTaskSheetComponent {
 
   protected async create(): Promise<void> {
     if (!this.title().trim() || this.busy() || this.depends().problem) return;
+    if (this.delivers().problem) return;
     this.busy.set(true);
     this.error.set('');
     try {
@@ -237,6 +262,7 @@ export class NewTaskSheetComponent {
         class: this.klass() || undefined,
         priority: this.priority(),
         files: lines(this.files()),
+        ...(this.delivers().paths.length ? { deliverables: this.delivers().paths } : {}),
         constraints: lines(this.constraints()),
         ...(this.goalId() ? { goalId: Number(this.goalId()) } : {}),
         ...(deps.length ? { dependsOn: deps } : {}),
@@ -246,6 +272,7 @@ export class NewTaskSheetComponent {
         this.goal,
         this.acceptance,
         this.files,
+        this.deliverables,
         this.constraints,
         this.dependsText,
       ]) {

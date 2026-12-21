@@ -244,6 +244,7 @@ describe('MockTeams', () => {
       [1, 'active', false],
       [2, 'planning', true],
       [3, 'active', false],
+      [5, 'planning', false],
       [4, 'done', false],
     ]);
     const task = async (id: number) =>
@@ -633,19 +634,134 @@ describe('MockTeams', () => {
     );
   });
 
+  it('takes your answers, keeps goals in order and shows what a task delivered, as the server does', async () => {
+    const team = (await call('/teams')).body.teams[0] as TeamView;
+    const goal = (n: number) => `/teams/${team.id}/goals/${n}`;
+    const tasks = async () => (await call(`/teams/${team.id}/tasks`)).body.tasks as TeamTask[];
+
+    // The lead's questions: refusals first, each with the server's words.
+    const ask = (q: number, body: unknown, g = 5) =>
+      call(`${goal(g)}/questions/${q}`, 'POST', body);
+    expect((await ask(9, { picked: [1] })).body.error.code).toBe('question_not_found');
+    expect((await ask(1, { picked: [1] }, 2)).body.error.message).toBe(
+      'Question 1 on goal 2 is answered already.',
+    );
+    const none = await ask(1, {});
+    expect([none.status, none.body.error.message]).toEqual([
+      422,
+      'Pick an option (picked: its number), or answer in words (text).',
+    ]);
+    expect((await ask(1, { picked: [4] })).body.error.message).toBe(
+      "Question 1's options are 1 to 3: there is no option 4.",
+    );
+    expect((await ask(1, { picked: [1, 2] })).body.error.message).toBe(
+      'Question 1 takes one option.',
+    );
+    frames.length = 0;
+    const one = (await ask(1, { picked: [2] })).body as TeamGoal;
+    expect(one.questions?.[0].answer).toMatchObject({ by: 'desktop', picked: [2] });
+    expect(one.history?.at(-1)).toMatchObject({ action: 'answered', detail: 'question 1' });
+    expect(frames.some((f) => f.goal?.id === 5)).toBe(true);
+    // Several options and words: the last question answered, nothing waits.
+    const two = (await ask(2, { picked: [1, 3], text: ' Passkeys later. ' })).body as TeamGoal;
+    expect(two.questions?.[1].answer).toMatchObject({ picked: [1, 3], text: 'Passkeys later.' });
+    const team2 = (await call(`/teams/${team.id}`)).body as TeamView;
+    expect(team2.needs?.some((n) => n.kind === 'question' && n.goal === 5)).toBe(false);
+
+    // Goals in order: goal 5 comes after goal 1, which is not done; a
+    // cycle and a cancelled goal are refused.
+    const cycle = await call(goal(1), 'PATCH', { after: [5] });
+    expect([cycle.status, cycle.body.error.code]).toEqual([422, 'invalid_goal']);
+    expect(cycle.body.error.message).toBe(
+      'That would be a cycle, which never starts: goal 1 would end up coming after itself.',
+    );
+    expect((await call(goal(5), 'PATCH', { after: [5] })).body.error.message).toBe(
+      'Goal 5 cannot come after itself.',
+    );
+    const task = (
+      await call(`/teams/${team.id}/tasks`, 'POST', {
+        title: 'TOTP codes',
+        goal: 'Codes from an authenticator app.',
+        role: 'backend',
+        goalId: 5,
+      })
+    ).body as TeamTask;
+    expect(task.wait).toEqual({ kind: 'goal', on: [5] });
+    // Its plan approved: its work waits for goal 1, and starts from where
+    // goal 1's left the branch, once it is done.
+    const approved = (await call(goal(5), 'PATCH', { status: 'active' })).body as TeamGoal;
+    expect(approved.base).toBeUndefined();
+    let waits = (await tasks()).find((t) => t.id === task.id) as TeamTask;
+    expect(waits.wait).toEqual({ kind: 'after', on: [1] });
+    expect(waits.blocked).toBe('Waits for goal 1 to be done: its goal comes after it.');
+    const lifted = await call(`/teams/${team.id}/tasks/${task.id}`, 'PATCH', { blocked: '' });
+    expect([lifted.status, lifted.body.error.message]).toEqual([
+      409,
+      `Task ${task.id} waits for goal 1 to be done, as its goal comes after it, and starts once it is; or change what its goal comes after (team_goal after).`,
+    ]);
+    // No longer after goal 1: it may start, from where the branch is now.
+    const free = (await call(goal(5), 'PATCH', { after: [] })).body as TeamGoal;
+    expect(free.after).toBeUndefined();
+    expect(free.history?.at(-1)).toMatchObject({ action: 'comes after', detail: 'no other goal' });
+    waits = (await tasks()).find((t) => t.id === task.id) as TeamTask;
+    expect(waits.wait).toBeUndefined();
+    await call(goal(5), 'PATCH', { status: 'cancelled' });
+    const added = await call(`/teams/${team.id}/goals`, 'POST', { title: 'After', after: [5] });
+    expect([added.status, added.body.error.code]).toEqual([409, 'goal_conflict']);
+    const made = (await call(`/teams/${team.id}/goals`, 'POST', { title: 'Later', after: [1, 1] }))
+      .body as TeamGoal;
+    expect(made.after).toEqual([1]);
+
+    // What a task delivered: the Markdown note and the image task 1 left.
+    const read = (t: number, n: number) => call(`/teams/${team.id}/tasks/${t}/deliverables/${n}`);
+    const md = (await read(1, 1)).body;
+    expect(md).toMatchObject({
+      task: 1,
+      n: 1,
+      path: 'docs/notes/auth-map.md',
+      size: 468,
+      from: 'commit',
+      kind: 'text',
+      format: 'markdown',
+      blob: '3b18e512dba79e4c8300dd08aeb37f8e728b8dad',
+    });
+    expect(new TextEncoder().encode(md.text).length).toBe(468);
+    const png = (await read(1, 2)).body;
+    expect([png.kind, png.mime]).toEqual(['image', 'image/png']);
+    expect(atob(png.data).length).toBe(99);
+    expect((await read(1, 3)).body.error.code).toBe('deliverable_not_found');
+    expect((await read(99, 1)).body.error.code).toBe('task_not_found');
+    // A task that names files to deliver, checked once it is finished.
+    const bad = await call(`/teams/${team.id}/tasks`, 'POST', {
+      title: 'Notes',
+      deliverables: ['../notes.md'],
+    });
+    expect([bad.status, bad.body.error.code]).toEqual([422, 'invalid_task']);
+    const notes = (
+      await call(`/teams/${team.id}/tasks`, 'POST', {
+        title: 'Notes',
+        deliverables: ['./docs/notes.md', 'docs/notes.md', ' '],
+      })
+    ).body as TeamTask;
+    expect(notes.deliverables).toEqual(['docs/notes.md']);
+    const early = await read(notes.id, 1);
+    expect([early.status, early.body.error.code]).toEqual([409, 'not_delivered']);
+  });
+
   it('lists what needs you and answers a role the lead asks for, as the server does', async () => {
     const id = ((await call('/teams')).body.teams as TeamView[])[0].id;
     const needs = (await call('/teams/needs')).body.needs as TeamNeedOf[];
     // Oldest first: a question passed on to you, a lead that sits quiet
     // though reminded of the proposal it is to answer, a final review at
     // your stage, a role that waits for room, the plan that waits for you,
-    // a role the lead asks for.
+    // the lead's questions on a goal, a role the lead asks for.
     expect(needs.map((n) => n.kind)).toEqual([
       'question',
       'stalled',
       'finalReview',
       'roleWaits',
       'plan',
+      'question',
       'roleRequest',
     ]);
     expect(needs.every((n) => n.team === id && n.label === 'storefront')).toBe(true);
@@ -654,8 +770,13 @@ describe('MockTeams', () => {
       'The Lead role has sat idle for 24 min, though Mother Claude reminded it of what waits for it: Accept task 7 «Show how strong the password is», which the frontend role proposes, or decline it (task_update).',
     );
     expect(needs[4]).toMatchObject({ kind: 'plan', goal: 2, title: 'Password reset by email' });
+    expect(needs[5]).toMatchObject({ kind: 'question', goal: 5, title: 'Two-step sign-in' });
+    expect(needs[5].task).toBeUndefined();
+    expect(needs[5].detail).toBe(
+      'The lead asks you about goal 5: «Who must use the second step?» (and 1 more).',
+    );
     const team = (await call(`/teams/${id}`)).body as TeamView;
-    expect(team.needs?.length).toBe(6);
+    expect(team.needs?.length).toBe(7);
     expect(team.roleRequests?.map((q) => q.role.id)).toEqual(['docs']);
 
     // Answered: refusals first, then a grant.

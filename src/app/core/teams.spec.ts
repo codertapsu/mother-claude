@@ -8,18 +8,25 @@ import {
   TeamView,
   applyOverrides,
   columns,
+  deliverablesOf,
   goalLanes,
   goalProgress,
   goalsInOrder,
+  goalsNamed,
+  goalWaits,
   isProposal,
   lines,
   machineWords,
+  mayReadDeliverable,
   mergePatchOf,
   needKey,
   needLink,
   needsDangerous,
   needsInOrder,
   openCount,
+  openQuestions,
+  orderLine,
+  parseDeliverables,
   parseTemplate,
   roleComputer,
   roleFolderHere,
@@ -145,6 +152,11 @@ describe('teams helpers', () => {
       query: { request: 2 },
     });
     expect(needLink(a)).toEqual({ path: ['/teams', 'tm_a'], query: {} });
+    // The lead's question about a goal: the goal, where it is answered.
+    expect(needLink(of({ kind: 'question', goal: 3 }))).toEqual({
+      path: ['/teams', 'tm_a'],
+      query: { goal: 3 },
+    });
     // A stalled team: the role's card, whatever task or goal it names.
     expect(needLink(of({ kind: 'stalled', role: 'lead', goal: 2, task: 7 }))).toEqual({
       path: ['/teams', 'tm_a'],
@@ -413,6 +425,18 @@ describe('teams helpers', () => {
     expect(waitLine(waiting({ kind: 'deps', on: [3, 4], ended: [4] }))).toBe(
       'Cannot start: task 4 ended without being done. Reopen it, or change what it builds on.',
     );
+    expect(waitLine(waiting({ kind: 'after', on: [2] }))).toBe(
+      'Waits for goal 2 to be done: its goal comes after it.',
+    );
+    expect(waitLine(waiting({ kind: 'after', on: [2, 3] }))).toBe(
+      'Waits for goals 2 and 3 to be done: its goal comes after them.',
+    );
+    expect(waitLine(waiting({ kind: 'after', on: [2, 3], ended: [3] }))).toBe(
+      'Cannot start: its goal comes after goal 3, which was cancelled. Open it again, or change what its goal comes after.',
+    );
+    expect(waitLine(waiting({ kind: 'after', on: [2, 3], ended: [2, 3] }))).toBe(
+      'Cannot start: its goal comes after goals 2 and 3, which were cancelled. Open them again, or change what its goal comes after.',
+    );
     expect(waitLine(waiting({ kind: 'proposal' }, { proposedBy: 'frontend' }), t)).toBe(
       'Proposed by Frontend: it starts once you or the lead accept it.',
     );
@@ -432,9 +456,119 @@ describe('teams helpers', () => {
     // Only Mother Claude ends a wait for the plan or for other tasks.
     expect(waitsForBoard(waiting({ kind: 'goal' }))).toBe(true);
     expect(waitsForBoard(waiting({ kind: 'deps', on: [1] }))).toBe(true);
+    expect(waitsForBoard(waiting({ kind: 'after', on: [1] }))).toBe(true);
     expect(waitsForBoard(waiting({ kind: 'need' }))).toBe(false);
     expect(isProposal(waiting({ kind: 'proposal' }))).toBe(true);
     expect(isProposal(task(8, 'todo'))).toBe(false);
+  });
+
+  it('says where a goal stands in the order, and which questions wait for you', () => {
+    expect(goalsNamed([3])).toBe('goal 3');
+    expect(goalsNamed([3, 4, 5])).toBe('goals 3, 4 and 5');
+    const goals = [
+      goal(1, 'done'),
+      goal(2, 'active'),
+      goal(3, 'cancelled'),
+      { ...goal(4, 'planning'), after: [1, 2] },
+      { ...goal(5, 'active'), after: [1, 9] },
+      { ...goal(6, 'active'), after: [2, 3] },
+      { ...goal(7, 'planning'), after: [2, 3, 8] },
+      { ...goal(8, 'cancelled') },
+      { ...goal(9, 'done'), after: [2] },
+    ];
+    const at = (id: number) => goals.find((g) => g.id === id) as TeamGoal;
+    // A goal that is done, or no longer on the board, is waited for no more.
+    expect(goalWaits(at(4), goals)).toEqual({ on: [2], cancelled: [] });
+    expect(goalWaits(at(5), goals)).toEqual({ on: [], cancelled: [] });
+    expect(goalWaits(at(6), goals)).toEqual({ on: [2, 3], cancelled: [3] });
+    expect(orderLine(at(4), goals)).toBe(
+      'It comes after goal 2: its tasks start once that goal is done.',
+    );
+    expect(orderLine({ ...at(4), after: [2, 6] }, goals)).toBe(
+      'It comes after goals 2 and 6: its tasks start once they are done.',
+    );
+    expect(orderLine(at(5), goals)).toBe('');
+    expect(orderLine(at(6), goals)).toBe(
+      'It comes after goal 3, which was cancelled: its tasks cannot start until that goal is open again and done, or until this one no longer comes after it.',
+    );
+    expect(orderLine(at(7), goals)).toBe(
+      'It comes after goals 3 and 8, which were cancelled: its tasks cannot start until they are open again and done, or until this one no longer comes after them.',
+    );
+    // An ended goal waits for nothing.
+    expect(orderLine(at(9), goals)).toBe('');
+
+    const asked = { askedAt: 1, askedBy: 'lead' };
+    const g: TeamGoal = {
+      ...goal(2, 'planning'),
+      questions: [
+        { id: 1, text: 'Which provider?', ...asked },
+        {
+          id: 2,
+          text: 'Who must use it?',
+          ...asked,
+          answer: { at: 2, by: 'desktop', picked: [1] },
+        },
+        { id: 3, text: 'SMS?', ...asked, withdrawnAt: 3 },
+        { id: 4, text: 'By when?', ...asked },
+      ],
+    };
+    expect(openQuestions(g).map((q) => q.id)).toEqual([1, 4]);
+    expect(openQuestions(goal(3))).toEqual([]);
+  });
+
+  it('reads the files a task must deliver, and says which may be read', () => {
+    expect(parseDeliverables(' docs/report.md \n\n./docs/report.md\nslides/deck.pdf')).toEqual({
+      paths: ['docs/report.md', 'slides/deck.pdf'],
+      problem: '',
+    });
+    expect(parseDeliverables('docs\\report.md').problem).toBe(
+      'Write docs\\report.md with / between folders.',
+    );
+    for (const bad of [
+      '/etc/hosts',
+      'C:/x.md',
+      '../out.md',
+      'docs//x.md',
+      'a/./b',
+      '.git/config',
+    ]) {
+      expect(parseDeliverables(bad).problem).toBe(
+        `${bad} is no path in its role’s folder: name a file relative to that folder, with / between folders.`,
+      );
+    }
+    const eleven = Array.from({ length: 11 }, (_, i) => `docs/${i}.md`).join('\n');
+    expect(parseDeliverables(eleven)).toEqual({
+      paths: [],
+      problem: 'A task names at most 10 files to deliver.',
+    });
+
+    const t: TeamTask = {
+      ...task(5, 'todo'),
+      deliverables: ['docs/report.md', 'docs/chart.png', 'docs/missing.md'],
+    };
+    // Not finished: the files, nothing found, nothing to read.
+    expect(deliverablesOf(t)).toEqual([
+      { n: 1, path: 'docs/report.md', found: undefined },
+      { n: 2, path: 'docs/chart.png', found: undefined },
+      { n: 3, path: 'docs/missing.md', found: undefined },
+    ]);
+    expect(deliverablesOf(t).some((d) => mayReadDeliverable(t, d))).toBe(false);
+    const done: TeamTask = {
+      ...t,
+      status: 'done',
+      result: {
+        summary: 'Wrote it.',
+        delivered: [
+          { path: 'docs/report.md', state: 'ok', bytes: 120 },
+          { path: 'docs/chart.png', state: 'empty', bytes: 0 },
+          { path: 'docs/missing.md', state: 'missing' },
+        ],
+      },
+    };
+    const items = deliverablesOf(done);
+    expect(items.map((d) => d.found?.state)).toEqual(['ok', 'empty', 'missing']);
+    expect(items.map((d) => mayReadDeliverable(done, d))).toEqual([true, false, false]);
+    expect(deliverablesOf(task(6, 'todo'))).toEqual([]);
   });
 
   it('makes a merge patch of only what differs, null for what is gone', () => {

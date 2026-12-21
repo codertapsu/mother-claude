@@ -609,6 +609,11 @@ export class TeamComponent {
       case 'stalled':
         if (n.role !== undefined) this.showRole(n.role);
         return;
+      case 'question':
+        // A task's holder asks on its task; the lead asks on a goal.
+        if (n.task !== undefined) board?.open(n.task);
+        else if (n.goal !== undefined) board?.showGoal(n.goal);
+        return;
       default:
         if (n.task !== undefined) board?.open(n.task);
     }
