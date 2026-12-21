@@ -614,7 +614,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 1. `refactor(teams): move the board's store, text and changes into board/`
 - [x] 2. `refactor(teams): move the task and its waits into board/`
 - [x] 3. `refactor(teams): move reviews and the gate into board/`
-- [ ] 4. `refactor(teams): move goals and rulings into board/`
+- [x] 4. `refactor(teams): move goals and rulings into board/`
 - [ ] 5. `refactor(teams): move the board's tests beside what they test`
 - [ ] 6. `refactor(teams): split the launcher`
 - [ ] 7. `refactor(teams): split delegation`
