@@ -2,6 +2,7 @@
 //! isolated from this machine's configuration (`GitRunner::isolated`).
 
 mod cases;
+mod deliver;
 mod review;
 mod special;
 mod sync;

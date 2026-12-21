@@ -274,7 +274,16 @@ wrote. At each `task_done` Mother Claude reads that range's summary
 itself, before the board takes the finish (`work::changed_of`,
 `TaskReport.changed`: files, lines, names, and the ones the packet's
 `files` do not match by the guard's matcher) — for the lead and the
-reviewer, never a refusal. **Review stages** (`Template.review`) are the
+reviewer, never a refusal. **A task's deliverables** (`Task.deliverables`,
+at most 10 paths in its role's checkout) are checked then too
+(`work::delivered_of`, `TaskReport.delivered`): in the commit the board
+records where the role commits its work (its own worktree here, work
+brought back from elsewhere), else each file as it is in its folder,
+links resolved inside it and its SHA-256 kept — on the role's computer
+for one in place (`POST /peer/teams/roles/{binding}/deliverables`, `run`
+and `control`, listed `teamDeliverables`); `done` is refused while one is
+missing, empty, unchanged or no file, and one not checked never refuses.
+**Review stages** (`Template.review`) are the
 board's, never a prompt's: at a role's or a kind's stage Mother Claude
 opens a review task (class `review`, `Task.review_of`) that is never
 handed to or claimed by the role that did the work (`board::may_take`; a

@@ -69,8 +69,8 @@ use serde_json::json;
 
 use super::board::{
     need_words, short_commit, stage_line, times, verdict_line, AcceptanceStatus, Change,
-    ChangeKind, FinalState, GateState, Goal, GoalChange, GoalChangeKind, GoalRule, GoalStatus,
-    MergeCheck, Question, ReviewState, Reviewer, TaskStatus, WaitKind,
+    ChangeKind, DeliveredState, FinalState, GateState, Goal, GoalChange, GoalChangeKind, GoalRule,
+    GoalStatus, MergeCheck, Question, ReviewState, Reviewer, TaskStatus, WaitKind,
 };
 use super::events::TeamsFrame;
 use super::metrics::{self, TaskOutcome, TaskResult};

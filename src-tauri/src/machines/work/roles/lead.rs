@@ -1099,6 +1099,73 @@ pub async fn head_there(state: &AppState, team: &Team, role: &str) -> Option<Str
         .map(str::to_string)
 }
 
+/// How long a `task_done` waits for the computer a role works on in place
+/// to check the files its task delivers.
+const DELIVERED_WAIT: Duration = Duration::from_secs(15);
+
+/// The files a task names to deliver, checked in the folder of a role that
+/// works in place on another computer, there (`POST /peer/teams/roles/
+/// {binding}/deliverables`): each as it is in the role's checkout there, as
+/// a folder's files are checked here (`code::in_folder`; `since`: when the
+/// task was first handed out). `Err`, in the user's words: that computer
+/// does not check them (it does not list [`super::DELIVERABLES`]), cannot
+/// be reached, or refused. Only the paths asked are taken, once each.
+pub async fn deliverables(
+    state: &AppState,
+    team: &Team,
+    role: &str,
+    paths: &[String],
+    since: Option<i64>,
+) -> Result<Vec<code::FileCheck>, String> {
+    let Some(r) = team.slot(role).remote.filter(|r| r.in_place) else {
+        return Err(format!(
+            "The {role} role's work is in a folder of another computer, where it has no session \
+             now."
+        ));
+    };
+    let name = m::peer_name(state, &r.machine);
+    let checks = state
+        .machines
+        .store_read(|f| {
+            f.peer(&r.machine)
+                .map(|p| p.capabilities.iter().any(|c| c == super::DELIVERABLES))
+        })
+        .unwrap_or(false);
+    if !checks {
+        return Err(format!(
+            "Update Mother Claude on {name}: it does not check the files a task delivers yet."
+        ));
+    }
+    let body = json!({ "paths": paths, "since": since });
+    let path = format!("/peer/teams/roles/{}/deliverables", r.binding);
+    let answer = moves::call(
+        state,
+        &r.machine,
+        "POST",
+        &path,
+        Some(&body),
+        &acting(state, team),
+        DELIVERED_WAIT,
+    )
+    .await;
+    let v = match answer {
+        Ok((200, v)) => v,
+        Ok((s, v)) => return Err(moves::refusal(s, &v, &name).message),
+        Err(e) => return Err(format!("{name} can't be reached right now ({e}).")),
+    };
+    let found: Vec<code::FileCheck> = v
+        .get("delivered")
+        .and_then(|d| serde_json::from_value(d.clone()).ok())
+        .ok_or_else(|| format!("{name}'s answer could not be read."))?;
+    let mut out: Vec<code::FileCheck> = Vec::new();
+    for f in found {
+        if paths.contains(&f.path) && !out.iter().any(|o| o.path == f.path) {
+            out.push(f);
+        }
+    }
+    Ok(out)
+}
+
 /// The diff of a task's work in the folder of a role that works in place on
 /// another computer, read there (`POST /peer/teams/roles/{binding}/diff`):
 /// from `base` to `head` — both read there, as the task was handed out and

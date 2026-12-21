@@ -34,6 +34,9 @@ pub fn packet(task: &Task, board: &Board) -> String {
     if !task.files.is_empty() {
         out.push_str(&format!("\nFiles: {}\n", task.files.join(", ")));
     }
+    if !task.deliverables.is_empty() {
+        out.push_str(&deliverables_text(task));
+    }
     if !task.constraints.is_empty() {
         out.push_str("\nConstraints:\n");
         for c in &task.constraints {
@@ -163,6 +166,9 @@ pub(super) fn review_packet(task: &Task, work: &Task) -> String {
         }
         if let Some(changed) = changed_line(work, r) {
             out.push_str(&changed);
+        }
+        if let Some(d) = delivered_line(&r.delivered) {
+            out.push_str(&format!(" {d}"));
         }
         if let Some(b) = r.branch.as_deref().filter(|b| !b.trim().is_empty()) {
             out.push_str(&format!(" Branch: {b}."));
@@ -372,6 +378,23 @@ pub(crate) fn verdict_body(v: &Verdict) -> String {
             v.cannot_verify.join("; ")
         ));
     }
+    out
+}
+
+/// The files a task's packet names to deliver, and how Mother Claude
+/// checks them at its `task_done`.
+pub(super) fn deliverables_text(task: &Task) -> String {
+    let mut out = String::from(
+        "\nFiles to deliver (paths in your checkout: your worktree, else your folder):\n",
+    );
+    for d in &task.deliverables {
+        out.push_str(&format!("- {d}\n"));
+    }
+    out.push_str(
+        "At task_done Mother Claude checks that each one is there, not empty and changed by this \
+         task (in a worktree of your own, committed): outcome \"done\" is refused while one is \
+         not, and its reviewer reads them as you leave them.\n",
+    );
     out
 }
 

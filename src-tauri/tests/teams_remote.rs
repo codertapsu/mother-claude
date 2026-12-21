@@ -2835,12 +2835,34 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
     );
     assert_eq!(w.a.task(&team, first).await["status"], "in_progress");
     git(&tree, &["commit", "-q", "-a", "-m", "main calls the build"]);
-    // Its packet names one file: the lead (here, the user) says so.
+    // Its packet names one file, and two it delivers: the lead (here, the
+    // user) says so. B checks them in its worktree there.
     let (st, v) =
         w.a.call(
             "PATCH",
             &format!("/teams/{team}/tasks/{first}"),
-            Some(json!({ "files": ["build.ps1"] })),
+            Some(json!({ "files": ["build.ps1"], "deliverables": ["build.ps1", "docs/build.md"] })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let r =
+        w.b.tool(
+            &session,
+            "task_done",
+            json!({ "id": first, "summary": "Added build.ps1." }),
+        )
+        .await;
+    assert!(is_error(&r), "{}", text(&r));
+    assert!(
+        text(&r).contains(": docs/build.md is missing. "),
+        "{}",
+        text(&r)
+    );
+    let (st, v) =
+        w.a.call(
+            "PATCH",
+            &format!("/teams/{team}/tasks/{first}"),
+            Some(json!({ "deliverables": ["build.ps1"] })),
         )
         .await;
     assert_eq!(st, StatusCode::OK, "{v}");
@@ -2886,6 +2908,18 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
     assert!(
         t["result"]["branch"].is_null(),
         "a branch of that computer is none here: {t:#}"
+    );
+    // The file it delivers, as B found it in its worktree there.
+    let found = &t["result"]["delivered"];
+    assert_eq!(found.as_array().map(Vec::len), Some(1), "{t:#}");
+    assert_eq!(
+        (found[0]["path"].as_str(), found[0]["state"].as_str()),
+        (Some("build.ps1"), Some("ok")),
+        "{t:#}"
+    );
+    assert!(
+        found[0]["sha256"].as_str().is_some_and(|h| h.len() == 64),
+        "{t:#}"
     );
     // ── its diff: from where it started to where it ended, both read on B,
     // and read there ──

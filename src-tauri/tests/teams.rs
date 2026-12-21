@@ -11276,3 +11276,153 @@ async fn a_goal_after_another_starts_where_that_one_left_the_branch() {
         "{task}"
     );
 }
+
+/// The files a task names to deliver, Mother Claude checks at its
+/// `task_done`: in the commit its worker's own worktree ends at — `done`
+/// refused, with which file and why, while one is missing or unchanged —
+/// and, for a role that does not commit (the lead in the project folder),
+/// each file as it is there, its SHA-256 kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_delivers_the_files_it_names() {
+    let f = boot().await;
+    repository(&f.project);
+    let (team_id, lead) = delivery_team(&f).await;
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "Login notes", "goal": "Write the login notes.", "role": "frontend",
+                    "deliverables": ["docs/login.md", "./README.md"] }),
+        )
+        .await;
+    let t1 = json_of(&out)["task"]["id"].as_u64().unwrap();
+    assert_eq!(
+        json_of(&out)["task"]["deliverables"],
+        json!(["docs/login.md", "README.md"])
+    );
+    // A path that leaves its role's folder is refused.
+    let e = error_of(
+        &f.tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "Elsewhere", "goal": "No.", "role": "frontend",
+                    "deliverables": ["../outside.md"] }),
+        )
+        .await,
+    );
+    assert!(e.contains("is no path in its role's folder"), "{e}");
+    launcher::tick(&f.st).await;
+    let fe = f
+        .role_session(&team_id, "frontend")
+        .expect("frontend started");
+    wait_for("the packet names the files to deliver", || {
+        f.messages(&fe).iter().any(|m| {
+            m.contains(
+                "Files to deliver (paths in your checkout: your worktree, else your folder):\n\
+                 - docs/login.md\n- README.md\n",
+            )
+        })
+    })
+    .await;
+    let wt = f.project.join(".claude/worktrees/frontend");
+    git(
+        &f.project,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "worktree-frontend",
+            wt.to_str().unwrap(),
+        ],
+    );
+    // Written but not committed, and the README as it was.
+    std::fs::create_dir_all(wt.join("docs")).unwrap();
+    std::fs::write(wt.join("docs/login.md"), "How to sign in.\n").unwrap();
+    let e = error_of(
+        &f.tool(
+            Some(&fe),
+            "task_done",
+            json!({ "id": t1, "summary": "The notes" }),
+        )
+        .await,
+    );
+    assert!(
+        e.contains(
+            "Not every file task 1 names to deliver is there in its work: docs/login.md is \
+             missing; README.md is unchanged since the task started. "
+        ),
+        "{e}"
+    );
+    std::fs::write(wt.join("README.md"), "The shop, with a login.\n").unwrap();
+    git(&wt, &["add", "-A"]);
+    git(&wt, &["commit", "-q", "-m", "the notes"]);
+    let done = json_of(
+        &f.tool(
+            Some(&fe),
+            "task_done",
+            json!({ "id": t1, "summary": "The notes" }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["status"], "review", "{done}");
+    let blob = git(&wt, &["rev-parse", "HEAD:docs/login.md"]);
+    assert_eq!(
+        done["task"]["result"]["delivered"][0],
+        json!({ "path": "docs/login.md", "state": "ok", "bytes": 16, "blob": blob })
+    );
+    assert_eq!(done["task"]["result"]["delivered"][1]["state"], "ok");
+    wait_for("the lead hears the files are there", || {
+        f.messages(&lead).iter().any(|m| {
+            m.starts_with(&format!(
+                "[Mother Claude · board] Task {t1} (frontend) is finished ("
+            )) && m.contains("2 files delivered by Mother Claude's check")
+        })
+    })
+    .await;
+
+    // ── the lead's own task, in the project folder it shares ──
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "The plan", "goal": "Write the plan.", "role": "lead",
+                    "deliverables": ["docs/plan.md"] }),
+        )
+        .await;
+    let t2 = json_of(&out)["task"]["id"].as_u64().unwrap();
+    let e = error_of(
+        &f.tool(
+            Some(&lead),
+            "task_done",
+            json!({ "id": t2, "summary": "The plan" }),
+        )
+        .await,
+    );
+    assert!(e.contains("docs/plan.md is missing"), "{e}");
+    std::fs::create_dir_all(f.project.join("docs")).unwrap();
+    std::fs::write(f.project.join("docs/plan.md"), "First the form.\n").unwrap();
+    let done = json_of(
+        &f.tool(
+            Some(&lead),
+            "task_done",
+            json!({ "id": t2, "summary": "The plan" }),
+        )
+        .await,
+    );
+    let found = &done["task"]["result"]["delivered"][0];
+    assert_eq!(found["state"], "ok", "{done}");
+    assert_eq!(
+        found["sha256"],
+        mother_claude_lib::machines::code::sha256_of(&f.project.join("docs/plan.md")).unwrap()
+    );
+    assert!(found.get("blob").is_none(), "{found}");
+}

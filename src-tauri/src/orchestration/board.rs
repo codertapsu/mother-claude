@@ -48,6 +48,7 @@ use crate::machines::code::is_oid;
 
 mod change;
 mod decision;
+mod deliver;
 mod gate;
 mod goal;
 mod order;
@@ -60,6 +61,7 @@ mod wait;
 
 pub use change::*;
 pub use decision::*;
+pub use deliver::*;
 pub use gate::*;
 pub use goal::*;
 use order::*;

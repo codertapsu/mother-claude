@@ -126,6 +126,10 @@ pub struct TaskReport {
     /// failed).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed: Option<Changed>,
+    /// The files the task names to deliver, as Mother Claude found them at
+    /// this `task_done` ([`Delivered`]): not its finisher's claim.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub delivered: Vec<Delivered>,
 }
 
 /// How a finisher found one of its task's acceptance criteria.
@@ -571,6 +575,11 @@ pub struct Task {
     pub status: TaskStatus,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// The files it must deliver, relative to its role's folder: Mother
+    /// Claude checks each at its `task_done` ([`Delivered`]), and `done`
+    /// needs each one there, not empty and changed by its work.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deliverables: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub constraints: Vec<String>,
     /// The session that holds it.
@@ -862,6 +871,8 @@ pub struct TaskDraft {
     pub class: Option<String>,
     pub priority: Option<u8>,
     pub files: Vec<String>,
+    /// The files it must deliver, relative to its role's folder.
+    pub deliverables: Vec<String>,
     pub constraints: Vec<String>,
     /// The user's model choice for it.
     pub model: Option<ModelChoice>,
@@ -908,6 +919,8 @@ pub struct TaskPatch {
     pub goal: Option<String>,
     pub acceptance: Option<Vec<String>>,
     pub files: Option<Vec<String>>,
+    /// The files it must deliver: the whole list (`[]` for none).
+    pub deliverables: Option<Vec<String>>,
     pub constraints: Option<Vec<String>>,
     pub class: Option<String>,
     /// With `status: todo`: the next run gets a stronger model or more
@@ -1061,6 +1074,7 @@ impl Board {
             }
             (None, p) => p,
         };
+        let deliverables = deliverables_of(&draft.deliverables)?;
         let id = self.next_id.max(1);
         let depends_on = self.check_depends(id, &draft.depends_on)?;
         self.next_id = id + 1;
@@ -1080,6 +1094,7 @@ impl Board {
             priority,
             status: TaskStatus::Todo,
             files: clean_list(&draft.files, FILES_MAX, ITEM_MAX),
+            deliverables,
             constraints: clean_list(&draft.constraints, ITEMS_MAX, ITEM_MAX),
             model_override: draft.model,
             created_at: now,
@@ -1626,6 +1641,7 @@ impl Board {
             || patch.title.is_some()
             || patch.goal.is_some()
             || patch.acceptance.is_some()
+            || patch.deliverables.is_some()
             || patch.constraints.is_some()
             || patch.class.is_some()
             || patch.model.is_some()
@@ -1650,6 +1666,11 @@ impl Board {
         if let Some(e) = goal_refused.or(wait_refused) {
             return Err(e);
         }
+        let deliverables = patch
+            .deliverables
+            .as_deref()
+            .map(deliverables_of)
+            .transpose()?;
         // What it needs to go on: said by its holder or the lead, with its
         // question (blocked); passing a question on to the user is the
         // lead's.
@@ -1878,6 +1899,10 @@ impl Board {
         }
         if let Some(f) = &patch.files {
             task.files = clean_list(f, FILES_MAX, ITEM_MAX);
+            edited = true;
+        }
+        if let Some(d) = deliverables {
+            task.deliverables = d;
             edited = true;
         }
         if let Some(m) = &patch.model {
@@ -2169,6 +2194,21 @@ impl Board {
                 )));
             }
         }
+        // Mother Claude's own check of the files it names to deliver.
+        let delivered = delivered_for(task, &report.delivered);
+        if outcome == Outcome::Done {
+            let missing = undelivered(&delivered);
+            if !missing.is_empty() {
+                return Err(BoardError::Invalid(format!(
+                    "Not every file task {id} names to deliver is there in its work: {}. Outcome \
+                     \"done\" needs each one there, not empty and changed by this task (in its \
+                     role's folder; in a worktree of its own, committed). When one cannot be, \
+                     the honest outcome is \"doneWithConcerns\", with your concerns, or \
+                     \"failed\".",
+                    missing.join("; ")
+                )));
+            }
+        }
         let mut evidence: Vec<Evidence> = report
             .evidence
             .iter()
@@ -2219,6 +2259,7 @@ impl Board {
             acceptance,
             // Mother Claude's read, never the finisher's.
             changed: report.changed,
+            delivered,
         });
         let by = actor.label();
         task.log(

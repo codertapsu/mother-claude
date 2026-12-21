@@ -53,7 +53,9 @@ pub fn definitions() -> Vec<ToolDef> {
                 hands it the packet, already claimed. The worker sees only the packet and the project, \
                 so make it self-contained: a one-line title, the goal (what and why, and what \
                 done looks like), acceptance criteria it can check, the files it should touch \
-                (inside its role's paths, see team_roles), constraints, a priority (0 highest … \
+                (inside its role's paths, see team_roles), the files its work must leave when \
+                its result is a document rather than a diff (deliverables: Mother Claude checks \
+                each at its task_done), constraints, a priority (0 highest … \
                 3, default 2), a class, the goal it is for (goalId: team_status lists the goals; \
                 a goal still planning keeps its tasks waiting until its plan is approved) and \
                 the tasks it builds on (dependsOn: Mother Claude hands it out once each of them \
@@ -75,6 +77,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     "class": { "type": "string", "enum": classes, "description": "What kind of work it is (picks the model)." },
                     "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Files to read or change, relative to the project." },
+                    "deliverables": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_DELIVERABLES, "description": "The files its work must leave, relative to its role's checkout (its worktree, else its folder), with / between folders: at its task_done Mother Claude checks that each is there, not empty and changed by the task, and outcome \"done\" is refused while one is not." },
                     "constraints": { "type": "array", "items": { "type": "string" } },
                     "goalId": { "type": "integer", "minimum": 1, "description": "The goal it is for: an open goal's number (team_status lists them)." },
                     "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "The tasks it builds on (their numbers): it starts once each of them is done." },
@@ -149,8 +152,8 @@ pub fn definitions() -> Vec<ToolDef> {
                 the question on to your user when only they can answer it (askUser: true), \
                 records what it decided rather than let the work stall (ruling: decided, why, \
                 costIfWrong), reprioritises (priority), reassigns (role; or kind, for any role \
-                of that kind), edits the packet (title, goal, acceptance, files, constraints, \
-                class), moves it to another goal (goalId; 0 for none), changes what it builds on (dependsOn: the whole list, [] for \
+                of that kind), edits the packet (title, goal, acceptance, files, deliverables, \
+                constraints, class), moves it to another goal (goalId; 0 for none), changes what it builds on (dependsOn: the whole list, [] for \
                 nothing), accepts a worker's proposal (blocked: \"\", after changing what it \
                 needs) or declines it (status cancelled, with a note saying why), accepts a task \
                 in review (status done: the tasks that depend on it may start then), sends one \
@@ -172,6 +175,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     "goal": { "type": "string" },
                     "acceptance": { "type": "array", "items": { "type": "string" } },
                     "files": { "type": "array", "items": { "type": "string" } },
+                    "deliverables": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_DELIVERABLES, "description": "The files its work must leave, the whole list ([] for none)." },
                     "constraints": { "type": "array", "items": { "type": "string" } },
                     "class": { "type": "string", "enum": classes },
                     "escalate": { "type": "boolean" },
@@ -197,7 +201,10 @@ pub fn definitions() -> Vec<ToolDef> {
                 you ran the integration gate. outcome \"done\" only when every criterion \
                 passed; \"doneWithConcerns\" with your concerns when one did not, or something \
                 is not right or you are not sure of it (the task then goes to review); \
-                \"failed\" when you could not do it — say why. A worker's finished \
+                \"failed\" when you could not do it — say why. When the task names files to \
+                deliver, Mother Claude checks each one first (there, not empty, changed by the \
+                task; in your own worktree, committed): \"done\" is refused while one is not. \
+                A worker's finished \
                 task goes to the lead's review when the team reviews; when Mother Claude runs \
                 the team's gate, it runs it in your worktree first, and a failure comes back \
                 to you with its output. Then wait for Mother Claude's next message."

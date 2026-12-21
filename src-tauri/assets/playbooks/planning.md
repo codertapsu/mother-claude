@@ -58,6 +58,11 @@ kind (`kind`) when roles share the work:
 - **Acceptance criteria** (`acceptance`) a worker checks by running
   something: the command, and what it prints when it passes. "Works well"
   is not one.
+- **Deliverables** (`deliverables`), when its result is a document, a
+  report or an asset rather than a change to code: the files it must
+  leave, relative to its role's folder. Mother Claude checks each one at
+  `task_done` (there, not empty, changed by the task), and you and your
+  user read them from the task.
 - **Order** (`dependsOn`): the tasks it builds on. Mother Claude hands a
   task out only once those are done, so write the whole plan at once. Two
   tasks that change the same file never run at the same time: make one

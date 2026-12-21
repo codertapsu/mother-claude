@@ -114,6 +114,11 @@ pub const REVIEW: &str = "teamReview";
 /// `done` then needs every criterion passed; on a computer without it the
 /// role finishes as before (its tools there would not take them).
 pub const BOARD3: &str = "teamBoard3";
+/// The capability a computer lists when it checks, for its lead's board,
+/// the files a task of a role that works in place there names to deliver
+/// (`POST /peer/teams/roles/{binding}/deliverables`). Without it such a
+/// task's files read as not checked, and never refuse its `done`.
+pub const DELIVERABLES: &str = "teamDeliverables";
 /// The folder under `machines/work/` holding the roles' folders.
 pub const DIR: &str = "roles";
 /// A role's record in its folder (on the computer that runs it).

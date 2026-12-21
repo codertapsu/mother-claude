@@ -2187,6 +2187,76 @@ pub async fn diff(
     }
 }
 
+/// `POST /peer/teams/roles/{binding}/deliverables`: what the lead asks of
+/// the files a task of a role that works in place here names to deliver.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliverablesBody {
+    /// The files, relative to the role's checkout here (at most
+    /// `code::MAX_DELIVERABLES`).
+    pub paths: Vec<String>,
+    /// When the task was first handed out (milliseconds, the lead's
+    /// clock): a file last written well before then reads as unchanged.
+    #[serde(default)]
+    pub since: Option<i64>,
+}
+
+/// `POST /peer/teams/roles/{binding}/deliverables`: the files a task of a
+/// role that works in place here names to deliver, each as it is in the
+/// role's checkout here — its worktree, else its folder — as a folder's
+/// files are checked on the lead's computer (`code::in_folder`: inside the
+/// checkout once links are resolved, a regular file, not empty, written
+/// since the task was first handed out). Nothing is read but their size,
+/// time and, up to 5 MiB, their SHA-256. The lead's computer needs this
+/// computer's `run` and `control` grants, as for the diff.
+pub async fn deliverables(
+    state: &AppState,
+    ctx: &ClientContext,
+    from: &str,
+    binding: &str,
+    b: DeliverablesBody,
+) -> ApiResult<Value> {
+    let h = hosted_of(state, binding, from)?;
+    let r = h.record();
+    if r.in_place.is_none() {
+        return Err(ApiError::conflict(
+            "role_not_in_place",
+            "That role works at your computer's code: its work is on your computer.",
+        ));
+    }
+    check_control(state, ctx)?;
+    if b.paths.len() > code::MAX_DELIVERABLES || !b.paths.iter().all(|p| code::safe_rel_path(p)) {
+        return Err(ApiError::unprocessable(
+            "invalid_deliverables",
+            format!(
+                "A task's deliverables are at most {} relative paths, each inside the role's \
+                 folder.",
+                code::MAX_DELIVERABLES
+            ),
+        ));
+    }
+    let Some((at, _)) = checkout_in_place(&r) else {
+        return Err(ApiError::conflict(
+            "role_not_in_place",
+            "That role has no folder here.",
+        ));
+    };
+    let (paths, since) = (b.paths, b.since);
+    let read = tokio::task::spawn_blocking(move || code::in_folder(&at, &paths, since))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    match read {
+        Ok(found) => Ok(json!({ "delivered": found })),
+        Err(e) => Err(ApiError::unprocessable(
+            "folder_unreadable",
+            format!(
+                "The role's folder on {} could not be read: {e}",
+                m::this_name(state)
+            ),
+        )),
+    }
+}
+
 // ─── the role's board calls, through the lead ──────────────────────────────────
 
 /// A team tool the role session here called: done on the lead's board, on

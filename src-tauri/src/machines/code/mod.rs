@@ -35,6 +35,7 @@
 
 mod apply;
 mod check;
+mod deliver;
 mod git;
 mod init;
 mod preflight;
@@ -53,6 +54,10 @@ mod tests;
 pub use apply::{apply, remove_move_worktree, undo};
 pub use check::{
     is_lfs_oid, is_oid, safe_name, safe_rel_path, valid_branch, valid_remote_name, valid_session,
+};
+pub use deliver::{
+    in_commit, in_folder, sha256_of, FileCheck, FileState, HASHED_MAX, MAX_DELIVERABLES,
+    SINCE_GRACE_MS,
 };
 pub use git::{Git, GitOp, GitOutput, GitRunner};
 pub use init::{init_repository, FIRST_COMMIT};

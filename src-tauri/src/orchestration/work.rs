@@ -19,7 +19,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::board::{BoardError, Changed, Task, TaskStatus, Work, CHANGED_NAMES, CHANGED_OUTSIDE};
+use super::board::{
+    BoardError, Changed, Delivered, Task, TaskStatus, Work, CHANGED_NAMES, CHANGED_OUTSIDE,
+};
 use super::guard::{glob_matches, Parts};
 use super::teams::Team;
 use super::templates::RoleDef;
@@ -654,6 +656,119 @@ pub async fn changed_of(state: &AppState, team: &Team, task: &Task) -> Option<Ch
         prefix.as_deref(),
         cfg!(windows),
     ))
+}
+
+/// The files `task` names to deliver, as Mother Claude finds them at its
+/// `task_done` (docs/TEAMS.md "Deliverables") — `task` as that call
+/// records its work, `end` where its role's checkout here ended. Paths are
+/// relative to its role's checkout: its worktree, else its folder.
+///
+/// * In the commit the board records when its role commits its work
+///   (`code::in_commit`): its worktree of its own here, whose `task_done`
+///   waits for its commits; a role elsewhere at the lead's code, whose
+///   work came back as a commit here (its uncommitted files too).
+/// * Else each file as it is in its folder (`code::in_folder`, its SHA-256
+///   kept): a folder it shares with other roles, one that is no
+///   repository, and — checked there — the folder of a role that works in
+///   place on another computer.
+///
+/// One entry for each, in order; not checked when nothing could be read
+/// (logged), which never refuses a `done`.
+pub async fn delivered_of(
+    state: &AppState,
+    team: &Team,
+    task: &Task,
+    end: Option<&End>,
+) -> Vec<Delivered> {
+    if task.deliverables.is_empty() {
+        return Vec::new();
+    }
+    let unchecked = || {
+        task.deliverables
+            .iter()
+            .map(|p| Delivered::unchecked(p))
+            .collect::<Vec<_>>()
+    };
+    let Some(role) = task.role.as_deref().and_then(|r| team.role(r)) else {
+        return unchecked();
+    };
+    let paths = task.deliverables.clone();
+    let since = task.started_at;
+    let in_place = match &task.remote {
+        Some(w) => w.in_place,
+        None => team.in_place_on(role).is_some(),
+    };
+    let found: Result<Vec<code::FileCheck>, String> = if in_place {
+        crate::machines::work::roles::lead::deliverables(state, team, &role.id, &paths, since).await
+    } else if let Some(w) = &task.remote {
+        // At the lead's code: the commit its work became here, in this
+        // call (none while it is still on its way).
+        let Some(head) = w.tip.clone().filter(|t| !w.pending && code::is_oid(t)) else {
+            return unchecked();
+        };
+        let base = task.work.as_ref().and_then(|w| w.base.clone());
+        let folder = PathBuf::from(team.project_of(&role.id));
+        in_commit_off(state, folder, base, head, paths).await
+    } else {
+        match (end, checkout_of(team, role)) {
+            (
+                Some(End::Read {
+                    state: s,
+                    own: true,
+                }),
+                Some(c),
+            ) => {
+                let Some(head) = s.head.clone() else {
+                    return unchecked();
+                };
+                let base = task.work.as_ref().and_then(|w| w.base.clone());
+                in_commit_off(state, c.path, base, head, paths).await
+            }
+            (Some(End::Read { own: false, .. } | End::NoGit), Some(c)) => {
+                tokio::task::spawn_blocking(move || code::in_folder(&c.path, &paths, since))
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| e.to_string()))
+            }
+            _ => return unchecked(),
+        }
+    };
+    match found {
+        Ok(found) => {
+            let found: Vec<Delivered> = found.into_iter().map(Delivered::from_check).collect();
+            task.deliverables
+                .iter()
+                .map(|p| {
+                    found
+                        .iter()
+                        .find(|f| f.path == *p)
+                        .cloned()
+                        .unwrap_or_else(|| Delivered::unchecked(p))
+                })
+                .collect()
+        }
+        Err(e) => {
+            tracing::warn!(task = task.id, error = %e, "the files a task delivers could not be checked");
+            unchecked()
+        }
+    }
+}
+
+/// [`code::in_commit`], off the runtime.
+async fn in_commit_off(
+    state: &AppState,
+    folder: PathBuf,
+    base: Option<String>,
+    head: String,
+    paths: Vec<String>,
+) -> Result<Vec<code::FileCheck>, String> {
+    let git = state.machines.moves.git();
+    tokio::task::spawn_blocking(move || {
+        code::in_commit(&git, &folder, base.as_deref(), &head, &paths)
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r.map_err(|e| e.to_string()))
 }
 
 /// [`Changed`] from a diff read without patches. `files`: the files the

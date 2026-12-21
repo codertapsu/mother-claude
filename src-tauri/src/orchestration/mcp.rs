@@ -27,7 +27,8 @@ use super::board::{
     goals_named, it_them, questions_named, tasks_named, AcceptanceResult, AcceptanceStatus, Actor,
     BoardError, Evidence, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus, Outcome, QuestionDraft,
     RemoteWork, Ruling, Task, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind,
-    MAX_CANNOT_VERIFY, MAX_CONCERNS, MAX_CRITERIA, MAX_EVIDENCE, MAX_FINDINGS, NEEDS,
+    MAX_CANNOT_VERIFY, MAX_CONCERNS, MAX_CRITERIA, MAX_DELIVERABLES, MAX_EVIDENCE, MAX_FINDINGS,
+    NEEDS,
 };
 use super::teams::{Binding, Team};
 use super::templates::{RoleDef, TASK_CLASSES};
@@ -281,6 +282,8 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         #[serde(default)]
         files: Vec<String>,
         #[serde(default)]
+        deliverables: Vec<String>,
+        #[serde(default)]
         constraints: Vec<String>,
         #[serde(default)]
         goal_id: Option<u64>,
@@ -314,6 +317,7 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         class: a.class,
         priority: a.priority,
         files: a.files,
+        deliverables: a.deliverables,
         constraints: a.constraints,
         model: None,
         goal_id: a.goal_id,
@@ -620,7 +624,8 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     // board keeps once this task_done recorded where it ended (the same
     // calls on a copy) — read before the board takes it, so its review's
     // packet and the lead's notice already say so.
-    let changed = match &held {
+    // …and the files it names to deliver, checked as its work ends.
+    let (changed, delivered) = match &held {
         Some(t) => {
             let mut after = t.clone();
             if let Some(super::work::End::Read { state: s, own }) = &end {
@@ -630,9 +635,12 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
                 after.end_work_from(w);
                 after.remote = Some(w.clone());
             }
-            super::work::changed_of(state, &m.team, &after).await
+            (
+                super::work::changed_of(state, &m.team, &after).await,
+                super::work::delivered_of(state, &m.team, &after, end.as_ref()).await,
+            )
         }
-        None => None,
+        None => (None, Vec::new()),
     };
     let report = TaskReport {
         summary: a.summary,
@@ -643,6 +651,7 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         evidence: a.evidence,
         acceptance: a.acceptance,
         changed,
+        delivered,
     };
     let (change, settled) = state
         .teams

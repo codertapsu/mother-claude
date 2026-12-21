@@ -508,7 +508,7 @@ pub fn plan_rev<'a>(goal: &Goal, work: impl Iterator<Item = &'a Task>) -> String
     let tasks: Vec<Value> = work
         .filter(|t| t.status != TaskStatus::Cancelled)
         .map(|t| {
-            serde_json::json!({
+            let mut packet = serde_json::json!({
                 "id": t.id,
                 "title": t.title,
                 "goal": t.goal,
@@ -520,7 +520,13 @@ pub fn plan_rev<'a>(goal: &Goal, work: impl Iterator<Item = &'a Task>) -> String
                 "files": t.files,
                 "constraints": t.constraints,
                 "dependsOn": t.depends_on,
-            })
+            });
+            // Only when there are any: a plan without them keeps the
+            // revision it had.
+            if !t.deliverables.is_empty() {
+                packet["deliverables"] = serde_json::json!(t.deliverables);
+            }
+            packet
         })
         .collect();
     let plan = serde_json::json!({ "brief": goal.brief, "planRef": goal.plan_ref, "tasks": tasks });

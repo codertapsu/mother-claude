@@ -38,8 +38,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::board::{
-    self, verdict_line, AcceptanceStatus, Board, GateRun, Goal, GoalStatus, Reviewer, Task,
-    TaskReport, TaskStatus, Verdict, VerdictKind,
+    self, delivered_line, verdict_line, AcceptanceStatus, Board, GateRun, Goal, GoalStatus,
+    Reviewer, Task, TaskReport, TaskStatus, Verdict, VerdictKind,
 };
 use super::capacity::{self, Admission, RunningWorker, StartRequest};
 use super::router::{self, ModelChoice, TaskClass, TaskFacts};

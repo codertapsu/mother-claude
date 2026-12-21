@@ -91,6 +91,24 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
                 }
                 None => {}
             }
+            // The files it names to deliver: Mother Claude's own check.
+            let n = r.delivered.len();
+            if n > 0 {
+                let there = r
+                    .delivered
+                    .iter()
+                    .filter(|d| d.state == DeliveredState::Ok)
+                    .count();
+                extra.push(match (there, n) {
+                    (t, n) if t == n => format!(
+                        "{n} {} delivered by Mother Claude's check",
+                        if n == 1 { "file" } else { "files" }
+                    ),
+                    (t, n) => {
+                        format!("{t} of the {n} files it delivers there by Mother Claude's check")
+                    }
+                });
+            }
             // What it ran is its claim: task_get shows each command.
             match r.evidence.iter().filter(|e| !e.verified).count() {
                 0 => {}

@@ -1,0 +1,255 @@
+//! A task's deliverables, checked at its `task_done`: in the commit Mother
+//! Claude recorded (a regular file, not empty, changed since its work
+//! started; never a link, a folder or a submodule), or in a folder as the
+//! files are (inside it once links are resolved).
+
+use super::*;
+use crate::machines::code::{in_commit, in_folder, CodeError, FileCheck, FileState};
+
+struct Repo {
+    w: World,
+    top: PathBuf,
+}
+
+impl Repo {
+    fn new() -> Self {
+        let w = World::new();
+        let top = w.dir.join("repo");
+        w.fx.git(&w.dir, &["init", "-q", s(&top)]);
+        Self { w, top }
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        self.w.fx.git(&self.top, args)
+    }
+
+    /// Writes the files, commits everything, answers the commit.
+    fn commit(&self, files: &[(&str, &str)]) -> String {
+        for (rel, content) in files {
+            put(&self.top, rel, content);
+        }
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-q", "--allow-empty", "-m", "work"]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    fn check(
+        &self,
+        folder: &Path,
+        base: Option<&str>,
+        head: &str,
+        paths: &[&str],
+    ) -> Vec<FileCheck> {
+        let paths: Vec<String> = paths.iter().map(|p| p.to_string()).collect();
+        in_commit(&runner(), folder, base, head, &paths).expect("a check")
+    }
+}
+
+fn states(found: &[FileCheck]) -> Vec<(&str, FileState)> {
+    found.iter().map(|f| (f.path.as_str(), f.state)).collect()
+}
+
+#[test]
+fn a_deliverable_is_read_in_the_commit_its_task_ended_at() {
+    let r = Repo::new();
+    let base = r.commit(&[("notes/old.md", "kept as it was\n"), ("README.md", "x\n")]);
+    std::fs::create_dir_all(r.top.join("docs")).expect("mkdir");
+    let head = r.commit(&[
+        ("report.md", "the findings\n"),
+        ("empty.md", ""),
+        ("docs/guide.md", "how to\n"),
+    ]);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("report.md", r.top.join("link.md")).expect("a link");
+    }
+    let head = match cfg!(unix) {
+        true => r.commit(&[]),
+        false => head,
+    };
+    let found = r.check(
+        &r.top,
+        Some(&base),
+        &head,
+        &[
+            "report.md",
+            "empty.md",
+            "notes/old.md",
+            "missing.md",
+            "docs",
+            "docs/guide.md",
+        ],
+    );
+    assert_eq!(
+        states(&found),
+        vec![
+            ("report.md", FileState::Ok),
+            ("empty.md", FileState::Empty),
+            ("notes/old.md", FileState::Unchanged),
+            ("missing.md", FileState::Missing),
+            // Asked beside a file inside it, a folder is not listed at all.
+            ("docs", FileState::Missing),
+            ("docs/guide.md", FileState::Ok),
+        ]
+    );
+    let report = &found[0];
+    assert_eq!(report.bytes, "the findings\n".len() as u64);
+    assert_eq!(
+        report.blob.as_deref(),
+        Some(r.git(&["rev-parse", &format!("{head}:report.md")]).as_str())
+    );
+    assert!(
+        report.sha256.is_none(),
+        "a commit's file is kept by its object"
+    );
+    // A folder alone is no file.
+    assert_eq!(
+        states(&r.check(&r.top, Some(&base), &head, &["docs"])),
+        vec![("docs", FileState::NotAFile)]
+    );
+    // A link is never a deliverable, whatever it points at.
+    #[cfg(unix)]
+    assert_eq!(
+        states(&r.check(&r.top, Some(&base), &head, &["link.md"])),
+        vec![("link.md", FileState::NotAFile)]
+    );
+    // Without a recorded start nothing reads as unchanged.
+    assert_eq!(
+        states(&r.check(&r.top, None, &head, &["notes/old.md"])),
+        vec![("notes/old.md", FileState::Ok)]
+    );
+}
+
+#[test]
+fn a_deliverable_is_relative_to_its_roles_folder() {
+    let r = Repo::new();
+    let base = r.commit(&[("README.md", "x\n")]);
+    let head = r.commit(&[
+        ("app/out/report.md", "done\n"),
+        ("report.md", "the top's\n"),
+    ]);
+    let app = r.top.join("app");
+    assert_eq!(
+        states(&r.check(&app, Some(&base), &head, &["out/report.md", "report.md"])),
+        vec![
+            ("out/report.md", FileState::Ok),
+            ("report.md", FileState::Missing)
+        ]
+    );
+    // Its paths are matched as written: a glob is no path.
+    assert_eq!(
+        states(&r.check(&app, Some(&base), &head, &["out/*.md"])),
+        vec![("out/*.md", FileState::Missing)]
+    );
+}
+
+#[test]
+fn a_check_takes_only_paths_and_commits_it_may() {
+    let r = Repo::new();
+    let head = r.commit(&[("a.md", "a\n")]);
+    let paths = |p: &[&str]| p.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+    for bad in [
+        "../outside.md",
+        "/etc/passwd",
+        ".git/config",
+        "a/../../b.md",
+        "",
+    ] {
+        let e = in_commit(&runner(), &r.top, None, &head, &paths(&[bad])).unwrap_err();
+        assert!(
+            matches!(e, CodeError::Invalid { what: "path", .. }),
+            "{bad}: {e}"
+        );
+        let e = in_folder(&r.top, &paths(&[bad]), None).unwrap_err();
+        assert!(
+            matches!(e, CodeError::Invalid { what: "path", .. }),
+            "{bad}: {e}"
+        );
+    }
+    let e = in_commit(&runner(), &r.top, None, "HEAD", &paths(&["a.md"])).unwrap_err();
+    assert!(
+        matches!(e, CodeError::Invalid { what: "commit", .. }),
+        "{e}"
+    );
+    let unknown = "0".repeat(40);
+    let e = in_commit(&runner(), &r.top, None, &unknown, &paths(&["a.md"])).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            CodeError::Invalid {
+                what: "commit (not in this repository)",
+                ..
+            }
+        ),
+        "{e}"
+    );
+    let eleven: Vec<String> = (0..11).map(|i| format!("f{i}.md")).collect();
+    assert!(in_commit(&runner(), &r.top, None, &head, &eleven).is_err());
+    let elsewhere = r.w.dir.join("plain");
+    std::fs::create_dir_all(&elsewhere).expect("mkdir");
+    let e = in_commit(&runner(), &elsewhere, None, &head, &paths(&["a.md"])).unwrap_err();
+    assert!(matches!(e, CodeError::NotARepository(_)), "{e}");
+}
+
+#[test]
+fn in_a_folder_a_deliverable_is_the_file_as_it_is() {
+    let w = World::new();
+    let folder = w.dir.join("plain");
+    put(&folder, "report.md", "the findings\n");
+    put(&folder, "empty.md", "");
+    put(&folder, "sub/notes.md", "notes\n");
+    put(&w.dir, "outside.md", "not the folder's\n");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(w.dir.join("outside.md"), folder.join("away.md"))
+            .expect("a link out");
+        std::os::unix::fs::symlink("report.md", folder.join("here.md")).expect("a link in");
+    }
+    let paths: Vec<String> = ["report.md", "empty.md", "sub", "missing.md", "sub/notes.md"]
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+    let found = in_folder(&folder, &paths, None).expect("a check");
+    assert_eq!(
+        states(&found),
+        vec![
+            ("report.md", FileState::Ok),
+            ("empty.md", FileState::Empty),
+            ("sub", FileState::NotAFile),
+            ("missing.md", FileState::Missing),
+            ("sub/notes.md", FileState::Ok),
+        ]
+    );
+    assert_eq!(found[0].bytes, 13);
+    assert_eq!(
+        found[0].sha256.as_deref(),
+        Some(crate::machines::code::check::sha256_hex(b"the findings\n").as_str())
+    );
+    assert!(found[0].blob.is_none());
+    assert!(
+        found[1].sha256.is_none(),
+        "nothing to keep of an empty file"
+    );
+    #[cfg(unix)]
+    {
+        let links = vec!["away.md".to_string(), "here.md".to_string()];
+        assert_eq!(
+            states(&in_folder(&folder, &links, None).expect("a check")),
+            vec![("away.md", FileState::NotAFile), ("here.md", FileState::Ok)]
+        );
+    }
+    // Written before its task was first handed out: unchanged — but only
+    // past the grace a clock elsewhere may be off by.
+    let now = chrono::Utc::now().timestamp_millis();
+    let one = vec!["report.md".to_string()];
+    let later = now + crate::machines::code::SINCE_GRACE_MS + 60_000;
+    assert_eq!(
+        states(&in_folder(&folder, &one, Some(later)).expect("a check")),
+        vec![("report.md", FileState::Unchanged)]
+    );
+    assert_eq!(
+        states(&in_folder(&folder, &one, Some(now + 30_000)).expect("a check")),
+        vec![("report.md", FileState::Ok)]
+    );
+    assert!(in_folder(&w.dir.join("nowhere"), &one, None).is_err());
+}

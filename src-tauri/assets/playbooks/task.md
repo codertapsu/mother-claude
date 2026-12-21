@@ -33,6 +33,9 @@ do what it says, show that it works, and report what you did.
   skipped test is worth a look too.
 - In a worktree of your own, commit your work: Mother Claude reads
   commits, and refuses a finish while tracked files are not committed.
+- The packet names files to deliver? Each must be there, not empty and
+  changed by this task, at the path it names: Mother Claude checks them at
+  `task_done`, and refuses `done` while one is not.
 - Read your change as its reviewer will: `task_diff {"id": N}` shows what
   you committed. Is all the packet asks there? Is anything there it did
   not ask for? Do the names say what things do? Do the tests test
