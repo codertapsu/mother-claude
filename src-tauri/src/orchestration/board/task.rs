@@ -405,6 +405,12 @@ pub struct Task {
     /// never counts the rounds before it twice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub round_started_at: Option<i64>,
+    /// When Mother Claude asked its holder for its result in this round:
+    /// the session stopped holding it with nothing to say
+    /// ([`Board::ask_result`]). Asked once a round; stopped again, the task
+    /// goes to the lead ([`Board::no_result`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result_asked_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<i64>,
     /// A role on another computer finished it: the branch its work became.
@@ -1039,6 +1045,7 @@ impl Board {
         task.claimed_by = Some(session.clone());
         task.started_at.get_or_insert(now);
         task.round_started_at = Some(now);
+        task.result_asked_at = None;
         if task.role.is_none() {
             // As an assignment: its kind's role that took it keeps it.
             task.role = Some(role.clone());
@@ -1104,6 +1111,7 @@ impl Board {
         task.claimed_by = Some(session.to_string());
         task.started_at.get_or_insert(now);
         task.round_started_at = Some(now);
+        task.result_asked_at = None;
         if task.role.is_none() {
             // Its kind's role that took it keeps it, for every later round.
             task.role = Some(role.id.clone());
@@ -2039,6 +2047,79 @@ impl Board {
             });
         }
         out
+    }
+
+    /// The task `session` holds, as one Mother Claude may ask it about: held
+    /// by it, and waiting for nothing.
+    fn held_quiet(&mut self, id: u64, session: &str) -> Result<&mut Task, BoardError> {
+        let task = self.get_mut(id)?;
+        if !task.status.held() || task.claimed_by.as_deref() != Some(session) {
+            return Err(BoardError::Conflict(format!(
+                "Task {id} is no longer held by session {}.",
+                short_id(session)
+            )));
+        }
+        if task.waits() {
+            return Err(BoardError::Conflict(format!("Task {id} waits.")));
+        }
+        Ok(task)
+    }
+
+    /// Mother Claude asked the session that holds task `id` for its result:
+    /// it stopped between turns holding it, with nothing to say
+    /// (docs/TEAMS.md "A role that stops without a result"). Once a round:
+    /// refused while `session` does not hold it, while it waits, and once it
+    /// was asked.
+    pub fn ask_result(&mut self, id: u64, session: &str, now: i64) -> Result<Change, BoardError> {
+        let task = self.held_quiet(id, session)?;
+        if task.result_asked_at.is_some() {
+            return Err(BoardError::Conflict(format!(
+                "Task {id}'s result was asked for already."
+            )));
+        }
+        task.result_asked_at = Some(now);
+        task.log(now, SYSTEM, "result asked", Some(short_id(session)));
+        Ok(Change {
+            task: task.clone(),
+            kinds: vec![ChangeKind::ResultAsked],
+            actor: Actor::System,
+            before: task.status,
+            held_by: None,
+        })
+    }
+
+    /// The session that holds task `id` stopped again without a result once
+    /// Mother Claude had asked for it ([`Board::ask_result`]): the task
+    /// waits for a decision of the lead's ([`WaitKind::Need`]), who answers
+    /// it, hands it to another role or passes it to the user. Refused while
+    /// `session` does not hold it, while it waits, and before it was asked.
+    pub fn no_result(&mut self, id: u64, session: &str, now: i64) -> Result<Change, BoardError> {
+        let task = self.held_quiet(id, session)?;
+        if task.result_asked_at.is_none() {
+            return Err(BoardError::Conflict(format!(
+                "Task {id}'s result was not asked for yet."
+            )));
+        }
+        let what = if task.is_review() {
+            "a verdict"
+        } else {
+            "a result"
+        };
+        let why = format!(
+            "Its role's session stopped twice without {what}, or saying what it needs: Mother \
+             Claude asked for it once in between."
+        );
+        task.log(now, SYSTEM, "blocked", Some(why.clone()));
+        task.log(now, SYSTEM, "needs", Some("decision".into()));
+        task.blocked = Some(why);
+        task.wait = Some(Wait::need(Some("decision"), false));
+        Ok(Change {
+            task: task.clone(),
+            kinds: vec![ChangeKind::Blocked, ChangeKind::Needs, ChangeKind::NoResult],
+            actor: Actor::System,
+            before: task.status,
+            held_by: None,
+        })
     }
 
     /// Keep the board bounded: drop the oldest ended tasks beyond

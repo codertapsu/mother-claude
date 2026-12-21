@@ -1468,6 +1468,13 @@ pub async fn status(
         state.machines.work.roles.save(&h);
     }
     let mut v = status_view(state, &h);
+    // Whether its session sits quiet between turns (the lead's computer
+    // asks it for its result after a while; an older one does not read
+    // it).
+    let r = h.record();
+    if let Some(s) = r.session.as_deref().filter(|_| liveness(state, &r).0) {
+        v["quiet"] = json!(crate::orchestration::teams::session_quiet(state, s).await);
+    }
     if q.head {
         if let Some(head) = head_in_place(state, &h.record()).await {
             v["head"] = json!(head);

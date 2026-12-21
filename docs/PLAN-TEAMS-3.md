@@ -624,7 +624,7 @@ that turned into several commits, or was done differently, says so here and unde
 ### M1 — Nothing stalls, nothing is approved blind (v0.21.0)
 
 - [x] 1. `feat(teams): whose move it is`
-- [ ] 2. `feat(teams): ask a role that stopped without a result, once`
+- [x] 2. `feat(teams): ask a role that stopped without a result, once`
 - [ ] 3. `feat(teams): a stalled team needs you`
 - [ ] 4. `feat(teams): acceptance results in task_done`
 - [ ] 5. `feat(teams): what a task changed, read by Mother Claude`
@@ -678,3 +678,6 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-21 | Approved as written. | |
 | 2026-12-21 | M0's first four commits are grouped as store, text and changes / the task and its waits / reviews and the gate / goals and rulings, and commits 6–9 are one file each. | Each commit moves one area whole, so its moves read as moves. |
 | 2026-12-21 | `team_status` answers `yourMoves`, a list, where M1 says `yourMove`. | A lead often has more than one move; the list is oldest first, and empty when nothing is its. |
+| 2026-12-21 | `RemoteStatus` gains `quiet`, where M1 says `background`: the role's computer says whether its session sits quiet (no turn, nothing in the background, no pause, no card open). | Only that computer knows the cards open in its session; one bit says all the lead needs. |
+| 2026-12-21 | A foreign session that took a role is never asked for its result, nor its lead reminded. | It is a person's own session: Mother Claude never starts or stops it either. |
+| 2026-12-21 | Which of its moves the lead was reminded of is kept while Mother Claude runs, not on the board. | A reminder is a nudge, not a state of the work: after a restart a move may be reminded of once more. |

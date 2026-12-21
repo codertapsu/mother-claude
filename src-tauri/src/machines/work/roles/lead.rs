@@ -1611,6 +1611,7 @@ pub async fn refresh(state: &AppState, team_id: &str, role: &str) {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 s.paused = v.get("paused").and_then(Value::as_bool).unwrap_or(false);
+                s.quiet = v.get("quiet").and_then(Value::as_bool);
                 s.session = v
                     .get("session")
                     .and_then(Value::as_str)

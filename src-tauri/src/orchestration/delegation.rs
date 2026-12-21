@@ -1256,6 +1256,40 @@ mod tests {
     }
 
     #[test]
+    fn the_lead_decides_on_a_task_whose_role_stopped_twice_without_a_result() {
+        let mut b = Board::new("/w/app");
+        let draft = TaskDraft {
+            title: "Login   form".into(),
+            role: Some("frontend".into()),
+            ..Default::default()
+        };
+        b.create(draft, &lead(), &roles(), 1).unwrap();
+        b.assign(1, "s-fe", &role_ref("frontend"), 2).unwrap();
+        // Asking its session is no news for anybody.
+        let c = b.ask_result(1, "s-fe", 3).unwrap();
+        assert_eq!(notices(&c), (None, None));
+        assert!(!lead_may_sleep(&c));
+        let c = b.no_result(1, "s-fe", 4).unwrap();
+        assert_eq!(
+            notices(&c),
+            (
+                Some(
+                    "[Mother Claude · board] Task 1 (frontend) «Login form»: its session stopped \
+                     twice without a result or saying what it needs; Mother Claude asked for it \
+                     once in between. Decide what happens to it: answer it with task_update \
+                     {\"id\": 1, \"blocked\": \"\", \"note\": \"what to do\"} (it reaches the \
+                     session), give it to another role, cancel it — or, when only your user can \
+                     decide, pass it on with task_update {\"id\": 1, \"askUser\": true}."
+                        .to_string()
+                ),
+                None
+            )
+        );
+        // It wakes the lead: it is the lead's to decide.
+        assert!(!lead_may_sleep(&c));
+    }
+
+    #[test]
     fn the_lead_hears_of_a_proposal_and_its_role_of_the_answer() {
         let mut b = Board::new("/w/app");
         let draft = |title: &str, role: &str| TaskDraft {

@@ -68,6 +68,17 @@ impl Move {
         self
     }
 
+    /// What tells it from every other move while it waits: its goal, its
+    /// task and what it asks for (a reminder goes once a move).
+    pub fn key(&self) -> String {
+        format!(
+            "{}/{}/{}",
+            self.goal.unwrap_or(0),
+            self.task.unwrap_or(0),
+            self.what
+        )
+    }
+
     /// Whether it is `role`'s to make (the lead's when `lead`).
     pub fn is_for(&self, role: &str, lead: bool) -> bool {
         match self.who {

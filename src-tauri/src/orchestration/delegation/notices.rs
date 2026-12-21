@@ -262,6 +262,24 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             ),
         });
     }
+    // Its role stopped twice without a result (Mother Claude asked once):
+    // the lead decides what happens to it.
+    if change.is(ChangeKind::NoResult) {
+        let id = t.id;
+        let what = if t.is_review() {
+            "a verdict"
+        } else {
+            "a result"
+        };
+        to_lead = Some(format!(
+            "{head} «{}»: its session stopped twice without {what} or saying what it needs; \
+             Mother Claude asked for it once in between. Decide what happens to it: answer it \
+             with task_update {{\"id\": {id}, \"blocked\": \"\", \"note\": \"what to do\"}} \
+             (it reaches the session), give it to another role, cancel it — or, when only your \
+             user can decide, pass it on with task_update {{\"id\": {id}, \"askUser\": true}}.",
+            quote(&t.title)
+        ));
+    }
     // What it needed, answered by the user (the lead passed it on).
     if change.is(ChangeKind::Answered) && by_user {
         let answer = t

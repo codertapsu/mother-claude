@@ -176,6 +176,14 @@ at each read, never stored; a stopped team needs nothing. **Whose move
 it is** (`orchestration::moves`) is computed the same way: for each open
 goal and task, who acts next (the lead, a role, the user, Mother Claude)
 and since when; `team_status` gives the caller its own (`yourMoves`).
+**A role that stops without a result** (`launcher::nudge_quiet`): a
+worker that sits quiet (`teams::quiet`: between turns, nothing in the
+background, no pause, no card open — never a foreign session, and a role
+elsewhere only when its computer says so, `RemoteStatus::quiet`) holding
+a task that waits for nothing is asked for its result once a round
+(`Task.result_asked_at`); quiet as long again, the task waits for the
+lead's decision (`Board::no_result`, `need: decision`). A quiet lead is
+reminded of each of its own moves once.
 **A paused team** (`orchestration::pause`, `Team.paused`) starts, hands out, idles
 out and writes to nothing (thread messages and notices wait, `409
 team_paused`); its owned sessions here are paused by hand at their safe

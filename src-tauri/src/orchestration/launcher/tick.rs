@@ -340,6 +340,12 @@ pub(super) async fn tick_team(
         )
         .cloned();
         if !alive {
+            // Down: a session that comes up starts its quiet wait afresh.
+            if rt.quiet_since.is_some() {
+                state
+                    .teams
+                    .with_runtime(&team.id, &role.id, |r| r.quiet_since = None);
+            }
             if sid.is_some() && slot.stopped_at.is_none() && !rt.starting {
                 // Its session ended (by itself, or a crash): stopped.
                 state.teams.update(&team.id, |t| {
@@ -449,13 +455,14 @@ pub(super) async fn tick_team(
             continue;
         }
         if let Some(p) = paused {
-            // Held as its team is: handed nothing, never stopped as idle. A
-            // session that came up after the pause (a start under way then)
-            // is held too.
-            if rt.idle_since.is_some() {
-                state
-                    .teams
-                    .with_runtime(&team.id, &role.id, |r| r.idle_since = None);
+            // Held as its team is: handed nothing, never stopped as idle nor
+            // asked anything. A session that came up after the pause (a
+            // start under way then) is held too.
+            if rt.idle_since.is_some() || rt.quiet_since.is_some() {
+                state.teams.with_runtime(&team.id, &role.id, |r| {
+                    r.idle_since = None;
+                    r.quiet_since = None;
+                });
             }
             let held = p
                 .roles
@@ -472,10 +479,11 @@ pub(super) async fn tick_team(
         }
         // Up: hand it the next task when it sits idle with nothing.
         if busy {
-            if rt.idle_since.is_some() {
-                state
-                    .teams
-                    .with_runtime(&team.id, &role.id, |r| r.idle_since = None);
+            if rt.idle_since.is_some() || rt.quiet_since.is_some() {
+                state.teams.with_runtime(&team.id, &role.id, |r| {
+                    r.idle_since = None;
+                    r.quiet_since = None;
+                });
             }
             continue;
         }
@@ -516,6 +524,8 @@ pub(super) async fn tick_team(
                 continue;
             }
         }
+        // Quiet with something of its own to do: asked for it.
+        changed |= nudge_quiet(state, team, role, held.as_ref(), now).await;
         // Idle with nothing to do: stopped after the template's minutes.
         let nothing = if role.lead {
             !open && workers_up == 0

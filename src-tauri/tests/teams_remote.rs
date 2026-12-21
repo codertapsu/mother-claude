@@ -1676,6 +1676,46 @@ async fn team_messages_cross_the_computers_both_ways() {
         there.alive && !there.paused && !there.unprompted,
         "{there:?}"
     );
+    // ── quiet there holding its task: asked for its result only once its
+    // computer says its session sits quiet (an older one says nothing) ──
+    assert_eq!(
+        there.quiet,
+        Some(false),
+        "a session B only records never sits quiet"
+    );
+    let windows = t.role("windows").unwrap().clone();
+    let held = || {
+        w.a.st
+            .teams
+            .boards
+            .read(&t.project, |b| b.get(task).cloned())
+            .unwrap()
+    };
+    let asked = format!("[Mother Claude · board] You hold task {task} «Windows build»");
+    let asks = || {
+        w.b.st
+            .machines
+            .recorded_role_messages()
+            .iter()
+            .filter(|m| m["text"].as_str().is_some_and(|x| x.starts_with(&asked)))
+            .count()
+    };
+    let now = mother_claude_lib::claude::registry::now_ms();
+    for quiet in [None, Some(false), Some(true)] {
+        w.a.st
+            .teams
+            .set_remote_status(&binding, |s| s.quiet = quiet);
+        w.a.st.teams.with_runtime(&team, "windows", |r| {
+            r.quiet_since = Some(now - launcher::RESULT_ASK_AFTER_MS - 60_000);
+        });
+        let nudged = launcher::nudge_quiet(&w.a.st, &t, &windows, Some(&held()), now).await;
+        assert_eq!(nudged, quiet == Some(true), "{quiet:?}");
+        assert_eq!(asks(), usize::from(quiet == Some(true)), "{quiet:?}");
+    }
+    assert!(held().result_asked_at.is_some());
+    w.a.st
+        .teams
+        .set_remote_status(&binding, |s| s.quiet = Some(false));
     let sent = w.b.st.machines.recorded_role_messages().len();
     // Paused there: it waits with it.
     w.a.st

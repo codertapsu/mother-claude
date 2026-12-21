@@ -640,6 +640,86 @@ fn each_round_of_a_task_starts_at_its_own_assignment() {
 }
 
 #[test]
+fn a_holder_with_no_result_is_asked_once_a_round_then_its_task_waits_for_the_lead() {
+    let mut b = Board::new("/w/app");
+    b.create(draft("Login", "frontend"), &lead(), &roles(), 1)
+        .unwrap();
+    b.assign(1, "w1", &role_ref("frontend"), 2).unwrap();
+    // Not asked yet: nothing to go to the lead about.
+    assert_eq!(b.no_result(1, "w1", 3).unwrap_err().code(), "conflict");
+    // Only the session that holds it is asked, once a round.
+    assert_eq!(b.ask_result(1, "w2", 3).unwrap_err().code(), "conflict");
+    let c = b.ask_result(1, "w1", 4).unwrap();
+    assert_eq!(c.kinds, vec![ChangeKind::ResultAsked]);
+    assert_eq!(c.actor, Actor::System);
+    assert_eq!(c.task.result_asked_at, Some(4));
+    assert!(logged(&c.task, "result asked", "w1"));
+    assert_eq!(b.ask_result(1, "w1", 5).unwrap_err().code(), "conflict");
+    // Stopped again without one: it waits for the lead's decision, still
+    // held by its session.
+    assert_eq!(b.no_result(1, "w2", 6).unwrap_err().code(), "conflict");
+    let c = b.no_result(1, "w1", 6).unwrap();
+    assert_eq!(
+        c.kinds,
+        vec![ChangeKind::Blocked, ChangeKind::Needs, ChangeKind::NoResult]
+    );
+    let t = &c.task;
+    assert_eq!(
+        (t.status, t.claimed_by.as_deref()),
+        (TaskStatus::Claimed, Some("w1"))
+    );
+    let w = t.wait.as_ref().unwrap();
+    assert_eq!(
+        (&w.kind, w.need.as_deref(), w.ask_user),
+        (&WaitKind::Need, Some("decision"), false)
+    );
+    let why = t.blocked.as_deref().unwrap();
+    assert!(why.contains("stopped twice without a result"), "{why}");
+    assert!(logged(t, "needs", "decision"));
+    // The board keeps it so; while it waits, it is neither asked nor
+    // blocked again.
+    assert_eq!(b.settle(7), Vec::new());
+    assert_eq!(b.no_result(1, "w1", 8).unwrap_err().code(), "conflict");
+    // The lead's answer reaches its session as any answer does.
+    let c = b
+        .update(
+            1,
+            TaskPatch {
+                blocked: Some(String::new()),
+                note: Some("Use the email field.".into()),
+                ..Default::default()
+            },
+            &lead(),
+            &roles(),
+            9,
+        )
+        .unwrap();
+    assert!(c.is(ChangeKind::Answered) && c.task.wait.is_none());
+    // In the same round it is not asked again…
+    assert_eq!(b.ask_result(1, "w1", 10).unwrap_err().code(), "conflict");
+    // …and its next round starts unasked.
+    b.release("w1", "its session ended", 11);
+    let c = b.assign(1, "w3", &role_ref("frontend"), 12).unwrap();
+    assert_eq!(c.task.result_asked_at, None);
+    let json = serde_json::to_value(&c.task).unwrap();
+    assert!(json.get("resultAskedAt").is_none(), "{json}");
+    b.ask_result(1, "w3", 13).unwrap();
+    assert_eq!(
+        serde_json::to_value(b.get(1).unwrap()).unwrap()["resultAskedAt"],
+        13
+    );
+    // A review task waits for a verdict, not a result.
+    b.create(draft("Check", "backend"), &lead(), &roles(), 14)
+        .unwrap();
+    b.get_mut(2).unwrap().review_of = Some(1);
+    b.assign(2, "w4", &role_ref("backend"), 15).unwrap();
+    b.ask_result(2, "w4", 16).unwrap();
+    let c = b.no_result(2, "w4", 17).unwrap();
+    let why = c.task.blocked.unwrap();
+    assert!(why.contains("without a verdict"), "{why}");
+}
+
+#[test]
 fn a_refused_change_changes_nothing() {
     let mut b = Board::new("/p");
     for t in ["API", "Form"] {

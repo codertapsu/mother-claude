@@ -5719,6 +5719,252 @@ async fn a_worker_says_what_it_needs_and_the_user_answers_what_only_they_can() {
     .await;
 }
 
+/// Wait until session `id` sits quiet between turns (`teams::quiet`).
+async fn until_quiet(f: &Fixture, id: &str) {
+    for _ in 0..500 {
+        if mother_claude_lib::orchestration::teams::session_quiet(&f.st, id).await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("{id} never sat quiet");
+}
+
+/// Tick the loop with `role`'s session quiet for `ms` already, until
+/// `done`.
+async fn tick_quiet<F: FnMut() -> bool>(
+    f: &Fixture,
+    team: &str,
+    role: &str,
+    ms: i64,
+    what: &str,
+    mut done: F,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let since = mother_claude_lib::claude::registry::now_ms() - ms;
+        f.st.teams
+            .with_runtime(team, role, |r| r.quiet_since = Some(since));
+        launcher::tick(&f.st).await;
+        if done() {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A worker that stops holding its task without a result (docs/TEAMS.md "A
+/// role that stops without a result"): left alone while a card is open in
+/// it, while background work runs and while it is paused; quiet, it is
+/// asked for its result once, and quiet as long again without one, its
+/// task waits for the lead's decision. The lead, quiet with that move of
+/// its own, is reminded of it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_that_stops_without_a_result_is_asked_once_then_its_task_goes_to_the_lead() {
+    use mother_claude_lib::claude::owned;
+    use mother_claude_lib::orchestration::launcher::{LEAD_REMIND_AFTER_MS, RESULT_ASK_AFTER_MS};
+    let f = boot().await;
+    let (team_id, lead) = delivery_team(&f).await;
+    let (t1, fe) = task_for(&f, &team_id, &lead, "frontend", "Login form").await;
+    let project = f.project();
+    let task = || {
+        f.st.teams
+            .boards
+            .read(&project, |b| b.get(t1).cloned())
+            .unwrap()
+    };
+    let asked = format!(
+        "[Mother Claude · board] You hold task {t1} «Login form», and your session stopped \
+         without a result. Finish it with task_done"
+    );
+    let asks = || {
+        f.messages(&fe)
+            .iter()
+            .filter(|m| m.starts_with(&asked))
+            .count()
+    };
+    let long = RESULT_ASK_AFTER_MS + 60_000;
+    // A few passes of the loop with the frontend quiet for long already:
+    // nothing is asked while it is not.
+    let left_alone = |what: &'static str| {
+        let (f, team_id, task) = (&f, &team_id, &task);
+        async move {
+            for _ in 0..3 {
+                let since = mother_claude_lib::claude::registry::now_ms() - long;
+                f.st.teams
+                    .with_runtime(team_id, "frontend", |r| r.quiet_since = Some(since));
+                launcher::tick(&f.st).await;
+            }
+            assert_eq!(task().result_asked_at, None, "asked {what}");
+            assert_eq!(
+                f.st.teams.runtime(team_id, "frontend").quiet_since,
+                None,
+                "not quiet {what}"
+            );
+        }
+    };
+    until_quiet(&f, &fe).await;
+
+    // ── a card open in it ──
+    owned::send(&f.st, &fe, "bash", &[]).await.unwrap();
+    wait_for("the frontend's card", || !f.st.pending.list(&fe).is_empty()).await;
+    left_alone("with a card open").await;
+    let item = f.st.pending.list(&fe)[0].id.clone();
+    let (s, v) = f
+        .call(
+            "POST",
+            &format!("/sessions/{fe}/respond"),
+            &f.desktop(),
+            Some(json!({ "requestId": item, "decision": "deny" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    until_quiet(&f, &fe).await;
+
+    // ── background work that resumes it ──
+    owned::send(&f.st, &fe, "task", &[]).await.unwrap();
+    wait_for("the frontend's background task", || {
+        owned::tasks(&f.st, &fe)
+            .0
+            .first()
+            .is_some_and(|a| a.can_stop)
+            && owned::live_state(&f.st, &fe).is_some_and(|l| !l.turn_active)
+    })
+    .await;
+    left_alone("with background work").await;
+    owned::stop_task(&f.st, &fe, "t1").await.unwrap();
+    wait_for("the stopped task", || {
+        owned::tasks(&f.st, &fe)
+            .0
+            .first()
+            .is_some_and(|a| !a.can_stop)
+    })
+    .await;
+    owned::send(&f.st, &fe, "hello", &[]).await.unwrap();
+    until_quiet(&f, &fe).await;
+
+    // ── paused ──
+    let (s, v) = f
+        .call(
+            "POST",
+            &format!("/sessions/{fe}/pause"),
+            &f.desktop(),
+            Some(json!({ "confirmed": true })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    left_alone("while paused").await;
+    let (s, v) = f
+        .call(
+            "POST",
+            &format!("/sessions/{fe}/resume"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(asks(), 0);
+
+    // ── quiet: asked for its result, once ──
+    tick_quiet(&f, &team_id, "frontend", long, "the frontend asked", || {
+        task().result_asked_at.is_some()
+    })
+    .await;
+    wait_for("the frontend reads the question", || asks() == 1).await;
+    assert!(task().wait.is_none());
+    // Quiet again at once: its task does not go to the lead yet, nor is it
+    // asked twice.
+    until_quiet(&f, &fe).await;
+    for _ in 0..3 {
+        let since = mother_claude_lib::claude::registry::now_ms() - long;
+        f.st.teams
+            .with_runtime(&team_id, "frontend", |r| r.quiet_since = Some(since));
+        launcher::tick(&f.st).await;
+    }
+    assert!(task().wait.is_none(), "asked a moment ago");
+    assert_eq!(asks(), 1);
+
+    // ── quiet as long again: its task waits for the lead's decision ──
+    let then = mother_claude_lib::claude::registry::now_ms() - long;
+    f.st.teams
+        .boards
+        .mutate(&project, |b| {
+            for t in b.tasks.iter_mut().filter(|t| t.id == t1) {
+                t.result_asked_at = Some(then);
+            }
+            Ok::<_, ()>(())
+        })
+        .unwrap();
+    tick_quiet(
+        &f,
+        &team_id,
+        "frontend",
+        long,
+        "its task goes to the lead",
+        || task().wait.is_some(),
+    )
+    .await;
+    let t = task();
+    let w = t.wait.as_ref().unwrap();
+    assert_eq!(
+        (w.need.as_deref(), w.ask_user),
+        (Some("decision"), false),
+        "{t:?}"
+    );
+    assert_eq!(t.claimed_by.as_deref(), Some(fe.as_str()), "still its");
+    let heard = format!(
+        "[Mother Claude · board] Task {t1} (frontend) «Login form»: its session stopped twice \
+         without a result"
+    );
+    wait_for("the lead hears it", || {
+        f.messages(&lead).iter().any(|m| m.starts_with(&heard))
+    })
+    .await;
+    assert_eq!(asks(), 1, "never asked twice in a round");
+    let status = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
+    let needs = format!("Task {t1} «Login form» needs a decision: «Its role's session stopped");
+    assert!(
+        status["yourMoves"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["task"] == t1 && m["what"].as_str().unwrap().starts_with(&needs)),
+        "{status}"
+    );
+
+    // ── the lead, quiet with that move: reminded of it once ──
+    let reminder = "[Mother Claude · board] These wait for you, oldest first:\n";
+    let reminders = || {
+        f.messages(&lead)
+            .into_iter()
+            .filter(|m| m.starts_with(reminder))
+            .collect::<Vec<_>>()
+    };
+    until_quiet(&f, &lead).await;
+    tick_quiet(
+        &f,
+        &team_id,
+        "lead",
+        LEAD_REMIND_AFTER_MS + 60_000,
+        "the lead reminded",
+        || f.st.teams.runtime(&team_id, "lead").reminded_at.is_some(),
+    )
+    .await;
+    wait_for("the lead reads its reminder", || reminders().len() == 1).await;
+    let text = &reminders()[0];
+    assert!(text.contains(&format!("\n- {needs}")), "{text}");
+    until_quiet(&f, &lead).await;
+    for _ in 0..3 {
+        let since = mother_claude_lib::claude::registry::now_ms() - LEAD_REMIND_AFTER_MS - 60_000;
+        f.st.teams
+            .with_runtime(&team_id, "lead", |r| r.quiet_since = Some(since));
+        launcher::tick(&f.st).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(reminders().len(), 1, "each move once");
+}
+
 fn ruling(decided: &str, why: &str, cost: &str) -> Value {
     json!({ "decided": decided, "why": why, "costIfWrong": cost })
 }

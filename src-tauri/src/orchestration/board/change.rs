@@ -25,6 +25,14 @@ pub enum ChangeKind {
     /// Its question went to the user: the lead passed it on, or it is for
     /// access.
     AskedUser,
+    /// Mother Claude asked its holder for its result: the session stopped
+    /// between turns holding it, with nothing to say
+    /// ([`Board::ask_result`]).
+    ResultAsked,
+    /// Its holder stopped again without a result once it was asked: with
+    /// [`ChangeKind::Needs`] it waits for the lead's decision
+    /// ([`Board::no_result`]).
+    NoResult,
     /// What it needed was answered: its question unblocked by the lead,
     /// the user or its holder.
     Answered,

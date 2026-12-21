@@ -339,6 +339,9 @@ pub struct RemoteStatus {
     /// says neither.
     pub unprompted: bool,
     pub paused: bool,
+    /// Its session sits quiet there ([`quiet`]); `None`: that computer does
+    /// not say (an older Mother Claude).
+    pub quiet: Option<bool>,
     pub session: Option<String>,
     /// Results made there.
     pub results: u32,
@@ -773,6 +776,15 @@ pub struct RoleRuntime {
     pub retry_after: Option<i64>,
     /// When its session was last seen between turns with nothing to do.
     pub idle_since: Option<i64>,
+    /// Since when its session has sat quiet ([`quiet`]) where Mother Claude
+    /// looks for that: a worker holding a task that waits for nothing, the
+    /// lead with moves of its own (`launcher::nudge_quiet`).
+    pub quiet_since: Option<i64>,
+    /// The lead's moves it was reminded of, each once
+    /// ([`super::moves::Move::key`]), while they wait.
+    pub reminded: BTreeSet<String>,
+    /// When the lead's last reminder went.
+    pub reminded_at: Option<i64>,
     pub denials: u32,
     /// Board notices for a lead that was not running: delivered with its
     /// next start.
@@ -1509,6 +1521,50 @@ pub(crate) async fn liveness(state: &AppState, slot: &RoleSlot) -> (bool, bool) 
         Some(idle) => (true, !idle),
         None => (false, false),
     }
+}
+
+/// Whether a role's session sits quiet: between turns as the session list
+/// means it (idle, never background: no background agent, workflow or
+/// shell runs, no wakeup or cron job will resume it), no pause holds it and
+/// nothing in it waits for an answer. `None`: Mother Claude cannot tell — a
+/// foreign session (a person's own, never asked), a role on a computer that
+/// does not say or did not answer.
+pub(crate) async fn quiet(state: &AppState, slot: &RoleSlot) -> Option<bool> {
+    let id = slot.session_id.as_deref()?;
+    if let Some(r) = &slot.remote {
+        return state
+            .teams
+            .remote_status(&r.binding)
+            .filter(|s| s.alive && !s.unreachable && s.session.as_deref() == Some(id))
+            .and_then(|s| s.quiet.map(|q| q && !s.busy && !s.paused));
+    }
+    if slot.foreign {
+        return None;
+    }
+    Some(session_quiet(state, id).await)
+}
+
+/// Whether owned session `id` here sits quiet, as [`quiet`] means it. Its
+/// own stream says whether a turn runs or a message waits, and what runs in
+/// the background before its files show it; the pending store what waits
+/// for an answer; the session list only what its files show (background
+/// work, a wakeup or a cron job that resumes it: `background`), as its
+/// status may still say working a moment after a card was answered.
+pub async fn session_quiet(state: &AppState, id: &str) -> bool {
+    if state.control.is_idle(id) != Some(true) {
+        return false;
+    }
+    let stream = crate::claude::owned::live_state(state, id)
+        .is_some_and(|l| crate::claude::control::stream_work(&l).any());
+    let asks = state.pending.list(id).iter().any(|p| p.answerable);
+    if stream || asks || crate::claude::usage_guard::paused_summary(state, id).is_some() {
+        return false;
+    }
+    use crate::claude::model::SessionStatus as S;
+    state
+        .find_session(id)
+        .await
+        .is_some_and(|s| s.live && s.status != S::Background)
 }
 
 /// A team's view (its roles' states, the board's counts).
