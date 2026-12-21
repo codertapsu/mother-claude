@@ -234,6 +234,9 @@ pub enum BoardError {
     /// A goal without that question.
     #[error("Goal {0} has no question {1}.")]
     NoQuestion(u64, u64),
+    /// A goal without that suggestion.
+    #[error("Goal {0} has no suggestion {1}.")]
+    NoSuggestion(u64, u64),
     #[error("{0}")]
     Denied(String),
     #[error("{0}")]
@@ -253,7 +256,9 @@ pub enum BoardError {
 impl BoardError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::NotFound(_) | Self::NoGoal(_) | Self::NoQuestion(..) => "not_found",
+            Self::NotFound(_) | Self::NoGoal(_) | Self::NoQuestion(..) | Self::NoSuggestion(..) => {
+                "not_found"
+            }
             Self::Denied(_) => "denied",
             Self::Invalid(_) => "invalid_arguments",
             Self::Conflict(_) => "conflict",

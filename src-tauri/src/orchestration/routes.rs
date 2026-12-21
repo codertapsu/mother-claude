@@ -156,6 +156,14 @@ pub fn router() -> axum::Router<AppState> {
         )
         .route("/teams/{id}/goals/{goal}/send-back", post(send_back_goal))
         .route(
+            "/teams/{id}/goals/{goal}/suggestions/{s}/apply",
+            post(super::suggestions::apply),
+        )
+        .route(
+            "/teams/{id}/goals/{goal}/suggestions/{s}/dismiss",
+            post(super::suggestions::dismiss),
+        )
+        .route(
             "/teams/{id}/goals/{goal}/questions/{q}",
             post(answer_question),
         )
@@ -223,6 +231,7 @@ pub(super) fn board_error(e: BoardError) -> ApiError {
         BoardError::Conflict(_) => ApiError::conflict("task_conflict", e.to_string()),
         BoardError::NoGoal(_) => ApiError::not_found("goal_not_found", e.to_string()),
         BoardError::NoQuestion(..) => ApiError::not_found("question_not_found", e.to_string()),
+        BoardError::NoSuggestion(..) => ApiError::not_found("suggestion_not_found", e.to_string()),
         BoardError::Moved(_) | BoardError::PlanChanged(_) => {
             ApiError::conflict(e.code(), e.to_string())
         }

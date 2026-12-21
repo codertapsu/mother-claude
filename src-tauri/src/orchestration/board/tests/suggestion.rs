@@ -265,3 +265,75 @@ fn the_lead_gives_its_suggestions_as_it_closes_a_goal() {
     assert_eq!(read.suggestions[0].kind, SuggestionKind::Other);
     assert!(read.suggestions[0].is_open());
 }
+
+#[test]
+fn the_user_applies_or_dismisses_a_suggestion_once() {
+    let mut b = planning();
+    let rule = GoalRule::default();
+    let two = vec![
+        line("frontend", "Run the linter first."),
+        of(SuggestionKind::ReviewRounds, json!(2)),
+    ];
+    b.update_goal(1, close(two), &lead(), &rule, 2).unwrap();
+    // Only the user decides, and only one that is there.
+    for who in [lead(), worker("w1", "frontend"), Actor::System] {
+        let e = b
+            .clone()
+            .decide_suggestion(1, 1, SuggestionState::Applied, &who, 3)
+            .unwrap_err();
+        assert_eq!(e.code(), "denied", "{who:?}");
+    }
+    let e = b
+        .clone()
+        .decide_suggestion(1, 9, SuggestionState::Applied, &user(), 3)
+        .unwrap_err();
+    assert_eq!(
+        (e.code(), e.to_string().as_str()),
+        ("not_found", "Goal 1 has no suggestion 9.")
+    );
+    let e = b
+        .clone()
+        .decide_suggestion(2, 1, SuggestionState::Applied, &user(), 3)
+        .unwrap_err();
+    assert_eq!(e.code(), "not_found");
+    assert!(b
+        .clone()
+        .decide_suggestion(1, 1, SuggestionState::Open, &user(), 3)
+        .is_err());
+
+    let change = b
+        .decide_suggestion(1, 1, SuggestionState::Applied, &user(), 3)
+        .unwrap();
+    assert!(change.is(GoalChangeKind::SuggestionDecided));
+    let g = b.goal(1).unwrap();
+    let s = &g.suggestions[0];
+    assert_eq!(s.state, SuggestionState::Applied);
+    let decided = s.decided.as_ref().unwrap();
+    assert_eq!((decided.at, decided.by.as_str()), (3, "user (desktop)"));
+    let h = g.history.last().unwrap();
+    assert_eq!(
+        (h.action.as_str(), h.detail.as_deref()),
+        ("applied", Some("suggestion 1"))
+    );
+    // Once: decided, it stays so.
+    let e = b
+        .clone()
+        .decide_suggestion(1, 1, SuggestionState::Dismissed, &user(), 4)
+        .unwrap_err();
+    assert_eq!(
+        (e.code(), e.to_string().as_str()),
+        (
+            "conflict",
+            "Suggestion 1 on goal 1 was applied already (user (desktop))."
+        )
+    );
+    b.decide_suggestion(1, 2, SuggestionState::Dismissed, &user(), 4)
+        .unwrap();
+    let g = b.goal(1).unwrap();
+    assert_eq!(g.suggestions[1].state, SuggestionState::Dismissed);
+    assert_eq!(g.open_suggestions().count(), 0);
+    assert_eq!(
+        serde_json::to_value(g).unwrap()["suggestions"][1]["state"],
+        "dismissed"
+    );
+}

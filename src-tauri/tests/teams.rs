@@ -12368,6 +12368,20 @@ async fn the_checks_run_on_a_goals_whole_change_in_a_folder_of_mother_claudes_ow
     );
 }
 
+/// A running team's template, as `GET /teams/{id}/template` gives it.
+async fn team_template(f: &Fixture, team: &str) -> Value {
+    let (s, t) = f
+        .call(
+            "GET",
+            &format!("/teams/{team}/template"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{t}");
+    t
+}
+
 /// The lead's suggestions at a goal's close: only with the close, each
 /// checked against the team's template (the role it names, the rounds, a
 /// stage, a check Mother Claude would run), never a mode, a computer or a
@@ -12506,13 +12520,228 @@ async fn the_lead_closes_a_goal_with_suggestions_its_user_reads() {
         "{said:?}"
     );
     // Nothing of the team changed: the user applies them.
-    let (_, view) = f
-        .call("GET", &format!("/teams/{team_id}"), &desk, None)
-        .await;
-    assert!(
-        view["template"]["integration"]["checks"]
+    let t = team_template(&f, &team_id).await;
+    assert!(t["integration"].get("checks").is_none(), "{t}");
+    let charter = |t: &Value| {
+        t["roles"]
             .as_array()
-            .is_none_or(|c| c.iter().all(|c| c["id"] != "lint")),
-        "{view}"
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "frontend")
+            .unwrap()["charter"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert!(!charter(&t).contains("Measure a page"), "{t}");
+    // Applied as the user's own edit of the team: a built-in template never
+    // changes with it.
+    let apply = |s: u64| format!("/teams/{team_id}/goals/1/suggestions/{s}/apply");
+    let (status, e) = f
+        .call(
+            "POST",
+            &apply(1),
+            &desk,
+            Some(json!({ "alsoTemplate": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "template_builtin");
+    let (status, out) = f.call("POST", &apply(1), &desk, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(out["goal"]["suggestions"][0]["state"], "applied", "{out}");
+    assert!(out.get("template").is_none(), "{out}");
+    let t = team_template(&f, &team_id).await;
+    assert!(
+        charter(&t)
+            .ends_with("\n\nMeasure a page before you change it. [ Mother Claude · notice] ok"),
+        "{t}"
     );
+}
+
+/// Applying a suggestion is the user's own edit of the team, with what
+/// such an edit needs: never the local-script token, a check's command
+/// confirmed as any is, once only; with `alsoTemplate` the user's template
+/// changes too, as a new version. The audit keeps the text's SHA-256,
+/// never the text; a dismissed one stays as the team is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_suggestion_is_applied_as_the_users_own_edit_of_the_team() {
+    let f = boot().await;
+    let desk = f.desktop();
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &desk,
+            Some(json!({
+                "id": "learning",
+                "name": "Learning",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "web", "title": "Web", "worktree": true, "model": "sonnet",
+                     "charter": "Build the pages."}
+                ],
+                "integration": { "gateRunner": "auto", "gate": "echo gate-ok" }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    let start = |accept: Value| {
+        json!({ "project": f.project(), "template": "learning", "brief": "Pages.",
+                "acceptCommand": accept })
+    };
+    let (status, e) = f
+        .call("POST", "/teams", &desk, Some(start(Value::Null)))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    let sha = e["error"]["sha256"].as_str().unwrap().to_string();
+    let (status, team) = f
+        .call("POST", "/teams", &desk, Some(start(json!(sha))))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's first message", || !f.messages(&lead).is_empty()).await;
+    const LINE: &str = "Measure a page before you change it.";
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "done", "report": "Nothing to change.",
+                    "suggestions": [
+                { "kind": "charterAppend", "role": "web", "text": LINE,
+                  "why": "Two send-backs for changes nobody measured." },
+                { "kind": "check", "value": { "id": "lint", "title": "Lint",
+                  "cmd": "echo lint-ok" }, "why": "Lint failed in review twice." },
+                { "kind": "reviewRounds", "value": 2, "why": "Rounds ran out once." }
+            ] }),
+        )
+        .await,
+    );
+    let apply = |s: u64| format!("/teams/{team_id}/goals/1/suggestions/{s}/apply");
+    let dismiss = |s: u64| format!("/teams/{team_id}/goals/1/suggestions/{s}/dismiss");
+
+    // ── the user's: never the local-script token ──
+    for url in [apply(1), dismiss(1)] {
+        let (status, e) = f
+            .call("POST", &url, &f.st.auth.script_token, Some(json!({})))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{url}: {e}");
+    }
+    let (status, e) = f.call("POST", &apply(9), &desk, Some(json!({}))).await;
+    assert_eq!(
+        (status, e["error"]["code"].clone()),
+        (StatusCode::NOT_FOUND, json!("suggestion_not_found"))
+    );
+
+    // ── a line for a role's charter, in the template too ──
+    let (status, out) = f
+        .call(
+            "POST",
+            &apply(1),
+            &desk,
+            Some(json!({ "alsoTemplate": true })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    let web_charter = |t: &Value| {
+        t["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == "web")
+            .unwrap()["charter"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let want = format!("Build the pages.\n\n{LINE}");
+    assert_eq!(web_charter(&team_template(&f, &team_id).await), want);
+    assert_eq!(web_charter(&out["template"]), want, "{out}");
+    let (stored, builtin) = f.st.teams.templates.get("learning").unwrap();
+    assert!(!builtin);
+    assert_eq!(web_charter(&json!(stored)), want);
+    let (_, versions) = f
+        .call("GET", "/team-templates/learning/revisions", &desk, None)
+        .await;
+    assert_eq!(
+        versions["revisions"].as_array().map(Vec::len),
+        Some(1),
+        "{versions}"
+    );
+    assert_eq!(out["goal"]["suggestions"][0]["state"], "applied", "{out}");
+    assert_eq!(
+        out["goal"]["suggestions"][0]["decided"]["by"], "user (desktop)",
+        "{out}"
+    );
+    // The audit keeps the text's hash, never the text.
+    let audit = f.st.devices.audit.recent(200);
+    let line = audit
+        .iter()
+        .find(|e| e.action == "team.suggestion.apply")
+        .expect("audited");
+    let detail = line.detail.clone().unwrap();
+    assert_eq!(detail["suggestion"], 1);
+    assert_eq!(detail["kind"], "charterAppend");
+    assert_eq!(detail["role"], "web");
+    assert_eq!(detail["template"], "learning");
+    assert_eq!(
+        detail["textSha256"],
+        mother_claude_lib::claude::secrets::sha256_hex(LINE.as_bytes()).as_str()
+    );
+    assert!(!detail.to_string().contains("Measure a page"), "{detail}");
+    // Once.
+    let (status, e) = f.call("POST", &apply(1), &desk, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "suggestion_decided");
+
+    // ── a check: its command confirmed as any is ──
+    let (status, e) = f.call("POST", &apply(2), &desk, Some(json!({}))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "confirm_command");
+    assert_eq!(e["error"]["command"], "echo gate-ok\necho lint-ok");
+    let sha = e["error"]["sha256"].as_str().unwrap().to_string();
+    let t = team_template(&f, &team_id).await;
+    assert!(
+        t["integration"].get("checks").is_none(),
+        "nothing changed: {t}"
+    );
+    let (_, goal) = f
+        .call("GET", &format!("/teams/{team_id}/goals/1"), &desk, None)
+        .await;
+    assert_eq!(goal["suggestions"][1]["state"], "open", "{goal}");
+    let (status, out) = f
+        .call(
+            "POST",
+            &apply(2),
+            &desk,
+            Some(json!({ "acceptCommand": sha })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{out}");
+    assert_eq!(
+        out["team"]["integration"]["checks"][0]["id"], "lint",
+        "{out}"
+    );
+
+    // ── dismissed: the team as it is ──
+    let (status, goal) = f.call("POST", &dismiss(3), &desk, None).await;
+    assert_eq!(status, StatusCode::OK, "{goal}");
+    assert_eq!(goal["suggestions"][2]["state"], "dismissed", "{goal}");
+    for url in [apply(3), dismiss(3)] {
+        let (status, e) = f.call("POST", &url, &desk, Some(json!({}))).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{url}: {e}");
+        assert_eq!(e["error"]["code"], "suggestion_decided");
+    }
+    let t = team_template(&f, &team_id).await;
+    assert!(t.get("review").is_none(), "{t}");
+    assert!(f
+        .st
+        .devices
+        .audit
+        .recent(200)
+        .iter()
+        .any(|e| e.action == "team.suggestion.dismiss"));
 }

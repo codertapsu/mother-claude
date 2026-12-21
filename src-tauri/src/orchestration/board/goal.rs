@@ -513,6 +513,8 @@ pub enum GoalChangeKind {
     /// The lead closed it with suggestions for its team
     /// ([`Goal::suggestions`]).
     Suggested,
+    /// The user applied or dismissed one of its suggestions.
+    SuggestionDecided,
 }
 
 /// What a goal's changes take on the board's team (`delegation::goal_rule`):

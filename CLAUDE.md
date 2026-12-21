@@ -227,9 +227,12 @@ its lowest likely send-back rate above their highest).
 `Goal.suggestions`: a line for a role's charter, the review rounds, a
 stage, a check; five at most) are checked against the team's template as
 given (`orchestration::suggestions`, a check's command as the gate's) and
-wait on the goal: they change the team only once the user applies one, and
-their kinds cannot name a permission mode, a computer, an account, a
-budget, or a role's paths or tools.
+wait on the goal: they change the team only once the user applies one
+(`POST …/suggestions/{s}/apply`, `ManageData`: their own roster edit on
+the team as it is then, with its checks — `409 confirm_command` for a
+check — and with `alsoTemplate` a new version of their template; the
+audit keeps the text's SHA-256), and their kinds cannot name a permission
+mode, a computer, an account, a budget, or a role's paths or tools.
 **A template from a file** (`core/template-file.ts`) is shown whole before
 it is saved, the computers and accounts it names left out; it starts
 nothing.

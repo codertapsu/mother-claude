@@ -345,3 +345,71 @@ impl Board {
         Ok(())
     }
 }
+
+impl Board {
+    /// The user decides suggestion `s` on goal `id`: applied (the team
+    /// changed: the caller made its roster edit first) or dismissed. Once
+    /// decided it stays so.
+    pub fn decide_suggestion(
+        &mut self,
+        id: u64,
+        s: u64,
+        state: SuggestionState,
+        actor: &Actor,
+        now: i64,
+    ) -> Result<GoalChange, BoardError> {
+        if !matches!(actor, Actor::User(_)) {
+            return Err(BoardError::Denied(
+                "Only the user applies or dismisses the lead's suggestions.".into(),
+            ));
+        }
+        let action = match state {
+            SuggestionState::Applied => "applied",
+            SuggestionState::Dismissed => "dismissed",
+            SuggestionState::Open => {
+                return Err(BoardError::Invalid(
+                    "A suggestion is applied or dismissed.".into(),
+                ))
+            }
+        };
+        let goal = self.goal(id).ok_or(BoardError::NoGoal(id))?;
+        let found = goal
+            .suggestions
+            .iter()
+            .find(|x| x.id == s)
+            .ok_or(BoardError::NoSuggestion(id, s))?;
+        if !found.is_open() {
+            return Err(BoardError::Conflict(format!(
+                "Suggestion {s} on goal {id} was {} already{}.",
+                match found.state {
+                    SuggestionState::Applied => "applied",
+                    _ => "dismissed",
+                },
+                found
+                    .decided
+                    .as_ref()
+                    .map(|d| format!(" ({})", d.by))
+                    .unwrap_or_default()
+            )));
+        }
+        let by = actor.label();
+        let goal = self.goal_mut(id)?;
+        if let Some(x) = goal.suggestions.iter_mut().find(|x| x.id == s) {
+            x.state = state;
+            x.decided = Some(SuggestionDecided {
+                at: now,
+                by: by.clone(),
+                extra: BTreeMap::new(),
+            });
+        }
+        goal.log(now, &by, action, Some(suggestions_named(&[s])));
+        Ok(GoalChange {
+            goal: goal.clone(),
+            kinds: vec![GoalChangeKind::SuggestionDecided],
+            actor: actor.clone(),
+            before: goal.status,
+            tasks: Vec::new(),
+            questions: Vec::new(),
+        })
+    }
+}

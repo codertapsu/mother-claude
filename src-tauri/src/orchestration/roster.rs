@@ -1087,6 +1087,49 @@ pub async fn change_settings(
     Ok(Json(teams::view(&state, &team).await))
 }
 
+/// Team `before` changed to `template` by a person (`ctx`): one edit of
+/// role `role` (its fields), or of its settings when `None`, with every
+/// check a roster edit has ([`apply`]: the dangerous right where it needs
+/// it, `409 role_busy`, the commands of a gate or checks Mother Claude
+/// runs anew confirmed with `accept`). What applying a suggestion of the
+/// lead's is (`orchestration::suggestions`).
+pub(super) async fn edit_as(
+    state: &AppState,
+    ctx: &ClientContext,
+    before: Team,
+    template: Template,
+    role: Option<String>,
+    accept: Option<&str>,
+) -> ApiResult<Team> {
+    let (edit, what) = match role {
+        Some(r) => {
+            let (Some(now), Some(changed)) = (before.role(&r), template.role(&r)) else {
+                return Err(ApiError::not_found(
+                    "role_not_found",
+                    format!("No role {r:?} in this team."),
+                ));
+            };
+            let what = role_fields(now, changed);
+            (Edit::Change(r), what)
+        }
+        None => (
+            Edit::Settings,
+            settings_changed(&before.template, &template),
+        ),
+    };
+    apply(
+        state,
+        By::Person(ctx),
+        before,
+        template,
+        edit,
+        what,
+        None,
+        accept,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
