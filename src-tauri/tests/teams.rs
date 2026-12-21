@@ -7711,6 +7711,7 @@ async fn checks_run_each_in_its_folders_worktree_confirmed_as_one() {
     repository(&api);
     const WEB: &str = "echo web-ok; pwd";
     const API: &str = "echo api-ok; pwd";
+    const DOCS: &str = "echo docs-ok";
     let (status, t) = f
         .call(
             "POST",
@@ -7730,7 +7731,9 @@ async fn checks_run_each_in_its_folders_worktree_confirmed_as_one() {
                 "integration": {
                     "gateRunner": "auto", "review": false,
                     "checks": [
-                        {"id": "web", "title": "The web app", "cmd": WEB, "folder": "home"},
+                        {"id": "web", "title": "The web app", "cmd": WEB, "folder": "home",
+                         "paths": ["*.ts"]},
+                        {"id": "docs", "cmd": DOCS, "folder": "home", "paths": ["docs/**"]},
                         {"id": "api", "cmd": API, "folder": "api"}
                     ]
                 }
@@ -7748,7 +7751,7 @@ async fn checks_run_each_in_its_folders_worktree_confirmed_as_one() {
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{e}");
     assert_eq!(e["error"]["code"], "confirm_command");
-    assert_eq!(e["error"]["command"], format!("{WEB}\n{API}"));
+    assert_eq!(e["error"]["command"], format!("{WEB}\n{DOCS}\n{API}"));
     let listed: Vec<(Value, Value)> = e["error"]["commands"]
         .as_array()
         .unwrap()
@@ -7757,12 +7760,18 @@ async fn checks_run_each_in_its_folders_worktree_confirmed_as_one() {
         .collect();
     assert_eq!(
         listed,
-        [(json!("web"), json!(WEB)), (json!("api"), json!(API))]
+        [
+            (json!("web"), json!(WEB)),
+            (json!("docs"), json!(DOCS)),
+            (json!("api"), json!(API))
+        ]
     );
     let sha = e["error"]["sha256"].as_str().unwrap().to_string();
     assert_eq!(
         sha,
-        mother_claude_lib::claude::secrets::sha256_hex(json!([WEB, API]).to_string().as_bytes())
+        mother_claude_lib::claude::secrets::sha256_hex(
+            json!([WEB, DOCS, API]).to_string().as_bytes()
+        )
     );
     let (status, team) = f
         .call("POST", "/teams", &f.desktop(), Some(start(json!(sha))))
@@ -7848,6 +7857,7 @@ async fn checks_run_each_in_its_folders_worktree_confirmed_as_one() {
                 .collect::<Vec<_>>()
         })
     };
+    // The docs check names files the page did not change: it waits out.
     assert_eq!(next(1).unwrap(), [format!("web: {WEB}")]);
     assert_eq!(next(2).unwrap(), [format!("api: {API}")]);
 

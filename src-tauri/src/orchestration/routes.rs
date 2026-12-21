@@ -1708,13 +1708,14 @@ pub async fn run_gate(
             },
         ));
     };
-    let steps = gate.steps_for(&held);
+    let changed = held.result.as_ref().and_then(|r| r.changed.as_ref());
+    let steps = gate.steps_for(&held, changed);
     if steps.is_empty() {
         return Err(ApiError::conflict(
             "gate_not_ours",
             format!(
-                "None of this team's checks is for task {task}: none is for its role's folder \
-                 and its class."
+                "None of this team's checks is for task {task}: none is for its role's folder, \
+                 its class and the files it changed."
             ),
         ));
     }

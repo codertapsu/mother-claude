@@ -628,6 +628,17 @@ pub(super) fn validate_checks(t: &Template, r: &mut Report) {
             }
             _ => {}
         }
+        if c.paths.len() > MAX_CHECK_PATHS {
+            r.error(at("paths"), format!("At most {MAX_CHECK_PATHS} globs."));
+        }
+        for (j, p) in c.paths.iter().enumerate() {
+            if !is_inside_relative(p) {
+                r.error(
+                    format!("integration.checks[{i}].paths[{j}]"),
+                    "A path glob is relative to its folder (no leading /, ~ or ..).",
+                );
+            }
+        }
         for (j, class) in c.classes.iter().enumerate() {
             let at = format!("integration.checks[{i}].classes[{j}]");
             if class == "review" {

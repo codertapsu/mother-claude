@@ -1,6 +1,7 @@
 //! A task: its packet, who holds it, its progress, its result and its history.
 
 use super::*;
+use crate::orchestration::guard::glob_matches;
 
 /// Where a task is.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -409,12 +410,47 @@ pub struct Changed {
     pub outside: Vec<String>,
     #[serde(skip_serializing_if = "is_zero_u32")]
     pub outside_total: u32,
+    /// The paths the renamed files among [`Self::names`] had before (a
+    /// check or a stage for the files it changed asks both).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub from: Vec<String>,
+    /// Where its role's folder is below the repository's top, when it is:
+    /// a glob written from that folder matches a name from there too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
 
 fn is_zero_u32(n: &u32) -> bool {
     *n == 0
+}
+
+/// Whether one of `globs` names `path` (a path in the repository, from its
+/// top): as it is, or below its role's folder (`prefix`).
+pub fn names_it(globs: &[String], path: &str, prefix: Option<&str>, fold_case: bool) -> bool {
+    let whole: Vec<String> = path
+        .split('/')
+        .filter(|c| !c.is_empty())
+        .map(str::to_string)
+        .collect();
+    let same = |a: &str, b: &str| match fold_case {
+        true => a.to_lowercase() == b.to_lowercase(),
+        false => a == b,
+    };
+    let below = prefix.and_then(|p| {
+        let pre: Vec<&str> = p.split('/').filter(|c| !c.is_empty()).collect();
+        let inside = !pre.is_empty()
+            && whole.len() > pre.len()
+            && pre.iter().zip(&whole).all(|(a, b)| same(a, b));
+        inside.then(|| whole[pre.len()..].to_vec())
+    });
+    globs.iter().any(|g| {
+        glob_matches(g, &whole, fold_case)
+            || below
+                .as_ref()
+                .is_some_and(|b| glob_matches(g, b, fold_case))
+    })
 }
 
 impl Changed {
@@ -425,6 +461,24 @@ impl Changed {
             .map(|c| if c.is_control() { '?' } else { c })
             .take(CHANGED_NAME_MAX)
             .collect()
+    }
+
+    /// Whether it changed a file one of `globs` matches (written as a
+    /// packet's files are: from its role's folder or the repository's top,
+    /// the guard's matcher; `fold_case` on Windows), a renamed one by
+    /// either of its paths. `None`: it cannot tell — none of the names it
+    /// kept matches, and they are not all it changed.
+    pub fn touches(&self, globs: &[String], fold_case: bool) -> Option<bool> {
+        let named = |n: &String| names_it(globs, n, self.prefix.as_deref(), fold_case);
+        if self.names.iter().chain(&self.from).any(named) {
+            return Some(true);
+        }
+        let cut = self
+            .names
+            .iter()
+            .chain(&self.from)
+            .any(|n| n.chars().count() >= CHANGED_NAME_MAX);
+        (!cut && self.files as usize <= self.names.len()).then_some(false)
     }
 
     /// "3 files"; "no file" when it changed none.
@@ -2237,7 +2291,7 @@ impl Board {
             Outcome::Failed => None,
             _ => rule
                 .gates(task)
-                .map(|g| g.steps_for(task))
+                .map(|g| g.steps_for(task, report.changed.as_ref()))
                 .filter(|steps| !steps.is_empty()),
         };
         let then_done = gate.is_some() && to == TaskStatus::Done;

@@ -57,8 +57,12 @@ fn a_run_takes_the_checks_for_its_roles_folder_and_its_class() {
         class: class.map(Into::into),
         ..Default::default()
     };
-    let ids =
-        |t: &Task| -> Vec<String> { gate.steps_for(t).into_iter().map(|s| s.check).collect() };
+    let ids = |t: &Task| -> Vec<String> {
+        gate.steps_for(t, None)
+            .into_iter()
+            .map(|s| s.check)
+            .collect()
+    };
     assert_eq!(ids(&task("impl-a", None)), ["gate", "lint"]);
     assert_eq!(ids(&task("impl-b", Some("implement"))), ["gate", "api"]);
     assert_eq!(ids(&task("impl-b", Some("test"))), ["gate"]);
@@ -118,6 +122,74 @@ fn a_run_takes_the_checks_for_its_roles_folder_and_its_class() {
         .unwrap();
     assert_eq!(c.task.status, TaskStatus::Done);
     assert!(c.task.gate.is_none() && !c.kinds.contains(&ChangeKind::GateQueued));
+}
+
+#[test]
+fn a_check_for_some_files_runs_when_they_changed_or_nobody_can_tell() {
+    use crate::orchestration::templates::Check;
+    let mut gate = GateRule::gate("npm test", &["impl-a"]);
+    gate.checks = vec![
+        Check {
+            id: "rust".into(),
+            cmd: "cargo test".into(),
+            paths: vec!["src-tauri/**".into(), "Cargo.toml".into()],
+            ..Default::default()
+        },
+        Check {
+            id: "ui".into(),
+            cmd: "npm test".into(),
+            paths: vec!["src/**".into()],
+            ..Default::default()
+        },
+    ];
+    let task = Task {
+        role: Some("impl-a".into()),
+        ..Default::default()
+    };
+    let changed = |names: &[&str], from: &[&str], files: u32, prefix: Option<&str>| Changed {
+        files,
+        names: names.iter().map(|n| n.to_string()).collect(),
+        from: from.iter().map(|n| n.to_string()).collect(),
+        prefix: prefix.map(Into::into),
+        ..Default::default()
+    };
+    let ids = |c: Option<&Changed>| -> Vec<String> {
+        gate.steps_for(&task, c)
+            .into_iter()
+            .map(|s| s.check)
+            .collect()
+    };
+    // What it changed decides; a rename by either of its paths.
+    assert_eq!(
+        ids(Some(&changed(&["src-tauri/src/lib.rs"], &[], 1, None))),
+        ["rust"]
+    );
+    assert_eq!(
+        ids(Some(&changed(
+            &["src/app/a.ts", "Cargo.toml"],
+            &[],
+            2,
+            None
+        ))),
+        ["rust", "ui"]
+    );
+    assert_eq!(
+        ids(Some(&changed(&["lib/a.rs"], &["src-tauri/a.rs"], 1, None))),
+        ["rust"]
+    );
+    assert!(ids(Some(&changed(&["README.md"], &[], 1, None))).is_empty());
+    // From its role's folder below the repository's top, or from the top.
+    let sub = changed(&["app/src/main.ts"], &[], 1, Some("app"));
+    assert_eq!(ids(Some(&sub)), ["ui"]);
+    // When it cannot tell: no read, more files than names, a name cut.
+    assert_eq!(ids(None), ["rust", "ui"]);
+    assert_eq!(
+        ids(Some(&changed(&["README.md"], &[], 70, None))),
+        ["rust", "ui"]
+    );
+    let long = format!("docs/{}", "x".repeat(400));
+    let cut = changed(&[&Changed::name(&long)], &[], 1, None);
+    assert_eq!(ids(Some(&cut)), ["rust", "ui"]);
 }
 
 #[test]

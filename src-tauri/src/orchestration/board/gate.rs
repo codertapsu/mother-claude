@@ -325,16 +325,23 @@ impl GateRule {
     }
 
     /// What a run on `task`'s work runs, in order: the checks for its
-    /// role's folder and its class. None apply: nothing runs.
-    pub fn steps_for(&self, task: &Task) -> Vec<GateStep> {
+    /// role's folder and its class, and — a check that names `paths` —
+    /// only when `changed` (Mother Claude's read of its work) touches one
+    /// of them or cannot tell, or there is no read. None apply: nothing
+    /// runs.
+    pub fn steps_for(&self, task: &Task, changed: Option<&Changed>) -> Vec<GateStep> {
         let slot = task
             .role
             .as_deref()
             .and_then(|r| self.folders.get(r))
             .map(String::as_str);
+        let touched = |paths: &[String]| {
+            paths.is_empty()
+                || changed.is_none_or(|ch| ch.touches(paths, cfg!(windows)) != Some(false))
+        };
         self.checks
             .iter()
-            .filter(|c| c.covers(slot, task.class.as_deref()))
+            .filter(|c| c.covers(slot, task.class.as_deref()) && touched(&c.paths))
             .map(|c| GateStep::new(&c.id, &c.cmd))
             .collect()
     }

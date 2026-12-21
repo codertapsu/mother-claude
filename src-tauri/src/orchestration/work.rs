@@ -20,9 +20,10 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::board::{
-    BoardError, Changed, Delivered, Task, TaskStatus, Work, CHANGED_NAMES, CHANGED_OUTSIDE,
+    names_it, BoardError, Changed, Delivered, Task, TaskStatus, Work, CHANGED_NAMES,
+    CHANGED_OUTSIDE,
 };
-use super::guard::{glob_matches, Parts};
+use super::guard::Parts;
 use super::teams::Team;
 use super::templates::RoleDef;
 use crate::machines::code::{self, CodeError, DiffRequest, HeadState, MAX_ASKED, MAX_BUDGET};
@@ -808,6 +809,15 @@ pub fn changed_from(
             .take(CHANGED_NAMES)
             .map(|f| Changed::name(&f.path))
             .collect(),
+        from: diff
+            .files
+            .iter()
+            .take(CHANGED_NAMES)
+            .filter_map(|f| f.from.as_deref().map(Changed::name))
+            .collect(),
+        prefix: prefix
+            .map(|p| p.trim_matches('/').to_string())
+            .filter(|p| !p.is_empty()),
         outside,
         outside_total,
         extra: Default::default(),
@@ -833,33 +843,6 @@ fn packet_glob(file: &str, roots: &[String]) -> Option<String> {
             true => "*".to_string(),
             false => below.join("/"),
         })
-}
-
-/// Whether one of `globs` names `path` (a path in the repository, from its
-/// top): as it is, or below its role's folder (`prefix`).
-fn names_it(globs: &[String], path: &str, prefix: Option<&str>, fold_case: bool) -> bool {
-    let whole: Vec<String> = path
-        .split('/')
-        .filter(|c| !c.is_empty())
-        .map(str::to_string)
-        .collect();
-    let same = |a: &str, b: &str| match fold_case {
-        true => a.to_lowercase() == b.to_lowercase(),
-        false => a == b,
-    };
-    let below = prefix.and_then(|p| {
-        let pre: Vec<&str> = p.split('/').filter(|c| !c.is_empty()).collect();
-        let inside = !pre.is_empty()
-            && whole.len() > pre.len()
-            && pre.iter().zip(&whole).all(|(a, b)| same(a, b));
-        inside.then(|| whole[pre.len()..].to_vec())
-    });
-    globs.iter().any(|g| {
-        glob_matches(g, &whole, fold_case)
-            || below
-                .as_ref()
-                .is_some_and(|b| glob_matches(g, b, fold_case))
-    })
 }
 
 /// [`prefix_of`], off the runtime.
@@ -1139,6 +1122,15 @@ mod tests {
         }
         let c = changed_from(&d, &strings(&["src/app", "docs/old.md"]), &[], None, false);
         assert_eq!(c.outside, ["Cargo.lock"], "a rename by its old path");
+        // It keeps the old paths too, for a check or a stage by files.
+        assert_eq!(c.from, ["docs/old.md"]);
+        assert_eq!(c.prefix, None);
+        assert_eq!(
+            changed_from(&d, &[], &[], Some("/app/"), false)
+                .prefix
+                .as_deref(),
+            Some("app")
+        );
         // Names fold only where the computer's do.
         let files = strings(&["SRC/App", "cargo.LOCK", "docs"]);
         assert_eq!(changed_from(&d, &files, &[], None, true).outside_total, 0);

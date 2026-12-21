@@ -303,7 +303,9 @@ conversation resumed (`ReviewState::fresh`), then only on the lead's ruling
 with stages the lead accepts only at its own last stage. **A gate Mother
 Claude runs** (`integration.gateRunner: auto`, `orchestration::gate`) —
 the template's gate and its checks (`integration.checks`,
-`Template::checks`: each for a folder and some task classes) — is code
+`Template::checks`: each for a folder, some task classes and, with
+`paths`, the files a task changed — run when Mother Claude cannot tell
+from its read, `Changed::touches`) — is code
 nobody approves at each run: starting or resuming such a team needs the
 dangerous right and those very commands confirmed (`409 confirm_command`
 until `acceptCommand` is the SHA-256 of their list, of the gate's command

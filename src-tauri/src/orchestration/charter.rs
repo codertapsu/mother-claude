@@ -1544,9 +1544,15 @@ fn checks_words(t: &super::templates::Template) -> Option<String> {
             Some(HOME_FOLDER) => " in the home folder".to_string(),
             Some(f) => format!(" in {}", t.folder(f).map_or(f, |s| s.title.as_str())),
         };
+        let when = match c.paths.as_slice() {
+            [] => String::new(),
+            [one] => format!(" when {one} changes"),
+            [a, b] => format!(" when {a} or {b} changes"),
+            [a, b, more @ ..] => format!(" when {a}, {b} or {} more change", more.len()),
+        };
         match (classes.is_empty(), folder.is_empty()) {
-            (true, true) => format!("`{cmd}`"),
-            _ => format!("`{cmd}` for{classes} tasks{folder}"),
+            (true, true) => format!("`{cmd}`{when}"),
+            _ => format!("`{cmd}` for{classes} tasks{folder}{when}"),
         }
     };
     match checks.is_empty() {
@@ -2374,6 +2380,7 @@ mod tests {
                 cmd: "cargo test".into(),
                 folder: Some("api".into()),
                 classes: vec!["implement".into(), "fix".into()],
+                paths: vec!["src/**".into(), "Cargo.toml".into()],
                 ..Default::default()
             },
             Check {
@@ -2388,7 +2395,7 @@ mod tests {
         assert!(
             text.contains(&format!(
                 "the checks (`npm run lint` for tasks in the home folder; `cargo test` for \
-                 implement and fix tasks in The API; {cut})"
+                 implement and fix tasks in The API when src/** or Cargo.toml changes; {cut})"
             )),
             "{text}"
         );

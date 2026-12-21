@@ -85,6 +85,8 @@ pub const CHECK_ID_MAX: usize = 32;
 pub const CHECK_TITLE_MAX: usize = 80;
 /// The longest command of the gate or of a check, in bytes.
 pub const COMMAND_MAX: usize = 2000;
+/// The path globs a check may name (`paths`).
+pub const MAX_CHECK_PATHS: usize = 20;
 /// The id the template's gate (`integration.gate`) has among the checks
 /// Mother Claude runs ([`Template::checks`]): never a check's own.
 pub const GATE_CHECK: &str = "gate";
@@ -372,6 +374,12 @@ pub struct Check {
     /// task without a class too.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<String>,
+    /// It runs only when the task changed a file one of these globs
+    /// matches (from the role's folder, as a role's `paths`; a renamed
+    /// file by either of its paths), or when Mother Claude could not read
+    /// what it changed. Empty: whatever it changed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
     /// How long it may run, in minutes (absent: the gate's,
     /// `gateMinutes`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1901,6 +1909,14 @@ mod tests {
             ),
             (json!({"id": "x", "cmd": "x", "minutes": 0}), "minutes"),
             (json!({"id": "x", "cmd": "x", "folder": "docs"}), "folder"),
+            (
+                json!({"id": "x", "cmd": "x", "paths": ["/etc/**"]}),
+                "paths[0]",
+            ),
+            (
+                json!({"id": "x", "cmd": "x", "paths": vec!["src/**"; MAX_CHECK_PATHS + 1]}),
+                "paths",
+            ),
         ] {
             let r = validate(&check(v.clone()));
             assert_eq!(paths(&r), [format!("integration.checks[0].{at}")], "{v}");
