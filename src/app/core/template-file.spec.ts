@@ -51,6 +51,7 @@ describe('a template as a file', () => {
       ...shared,
       builtin: true,
       report: { errors: [], warnings: [] },
+      revisions: 2,
     };
     const text = templateFileText(entry, new Date('2026-12-10T09:00:00Z'));
     expect(text.endsWith('}\n')).toBe(true);
@@ -61,6 +62,7 @@ describe('a template as a file', () => {
     expect(file.template).toEqual(shared);
     expect('builtin' in file.template).toBe(false);
     expect('report' in file.template).toBe(false);
+    expect('revisions' in file.template).toBe(false);
     // And reads back as it was.
     expect(readTemplateFile(text).template).toEqual(shared);
 

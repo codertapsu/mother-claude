@@ -141,6 +141,7 @@ export function planImport(
   const copy = JSON.parse(JSON.stringify(t)) as Record<string, unknown>;
   delete copy['builtin'];
   delete copy['report'];
+  delete copy['revisions'];
   const leftOut: LeftOut[] = [];
   const account = named(copy['account']);
   if (account) leftOut.push({ role: '', title: '', what: 'account', value: account });

@@ -281,9 +281,13 @@ describe('teams helpers', () => {
       roles: [],
       builtin: true,
       report: { errors: [], warnings: [] },
+      revisions: 3,
     });
     expect(shown).not.toContain('builtin');
     expect(shown).not.toContain('report');
+    // Nor the count of its earlier versions: saved back, it would change
+    // a template nothing else changed.
+    expect(shown).not.toContain('revisions');
   });
 
   it('says why a role waits', () => {

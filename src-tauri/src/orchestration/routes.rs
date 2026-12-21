@@ -290,12 +290,18 @@ pub(super) fn team_of(state: &AppState, id: &str) -> ApiResult<Team> {
 }
 
 fn template_from(body: Value) -> ApiResult<Template> {
-    let v = body.get("template").cloned().unwrap_or(body);
-    if !v.is_object() {
+    let mut v = body.get("template").cloned().unwrap_or(body);
+    let Some(o) = v.as_object_mut() else {
         return Err(ApiError::unprocessable(
             "invalid_template",
             "A template is a JSON object.",
         ));
+    };
+    // The list's own fields, which an editor may send back with what it
+    // read: never kept with the template (a stale count would make a save
+    // that changes nothing look changed).
+    for listed in ["builtin", "report", "revisions"] {
+        o.remove(listed);
     }
     serde_json::from_value(v)
         .map_err(|e| ApiError::unprocessable("invalid_template", format!("Not a template: {e}")))
@@ -2630,6 +2636,26 @@ pub async fn post_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_template_keeps_none_of_the_lists_own_fields() {
+        let listed = json!({
+            "id": "mine", "name": "Mine", "roles": [], "builtin": false,
+            "report": {"errors": [], "warnings": []}, "revisions": 3, "notes": "kept",
+        });
+        for body in [listed.clone(), json!({ "template": listed })] {
+            let t = template_from(body).expect("a template");
+            assert_eq!(t.id, "mine");
+            let back = serde_json::to_value(&t).unwrap();
+            for field in ["builtin", "report", "revisions"] {
+                assert!(back.get(field).is_none(), "{field} kept: {back}");
+            }
+            // A field of the template's own that this version does not know
+            // is kept, as ever.
+            assert_eq!(back["notes"], "kept");
+        }
+        assert!(template_from(json!([1])).is_err());
+    }
 
     #[test]
     fn a_folder_on_another_computer_is_a_full_plain_path_as_that_computer_writes_one() {

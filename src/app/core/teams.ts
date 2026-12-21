@@ -2511,6 +2511,7 @@ export function templateJson(t: TeamTemplate | TemplateEntry): string {
   const copy: Record<string, unknown> = { ...t };
   delete copy['builtin'];
   delete copy['report'];
+  delete copy['revisions'];
   return JSON.stringify(copy, null, 2);
 }
 
