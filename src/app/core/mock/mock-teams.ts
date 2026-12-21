@@ -727,7 +727,9 @@ export class MockTeams {
       if (method === 'PATCH') return this.patchTask(team, task, b as TaskPatch);
     }
     if (rest === 'goals' && method === 'GET') {
-      return json({ goals: goalsInOrder(this.goals.get(team.id) ?? []) });
+      return json({
+        goals: goalsInOrder(this.goals.get(team.id) ?? []).map((g) => this.shownGoal(team, g)),
+      });
     }
     if (rest === 'goals' && method === 'POST') return this.createGoal(team, b);
     const gm = /^goals\/(\d+)(?:\/(send-back|diff|review))?$/.exec(rest);
@@ -737,7 +739,7 @@ export class MockTeams {
       if (gm[2] === 'send-back' && method === 'POST') return this.sendBack(team, goal, b);
       if (gm[2] === 'diff' && method === 'GET') return this.goalDiff(team, goal, q);
       if (gm[2] === 'review' && method === 'POST') return this.reviewGoal(team, goal, b);
-      if (!gm[2] && method === 'GET') return json(goal);
+      if (!gm[2] && method === 'GET') return json(this.shownGoal(team, goal));
       if (!gm[2] && method === 'PATCH') return this.patchGoal(team, goal, b);
     }
     if (rest === 'decisions' && method === 'GET') {
@@ -2270,6 +2272,15 @@ export class MockTeams {
       );
     }
     const draft = b as unknown as VerdictDraft;
+    const named = typeof draft.head === 'string' ? draft.head.trim().toLowerCase() : '';
+    const workHead = work.work?.head;
+    if (named && workHead && !workHead.startsWith(named)) {
+      return fail(
+        409,
+        'work_moved',
+        `Task ${wid}'s work moved on since it was read: the verdict names ${named.slice(0, 12)}, and its work is at ${workHead.slice(0, 12)} now. Look at it again, then give your verdict.`,
+      );
+    }
     if (draft.verdict !== 'approve' && draft.verdict !== 'changes') {
       return fail(
         422,
@@ -2392,9 +2403,7 @@ export class MockTeams {
       goal.id === 1 ? PATCHES : goal.id === 3 || goal.id === 4 ? SIGN_OUT : {},
     );
     const closed = goal.status === 'done' ? goal.finish?.commit : undefined;
-    const head =
-      closed ??
-      (goal.id === 1 ? HEAD : goal.id === 3 ? GOAL3_HEAD : goal.id === 4 ? GOAL4_HEAD : goal.base);
+    const head = this.goalTip(goal);
     const branch = team.integration.branch?.trim();
     const out: WorkDiff = {
       goal: goal.id,
@@ -2424,6 +2433,43 @@ export class MockTeams {
     };
     if (file !== undefined && !files.some((f) => f.path === file)) out.notChanged = [file];
     return json(out);
+  }
+
+  /** Where the team's branch is for a goal's change, as the demo has it:
+   * goal 1's login work, goal 3's and 4's their own, else where it began. */
+  private goalTip(goal: TeamGoal): string | undefined {
+    const closed = goal.status === 'done' ? goal.finish?.commit : undefined;
+    return (
+      closed ??
+      (goal.id === 1 ? HEAD : goal.id === 3 ? GOAL3_HEAD : goal.id === 4 ? GOAL4_HEAD : goal.base)
+    );
+  }
+
+  /** A planning goal's plan revision, as `Board::plan_rev` makes it from
+   * its brief, its plan file and its tasks' packets. */
+  private planRevOf(team: TeamView, g: TeamGoal): string {
+    const packets = (this.tasks.get(team.id) ?? [])
+      .filter((t) => t.goalId === g.id && !isReview(t) && t.status !== 'cancelled')
+      .map((t) => [
+        t.id,
+        t.title,
+        t.goal,
+        t.role,
+        t.kind,
+        t.class,
+        t.priority,
+        t.acceptance,
+        t.files,
+        t.constraints,
+        t.dependsOn,
+      ]);
+    return fakeSha256(JSON.stringify([g.brief ?? '', g.planRef ?? '', packets])).slice(0, 16);
+  }
+
+  /** A goal as the screens are given it (`Board::shown_goal`): with its
+   * plan's revision while it plans. */
+  private shownGoal(team: TeamView, g: TeamGoal): TeamGoal {
+    return g.status === 'planning' ? { ...g, planRev: this.planRevOf(team, g) } : g;
   }
 
   /** `POST /teams/{id}/goals/{goal}/review`: your verdict on a goal's whole
@@ -2463,6 +2509,15 @@ export class MockTeams {
       );
     }
     const draft = b as unknown as VerdictDraft;
+    const named = typeof draft.head === 'string' ? draft.head.trim().toLowerCase() : '';
+    const tip = this.goalTip(goal) ?? review.head;
+    if (named && tip && !tip.startsWith(named)) {
+      return fail(
+        409,
+        'work_moved',
+        `Goal ${g}'s change moved on since it was read: the verdict names ${named.slice(0, 12)}, and the team's branch is at ${tip.slice(0, 12)} now. Look at it again, then give your verdict.`,
+      );
+    }
     if (review.state === 'changes' && draft.verdict !== 'approve') {
       return fail(
         422,
@@ -2929,8 +2984,8 @@ export class MockTeams {
     );
     if (typeof b['planRef'] === 'string' && b['planRef'].trim()) goal.planRef = b['planRef'].trim();
     this.goals.set(team.id, [...goals, goal]);
-    this.publish({ t: 'teams', teamId: team.id, goal });
-    return json(goal, 201);
+    this.publish({ t: 'teams', teamId: team.id, goal: this.shownGoal(team, goal) });
+    return json(this.shownGoal(team, goal), 201);
   }
 
   private saveGoal(team: TeamView, goal: TeamGoal): void {
@@ -2938,7 +2993,7 @@ export class MockTeams {
       team.id,
       (this.goals.get(team.id) ?? []).map((g) => (g.id === goal.id ? goal : g)),
     );
-    this.publish({ t: 'teams', teamId: team.id, goal });
+    this.publish({ t: 'teams', teamId: team.id, goal: this.shownGoal(team, goal) });
   }
 
   private patchGoal(team: TeamView, goal: TeamGoal, b: Body): Response {
@@ -2964,6 +3019,19 @@ export class MockTeams {
       );
     }
     const report = typeof b['report'] === 'string' ? b['report'].trim() : undefined;
+    const seen = typeof b['planRev'] === 'string' ? b['planRev'].trim() : '';
+    if (
+      seen &&
+      to === 'active' &&
+      goal.status === 'planning' &&
+      seen !== this.planRevOf(team, goal)
+    ) {
+      return fail(
+        409,
+        'plan_changed',
+        `Goal ${goal.id}'s plan changed since it was read: its brief, its plan or its tasks are not what they were. Read it again, then approve it as it is.`,
+      );
+    }
     const tasks = this.tasks.get(team.id) ?? [];
     const open = tasks.filter(
       (t) => t.goalId === goal.id && !['done', 'failed', 'cancelled'].includes(t.status),
@@ -3038,7 +3106,7 @@ export class MockTeams {
     // Its plan approved: the tasks that waited for it may start.
     this.settle(team, now);
     this.update(team, () => undefined);
-    return json(next);
+    return json(this.shownGoal(team, next));
   }
 
   /** The plan the lead asked you to approve goes back to it with a note. */
@@ -3057,7 +3125,7 @@ export class MockTeams {
     ];
     next.updatedAt = now;
     this.saveGoal(team, next);
-    return json(next);
+    return json(this.shownGoal(team, next));
   }
 
   // ───────────────────────────────────────────────────────────── the thread

@@ -1453,5 +1453,11 @@
   "After an hour": "Sau một giờ",
   "After a day": "Sau một ngày",
   "After {n} hours": "Sau {n} giờ",
-  "After {n} minutes": "Sau {n} phút"
+  "After {n} minutes": "Sau {n} phút",
+  "This changed while you were looking: its work moved on from {from} to {to}. Read what it changed again, then give your verdict on it as it is now.": "Nội dung đã thay đổi trong lúc bạn đang xem: kết quả của nó đã chuyển từ {from} sang {to}. Hãy đọc lại những gì nó đã thay đổi, rồi đưa ra kết luận cho nó như hiện tại.",
+  "I read it again": "Tôi đã đọc lại",
+  "Read it again first: its work moved on while you were looking.": "Hãy đọc lại trước: kết quả của nó đã thay đổi trong lúc bạn đang xem.",
+  "This plan changed while you were looking: its brief, its plan file or its tasks are not what they were. Read it again, then approve it as it is.": "Kế hoạch này đã thay đổi trong lúc bạn đang xem: yêu cầu, tệp kế hoạch hoặc các tác vụ của nó không còn như trước. Hãy đọc lại, rồi duyệt nó như hiện tại.",
+  "This changed while you were looking: the team’s branch moved on from {from} to {to}. Read the change again, then give your verdict on it as it is now.": "Nội dung đã thay đổi trong lúc bạn đang xem: nhánh của nhóm đã chuyển từ {from} sang {to}. Hãy đọc lại thay đổi, rồi đưa ra kết luận cho nó như hiện tại.",
+  "Read it again first: the team’s branch moved on while you were looking.": "Hãy đọc lại trước: nhánh của nhóm đã thay đổi trong lúc bạn đang xem."
 }

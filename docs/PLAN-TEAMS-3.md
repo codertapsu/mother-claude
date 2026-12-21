@@ -630,10 +630,10 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 5. `feat(teams): what a task changed, read by Mother Claude`
 - [x] 6. `feat(teams): a verdict names the commit it read, an approval the plan it saw`
 - [x] 7. `feat(teams): remind once about what still needs you`
-- [ ] 8. `feat(ui): acceptance, real changes, stalled, "this changed while you were looking"`, as three:
+- [x] 8. `feat(ui): acceptance, real changes, stalled, "this changed while you were looking"`, as three:
   - [x] 8a. `feat(ui): acceptance answers and what a task changed`
   - [x] 8b. `feat(ui): a stalled team, a role asked for its result, and the reminder's setting`
-  - [ ] 8c. `feat(ui): this changed while you were looking`
+  - [x] 8c. `feat(ui): this changed while you were looking`
 - [ ] 9. `docs(teams): results, stalls and named verdicts`
 - [ ] End to end; released
 
@@ -698,3 +698,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-21 | A need is reminded of once by what it is about (its kind, goal, task, role, request), kept while Mother Claude runs, not on the board. One that had waited that long before the loop's first look with reminders on gets none, so a restart (or turning reminders on) sends no burst; one that ends and comes back is news again; a paused team's needs wait until it goes on. | A role on another computer moves its start a little at each look; a reminder is a nudge, not a state of the work. |
 | 2026-12-21 | M1's screens are three commits: acceptance answers and what a task changed; a stalled team, a role asked for its result and the reminder's setting; "this changed while you were looking". The task sheet shows Mother Claude's read of what a task changed in place of the list its role gave, and an answer to a criterion no longer in the task's list as just that. | Each screen reviewed on its own; a list the lead changed after the answers must not pin an answer on the wrong criterion. |
 | 2026-12-21 | A stalled need opens its role's card on the team page, focused (`?role=` from the Teams page): its session, its state and Stop are there. The roster says when a role was asked for the result of the task it is on, and how long it has sat quiet with work of its own (from two minutes) or silent in its turn (from five). The reminder's time is chosen under Teams › Capacity › Settings and saved at once. | What to do about a stall is the role's: look at its session, write to it, stop it. A role quiet for seconds is no news. |
+| 2026-12-21 | A task's verdict names the commit its work was at when its sheet showed it, kept for that task until you say you read it again ("I read it again"), never moved by a diff that reloads by itself; a frame that moves the work, or the board's `409 work_moved` (the sheet then reads the task again), says "this changed while you were looking" and holds the verdict as typed. An approval names the plan's revision the same way. A goal's final verdict names where the change you read ends (its diff once read, else where its round opened); a move of the team's branch is learned from the refusal, which reads the diff's tip. A refusal the page sees no move for is shown in the board's words. | What you approve is what you saw, and a verdict you typed is not lost to a move you could not see. A task's edit does not publish its goal again and nothing publishes the branch's tip, so the refusal is often the first word of either. |

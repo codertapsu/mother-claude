@@ -4,6 +4,7 @@ import { of } from 'rxjs';
 
 import { FakeBackend, flush, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
+import { goLive } from '../../core/mock/remote.testing';
 import { RealtimeService } from '../../core/realtime.service';
 import { DiffFile, RoleView, TeamTask, TeamView, VerdictDraft, WorkDiff } from '../../core/teams';
 import { ViewportService } from '../../core/viewport.service';
@@ -318,6 +319,7 @@ describe('TeamComponent: reviews, the gate and what a task changed', () => {
     await settle();
     changes.click();
     await settle();
+    // It names the commit its work was at when it was shown.
     expect(sent).toEqual({
       verdict: 'changes',
       spec: 'ok',
@@ -326,9 +328,119 @@ describe('TeamComponent: reviews, the gate and what a task changed', () => {
         { severity: 'critical', text: 'It logs the password.', file: 'src/login.ts', line: 7 },
       ],
       cannotVerify: ['The proxy'],
+      head: HEAD,
     });
     // Sent back: no verdict is asked any more.
     expect(s.querySelector('.yours')).toBeNull();
+  });
+
+  it('says when its work moved on while you were looking, and keeps your verdict', async () => {
+    const SECOND = 'e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4';
+    const THIRD = '0a1b2c3d4e5f60718293a4b5c6d7e8f901234567';
+    tasks = [
+      task(2, 'review', {
+        class: 'implement',
+        work: { base: BASE, head: HEAD },
+        review: { stage: 'lead', reviewer: 'lead', round: 1 },
+      }),
+    ];
+    const named: (string | undefined)[] = [];
+    backend.routes.set(`/teams/${team.id}/tasks/2/review`, (_m, body) => {
+      const d = body as VerdictDraft;
+      named.push(d.head);
+      if (d.head !== tasks[0].work?.head) {
+        return {
+          status: 409,
+          body: {
+            error: { code: 'work_moved', message: "Task 2's work moved on since it was read." },
+          },
+        };
+      }
+      tasks[0] = { ...tasks[0], status: 'done', updatedAt: 9 };
+      return { status: 200, body: tasks[0] };
+    });
+    backend.routes.set(`/teams/${team.id}/tasks/2`, () => ({ status: 200, body: tasks[0] }));
+    const socket = await goLive(backend);
+    const el = await render();
+    card(el, 2)?.click();
+    await settle();
+    const s = sheet(el);
+    const form = s.querySelector('.yours') as HTMLElement;
+    const approve = () => button(form, 'Approve') as HTMLButtonElement;
+    expect(s.querySelector('.moved')).toBeNull();
+
+    // Its role finished it again while you looked: the sheet says so, and
+    // the verdict waits until you read it again.
+    tasks[0] = { ...tasks[0], work: { base: BASE, head: SECOND }, updatedAt: 5 };
+    socket.frame({ t: 'teams', teamId: team.id, task: tasks[0] });
+    await settle();
+    expect(text(s.querySelector('.moved p'))).toBe(
+      'This changed while you were looking: its work moved on from c3a1e5f04b2d to e5f6a7b8c9d0. Read what it changed again, then give your verdict on it as it is now.',
+    );
+    expect(approve().disabled).toBe(true);
+    expect(text(form.querySelector('[role="status"]'))).toBe(
+      'Read it again first: its work moved on while you were looking.',
+    );
+    (
+      button(s.querySelector('.moved') as HTMLElement, 'I read it again') as HTMLButtonElement
+    ).click();
+    await settle();
+    expect(s.querySelector('.moved')).toBeNull();
+    expect(approve().disabled).toBe(false);
+
+    // It moved again with no word to this page: the board refuses the
+    // verdict, the sheet reads the task again, and what you typed stays.
+    tasks[0] = { ...tasks[0], work: { base: BASE, head: THIRD }, updatedAt: 6 };
+    type(form.querySelector('textarea[name="summary"]') as HTMLTextAreaElement, 'Looks right.');
+    await settle();
+    approve().click();
+    await settle();
+    expect(named).toEqual([SECOND]);
+    expect(text(s.querySelector('.moved p'))).toContain(
+      'moved on from e5f6a7b8c9d0 to 0a1b2c3d4e5f.',
+    );
+    expect(form.querySelector('[role="alert"]')).toBeNull();
+    expect((form.querySelector('textarea[name="summary"]') as HTMLTextAreaElement).value).toBe(
+      'Looks right.',
+    );
+    expect(approve().disabled).toBe(true);
+    (
+      button(s.querySelector('.moved') as HTMLElement, 'I read it again') as HTMLButtonElement
+    ).click();
+    await settle();
+    approve().click();
+    await settle();
+    expect(named).toEqual([SECOND, THIRD]);
+    expect((backend.bodyOf(`POST /teams/${team.id}/tasks/2/review`) as VerdictDraft).summary).toBe(
+      'Looks right.',
+    );
+    expect(s.querySelector('.yours')).toBeNull();
+  });
+
+  it('says what the board said when it refuses a verdict for a move this page cannot see', async () => {
+    tasks = [
+      task(2, 'review', {
+        class: 'implement',
+        work: { base: BASE, head: HEAD },
+        review: { stage: 'lead', reviewer: 'lead', round: 1 },
+      }),
+    ];
+    backend.routes.set(`/teams/${team.id}/tasks/2/review`, () => ({
+      status: 409,
+      body: { error: { code: 'work_moved', message: "Task 2's work moved on since it was read." } },
+    }));
+    backend.routes.set(`/teams/${team.id}/tasks/2`, () => ({ status: 200, body: tasks[0] }));
+    const el = await render();
+    card(el, 2)?.click();
+    await settle();
+    const s = sheet(el);
+    const form = s.querySelector('.yours') as HTMLElement;
+    (button(form, 'Approve') as HTMLButtonElement).click();
+    await settle();
+    expect(s.querySelector('.moved')).toBeNull();
+    expect(text(form.querySelector('[role="alert"]'))).toBe(
+      "Task 2's work moved on since it was read.",
+    );
   });
 
   it('reads what a task changed: the summary first, a patch when a file opens', async () => {

@@ -1,4 +1,13 @@
-import { Component, computed, effect, inject, input, output, signal } from '@angular/core';
+import {
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  linkedSignal,
+  output,
+  signal,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
 import { ApiService, describeError } from '../../core/api.service';
@@ -14,6 +23,7 @@ import {
   TeamTask,
   TeamView,
   VerdictDraft,
+  WorkDiff,
   finalVerdictIsYours,
   finishWords,
   finishedWords,
@@ -21,10 +31,11 @@ import {
   goalProgress,
   goalWorkUnderWay,
   reviewerWords,
+  shortCommit,
 } from '../../core/teams';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
-import { VerdictFormComponent } from './verdict-form.component';
+import { VerdictFormComponent, movedOn } from './verdict-form.component';
 import { VerdictListComponent } from './verdict-list.component';
 import { WorkDiffComponent } from './work-diff.component';
 
@@ -68,7 +79,9 @@ export function goalStatusLabel(g: TeamGoal): string {
  * the rulings given on it; and what the user can do with it — approve the
  * plan the lead asked about, send it back with what to change, give a
  * verdict in its final review, record a ruling, cancel it. A phone can do
- * each.
+ * each. An approval names the plan's revision as it was shown here, and a
+ * verdict the commit the change read ended at: once either moved on while
+ * you were looking, it waits until you say you read it again.
  */
 @Component({
   selector: 'mc-goal-sheet',
@@ -190,11 +203,25 @@ export function goalStatusLabel(g: TeamGoal): string {
             </div>
           }
           @if (finalYours()) {
+            @if (finalMoved()) {
+              <div class="notice warn moved final-moved" role="status">
+                <p>
+                  {{
+                    'This changed while you were looking: the team’s branch moved on from {from} to {to}. Read the change again, then give your verdict on it as it is now.'
+                      | t: { from: short(seenHead()), to: short(branchHead()) }
+                  }}
+                </p>
+                <button class="btn small" type="button" (click)="readChangeAgain()">
+                  {{ 'I read it again' | t }}
+                </button>
+              </div>
+            }
             <mc-verdict-form
               subject="goal"
               [resetKey]="finalKey()"
               [approveOnly]="g.review?.state === 'changes'"
               [send]="sendVerdict"
+              [blocked]="finalBlocked()"
             >
               @if (g.review?.state === 'changes') {
                 <p class="small muted note">
@@ -214,7 +241,12 @@ export function goalStatusLabel(g: TeamGoal): string {
             </mc-verdict-form>
           }
           @if (showsWork()) {
-            <mc-work-diff [team]="team().id" [goal]="g.id" [version]="workVersion()" />
+            <mc-work-diff
+              [team]="team().id"
+              [goal]="g.id"
+              [version]="workVersion()"
+              (read)="changeRead($event)"
+            />
           }
           @if (g.finish; as f) {
             <div class="finish">
@@ -314,6 +346,19 @@ export function goalStatusLabel(g: TeamGoal): string {
               </div>
             </details>
           }
+          @if (planMoved()) {
+            <div class="notice warn moved plan-moved" role="status">
+              <p>
+                {{
+                  'This plan changed while you were looking: its brief, its plan file or its tasks are not what they were. Read it again, then approve it as it is.'
+                    | t
+                }}
+              </p>
+              <button class="btn small" type="button" (click)="readPlanAgain()">
+                {{ 'I read it again' | t }}
+              </button>
+            </div>
+          }
           @if (error()) {
             <p class="notice error" role="alert">{{ error() }}</p>
           }
@@ -337,8 +382,8 @@ export function goalStatusLabel(g: TeamGoal): string {
                 <button
                   class="btn small ok"
                   type="button"
-                  [disabled]="busy()"
-                  (click)="patch({ status: 'active' })"
+                  [disabled]="busy() || planMoved()"
+                  (click)="approve()"
                 >
                   {{ 'Approve the plan' | t }}
                 </button>
@@ -370,6 +415,15 @@ export function goalStatusLabel(g: TeamGoal): string {
         overflow-wrap: anywhere;
       }
       .ask {
+        margin: 0;
+      }
+      .moved {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.4rem;
+      }
+      .moved p {
         margin: 0;
       }
       .wrap {
@@ -512,19 +566,80 @@ export class GoalSheetComponent {
     const g = this.goal();
     return !!g && g.status !== 'planning' && (!!g.base || !!g.review);
   });
-  /** Where the change is: a new round, or the goal closing, reads it again. */
+  /** Where the change is: a new round, the goal closing, or your reading
+   * it again reads it again. */
   protected readonly workVersion = computed(() => {
     const g = this.goal();
-    return g ? `${g.status}|${g.review?.openedAt ?? ''}|${g.review?.head ?? ''}` : '';
+    return g
+      ? `${g.status}|${g.review?.openedAt ?? ''}|${g.review?.head ?? ''}|${this.readAgain()}`
+      : '';
   });
   /** What the lead does once the final review approved the goal. */
   protected readonly finishStep = computed(() => finishWords(this.team().integration));
 
-  /** Your verdict, given in the goal's final review as it is now. */
-  protected readonly sendVerdict = async (draft: VerdictDraft): Promise<void> => {
+  /** The plan's revision when it was shown here: approving names it.
+   * Kept while the plan changes, until you say you read it again. */
+  protected readonly seenPlan = linkedSignal<{ id?: number; rev?: string }, string | undefined>({
+    source: () => ({ id: this.goal()?.id, rev: this.goal()?.planRev }),
+    computation: (now, before) =>
+      before && before.source.id === now.id && before.value !== undefined ? before.value : now.rev,
+  });
+  /** Its plan changed since it was shown here. */
+  protected readonly planMoved = computed(() => {
     const g = this.goal();
-    if (!g) return;
-    this.changed.emit(await this.api.reviewTeamGoal(this.team().id, g.id, draft));
+    const seen = this.seenPlan();
+    return g?.status === 'planning' && !!seen && !!g.planRev && seen !== g.planRev;
+  });
+
+  /** The commit your final verdict names: where the change you read ended
+   * (its diff, once read), else the team's branch when its round opened. */
+  protected readonly seenHead = linkedSignal<{ key: string; head?: string }, string | undefined>({
+    source: () => ({ key: this.finalKey(), head: this.goal()?.review?.head }),
+    computation: (now, before) =>
+      before && before.source.key === now.key && before.value !== undefined
+        ? before.value
+        : now.head,
+  });
+  /** Where the team's branch is, when a verdict was refused because it
+   * moved on from the change you read. */
+  protected readonly branchHead = linkedSignal<string, string | undefined>({
+    source: this.finalKey,
+    computation: () => undefined,
+  });
+  /** The branch moved on from the change you read. */
+  protected readonly finalMoved = computed(() => {
+    const now = this.branchHead();
+    return !!now && now !== this.seenHead();
+  });
+  protected readonly finalBlocked = computed(() =>
+    this.finalMoved()
+      ? tr('Read it again first: the team’s branch moved on while you were looking.')
+      : '',
+  );
+  /** Read again: what the change's diff shows starts again from it. */
+  private readonly readAgain = signal(0);
+
+  /** Your verdict in the goal's final review, on the change as you read it.
+   * Refused because the branch moved on: where it is now, the verdict kept
+   * as typed. */
+  protected readonly sendVerdict = async (draft: VerdictDraft): Promise<boolean> => {
+    const g = this.goal();
+    if (!g) return true;
+    const team = this.team().id;
+    const head = this.seenHead();
+    try {
+      this.changed.emit(
+        await this.api.reviewTeamGoal(team, g.id, head ? { ...draft, head } : draft),
+      );
+      return true;
+    } catch (e) {
+      if (!movedOn(e)) throw e;
+      const now = (await this.api.getGoalDiff(team, g.id, { max: 0 })).head;
+      // The board saw it move where this page cannot: say it as it came.
+      if (!now || now === head) throw e;
+      this.branchHead.set(now);
+      return false;
+    }
   };
 
   constructor() {
@@ -591,6 +706,56 @@ export class GoalSheetComponent {
     } finally {
       this.busy.set(false);
     }
+  }
+
+  /** Approve the plan as it was shown here. Refused because it changed:
+   * the goal as it is now, and the notice says so. */
+  protected async approve(): Promise<void> {
+    const g = this.goal();
+    if (!g || this.busy() || this.planMoved()) return;
+    const team = this.team().id;
+    const planRev = this.seenPlan();
+    this.busy.set(true);
+    this.error.set('');
+    try {
+      const patch: GoalPatch = { status: 'active', ...(planRev ? { planRev } : {}) };
+      this.changed.emit(await this.api.updateTeamGoal(team, g.id, patch));
+    } catch (e) {
+      if (movedOn(e)) {
+        const now = await this.api.getTeamGoal(team, g.id).catch(() => null);
+        if (now) this.changed.emit(now);
+        // The notice says it, once the goal shows its new revision.
+        if (now?.planRev && now.planRev !== planRev) return;
+      }
+      this.error.set(describeError(e).text);
+    } finally {
+      this.busy.set(false);
+    }
+  }
+
+  /** You read the plan again: approving is for it as it is now. */
+  protected readPlanAgain(): void {
+    this.seenPlan.set(this.goal()?.planRev);
+  }
+
+  /** You read the change again: your verdict is on it as it is now, and
+   * its diff, when shown, is read again. */
+  protected readChangeAgain(): void {
+    const now = this.branchHead();
+    if (now) this.seenHead.set(now);
+    this.branchHead.set(undefined);
+    this.readAgain.update((n) => n + 1);
+  }
+
+  /** The change's diff was read: your verdict is on what it showed. */
+  protected changeRead(d: WorkDiff): void {
+    if (!d.head) return;
+    this.seenHead.set(d.head);
+    if (this.branchHead() === d.head) this.branchHead.set(undefined);
+  }
+
+  protected short(commit: string | undefined): string {
+    return shortCommit(commit);
   }
 
   protected async sendBack(): Promise<void> {

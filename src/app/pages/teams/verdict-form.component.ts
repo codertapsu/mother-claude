@@ -1,7 +1,7 @@
 import { Component, computed, effect, input, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
-import { describeError } from '../../core/api.service';
+import { ApiError, describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
@@ -19,6 +19,13 @@ import {
   verdictProblem,
 } from '../../core/teams';
 
+/** The server refused a verdict or an approval because what it names
+ * moved on since it was read: the work (`409 work_moved`) or the plan
+ * (`409 plan_changed`). */
+export function movedOn(e: unknown): boolean {
+  return e instanceof ApiError && (e.code === 'work_moved' || e.code === 'plan_changed');
+}
+
 /** A finding as it is typed. */
 interface FindingRow {
   severity: Severity;
@@ -32,10 +39,12 @@ interface FindingRow {
  * whether the work does what it was asked, what you found, findings with
  * their file and line, what you could not check; then approve it, or ask
  * for changes. Each is refused here as the server refuses it, with the
- * reason. `send` gives it; the form starts again once it is in, and when
- * `resetKey` changes. With `approveOnly` (changes were asked for already)
- * it only approves the change as it is, with what you found. `subject`
- * says what it is on, in its words.
+ * reason. `send` gives it; the form starts again once it is in (kept as
+ * typed when `send` answers `false`: not given, and nothing to say), and
+ * when `resetKey` changes. With `approveOnly` (changes were asked for
+ * already) it only approves the change as it is, with what you found.
+ * `subject` says what it is on, in its words; `blocked`, why no verdict may
+ * be given now (what it is on moved on while you were looking).
  */
 @Component({
   selector: 'mc-verdict-form',
@@ -144,7 +153,7 @@ interface FindingRow {
         <button
           class="btn small"
           type="button"
-          [disabled]="busy() || !!changesProblem()"
+          [disabled]="busy() || !!blocked() || !!changesProblem()"
           (click)="give('changes')"
         >
           {{ 'Ask for changes' | t }}
@@ -153,7 +162,7 @@ interface FindingRow {
       <button
         class="btn small ok"
         type="button"
-        [disabled]="busy() || !!approveProblem()"
+        [disabled]="busy() || !!blocked() || !!approveProblem()"
         (click)="give('approve')"
       >
         {{ approveOnly() ? ('Approve it as it is' | t) : ('Approve||a verdict' | t) }}
@@ -197,8 +206,11 @@ interface FindingRow {
   ],
 })
 export class VerdictFormComponent {
-  /** Gives the verdict; a refusal it throws is shown here. */
+  /** Gives the verdict; a refusal it throws is shown here, and `false`
+   * keeps the verdict as typed without a word. */
   readonly send = input.required<(draft: VerdictDraft) => Promise<unknown>>();
+  /** Why no verdict may be given now; empty when one may. */
+  readonly blocked = input('');
   /** What the verdict is on: another one starts the form again. */
   readonly resetKey = input<unknown>(null);
   /** Changes were asked for already: it may only approve the change. */
@@ -226,6 +238,8 @@ export class VerdictFormComponent {
   /** Why a verdict cannot be given as it is (approving wins: it is the
    * likelier one). */
   protected readonly hint = computed(() => {
+    const blocked = this.blocked();
+    if (blocked) return blocked;
     const a = this.approveProblem();
     const c = this.changesProblem();
     if (a && c) return a;
@@ -290,12 +304,11 @@ export class VerdictFormComponent {
 
   protected async give(verdict: 'approve' | 'changes'): Promise<void> {
     const draft = this.draft(verdict);
-    if (this.busy() || verdictProblem(draft, this.subject())) return;
+    if (this.busy() || this.blocked() || verdictProblem(draft, this.subject())) return;
     this.busy.set(true);
     this.error.set('');
     try {
-      await this.send()(draft);
-      this.reset();
+      if ((await this.send()(draft)) !== false) this.reset();
     } catch (e) {
       this.error.set(describeError(e).text);
     } finally {

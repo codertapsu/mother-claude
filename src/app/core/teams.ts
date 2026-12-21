@@ -533,6 +533,9 @@ export interface TeamGoal {
   askedAt?: number;
   /** The commit its work started from. */
   base?: string;
+  /** While it plans: its plan's revision as it is now (its brief, its plan
+   * file, its tasks), which an approval names. */
+  planRev?: string;
   /** Its final review, once Mother Claude opened it. */
   review?: GoalReview;
   /** How it was closed as done. */
@@ -560,6 +563,9 @@ export interface GoalPatch {
   planRef?: string;
   report?: string;
   ruling?: Ruling;
+  /** With `status: 'active'` on a planning goal: the plan revision the
+   * approval is for (`409 plan_changed` once it changed). */
+  planRev?: string;
 }
 
 /** What a role on another computer brought back for a task: the branch its
@@ -686,6 +692,9 @@ export interface VerdictDraft {
   findings?: Finding[];
   cannotVerify?: string[];
   ruling?: Ruling;
+  /** The commit it was given on: the work's head as it was read (`409
+   * work_moved` once the work moved on). */
+  head?: string;
 }
 
 /** Where a task's work starts and ends, as Mother Claude read them

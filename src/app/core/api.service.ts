@@ -1793,6 +1793,11 @@ export class ApiService {
     return this.req<{ tasks: TeamTask[] }>(`/teams/${enc(id)}/tasks`);
   }
 
+  /** One task of a team's board, as it is now. */
+  getTeamTask(id: string, task: number): Promise<TeamTask> {
+    return this.req<TeamTask>(`/teams/${enc(id)}/tasks/${task}`);
+  }
+
   createTeamTask(id: string, draft: TaskDraft): Promise<TeamTask> {
     return this.post<TeamTask>(`/teams/${enc(id)}/tasks`, draft);
   }
@@ -1836,6 +1841,11 @@ export class ApiService {
    * ended ones newest first. */
   getTeamGoals(id: string): Promise<{ goals: TeamGoal[] }> {
     return this.req<{ goals: TeamGoal[] }>(`/teams/${enc(id)}/goals`);
+  }
+  /** One goal of a team's board, as it is now (with its plan's revision
+   * while it plans). */
+  getTeamGoal(id: string, goal: number): Promise<TeamGoal> {
+    return this.req<TeamGoal>(`/teams/${enc(id)}/goals/${goal}`);
   }
 
   /** Add a goal to a team's board: the lead plans it. */

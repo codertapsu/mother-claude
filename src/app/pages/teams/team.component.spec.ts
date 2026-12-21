@@ -932,6 +932,81 @@ describe('TeamComponent', () => {
       expect(sheet.querySelector('textarea[name="send-back-note"]')).toBeNull();
     });
 
+    it('approves the plan as it was shown, and says when it changed while you looked', async () => {
+      backend.routes.set(`/teams/${team.id}`, () => ({
+        status: 200,
+        body: { ...team, approvals: { plan: 'user' } },
+      }));
+      goals = [
+        goal(2, { title: 'Password reset', status: 'planning', askedAt: 5, planRev: 'rev-a' }),
+      ];
+      tasks = [task(4, 'todo', { goalId: 2, wait: { kind: 'goal', on: [2] } })];
+      backend.routes.set(`/teams/${team.id}/goals/2`, (method, body) => {
+        if (method === 'GET') return { status: 200, body: goals[0] };
+        if ((body as { planRev?: string }).planRev !== goals[0].planRev) {
+          return {
+            status: 409,
+            body: {
+              error: { code: 'plan_changed', message: "Goal 2's plan changed since it was read." },
+            },
+          };
+        }
+        goals[0] = { ...goals[0], status: 'active', planRev: undefined, askedAt: undefined };
+        return { status: 200, body: goals[0] };
+      });
+      const socket = await goLive(backend);
+      const el = await render();
+      (el.querySelector('section.lane .goal-title') as HTMLButtonElement).click();
+      await settle();
+      const sheet = goalSheet(el);
+      const approve = () => button(sheet, 'Approve the plan') as HTMLButtonElement;
+      expect(sheet.querySelector('.plan-moved')).toBeNull();
+
+      // The lead adds a task while you read: the sheet says so at once.
+      goals[0] = { ...goals[0], planRev: 'rev-b', updatedAt: 6 };
+      socket.frame({ t: 'teams', teamId: team.id, goal: goals[0] });
+      await settle();
+      expect(text(sheet.querySelector('.plan-moved p'))).toBe(
+        'This plan changed while you were looking: its brief, its plan file or its tasks are not what they were. Read it again, then approve it as it is.',
+      );
+      expect(approve().disabled).toBe(true);
+      (
+        button(
+          sheet.querySelector('.plan-moved') as HTMLElement,
+          'I read it again',
+        ) as HTMLButtonElement
+      ).click();
+      await settle();
+      expect(sheet.querySelector('.plan-moved')).toBeNull();
+
+      // It changes again with no word to this page: the board refuses the
+      // approval and the sheet reads the goal again.
+      goals[0] = { ...goals[0], planRev: 'rev-c', updatedAt: 7 };
+      approve().click();
+      await settle();
+      expect(backend.bodyOf(`PATCH /teams/${team.id}/goals/2`)).toEqual({
+        status: 'active',
+        planRev: 'rev-b',
+      });
+      expect(sheet.querySelector('.plan-moved')).not.toBeNull();
+      expect(sheet.querySelector('[role="alert"]')).toBeNull();
+      expect(laneHead(lanes(el)[0])).toContain('Waits for your approval');
+      (
+        button(
+          sheet.querySelector('.plan-moved') as HTMLElement,
+          'I read it again',
+        ) as HTMLButtonElement
+      ).click();
+      await settle();
+      approve().click();
+      await settle();
+      expect(backend.bodyOf(`PATCH /teams/${team.id}/goals/2`)).toEqual({
+        status: 'active',
+        planRev: 'rev-c',
+      });
+      expect(laneHead(lanes(el)[0])).toContain('Active');
+    });
+
     it("says who approves a planning goal's plan", async () => {
       goals = [goal(1, { title: 'Sign-in', status: 'planning' })];
       const el = await render();
@@ -1444,10 +1519,12 @@ describe('TeamComponent', () => {
         await settle();
         changes.click();
         await settle();
+        // It names the commit the change it read ends at.
         expect(backend.bodyOf(`POST /teams/${team.id}/goals/3/review`)).toEqual({
           verdict: 'changes',
           spec: 'ok',
           findings: [{ severity: 'important', text: 'Ask first.' }],
+          head: HEAD3,
         });
         expect(final.getAttribute('data-final')).toBe('changes');
         expect(text(final)).toContain(
@@ -1467,6 +1544,7 @@ describe('TeamComponent', () => {
         expect(backend.bodyOf(`POST /teams/${team.id}/goals/3/review`)).toEqual({
           verdict: 'approve',
           summary: 'Fine.',
+          head: HEAD3,
         });
         expect(final.getAttribute('data-final')).toBe('approved');
         expect(text(final)).toContain('Every stage approved its whole change.');
@@ -1475,6 +1553,119 @@ describe('TeamComponent', () => {
           'It stays on main. Then the lead closes the goal with its report.',
         );
         expect(laneHead(lanes(el)[0])).toContain('Approved: the lead finishes it');
+      });
+
+      it("says when the team's branch moved on from the change you read", async () => {
+        const MOVED3 = '4f3e2d1c0b0a99887766554433221100ffeeddcc';
+        goals = [atStage()];
+        tasks = [task(10, 'done', { goalId: 3 })];
+        let tip = HEAD3;
+        backend.routes.set(`/teams/${team.id}/goals/3/diff`, () => {
+          const body: WorkDiff = {
+            goal: 3,
+            git: true,
+            base: BASE3,
+            head: tip,
+            commits: 2,
+            files: [{ path: 'src/logout.ts', change: 'modified', added: 7, removed: 1 }],
+            filesTotal: 1,
+            added: 7,
+            removed: 1,
+          };
+          return { status: 200, body };
+        });
+        const named: (string | undefined)[] = [];
+        backend.routes.set(`/teams/${team.id}/goals/3/review`, (_m, body) => {
+          const d = body as VerdictDraft;
+          named.push(d.head);
+          if (d.head !== tip) {
+            return {
+              status: 409,
+              body: {
+                error: {
+                  code: 'work_moved',
+                  message: "Goal 3's change moved on since it was read.",
+                },
+              },
+            };
+          }
+          const r = goals[0].review!;
+          goals[0] = { ...goals[0], review: { ...r, state: 'approved', approvedAt: 9 } };
+          return { status: 200, body: goals[0] };
+        });
+        const el = await render();
+        const sheet = await openGoal(el);
+        const form = sheet.querySelector('mc-verdict-form') as HTMLElement;
+        const approve = () => button(form, 'Approve') as HTMLButtonElement;
+
+        // The lead merges a fix while you read: only the board knows.
+        tip = MOVED3;
+        type(form.querySelector('textarea[name="summary"]') as HTMLTextAreaElement, 'Good.');
+        await settle();
+        approve().click();
+        await settle();
+        expect(named).toEqual([HEAD3]);
+        const notice = sheet.querySelector('.final-moved') as HTMLElement;
+        expect(text(notice.querySelector('p'))).toBe(
+          'This changed while you were looking: the team’s branch moved on from e7f6c011776e to 4f3e2d1c0b0a. Read the change again, then give your verdict on it as it is now.',
+        );
+        expect(approve().disabled).toBe(true);
+        expect(text(form.querySelector('[role="status"]'))).toBe(
+          'Read it again first: the team’s branch moved on while you were looking.',
+        );
+        expect(form.querySelector('[role="alert"]')).toBeNull();
+        expect((form.querySelector('textarea[name="summary"]') as HTMLTextAreaElement).value).toBe(
+          'Good.',
+        );
+
+        // Read again: the verdict is on the change as it is now.
+        (button(notice, 'I read it again') as HTMLButtonElement).click();
+        await settle();
+        expect(sheet.querySelector('.final-moved')).toBeNull();
+        approve().click();
+        await settle();
+        expect(named).toEqual([HEAD3, MOVED3]);
+        expect(sheet.querySelector('mc-verdict-form')).toBeNull();
+      });
+
+      it('names where the change you read ends', async () => {
+        const MOVED3 = '4f3e2d1c0b0a99887766554433221100ffeeddcc';
+        goals = [atStage()];
+        tasks = [task(10, 'done', { goalId: 3 })];
+        // The branch moved on before you read the change: you read it as it is.
+        backend.routes.set(`/teams/${team.id}/goals/3/diff`, () => {
+          const body: WorkDiff = {
+            goal: 3,
+            git: true,
+            base: BASE3,
+            head: MOVED3,
+            commits: 3,
+            files: [],
+            filesTotal: 0,
+            added: 0,
+            removed: 0,
+          };
+          return { status: 200, body };
+        });
+        backend.routes.set(`/teams/${team.id}/goals/3/review`, () => {
+          const r = goals[0].review!;
+          goals[0] = { ...goals[0], review: { ...r, state: 'approved', approvedAt: 9 } };
+          return { status: 200, body: goals[0] };
+        });
+        const el = await render();
+        const sheet = await openGoal(el);
+        const diff = sheet.querySelector('mc-work-diff') as HTMLElement;
+        (button(diff, 'Show what it changed') as HTMLButtonElement).click();
+        await settle();
+        const form = sheet.querySelector('mc-verdict-form') as HTMLElement;
+        (button(form, 'Approve') as HTMLButtonElement).click();
+        await settle();
+        expect(backend.bodyOf(`POST /teams/${team.id}/goals/3/review`)).toEqual({
+          verdict: 'approve',
+          spec: 'ok',
+          head: MOVED3,
+        });
+        expect(sheet.querySelector('.final-moved')).toBeNull();
       });
 
       it("stands in at another stage's place, never while its work goes on", async () => {

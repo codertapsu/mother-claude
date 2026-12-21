@@ -369,6 +369,46 @@ describe('MockTeams', () => {
     expect((await verdict(3, { verdict: 'approve' })).status).toBe(409);
   });
 
+  it('refuses a verdict on work that moved on, and an approval of a plan that changed', async () => {
+    const team = (await call('/teams')).body.teams[0] as TeamView;
+    // Task 9 waits at the lead's stage: a verdict names the commit it read.
+    const nine = (await call(`/teams/${team.id}/tasks/9`)).body as TeamTask;
+    const review = (body: unknown) => call(`/teams/${team.id}/tasks/9/review`, 'POST', body);
+    const moved = await review({ verdict: 'approve', head: 'feedfacecafe' });
+    expect(moved.status).toBe(409);
+    expect(moved.body.error.code).toBe('work_moved');
+    expect(moved.body.error.message).toContain('its work is at');
+    expect((await review({ verdict: 'approve', head: nine.work?.head })).status).toBe(200);
+
+    // Goal 3's final verdict names where the team's branch was read.
+    const goal = (n: number) => `/teams/${team.id}/goals/${n}`;
+    const tip = ((await call(`${goal(3)}/diff`)).body as WorkDiff).head;
+    const verdict = (body: unknown) => call(`${goal(3)}/review`, 'POST', body);
+    const behind = await verdict({ verdict: 'approve', head: '2c26b46b68ff' });
+    expect(behind.status).toBe(409);
+    expect(behind.body.error.code).toBe('work_moved');
+    expect(behind.body.error.message).toContain("the team's branch is at");
+    expect((await verdict({ verdict: 'approve', head: tip })).status).toBe(200);
+
+    // Goal 2 plans: it shows its plan's revision, which its tasks change.
+    const rev = async () => ((await call(goal(2))).body as TeamGoal).planRev;
+    const seen = await rev();
+    expect(seen).toMatch(/^[0-9a-f]{16}$/);
+    const listed = (await call(`/teams/${team.id}/goals`)).body.goals as TeamGoal[];
+    expect(listed.find((g) => g.id === 2)?.planRev).toBe(seen);
+    expect(listed.find((g) => g.id === 1)?.planRev).toBeUndefined();
+    const edited = await call(`/teams/${team.id}/tasks/5`, 'PATCH', { priority: 1 });
+    expect(edited.status).toBe(200);
+    const now = await rev();
+    expect(now).not.toBe(seen);
+    const stale = await call(goal(2), 'PATCH', { status: 'active', planRev: seen });
+    expect(stale.status).toBe(409);
+    expect(stale.body.error.code).toBe('plan_changed');
+    const approved = await call(goal(2), 'PATCH', { status: 'active', planRev: now });
+    expect(approved.body.status).toBe('active');
+    expect(approved.body.planRev).toBeUndefined();
+  });
+
   it("asks to confirm the gate's command before a team runs it unasked", async () => {
     const team = (await call('/teams')).body.teams[0] as TeamView;
     expect(team.integration.gateRunner).toBe('auto');

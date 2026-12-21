@@ -1,4 +1,13 @@
-import { Component, computed, effect, inject, input, signal, untracked } from '@angular/core';
+import {
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
 
 import { ApiService, describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
@@ -22,7 +31,8 @@ interface Patch {
  * branch: nothing is read until it is asked for; then the summary (the
  * files, the lines, the commits), and a file's patch once that file is
  * opened. A task with a verdict may show what changed since the last one
- * instead.
+ * instead. Each summary read is told (`read`): a verdict names the commit
+ * it ended at.
  */
 @Component({
   selector: 'mc-work-diff',
@@ -211,6 +221,8 @@ export class WorkDiffComponent {
   readonly version = input('');
   /** It has a verdict: what changed since the last one may be asked. */
   readonly reviewed = input(false);
+  /** A summary was read and shown: where it ends is what was read. */
+  readonly read = output<WorkDiff>();
 
   protected readonly diff = signal<WorkDiff | null>(null);
   protected readonly loading = signal(false);
@@ -255,7 +267,7 @@ export class WorkDiffComponent {
 
   /** The goal's change, else the task's work (since its last verdict when
    * asked). */
-  private read(extra: DiffQuery): Promise<WorkDiff> {
+  private fetch(extra: DiffQuery): Promise<WorkDiff> {
     const goal = this.goal();
     if (goal !== undefined) return this.api.getGoalDiff(this.team(), goal, extra);
     const q = { ...(this.sinceReview() ? { from: 'lastReview' as const } : {}), ...extra };
@@ -269,8 +281,11 @@ export class WorkDiffComponent {
     this.loading.set(true);
     this.error.set('');
     try {
-      const d = await this.read({ max: 0 });
-      if (key === this.key()) this.diff.set(d);
+      const d = await this.fetch({ max: 0 });
+      if (key === this.key()) {
+        this.diff.set(d);
+        this.read.emit(d);
+      }
     } catch (e) {
       if (key === this.key()) this.error.set(describeError(e).text);
     } finally {
@@ -298,7 +313,7 @@ export class WorkDiffComponent {
     };
     set({ loading: true, error: '', rows: [], cut: false });
     try {
-      const d = await this.read({ file: f.path });
+      const d = await this.fetch({ file: f.path });
       const file = d.files?.find((x) => x.path === f.path);
       set({
         loading: false,
