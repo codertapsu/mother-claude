@@ -167,6 +167,7 @@ import type {
   TeamView,
   TemplateEntry,
   TemplateReport,
+  TemplateProposal,
   TemplateRevision,
   TemplateRevisionRow,
   VerdictDraft,
@@ -1617,8 +1618,20 @@ export class ApiService {
     return this.post<{ ok: boolean } & TemplateReport>('/team-templates/validate', template);
   }
 
-  createTeamTemplate(template: unknown): Promise<TeamTemplate> {
-    return this.post<TeamTemplate>('/team-templates', template);
+  /** Save a new template; `proposal`: the proposed template it comes from,
+   * which the save takes away. */
+  createTeamTemplate(template: unknown, proposal?: string): Promise<TeamTemplate> {
+    return this.post<TeamTemplate>('/team-templates', proposal ? { template, proposal } : template);
+  }
+
+  /** The templates sessions proposed, newest first. */
+  teamTemplateProposals(): Promise<{ proposals: TemplateProposal[] }> {
+    return this.req<{ proposals: TemplateProposal[] }>('/team-template-proposals');
+  }
+
+  /** Dismiss a proposed template: it is gone, nothing saved. */
+  async dismissTeamTemplateProposal(id: string): Promise<void> {
+    await this.req<unknown>(`/team-template-proposals/${enc(id)}`, { method: 'DELETE' });
   }
 
   saveTeamTemplate(id: string, template: unknown): Promise<TeamTemplate> {

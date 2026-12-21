@@ -1626,5 +1626,19 @@
   "It has not run yet.": "Nó chưa chạy lần nào.",
   "Its history could not be read: {error}": "Không đọc được lịch sử của nó: {error}",
   "Routines it offers": "Các tác vụ định kỳ đi kèm",
-  "The template comes with these. The ones you tick file their tasks on the board at their times, as the team’s own: you can change or remove them later.": "Mẫu có sẵn những tác vụ định kỳ này. Những cái bạn đánh dấu sẽ tạo tác vụ trên bảng vào đúng giờ của chúng, như của riêng nhóm: bạn có thể đổi hoặc gỡ bỏ chúng sau."
+  "The template comes with these. The ones you tick file their tasks on the board at their times, as the team’s own: you can change or remove them later.": "Mẫu có sẵn những tác vụ định kỳ này. Những cái bạn đánh dấu sẽ tạo tác vụ trên bảng vào đúng giờ của chúng, như của riêng nhóm: bạn có thể đổi hoặc gỡ bỏ chúng sau.",
+  "A proposed template": "Một mẫu được đề xuất",
+  "A save would refuse it now: {problem}": "Nếu lưu bây giờ thì sẽ bị từ chối: {problem}",
+  "A session does not choose a computer or an account for your team. Choose a role’s computer in the editor, and its account when you start a team.": "Một phiên không chọn máy tính hay tài khoản cho nhóm của bạn. Hãy chọn máy tính của một vai trò trong trình chỉnh sửa, và tài khoản của nó khi bạn bắt đầu một nhóm.",
+  "A session proposed this template. Read what it tells each role and what it runs before you save it: saving makes it one of your templates, and nothing starts until you start a team from it.": "Một phiên đã đề xuất mẫu này. Hãy đọc những gì mẫu dặn từng vai trò và những gì nó chạy trước khi lưu: lưu sẽ biến nó thành một mẫu của bạn, và không có gì bắt đầu cho đến khi bạn bắt đầu một nhóm từ mẫu này.",
+  "Could not dismiss it: {error}": "Không thể bỏ qua: {error}",
+  "Dismiss “{name}”, the template a session proposed? Nothing of it is saved.": "Bỏ qua “{name}”, mẫu do một phiên đề xuất? Không có gì của nó được lưu.",
+  "Dismiss||a proposed template": "Bỏ qua",
+  "Proposed by a session": "Do một phiên đề xuất",
+  "Proposed by your sessions": "Do các phiên của bạn đề xuất",
+  "Proposed by {session} in {project}": "Do {session} trong {project} đề xuất",
+  "Proposed by {session}": "Do {session} đề xuất",
+  "Read it whole": "Đọc toàn bộ",
+  "Saved \"{name}\", the template a session proposed. Nothing runs until you start a team from it.": "Đã lưu \"{name}\", mẫu do một phiên đề xuất. Không có gì chạy cho đến khi bạn bắt đầu một nhóm từ mẫu này.",
+  "Left out of the proposal": "Bỏ ra khỏi đề xuất"
 }

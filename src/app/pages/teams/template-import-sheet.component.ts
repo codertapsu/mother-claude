@@ -26,6 +26,7 @@ import { TemplateRoutine } from '../../core/routines';
 import { repeatText } from '../../core/schedules';
 import { LeftOut, TemplateImport } from '../../core/template-file';
 import { SheetComponent } from '../../shared/sheet.component';
+import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { effortLabel, modeLabel } from '../../shared/util';
 
 /**
@@ -40,22 +41,37 @@ import { effortLabel, modeLabel } from '../../shared/util';
  */
 @Component({
   selector: 'mc-template-import-sheet',
-  imports: [SheetComponent, TPipe],
+  imports: [SheetComponent, TimeAgoComponent, TPipe],
   template: `
     <mc-sheet
       [open]="open()"
-      [title]="'Import a template' | t"
+      [title]="plan()?.proposal ? ('A proposed template' | t) : ('Import a template' | t)"
       size="wide"
       (closed)="closed.emit()"
     >
       @if (plan(); as p) {
         <div class="stack">
-          <p class="lede small">
-            {{
-              'Read what it tells each role and what it runs before you import it. Importing makes it one of your templates: nothing starts until you start a team from it.'
-                | t
-            }}
-          </p>
+          @if (p.proposal; as pr) {
+            <p class="lede small">
+              {{
+                'A session proposed this template. Read what it tells each role and what it runs before you save it: saving makes it one of your templates, and nothing starts until you start a team from it.'
+                  | t
+              }}
+            </p>
+            <div class="notice info small proposed" role="note">
+              <div>
+                <strong>{{ proposedBy(pr) }}</strong> · <mc-time [ms]="pr.at" />
+              </div>
+              <p class="text">{{ 'Why: {why}' | t: { why: pr.why } }}</p>
+            </div>
+          } @else {
+            <p class="lede small">
+              {{
+                'Read what it tells each role and what it runs before you import it. Importing makes it one of your templates: nothing starts until you start a team from it.'
+                  | t
+              }}
+            </p>
+          }
           <div class="row head">
             <strong class="name">{{ p.template.name }}</strong>
             <span class="mono small muted">{{ p.template.id }}</span>
@@ -85,17 +101,26 @@ import { effortLabel, modeLabel } from '../../shared/util';
           }
           @if (p.leftOut.length) {
             <div class="notice warn small left-out" role="note">
-              <strong>{{ 'Left out of the import' | t }}</strong>
+              <strong>{{
+                p.proposal ? ('Left out of the proposal' | t) : ('Left out of the import' | t)
+              }}</strong>
               <ul>
                 @for (l of p.leftOut; track $index) {
                   <li>{{ leftOutLine(l) }}</li>
                 }
               </ul>
               <p>
-                {{
-                  'Computers and accounts name the pairings and sign-ins of whoever made the file. Choose a role’s computer in the editor, and its account when you start a team.'
-                    | t
-                }}
+                @if (p.proposal) {
+                  {{
+                    'A session does not choose a computer or an account for your team. Choose a role’s computer in the editor, and its account when you start a team.'
+                      | t
+                  }}
+                } @else {
+                  {{
+                    'Computers and accounts name the pairings and sign-ins of whoever made the file. Choose a role’s computer in the editor, and its account when you start a team.'
+                      | t
+                  }}
+                }
               </p>
             </div>
           }
@@ -223,7 +248,11 @@ import { effortLabel, modeLabel } from '../../shared/util';
               [disabled]="busy() || checking() || errors().length > 0"
               (click)="save()"
             >
-              {{ busy() ? ('Importing…' | t) : ('Import' | t) }}
+              @if (p.proposal) {
+                {{ busy() ? ('Saving…' | t) : ('Save' | t) }}
+              } @else {
+                {{ busy() ? ('Importing…' | t) : ('Import' | t) }}
+              }
             </button>
           </div>
         </div>
@@ -369,7 +398,7 @@ export class TemplateImportSheetComponent {
     this.busy.set(true);
     this.error.set('');
     try {
-      this.imported.emit(await this.api.createTeamTemplate(p.template));
+      this.imported.emit(await this.api.createTeamTemplate(p.template, p.proposal?.id));
     } catch (e) {
       this.error.set(tr('Could not import it: {error}', { error: describeError(e).text }));
     } finally {
@@ -384,6 +413,13 @@ export class TemplateImportSheetComponent {
   /** The title of the role a routine files for, by its id. */
   protected routineRole(id: string): string {
     return this.roles().find((r) => r.id === id)?.title || id;
+  }
+
+  protected proposedBy(p: NonNullable<TemplateImport['proposal']>): string {
+    if (!p.sessionName) return tr('Proposed by a session');
+    return p.projectName
+      ? tr('Proposed by {session} in {project}', { session: p.sessionName, project: p.projectName })
+      : tr('Proposed by {session}', { session: p.sessionName });
   }
 
   protected issueLine(i: TemplateIssue): string {

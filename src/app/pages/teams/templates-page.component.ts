@@ -6,16 +6,24 @@ import { FileSaverService } from '../../core/file-saver.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { RealtimeService } from '../../core/realtime.service';
-import { TeamTemplate, TemplateEntry, machineWords, templateGroups } from '../../core/teams';
+import {
+  TeamTemplate,
+  TemplateEntry,
+  TemplateProposal,
+  machineWords,
+  templateGroups,
+} from '../../core/teams';
 import {
   TEMPLATE_FILE_MAX_BYTES,
   TemplateImport,
   planImport,
+  planProposal,
   readTemplateFile,
   templateFileName,
   templateFileText,
 } from '../../core/template-file';
 import { IconComponent } from '../../shared/icon.component';
+import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { StartPreset } from './start-team-sheet.component';
 import { flowSummary } from './template-graph';
 import { TemplateImportSheetComponent } from './template-import-sheet.component';
@@ -40,6 +48,7 @@ import { TeamsHeadComponent } from './teams-head.component';
     TeamsHeadComponent,
     TemplateImportSheetComponent,
     TemplateSheetComponent,
+    TimeAgoComponent,
     TPipe,
   ],
   template: `
@@ -73,6 +82,44 @@ import { TeamsHeadComponent } from './teams-head.component';
           <mc-icon name="plus" [size]="14" /> {{ 'New template' | t }}
         </button>
       </div>
+      @if (proposals().length) {
+        <h3 class="group-head">{{ 'Proposed by your sessions' | t }}</h3>
+        <div class="card list proposals">
+          @for (p of proposals(); track p.id) {
+            <div class="list-row proposal" [attr.data-proposal]="p.id">
+              <div class="grow">
+                <strong class="name">{{ p.template.name }}</strong>
+                <div class="small why">{{ p.why }}</div>
+                <div class="small muted">{{ proposedBy(p) }} · <mc-time [ms]="p.at" /></div>
+                @if (p.report?.errors?.length) {
+                  <div class="small warn-line">
+                    {{
+                      'A save would refuse it now: {problem}'
+                        | t: { problem: p.report!.errors[0].message }
+                    }}
+                  </div>
+                }
+              </div>
+              <button
+                class="btn small"
+                type="button"
+                name="open-proposal"
+                (click)="openProposal(p)"
+              >
+                {{ 'Read it whole' | t }}
+              </button>
+              <button
+                class="btn small ghost"
+                type="button"
+                name="dismiss-proposal"
+                (click)="dismissProposal(p)"
+              >
+                {{ 'Dismiss||a proposed template' | t }}
+              </button>
+            </div>
+          }
+        </div>
+      }
       @if (templates().length) {
         @for (g of groups(); track g.key) {
           <h3 class="group-head">{{ g.label }}</h3>
@@ -238,6 +285,8 @@ export class TemplatesPageComponent {
   protected readonly notice = signal('');
   /** A file's template, read and waiting to be imported. */
   protected readonly importing = signal<TemplateImport | null>(null);
+  /** The templates sessions proposed, newest first. */
+  protected readonly proposals = signal<TemplateProposal[]>([]);
   protected readonly editing = signal<{
     entry: TemplateEntry | null;
     mode: TemplateSheetMode;
@@ -248,7 +297,7 @@ export class TemplatesPageComponent {
     const realtime = inject(RealtimeService);
     const destroyRef = inject(DestroyRef);
     realtime.teams$.pipe(takeUntilDestroyed(destroyRef)).subscribe((f) => {
-      if (f.templates) void this.load();
+      if (f.templates || f.proposals) void this.load();
     });
     realtime.refetch$.pipe(takeUntilDestroyed(destroyRef)).subscribe(() => void this.load());
   }
@@ -271,6 +320,11 @@ export class TemplatesPageComponent {
   }
 
   protected async load(): Promise<void> {
+    // An older server keeps no proposals: the templates load all the same.
+    void this.api.teamTemplateProposals().then(
+      (r) => this.proposals.set(r.proposals ?? []),
+      () => this.proposals.set([]),
+    );
     try {
       this.templates.set((await this.api.getTeamTemplates()).templates);
       this.error.set('');
@@ -352,13 +406,46 @@ export class TemplatesPageComponent {
 
   /** Imported: listed, and opened to edit (its computers, its layout). */
   protected async imported(t: TeamTemplate): Promise<void> {
+    const proposal = this.importing()?.proposal;
     this.importing.set(null);
+    if (proposal) this.proposals.update((list) => list.filter((x) => x.id !== proposal.id));
     this.notice.set(
-      tr('Imported "{name}". Nothing runs until you start a team from it.', { name: t.name }),
+      proposal
+        ? tr(
+            'Saved "{name}", the template a session proposed. Nothing runs until you start a team from it.',
+            { name: t.name },
+          )
+        : tr('Imported "{name}". Nothing runs until you start a team from it.', { name: t.name }),
     );
     await this.load();
     const entry = this.templates().find((x) => x.id === t.id) ?? null;
     if (entry) this.editing.set({ entry, mode: 'edit' });
+  }
+
+  protected proposedBy(p: TemplateProposal): string {
+    if (!p.sessionName) return tr('Proposed by a session');
+    return p.projectName
+      ? tr('Proposed by {session} in {project}', { session: p.sessionName, project: p.projectName })
+      : tr('Proposed by {session}', { session: p.sessionName });
+  }
+
+  /** Read it whole in the import sheet, as a file's template is. */
+  protected openProposal(p: TemplateProposal): void {
+    this.notice.set('');
+    this.importing.set(planProposal(p, this.templates()));
+  }
+
+  protected async dismissProposal(p: TemplateProposal): Promise<void> {
+    const ask = tr('Dismiss “{name}”, the template a session proposed? Nothing of it is saved.', {
+      name: p.template.name,
+    });
+    if (!confirm(ask)) return;
+    try {
+      await this.api.dismissTeamTemplateProposal(p.id);
+      this.proposals.update((list) => list.filter((x) => x.id !== p.id));
+    } catch (e) {
+      this.error.set(tr('Could not dismiss it: {error}', { error: describeError(e).text }));
+    }
   }
 
   protected async remove(t: TemplateEntry): Promise<void> {

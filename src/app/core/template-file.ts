@@ -1,5 +1,5 @@
 import { tr } from './i18n/i18n';
-import { RoleDef, TeamTemplate, TemplateEntry, templateJson } from './teams';
+import { RoleDef, TeamTemplate, TemplateEntry, TemplateProposal, templateJson } from './teams';
 
 /**
  * A team template as a file (docs/TEAMS.md "A template to and from a
@@ -49,6 +49,8 @@ export interface TemplateImport {
   /** The id and the name it had, when they were taken here. */
   idWas?: string;
   nameWas?: string;
+  /** A session proposed it: saving it takes the proposal away. */
+  proposal?: Pick<TemplateProposal, 'id' | 'why' | 'at' | 'sessionName' | 'projectName'>;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -125,6 +127,30 @@ function freeName(name: string, taken: Set<string>): string {
 /** A string setting's value, when it names something. */
 function named(v: unknown): string {
   return typeof v === 'string' ? v.trim() : '';
+}
+
+/** A template a session proposed, ready for the import sheet as a file's
+ * would be: what the server left out of it listed, the proposal kept so a
+ * save takes it away. */
+export function planProposal(
+  p: TemplateProposal,
+  existing: readonly Pick<TeamTemplate, 'id' | 'name'>[],
+): TemplateImport {
+  const plan = planImport(p.template, existing);
+  const roles = new Map((p.template.roles ?? []).map((r) => [r.id, r.title || r.id] as const));
+  for (const l of p.leftOut ?? []) {
+    if (l.what !== 'computer' && l.what !== 'account') continue;
+    const role = l.role ?? '';
+    plan.leftOut.push({ role, title: roles.get(role) ?? role, what: l.what, value: l.value });
+  }
+  plan.proposal = {
+    id: p.id,
+    why: p.why,
+    at: p.at,
+    ...(p.sessionName ? { sessionName: p.sessionName } : {}),
+    ...(p.projectName ? { projectName: p.projectName } : {}),
+  };
+  return plan;
 }
 
 /**

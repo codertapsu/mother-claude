@@ -1699,6 +1699,30 @@ export interface TeamsFrame {
   message?: TeamMessage;
   removed?: string;
   templates?: boolean;
+  /** The templates sessions proposed changed. */
+  proposals?: boolean;
+}
+
+/** A template a session proposed (`team_template_propose`,
+ * `orchestration::proposals`): kept as it was checked, its computers and
+ * accounts left out, until you save it through the import sheet or dismiss
+ * it. Nothing reads it before then. */
+export interface TemplateProposal {
+  /** `tp_` and 12 hex characters. */
+  id: string;
+  template: TeamTemplate;
+  /** What the session says the team is for. */
+  why: string;
+  at: number;
+  /** The session that proposed it, and its folder then. */
+  session?: string;
+  cwd?: string;
+  /** What it named of computers and accounts, left out. */
+  leftOut?: { role?: string; what: string; value: string }[];
+  /** What a save would say of it now. */
+  report?: TemplateReport;
+  sessionName?: string;
+  projectName?: string;
 }
 
 /** Permission modes that run tools without asking: starting a role in one

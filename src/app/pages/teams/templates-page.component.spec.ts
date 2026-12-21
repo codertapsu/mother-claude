@@ -4,7 +4,7 @@ import { provideRouter } from '@angular/router';
 import { FileSaverService, SavedFile } from '../../core/file-saver.service';
 import { FakeBackend, flush, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
-import { TeamTemplate, TemplateEntry } from '../../core/teams';
+import { TeamTemplate, TemplateEntry, TemplateProposal } from '../../core/teams';
 import { TEMPLATE_FILE_FORMAT, templateFileText } from '../../core/template-file';
 import { TemplatesPageComponent } from './templates-page.component';
 
@@ -102,7 +102,9 @@ describe('TemplatesPageComponent: a template to and from a file', () => {
     useFakeServer(backend, [provideRouter([]), { provide: FileSaverService, useValue: files }]);
     backend.routes.set('/team-templates', (method, body) => {
       if (method === 'POST') {
-        const t = body as TeamTemplate;
+        // A proposal's save carries its id beside the template.
+        const sent = body as TeamTemplate & { template?: TeamTemplate };
+        const t = sent.template ?? sent;
         created.push(t);
         return { status: 201, body: t };
       }
@@ -275,6 +277,111 @@ describe('TemplatesPageComponent: a template to and from a file', () => {
       'Imported "Mine (2)". Nothing runs until you start a team from it.',
     );
     expect(el.querySelector('mc-template-import-sheet .role')).toBeNull();
+  });
+
+  describe('a template a session proposed', () => {
+    // As the server keeps it: the computers and accounts it named left
+    // out, and said.
+    const proposal = (): TemplateProposal => {
+      const template = structuredClone(theirs);
+      template.id = 'notes';
+      template.name = 'Release notes';
+      for (const r of template.roles ?? []) {
+        delete r.machine;
+        delete r['account'];
+      }
+      return {
+        id: 'tp_00a1b2c3d4e5',
+        why: 'Release notes for each version.',
+        at: Date.now() - 5 * 60_000,
+        sessionName: 'Plan the release notes',
+        projectName: 'storefront',
+        leftOut: [{ role: 'dev', what: 'computer', value: 'DESKTOP-PC' }],
+        template,
+        report: { errors: [], warnings: [] },
+      };
+    };
+    let proposals: TemplateProposal[];
+
+    beforeEach(() => {
+      proposals = [proposal()];
+      backend.routes.set('/team-template-proposals', () => ({
+        status: 200,
+        body: { proposals },
+      }));
+      // The server drops a proposal once it is saved.
+      const save = backend.routes.get('/team-templates');
+      backend.routes.set('/team-templates', (method, body, u) => {
+        if (method === 'POST' && (body as { proposal?: string }).proposal) proposals = [];
+        return save ? save(method, body, u) : { status: 404, body: {} };
+      });
+      backend.routes.set('/team-template-proposals/tp_00a1b2c3d4e5', () => {
+        proposals = [];
+        return { status: 200, body: {} };
+      });
+    });
+
+    it('is listed, read whole in the import sheet, and saved as yours', async () => {
+      const el = await render();
+      await settle();
+      const row = el.querySelector('.proposal[data-proposal="tp_00a1b2c3d4e5"]') as HTMLElement;
+      expect(text(row.querySelector('.name'))).toBe('Release notes');
+      expect(text(row.querySelector('.why'))).toBe('Release notes for each version.');
+      expect(text(row)).toContain('Proposed by Plan the release notes in storefront');
+      (row.querySelector('button[name="open-proposal"]') as HTMLButtonElement).click();
+      await settle();
+      const sheet = el.querySelector('mc-template-import-sheet') as HTMLElement;
+      expect(text(sheet)).toContain('A proposed template');
+      expect(text(sheet.querySelector('.proposed'))).toContain(
+        'Why: Release notes for each version.',
+      );
+      // What it named of computers, left out by the server, is said.
+      expect([...sheet.querySelectorAll('.left-out li')].map((li) => text(li))).toContain(
+        'Developer ran on DESKTOP-PC: it runs on the team’s computer unless you choose another.',
+      );
+      expect(text(sheet.querySelector('.left-out'))).toContain(
+        'A session does not choose a computer or an account for your team.',
+      );
+      // Every charter, whole, as for a file.
+      expect(sheet.querySelectorAll('.charter').length).toBe(2);
+      expect(text(sheet.querySelector('.left-out strong'))).toBe('Left out of the proposal');
+      const save = sheet.querySelector('button[name="import"]') as HTMLButtonElement;
+      expect(text(save)).toBe('Save');
+      save.click();
+      await settle();
+      const body = backend.bodyOf('POST /team-templates') as {
+        template: TeamTemplate;
+        proposal: string;
+      };
+      expect(body.proposal).toBe('tp_00a1b2c3d4e5');
+      expect(body.template.id).toBe('notes');
+      expect(text(el.querySelector('.notice.done'))).toBe(
+        'Saved "Release notes", the template a session proposed. Nothing runs until you start a team from it.',
+      );
+      expect(el.querySelector('.proposal')).toBeNull();
+      // Nothing started.
+      expect(backend.calls.filter((c) => c.startsWith('POST /teams'))).toEqual([]);
+    });
+
+    it('is dismissed once you confirm it', async () => {
+      const ask = vi.spyOn(window, 'confirm').mockReturnValue(false);
+      const el = await render();
+      await settle();
+      const dismiss = () =>
+        (el.querySelector('button[name="dismiss-proposal"]') as HTMLButtonElement).click();
+      dismiss();
+      await settle();
+      expect(ask).toHaveBeenCalledWith(
+        'Dismiss “Release notes”, the template a session proposed? Nothing of it is saved.',
+      );
+      expect(backend.calls).not.toContain('DELETE /team-template-proposals/tp_00a1b2c3d4e5');
+      ask.mockReturnValue(true);
+      dismiss();
+      await settle();
+      expect(backend.calls).toContain('DELETE /team-template-proposals/tp_00a1b2c3d4e5');
+      expect(el.querySelector('.proposal')).toBeNull();
+      ask.mockRestore();
+    });
   });
 
   it("keeps out a template the server's check refuses, and says why a file holds none", async () => {

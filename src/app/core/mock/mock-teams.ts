@@ -52,6 +52,7 @@ import {
   TeamsFrame,
   TemplateEntry,
   TemplateIssue,
+  TemplateProposal,
   TASK_STATUSES,
   TEAM_INTEGRATION,
   TEAM_SETTINGS,
@@ -660,6 +661,44 @@ export class MockTeams {
   private readonly threads = new Map<string, TeamMessage[]>();
   /** Each team's routines, whole, in the order they were made. */
   private readonly routines = new Map<string, Routine[]>();
+  /** The templates sessions proposed, newest first (`proposals.rs`). */
+  private proposals: TemplateProposal[] = [
+    {
+      id: 'tp_00a1b2c3d4e5',
+      why: 'Release notes for each version, written from the merged pull requests and checked by an editor.',
+      at: Date.now() - 50 * M,
+      session: 'c3d4e5f6-0000-4000-8000-00000000b001',
+      cwd: '/Users/me/dev/storefront',
+      sessionName: 'Plan the release notes',
+      projectName: 'storefront',
+      leftOut: [{ role: 'writer', what: 'computer', value: 'DESKTOP-PC' }],
+      template: {
+        id: 'release-notes',
+        name: 'Release notes',
+        description: 'A writer drafts the notes of each release; an editor checks them.',
+        roles: [
+          {
+            id: 'lead',
+            title: 'Lead',
+            lead: true,
+            charter: 'You plan each release’s notes and hand the writing to the writer.',
+          },
+          {
+            id: 'writer',
+            title: 'Writer',
+            charter: 'You write the notes from the merged pull requests, one line per change.',
+            paths: ['docs/releases/**'],
+          },
+        ],
+        routines: [
+          {
+            repeat: { kind: 'weekly', days: [5], time: '16:00' },
+            task: { title: 'Draft this week’s notes', role: 'writer' },
+          },
+        ],
+      },
+    },
+  ];
   /** Each routine's last runs, oldest first (`Routine.history`), by its id. */
   private readonly routineRuns = new Map<string, RoutineRun[]>();
   /** What was done to each team itself (the audit's `team.*` lines), oldest
@@ -708,6 +747,27 @@ export class MockTeams {
       return json({ ok: !errors.length, errors, warnings: templateWarnings(t) });
     }
     if (path === '/team-templates' && method === 'POST') return this.saveTemplate(b, true);
+    if (path === '/team-template-proposals' && method === 'GET') {
+      return json({
+        proposals: this.proposals.map((p) => {
+          const errors = validateTemplate(p.template);
+          return { ...p, report: { errors, warnings: templateWarnings(p.template) } };
+        }),
+      });
+    }
+    const pm = /^\/team-template-proposals\/(tp_[0-9a-f]{12})$/.exec(path);
+    if (pm && method === 'DELETE') {
+      if (!this.host.desktop && !this.mayManage()) {
+        return fail(403, 'desktop_only', 'Only the desktop app or a paired device can do this.');
+      }
+      const before = this.proposals.length;
+      this.proposals = this.proposals.filter((p) => p.id !== pm[1]);
+      if (this.proposals.length === before) {
+        return fail(404, 'proposal_not_found', 'No such proposed template.');
+      }
+      this.host.broadcast({ t: 'teams', proposals: true });
+      return new Response(null, { status: 204 });
+    }
     const tm = /^\/team-templates\/([^/]+)(?:\/(duplicate))?$/.exec(path);
     if (tm) {
       const id = decodeURIComponent(tm[1]);
@@ -924,6 +984,12 @@ export class MockTeams {
       report: { errors: [], warnings: templateWarnings(t) },
     });
     this.host.broadcast({ t: 'teams', templates: true });
+    // Saved from a session's proposal: the proposal is gone.
+    const from = create && typeof b['proposal'] === 'string' ? b['proposal'] : '';
+    if (from && this.proposals.some((p) => p.id === from)) {
+      this.proposals = this.proposals.filter((p) => p.id !== from);
+      this.host.broadcast({ t: 'teams', proposals: true });
+    }
     return json(t, create ? 201 : 200);
   }
 
