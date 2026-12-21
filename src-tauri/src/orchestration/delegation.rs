@@ -708,7 +708,7 @@ mod tests {
         };
         // A new goal reaches it whole, never as a notice.
         let made = b.create_goal(draft, &user, &rule, 1).unwrap();
-        assert_eq!(goal_notice(&made), None);
+        assert_eq!(goal_notice(&made, None), None);
         let task = TaskDraft {
             title: "Form".into(),
             goal: "A form.".into(),
@@ -726,7 +726,7 @@ mod tests {
         let own = b
             .update_goal(1, patch(Some(GoalStatus::Active), None), &lead(), &rule, 3)
             .unwrap();
-        assert_eq!(goal_notice(&own), None);
+        assert_eq!(goal_notice(&own, None), None);
         let changed = b
             .update_goal(
                 1,
@@ -737,7 +737,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            goal_notice(&changed).as_deref(),
+            goal_notice(&changed, None).as_deref(),
             Some(
                 "[Mother Claude · board] Goal 1 (Login) was put back to planning by user \
                  (Pixel), who changed what it says too: team_goal {\"id\": 1} reads it."
@@ -754,10 +754,10 @@ mod tests {
             .update_goal(1, patch(Some(GoalStatus::Active), None), &lead(), &asks, 4)
             .unwrap();
         assert!(asked.is(GoalChangeKind::Asked));
-        assert_eq!(goal_notice(&asked), None);
+        assert_eq!(goal_notice(&asked, None), None);
         let back = b.send_back(1, "Split the form.", &user, 5).unwrap();
         assert_eq!(
-            goal_notice(&back).as_deref(),
+            goal_notice(&back, None).as_deref(),
             Some(
                 "[Mother Claude · board] Goal 1 (Login): user (Pixel) sent its plan back: «Split \
                  the form.». Change the plan as asked (its tasks with task_update and \
@@ -771,7 +771,7 @@ mod tests {
             .update_goal(1, patch(Some(GoalStatus::Active), None), &user, &asks, 5)
             .unwrap();
         assert_eq!(
-            goal_notice(&approved).as_deref(),
+            goal_notice(&approved, None).as_deref(),
             Some(
                 "[Mother Claude · board] Goal 1 (Login) had its plan approved by user (Pixel): \
                  its tasks start as capacity allows."
@@ -781,7 +781,7 @@ mod tests {
             .update_goal(1, patch(Some(GoalStatus::Cancelled), None), &user, &rule, 5)
             .unwrap();
         assert_eq!(
-            goal_notice(&cancelled).as_deref(),
+            goal_notice(&cancelled, None).as_deref(),
             Some(
                 "[Mother Claude · board] Goal 1 (Login) was cancelled by user (Pixel), with its \
                  open tasks (1)."
@@ -791,7 +791,7 @@ mod tests {
             .update_goal(1, patch(Some(GoalStatus::Active), None), &user, &rule, 6)
             .unwrap();
         assert_eq!(
-            goal_notice(&reopened).as_deref(),
+            goal_notice(&reopened, None).as_deref(),
             Some(
                 "[Mother Claude · board] Goal 1 (Login) was opened again by user (Pixel): it is \
                  active now."
@@ -803,10 +803,89 @@ mod tests {
         };
         let reported = b.update_goal(1, report, &user, &rule, 7).unwrap();
         assert_eq!(
-            goal_notice(&reported).as_deref(),
+            goal_notice(&reported, None).as_deref(),
             Some(
                 "[Mother Claude · board] Goal 1 (Login): user (Pixel) changed its report; \
                  team_goal {\"id\": 1} reads it."
+            )
+        );
+    }
+
+    #[test]
+    fn the_lead_hears_where_a_goal_stands_in_the_order() {
+        use crate::orchestration::board::{GoalDraft, GoalPatch};
+        let user = Actor::User("Pixel".into());
+        let rule = GoalRule::default();
+        let mut b = Board::new("/w/app");
+        for title in ["Login", "Profile"] {
+            let draft = GoalDraft {
+                title: title.into(),
+                ..Default::default()
+            };
+            b.create_goal(draft, &user, &rule, 1).unwrap();
+        }
+        let order = |b: &Board, c: &GoalChange| goal_notice(c, b.order_words(c).as_deref());
+        // Put after goal 1 by the user: what it comes after, and when its
+        // tasks start.
+        let ordered = b
+            .update_goal(
+                2,
+                GoalPatch {
+                    after: Some(vec![1]),
+                    ..Default::default()
+                },
+                &user,
+                &rule,
+                2,
+            )
+            .unwrap();
+        assert_eq!(
+            order(&b, &ordered).as_deref(),
+            Some(
+                "[Mother Claude · board] Goal 2 (Profile): user (Pixel) changed what it comes \
+                 after; team_goal {\"id\": 2} reads it. It comes after goal 1: its tasks start \
+                 once that goal is done."
+            )
+        );
+        // Approved meanwhile: not "as capacity allows".
+        let approved = b
+            .update_goal(
+                2,
+                GoalPatch {
+                    status: Some(GoalStatus::Active),
+                    ..Default::default()
+                },
+                &user,
+                &rule,
+                3,
+            )
+            .unwrap();
+        assert_eq!(
+            order(&b, &approved).as_deref(),
+            Some(
+                "[Mother Claude · board] Goal 2 (Profile) had its plan approved by user (Pixel). \
+                 It comes after goal 1: its tasks start once that goal is done."
+            )
+        );
+        // Goal 1 dropped: the goal after it cannot start.
+        let cancelled = b
+            .update_goal(
+                1,
+                GoalPatch {
+                    status: Some(GoalStatus::Cancelled),
+                    ..Default::default()
+                },
+                &user,
+                &rule,
+                4,
+            )
+            .unwrap();
+        assert_eq!(
+            order(&b, &cancelled).as_deref(),
+            Some(
+                "[Mother Claude · board] Goal 1 (Login) was cancelled by user (Pixel). The work \
+                 of goal 2, which comes after it, cannot start now: open goal 1 again, or change \
+                 what goal 2 comes after (team_goal {\"id\": 2, \"after\": […]})."
             )
         );
     }
@@ -1201,7 +1280,7 @@ mod tests {
             .update_goal(1, on_goal("Email only"), &user, &rule, 6)
             .unwrap();
         assert_eq!(
-            goal_notice(&c).as_deref(),
+            goal_notice(&c, None).as_deref(),
             Some(
                 "[Mother Claude · board] Goal 1 (Login): user (phone) ruled: «Email only (why: \
                  Fewer moving parts; if it is wrong: A day)»."
@@ -1210,7 +1289,7 @@ mod tests {
         let c = b
             .update_goal(1, on_goal("Later"), &lead(), &rule, 7)
             .unwrap();
-        assert_eq!(goal_notice(&c), None);
+        assert_eq!(goal_notice(&c, None), None);
     }
 
     #[test]

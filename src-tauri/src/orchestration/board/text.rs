@@ -26,6 +26,15 @@ pub fn tasks_named(ids: &[u64]) -> String {
     }
 }
 
+/// Goals as the board's texts name them: "goal 3", "goals 3, 4".
+pub fn goals_named(ids: &[u64]) -> String {
+    let list: Vec<String> = ids.iter().map(u64::to_string).collect();
+    match list.as_slice() {
+        [one] => format!("goal {one}"),
+        _ => format!("goals {}", list.join(", ")),
+    }
+}
+
 /// "it" for one, "them" for more.
 pub fn it_them(n: usize) -> &'static str {
     if n == 1 {

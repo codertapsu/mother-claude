@@ -1021,6 +1021,7 @@ pub async fn start_team(
                 brief: b.clone(),
                 plan_ref: None,
                 status: None,
+                after: Vec::new(),
             };
             let actor = Actor::User(starter.clone());
             let rule = super::board::GoalRule::default();
@@ -2050,8 +2051,9 @@ fn shown(state: &AppState, team: &Team, goal: &Goal) -> Goal {
         .read(&team.project, |b| b.shown_goal(goal))
 }
 
-/// `POST /api/teams/{id}/goals {title, brief?, planRef?, status?}` → `201`
-/// the goal; the lead hears of it (and starts for it) as of the brief.
+/// `POST /api/teams/{id}/goals {title, brief?, planRef?, status?, after?}`
+/// → `201` the goal; the lead hears of it (and starts for it) as of the
+/// brief.
 pub async fn create_goal(
     Authed(ctx): Authed,
     State(state): State<AppState>,
@@ -2065,7 +2067,7 @@ pub async fn create_goal(
         .map_err(|e| ApiError::unprocessable("invalid_goal", e.to_string()))?;
     let actor = Actor::User(who(&state, &ctx));
     // A goal the user sets active has its plan approved from the start.
-    let rule = super::delegation::goal_rule(&state, &team, None, draft.status).await;
+    let rule = super::delegation::goal_rule(&state, &team, None, draft.status, false).await;
     let change = state
         .teams
         .boards
@@ -2090,8 +2092,9 @@ pub async fn create_goal(
 }
 
 /// `PATCH /api/teams/{id}/goals/{goal} {title?, brief?, status?, planRef?,
-/// report?, pullRequest?, ruling?}` → the goal: edit it, approve its plan
-/// (status active, from planning: its tasks start), close it (done, with a
+/// report?, pullRequest?, ruling?, after?}` → the goal: edit it, put it
+/// after other goals, approve its plan (status active, from planning: its
+/// tasks start, once what it comes after is done), close it (done, with a
 /// report — the user may whatever its final review and finish step say;
 /// its finish is recorded as Mother Claude finds it) or cancel it (its open
 /// tasks with it).
@@ -2107,7 +2110,8 @@ pub async fn patch_goal(
     let patch: GoalPatch = serde_json::from_value(body)
         .map_err(|e| ApiError::unprocessable("invalid_goal", e.to_string()))?;
     let actor = Actor::User(who(&state, &ctx));
-    let rule = super::delegation::goal_rule(&state, &team, Some(goal), patch.status).await;
+    let ordered = patch.after.is_some();
+    let rule = super::delegation::goal_rule(&state, &team, Some(goal), patch.status, ordered).await;
     let (change, settled) = state
         .teams
         .boards

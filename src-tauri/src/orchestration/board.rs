@@ -50,6 +50,7 @@ mod change;
 mod decision;
 mod gate;
 mod goal;
+mod order;
 mod question;
 mod review;
 mod store;
@@ -61,6 +62,7 @@ pub use change::*;
 pub use decision::*;
 pub use gate::*;
 pub use goal::*;
+use order::*;
 pub use question::*;
 pub use review::*;
 pub use store::*;
@@ -100,6 +102,8 @@ const PLAN_REF_MAX: usize = 500;
 const PULL_REQUEST_MAX: usize = 500;
 /// The most tasks one task may depend on.
 pub const MAX_DEPENDS: usize = 16;
+/// The most goals one goal may come after ([`Goal::after`]).
+pub const MAX_AFTER: usize = 8;
 /// A finished task's concerns, at most.
 pub const MAX_CONCERNS: usize = 5;
 /// The commands a finished task's evidence keeps: the last ones given.

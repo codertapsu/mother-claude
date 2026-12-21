@@ -640,7 +640,7 @@ that turned into several commits, or was done differently, says so here and unde
 
 - [x] 1. `feat(teams): the lead asks questions on a goal`
 - [x] 2. `feat(teams): the planning playbook asks before it plans`
-- [ ] 3. `feat(teams): goals in order`
+- [x] 3. `feat(teams): goals in order`
 - [ ] 4. `feat(teams): a task's deliverables, checked at task_done`
 - [ ] 5. `feat(teams): read a deliverable from its task`
 - [ ] 6. `feat(teams): the content, research and business templates name deliverables`
@@ -707,3 +707,6 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-21 | The lead may ask on any goal that is open, not only one that plans, and may withdraw a question it no longer needs answered (`team_goal` `withdraw`). Asking takes back the approval a plan waited for; the lead's own approval (where the lead approves plans) waits for the answers too, the user's never does. A goal keeps 40 questions at most. A question also keeps who asked it (`askedBy`) and when it was withdrawn (`withdrawnAt`); `freeText` is kept only beside options. | A question can come up mid-work; a question asked by mistake must not hold a plan for ever; the user may approve what they see. |
 | 2026-12-21 | A goal's open questions are one need, with how many more wait, and one push of a new kind (*The lead has a question*, under the Questions setting). They are the user's move, and a goal that plans waits for them instead of for the lead. `team_status` counts them on each goal (`questions`). | One line per goal on the screens; the lead is not nudged while it waits for answers. |
 | 2026-12-21 | Charter revision 8 is the lead's alone, and its whole charter does not change: a new lead learns of questions from `team_goal`'s description and the planning playbook, a resumed one from the revision's note. `PLUGIN_VERSION` stays: the plugin's version follows the app's, which the release raises. | The largest team's lead charter is within 27 characters of the 6,000 Mother Claude may write. |
+| 2026-12-21 | A task of a goal that comes after others waits with a kind of its own, `after`, not `goal`: an older build keeps a kind it does not know as it came, and its `blocked` text holds the task there, where it would clear a `goal` wait it can explain and leave the task blocked by hand. | Nothing an older build does lets such a task start early. |
+| 2026-12-21 | A goal never comes after a cancelled one (`409`), and one whose earlier goal is cancelled later waits: its tasks say so, the lead hears it once from the goal's change (never once per task), and it is the lead's move until it opens that goal again or changes the order. Opened again, the goals after it wait for it again. | A task whose dependency fails waits the same way; one notice per goal is enough. |
+| 2026-12-21 | A goal's base is read when the goal before it closes as done, or when its order changes so it waits for nothing: `goal_rule` reads the team's branch for those changes too. The goals after it are on the dashboard at once, with a history line (*may start*). | The board stays free of git: the base is read before the change, as an approval's is. |

@@ -1539,13 +1539,14 @@ impl Board {
         let facts = self.wait_facts();
         // A wait is Mother Claude's: unblocking clears only a reason somebody
         // gave, never the wait itself (approving the goal's plan does, the
-        // tasks it depends on being done, or a change to either) — but for
-        // a proposal's, which the unblock accepts.
+        // goals its goal comes after or the tasks it depends on being done,
+        // or a change to any of them) — but for a proposal's, which the
+        // unblock accepts.
         let wait_refused = self.get(id).and_then(|t| {
             let w = t
                 .wait
                 .as_ref()
-                .filter(|w| matches!(w.kind, WaitKind::Goal | WaitKind::Deps))?;
+                .filter(|w| matches!(w.kind, WaitKind::Goal | WaitKind::After | WaitKind::Deps))?;
             if !unblock || t.blocked.as_deref() != Some(w.text().as_str()) {
                 return None;
             }

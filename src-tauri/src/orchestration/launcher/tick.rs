@@ -177,6 +177,7 @@ pub(super) async fn brief_to_goal(state: &AppState, team: &Team) {
         brief: brief.to_string(),
         plan_ref: None,
         status: Some(GoalStatus::Active),
+        after: Vec::new(),
     };
     let made = state.teams.boards.mutate(&team.project, |b| {
         b.create_goal(

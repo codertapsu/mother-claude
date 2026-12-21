@@ -11173,3 +11173,106 @@ async fn the_lead_asks_questions_on_a_goal_and_hears_each_answer() {
         .collect();
     assert_eq!(kinds, [&json!("plan")], "{needs}");
 }
+
+/// Goals in order: a goal set to come after another waits for it, its tasks
+/// with it, and its work starts where the team's branch is once that one is
+/// done — its base read then, never at its approval.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_goal_after_another_starts_where_that_one_left_the_branch() {
+    let f = boot().await;
+    let desk = f.desktop();
+    let first = repository(&f.project);
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({ "project": f.project(), "template": "software-delivery" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let goals = format!("/teams/{team_id}/goals");
+    let (s, one) = f
+        .call(
+            "POST",
+            &goals,
+            &desk,
+            Some(json!({ "title": "Login", "status": "active" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{one}");
+    assert_eq!(one["base"], first.as_str(), "{one}");
+    // Approved from the start, it waits for goal 1 all the same.
+    let (s, two) = f
+        .call(
+            "POST",
+            &goals,
+            &desk,
+            Some(json!({ "title": "Profile", "status": "active", "after": [1] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{two}");
+    assert_eq!(two["after"], json!([1]), "{two}");
+    assert!(two.get("base").is_none(), "its work has not started: {two}");
+    // An order that never starts is refused.
+    let (s, e) = f
+        .call(
+            "PATCH",
+            &format!("{goals}/1"),
+            &desk,
+            Some(json!({ "after": [2] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["error"]["code"], "invalid_goal", "{e}");
+    let (s, task) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/tasks"),
+            &desk,
+            Some(json!({
+                "title": "Avatar", "goal": "An avatar on the profile.", "role": "frontend",
+                "goalId": 2
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{task}");
+    assert_eq!(
+        task["wait"],
+        json!({ "kind": "after", "on": [1] }),
+        "{task}"
+    );
+    assert_eq!(
+        task["blocked"], "Waits for goal 1 to be done: its goal comes after it.",
+        "{task}"
+    );
+    // Goal 1's work lands on the branch, and it is closed.
+    std::fs::write(f.project.join("login.txt"), "signed in\n").unwrap();
+    git(&f.project, &["add", "login.txt"]);
+    git(&f.project, &["commit", "-q", "-m", "login"]);
+    let second = git(&f.project, &["rev-parse", "HEAD"]);
+    let (s, done) = f
+        .call(
+            "PATCH",
+            &format!("{goals}/1"),
+            &desk,
+            Some(json!({ "status": "done", "report": "Shipped." })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{done}");
+    let (_, two) = f.call("GET", &format!("{goals}/2"), &desk, None).await;
+    assert_eq!(two["base"], second.as_str(), "{two}");
+    let (_, task) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/{}", task["id"]),
+            &desk,
+            None,
+        )
+        .await;
+    assert!(
+        task.get("wait").is_none() && task.get("blocked").is_none(),
+        "{task}"
+    );
+}

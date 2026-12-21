@@ -402,10 +402,11 @@ pub fn definitions() -> Vec<ToolDef> {
                 merge into the target, which Mother Claude checks, or a pull request you name \
                 (pullRequest) — cancelled when it is dropped (its open tasks are cancelled with it), planning \
                 to rework its plan; ruling records what you decided about it (decided, why, \
-                costIfWrong). With id and ask, ask your user what only they can decide about it \
-                (see ask): they answer on their phone or desktop, you hear each answer, and the \
-                plan's approval waits for their answers; withdraw takes yours back. team_status \
-                lists the goals."
+                costIfWrong). after: the goals it comes after, when it builds on their work: its \
+                plan may be approved meanwhile, and its tasks start once they are done. With id \
+                and ask, ask your user what only they can decide about it (see ask): they answer \
+                on their phone or desktop, you hear each answer, and the plan's approval waits \
+                for their answers; withdraw takes yours back. team_status lists the goals."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -436,7 +437,8 @@ pub fn definitions() -> Vec<ToolDef> {
                             "additionalProperties": false
                         }
                     },
-                    "withdraw": { "type": "array", "items": { "type": "integer" }, "description": "With id: the numbers of your questions on it that need no answer now." }
+                    "withdraw": { "type": "array", "items": { "type": "integer" }, "description": "With id: the numbers of your questions on it that need no answer now." },
+                    "after": { "type": "array", "items": { "type": "integer" }, "maxItems": 8, "description": "The goals it comes after, all of them (at most 8; [] takes the order away): its tasks start once each is done." }
                 },
                 "additionalProperties": false
             }),

@@ -1,4 +1,5 @@
-//! What a task nobody holds waits for: its goal's plan, the tasks it depends on, an answer.
+//! What a task nobody holds waits for: its goal's plan, the goals its goal comes after, the
+//! tasks it depends on, an answer.
 
 use super::*;
 
@@ -19,13 +20,14 @@ pub const ACCESS: &str = "access";
 #[serde(rename_all = "camelCase", default)]
 pub struct Wait {
     pub kind: WaitKind,
-    /// What it waits for: the goal whose plan is not approved yet, or the
-    /// tasks it depends on that are not done.
+    /// What it waits for: the goal whose plan is not approved yet, the
+    /// goals its goal comes after that are not done, or the tasks it
+    /// depends on that are not done.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub on: Vec<u64>,
-    /// Of those tasks, the ones that ended without being done (failed or
-    /// cancelled): it starts only once they are done after all, or no
-    /// longer named.
+    /// Of those tasks (or goals), the ones that ended without being done
+    /// (failed or cancelled): it starts only once they are done after all,
+    /// or no longer named.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ended: Vec<u64>,
     /// What its holder needs to go on ([`NEEDS`]; [`WaitKind::Need`]).
@@ -46,6 +48,11 @@ pub enum WaitKind {
     /// Its goal is still planning: it starts once the goal's plan is
     /// approved.
     Goal,
+    /// Its goal comes after goals that are not done ([`Goal::after`]): it
+    /// starts once they are. A kind of its own, never `goal`: an older
+    /// version keeps a kind it does not know as it came, and its `blocked`
+    /// text holds the task there.
+    After,
     /// Tasks it depends on are not done: it starts once they are.
     Deps,
     /// A worker proposed it: it starts once the lead or the user accepts it
@@ -74,6 +81,15 @@ impl Wait {
         Self {
             kind: WaitKind::Goal,
             on: vec![id],
+            ..Default::default()
+        }
+    }
+
+    fn after(on: Vec<u64>, ended: Vec<u64>) -> Self {
+        Self {
+            kind: WaitKind::After,
+            on,
+            ended,
             ..Default::default()
         }
     }
@@ -126,6 +142,25 @@ impl Wait {
         match (&self.kind, self.on.first()) {
             (WaitKind::Goal, Some(g)) => format!("Waits for the plan of goal {g} to be approved."),
             (WaitKind::Goal, None) => "Waits for its goal's plan to be approved.".into(),
+            (WaitKind::After, _) if !self.ended.is_empty() => {
+                let open = self.open();
+                let also = match open.is_empty() {
+                    true => String::new(),
+                    false => format!(" It waits for {} too.", goals_named(&open)),
+                };
+                format!(
+                    "Cannot start: its goal comes after {}, which {} cancelled (open {} again, \
+                     or change what its goal comes after).{also}",
+                    goals_named(&self.ended),
+                    if self.ended.len() == 1 { "was" } else { "were" },
+                    it_them(self.ended.len())
+                )
+            }
+            (WaitKind::After, _) => format!(
+                "Waits for {} to be done: its goal comes after {}.",
+                goals_named(&self.on),
+                it_them(self.on.len())
+            ),
             (WaitKind::Deps, _) if !self.ended.is_empty() => {
                 let open = self.open();
                 let also = match open.is_empty() {
@@ -172,6 +207,20 @@ pub(super) fn still_waits(id: u64, w: &Wait) -> String {
              give it another goal (goalId).",
             w.on.first().copied().unwrap_or_default()
         ),
+        WaitKind::After if !w.ended.is_empty() => format!(
+            "Task {id} cannot start: its goal comes after {}, which {} cancelled. Open {} again, \
+             or change what its goal comes after (team_goal after).",
+            goals_named(&w.ended),
+            if w.ended.len() == 1 { "was" } else { "were" },
+            it_them(w.ended.len())
+        ),
+        WaitKind::After => format!(
+            "Task {id} waits for {} to be done, as its goal comes after {}, and starts once {}; \
+             or change what its goal comes after (team_goal after).",
+            goals_named(&w.on),
+            it_them(w.on.len()),
+            if w.on.len() == 1 { "it is" } else { "they are" }
+        ),
         _ if !w.ended.is_empty() => format!(
             "Task {id} cannot start: {} ended without being done. Reopen {}, or change what it \
              depends on (dependsOn).",
@@ -187,10 +236,13 @@ pub(super) fn still_waits(id: u64, w: &Wait) -> String {
     }
 }
 
-/// What a task's wait depends on: the goals still planning, and where every
-/// task of the board is.
+/// What a task's wait depends on: the goals still planning, the open goals
+/// that come after goals not done, and where every task of the board is.
 pub(super) struct WaitFacts {
     planning: HashSet<u64>,
+    /// For each open goal that waits: the goals it comes after that are not
+    /// done ([`Board::waits_for`]), and the cancelled ones among them.
+    after: HashMap<u64, (Vec<u64>, Vec<u64>)>,
     status: HashMap<u64, TaskStatus>,
 }
 
@@ -209,9 +261,10 @@ impl WaitFacts {
 
     /// The wait a task in `status` (a `proposal` nobody accepted yet), for
     /// `goal`, depending on `deps` should have: one that nobody holds waits
-    /// to be accepted, then for its goal's plan, then for what it depends
-    /// on. A task done lets it start — and so does one no longer on the
-    /// board, which keeps every task an open one depends on.
+    /// to be accepted, then for its goal's plan, then for the goals its goal
+    /// comes after, then for what it depends on. A task done lets it start —
+    /// and so does one no longer on the board, which keeps every task an
+    /// open one depends on.
     pub(super) fn wanted_for(
         &self,
         status: TaskStatus,
@@ -227,6 +280,9 @@ impl WaitFacts {
         }
         if let Some(g) = goal.filter(|g| self.planning.contains(g)) {
             return Some(Wait::goal(g));
+        }
+        if let Some((on, ended)) = goal.and_then(|g| self.after.get(&g)) {
+            return Some(Wait::after(on.clone(), ended.clone()));
         }
         let mut on = Vec::new();
         let mut ended = Vec::new();
@@ -308,6 +364,13 @@ impl Board {
     pub(super) fn wait_facts(&self) -> WaitFacts {
         WaitFacts {
             planning: self.planning_goals(),
+            after: self
+                .open_goals()
+                .filter_map(|g| {
+                    let on = self.waits_for(g);
+                    (!on.is_empty()).then(|| (g.id, (on, self.cancelled_after(g))))
+                })
+                .collect(),
             status: self.tasks.iter().map(|t| (t.id, t.status)).collect(),
         }
     }
@@ -326,7 +389,9 @@ impl Board {
     /// to planning, a task done, failed, cancelled or opened again): the
     /// tasks that changed, as Mother Claude's changes — `blocked` when one
     /// waits now (and `stuck` when a task it depends on ended without being
-    /// done since), `unblocked` when one nobody holds may start.
+    /// done since: a goal its goal comes after that was cancelled is told
+    /// to the lead once, by the goal's change), `unblocked` when one nobody
+    /// holds may start.
     pub fn settle(&mut self, now: i64) -> Vec<Change> {
         let mut out = self.settle_gates(now);
         out.extend(self.settle_reviews(now));
@@ -336,6 +401,7 @@ impl Board {
             let had: Vec<u64> = task
                 .wait
                 .as_ref()
+                .filter(|w| w.kind == WaitKind::Deps)
                 .map(|w| w.ended.clone())
                 .unwrap_or_default();
             let want = facts.wanted(task);
@@ -349,11 +415,9 @@ impl Board {
             } else {
                 Vec::new()
             };
-            if task
-                .wait
-                .as_ref()
-                .is_some_and(|w| w.ended.iter().any(|d| !had.contains(d)))
-            {
+            if task.wait.as_ref().is_some_and(|w| {
+                w.kind == WaitKind::Deps && w.ended.iter().any(|d| !had.contains(d))
+            }) {
                 kinds.push(ChangeKind::Stuck);
             }
             out.push(Change {

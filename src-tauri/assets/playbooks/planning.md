@@ -86,6 +86,10 @@ kind (`kind`) when roles share the work:
 this asks them, and the tasks wait for their answer; otherwise the goal
 starts at once. Either way you hear what comes of it.
 
+A goal that builds on another goal's work comes after it:
+`team_goal {"id": G, "after": [E]}`. Its plan can be approved meanwhile;
+its tasks start once goal E is done.
+
 ## While the work runs
 
 - Answer what a task needs (`task_update` with `blocked: ""` and a note),

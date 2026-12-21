@@ -6,6 +6,7 @@ use super::*;
 mod decision;
 mod gate;
 mod goal;
+mod order;
 mod question;
 mod review;
 mod store;

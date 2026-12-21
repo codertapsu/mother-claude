@@ -24,10 +24,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::board::{
-    questions_named, tasks_named, AcceptanceResult, AcceptanceStatus, Actor, BoardError, Evidence,
-    GoalChangeKind, GoalDraft, GoalPatch, GoalStatus, Outcome, QuestionDraft, RemoteWork, Ruling,
-    Task, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind, MAX_CANNOT_VERIFY,
-    MAX_CONCERNS, MAX_CRITERIA, MAX_EVIDENCE, MAX_FINDINGS, NEEDS,
+    goals_named, it_them, questions_named, tasks_named, AcceptanceResult, AcceptanceStatus, Actor,
+    BoardError, Evidence, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus, Outcome, QuestionDraft,
+    RemoteWork, Ruling, Task, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind,
+    MAX_CANNOT_VERIFY, MAX_CONCERNS, MAX_CRITERIA, MAX_EVIDENCE, MAX_FINDINGS, NEEDS,
 };
 use super::teams::{Binding, Team};
 use super::templates::{RoleDef, TASK_CLASSES};
@@ -350,6 +350,13 @@ fn waits_note(t: &Task, w: &Wait, by_user: bool) -> String {
             t.parent.unwrap_or_default()
         ),
         (WaitKind::Goal, Some(g)) => waits_for_plan(*g, by_user),
+        (WaitKind::After, _) if w.ended.is_empty() => format!(
+            "It starts by itself once {} {} done, as its goal comes after {}: Mother Claude \
+             hands it out then.",
+            goals_named(&w.on),
+            if w.on.len() == 1 { "is" } else { "are" },
+            it_them(w.on.len())
+        ),
         (WaitKind::Deps, _) if w.ended.is_empty() => format!(
             "It starts by itself once {} {} done (accepted): Mother Claude hands it out then.",
             tasks_named(&w.on),
@@ -1047,6 +1054,7 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         pull_request: Option<String>,
         ask: Option<Vec<QuestionDraft>>,
         withdraw: Option<Vec<u64>>,
+        after: Option<Vec<u64>>,
     }
     let id = match args.get("id") {
         None | Some(Value::Null) => None,
@@ -1076,7 +1084,8 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             || a.plan_ref.is_some()
             || a.report.is_some()
             || a.ruling.is_some()
-            || a.pull_request.is_some();
+            || a.pull_request.is_some()
+            || a.after.is_some();
         if other {
             return Err(ToolError::invalid(
                 "Ask or withdraw questions in a call of their own (team_goal {\"id\": …, \
@@ -1157,26 +1166,36 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             brief: a.brief.unwrap_or_default(),
             plan_ref: a.plan_ref,
             status: a.status,
+            after: a.after.unwrap_or_default(),
         };
         let asked_active = a.status == Some(GoalStatus::Active);
-        let rule = super::delegation::goal_rule(state, &m.team, None, a.status).await;
+        let rule = super::delegation::goal_rule(state, &m.team, None, a.status, false).await;
         let change = state
             .teams
             .boards
             .mutate(&project, |b| b.create_goal(draft, &who, &rule, now_ms()))
             .map_err(board_error)?;
         let goal = change.goal.clone();
+        let order = state
+            .teams
+            .boards
+            .read(&project, |b| b.order_words(&change));
         heard(goal.id);
         audit_goal(state, &m, "create", goal.id);
         super::delegation::on_goal_change(state, &m.team.id, change).await;
         let mut out = json!({ "goal": goal });
+        let mut said = Vec::new();
         if asked_active && goal.status == GoalStatus::Planning {
-            out["note"] = json!(format!(
+            said.push(format!(
                 "Your user approves this team's plans, so a new goal starts in planning: write \
                  its task packets (goalId {}), then ask for the plan's approval (team_goal \
                  {{\"id\": {}, \"status\": \"active\"}}).",
                 goal.id, goal.id
             ));
+        }
+        said.extend(order);
+        if !said.is_empty() {
+            out["note"] = json!(said.join(" "));
         }
         return Ok(ToolOutput::json(out));
     };
@@ -1190,6 +1209,7 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         pull_request: a.pull_request,
         // The lead's own plan: it names no revision.
         plan_rev: None,
+        after: a.after,
     };
     if patch == GoalPatch::default() {
         // Only an id: the goal, its tasks and its rulings.
@@ -1216,7 +1236,8 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         return Ok(ToolOutput::json(out));
     }
     let asked_active = patch.status == Some(GoalStatus::Active);
-    let rule = super::delegation::goal_rule(state, &m.team, Some(id), patch.status).await;
+    let ordered = patch.after.is_some();
+    let rule = super::delegation::goal_rule(state, &m.team, Some(id), patch.status, ordered).await;
     let (change, settled) = state
         .teams
         .boards
@@ -1225,6 +1246,10 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         })
         .map_err(board_error)?;
     let goal = change.goal.clone();
+    let order = state
+        .teams
+        .boards
+        .read(&project, |b| b.order_words(&change));
     let cancelled: Vec<u64> = change.tasks.iter().map(|c| c.task.id).collect();
     let approved = change.is(GoalChangeKind::Status)
         && change.before == GoalStatus::Planning
@@ -1263,8 +1288,9 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             out["rulings"] = json!(rulings);
         }
     }
+    let mut said = Vec::new();
     if asked_active && goal.status == GoalStatus::Planning {
-        out["note"] = json!(match goal.asked_at {
+        said.push(match goal.asked_at {
             Some(_) => format!(
                 "Your user approves this team's plans: the plan of goal {id} waits for their \
                  approval, and its tasks start once they give it. You hear of their answer: \
@@ -1276,6 +1302,10 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
                  {{\"id\": {id}, \"status\": \"active\"}})."
             ),
         });
+    }
+    said.extend(order);
+    if !said.is_empty() {
+        out["note"] = json!(said.join(" "));
     }
     Ok(ToolOutput::json(out))
 }

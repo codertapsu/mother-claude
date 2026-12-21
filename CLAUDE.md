@@ -316,7 +316,9 @@ lead's own Bash calls, never ours: a merge Mother Claude checks with
 `code::contains` against the commit the review approved
 (`delegation::goal_rule`, `GoalRule::merged`) before the lead's done is
 accepted, a pull request kept as named (`Goal.finish`). A task waits for
-its goal's plan and for the tasks it depends on (`Task.wait`, `dependsOn`; `Board::settle` keeps it in line and
+its goal's plan, for the goals its goal comes after (`Goal.after`, the
+goal's base read once they are done, never at its approval) and for the
+tasks it depends on (`Task.wait`, `dependsOn`; `Board::settle` keeps it in line and
 nobody clears it by hand), and a worker's `task_create` is a proposal that
 waits until the lead or the user accepts it (unblocks it); each wait is
 written as `blocked` too, which an older build honours: never a new task

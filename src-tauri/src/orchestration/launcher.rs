@@ -1727,6 +1727,7 @@ mod tests {
             review: None,
             finish: None,
             questions: Vec::new(),
+            after: Vec::new(),
             plan_rev: None,
             extra: BTreeMap::new(),
         }
@@ -1746,10 +1747,16 @@ mod tests {
             GoalStatus::Planning,
             "user (desktop)",
         );
-        assert!(goals_text(&t, &[], Told::TeamStart).is_none());
+        assert!(goals_text(&t, &[], &Default::default(), Told::TeamStart).is_none());
         // At the team's start: the brief whole, then what to do with it.
         assert_eq!(
-            goals_text(&t, std::slice::from_ref(&brief), Told::TeamStart).unwrap(),
+            goals_text(
+                &t,
+                std::slice::from_ref(&brief),
+                &Default::default(),
+                Told::TeamStart
+            )
+            .unwrap(),
             "[Mother Claude · team started] The user's brief for this team, goal 1 on the \
              board:\n\nAdd a login page.\n\nWith a reset link.\n\nPlan the work, write its \
              task packets with task_create (each with goalId 1), and follow them on the board. \
@@ -1761,17 +1768,20 @@ mod tests {
         // A team whose plans the user approves: the lead asks for it.
         let mut asks = t.clone();
         asks.template.approvals.plan = super::super::templates::Approver::User;
-        assert!(
-            goals_text(&asks, std::slice::from_ref(&brief), Told::TeamStart)
-                .unwrap()
-                .ends_with(
-                    "and follow them on the board. Its tasks wait until your user approves its \
+        assert!(goals_text(
+            &asks,
+            std::slice::from_ref(&brief),
+            &Default::default(),
+            Told::TeamStart
+        )
+        .unwrap()
+        .ends_with(
+            "and follow them on the board. Its tasks wait until your user approves its \
                      plan: ask for that once the packets are written (team_goal {\"id\": 1, \
                      \"status\": \"active\"}), and your user approves it or sends it back with \
                      a note; once its tasks are done, close it with what came of it (team_goal \
                      {\"id\": 1, \"status\": \"done\", \"report\": \"…\"})."
-                )
-        );
+        ));
         // One the user added while it ran: its brief only when it says more
         // than its title.
         let added = goal(
@@ -1781,7 +1791,13 @@ mod tests {
             GoalStatus::Active,
             "user (Pixel)",
         );
-        let text = goals_text(&t, std::slice::from_ref(&added), Told::Since).unwrap();
+        let text = goals_text(
+            &t,
+            std::slice::from_ref(&added),
+            &Default::default(),
+            Told::Since,
+        )
+        .unwrap();
         assert!(text.starts_with(
             "[Mother Claude · goal] The user added goal 2 to the board: Dark mode\n\nWrite the \
              task packets it still needs with task_create (each with goalId 2)"
@@ -1795,7 +1811,7 @@ mod tests {
             "lead (lead)",
         );
         let all = [brief.clone(), added, own.clone()];
-        let text = goals_text(&t, &all, Told::NewConversation).unwrap();
+        let text = goals_text(&t, &all, &Default::default(), Told::NewConversation).unwrap();
         assert!(text.starts_with(
             "[Mother Claude · goals] This conversation is new to the team: the board has its \
              work so far (task_list), and these are the goals it works toward.\n\n"
@@ -1812,15 +1828,19 @@ mod tests {
              \"report\": \"…\"})."
         ));
         // While it runs: one nobody told it of is not the user's own.
-        assert!(goals_text(&t, &[own], Told::Since).unwrap().starts_with(
-            "[Mother Claude · goal] Goal 3 is on the board (planning): Speed up the build\n\n\
+        assert!(goals_text(&t, &[own], &Default::default(), Told::Since)
+            .unwrap()
+            .starts_with(
+                "[Mother Claude · goal] Goal 3 is on the board (planning): Speed up the build\n\n\
              Under a minute."
-        ));
+            ));
         // The brief of a team from before goals, once it is one.
-        assert!(goals_text(&t, &[brief], Told::Since).unwrap().starts_with(
-            "[Mother Claude · goal] The user's brief for this team is goal 1 on the board \
+        assert!(goals_text(&t, &[brief], &Default::default(), Told::Since)
+            .unwrap()
+            .starts_with(
+                "[Mother Claude · goal] The user's brief for this team is goal 1 on the board \
              (planning): Add a login page.\n\nAdd a login page.\n\nWith a reset link.\n\n"
-        ));
+            ));
         // Past the budget, goals are named: the first always goes whole.
         let long = "x".repeat(GOALS_TEXT_BYTES);
         let big: Vec<Goal> = (4..7)
@@ -1834,7 +1854,7 @@ mod tests {
                 )
             })
             .collect();
-        let text = goals_text(&t, &big, Told::Since).unwrap();
+        let text = goals_text(&t, &big, &Default::default(), Told::Since).unwrap();
         assert_eq!(text.matches(&long).count(), 1);
         assert!(text.contains(
             "Also on the board, too long to give here (team_goal {\"id\": …} reads one): goal 5 \
@@ -2274,6 +2294,7 @@ mod tests {
                 brief,
                 plan_ref: Some("docs/plans/login.md".into()),
                 status: Some(GoalStatus::Active),
+                after: Vec::new(),
             },
             &lead,
             &super::super::board::GoalRule::default(),
@@ -2491,6 +2512,7 @@ mod tests {
             brief: "Sign in and out.".into(),
             plan_ref: Some("docs/plans/login.md".into()),
             status: Some(GoalStatus::Active),
+            after: Vec::new(),
         };
         b.create_goal(goal, &lead, &GoalRule::default(), 1).unwrap();
         let be = t.role("backend").unwrap().role_ref();

@@ -78,6 +78,11 @@ pub struct Goal {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub brief: String,
     pub status: GoalStatus,
+    /// The goals it comes after: its tasks start once each of them is done
+    /// ([`WaitKind::After`]), and its base is read then. Its plan may be
+    /// written and approved meanwhile.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<u64>,
     /// Where its plan is written: a path in the repository, which Mother
     /// Claude shows and never reads.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -90,7 +95,9 @@ pub struct Goal {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asked_at: Option<i64>,
     /// Where its work starts: the tip of the team's branch when its plan was
-    /// first approved (what a review of the whole goal compares with).
+    /// first approved — or, for a goal that comes after others, once they
+    /// were all done, so their change never counts as its own (what a
+    /// review of the whole goal compares with).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
     /// Its final review, once Mother Claude opened it (docs/TEAMS.md
@@ -263,6 +270,9 @@ pub struct GoalRow {
     /// Its questions that wait for the user's answer.
     #[serde(skip_serializing_if = "is_zero_usize")]
     pub questions: usize,
+    /// The goals it comes after.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<u64>,
 }
 
 fn is_zero_usize(n: &usize) -> bool {
@@ -406,6 +416,8 @@ pub enum GoalChangeKind {
     /// The lead's questions took back the approval its plan waited for: it
     /// is asked again once they are answered.
     Unasked,
+    /// What it comes after changed ([`Goal::after`]).
+    Ordered,
 }
 
 /// What a goal's changes take on the board's team (`delegation::goal_rule`):
@@ -461,6 +473,8 @@ pub struct GoalDraft {
     pub plan_ref: Option<String>,
     /// `planning` (the default) or `active`.
     pub status: Option<GoalStatus>,
+    /// The goals it comes after ([`Goal::after`]).
+    pub after: Vec<u64>,
 }
 
 /// A change to a goal. Absent fields are left alone; an empty `planRef` or
@@ -482,6 +496,8 @@ pub struct GoalPatch {
     /// the plan its giver read ([`plan_rev`]), refused once that plan has
     /// changed (`plan_changed`). None: the plan as it is, as before.
     pub plan_rev: Option<String>,
+    /// The goals it comes after, all of them ([`Goal::after`]): empty, none.
+    pub after: Option<Vec<u64>>,
 }
 
 /// The revision of a goal's plan, which an approval names (`planRev`): a
@@ -1269,6 +1285,7 @@ impl Board {
                     review: g.review.as_ref().map(|r| r.state),
                     stage: open.map(|r| r.at.stage.clone()),
                     questions: g.open_questions().count(),
+                    after: g.after.clone(),
                 }
             })
             .collect()
@@ -1308,6 +1325,9 @@ impl Board {
             }
         };
         let plan_ref = plan_ref(draft.plan_ref.as_deref().unwrap_or_default())?;
+        let after = self.check_after(None, &draft.after)?;
+        // Its work starts at once only when what it comes after is done.
+        let free = self.after_done(&after);
         self.room_for_a_goal()?;
         // Past every goal kept, should the counter have been lost.
         let id = self
@@ -1323,9 +1343,10 @@ impl Board {
             brief: clean(&draft.brief, BRIEF_MAX),
             status,
             plan_ref,
-            base: (status == GoalStatus::Active)
+            base: (status == GoalStatus::Active && free)
                 .then(|| rule.base.clone())
                 .flatten(),
+            after,
             created_by: by.clone(),
             created_at: now,
             updated_at: now,
@@ -1337,6 +1358,10 @@ impl Board {
             "created",
             (status != GoalStatus::Planning).then(|| status.as_str().to_string()),
         );
+        if !goal.after.is_empty() {
+            let detail = after_detail(&goal.after);
+            goal.log(now, &by, "comes after", Some(detail));
+        }
         self.goals.push(goal.clone());
         self.prune_goals();
         Ok(GoalChange {
@@ -1356,9 +1381,12 @@ impl Board {
     /// [`Self::may_close`]); how it closed is kept ([`Goal::finish`]).
     /// Cancelled cancels its open tasks; an ended goal opens again as
     /// planning or active. Planning → active approves its plan (its base is
-    /// kept then) — unless the user approves the team's plans (`rule`) and
-    /// the lead set it: that asks the user, and an ended goal the lead opens
-    /// again is planning. Everything is checked before anything changes.
+    /// kept then, once what it comes after is done) — unless the user
+    /// approves the team's plans (`rule`) and the lead set it: that asks the
+    /// user, and an ended goal the lead opens again is planning. A goal
+    /// closed as done lets the goals after it start: those that waited for
+    /// nothing else keep `rule.base` as theirs. Everything is checked before
+    /// anything changes.
     pub fn update_goal(
         &mut self,
         id: u64,
@@ -1391,6 +1419,14 @@ impl Board {
             None => None,
         };
         let report = patch.report.as_deref().map(|r| clean(r, REPORT_MAX));
+        let after = match &patch.after {
+            Some(a) => Some(self.check_after(Some(id), a)?),
+            None => None,
+        };
+        let ordered = after.as_ref().filter(|a| **a != goal.after);
+        // Its own work may start: what it comes after (as it will be) is
+        // done.
+        let free = self.after_done(ordered.unwrap_or(&goal.after));
         let pull_request = match patch.pull_request.as_deref() {
             Some(p) => Some(pull_request_of(p)?),
             None => None,
@@ -1500,6 +1536,12 @@ impl Board {
                 }
             }
         }
+        // The goals whose work starts once this one is closed.
+        let starting = match to {
+            Some(GoalStatus::Done) => self.starting_after(id),
+            _ => Vec::new(),
+        };
+        let ordered = ordered.cloned();
         let by = actor.label();
         let mut tasks = Vec::new();
         if to == Some(GoalStatus::Cancelled) {
@@ -1548,6 +1590,11 @@ impl Board {
             goal.log(now, &by, "edited", None);
             kinds.push(GoalChangeKind::Edited);
         }
+        if let Some(a) = ordered {
+            goal.log(now, &by, "comes after", Some(after_detail(&a)));
+            goal.after = a;
+            kinds.push(GoalChangeKind::Ordered);
+        }
         if let Some(r) = report.map(|r| (!r.is_empty()).then_some(r)) {
             if r != goal.report {
                 goal.report = r;
@@ -1567,7 +1614,7 @@ impl Board {
                 // Approved, or it ended: nothing waits for an answer.
                 goal.asked_at = None;
             }
-            if to == GoalStatus::Active && goal.base.is_none() {
+            if to == GoalStatus::Active && goal.base.is_none() && free {
                 goal.base = rule.base.clone();
             }
             goal.log(
@@ -1586,6 +1633,14 @@ impl Board {
                 goal.finish = None;
             }
         }
+        // What it comes after is done now: its work starts here.
+        if kinds.contains(&GoalChangeKind::Ordered)
+            && goal.status == GoalStatus::Active
+            && goal.base.is_none()
+            && free
+        {
+            goal.base = rule.base.clone();
+        }
         let decision = ruling.map(|r| {
             goal.log(now, &by, "ruling", Some(r.line()));
             kinds.push(GoalChangeKind::Ruled);
@@ -1599,6 +1654,12 @@ impl Board {
             tasks,
             questions: Vec::new(),
         };
+        for s in starting {
+            if let Ok(next) = self.goal_mut(s) {
+                next.base = rule.base.clone();
+                next.log(now, SYSTEM, "may start", Some(format!("goal {id} is done")));
+            }
+        }
         if let Some(d) = decision {
             self.record(d);
         }
@@ -1655,13 +1716,16 @@ impl Board {
     }
 
     /// Keep the goals bounded: beyond [`MAX_GOALS`], the oldest ended ones
-    /// that no task names go first.
+    /// that no task names, and no open goal comes after, go first.
     pub(super) fn prune_goals(&mut self) {
         if self.goals.len() <= MAX_GOALS {
             return;
         }
-        let named: std::collections::HashSet<u64> =
+        // A goal an open one comes after stays too: it decides when that
+        // one starts.
+        let mut named: std::collections::HashSet<u64> =
             self.tasks.iter().filter_map(|t| t.goal_id).collect();
+        named.extend(self.open_goals().flat_map(|g| g.after.iter().copied()));
         let mut ended: Vec<(i64, u64)> = self
             .goals
             .iter()

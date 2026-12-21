@@ -1,6 +1,8 @@
 //! What a role session is told: its first message, a task's packet, a review's,
 //! and the goals the lead hears of.
 
+use std::collections::HashMap;
+
 use super::*;
 
 /// The first message of a role session started (or woken) for a task:
@@ -506,9 +508,15 @@ pub enum Told {
 pub(super) const GOALS_TEXT_BYTES: usize = 40_000;
 
 /// What the lead is told of `goals` (open ones it has not heard of, oldest
-/// first): each with its brief, then what to do with them. `None` without
-/// any.
-pub fn goals_text(team: &Team, goals: &[Goal], told: Told) -> Option<String> {
+/// first): each with its brief and, while it waits for goals before it,
+/// its place in the order (`order`, by goal: `Board::order_line`), then
+/// what to do with them. `None` without any.
+pub fn goals_text(
+    team: &Team,
+    goals: &[Goal],
+    order: &HashMap<u64, String>,
+    told: Told,
+) -> Option<String> {
     if goals.is_empty() {
         return None;
     }
@@ -561,6 +569,11 @@ pub fn goals_text(team: &Team, goals: &[Goal], told: Told) -> Option<String> {
         let block = match body {
             Some(b) => format!("{head}\n\n{b}"),
             None => head,
+        };
+        // What it comes after, while it waits for them.
+        let block = match order.get(&g.id) {
+            Some(line) => format!("{block}\n\n{line}"),
+            None => block,
         };
         // Where its final review stands, when it is in one.
         let block = match super::super::delegation::final_line(team, g) {
@@ -741,7 +754,8 @@ pub(super) fn lead_goals(
     } else {
         Told::NewConversation
     };
-    let text = goals_text(team, &goals, told);
+    let order = super::super::delegation::order_lines(state, team, &goals);
+    let text = goals_text(team, &goals, &order, told);
     let mut all = known;
     all.extend(goals.iter().map(|g| g.id));
     (text, all)

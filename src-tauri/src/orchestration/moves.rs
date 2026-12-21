@@ -11,7 +11,8 @@
 use serde::Serialize;
 
 use super::board::{
-    Board, FinalState, Goal, GoalStatus, ReviewState, Reviewer, Task, TaskStatus, WaitKind,
+    goals_named, Board, FinalState, Goal, GoalStatus, ReviewState, Reviewer, Task, TaskStatus,
+    WaitKind,
 };
 use super::teams::Team;
 use super::templates::Approver;
@@ -115,6 +116,35 @@ pub fn of(team: &Team, board: &Board) -> Vec<Move> {
     let mut out = Vec::new();
     for g in board.goals.iter().filter(|g| !g.status.ended()) {
         out.extend(goal_move(team, board, g, final_review, due.contains(&g.id)));
+        // It comes after a goal that was cancelled: its work cannot start
+        // until the lead decides.
+        let gone = board.cancelled_after(g);
+        if !gone.is_empty() {
+            let since = gone
+                .iter()
+                .filter_map(|a| board.goal(*a).and_then(|x| x.ended_at))
+                .max()
+                .unwrap_or(g.updated_at);
+            let (which, them) = match gone.len() {
+                1 => ("was", "it"),
+                _ => ("were", "them"),
+            };
+            out.push(
+                Move::new(
+                    Who::Lead,
+                    format!(
+                        "Goal {} {} comes after {}, which {which} cancelled: open {them} again, or \
+                         change what it comes after (team_goal {{\"id\": {}, \"after\": […]}}).",
+                        g.id,
+                        titled(&g.title),
+                        goals_named(&gone),
+                        g.id
+                    ),
+                    since,
+                )
+                .goal(g.id),
+            );
+        }
         // The questions the lead asked on it: the user's to answer.
         if let Some(since) = g.asking_since() {
             let n = g.open_questions().count();
@@ -598,6 +628,38 @@ mod tests {
         b.goals[0].questions[0].answer = Some(Default::default());
         b.goals[0].questions[1].withdrawn_at = Some(50);
         assert_eq!(who(&of(&t, &b))[0], (Who::Lead, Some(1), None));
+    }
+
+    #[test]
+    fn a_goal_after_a_cancelled_one_is_the_leads_to_decide() {
+        let t = team();
+        let mut gone = goal(1, GoalStatus::Cancelled);
+        gone.ended_at = Some(60);
+        let mut open = goal(2, GoalStatus::Active);
+        open.after = vec![1];
+        // Its task waits for goal 1: nobody's move but the lead's decision.
+        let mut waits = task(5, TaskStatus::Todo);
+        waits.goal_id = Some(2);
+        waits.wait = Some(Wait {
+            kind: WaitKind::After,
+            on: vec![1],
+            ended: vec![1],
+            ..Default::default()
+        });
+        let b = board(vec![gone, open], vec![waits]);
+        let moves = of(&t, &b);
+        assert_eq!(who(&moves), vec![(Who::Lead, Some(2), None)]);
+        assert_eq!(
+            moves[0].what,
+            "Goal 2 «Goal 2» comes after goal 1, which was cancelled: open it again, or change \
+             what it comes after (team_goal {\"id\": 2, \"after\": […]})."
+        );
+        assert_eq!(moves[0].since, 60);
+        // Waiting for an open goal is nobody's move.
+        let mut b = b;
+        b.goals[0].status = GoalStatus::Active;
+        b.tasks[0].wait.as_mut().unwrap().ended.clear();
+        assert!(of(&t, &b).iter().all(|m| m.goal != Some(2)));
     }
 
     #[test]

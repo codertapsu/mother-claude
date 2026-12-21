@@ -1,19 +1,24 @@
 //! Goals: what a change to one takes, what it tells whom, and the goals the
 //! lead hears of.
 
+use std::collections::HashMap;
+
 use super::*;
 
 /// What a change to goal `goal` (none: a new one) takes on `team`, `to`
 /// the status it asks for: who approves its plan, and the tip of the
-/// team's branch an approval records (read only for active); whether a
-/// final review stands before the lead closes it, its finish step — and,
-/// for done in a team that merges, whether the target holds its work
-/// (docs/TEAMS.md "Finishing a goal").
+/// team's branch a goal whose work starts records — read only when one may:
+/// an approval (active), a close (done: the goals after it), a change of
+/// what it comes after (`ordered`); whether a final review stands before
+/// the lead closes it, its finish step — and, for done in a team that
+/// merges, whether the target holds its work (docs/TEAMS.md "Finishing a
+/// goal").
 pub async fn goal_rule(
     state: &AppState,
     team: &Team,
     goal: Option<u64>,
     to: Option<GoalStatus>,
+    ordered: bool,
 ) -> GoalRule {
     use super::super::templates::FinishStep;
     let t = &team.template;
@@ -26,12 +31,13 @@ pub async fn goal_rule(
         target: t.finish_target().map(str::to_string),
         merged: None,
     };
-    match (to, goal) {
-        (Some(GoalStatus::Active), _) => rule.base = branch_tip(state, team).await,
-        (Some(GoalStatus::Done), Some(g)) if rule.finish == FinishStep::Merge => {
+    if ordered || matches!(to, Some(GoalStatus::Active | GoalStatus::Done)) {
+        rule.base = branch_tip(state, team).await;
+    }
+    if let (Some(GoalStatus::Done), Some(g)) = (to, goal) {
+        if rule.finish == FinishStep::Merge {
             rule.merged = merge_check(state, team, g).await;
         }
-        _ => {}
     }
     rule
 }
@@ -321,8 +327,9 @@ pub async fn branch_tip(state: &AppState, team: &Team) -> Option<String> {
 
 /// What the lead is told when someone else changed a goal; `None` for its
 /// own changes and for a new goal (the goal itself reaches it whole,
-/// [`tell_goals`]).
-pub fn goal_notice(change: &GoalChange) -> Option<String> {
+/// [`tell_goals`]). `order`: what the change says of the order of goals
+/// (`Board::order_words`), said last.
+pub fn goal_notice(change: &GoalChange, order: Option<&str>) -> Option<String> {
     use super::super::board::Actor;
     if matches!(
         change.actor,
@@ -357,6 +364,10 @@ pub fn goal_notice(change: &GoalChange) -> Option<String> {
         _ if change.before.ended() => {
             format!("was opened again by {who}: it is {} now", g.status.as_str())
         }
+        // It comes after goals not done: the order says when they start.
+        GoalStatus::Active if change.before == GoalStatus::Planning && order.is_some() => {
+            format!("had its plan approved by {who}")
+        }
         GoalStatus::Active if change.before == GoalStatus::Planning => {
             format!("had its plan approved by {who}: its tasks start as capacity allows")
         }
@@ -372,14 +383,19 @@ pub fn goal_notice(change: &GoalChange) -> Option<String> {
             )
         }
     });
-    let changed = match (
-        change.is(GoalChangeKind::Edited),
-        change.is(GoalChangeKind::Reported),
-    ) {
-        (true, true) => Some("what it says and its report"),
-        (true, false) => Some("what it says"),
-        (false, true) => Some("its report"),
-        (false, false) => None,
+    let parts: Vec<&str> = [
+        (GoalChangeKind::Edited, "what it says"),
+        (GoalChangeKind::Ordered, "what it comes after"),
+        (GoalChangeKind::Reported, "its report"),
+    ]
+    .into_iter()
+    .filter(|(k, _)| change.is(*k))
+    .map(|(_, part)| part)
+    .collect();
+    let changed = match parts.as_slice() {
+        [] => None,
+        [one] => Some(one.to_string()),
+        [first @ .., last] => Some(format!("{} and {last}", first.join(", "))),
     };
     let read = format!("team_goal {{\"id\": {}}} reads it", g.id);
     let text = match (status, changed) {
@@ -388,13 +404,17 @@ pub fn goal_notice(change: &GoalChange) -> Option<String> {
         (None, Some(c)) => Some(format!("{head}: {who} changed {c}; {read}.")),
         (None, None) => None,
     };
-    match (
+    let text = match (
         text,
         ruling_of(change.is(GoalChangeKind::Ruled), &g.history),
     ) {
         (Some(t), Some(r)) => Some(format!("{t} {who} ruled: «{r}».")),
         (None, Some(r)) => Some(format!("{head}: {who} ruled: «{r}».")),
         (t, None) => t,
+    };
+    match (text, order) {
+        (Some(t), Some(o)) => Some(format!("{t} {o}")),
+        (t, _) => t,
     }
 }
 
@@ -438,6 +458,18 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
         return;
     };
     publish_goal(state, team_id, &change.goal);
+    // What it says of the order of goals, and the goals after it, which its
+    // close may have let start (their base read).
+    let (order, after) = state.teams.boards.read(&team.project, |b| {
+        let after: Vec<Goal> = match change.is(GoalChangeKind::Status) {
+            true => b.comes_after(change.goal.id).into_iter().cloned().collect(),
+            false => Vec::new(),
+        };
+        (b.order_words(&change), after)
+    });
+    for g in &after {
+        publish_goal(state, team_id, g);
+    }
     state.teams.view_changed(team_id);
     if change.is(GoalChangeKind::Asked) {
         // The user approves this team's plans: the phone and the desktop
@@ -530,7 +562,10 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
         true => lead
             .and_then(|_| final_notice(&team, &change))
             .map_or((None, false), |(text, wakes)| (Some(text), wakes)),
-        false => (lead.and_then(|_| goal_notice(&change)), true),
+        false => (
+            lead.and_then(|_| goal_notice(&change, order.as_deref())),
+            true,
+        ),
     };
     // The tasks it cancelled: their holders are told, and the lead unless
     // the goal's notice names them.
@@ -560,6 +595,17 @@ pub fn untold_goals(state: &AppState, team: &Team, known: &[u64]) -> Vec<Goal> {
     })
 }
 
+/// Where each of `goals` stands in the order of goals while it waits for
+/// goals before it (`Board::order_line`), by goal.
+pub fn order_lines(state: &AppState, team: &Team, goals: &[Goal]) -> HashMap<u64, String> {
+    state.teams.boards.read(&team.project, |b| {
+        goals
+            .iter()
+            .filter_map(|g| b.order_line(g).map(|line| (g.id, line)))
+            .collect()
+    })
+}
+
 /// Tell the running lead of the goals its conversation has not heard of
 /// (one the user added since its start; `told`: how), unless it is starting
 /// or a pause holds it: they wait for it then. The loop, every pass that
@@ -573,7 +619,8 @@ pub async fn tell_goals(state: &AppState, team_id: &str, told: super::super::lau
         return;
     };
     let goals = untold_goals(state, &team, &team.slot(&lead.id).goals_told);
-    let text = super::super::launcher::goals_text(&team, &goals, told);
+    let order = order_lines(state, &team, &goals);
+    let text = super::super::launcher::goals_text(&team, &goals, &order, told);
     let Some(text) = text else {
         return;
     };
