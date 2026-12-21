@@ -11,7 +11,10 @@
 //! go on. Each team's view carries its own ([`super::teams::TeamView`]'s
 //! `needs`, on the `{t:"teams"}` frame), and `GET /api/teams/needs` lists
 //! every team's. Each kind has its push, sent when the state begins
-//! (`server::push::PushKind`).
+//! (`server::push::PushKind`), and one reminder once it has waited the
+//! time the user chose ([`Reminders`]).
+
+use std::collections::{BTreeSet, HashMap};
 
 use axum::extract::State;
 use axum::Json;
@@ -474,6 +477,90 @@ pub fn gate_confirmed(team: &Team) -> bool {
         team.gate_sha256.as_deref()
             == Some(crate::claude::secrets::sha256_hex(cmd.as_bytes()).as_str())
     })
+}
+
+/// How often the loop looks at what still needs the user, for its
+/// reminders ([`Reminders`]).
+pub const REMINDER_LOOK_MS: i64 = 60_000;
+
+/// What still needs the user gets one more push once it has waited the time
+/// they chose (`scheduler.json` `needsReminderMinutes`): each need once —
+/// by what it is about, not since when, which a role on another computer
+/// moves a little at each look — and never one that had waited that long
+/// before Mother Claude first looked, so a restart sends none again. Kept
+/// while Mother Claude runs.
+#[derive(Debug, Default)]
+pub struct Reminders {
+    /// The loop's first look.
+    first: Option<i64>,
+    /// Its last look.
+    looked_at: Option<i64>,
+    /// The needs reminded of (or let go, being older than the first look),
+    /// by team.
+    done: HashMap<String, BTreeSet<String>>,
+}
+
+impl Reminders {
+    /// Whether the loop looks now: once a minute (and again when the clock
+    /// went back).
+    pub fn look(&mut self, now: i64) -> bool {
+        if self
+            .looked_at
+            .is_some_and(|at| (at..at + REMINDER_LOOK_MS).contains(&now))
+        {
+            return false;
+        }
+        self.first.get_or_insert(now);
+        self.looked_at = Some(now);
+        true
+    }
+
+    /// Only the teams in `ids` are remembered.
+    pub fn keep_teams<'a>(&mut self, ids: impl Iterator<Item = &'a str>) {
+        let ids: BTreeSet<&str> = ids.collect();
+        self.done.retain(|t, _| ids.contains(t.as_str()));
+    }
+
+    /// Which of team `team`'s `needs` to remind the user of now: each once,
+    /// `minutes` after it began. A need that has ended is forgotten: back,
+    /// it is news again.
+    pub fn due<'a>(
+        &mut self,
+        team: &str,
+        needs: &'a [Need],
+        minutes: u32,
+        now: i64,
+    ) -> Vec<&'a Need> {
+        let first = *self.first.get_or_insert(now);
+        let done = self.done.entry(team.to_string()).or_default();
+        let open: BTreeSet<String> = needs.iter().map(reminder_key).collect();
+        done.retain(|k| open.contains(k));
+        if minutes == 0 {
+            return Vec::new();
+        }
+        let after = i64::from(minutes) * 60_000;
+        let mut out = Vec::new();
+        for n in needs {
+            let Some(due_at) = n.since.map(|s| s.saturating_add(after)) else {
+                continue;
+            };
+            if due_at > now || !done.insert(reminder_key(n)) {
+                continue;
+            }
+            if due_at >= first {
+                out.push(n);
+            }
+        }
+        out
+    }
+}
+
+/// What a need is about, for its one reminder.
+fn reminder_key(n: &Need) -> String {
+    format!(
+        "{:?}|{:?}|{:?}|{:?}|{:?}",
+        n.kind, n.goal, n.task, n.role, n.request
+    )
 }
 
 /// A team's need, in the list of every team's.
@@ -1018,5 +1105,64 @@ mod tests {
         );
         t.stopped = true;
         assert!(of(&t, &goals, &[], &[], &budgets, NOW).is_empty());
+    }
+
+    fn waiting(kind: NeedKind, goal: Option<u64>, since: i64) -> Need {
+        let mut n = Need::new(kind, Some(since), "Login", "It waits.".into());
+        n.goal = goal;
+        n
+    }
+
+    #[test]
+    fn what_still_needs_the_user_is_reminded_of_once() {
+        let mut r = Reminders::default();
+        // The loop looks once a minute (again when the clock went back).
+        assert!(r.look(0));
+        assert!(!r.look(30_000));
+        assert!(r.look(MIN));
+        assert!(r.look(MIN / 2), "the clock went back");
+        // A need that had waited an hour before the first look is never
+        // reminded of: a restart sends none again.
+        let old = waiting(NeedKind::Plan, Some(1), -61 * MIN);
+        let plan = waiting(NeedKind::Plan, Some(2), 0);
+        let needs = [old.clone(), plan.clone()];
+        assert!(r.due("t", &needs, 60, MIN).is_empty());
+        assert!(r.due("t", &needs, 60, 59 * MIN).is_empty());
+        assert_eq!(r.due("t", &needs, 60, 60 * MIN), [&plan]);
+        assert!(r.due("t", &needs, 60, 61 * MIN).is_empty(), "once");
+        // What it is about makes it the same need, whenever it began (a
+        // role on another computer moves that a little at each look).
+        let moved = waiting(NeedKind::Plan, Some(2), 2_000);
+        assert!(r.due("t", &[moved], 60, 62 * MIN).is_empty());
+        // Ended, then back: news again, an hour after it came back.
+        assert!(r.due("t", &[], 60, 63 * MIN).is_empty());
+        let again = waiting(NeedKind::Plan, Some(2), 63 * MIN);
+        assert!(r
+            .due("t", std::slice::from_ref(&again), 60, 64 * MIN)
+            .is_empty());
+        assert_eq!(
+            r.due("t", std::slice::from_ref(&again), 60, 123 * MIN),
+            [&again]
+        );
+        // Never when the user chose never; each team on its own.
+        let review = waiting(NeedKind::Review, None, 0);
+        assert!(r
+            .due("u", std::slice::from_ref(&review), 0, 200 * MIN)
+            .is_empty());
+        assert_eq!(
+            r.due("u", std::slice::from_ref(&review), 60, 200 * MIN),
+            [&review]
+        );
+        assert_eq!(
+            r.due("v", std::slice::from_ref(&review), 15, 200 * MIN),
+            [&review]
+        );
+        // A need whose start is not known has nothing to count from.
+        let budget = Need::new(NeedKind::Budget, None, "shop today", "Spent.".into());
+        assert!(r.due("u", &[budget], 1, 300 * MIN).is_empty());
+        // A team that is gone is forgotten.
+        r.keep_teams(["t", "u"].into_iter());
+        assert!(!r.done.contains_key("v"));
+        assert!(r.done.contains_key("t"));
     }
 }

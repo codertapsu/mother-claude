@@ -209,9 +209,13 @@ fn short_line(e: &PushEvent) -> String {
                 PushKind::RoleStalled => "A team is stalled",
                 _ => "A role waits to start",
             };
-            match safe_label(e.label.as_deref()) {
+            let line = match safe_label(e.label.as_deref()) {
                 Some(role) => format!("{what} · {role}"),
                 None => what.into(),
+            };
+            match e.reminder {
+                true => format!("Still waiting · {line}"),
+                false => line,
             }
         }
     }
@@ -732,6 +736,22 @@ pub(crate) mod tests {
         assert_eq!(
             render(None, &e.session_id, &[stalled], true).body,
             "A team is stalled · lead · The Lead role has sat idle for 21 min"
+        );
+        // A need that still waits, told again once: said so first.
+        let mut again = e.clone();
+        again.kind = PushKind::GoalPlan;
+        again.label = Some("Goal 3".into());
+        again.detail = Some("Checkout".into());
+        again.reminder = true;
+        let n = render(None, &e.session_id, std::slice::from_ref(&again), false);
+        assert_eq!(
+            n.body,
+            "Still waiting · A plan waits for your approval · Goal 3"
+        );
+        assert!(n.renotify);
+        assert_eq!(
+            render(None, &e.session_id, &[again], true).body,
+            "Still waiting · A plan waits for your approval · Goal 3 · Checkout"
         );
     }
 }

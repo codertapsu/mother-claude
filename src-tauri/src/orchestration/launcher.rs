@@ -26,7 +26,8 @@
 //! a role that sat idle with nothing to do for the template's minutes. It
 //! never stops a session mid-turn. A worker that sits quiet holding a task
 //! is asked for its result once, then its task goes to the lead; the lead
-//! is reminded of its own moves ([`nudge_quiet`]). A message of the team's
+//! is reminded of its own moves ([`nudge_quiet`]), and the user of what
+//! still needs them, once ([`remind_needs`]). A message of the team's
 //! thread that waits for a role is work too: the loop hands it to a session
 //! that runs and starts a role for one that wakes it (`delegation::wakes`).
 
@@ -52,11 +53,13 @@ use crate::state::AppState;
 
 mod packet;
 mod quiet;
+mod remind;
 mod tick;
 
 pub use super::charter::{charter, charter_for};
 pub use packet::*;
 pub use quiet::*;
+pub use remind::*;
 pub use tick::*;
 
 /// A failed start is not tried again sooner.

@@ -144,6 +144,8 @@ pub async fn tick(state: &AppState) {
         }
         tick_team(state, &team, now, &mut running).await;
     }
+    // What still needs the user, once it has waited the time they chose.
+    remind_needs(state, now).await;
     crate::machines::work::tasks::stop_idle(state, now).await;
     crate::machines::work::roles::host::stop_unattended(state, now).await;
     // The gate Mother Claude runs: the next one starts, a cut one waits

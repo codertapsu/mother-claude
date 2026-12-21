@@ -172,7 +172,12 @@ three open at most), never a card, and never asked with a mode without
 permission prompts, another computer, an account or a budget. **What
 needs you** (`orchestration::needs`: `TeamView.needs`, `GET
 /api/teams/needs`) is computed from the board's and the team's own states
-at each read, never stored; a stopped team needs nothing. **Whose move
+at each read, never stored; a stopped team needs nothing. A need still
+waiting after the time the user chose (`scheduler.json`
+`needsReminderMinutes`: 60, 0 never, `ManageData`) gets one more push,
+to its first push's setting (`launcher::remind_needs`,
+`needs::Reminders`: once a need, kept while Mother Claude runs; none
+that had waited that long before its first look). **Whose move
 it is** (`orchestration::moves`) is computed the same way: for each open
 goal and task, who acts next (the lead, a role, the user, Mother Claude)
 and since when; `team_status` gives the caller its own (`yourMoves`).

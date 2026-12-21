@@ -2229,6 +2229,88 @@ async fn an_approval_names_the_plan_it_saw() {
     assert!(list["goals"][0].get("planRev").is_none(), "{list}");
 }
 
+/// What still needs the user gets one more push once it has waited the
+/// time they chose (`needsReminderMinutes`, on Teams › Capacity, a phone
+/// too): once, and never while they chose never.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_still_needs_you_is_reminded_of_once() {
+    use mother_claude_lib::orchestration::needs::NeedKind;
+    let f = boot().await;
+    let desk = f.desktop();
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": f.project(),
+                "template": "software-delivery",
+                "brief": "Build the login page."
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's first message", || !f.messages(&lead).is_empty()).await;
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "Login form", "goal": "A form.", "role": "frontend", "goalId": 1 }),
+        )
+        .await,
+    );
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+    let now = mother_claude_lib::claude::registry::now_ms();
+    let min = 60_000;
+    // The loop's first look: nothing has waited an hour.
+    assert!(launcher::remind_needs(&f.st, now).await.is_empty());
+    // Never, while the user chose never (a phone may choose it).
+    let never = json!({ "needsReminderMinutes": 0 });
+    let (status, v) = f
+        .call("PUT", "/capacity/settings", &f.phone(), Some(never))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{v}");
+    assert_eq!(v["settings"]["needsReminderMinutes"], 0);
+    assert!(launcher::remind_needs(&f.st, now + 61 * min)
+        .await
+        .is_empty());
+    // An hour, the default: the plan that waits for them, once.
+    let hour = json!({ "needsReminderMinutes": 60 });
+    let (status, _) = f.call("PUT", "/capacity/settings", &desk, Some(hour)).await;
+    assert_eq!(status, StatusCode::OK);
+    let reminded = launcher::remind_needs(&f.st, now + 62 * min).await;
+    assert_eq!(reminded.len(), 1, "{reminded:?}");
+    let (team, need) = &reminded[0];
+    assert_eq!(team, &team_id);
+    assert_eq!((need.kind, need.goal), (NeedKind::Plan, Some(1)));
+    assert!(
+        launcher::remind_needs(&f.st, now + 63 * min)
+            .await
+            .is_empty(),
+        "once"
+    );
+    // Out of range: refused, with its field.
+    let (status, e) = f
+        .call(
+            "PUT",
+            "/capacity/settings",
+            &desk,
+            Some(json!({ "needsReminderMinutes": 1441 })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+}
+
 /// A team message as the session it goes to reads it.
 fn told(who: &str, text: &str) -> String {
     format!("[Mother Claude · message] {who}:\n\n{text}")

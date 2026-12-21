@@ -458,6 +458,12 @@ fn settings_change(before: &Limits, after: &Limits) -> String {
     if before.project_cap != after.project_cap || before.project_caps != after.project_caps {
         parts.push("the project limits".to_string());
     }
+    if before.needs_reminder_minutes != after.needs_reminder_minutes {
+        parts.push(match after.needs_reminder_minutes {
+            0 => "the reminder of what needs you to never".to_string(),
+            m => format!("the reminder of what needs you to {m} minutes"),
+        });
+    }
     if parts.is_empty() {
         "changed the capacity settings".into()
     } else {

@@ -156,6 +156,9 @@ pub struct PushEvent {
     pub derived: bool,
     /// A team's event: the team (the notification opens the Teams page).
     pub team_id: Option<String>,
+    /// A team's need that still waits, told again once
+    /// (`orchestration::needs::Reminders`).
+    pub reminder: bool,
 }
 
 impl PushEvent {
@@ -172,6 +175,7 @@ impl PushEvent {
             dangerous: false,
             derived: false,
             team_id: None,
+            reminder: false,
         }
     }
 

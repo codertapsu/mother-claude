@@ -1,6 +1,7 @@
 //! The scheduler's settings (docs/ROUTING.md): caps, the memory reserve,
 //! the plan-window thresholds, budgets, alerts, which accounts pay per
-//! token, and the optional Haiku classifier — `<app data dir>/scheduler.json`
+//! token, the optional Haiku classifier and when what still needs the user
+//! is reminded of — `<app data dir>/scheduler.json`
 //! (0600, atomic, through `crate::persist`), written only when the user
 //! changes something.
 //!
@@ -40,6 +41,11 @@ pub const DEFAULT_OPUS_GATE_PCT: f64 = 85.0;
 pub const DEFAULT_SESSION_USD: f64 = 5.0;
 /// Budget alerts (and the router's budget gate) start here.
 pub const DEFAULT_NEAR_PCT: f64 = 80.0;
+/// What still needs the user gets one more push after this many minutes
+/// (docs/TEAMS.md "What needs you").
+pub const DEFAULT_NEEDS_REMINDER_MINUTES: u32 = 60;
+/// The longest a need waits for its reminder: a day.
+pub const NEEDS_REMINDER_MAX: u32 = 24 * 60;
 /// The most entries one map of the settings holds.
 const MAP_MAX: usize = 200;
 /// The largest budget accepted, in USD.
@@ -133,6 +139,9 @@ pub struct Limits {
     pub haiku_classifier: bool,
     /// Accounts the user says pay per token or through a plan.
     pub billing: BTreeMap<String, Billing>,
+    /// What still needs the user after this many minutes gets one more
+    /// push, once (`orchestration::needs::Reminders`); 0: never.
+    pub needs_reminder_minutes: u32,
     /// Fields a newer version wrote, kept as they were.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -153,6 +162,7 @@ impl Default for Limits {
             alerts: Alerts::default(),
             haiku_classifier: false,
             billing: BTreeMap::new(),
+            needs_reminder_minutes: DEFAULT_NEEDS_REMINDER_MINUTES,
             extra: BTreeMap::new(),
         }
     }
@@ -208,7 +218,7 @@ fn take_map<V: DeserializeOwned>(
     }
 }
 
-const KNOWN: [&str; 12] = [
+const KNOWN: [&str; 13] = [
     "userCap",
     "projectCap",
     "projectCaps",
@@ -221,6 +231,7 @@ const KNOWN: [&str; 12] = [
     "alerts",
     "haikuClassifier",
     "billing",
+    "needsReminderMinutes",
 ];
 
 impl Limits {
@@ -264,6 +275,7 @@ impl Limits {
         }
         take(obj, "haikuClassifier", &mut out.haiku_classifier);
         take_map(obj, "billing", &mut out.billing);
+        take(obj, "needsReminderMinutes", &mut out.needs_reminder_minutes);
         out.extra = obj
             .iter()
             .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
@@ -321,6 +333,9 @@ impl Limits {
         }
         self.billing
             .retain(|k, _| crate::claude::accounts::is_valid_id(k));
+        if self.needs_reminder_minutes > NEEDS_REMINDER_MAX {
+            self.needs_reminder_minutes = d.needs_reminder_minutes;
+        }
     }
 
     /// Whether every value is in range, else the first that is not.
@@ -434,6 +449,12 @@ impl Limits {
         {
             return Err(Invalid::new("billing", format!("No account {id:?}.")));
         }
+        if self.needs_reminder_minutes > NEEDS_REMINDER_MAX {
+            return Err(Invalid::new(
+                "needsReminderMinutes",
+                "A reminder comes at most a day (1,440 minutes) after, or never (0).",
+            ));
+        }
         Ok(())
     }
 
@@ -536,6 +557,7 @@ fn check_types(patch: &Map<String, Value>) -> Result<(), Invalid> {
             "sessionMb" => check::<Option<u64>>(v, k)?,
             "leadOnlyPct" | "stopPct" | "opusGatePct" => check::<f64>(v, k)?,
             "haikuClassifier" => check::<bool>(v, k)?,
+            "needsReminderMinutes" => check::<u32>(v, k)?,
             "billing" => check::<BTreeMap<String, Billing>>(v, k)?,
             "alerts" => {
                 let o = v
@@ -737,6 +759,32 @@ mod tests {
         // Unknown keys are not stored.
         let next = base.patched(&json!({ "stash": "anything" })).unwrap();
         assert!(next.extra.is_empty());
+    }
+
+    #[test]
+    fn what_needs_the_user_is_reminded_of_after_an_hour_by_default() {
+        let d = Limits::default();
+        assert_eq!(d.needs_reminder_minutes, 60);
+        let never = d.patched(&json!({ "needsReminderMinutes": 0 })).unwrap();
+        assert_eq!(never.needs_reminder_minutes, 0);
+        let day = d.patched(&json!({ "needsReminderMinutes": 1440 })).unwrap();
+        assert_eq!(day.needs_reminder_minutes, 1440);
+        for bad in [json!(1441), json!(-1), json!("60"), json!(null)] {
+            let e = d
+                .patched(&json!({ "needsReminderMinutes": bad }))
+                .unwrap_err();
+            assert_eq!(e.field, "needsReminderMinutes", "{bad}");
+        }
+        // Saved field by field: a bad value keeps the default.
+        assert_eq!(
+            serde_json::to_value(&never).unwrap()["needsReminderMinutes"],
+            0
+        );
+        let read = |v: Value| Limits::from_value(&json!({ "needsReminderMinutes": v }));
+        assert_eq!(read(json!(30)).needs_reminder_minutes, 30);
+        assert_eq!(read(json!("x")).needs_reminder_minutes, 60);
+        assert_eq!(read(json!(99_999)).needs_reminder_minutes, 60);
+        assert!(read(json!(30)).extra.is_empty());
     }
 
     #[test]

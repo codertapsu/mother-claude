@@ -853,6 +853,8 @@ pub struct Teams {
     /// time on this computer.
     pub gates: super::gate::Gates,
     inner: Mutex<TeamsInner>,
+    /// What still needs the user, and which of it was reminded of.
+    reminders: Mutex<super::needs::Reminders>,
     /// Nudges the launcher's loop (a board change, a start request).
     pub(crate) wake: std::sync::Arc<tokio::sync::Notify>,
     pub(crate) started: AtomicBool,
@@ -881,6 +883,7 @@ impl Teams {
             threads: ThreadStore::new(data_dir),
             gates: super::gate::Gates::default(),
             inner: Mutex::new(inner),
+            reminders: Mutex::default(),
             wake: std::sync::Arc::new(tokio::sync::Notify::new()),
             started: AtomicBool::new(false),
         }
@@ -1102,6 +1105,12 @@ impl Teams {
             .get(&(team.to_string(), role.to_string()))
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// What still needs the user, as far as its reminders go
+    /// ([`super::needs::Reminders`]).
+    pub fn reminders<R>(&self, f: impl FnOnce(&mut super::needs::Reminders) -> R) -> R {
+        f(&mut self.reminders.lock().unwrap_or_else(|p| p.into_inner()))
     }
 
     /// Change a role's runtime state.

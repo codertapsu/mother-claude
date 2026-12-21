@@ -864,6 +864,30 @@ pub fn on_budget_alert(state: &AppState, key: &str, short: &str, detail: &str) {
 /// with details on. One notification per team per window; it opens the
 /// Teams page.
 pub fn on_team_event(state: &AppState, team_id: &str, kind: PushKind, role: &str, detail: &str) {
+    team_event(state, team_id, kind, role, detail, false);
+}
+
+/// [`on_team_event`] for a need of the team that still waits: told again,
+/// once, to the setting its first push went to
+/// (`orchestration::needs::Reminders`).
+pub fn on_team_reminder(
+    state: &AppState,
+    team_id: &str,
+    kind: PushKind,
+    label: &str,
+    detail: &str,
+) {
+    team_event(state, team_id, kind, label, detail, true);
+}
+
+fn team_event(
+    state: &AppState,
+    team_id: &str,
+    kind: PushKind,
+    role: &str,
+    detail: &str,
+    reminder: bool,
+) {
     if !state.push.has_subscriptions() || !kind.is_team() {
         return;
     }
@@ -872,6 +896,7 @@ pub fn on_team_event(state: &AppState, team_id: &str, kind: PushKind, role: &str
     e.label = Some(role.to_string()).filter(|r| !r.trim().is_empty());
     e.detail = Some(detail.to_string()).filter(|d| !d.trim().is_empty());
     e.team_id = Some(team_id.to_string());
+    e.reminder = reminder;
     state.push.enqueue(Msg::Event(e));
 }
 

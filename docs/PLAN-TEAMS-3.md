@@ -629,7 +629,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 4. `feat(teams): acceptance results in task_done`
 - [x] 5. `feat(teams): what a task changed, read by Mother Claude`
 - [x] 6. `feat(teams): a verdict names the commit it read, an approval the plan it saw`
-- [ ] 7. `feat(teams): remind once about what still needs you`
+- [x] 7. `feat(teams): remind once about what still needs you`
 - [ ] 8. `feat(ui): acceptance, real changes, stalled, "this changed while you were looking"`
 - [ ] 9. `docs(teams): results, stalls and named verdicts`
 - [ ] End to end; released
@@ -691,3 +691,5 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-21 | A goal's plan revision (`planRev`) is a field of the goal the routes and the board's frames give, computed at each read while the goal plans (`Board::shown_goal`), where M1 puts it on `GoalRow`. | `GoalRow` is what the team tools give a session; the screens read goals whole. Nothing keeps it, so nothing can go stale. |
 | 2026-12-21 | `head` is named in `task_review`'s description and the review playbook, never in a review packet. A verdict that names no commit, or one whose work has no recorded head, is taken as before; seven characters or more of the head match by their start. The lead's own `team_goal` names no plan revision. | A reviewer on a computer that has not updated reads its own playbook and schema, which know no `head`; a packet from a newer lead would tell it of an argument its tool refuses. The lead writes the plan it approves. |
 | 2026-12-21 | A verdict on work that moved on is refused before its findings are checked, in words for the user ("look at it again") or for a session (the `task_diff` call to make). The review playbook also asks the reviewer why files outside a task's packet changed. | Reading again comes first: what else was wrong with the verdict may not matter for the work as it is now. |
+| 2026-12-21 | A reminder is the need's own push again, worded "Still waiting · …" (`PushEvent.reminder`), so it follows the setting its first push follows. A spent budget, which has alerts of its own, and a need whose start is not known (a role that could not start, a gate command not confirmed) get none. The time is at most a day (1,440 minutes). | One switch per kind of news, as before; a reminder needs a start to count from. |
+| 2026-12-21 | A need is reminded of once by what it is about (its kind, goal, task, role, request), kept while Mother Claude runs, not on the board. One that had waited that long before the loop's first look with reminders on gets none, so a restart (or turning reminders on) sends no burst; one that ends and comes back is news again; a paused team's needs wait until it goes on. | A role on another computer moves its start a little at each look; a reminder is a nudge, not a state of the work. |
