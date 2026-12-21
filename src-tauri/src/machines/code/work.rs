@@ -107,6 +107,32 @@ pub fn reset_work_tree(
     })
 }
 
+/// The work folder `folder` gone: unregistered from the repository at
+/// `repo` when it is one of its worktrees (`git worktree remove`, whatever
+/// it holds: it is ours), then deleted. A repository that is gone leaves
+/// only the folder to delete; the repository's other worktrees are never
+/// touched (no prune).
+pub fn remove_work_tree(git: &GitRunner, repo: &Path, folder: &Path) -> Result<(), CodeError> {
+    let op = git.begin()?;
+    let info = match repo_info(&op, repo) {
+        Ok(i) => Some(i),
+        Err(CodeError::NotARepository(_)) => None,
+        Err(e) => return Err(e),
+    };
+    if let Some(info) = &info {
+        if folder.exists() && is_worktree_of(&op, info, folder)? {
+            op.cmd(&info.top)
+                .args(["worktree", "remove", "--force", "--force"])
+                .arg(folder)
+                .raw()?;
+        }
+    }
+    if folder.exists() {
+        std::fs::remove_dir_all(folder).map_err(io_err(format!("remove {}", folder.display())))?;
+    }
+    Ok(())
+}
+
 /// Whether `folder` is a worktree of `info`'s repository (its own `.git`
 /// file, naming that repository's common folder).
 pub(super) fn is_worktree_of(

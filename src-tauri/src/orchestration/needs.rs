@@ -266,10 +266,9 @@ pub fn of(
             n.goal = Some(g.id);
             out.push(n);
         }
-        let review = g
-            .review
-            .as_ref()
-            .filter(|r| r.state == FinalState::Open && r.at.reviewer == Reviewer::User);
+        let review = g.review.as_ref().filter(|r| {
+            r.state == FinalState::Open && r.at.reviewer == Reviewer::User && !r.checks_pending()
+        });
         if let Some(r) = review {
             let mut n = Need::new(
                 NeedKind::FinalReview,

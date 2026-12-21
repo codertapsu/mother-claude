@@ -384,6 +384,13 @@ pub struct Check {
     /// `gateMinutes`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minutes: Option<u32>,
+    /// It runs on a goal's whole change instead of on each task: once the
+    /// goal's work has ended, before its final review, on the team's
+    /// branch in a work folder of Mother Claude's own (docs/TEAMS.md
+    /// "Checks"). In the home folder only; its `classes` do not apply
+    /// there, and its `paths` match what the whole goal changed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -408,9 +415,16 @@ impl Check {
         }
     }
 
-    /// Whether it checks a task of class `class` done in folder `slot`.
+    /// Whether it checks a task of class `class` done in folder `slot`
+    /// (one on the whole change checks no task).
     pub fn covers(&self, slot: Option<&str>, class: Option<&str>) -> bool {
-        self.covers_folder(slot) && covers_class(&self.classes, class)
+        !self.whole && self.covers_folder(slot) && covers_class(&self.classes, class)
+    }
+
+    /// Whether it runs on a goal's whole change: marked so, and for the
+    /// home folder (or every folder).
+    pub fn on_whole(&self) -> bool {
+        self.whole && self.covers_folder(None)
     }
 }
 
@@ -676,6 +690,13 @@ impl Template {
     /// (`approvals.finish`).
     pub fn finish_by_user(&self) -> bool {
         self.approvals.finish == Approver::User
+    }
+
+    /// A goal of this template gets a final review once its work has
+    /// ended: it has review stages, the lead's review, or the user's last
+    /// verdict (`ReviewRule::final_stages`).
+    pub fn final_review(&self) -> bool {
+        !self.stages().is_empty() || self.reviews() || self.finish_by_user()
     }
 
     /// The user grants a role the lead asks for (`approvals.roles`); else
@@ -1326,6 +1347,73 @@ mod tests {
         let errors: Vec<&str> = r.errors.iter().map(|i| i.path.as_str()).collect();
         assert!(!errors.contains(&"review.stages[0].by"), "{errors:?}");
         assert!(errors.contains(&"review.stages[1].by"), "{errors:?}");
+    }
+
+    #[test]
+    fn a_check_on_the_whole_change_is_for_the_home_folder_and_a_final_review() {
+        let mut t = builtins().remove(0);
+        assert!(t.final_review(), "the first built-in has a final review");
+        t.integration.gate_runner = Some(GateRunner::Auto);
+        let whole = |folder: Option<&str>| Check {
+            id: "e2e".into(),
+            cmd: "npm run e2e".into(),
+            folder: folder.map(str::to_string),
+            whole: true,
+            ..Default::default()
+        };
+        t.integration.checks = vec![whole(None)];
+        let report = validate(&t);
+        assert!(report.ok(), "{:?}", report.errors);
+        assert!(
+            !report
+                .warnings
+                .iter()
+                .any(|w| w.path.starts_with("integration.checks")),
+            "{:?}",
+            report.warnings
+        );
+        // A check on the whole change never runs on a task.
+        let c = &t.checks().into_iter().find(|c| c.id == "e2e").unwrap();
+        assert!(c.on_whole() && !c.covers(None, Some("implement")));
+        t.integration.checks = vec![whole(Some("home"))];
+        assert!(validate(&t).ok());
+        // Another folder's is refused; classes are ignored.
+        t.folders = vec![FolderSlot {
+            id: "api".into(),
+            title: "The API".into(),
+            ..Default::default()
+        }];
+        t.integration.checks = vec![whole(Some("api"))];
+        let report = validate(&t);
+        assert_eq!(report.errors[0].path, "integration.checks[0].folder");
+        t.integration.checks = vec![Check {
+            classes: vec!["implement".into()],
+            ..whole(None)
+        }];
+        let report = validate(&t);
+        assert!(report.ok());
+        assert_eq!(report.warnings[0].path, "integration.checks[0].classes");
+        // Without Mother Claude running checks, or without a final review,
+        // it never runs: said.
+        t.integration.checks = vec![whole(None)];
+        t.integration.gate_runner = Some(GateRunner::Lead);
+        assert!(validate(&t)
+            .warnings
+            .iter()
+            .any(|w| w.path == "integration.checks[0].whole" && w.message.contains("gateRunner")));
+        t.integration.gate_runner = Some(GateRunner::Auto);
+        t.review = None;
+        t.integration.review = Some(false);
+        t.approvals.finish = Approver::Lead;
+        assert!(!t.final_review());
+        assert!(validate(&t).warnings.iter().any(|w| {
+            w.path == "integration.checks[0].whole" && w.message.contains("never runs")
+        }));
+        // It round-trips, and a check that is not one is written as before.
+        let json = serde_json::to_value(whole(None)).unwrap();
+        assert_eq!(json["whole"], true);
+        let json = serde_json::to_value(Check::default()).unwrap();
+        assert!(json.get("whole").is_none(), "{json}");
     }
 
     #[test]

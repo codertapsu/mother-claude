@@ -304,7 +304,7 @@ fn a_board_without_goals_is_written_as_before_and_goals_stay_bounded() {
 
 /// A board with goal 1 ("Login", active from `base0`) and its tasks 1
 /// and 2, P2 and P3, claimed by impl-a and impl-b.
-fn goal_board() -> Board {
+pub(super) fn goal_board() -> Board {
     let mut b = Board::new("/p");
     let active = GoalDraft {
         brief: "Sign in and out.".into(),
@@ -330,7 +330,7 @@ fn goal_board() -> Board {
 }
 
 /// The worker of `role` finishes task `id` as done at `at`.
-fn done_by(b: &mut Board, id: u64, role: &str, at: i64) {
+pub(super) fn done_by(b: &mut Board, id: u64, role: &str, at: i64) {
     let w = worker(&format!("s-{role}"), role);
     b.finish_with(id, report(&[]), Outcome::Done, &unstaged(false), &w, at)
         .unwrap();
@@ -358,7 +358,7 @@ fn close(report: &str) -> GoalPatch {
     }
 }
 
-fn goal_logged(g: &Goal, action: &str, detail: &str) -> bool {
+pub(super) fn goal_logged(g: &Goal, action: &str, detail: &str) -> bool {
     g.history
         .iter()
         .any(|h| h.action == action && h.detail.as_deref() == Some(detail))

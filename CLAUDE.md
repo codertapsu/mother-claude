@@ -318,7 +318,15 @@ worker's own worktree on this computer (else the lead runs them), one run
 at a time, between its `task_done` and the review, and stops at the first
 that does not pass (`Board::gate_ended`: a pass
 is the only verified evidence; a failure sends the task back with the
-output, a round of its review). **Who approves
+output, a round of its review). A check marked `whole` runs on a goal's
+whole change instead, in the same lane, once its work has ended and
+before its final review's task opens (`GoalReview.gate`,
+`Board::whole_ended`): in `<app data>/gates/<team>/whole`, a detached
+worktree of the home repository at the team's branch
+(`code::reset_work_tree`: the user's checkout never touched, the files
+git ignores kept, unregistered when the team goes); a pass opens the
+review, a failure asks the lead for fix tasks (never its to overrule), a
+cancel lets the review go on without it. **Who approves
 a goal's plan** (`Template.approvals`: the lead, or the user) is the
 team's own setting and a state on the board (`Goal.asked_at`), never an
 approval card — and so are **the lead's questions on a goal**

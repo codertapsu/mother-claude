@@ -58,6 +58,7 @@ mod store;
 mod task;
 mod text;
 mod wait;
+mod whole;
 
 pub use change::*;
 pub use decision::*;
@@ -71,6 +72,7 @@ pub use store::*;
 pub use task::*;
 pub use text::*;
 pub use wait::*;
+use whole::*;
 
 /// Tasks kept per board; the oldest ended ones go first beyond it.
 pub const MAX_TASKS: usize = 2000;

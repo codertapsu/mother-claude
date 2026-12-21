@@ -14,6 +14,7 @@ mod store;
 mod task;
 mod text;
 mod wait;
+mod whole;
 
 fn roles() -> Vec<RoleRef> {
     ["lead", "frontend", "backend"]

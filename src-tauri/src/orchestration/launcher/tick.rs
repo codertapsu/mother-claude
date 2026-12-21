@@ -259,8 +259,27 @@ pub(super) async fn tick_team(
         for g in goals {
             // The change it reads ends where the team's branch is now.
             let head = super::super::delegation::branch_tip(state, team).await;
+            // What it touched, for the checks on the whole change that name
+            // files.
+            let changed = match rule.gate.as_ref().is_some_and(|x| x.whole_reads_changes()) {
+                true => {
+                    let base = state
+                        .teams
+                        .boards
+                        .read(&team.project, |b| b.goal(g).and_then(|x| x.base.clone()));
+                    super::super::work::goal_changed(state, team, base.as_deref(), head.as_deref())
+                        .await
+                }
+                false => None,
+            };
             let opened = state.teams.boards.mutate(&team.project, |b| {
-                Ok::<_, board::BoardError>(b.open_final_review(g, &rule, head, now_ms()))
+                Ok::<_, board::BoardError>(b.open_final_review_with(
+                    g,
+                    &rule,
+                    head,
+                    changed.as_ref(),
+                    now_ms(),
+                ))
             });
             if let Ok(Some(change)) = opened {
                 super::super::delegation::on_goal_change(state, &team.id, change).await;

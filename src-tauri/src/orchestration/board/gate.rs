@@ -238,6 +238,39 @@ impl GateRun {
         }
     }
 
+    /// Its end, as its job saw it ([`GateEnd`]): its state, exit and
+    /// output, and each step's — a step the run never came to is "not
+    /// run".
+    pub(super) fn record(&mut self, end: GateEnd, now: i64) {
+        self.state = match end.state {
+            GateState::Queued | GateState::Running => GateState::Error,
+            s => s,
+        };
+        self.ended_at = Some(now);
+        self.exit = end.exit;
+        self.tail = tail_of(&end.tail, EVIDENCE_TAIL_MAX);
+        self.note = end
+            .note
+            .map(|n| clean(&n, NOTE_MAX))
+            .filter(|n| !n.is_empty());
+        for step in &mut self.steps {
+            if let Some(s) = end.steps.iter().find(|s| s.check == step.check) {
+                step.state = s.state;
+                step.exit = s.exit;
+                step.tail = tail_of(&s.tail, EVIDENCE_TAIL_MAX);
+                step.note = s
+                    .note
+                    .as_deref()
+                    .map(|n| clean(n, NOTE_MAX))
+                    .filter(|n| !n.is_empty());
+            }
+            if step.state.pending() {
+                step.state = GateState::Cancelled;
+                step.note = Some("not run".into());
+            }
+        }
+    }
+
     /// How it ended, as a notice and a packet say it ("passed", "failed
     /// with exit code 1", "ran past its 30 minutes").
     pub fn line(&self) -> String {
@@ -335,16 +368,40 @@ impl GateRule {
             .as_deref()
             .and_then(|r| self.folders.get(r))
             .map(String::as_str);
-        let touched = |paths: &[String]| {
-            paths.is_empty()
-                || changed.is_none_or(|ch| ch.touches(paths, cfg!(windows)) != Some(false))
-        };
         self.checks
             .iter()
-            .filter(|c| c.covers(slot, task.class.as_deref()) && touched(&c.paths))
+            .filter(|c| c.covers(slot, task.class.as_deref()) && touched(&c.paths, changed))
             .map(|c| GateStep::new(&c.id, &c.cmd))
             .collect()
     }
+
+    /// What a run on a goal's whole change runs, in order: the checks
+    /// marked `whole` — one that names `paths` only when `changed` (Mother
+    /// Claude's read of the goal's change) touches one of them or cannot
+    /// tell, or there is no read. None: no run, and the final review opens
+    /// as it always did.
+    pub fn whole_steps(&self, changed: Option<&Changed>) -> Vec<GateStep> {
+        self.checks
+            .iter()
+            .filter(|c| c.on_whole() && touched(&c.paths, changed))
+            .map(|c| GateStep::new(&c.id, &c.cmd))
+            .collect()
+    }
+
+    /// Whether a check on the whole change names files: the goal's change
+    /// is read before its final review opens.
+    pub fn whole_reads_changes(&self) -> bool {
+        self.checks
+            .iter()
+            .any(|c| c.on_whole() && !c.paths.is_empty())
+    }
+}
+
+/// Whether a check that names `paths` runs on a change Mother Claude read
+/// as `changed`: one that names none always does, and so does one whose
+/// files Mother Claude cannot tell apart (or did not read).
+fn touched(paths: &[String], changed: Option<&Changed>) -> bool {
+    paths.is_empty() || changed.is_none_or(|ch| ch.touches(paths, cfg!(windows)) != Some(false))
 }
 
 impl Board {
@@ -456,34 +513,7 @@ impl Board {
             .gate
             .as_mut()
             .filter(|g| g.run == run && g.state.pending())?;
-        g.state = match end.state {
-            GateState::Queued | GateState::Running => GateState::Error,
-            s => s,
-        };
-        g.ended_at = Some(now);
-        g.exit = end.exit;
-        g.tail = tail_of(&end.tail, EVIDENCE_TAIL_MAX);
-        g.note = end
-            .note
-            .map(|n| clean(&n, NOTE_MAX))
-            .filter(|n| !n.is_empty());
-        for step in &mut g.steps {
-            if let Some(s) = end.steps.iter().find(|s| s.check == step.check) {
-                step.state = s.state;
-                step.exit = s.exit;
-                step.tail = tail_of(&s.tail, EVIDENCE_TAIL_MAX);
-                step.note = s
-                    .note
-                    .as_deref()
-                    .map(|n| clean(n, NOTE_MAX))
-                    .filter(|n| !n.is_empty());
-            }
-            // A step the run never came to.
-            if step.state.pending() {
-                step.state = GateState::Cancelled;
-                step.note = Some("not run".into());
-            }
-        }
+        g.record(end, now);
         let g = g.clone();
         let before = task.status;
         let held_by = task.claimed_by.clone();

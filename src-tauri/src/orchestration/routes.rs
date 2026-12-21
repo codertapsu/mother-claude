@@ -149,6 +149,10 @@ pub fn router() -> axum::Router<AppState> {
             post(answer_question),
         )
         .route("/teams/{id}/goals/{goal}/review", post(review_goal))
+        .route(
+            "/teams/{id}/goals/{goal}/gate",
+            get(get_goal_gate).delete(cancel_goal_gate),
+        )
         .route("/teams/{id}/goals/{goal}/diff", get(goal_diff))
         .route("/teams/{id}/decisions", get(list_decisions))
         .route(
@@ -1319,7 +1323,7 @@ pub async fn delete_team(
     // Its thread and its gate's logs go with it (the board stays with the
     // project).
     state.teams.threads.remove(&id);
-    super::gate::forget_team(&state, &id);
+    super::gate::forget_team(&state, &team).await;
     audit(&state, &ctx, "team.remove", json!({ "team": id }));
     note_device_action(&state, &ctx, &format!("removed the team on {}", team.label));
     super::delegation::publish_removed(&state, &id);
@@ -2089,6 +2093,78 @@ pub async fn get_goal(
     Path((id, goal)): Path<(String, u64)>,
 ) -> ApiResult<Json<Goal>> {
     let team = team_of(&state, &id)?;
+    state
+        .teams
+        .boards
+        .read(&team.project, |b| b.goal(goal).map(|g| b.shown_goal(g)))
+        .map(Json)
+        .ok_or_else(|| board_error(BoardError::NoGoal(goal)))
+}
+
+/// `GET /api/teams/{id}/goals/{goal}/gate?from=&max=` → the last run of
+/// the checks on the goal's whole change and a page of its log (`from`: a
+/// byte, from the end when negative; the last 64 KiB by default).
+pub async fn get_goal_gate(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, goal)): Path<(String, u64)>,
+    Query(q): Query<GateQuery>,
+) -> ApiResult<Json<Value>> {
+    let team = team_of(&state, &id)?;
+    let gate = state
+        .teams
+        .boards
+        .read(&team.project, |b| {
+            b.goal(goal)
+                .map(|g| g.review.as_ref().and_then(|r| r.gate.clone()))
+        })
+        .ok_or_else(|| board_error(BoardError::NoGoal(goal)))?
+        .ok_or_else(|| {
+            ApiError::not_found(
+                "gate_not_run",
+                format!("No checks ran on goal {goal}'s whole change."),
+            )
+        })?;
+    let page = super::gate::whole_log_path(&state, &team.id, goal, gate.run).and_then(|p| {
+        crate::machines::work::output::read_page(
+            &p,
+            q.from.unwrap_or(-(GATE_PAGE as i64)),
+            q.max.unwrap_or(GATE_PAGE),
+        )
+        .ok()
+    });
+    Ok(Json(json!({ "gate": gate, "log": page })))
+}
+
+/// `DELETE /api/teams/{id}/goals/{goal}/gate` → the goal: the run of the
+/// checks on its whole change stops (one that waits ends at once, one that
+/// runs has its processes ended), and its final review goes on without it.
+pub async fn cancel_goal_gate(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, goal)): Path<(String, u64)>,
+) -> ApiResult<Json<Goal>> {
+    let team = team_of(&state, &id)?;
+    if !state
+        .teams
+        .boards
+        .read(&team.project, |b| b.goal(goal).is_some())
+    {
+        return Err(board_error(BoardError::NoGoal(goal)));
+    }
+    let by = who(&state, &ctx);
+    if !super::gate::cancel_whole(&state, &team, goal, &by).await {
+        return Err(ApiError::conflict(
+            "gate_not_running",
+            format!("No checks run on goal {goal}'s whole change, nor wait to."),
+        ));
+    }
+    audit(
+        &state,
+        &ctx,
+        "team.gate.cancel",
+        json!({ "team": id, "goal": goal }),
+    );
     state
         .teams
         .boards

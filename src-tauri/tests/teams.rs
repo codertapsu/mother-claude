@@ -11793,3 +11793,325 @@ async fn a_delivered_file_is_read_from_its_task() {
         (StatusCode::NOT_FOUND, Some("task_not_found"))
     );
 }
+
+/// The developer's work on goal 1 (docs/TEAMS.md "Checks"): a task of the
+/// lead's for it, `check.sh` committed as `script` on the team's branch in
+/// the home folder, and done. Its id.
+async fn checked_work(f: &Fixture, team: &str, lead: &str, title: &str, script: &str) -> u64 {
+    let out = json_of(
+        &f.tool(
+            Some(lead),
+            "task_create",
+            json!({ "title": title, "goal": format!("{title}, done."), "role": "dev",
+                    "goalId": 1, "class": "fix" }),
+        )
+        .await,
+    );
+    let id = out["task"]["id"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{out}"));
+    tick_until(&f.st, "the developer's packet", || {
+        f.role_session(team, "dev")
+            .is_some_and(|dev| f.messages(&dev).iter().any(|m| m.contains(title)))
+    })
+    .await;
+    let dev = f.role_session(team, "dev").unwrap();
+    commit_in(&f.project, &[("check.sh", script)], title);
+    let done = json_of(
+        &f.tool(
+            Some(&dev),
+            "task_done",
+            json!({ "id": id, "summary": format!("{title}: in.") }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["status"], "done", "{done}");
+    id
+}
+
+/// The checks on a goal's whole change (docs/TEAMS.md "Checks"), with real
+/// git and real commands: once the goal's work has ended they run on the
+/// team's branch in a work folder of Mother Claude's own — the user's
+/// checkout untouched, the files git ignores kept from one run to the
+/// next — before its final review: a restart cuts a run, which runs again;
+/// a failure and a run out of time ask the lead for fixes; a cancel lets
+/// the review go on without them; a pass opens it, and says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_checks_run_on_a_goals_whole_change_in_a_folder_of_mother_claudes_own() {
+    use mother_claude_lib::orchestration::board::BoardError;
+    use mother_claude_lib::orchestration::gate;
+    const WHOLE: &str = "sh ./check.sh";
+    let f = boot().await;
+    repository(&f.project);
+    git(&f.project, &["checkout", "-q", "-b", "team/login"]);
+    std::fs::write(
+        f.project.join(".gitignore"),
+        "fake-claude.log\n.claude/\ndeps/\n",
+    )
+    .unwrap();
+    git(&f.project, &["add", "-A"]);
+    git(&f.project, &["commit", "-q", "-m", "ignore deps"]);
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "whole",
+                "name": "Whole",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "dev", "title": "Developer", "model": "sonnet"},
+                    {"id": "checker", "title": "Checker", "model": "opus"}
+                ],
+                "review": { "stages": [
+                    {"id": "check", "by": "checker", "classes": ["audit"]}
+                ]},
+                "integration": {
+                    "review": false, "branch": "team/login", "gateRunner": "auto",
+                    "checks": [{"id": "whole", "title": "The whole app", "cmd": WHOLE,
+                                "whole": true}]
+                }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    let sha = mother_claude_lib::claude::secrets::sha256_hex(WHOLE.as_bytes());
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({
+                "project": f.project(),
+                "template": "whole",
+                "brief": "Build the login page.",
+                "acceptCommand": sha
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let goal = || {
+        f.st.teams
+            .boards
+            .read(&project, |b| b.goal(1).cloned())
+            .unwrap()
+    };
+    let run_of = || goal().review.and_then(|r| r.gate);
+    let logged = |detail: &str| {
+        goal()
+            .history
+            .iter()
+            .any(|h| h.action == "checks" && h.detail.as_deref() == Some(detail))
+    };
+    let tip = || git(&f.project, &["rev-parse", "team/login"]);
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's brief", || {
+        f.messages(&lead)
+            .iter()
+            .any(|m| m.contains("Build the login page."))
+    })
+    .await;
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+
+    // ── a run a restart left marked as running is cut, runs again, and fails ──
+    const FAILS: &str = "mkdir -p deps\nif [ -f deps/installed ]; then echo deps kept; fi\n\
+                         touch deps/installed\npwd\necho broken >&2\nexit 1\n";
+    checked_work(&f, &team_id, &lead, "Status page", FAILS).await;
+    let rule = f.st.teams.get(&team_id).unwrap().review_rule();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let head = tip();
+    f.st.teams
+        .boards
+        .mutate(&project, |b| {
+            let opened = b.open_final_review_with(1, &rule, Some(head.clone()), None, now);
+            Ok::<_, BoardError>((opened, b.whole_started(1, 1, None, now)))
+        })
+        .map(|(o, s)| assert!(o.is_some() && s.is_some(), "round 1 opened and running"))
+        .unwrap();
+    tick_until(&f.st, "run 1 ended", || {
+        run_of().is_some_and(|r| !r.state.pending())
+    })
+    .await;
+    assert!(logged(
+        "run 1 was cut (Mother Claude stopped): it runs again"
+    ));
+    let run = run_of().unwrap();
+    assert_eq!(
+        (run.state.as_str(), run.exit, run.commit.as_deref()),
+        ("failed", Some(1), Some(head.as_str()))
+    );
+    assert_eq!(run.steps.len(), 1, "{run:?}");
+    assert_eq!(run.steps[0].check, "whole");
+    let r = goal().review.unwrap();
+    assert_eq!(
+        r.state,
+        mother_claude_lib::orchestration::board::FinalState::Changes
+    );
+    assert!(r.checks_failed());
+    // Its log, and the folder it ran in: ours, at the team's branch.
+    let log = gate::whole_log_path(&f.st, &team_id, 1, 1).unwrap();
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(text.starts_with("── whole: sh ./check.sh ──\n"), "{text}");
+    assert!(text.contains("broken"), "{text}");
+    let whole = log.parent().unwrap().join("whole");
+    assert!(text.contains("/whole\n"), "{text}");
+    assert!(whole.join("deps/installed").is_file());
+    assert_eq!(git(&whole, &["rev-parse", "HEAD"]), head);
+    // The user's checkout is as it was.
+    assert_eq!(git(&f.project, &["status", "--porcelain"]), "");
+    assert_eq!(
+        git(&f.project, &["rev-parse", "--abbrev-ref", "HEAD"]),
+        "team/login"
+    );
+    assert!(!f.project.join("deps").exists());
+    wait_for("the lead hears of the failure", || {
+        f.messages(&lead).iter().any(|m| {
+            m.contains(&format!(
+                "Mother Claude ran the check (`sh ./check.sh`) on its whole change at {}, and \
+                 `sh ./check.sh` failed with exit code 1. Its output ends:",
+                &head[..12]
+            )) && m.contains("broken")
+                && m.contains("Write the fix tasks it needs (task_create with goalId 1")
+        })
+    })
+    .await;
+    // Not the lead's to overrule.
+    let out = f
+        .tool(
+            Some(&lead),
+            "task_review",
+            json!({ "goal": 1, "verdict": "approve",
+                    "ruling": {"decided": "It is fine", "why": "Flaky", "costIfWrong": "Low"} }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains("Only your user can accept the change as it is"),
+        "{}",
+        error_of(&out)
+    );
+
+    // ── out of time: a failure too ──
+    f.st.teams.gates.set_timeout(Some(Duration::from_secs(2)));
+    checked_work(&f, &team_id, &lead, "Faster status", "sleep 5\n").await;
+    tick_until(&f.st, "run 2 out of time", || {
+        run_of().is_some_and(|r| r.run == 2 && !r.state.pending())
+    })
+    .await;
+    let run = run_of().unwrap();
+    assert_eq!(
+        (run.state.as_str(), run.note.as_deref()),
+        ("timedOut", Some("within 2 s"))
+    );
+    assert_eq!(goal().review.unwrap().at.round, 2);
+
+    // ── cancelled while it runs: the review goes on without it ──
+    f.st.teams.gates.set_timeout(Some(Duration::from_secs(30)));
+    checked_work(&f, &team_id, &lead, "Status again", "sleep 6\n").await;
+    tick_until(&f.st, "run 3 running", || {
+        run_of().is_some_and(|r| r.run == 3 && r.state.as_str() == "running")
+    })
+    .await;
+    let path = format!("/teams/{team_id}/goals/1/gate");
+    let (status, body) = f.call("DELETE", &path, &f.desktop(), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (
+            body["review"]["gate"]["state"].clone(),
+            body["review"]["gate"]["note"].clone()
+        ),
+        (json!("cancelled"), json!("by desktop"))
+    );
+    assert!(f.st.teams.gates.current().is_none(), "its process is gone");
+    let (status, e) = f.call("DELETE", &path, &f.desktop(), None).await;
+    assert_eq!(
+        (status, e["error"]["code"].clone()),
+        (StatusCode::CONFLICT, json!("gate_not_running"))
+    );
+    let child = goal().review.unwrap().at.child.expect("its review task");
+    let review =
+        f.st.teams
+            .boards
+            .read(&project, |b| b.get(child).cloned())
+            .unwrap();
+    assert!(
+        review
+            .goal
+            .contains("on it was cancelled by desktop: it goes on without them."),
+        "{}",
+        review.goal
+    );
+
+    // ── more work: the open review goes, and a pass opens it again ──
+    const PASSES: &str = "if [ -f deps/installed ]; then echo deps kept; fi\nexit 0\n";
+    checked_work(&f, &team_id, &lead, "Last fix", PASSES).await;
+    tick_until(&f.st, "run 4 passed", || {
+        run_of().is_some_and(|r| r.run == 4 && r.state.as_str() == "passed")
+    })
+    .await;
+    let head = tip();
+    let r = goal().review.unwrap();
+    let run = r.gate.as_ref().unwrap();
+    assert_eq!(run.commit.as_deref(), Some(head.as_str()));
+    let text =
+        std::fs::read_to_string(gate::whole_log_path(&f.st, &team_id, 1, 4).unwrap()).unwrap();
+    assert!(text.contains("deps kept"), "the ignored files stay: {text}");
+    let child = r.at.child.expect("a new review task");
+    let review =
+        f.st.teams
+            .boards
+            .read(&project, |b| b.get(child).cloned())
+            .unwrap();
+    assert!(
+        review.goal.contains(&format!(
+            "Mother Claude ran the check (`sh ./check.sh`) on it at {}: they passed.",
+            &head[..12]
+        )),
+        "{}",
+        review.goal
+    );
+    let (status, body) = f.call("GET", &path, &f.desktop(), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["gate"]["run"], 4, "{body}");
+    assert!(
+        body["log"]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("deps kept")),
+        "{body}"
+    );
+    assert!(logged("run 4 on the whole change passed"));
+    // Removing the team takes its work folder out of the repository.
+    let (status, body) = f
+        .call(
+            "POST",
+            &format!("/teams/{team_id}/stop"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert!(status.is_success(), "{status} {body}");
+    let (status, body) = f
+        .call("DELETE", &format!("/teams/{team_id}"), &f.desktop(), None)
+        .await;
+    assert!(status.is_success(), "{status} {body}");
+    assert!(!whole.exists());
+    assert!(
+        !git(&f.project, &["worktree", "list"]).contains("/whole"),
+        "{}",
+        git(&f.project, &["worktree", "list"])
+    );
+}

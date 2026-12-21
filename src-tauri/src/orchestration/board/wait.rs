@@ -396,6 +396,7 @@ impl Board {
         let mut out = self.settle_gates(now);
         out.extend(self.settle_reviews(now));
         out.extend(self.settle_final_reviews(now));
+        self.settle_whole(now);
         let facts = self.wait_facts();
         for task in &mut self.tasks {
             let had: Vec<u64> = task

@@ -1173,10 +1173,15 @@ impl Charter<'_> {
                 "it approves the goal",
             ),
         };
-        format!(
-            "Once its tasks have ended, Mother Claude opens its final review on the whole change, \
-             {whose}. Once {approved}, {close}"
-        )
+        let first = match whole_words(t).filter(|_| self.team.gate_rule().is_some()) {
+            Some(w) => format!(
+                "Mother Claude runs {w} on the whole change, then opens its final review on it \
+                 once they pass (a failure comes to you with the output: write the fix tasks it \
+                 needs),"
+            ),
+            None => "Mother Claude opens its final review on the whole change,".to_string(),
+        };
+        format!("Once its tasks have ended, {first} {whose}. Once {approved}, {close}")
     }
 
     /// Whether `stage` is the lead's: it names the lead, or nobody else.
@@ -1519,7 +1524,7 @@ const CHECK_WORDS_MAX: usize = 200;
 /// nothing.
 fn checks_words(t: &super::templates::Template) -> Option<String> {
     use super::templates::{GATE_CHECK, HOME_FOLDER};
-    let checks = t.checks();
+    let checks: Vec<_> = t.checks().into_iter().filter(|c| !c.whole).collect();
     if let [c] = checks.as_slice() {
         if c.id == GATE_CHECK {
             return Some(format!("the gate (`{}`)", c.cmd));
@@ -1558,6 +1563,28 @@ fn checks_words(t: &super::templates::Template) -> Option<String> {
             checks.iter().map(each).collect::<Vec<_>>().join("; ")
         )),
     }
+}
+
+/// The checks Mother Claude runs on a goal's whole change, as the lead's
+/// charter names them: "`npm run e2e`", "`a`, then `b` when src/**
+/// changes"; `None` for none.
+fn whole_words(t: &super::templates::Template) -> Option<String> {
+    let words: Vec<String> = t
+        .checks()
+        .iter()
+        .filter(|c| c.on_whole())
+        .map(|c| {
+            let cmd: String = match c.cmd.chars().count() > CHECK_WORDS_MAX {
+                true => c.cmd.chars().take(CHECK_WORDS_MAX).collect::<String>() + "…",
+                false => c.cmd.clone(),
+            };
+            match when_changed(&c.paths) {
+                w if w.is_empty() => format!("`{cmd}`"),
+                w => format!("`{cmd}` ({})", w.trim()),
+            }
+        })
+        .collect();
+    (!words.is_empty()).then(|| words.join(", then "))
 }
 
 /// When a check runs or a stage takes a task by the files it changed
@@ -2419,6 +2446,41 @@ mod tests {
             assert!(text.contains(&format!("\"{id}\" by ")), "{text}");
             assert!(text.contains(" when server/auth/** changes"), "{text}");
         }
+        // A check on the whole change runs before a goal's final review,
+        // never on a task.
+        let mut whole = several_folders();
+        assert!(whole.template.final_review());
+        let i = &mut whole.template.integration;
+        i.gate = None;
+        i.gate_runner = Some(GateRunner::Auto);
+        i.checks = vec![
+            Check {
+                id: "lint".into(),
+                cmd: "npm run lint".into(),
+                ..Default::default()
+            },
+            Check {
+                id: "e2e".into(),
+                cmd: "npm run e2e".into(),
+                whole: true,
+                paths: vec!["web/**".into()],
+                ..Default::default()
+            },
+        ];
+        let text = charter(&whole, &lead);
+        assert!(
+            text.contains(
+                "Once its tasks have ended, Mother Claude runs `npm run e2e` (when web/** \
+                 changes) on the whole change, then opens its final review on it once they pass \
+                 (a failure comes to you with the output: write the fix tasks it needs),"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("the checks (`npm run lint`)"), "{text}");
+        assert!(
+            !text.contains("the checks (`npm run lint`; `npm run e2e`"),
+            "{text}"
+        );
         // The gate alone reads as it always did.
         assert_eq!(
             checks_words(&templates::builtins()[0]).as_deref(),

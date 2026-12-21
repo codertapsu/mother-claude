@@ -130,10 +130,23 @@ pub fn final_line(team: &Team, g: &Goal) -> Option<String> {
     let st = &r.at;
     Some(match r.state {
         FinalState::Approved => format!("Its final review approved it. {}", finish_words(team, g)),
+        FinalState::Changes if r.checks_failed() => format!(
+            "The checks on its whole change failed ({}): the fix tasks are yours to write \
+             (team_goal {{\"id\": {id}}} has the output); then the checks run again, and its \
+             final review at stage {}.",
+            r.gate.as_ref().map(|x| x.line()).unwrap_or_default(),
+            st.stage
+        ),
         FinalState::Changes => format!(
             "Its final review asked for changes at stage {}: the fix tasks are yours to write \
              (team_goal {{\"id\": {id}}} has its findings).",
             st.stage
+        ),
+        FinalState::Open if r.checks_pending() => format!(
+            "Mother Claude runs {} on its whole change: its final review opens at stage {} once \
+             they pass.",
+            r.gate.as_ref().map(|x| x.named()).unwrap_or_default(),
+            stage_line(st)
         ),
         FinalState::Open if st.needs_ruling => format!(
             "Its final review asked for changes again and waits for your ruling: task_review \
@@ -176,7 +189,9 @@ pub fn final_notice(team: &Team, change: &GoalChange) -> Option<(String, bool)> 
         .verdicts
         .last()
         .filter(|_| change.is(GoalChangeKind::Verdict));
-    let (text, wakes) = if let Some(v) = verdict {
+    let (text, wakes) = if change.is(GoalChangeKind::ChecksFailed) {
+        (checks_failed(&head, id, r)?, true)
+    } else if let Some(v) = verdict {
         let said = match v.summary.as_str() {
             "" => String::new(),
             s => format!(": «{}»", quote(s)),
@@ -236,10 +251,40 @@ pub fn final_notice(team: &Team, change: &GoalChange) -> Option<(String, bool)> 
                 ),
             }
         }
-    } else if change.is(GoalChangeKind::FinalReview) {
-        let opened = match r.verdicts.is_empty() {
-            true => "its tasks have ended: its final review opened",
-            false => "its work has ended again: its final review reads the change once more",
+    } else if change.is(GoalChangeKind::FinalReview) && r.checks_pending() {
+        let ended = match r.verdicts.is_empty() && r.at.round <= 1 {
+            true => "its tasks have ended",
+            false => "its work has ended again",
+        };
+        (
+            format!(
+                "{head}: {ended}: Mother Claude runs {} on its whole change, and its final review \
+                 opens at stage {} once they pass; you hear when it needs you.",
+                r.gate.as_ref().map(|x| x.named()).unwrap_or_default(),
+                stage_line(st)
+            ),
+            false,
+        )
+    } else if change.is(GoalChangeKind::FinalReview)
+        || change.is(GoalChangeKind::ChecksPassed)
+        || change.is(GoalChangeKind::ChecksSkipped)
+    {
+        let opened = match r.gate.as_ref() {
+            Some(x) if change.is(GoalChangeKind::ChecksPassed) => format!(
+                "the checks passed on its whole change ({}): its final review opened",
+                x.commands_words()
+            ),
+            Some(x) if change.is(GoalChangeKind::ChecksSkipped) => format!(
+                "Mother Claude's run of {} on its whole change {}: its final review opened \
+                 without them",
+                x.named(),
+                x.line()
+            ),
+            _ => match r.verdicts.is_empty() {
+                true => "its tasks have ended: its final review opened".to_string(),
+                false => "its work has ended again: its final review reads the change once more"
+                    .to_string(),
+            },
         };
         match st.reviewer {
             Reviewer::Lead => (format!("{head}: {opened}. {yours}"), true),
@@ -267,6 +312,32 @@ pub fn final_notice(team: &Team, change: &GoalChange) -> Option<(String, bool)> 
         None => text,
     };
     Some((text, wakes))
+}
+
+/// What the lead hears when the checks on a goal's whole change failed
+/// (`r`: its review, that run ended): what ran where, how it ended, the end
+/// of its output, and what to do.
+fn checks_failed(head: &str, id: u64, r: &super::super::board::GoalReview) -> Option<String> {
+    let run = r.gate.as_ref()?;
+    let at = run
+        .commit
+        .as_deref()
+        .map(|c| format!(" at {}", short_commit(c)))
+        .unwrap_or_default();
+    let tail = match run.tail.trim() {
+        "" => "It printed nothing.".to_string(),
+        t => format!("Its output ends:\n```\n{t}\n```"),
+    };
+    Some(format!(
+        "{head}: Mother Claude ran {} on its whole change{at}, and `{}` {}. {tail}\nWrite the \
+         fix tasks it needs (task_create with goalId {}, each for the role that should do it); \
+         once they have ended, the checks run again, then its final review at stage {}.",
+        run.named(),
+        run.shown_cmd(),
+        run.line(),
+        id,
+        r.at.stage
+    ))
 }
 
 /// Whether the branch a goal's work is merged into (`integration.target`)
@@ -525,12 +596,12 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
         }
     }
     // Its final review waits for the user: the phone and the desktop hear.
-    let for_user = change.is(GoalChangeKind::FinalReview)
-        && change
-            .goal
-            .review
-            .as_ref()
-            .is_some_and(|r| r.state == FinalState::Open && r.at.reviewer == Reviewer::User);
+    let for_user = (change.is(GoalChangeKind::FinalReview)
+        || change.is(GoalChangeKind::ChecksPassed)
+        || change.is(GoalChangeKind::ChecksSkipped))
+        && change.goal.review.as_ref().is_some_and(|r| {
+            r.state == FinalState::Open && r.at.reviewer == Reviewer::User && !r.checks_pending()
+        });
     if for_user {
         let g = &change.goal;
         crate::server::push::on_team_event(
@@ -557,7 +628,15 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
         .filter(|l| team.slot(&l.id).goals_told.contains(&change.goal.id));
     // A step of its final review: some ask the lead (and start it), the
     // others reach it only while it runs.
-    let final_step = change.is(GoalChangeKind::FinalReview) || change.is(GoalChangeKind::Verdict);
+    let final_step = [
+        GoalChangeKind::FinalReview,
+        GoalChangeKind::Verdict,
+        GoalChangeKind::ChecksPassed,
+        GoalChangeKind::ChecksFailed,
+        GoalChangeKind::ChecksSkipped,
+    ]
+    .into_iter()
+    .any(|k| change.is(k));
     let (notice, wakes) = match final_step {
         true => lead
             .and_then(|_| final_notice(&team, &change))

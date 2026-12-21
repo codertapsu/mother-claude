@@ -172,8 +172,33 @@ pub struct GoalReview {
     /// The verdicts it got, the last [`MAX_VERDICTS`].
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub verdicts: Vec<Verdict>,
+    /// Mother Claude's run of the checks on the whole change for this
+    /// round (docs/TEAMS.md "Checks"), its `commit` the one it ran at: the
+    /// round's review task opens, and its verdicts are taken, once it has
+    /// ended — a pass is the goal's verified evidence, a failure asks for
+    /// changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gate: Option<GateRun>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+impl GoalReview {
+    /// Its checks on the whole change wait for their turn, or run: its
+    /// round goes on once they have ended.
+    pub fn checks_pending(&self) -> bool {
+        self.gate.as_ref().is_some_and(|g| g.state.pending())
+    }
+
+    /// The changes it asks for are its checks': their run on the whole
+    /// change failed, after its last verdict.
+    pub fn checks_failed(&self) -> bool {
+        self.state == FinalState::Changes
+            && self.gate.as_ref().is_some_and(|g| {
+                g.state.failed()
+                    && g.ended_at.unwrap_or(0) >= self.verdicts.last().map_or(0, |v| v.at)
+            })
+    }
 }
 
 /// Where a goal's final review stands.
@@ -418,6 +443,14 @@ pub enum GoalChangeKind {
     Unasked,
     /// What it comes after changed ([`Goal::after`]).
     Ordered,
+    /// The checks on its whole change passed: its final review goes on.
+    ChecksPassed,
+    /// The checks on its whole change failed: its final review asks for
+    /// changes, and the lead writes the fix tasks.
+    ChecksFailed,
+    /// The checks on its whole change were cancelled or could not run:
+    /// its final review goes on without them.
+    ChecksSkipped,
 }
 
 /// What a goal's changes take on the board's team (`delegation::goal_rule`):
@@ -598,6 +631,8 @@ impl Board {
                 at: at(&r.at.stage),
                 round,
             }),
+            // Its checks on the whole change come first.
+            FinalState::Open if r.checks_pending() => None,
             FinalState::Open => {
                 let open =
                     r.at.child
@@ -610,6 +645,13 @@ impl Board {
             // them, a round on.
             FinalState::Changes => {
                 let asked = r.verdicts.last().map_or(r.opened_at, |v| v.at);
+                // Its checks' failure asked for them, when it did.
+                let asked = r
+                    .gate
+                    .as_ref()
+                    .filter(|g| g.state.failed())
+                    .and_then(|g| g.ended_at)
+                    .map_or(asked, |e| e.max(asked));
                 (last > asked).then(|| FinalStep::Round {
                     at: at(&r.at.stage),
                     round: round.saturating_add(1),
@@ -648,6 +690,23 @@ impl Board {
         head: Option<String>,
         now: i64,
     ) -> Option<GoalChange> {
+        self.open_final_review_with(g, rule, head, None, now)
+    }
+
+    /// [`Self::open_final_review`], with what the whole change touched
+    /// (`changed`: Mother Claude's read of the goal's base to `head`, for
+    /// its checks that name files; `None`: not read). A round of a team
+    /// whose checks run on the whole change (`GateRule::whole_steps`)
+    /// queues their run first ([`GoalReview::gate`]), and its review task
+    /// opens once the run has ended ([`Self::whole_ended`]).
+    pub fn open_final_review_with(
+        &mut self,
+        g: u64,
+        rule: &ReviewRule,
+        head: Option<String>,
+        changed: Option<&Changed>,
+        now: i64,
+    ) -> Option<GoalChange> {
         let step = self.final_step(g, rule)?;
         let stages = rule.final_stages();
         let goal = self.goal(g)?.clone();
@@ -661,12 +720,21 @@ impl Board {
             review.head = head;
             review.opened_at = now;
             review.approved_at = None;
+            // Its checks on the whole change run first.
+            let steps = rule
+                .gate
+                .as_ref()
+                .map(|r| r.whole_steps(changed))
+                .unwrap_or_default();
+            review.gate = (!steps.is_empty())
+                .then(|| GateRun::queued(review.gate.as_ref(), steps, false, now));
             kinds.push(GoalChangeKind::FinalReview);
         }
         let mut tasks = Vec::new();
-        if matches!(review.at.reviewer, Reviewer::Role | Reviewer::Kind) {
+        if matches!(review.at.reviewer, Reviewer::Role | Reviewer::Kind) && !review.checks_pending()
+        {
             let stage = stages.iter().find(|s| s.id == review.at.stage);
-            let child = self.final_child(&goal, &review.at, stage, now);
+            let child = self.final_child(&goal, &review.at, stage, None, now);
             review.at.child = Some(child.id);
             tasks.push(Change {
                 task: child,
@@ -676,7 +744,14 @@ impl Board {
                 held_by: None,
             });
         }
-        let line = stage_line(&review.at);
+        let line = match review.gate.as_ref().filter(|_| review.checks_pending()) {
+            Some(run) => format!(
+                "{} — Mother Claude runs {} on the whole change first",
+                stage_line(&review.at),
+                run.named()
+            ),
+            None => stage_line(&review.at),
+        };
         let goal = self.goal_mut(g).ok()?;
         if !kinds.is_empty() {
             goal.log(now, SYSTEM, "final review", Some(line));
@@ -697,12 +772,15 @@ impl Board {
 
     /// The review task of goal `goal`'s final review at `st`: a task of
     /// class `review` for the stage's role or kind, in the goal and at its
-    /// most urgent task's priority, saying what the stage looks at.
+    /// most urgent task's priority, saying what the stage looks at — and
+    /// how the checks on the whole change went (`checks`: this round's
+    /// run, ended).
     pub(super) fn final_child(
         &mut self,
         goal: &Goal,
         st: &ReviewState,
         stage: Option<&super::super::templates::Stage>,
+        checks: Option<&GateRun>,
         now: i64,
     ) -> Task {
         let g = goal.id;
@@ -721,10 +799,11 @@ impl Board {
             ),
             goal: format!(
                 "Review the whole change of goal {g} at stage {}{round}: does it do what the \
-                 goal's brief asks, and is it right as a whole?{} Give your verdict with \
+                 goal's brief asks, and is it right as a whole?{}{} Give your verdict with \
                  task_review {{\"goal\": {g}}}.",
                 st.stage,
-                looks_at(stage)
+                looks_at(stage),
+                checks.map(checks_words).unwrap_or_default()
             ),
             role: (st.reviewer == Reviewer::Role).then(|| by.clone()),
             kind: (st.reviewer == Reviewer::Kind).then(|| by.clone()),
@@ -793,6 +872,13 @@ impl Board {
                  tasks have ended, one of them done."
             )));
         };
+        if review.checks_pending() {
+            return Err(BoardError::Conflict(checks_run(
+                g,
+                &review,
+                matches!(actor, Actor::User(_)),
+            )));
+        }
         let busy: Vec<u64> = self
             .work_of(g)
             .filter(|t| !t.status.ended())
@@ -846,6 +932,16 @@ impl Board {
                         st.stage
                     )));
                 }
+            }
+            // A failing check is not the lead's to overrule.
+            FinalState::Changes if review.checks_failed() => {
+                return Err(BoardError::Denied(format!(
+                    "The checks failed on goal {g}'s whole change: write the fix tasks it needs \
+                     (task_create with goalId {g}); once they have ended, the checks run again, \
+                     then its final review at stage {}. Only your user can accept the change as \
+                     it is.",
+                    st.stage
+                )))
             }
             FinalState::Changes => {
                 if draft.verdict.trim() != "approve" || draft.ruling.is_none() {

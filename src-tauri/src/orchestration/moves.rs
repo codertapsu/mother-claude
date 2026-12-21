@@ -270,6 +270,17 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
             format!("Goal {id} {title} is approved. {finish}"),
             r.approved_at.unwrap_or(r.opened_at),
         ),
+        FinalState::Changes if r.checks_failed() => Move::new(
+            Who::Lead,
+            format!(
+                "The checks failed on goal {id} {title}'s whole change: write the fix tasks \
+                 (task_create); the checks run again once they have ended."
+            ),
+            r.gate
+                .as_ref()
+                .and_then(|x| x.ended_at)
+                .unwrap_or(r.opened_at),
+        ),
         FinalState::Changes => Move::new(
             Who::Lead,
             format!(
@@ -278,6 +289,15 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
                  approve with a ruling)."
             ),
             r.verdicts.last().map_or(r.opened_at, |v| v.at),
+        ),
+        FinalState::Open if r.checks_pending() => Move::new(
+            Who::MotherClaude,
+            format!(
+                "Mother Claude runs {} on goal {id} {title}'s whole change; its final review \
+                 opens once they pass.",
+                r.gate.as_ref().map(|x| x.named()).unwrap_or_default()
+            ),
+            r.opened_at,
         ),
         FinalState::Open => match r.at.reviewer {
             Reviewer::User => Move::new(

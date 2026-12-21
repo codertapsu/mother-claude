@@ -615,6 +615,13 @@ pub(super) fn validate_checks(t: &Template, r: &mut Report) {
                 at("folder"),
                 format!("No folder is called {f:?} (or write \"home\" for the home folder)."),
             ),
+            // The whole change is the home folder's team branch.
+            Some(f) if c.whole && f != HOME_FOLDER => r.error(
+                at("folder"),
+                "A check on a goal's whole change runs in the home folder: leave its folder \
+                 out, or write \"home\".",
+            ),
+            _ if c.whole => {}
             // Only a worker's task is checked: the lead's never is.
             _ if !t
                 .roles
@@ -638,6 +645,28 @@ pub(super) fn validate_checks(t: &Template, r: &mut Report) {
                     "A path glob is relative to its folder (no leading /, ~ or ..).",
                 );
             }
+        }
+        if c.whole {
+            if !c.classes.is_empty() {
+                r.warn(
+                    at("classes"),
+                    "A goal's whole change has no task class: they are ignored.",
+                );
+            }
+            if t.integration.gate_runner != Some(GateRunner::Auto) {
+                r.warn(
+                    at("whole"),
+                    "Mother Claude runs checks only with gateRunner auto: without it, the lead \
+                     checks the whole change.",
+                );
+            } else if !t.final_review() {
+                r.warn(
+                    at("whole"),
+                    "It runs before a goal's final review, and this template has none (review \
+                     stages, the lead's review or approvals.finish): it never runs.",
+                );
+            }
+            continue;
         }
         for (j, class) in c.classes.iter().enumerate() {
             let at = format!("integration.checks[{i}].classes[{j}]");

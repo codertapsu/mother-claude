@@ -659,6 +659,35 @@ pub async fn changed_of(state: &AppState, team: &Team, task: &Task) -> Option<Ch
     ))
 }
 
+/// What a goal's whole change touched — the home folder's repository from
+/// the goal's `base` to `head` — for the checks on the whole change that
+/// name files (`GateRule::whole_steps`). `None`: nothing to read, or the
+/// read failed (logged): every such check then runs.
+pub async fn goal_changed(
+    state: &AppState,
+    team: &Team,
+    base: Option<&str>,
+    head: Option<&str>,
+) -> Option<Changed> {
+    let (base, head) = (base?, head?);
+    let repo = PathBuf::from(&team.project);
+    let diff = match range(state, &repo, base, head, &[], Some(0)).await {
+        Ok(diff) => diff,
+        Err(e) => {
+            tracing::warn!(error = %e, "what a goal's whole change touched could not be read");
+            return None;
+        }
+    };
+    let prefix = prefix_in(state, &repo).await;
+    Some(changed_from(
+        &diff,
+        &[],
+        &[],
+        prefix.as_deref(),
+        cfg!(windows),
+    ))
+}
+
 /// The files `task` names to deliver, as Mother Claude finds them at its
 /// `task_done` (docs/TEAMS.md "Deliverables") — `task` as that call
 /// records its work, `end` where its role's checkout here ended. Paths are
@@ -846,7 +875,7 @@ fn packet_glob(file: &str, roots: &[String]) -> Option<String> {
 }
 
 /// [`prefix_of`], off the runtime.
-async fn prefix_in(state: &AppState, folder: &Path) -> Option<String> {
+pub(super) async fn prefix_in(state: &AppState, folder: &Path) -> Option<String> {
     let git = state.machines.moves.git();
     let folder = folder.to_path_buf();
     tokio::task::spawn_blocking(move || prefix_of(&git, &folder))
