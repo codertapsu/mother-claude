@@ -5,15 +5,19 @@ import { AccountsService } from '../../core/accounts.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { SessionSummary } from '../../core/models';
+import { NowService } from '../../core/now.service';
 import { RealtimeService } from '../../core/realtime.service';
 import { sessionLink } from '../../core/session-links';
 import {
+  QUIET_SHOWN_AFTER_MS,
   ROLE_PAUSED_LABELS,
   ROLE_STATE_LABELS,
   ROLE_STATE_TONE,
   RoleView,
+  SILENT_SHOWN_AFTER_MS,
   TakeCandidates,
   TeamFolder,
+  TeamTask,
   TeamView,
   roleComputer,
   roleStatusLine,
@@ -31,9 +35,11 @@ export interface RoleTaken {
 /**
  * The team page's roster: the team's folders and a card per role — its
  * state, how a pause holds it, session, computer, folder, model, why it
- * waits — with what can be done to it (start, stop, release, give it to a
- * running session, change it; a paused team starts nothing). The page does
- * the actions it asks for.
+ * waits, whether Mother Claude asked it for its result, how long it has sat
+ * quiet with work of its own or silent in its turn — with what can be done
+ * to it (start, stop, release, give it to a running session, change it; a
+ * paused team starts nothing). The page does the actions it asks for, and
+ * focuses a role's card (`data-role`) to show what a stalled need is about.
  */
 @Component({
   selector: 'mc-team-roster',
@@ -68,7 +74,7 @@ export interface RoleTaken {
     <h2>{{ 'Roles' | t }}</h2>
     <div class="roles">
       @for (r of t.roles; track r.id) {
-        <div class="card role">
+        <div class="card role" tabindex="-1" [attr.data-role]="r.id">
           <div class="row">
             <strong>{{ r.title }}</strong>
             @if (r.lead) {
@@ -154,6 +160,22 @@ export interface RoleTaken {
                   >{{ 'Waiting||since a time' | t }} <mc-time [ms]="r.waitingSince"
                 /></span>
               }
+            </div>
+          }
+          @if (askedAt(r); as at) {
+            <div class="small warn-line asked">
+              {{ 'Asked for its result||at a time' | t }} <mc-time [ms]="at" />
+            </div>
+          }
+          @if (silent(r)) {
+            <div class="small warn-line quiet">
+              {{ 'No sign of life in its turn for' | t }}
+              <mc-time mode="elapsed" [ms]="r.silentSince" />
+            </div>
+          } @else if (quiet(r)) {
+            <div class="small muted quiet">
+              {{ 'Quiet with work of its own for' | t }}
+              <mc-time mode="elapsed" [ms]="r.quietSince" />
             </div>
           }
           @if (r.lastError && (r.state === 'stopped' || r.state === 'notStarted')) {
@@ -287,6 +309,11 @@ export interface RoleTaken {
         gap: 0.3rem;
         min-width: 0;
       }
+      /* Shown from a need: what it is about. */
+      .role:focus {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
       .card + .card {
         margin-top: 0;
       }
@@ -308,6 +335,9 @@ export interface RoleTaken {
       }
       .error-line {
         color: var(--red);
+      }
+      .warn-line {
+        color: var(--amber);
       }
       .machine-line {
         display: inline-flex;
@@ -344,8 +374,12 @@ export interface RoleTaken {
 export class TeamRosterComponent {
   private accounts = inject(AccountsService);
   private realtime = inject(RealtimeService);
+  private clock = inject(NowService);
 
   readonly team = input.required<TeamView>();
+  /** Its board's tasks: a role's own says whether it was asked for its
+   * result. */
+  readonly tasks = input<readonly TeamTask[]>([]);
   /** An action of the page's is under way. */
   readonly busy = input(false);
   readonly startRole = output<RoleView>();
@@ -373,6 +407,23 @@ export class TeamRosterComponent {
 
   protected tone(r: RoleView): string {
     return ROLE_STATE_TONE[r.state] ?? '';
+  }
+
+  /** When Mother Claude asked the role for the result of the task it is
+   * on, its session having stopped without one. */
+  protected askedAt(r: RoleView): number | undefined {
+    if (r.currentTask === undefined) return undefined;
+    return this.tasks().find((x) => x.id === r.currentTask)?.resultAskedAt;
+  }
+
+  /** Its session has given no sign of life in its turn for a while. */
+  protected silent(r: RoleView): boolean {
+    return r.silentSince !== undefined && this.clock.now() - r.silentSince >= SILENT_SHOWN_AFTER_MS;
+  }
+
+  /** Its session has sat quiet with work of its own for a while. */
+  protected quiet(r: RoleView): boolean {
+    return r.quietSince !== undefined && this.clock.now() - r.quietSince >= QUIET_SHOWN_AFTER_MS;
   }
 
   /** One of the team's folders, by its id. */

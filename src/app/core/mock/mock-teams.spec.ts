@@ -596,20 +596,26 @@ describe('MockTeams', () => {
   it('lists what needs you and answers a role the lead asks for, as the server does', async () => {
     const id = ((await call('/teams')).body.teams as TeamView[])[0].id;
     const needs = (await call('/teams/needs')).body.needs as TeamNeedOf[];
-    // Oldest first: a question passed on to you, a final review at your
-    // stage, a role that waits for room, the plan that waits for you, a
-    // role the lead asks for.
+    // Oldest first: a question passed on to you, a lead that sits quiet
+    // though reminded of the proposal it is to answer, a final review at
+    // your stage, a role that waits for room, the plan that waits for you,
+    // a role the lead asks for.
     expect(needs.map((n) => n.kind)).toEqual([
       'question',
+      'stalled',
       'finalReview',
       'roleWaits',
       'plan',
       'roleRequest',
     ]);
     expect(needs.every((n) => n.team === id && n.label === 'storefront')).toBe(true);
-    expect(needs[3]).toMatchObject({ kind: 'plan', goal: 2, title: 'Password reset by email' });
+    expect(needs[1]).toMatchObject({ kind: 'stalled', role: 'lead', goal: 1, task: 7 });
+    expect(needs[1].detail).toBe(
+      'The Lead role has sat idle for 24 min, though Mother Claude reminded it of what waits for it: Accept task 7 «Show how strong the password is», which the frontend role proposes, or decline it (task_update).',
+    );
+    expect(needs[4]).toMatchObject({ kind: 'plan', goal: 2, title: 'Password reset by email' });
     const team = (await call(`/teams/${id}`)).body as TeamView;
-    expect(team.needs?.length).toBe(5);
+    expect(team.needs?.length).toBe(6);
     expect(team.roleRequests?.map((q) => q.role.id)).toEqual(['docs']);
 
     // Answered: refusals first, then a grant.

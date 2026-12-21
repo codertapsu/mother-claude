@@ -1,6 +1,7 @@
 import {
   Component,
   DestroyRef,
+  ElementRef,
   Injector,
   afterNextRender,
   computed,
@@ -44,11 +45,13 @@ import { TeamThreadComponent } from './team-thread.component';
 import { TemplateSheetComponent } from './template-sheet.component';
 
 /** What the address asks the page to open once the team is shown (a link
- * from *Needs you*): a goal's sheet, a task's, or a role request's. */
+ * from *Needs you*): a goal's sheet, a task's, a role request's, or a
+ * role's card. */
 interface Wanted {
   goal?: number;
   task?: number;
   request?: number;
+  role?: string;
 }
 
 function wantedOf(q: ParamMap): Wanted | null {
@@ -56,8 +59,13 @@ function wantedOf(q: ParamMap): Wanted | null {
     const v = Number(q.get(k));
     return Number.isInteger(v) && v > 0 ? v : undefined;
   };
-  const w: Wanted = { goal: n('goal'), task: n('task'), request: n('request') };
-  return (w.goal ?? w.task ?? w.request) ? w : null;
+  const w: Wanted = {
+    goal: n('goal'),
+    task: n('task'),
+    request: n('request'),
+    role: q.get('role') || undefined,
+  };
+  return (w.goal ?? w.task ?? w.request ?? w.role) ? w : null;
 }
 
 /** One team: its head (pause, continue, stop, resume, remove), its brief,
@@ -216,6 +224,7 @@ function wantedOf(q: ParamMap): Wanted | null {
         />
         <mc-team-roster
           [team]="t"
+          [tasks]="tasks()"
           [busy]="busy()"
           (startRole)="startRole($event)"
           (stopRole)="stopRole($event)"
@@ -318,6 +327,7 @@ export class TeamComponent {
   private realtime = inject(RealtimeService);
   private router = inject(Router);
   private injector = inject(Injector);
+  private host = inject(ElementRef);
   private readonly route = inject(ActivatedRoute);
   private readonly board = viewChild(TeamBoardComponent);
 
@@ -402,9 +412,24 @@ export class TeamComponent {
         if (w.request !== undefined) this.requestId.set(w.request);
         else if (w.goal !== undefined) board.showGoal(w.goal);
         else if (w.task !== undefined) board.open(w.task);
+        else if (w.role !== undefined) this.showRole(w.role);
       },
       { injector: this.injector },
     );
+  }
+
+  /** A role's card in the roster, scrolled to and focused: what a stalled
+   * need is about (its session, its state, Stop). The roster shows with the
+   * team, so its card is there. */
+  private showRole(id: string): void {
+    const card = [
+      ...(this.host.nativeElement as HTMLElement).querySelectorAll<HTMLElement>(
+        'mc-team-roster [data-role]',
+      ),
+    ].find((c) => c.dataset['role'] === id);
+    if (!card) return;
+    card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    card.focus({ preventScroll: true });
   }
 
   protected async load(): Promise<void> {
@@ -580,6 +605,9 @@ export class TeamComponent {
       case 'gate':
         if (n.task !== undefined) board?.open(n.task);
         else void this.askGate();
+        return;
+      case 'stalled':
+        if (n.role !== undefined) this.showRole(n.role);
         return;
       default:
         if (n.task !== undefined) board?.open(n.task);

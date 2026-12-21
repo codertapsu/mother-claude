@@ -1602,6 +1602,8 @@ export class MockTeams {
           role: r.id,
         });
       }
+      const stall = this.stallOf(t, r, tasks, now);
+      if (stall) out.push(stall);
     }
     const template = this.templateOf(t);
     const cmd = template.integration?.gate?.trim() ?? '';
@@ -1628,6 +1630,39 @@ export class MockTeams {
       });
     }
     return needsInOrder(out);
+  }
+
+  /** Whether a role stalls its team, as the server's `needs::stall` says
+   * it: silent 30 minutes in its turn, or quiet 20 with moves of its own
+   * still waiting after their reminder (the mock knows the lead's: the
+   * proposals it is to accept). */
+  private stallOf(t: TeamView, r: RoleView, tasks: TeamTask[], now: number): TeamNeed | null {
+    const span = (ms: number) => `${Math.round(ms / M)} min`;
+    if (r.silentSince !== undefined && now - r.silentSince >= 30 * M) {
+      return {
+        kind: 'stalled',
+        since: r.silentSince,
+        title: r.title,
+        detail: `The ${r.title} role's session has given no sign of life in its turn for ${span(now - r.silentSince)}: look at it, then interrupt or stop it if it is stuck.`,
+        role: r.id,
+        ...(r.currentTask !== undefined ? { task: r.currentTask } : {}),
+      };
+    }
+    if (!r.lead || r.quietSince === undefined || now - r.quietSince < 20 * M) return null;
+    const moves = tasks.filter((k) => k.wait?.kind === 'proposal');
+    const first = moves[0];
+    if (!first) return null;
+    const more = moves.length > 1 ? ` (and ${moves.length - 1} more)` : '';
+    const by = first.proposedBy ? `the ${first.proposedBy} role` : 'a role';
+    return {
+      kind: 'stalled',
+      since: r.quietSince,
+      title: r.title,
+      detail: `The ${r.title} role has sat idle for ${span(now - r.quietSince)}, though Mother Claude reminded it of what waits for it: Accept task ${first.id} «${first.title}», which ${by} proposes, or decline it (task_update).${more}`,
+      role: r.id,
+      ...(first.goalId !== undefined ? { goal: first.goalId } : {}),
+      task: first.id,
+    };
   }
 
   /** `POST /teams/{id}/role-requests/{request} {allow, reason?}`: granted,
@@ -3136,7 +3171,15 @@ export class MockTeams {
     const roles = sd.roles.map((r) => this.roleView(label, r, 'notStarted'));
     const set = (id: string, v: Partial<RoleView>) =>
       Object.assign(roles.find((r) => r.id === id) ?? {}, v);
-    set('lead', { state: 'idle', sessionId: ids.lead, startedAt: now - 42 * M, model: 'opus' });
+    // Reminded of the proposal it is to answer, and quiet since: it
+    // stalls the team.
+    set('lead', {
+      state: 'idle',
+      sessionId: ids.lead,
+      startedAt: now - 42 * M,
+      model: 'opus',
+      quietSince: now - 24 * M,
+    });
     set('frontend', {
       state: 'running',
       sessionId: ids.frontend,
@@ -3515,6 +3558,8 @@ export class MockTeams {
         goal: 'Review the work of task 2 (backend) at stage reviewer, round 2: its diff (task_diff), then your verdict (task_review). It looks at: Does the change do what its task asks, and nothing more? Then: is it well made?',
         claimedBy: ids.reviewer,
         startedAt: now - 9 * M,
+        // Its session stopped without a verdict: asked once, it went on.
+        resultAskedAt: now - 3 * M,
         model: { model: 'opus', effort: 'high' },
       }),
       task(9, 'Where do sessions expire?', 'scout', 'review', {

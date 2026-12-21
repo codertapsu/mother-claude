@@ -7,6 +7,8 @@ import {
   Billing,
   CapacityView,
   Classification,
+  DEFAULT_NEEDS_REMINDER_MINUTES,
+  NEEDS_REMINDER_CHOICES,
   SettingsPatch,
   pctLabel,
 } from '../../core/capacity';
@@ -42,9 +44,9 @@ export function readPct(v: string | number, field: string, message: string): num
   return Number.isFinite(n) && n >= 1 && n <= 100 ? n : { field, message };
 }
 
-/** The scheduler's settings: caps, memory, plan-window thresholds, how
- * accounts pay and the optional Haiku classifier (the last two on the
- * desktop only). */
+/** The scheduler's settings: caps, memory, plan-window thresholds, the
+ * reminder of what still needs you, how accounts pay and the optional
+ * Haiku classifier (the last two on the desktop only). */
 @Component({
   selector: 'mc-capacity-settings',
   imports: [FormsModule, IconComponent, TPipe],
@@ -241,6 +243,33 @@ export function readPct(v: string | number, field: string, message: string): num
       <p class="notice error" role="alert">{{ error() }}</p>
     }
 
+    <h2>{{ 'What still needs you' | t }}</h2>
+    <div class="card stack reminder">
+      <p class="small">
+        {{
+          'Something a team waits for from you is pushed once when it begins. Still waiting after this long, it is pushed once more, to the same devices.'
+            | t
+        }}
+      </p>
+      @if (view().canManage) {
+        <label class="field">
+          <span class="field-label">{{ 'Remind me once' | t }}</span>
+          <select
+            name="needsReminder"
+            [ngModel]="reminder()"
+            (ngModelChange)="setReminder($event)"
+            [disabled]="saving()"
+          >
+            @for (m of reminderChoices(); track m) {
+              <option [ngValue]="m">{{ reminderLabel(m) }}</option>
+            }
+          </select>
+        </label>
+      } @else {
+        <p class="muted small">{{ reminderLabel(reminder()) }}</p>
+      }
+    </div>
+
     <h2>{{ 'How accounts pay' | t }}</h2>
     <p class="muted small">
       {{
@@ -388,9 +417,10 @@ export function readPct(v: string | number, field: string, message: string): num
         padding-top: 0;
         padding-bottom: 0;
       }
-      .billing select {
+      .billing select,
+      .reminder select {
         width: auto;
-        max-width: 12rem;
+        max-width: 14rem;
       }
       .try {
         border-top: 1px solid var(--border);
@@ -443,6 +473,27 @@ export class CapacitySettingsComponent {
 
   protected override(account: string): string {
     return this.s().billing[account] ?? '';
+  }
+
+  /** After how many minutes a need still waiting is pushed once more. */
+  protected readonly reminder = computed(
+    () => this.s().needsReminderMinutes ?? DEFAULT_NEEDS_REMINDER_MINUTES,
+  );
+  /** The choices, with the one set when it is none of them. */
+  protected readonly reminderChoices = computed(() =>
+    [...new Set([...NEEDS_REMINDER_CHOICES, this.reminder()])].sort((a, b) => a - b),
+  );
+
+  protected reminderLabel(minutes: number): string {
+    if (minutes <= 0) return tr('Never');
+    if (minutes === 60) return tr('After an hour');
+    if (minutes === 1440) return tr('After a day');
+    if (minutes % 60 === 0) return tr('After {n} hours', { n: minutes / 60 });
+    return tr('After {n} minutes', { n: minutes });
+  }
+
+  protected setReminder(minutes: number): void {
+    void this.send({ needsReminderMinutes: minutes });
   }
 
   protected edit(): void {

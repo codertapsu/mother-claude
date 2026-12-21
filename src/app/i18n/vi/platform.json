@@ -1439,5 +1439,19 @@
   "No change: its work ends where it started.": "Không có thay đổi: công việc kết thúc đúng nơi nó bắt đầu.",
   "{files} and {n} more": "{files} và {n} tệp khác",
   "Not among the files its task names: {files} and {n} more": "Không nằm trong các tệp nhiệm vụ nêu: {files} và {n} tệp khác",
-  "Not among the files its task names: {files}": "Không nằm trong các tệp nhiệm vụ nêu: {files}"
+  "Not among the files its task names: {files}": "Không nằm trong các tệp nhiệm vụ nêu: {files}",
+  "Stalled": "Bị đình trệ",
+  "See the role": "Xem vai trò",
+  "Asked for its result||at a time": "Đã được hỏi kết quả",
+  "No sign of life in its turn for": "Không có dấu hiệu hoạt động trong lượt của nó suốt",
+  "Quiet with work of its own for": "Im lặng dù còn việc của mình suốt",
+  "asked a role for the result of a task": "đã hỏi một vai trò kết quả của một nhiệm vụ",
+  "What still needs you": "Những gì vẫn cần bạn",
+  "Something a team waits for from you is pushed once when it begins. Still waiting after this long, it is pushed once more, to the same devices.": "Mỗi việc một nhóm chờ ở bạn được thông báo một lần khi bắt đầu. Nếu vẫn còn chờ sau khoảng thời gian này, nó được thông báo thêm một lần nữa, tới cùng các thiết bị.",
+  "Remind me once": "Nhắc tôi một lần",
+  "Never": "Không bao giờ",
+  "After an hour": "Sau một giờ",
+  "After a day": "Sau một ngày",
+  "After {n} hours": "Sau {n} giờ",
+  "After {n} minutes": "Sau {n} phút"
 }

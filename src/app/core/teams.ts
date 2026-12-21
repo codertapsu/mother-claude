@@ -845,6 +845,9 @@ export interface TeamTask {
   startedAt?: number;
   roundStartedAt?: number;
   endedAt?: number;
+  /** When Mother Claude asked its role for its result, its session having
+   * stopped without one, in this round. */
+  resultAskedAt?: number;
   /** A role on another computer finished it: its work as a branch here. */
   remote?: RemoteWork;
   /** Where its work started and ended. */
@@ -928,7 +931,19 @@ export interface RoleView {
    * held (`paused`), or — one Mother Claude can't pause, its team paused —
    * told to stop between steps (`told`). */
   paused?: RolePaused;
+  /** Since when its session has sat quiet with something of its own to do:
+   * a task it holds, the lead's own moves. */
+  quietSince?: number;
+  /** Since when its session, in a turn, has given no sign of life. */
+  silentSince?: number;
 }
+
+/** A role's quiet shows once Mother Claude would ask it for its result
+ * (`launcher::RESULT_ASK_AFTER_MS`). */
+export const QUIET_SHOWN_AFTER_MS = 2 * 60_000;
+/** A role's silence in its turn shows after five minutes; at thirty it
+ * stalls its team (`needs::STALL_SILENT_MS`). */
+export const SILENT_SHOWN_AFTER_MS = 5 * 60_000;
 
 /** How a pause holds a role's session (`RoleView.paused`). */
 export type RolePaused = 'pausing' | 'paused' | 'told';
@@ -1048,7 +1063,8 @@ export type NeedKind =
   | 'roleWaits'
   | 'roleFailed'
   | 'gate'
-  | 'budget';
+  | 'budget'
+  | 'stalled';
 
 /** What each kind is called on the Teams pages and in the menu. */
 export const NEED_LABELS: Readonly<Record<NeedKind, string>> = {
@@ -1061,6 +1077,7 @@ export const NEED_LABELS: Readonly<Record<NeedKind, string>> = {
   roleFailed: 'Role could not start',
   gate: 'Gate',
   budget: 'Budget',
+  stalled: 'Stalled',
 };
 
 /** One thing a team waits for from the user (`needs::Need`). */
@@ -1771,15 +1788,20 @@ export function needOnCapacity(n: TeamNeed): boolean {
 }
 
 /** Where a need is answered: Capacity, or its team's page opened on what it
- * is about (`?goal=`, `?task=`, `?request=`; the page lists the rest
- * first). */
-export function needLink(n: TeamNeedOf): { path: string[]; query: Record<string, number> } {
+ * is about (`?goal=`, `?task=`, `?request=`, a stalled one's `?role=`; the
+ * page lists the rest first). */
+export function needLink(n: TeamNeedOf): {
+  path: string[];
+  query: Record<string, number | string>;
+} {
   if (needOnCapacity(n)) return { path: ['/teams', 'capacity'], query: {} };
-  const query: Record<string, number> = {};
+  const query: Record<string, number | string> = {};
   if (n.kind === 'plan' || n.kind === 'finalReview') {
     if (n.goal !== undefined) query['goal'] = n.goal;
   } else if (n.kind === 'roleRequest') {
     if (n.request !== undefined) query['request'] = n.request;
+  } else if (n.kind === 'stalled' && n.role !== undefined) {
+    query['role'] = n.role;
   } else if (n.task !== undefined) {
     query['task'] = n.task;
   }

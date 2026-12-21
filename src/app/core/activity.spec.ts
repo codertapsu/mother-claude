@@ -81,6 +81,9 @@ describe('activity', () => {
     expect(say(ev({ kind: 'message', action: 'message', to: 'all' }))).toBe('wrote to every role');
     expect(say(ev({ kind: 'message', action: 'message', to: 'lead' }))).toBe('wrote to Lead');
     expect(say(ev({ kind: 'task', action: 'taken over' }))).toBe('took a task over');
+    expect(say(ev({ kind: 'task', action: 'result asked' }))).toBe(
+      'asked a role for the result of a task',
+    );
     expect(say(ev({ kind: 'goal', action: 'final review' }))).toBe(
       'opened the final review of a goal',
     );

@@ -1800,6 +1800,66 @@ describe('TeamComponent', () => {
       expect(el.querySelector('mc-team-needs li')).toBeNull();
     });
 
+    it('shows the role a stalled need is about: quiet, silent, asked for its result', async () => {
+      const now = Date.now();
+      const stalled: TeamView = {
+        ...team,
+        roles: team.roles.map((r) =>
+          r.id === 'lead'
+            ? { ...r, quietSince: now - 24 * 60_000 }
+            : r.id === 'frontend'
+              ? { ...r, silentSince: now - 7 * 60_000 }
+              : r,
+        ),
+        needs: [
+          {
+            kind: 'stalled',
+            since: now - 24 * 60_000,
+            title: 'Lead',
+            detail:
+              'The Lead role has sat idle for 24 min, though Mother Claude reminded it of what waits for it: Plan goal 2 «Password reset».',
+            role: 'lead',
+            goal: 2,
+          },
+        ],
+      };
+      backend.routes.set(`/teams/${team.id}`, () => ({ status: 200, body: stalled }));
+      tasks = [
+        task(3, 'in_progress', {
+          claimedBy: 'b2c3d4e5-0000-4000-8000-00000000a002',
+          resultAskedAt: now - 3 * 60_000,
+        }),
+      ];
+      const el = await render();
+      await settle();
+      expect(text(need(el, 'stalled').querySelector('.badge'))).toBe('Stalled');
+      expect(text(answer(el, 'stalled'))).toBe('See the role');
+
+      const card = (id: string) => el.querySelector(`[data-role="${id}"]`) as HTMLElement;
+      // The lead sits quiet with work of its own; the frontend, asked for
+      // the result of the task it is on, is silent in its turn.
+      expect(text(card('lead').querySelector('.quiet'))).toMatch(
+        /^Quiet with work of its own for 24m \d\ds$/,
+      );
+      expect(card('lead').querySelector('.asked')).toBeNull();
+      expect(text(card('frontend').querySelector('.asked'))).toBe('Asked for its result 3m ago');
+      expect(text(card('frontend').querySelector('.quiet'))).toMatch(
+        /^No sign of life in its turn for 7m \d\ds$/,
+      );
+      // A role quiet a moment only says nothing.
+      expect(card('backend').querySelector('.quiet')).toBeNull();
+
+      answer(el, 'stalled').click();
+      await settle();
+      expect(document.activeElement).toBe(card('lead'));
+
+      // From the Teams page's link: the same card.
+      (document.activeElement as HTMLElement).blur();
+      query.next(convertToParamMap({ role: 'lead' }));
+      await settle();
+      expect(document.activeElement).toBe(card('lead'));
+    });
+
     it('opens what the address asks for: a goal, a task, a role request', async () => {
       query.next(convertToParamMap({ request: '1' }));
       const el = await render();

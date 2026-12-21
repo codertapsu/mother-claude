@@ -7,6 +7,7 @@ import { FakeBackend, asDesktop, flush, useFakeServer } from '../../core/mock/fa
 import { setActiveMock } from '../../core/mock/mock-api';
 import { MockCapacity, defaultPolicy } from '../../core/mock/mock-capacity';
 import { CapacityBudgetsComponent } from './capacity-budgets.component';
+import { CapacitySettingsComponent } from './capacity-settings.component';
 import { CapacityComponent } from './capacity.component';
 import { RoutingPolicyComponent } from './routing-policy.component';
 import { RoutingReportComponent } from './routing-report.component';
@@ -133,6 +134,64 @@ describe('CapacityComponent', () => {
       'This Mother Claude has no capacity data yet',
     );
     fixture.destroy();
+  });
+});
+
+describe('CapacitySettingsComponent', () => {
+  let backend: FakeBackend;
+
+  beforeEach(() => {
+    backend = new FakeBackend();
+    useFakeServer(backend, [provideRouter([])]);
+  });
+
+  afterEach(() => setActiveMock(null));
+
+  const text = (e: Element | null | undefined) =>
+    (e?.textContent ?? '').replace(/\s+/g, ' ').trim();
+
+  it('sets the reminder of what still needs you at once, or only says it', async () => {
+    const after = view();
+    after.settings.needsReminderMinutes = 0;
+    backend.routes.set('/capacity/settings', () => ({ status: 200, body: after }));
+    const fixture = TestBed.createComponent(CapacitySettingsComponent);
+    const custom = view();
+    // A time set elsewhere is one of the choices too.
+    custom.settings.needsReminderMinutes = 45;
+    fixture.componentRef.setInput('view', custom);
+    let emitted: CapacityView | undefined;
+    fixture.componentInstance.changed.subscribe((v) => (emitted = v));
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const select = el.querySelector('select[name="needsReminder"]') as HTMLSelectElement;
+    expect([...select.options].map((o) => text(o))).toEqual([
+      'Never',
+      'After 15 minutes',
+      'After 30 minutes',
+      'After 45 minutes',
+      'After an hour',
+      'After 2 hours',
+      'After 4 hours',
+      'After 8 hours',
+      'After a day',
+    ]);
+    await flush();
+    fixture.detectChanges();
+    expect(text(select.selectedOptions[0])).toBe('After 45 minutes');
+    select.value = select.options[0].value;
+    select.dispatchEvent(new Event('change'));
+    await flush();
+    expect(backend.bodyOf('PUT /capacity/settings')).toEqual({ needsReminderMinutes: 0 });
+    expect(emitted?.settings.needsReminderMinutes).toBe(0);
+
+    // Where settings cannot be changed, it is said; an older server's none
+    // is an hour.
+    const old = view();
+    delete old.settings.needsReminderMinutes;
+    fixture.componentRef.setInput('view', { ...old, canManage: false });
+    fixture.detectChanges();
+    expect(el.querySelector('select[name="needsReminder"]')).toBeNull();
+    expect(text(el.querySelector('.reminder .muted'))).toBe('After an hour');
   });
 });
 

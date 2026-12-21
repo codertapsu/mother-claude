@@ -632,7 +632,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 7. `feat(teams): remind once about what still needs you`
 - [ ] 8. `feat(ui): acceptance, real changes, stalled, "this changed while you were looking"`, as three:
   - [x] 8a. `feat(ui): acceptance answers and what a task changed`
-  - [ ] 8b. `feat(ui): a stalled team, a role asked for its result, and the reminder's setting`
+  - [x] 8b. `feat(ui): a stalled team, a role asked for its result, and the reminder's setting`
   - [ ] 8c. `feat(ui): this changed while you were looking`
 - [ ] 9. `docs(teams): results, stalls and named verdicts`
 - [ ] End to end; released
@@ -697,3 +697,4 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-21 | A reminder is the need's own push again, worded "Still waiting · …" (`PushEvent.reminder`), so it follows the setting its first push follows. A spent budget, which has alerts of its own, and a need whose start is not known (a role that could not start, a gate command not confirmed) get none. The time is at most a day (1,440 minutes). | One switch per kind of news, as before; a reminder needs a start to count from. |
 | 2026-12-21 | A need is reminded of once by what it is about (its kind, goal, task, role, request), kept while Mother Claude runs, not on the board. One that had waited that long before the loop's first look with reminders on gets none, so a restart (or turning reminders on) sends no burst; one that ends and comes back is news again; a paused team's needs wait until it goes on. | A role on another computer moves its start a little at each look; a reminder is a nudge, not a state of the work. |
 | 2026-12-21 | M1's screens are three commits: acceptance answers and what a task changed; a stalled team, a role asked for its result and the reminder's setting; "this changed while you were looking". The task sheet shows Mother Claude's read of what a task changed in place of the list its role gave, and an answer to a criterion no longer in the task's list as just that. | Each screen reviewed on its own; a list the lead changed after the answers must not pin an answer on the wrong criterion. |
+| 2026-12-21 | A stalled need opens its role's card on the team page, focused (`?role=` from the Teams page): its session, its state and Stop are there. The roster says when a role was asked for the result of the task it is on, and how long it has sat quiet with work of its own (from two minutes) or silent in its turn (from five). The reminder's time is chosen under Teams › Capacity › Settings and saved at once. | What to do about a stall is the role's: look at its session, write to it, stop it. A role quiet for seconds is no news. |

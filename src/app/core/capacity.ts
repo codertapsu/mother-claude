@@ -189,7 +189,16 @@ export interface CapacitySettings {
   alerts: { desktop: boolean; push: boolean };
   haikuClassifier: boolean;
   billing: Record<string, Billing>;
+  /** After how many minutes a team's need still waiting is pushed once
+   * more (0: never; at most a day). An older server sends none: an hour. */
+  needsReminderMinutes?: number;
 }
+
+/** The reminder of what still needs you, when the server says none. */
+export const DEFAULT_NEEDS_REMINDER_MINUTES = 60;
+
+/** The choices the reminder's setting offers, in minutes (0: never). */
+export const NEEDS_REMINDER_CHOICES: readonly number[] = [0, 15, 30, 60, 120, 240, 480, 1440];
 
 export interface ClassifierStats {
   calls: number;
@@ -243,6 +252,7 @@ export interface SettingsPatch {
   alerts?: Partial<CapacitySettings['alerts']>;
   haikuClassifier?: boolean;
   billing?: Record<string, Billing>;
+  needsReminderMinutes?: number;
 }
 
 export interface RoutingPolicy {

@@ -24,6 +24,7 @@ const ACTIONS: Readonly<Record<NeedKind, string>> = {
   roleFailed: 'Start it again',
   gate: 'Confirm the command',
   budget: 'Capacity',
+  stalled: 'See the role',
 };
 
 /** The badge tone of each kind: what you decide, or what went wrong. */
@@ -37,6 +38,7 @@ const TONES: Readonly<Record<NeedKind, string>> = {
   roleFailed: 'danger',
   gate: 'danger',
   budget: 'warn',
+  stalled: 'danger',
 };
 
 /**

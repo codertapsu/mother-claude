@@ -145,6 +145,11 @@ describe('teams helpers', () => {
       query: { request: 2 },
     });
     expect(needLink(a)).toEqual({ path: ['/teams', 'tm_a'], query: {} });
+    // A stalled team: the role's card, whatever task or goal it names.
+    expect(needLink(of({ kind: 'stalled', role: 'lead', goal: 2, task: 7 }))).toEqual({
+      path: ['/teams', 'tm_a'],
+      query: { role: 'lead' },
+    });
     expect(needLink(of({ kind: 'roleWaits', role: 'qa' })).path).toEqual(['/teams', 'capacity']);
     expect(needLink(of({ kind: 'budget' })).path).toEqual(['/teams', 'capacity']);
   });

@@ -89,6 +89,7 @@ function defaultSettings(): CapacitySettings {
     alerts: { desktop: true, push: true },
     haikuClassifier: false,
     billing: {},
+    needsReminderMinutes: 60,
   };
 }
 
@@ -687,6 +688,12 @@ function invalidSettings(s: CapacitySettings): [string, string] | null {
   }
   if (!(s.budgets.nearPct >= 1 && s.budgets.nearPct <= 99)) {
     return ['budgets.nearPct', 'The alert threshold must be between 1 and 99 %.'];
+  }
+  if (!int(s.needsReminderMinutes ?? 60, 0, 24 * 60)) {
+    return [
+      'needsReminderMinutes',
+      'A reminder comes at most a day (1,440 minutes) after, or never (0).',
+    ];
   }
   return null;
 }
