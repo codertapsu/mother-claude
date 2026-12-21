@@ -50,6 +50,7 @@ mod change;
 mod decision;
 mod gate;
 mod goal;
+mod question;
 mod review;
 mod store;
 mod task;
@@ -60,6 +61,7 @@ pub use change::*;
 pub use decision::*;
 pub use gate::*;
 pub use goal::*;
+pub use question::*;
 pub use review::*;
 pub use store::*;
 pub use task::*;
@@ -124,6 +126,22 @@ const SYSTEM: &str = "Mother Claude";
 
 /// A role's proposals waiting for the lead or the user at once, at most.
 pub const MAX_OPEN_PROPOSALS: usize = 5;
+/// The longest question the lead asks on a goal.
+const QUESTION_MAX: usize = 1000;
+/// The longest option a question offers.
+const OPTION_MAX: usize = 200;
+/// The options one question offers, at most.
+pub const MAX_OPTIONS: usize = 6;
+/// The longest reason a question gives: what its answer changes.
+const WHY_MAX: usize = 1000;
+/// The longest answer in words.
+const ANSWER_MAX: usize = 4000;
+/// The questions of a goal that wait for the user at once, at most.
+pub const MAX_OPEN_QUESTIONS: usize = 12;
+/// The questions a goal keeps, answered or not.
+pub const MAX_QUESTIONS: usize = 40;
+/// The questions the lead asks in one call, at most.
+pub const ASK_AT_ONCE: usize = 3;
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
@@ -193,6 +211,9 @@ pub enum BoardError {
     NotFound(u64),
     #[error("No goal {0} on this board.")]
     NoGoal(u64),
+    /// A goal without that question.
+    #[error("Goal {0} has no question {1}.")]
+    NoQuestion(u64, u64),
     #[error("{0}")]
     Denied(String),
     #[error("{0}")]
@@ -212,7 +233,7 @@ pub enum BoardError {
 impl BoardError {
     pub fn code(&self) -> &'static str {
         match self {
-            Self::NotFound(_) | Self::NoGoal(_) => "not_found",
+            Self::NotFound(_) | Self::NoGoal(_) | Self::NoQuestion(..) => "not_found",
             Self::Denied(_) => "denied",
             Self::Invalid(_) => "invalid_arguments",
             Self::Conflict(_) => "conflict",

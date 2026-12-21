@@ -194,7 +194,8 @@ fn short_line(e: &PushEvent) -> String {
         | PushKind::RoleRequest
         | PushKind::RoleFailed
         | PushKind::GateError
-        | PushKind::RoleStalled => {
+        | PushKind::RoleStalled
+        | PushKind::GoalQuestion => {
             let what = match e.kind {
                 PushKind::TaskDone => "Task done",
                 PushKind::TaskReview => "Task ready for review",
@@ -207,6 +208,7 @@ fn short_line(e: &PushEvent) -> String {
                 PushKind::RoleFailed => "A role could not start",
                 PushKind::GateError => "The gate could not run",
                 PushKind::RoleStalled => "A team is stalled",
+                PushKind::GoalQuestion => "The lead has a question",
                 _ => "A role waits to start",
             };
             let line = match safe_label(e.label.as_deref()) {
@@ -705,6 +707,19 @@ pub(crate) mod tests {
         assert_eq!(
             render(None, &e.session_id, &[question], true).body,
             "A task needs your answer · backend · Payments"
+        );
+        // The lead asks about a goal: the goal, the question only with
+        // details, and it asks for someone.
+        let mut asks = e.clone();
+        asks.kind = PushKind::GoalQuestion;
+        asks.label = Some("Goal 3".into());
+        asks.detail = Some("Which database? (and 1 more)".into());
+        let n = render(None, &e.session_id, std::slice::from_ref(&asks), false);
+        assert_eq!(n.body, "The lead has a question · Goal 3");
+        assert!(n.renotify);
+        assert_eq!(
+            render(None, &e.session_id, &[asks], true).body,
+            "The lead has a question · Goal 3 · Which database? (and 1 more)"
         );
         // A role that could not start, a gate that could not run: the role,
         // why or the task only with details; nobody is asked.

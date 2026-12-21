@@ -101,6 +101,10 @@ pub struct Goal {
     /// it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finish: Option<Finished>,
+    /// What the lead asked the user about it, and their answers
+    /// ([`Question`]): what was agreed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<Question>,
     pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -124,7 +128,7 @@ impl Goal {
         self.created_by.starts_with("user (")
     }
 
-    fn log(&mut self, at: i64, by: &str, action: &str, detail: Option<String>) {
+    pub(super) fn log(&mut self, at: i64, by: &str, action: &str, detail: Option<String>) {
         log_to(&mut self.history, at, by, action, detail);
         self.updated_at = at;
     }
@@ -256,6 +260,13 @@ pub struct GoalRow {
     pub review: Option<FinalState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<String>,
+    /// Its questions that wait for the user's answer.
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub questions: usize,
+}
+
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
 }
 
 /// The title of a goal made from a brief: its first line that says
@@ -386,6 +397,15 @@ pub enum GoalChangeKind {
     /// Its final review asked for changes again: it waits for the lead's
     /// ruling.
     RulingDue,
+    /// The lead asked the user questions on it ([`GoalChange::questions`]).
+    Questions,
+    /// The user answered one of its questions.
+    Answered,
+    /// The lead took questions back unanswered.
+    Withdrawn,
+    /// The lead's questions took back the approval its plan waited for: it
+    /// is asked again once they are answered.
+    Unasked,
 }
 
 /// What a goal's changes take on the board's team (`delegation::goal_rule`):
@@ -422,6 +442,8 @@ pub struct GoalChange {
     pub before: GoalStatus,
     /// What it did to tasks: a cancelled goal's open tasks are cancelled.
     pub tasks: Vec<Change>,
+    /// The questions it asked, answered or withdrew, by their numbers.
+    pub questions: Vec<u64>,
 }
 
 impl GoalChange {
@@ -645,6 +667,7 @@ impl Board {
             actor: Actor::System,
             before: GoalStatus::Active,
             tasks,
+            questions: Vec::new(),
         };
         self.prune();
         Some(change)
@@ -1022,6 +1045,7 @@ impl Board {
             actor: actor.clone(),
             before: GoalStatus::Active,
             tasks,
+            questions: Vec::new(),
         };
         if let Some(d) = decision {
             self.record(d);
@@ -1244,6 +1268,7 @@ impl Board {
                     done: of().filter(|t| t.status == TaskStatus::Done).count(),
                     review: g.review.as_ref().map(|r| r.state),
                     stage: open.map(|r| r.at.stage.clone()),
+                    questions: g.open_questions().count(),
                 }
             })
             .collect()
@@ -1320,6 +1345,7 @@ impl Board {
             actor: actor.clone(),
             before: GoalStatus::Planning,
             tasks: Vec::new(),
+            questions: Vec::new(),
         })
     }
 
@@ -1386,6 +1412,21 @@ impl Board {
                 ask = true;
             } else if before.ended() {
                 to = Some(GoalStatus::Planning);
+            }
+        }
+        // The lead asks for (or gives) a plan's approval once the questions
+        // it asked on it are answered or withdrawn.
+        if lead && before == GoalStatus::Planning && patch.status == Some(GoalStatus::Active) {
+            let open: Vec<u64> = goal.open_questions().map(|q| q.id).collect();
+            if !open.is_empty() {
+                let list: Vec<String> = open.iter().map(u64::to_string).collect();
+                return Err(BoardError::Conflict(format!(
+                    "Goal {id} has {} your user has not answered yet: its plan's approval waits \
+                     for their answers. Plan on meanwhile, or withdraw what you no longer need \
+                     to know (team_goal {{\"id\": {id}, \"withdraw\": [{}]}}).",
+                    questions_named(&open),
+                    list.join(", ")
+                )));
             }
         }
         // An approval that names the plan its giver read: refused once that
@@ -1556,6 +1597,7 @@ impl Board {
             actor: actor.clone(),
             before,
             tasks,
+            questions: Vec::new(),
         };
         if let Some(d) = decision {
             self.record(d);
@@ -1598,6 +1640,7 @@ impl Board {
             actor: actor.clone(),
             before: goal.status,
             tasks: Vec::new(),
+            questions: Vec::new(),
         })
     }
 

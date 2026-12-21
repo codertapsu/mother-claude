@@ -24,10 +24,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::board::{
-    tasks_named, AcceptanceResult, AcceptanceStatus, Actor, BoardError, Evidence, GoalChangeKind,
-    GoalDraft, GoalPatch, GoalStatus, Outcome, RemoteWork, Ruling, Task, TaskDraft, TaskPatch,
-    TaskReport, TaskStatus, Wait, WaitKind, MAX_CANNOT_VERIFY, MAX_CONCERNS, MAX_CRITERIA,
-    MAX_EVIDENCE, MAX_FINDINGS, NEEDS,
+    questions_named, tasks_named, AcceptanceResult, AcceptanceStatus, Actor, BoardError, Evidence,
+    GoalChangeKind, GoalDraft, GoalPatch, GoalStatus, Outcome, QuestionDraft, RemoteWork, Ruling,
+    Task, TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind, MAX_CANNOT_VERIFY,
+    MAX_CONCERNS, MAX_CRITERIA, MAX_EVIDENCE, MAX_FINDINGS, NEEDS,
 };
 use super::teams::{Binding, Team};
 use super::templates::{RoleDef, TASK_CLASSES};
@@ -1045,6 +1045,8 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         report: Option<String>,
         ruling: Option<Ruling>,
         pull_request: Option<String>,
+        ask: Option<Vec<QuestionDraft>>,
+        withdraw: Option<Vec<u64>>,
     }
     let id = match args.get("id") {
         None | Some(Value::Null) => None,
@@ -1061,6 +1063,78 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
                 .told_goals(&[id], false);
         });
     };
+    if a.ask.is_some() || a.withdraw.is_some() {
+        let Some(id) = id else {
+            return Err(ToolError::invalid(
+                "Questions are asked on a goal that is set: set the goal first (team_goal \
+                 without id), then ask with its id.",
+            ));
+        };
+        let other = a.title.is_some()
+            || a.brief.is_some()
+            || a.status.is_some()
+            || a.plan_ref.is_some()
+            || a.report.is_some()
+            || a.ruling.is_some()
+            || a.pull_request.is_some();
+        if other {
+            return Err(ToolError::invalid(
+                "Ask or withdraw questions in a call of their own (team_goal {\"id\": …, \
+                 \"ask\": […]}), and change the goal in another.",
+            ));
+        }
+        let change = state
+            .teams
+            .boards
+            .mutate(&project, |b| {
+                b.ask_questions(
+                    id,
+                    a.ask.unwrap_or_default(),
+                    a.withdraw.unwrap_or_default(),
+                    &who,
+                    now_ms(),
+                )
+            })
+            .map_err(board_error)?;
+        let goal = change.goal.clone();
+        let asked: Vec<u64> = change
+            .questions
+            .iter()
+            .copied()
+            .filter(|q| goal.questions.iter().any(|x| x.id == *q && x.is_open()))
+            .collect();
+        let withdrawn: Vec<u64> = change
+            .questions
+            .iter()
+            .copied()
+            .filter(|q| !asked.contains(q))
+            .collect();
+        let unasked = change.is(GoalChangeKind::Unasked);
+        heard(id);
+        audit_goal(state, &m, "questions", id);
+        super::delegation::on_goal_change(state, &m.team.id, change).await;
+        let mut said = Vec::new();
+        if !asked.is_empty() {
+            said.push(format!(
+                "Your user is asked ({}) on their phone and their desktop; you hear each answer \
+                 as it comes. Plan on meanwhile what does not depend on them.",
+                questions_named(&asked)
+            ));
+        }
+        if unasked {
+            said.push(
+                "The approval you asked for its plan waits for their answers: ask for it again \
+                 once they are in."
+                    .into(),
+            );
+        }
+        if !withdrawn.is_empty() {
+            said.push(format!("Withdrawn: {}.", questions_named(&withdrawn)));
+        }
+        return Ok(ToolOutput::json(
+            json!({ "goal": goal, "note": said.join(" ") }),
+        ));
+    }
     let Some(id) = id else {
         if a.report.is_some() {
             return Err(ToolError::invalid(

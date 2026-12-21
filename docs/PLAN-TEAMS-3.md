@@ -635,11 +635,10 @@ that turned into several commits, or was done differently, says so here and unde
   - [x] 8b. `feat(ui): a stalled team, a role asked for its result, and the reminder's setting`
   - [x] 8c. `feat(ui): this changed while you were looking`
 - [x] 9. `docs(teams): results, stalls and named verdicts`, after `fix(teams): reminders count from the start, on or off`
-- [ ] End to end; released
 
 ### M2 — Questions, goals in order, deliverables (v0.22.0)
 
-- [ ] 1. `feat(teams): the lead asks questions on a goal`
+- [x] 1. `feat(teams): the lead asks questions on a goal`
 - [ ] 2. `feat(teams): the planning playbook asks before it plans`
 - [ ] 3. `feat(teams): goals in order`
 - [ ] 4. `feat(teams): a task's deliverables, checked at task_done`
@@ -647,7 +646,6 @@ that turned into several commits, or was done differently, says so here and unde
 - [ ] 6. `feat(teams): the content, research and business templates name deliverables`
 - [ ] 7. `feat(ui): questions, goals in order, deliverables`
 - [ ] 8. `docs(teams): questions, goals in order, deliverables`
-- [ ] End to end; released
 
 ### M3 — Checks that fit the change (v0.23.0)
 
@@ -659,7 +657,6 @@ that turned into several commits, or was done differently, says so here and unde
 - [ ] 6. `feat(teams): say whether a goal's branch was pushed at the approved commit`
 - [ ] 7. `feat(ui): checks, stages by files, the whole-change run`
 - [ ] 8. `docs(teams): checks`
-- [ ] End to end; released
 
 ### M4 — A team that learns (v0.24.0)
 
@@ -672,7 +669,12 @@ that turned into several commits, or was done differently, says so here and unde
 - [ ] 7. `feat(mcp): team_template_propose`
 - [ ] 8. `feat(ui): versions, how a goal went, suggestions, proposed templates`
 - [ ] 9. `docs(teams): a team that learns`
-- [ ] End to end; released
+
+### The release (M1–M4 together)
+
+- [ ] The Windows suite on the Windows desktop
+- [ ] End to end, M1 to M4
+- [ ] Released on both computers
 
 ## Changes to this plan
 
@@ -701,3 +703,6 @@ that turned into several commits, or was done differently, says so here and unde
 | 2026-12-21 | A task's verdict names the commit its work was at when its sheet showed it, kept for that task until you say you read it again ("I read it again"), never moved by a diff that reloads by itself; a frame that moves the work, or the board's `409 work_moved` (the sheet then reads the task again), says "this changed while you were looking" and holds the verdict as typed. An approval names the plan's revision the same way. A goal's final verdict names where the change you read ends (its diff once read, else where its round opened); a move of the team's branch is learned from the refusal, which reads the diff's tip. A refusal the page sees no move for is shown in the board's words. | What you approve is what you saw, and a verdict you typed is not lost to a move you could not see. A task's edit does not publish its goal again and nothing publishes the branch's tip, so the refusal is often the first word of either. |
 | 2026-12-21 | Reminders count from Mother Claude's first look after a start, whether they are on or not: turning them on, the first time or again, sends what came due since, once each. The row for item 7 said turning them on sends no burst, which held only the first time in a run. | A restart is what could repeat a reminder; turning them on is the user asking for them. One rule, whatever the order. |
 | 2026-12-21 | M1's docs also give ROUTING.md the reminder's setting, TEAMS.md a section on whose move it is and one on a role that stops without a result, and the help the stalled team and the reminder. | The setting is the scheduler's file; a stall is what the user sees first. |
+| 2026-12-21 | M1 to M4 ship as one release once M4 is done, not four: no release between the milestones. | Your call: building and releasing on both computers takes too long to repeat four times. |
+| 2026-12-21 | The lead may ask on any goal that is open, not only one that plans, and may withdraw a question it no longer needs answered (`team_goal` `withdraw`). Asking takes back the approval a plan waited for; the lead's own approval (where the lead approves plans) waits for the answers too, the user's never does. A goal keeps 40 questions at most. A question also keeps who asked it (`askedBy`) and when it was withdrawn (`withdrawnAt`); `freeText` is kept only beside options. | A question can come up mid-work; a question asked by mistake must not hold a plan for ever; the user may approve what they see. |
+| 2026-12-21 | A goal's open questions are one need, with how many more wait, and one push of a new kind (*The lead has a question*, under the Questions setting). They are the user's move, and a goal that plans waits for them instead of for the lead. `team_status` counts them on each goal (`questions`). | One line per goal on the screens; the lead is not nudged while it waits for answers. |

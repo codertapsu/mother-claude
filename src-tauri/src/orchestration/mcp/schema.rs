@@ -402,7 +402,10 @@ pub fn definitions() -> Vec<ToolDef> {
                 merge into the target, which Mother Claude checks, or a pull request you name \
                 (pullRequest) — cancelled when it is dropped (its open tasks are cancelled with it), planning \
                 to rework its plan; ruling records what you decided about it (decided, why, \
-                costIfWrong). team_status lists the goals."
+                costIfWrong). With id and ask, ask your user what only they can decide about it \
+                (see ask): they answer on their phone or desktop, you hear each answer, and the \
+                plan's approval waits for their answers; withdraw takes yours back. team_status \
+                lists the goals."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -414,7 +417,26 @@ pub fn definitions() -> Vec<ToolDef> {
                     "planRef": { "type": "string", "description": "Where its plan is written: a path in the repository." },
                     "report": { "type": "string", "description": "What came of it: a goal is closed as done with one." },
                     "pullRequest": { "type": "string", "description": "With status done, when the team's work goes to a pull request: its address (https://…)." },
-                    "ruling": ruling_property()
+                    "ruling": ruling_property(),
+                    "ask": {
+                        "type": "array",
+                        "maxItems": 3,
+                        "description": "With id, in a call of its own: questions for your user about the goal, only what they can decide (at most 3 at a time, 12 waiting at once). Each: text; options (2 to 6 answers, or none for an answer in their words); multi (several may be picked); freeText (their own words are welcome beside the options); why (what the answer changes: required); recommended (the number of the option you recommend, from 1).",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "text": { "type": "string" },
+                                "options": { "type": "array", "items": { "type": "string" }, "maxItems": 6 },
+                                "multi": { "type": "boolean" },
+                                "freeText": { "type": "boolean" },
+                                "why": { "type": "string" },
+                                "recommended": { "type": "integer", "minimum": 1 }
+                            },
+                            "required": ["text", "why"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "withdraw": { "type": "array", "items": { "type": "integer" }, "description": "With id: the numbers of your questions on it that need no answer now." }
                 },
                 "additionalProperties": false
             }),

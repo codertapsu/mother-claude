@@ -115,6 +115,22 @@ pub fn of(team: &Team, board: &Board) -> Vec<Move> {
     let mut out = Vec::new();
     for g in board.goals.iter().filter(|g| !g.status.ended()) {
         out.extend(goal_move(team, board, g, final_review, due.contains(&g.id)));
+        // The questions the lead asked on it: the user's to answer.
+        if let Some(since) = g.asking_since() {
+            let n = g.open_questions().count();
+            let what = match n {
+                1 => "the lead's question".to_string(),
+                n => format!("the lead's {n} questions"),
+            };
+            out.push(
+                Move::new(
+                    Who::User,
+                    format!("Answer {what} on goal {} {}.", g.id, titled(&g.title)),
+                    since,
+                )
+                .goal(g.id),
+            );
+        }
     }
     for t in board.tasks.iter().filter(|t| !t.status.ended()) {
         out.extend(task_move(t, lead));
@@ -136,6 +152,9 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
                     format!("Approve the plan of goal {id} {title}, or send it back."),
                     at,
                 ),
+                // It waits for the user's answers to the lead's questions:
+                // theirs is the move ([`of`]).
+                None if g.asking_since().is_some() => return None,
                 None => {
                     let approval = match team.template.approvals.plan {
                         Approver::User => " to ask your user to approve its plan",
@@ -534,6 +553,51 @@ mod tests {
         // A stopped team has no moves.
         t.stopped = true;
         assert!(of(&t, &b).is_empty());
+    }
+
+    #[test]
+    fn the_leads_questions_on_a_goal_are_the_users_to_answer() {
+        use crate::orchestration::board::Question;
+        let t = team();
+        let ask = |id: u64, at: i64| Question {
+            id,
+            text: "Which database?".into(),
+            asked_at: at,
+            ..Default::default()
+        };
+        // Planning: the goal waits for the answers, not for the lead.
+        let mut planning = goal(1, GoalStatus::Planning);
+        planning.questions = vec![ask(1, 30), ask(2, 20)];
+        // Active: its tasks' moves go on beside them.
+        let mut active = goal(2, GoalStatus::Active);
+        active.questions = vec![ask(1, 40)];
+        let mut held = task(5, TaskStatus::InProgress);
+        held.goal_id = Some(2);
+        held.claimed_by = Some("s-frontend".into());
+        let b = board(vec![planning, active], vec![held]);
+        let moves = of(&t, &b);
+        assert_eq!(
+            who(&moves),
+            vec![
+                (Who::User, Some(1), None),
+                (Who::User, Some(2), None),
+                (Who::Role, Some(2), Some(5)),
+            ]
+        );
+        assert_eq!(
+            moves[0].what,
+            "Answer the lead's 2 questions on goal 1 «Goal 1»."
+        );
+        assert_eq!(moves[0].since, 20);
+        assert_eq!(
+            moves[1].what,
+            "Answer the lead's question on goal 2 «Goal 2»."
+        );
+        // Answered or withdrawn, the plan is the lead's again.
+        let mut b = b;
+        b.goals[0].questions[0].answer = Some(Default::default());
+        b.goals[0].questions[1].withdrawn_at = Some(50);
+        assert_eq!(who(&of(&t, &b))[0], (Who::Lead, Some(1), None));
     }
 
     #[test]

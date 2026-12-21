@@ -20,7 +20,7 @@ use axum::extract::State;
 use axum::Json;
 use serde::Serialize;
 
-use super::board::{FinalState, GateState, Goal, GoalStatus, Reviewer, Task, WaitKind};
+use super::board::{FinalState, GateState, Goal, GoalStatus, Question, Reviewer, Task, WaitKind};
 use super::budget::BudgetState;
 use super::capacity::span_label;
 use super::moves::Move;
@@ -43,7 +43,8 @@ pub enum NeedKind {
     /// The lead asks for a role the team lacks.
     RoleRequest,
     /// A task's holder needs what only they can give: the lead passed its
-    /// question on, or it needs access.
+    /// question on, or it needs access — or the lead asks them about a goal
+    /// ([`Goal::questions`]; the need names the goal, no task).
     Question,
     /// A role has waited to start for long
     /// ([`super::launcher::WAIT_PUSH_AFTER_MS`]).
@@ -242,6 +243,25 @@ pub fn of(
                 Some(at),
                 &g.title,
                 format!("The lead asks you to approve the plan of goal {}.", g.id),
+            );
+            n.goal = Some(g.id);
+            out.push(n);
+        }
+        let open: Vec<&Question> = g.open_questions().collect();
+        if let Some(first) = open.first() {
+            let more = match open.len() - 1 {
+                0 => String::new(),
+                n => format!(" (and {n} more)"),
+            };
+            let mut n = Need::new(
+                NeedKind::Question,
+                g.asking_since(),
+                &g.title,
+                format!(
+                    "The lead asks you about goal {}: {}{more}.",
+                    g.id,
+                    quoted(&first.text)
+                ),
             );
             n.goal = Some(g.id);
             out.push(n);
@@ -670,6 +690,45 @@ mod tests {
             applies: true,
             note: None,
         }
+    }
+
+    #[test]
+    fn the_leads_open_questions_on_a_goal_need_the_user() {
+        use crate::orchestration::board::{Answer, Question};
+        let t = team();
+        let ask = |id: u64, text: &str, at: i64| Question {
+            id,
+            text: text.into(),
+            asked_at: at,
+            ..Default::default()
+        };
+        let mut g = Goal {
+            id: 4,
+            title: "Checkout".into(),
+            questions: vec![
+                ask(1, "Answered?", 1),
+                ask(2, "Which   payment\nprovider?", 9),
+                ask(3, "Taxes?", 6),
+            ],
+            ..Default::default()
+        };
+        g.questions[0].answer = Some(Answer::default());
+        let needs = of(&t, std::slice::from_ref(&g), &[], &[], &[], NOW);
+        assert_eq!(kinds(&needs), [NeedKind::Question]);
+        let n = &needs[0];
+        assert_eq!((n.goal, n.task, n.since), (Some(4), None, Some(6)));
+        assert_eq!(n.title, "Checkout");
+        assert_eq!(
+            n.detail,
+            "The lead asks you about goal 4: «Which payment provider?» (and 1 more)."
+        );
+        // None open, nothing needed; nor on a goal that ended.
+        g.questions[1].withdrawn_at = Some(10);
+        g.questions[2].answer = Some(Answer::default());
+        assert!(of(&t, std::slice::from_ref(&g), &[], &[], &[], NOW).is_empty());
+        g.questions[2].answer = None;
+        g.status = GoalStatus::Cancelled;
+        assert!(of(&t, &[g], &[], &[], &[], NOW).is_empty());
     }
 
     #[test]

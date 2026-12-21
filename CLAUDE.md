@@ -297,7 +297,10 @@ is the only verified evidence; a failure sends the task back with the
 output, a round of its review). **Who approves
 a goal's plan** (`Template.approvals`: the lead, or the user) is the
 team's own setting and a state on the board (`Goal.asked_at`), never an
-approval card — and so is **a goal's final review** (`Goal.review`,
+approval card — and so are **the lead's questions on a goal**
+(`Goal.questions`, `team_goal` `ask`; answered by `POST
+…/goals/{goal}/questions/{q}`, the lead's ask of a plan waiting for
+them) and **a goal's final review** (`Goal.review`,
 `Board::open_final_review`, `review_goal`): once its work has ended
 Mother Claude opens it on the whole change (the goal's base to the
 team's branch) in the template's stages, the user's last with

@@ -26,8 +26,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::board::{
-    Actor, BoardError, Decision, Goal, GoalChangeKind, GoalDraft, GoalPatch, GoalStatus, TaskDraft,
-    TaskPatch,
+    Actor, AnswerDraft, BoardError, Decision, Goal, GoalChangeKind, GoalDraft, GoalPatch,
+    GoalStatus, TaskDraft, TaskPatch,
 };
 use super::teams::{self, RoleOverride, Starter, Team, TeamFolder};
 use super::templates::{self, Template, TemplateError};
@@ -140,6 +140,10 @@ pub fn router() -> axum::Router<AppState> {
                 .layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
         )
         .route("/teams/{id}/goals/{goal}/send-back", post(send_back_goal))
+        .route(
+            "/teams/{id}/goals/{goal}/questions/{q}",
+            post(answer_question),
+        )
         .route("/teams/{id}/goals/{goal}/review", post(review_goal))
         .route("/teams/{id}/goals/{goal}/diff", get(goal_diff))
         .route("/teams/{id}/decisions", get(list_decisions))
@@ -193,6 +197,7 @@ pub(super) fn board_error(e: BoardError) -> ApiError {
         BoardError::Invalid(_) => ApiError::unprocessable("invalid_task", e.to_string()),
         BoardError::Conflict(_) => ApiError::conflict("task_conflict", e.to_string()),
         BoardError::NoGoal(_) => ApiError::not_found("goal_not_found", e.to_string()),
+        BoardError::NoQuestion(..) => ApiError::not_found("question_not_found", e.to_string()),
         BoardError::Moved(_) | BoardError::PlanChanged(_) => {
             ApiError::conflict(e.code(), e.to_string())
         }
@@ -2212,6 +2217,46 @@ pub async fn send_back_goal(
         &ctx,
         &format!(
             "sent the plan of goal {goal} of the team on {} back",
+            team.label
+        ),
+    );
+    super::delegation::on_goal_change(&state, &id, change).await;
+    Ok(Json(shown(&state, &team, &out)))
+}
+
+/// `POST /api/teams/{id}/goals/{goal}/questions/{q} {picked?, text?}` → the
+/// goal: the user's answer to a question the lead asked on it — the options
+/// picked (their numbers, from 1) and what they wrote (`404
+/// question_not_found`; `409 goal_conflict` once it is answered or
+/// withdrawn, or its goal ended; `422 invalid_goal` for an answer it does
+/// not take). The lead hears it.
+pub async fn answer_question(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, goal, q)): Path<(String, u64, u64)>,
+    Body(body): Body<AnswerDraft>,
+) -> ApiResult<Json<Goal>> {
+    let team = team_of(&state, &id)?;
+    let actor = Actor::User(who(&state, &ctx));
+    let change = state
+        .teams
+        .boards
+        .mutate(&team.project, |b| {
+            b.answer_question(goal, q, body, &actor, now_ms())
+        })
+        .map_err(goal_error)?;
+    let out = change.goal.clone();
+    audit(
+        &state,
+        &ctx,
+        "team.goal.answer",
+        json!({ "team": id, "goal": goal, "question": q }),
+    );
+    note_device_action(
+        &state,
+        &ctx,
+        &format!(
+            "answered question {q} on goal {goal} of the team on {}",
             team.label
         ),
     );

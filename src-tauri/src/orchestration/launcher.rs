@@ -1726,6 +1726,7 @@ mod tests {
             history: Vec::new(),
             review: None,
             finish: None,
+            questions: Vec::new(),
             plan_rev: None,
             extra: BTreeMap::new(),
         }

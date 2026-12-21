@@ -97,6 +97,9 @@ pub enum PushKind {
     /// after a reminder, or silent in its turn; `label` is the role,
     /// `detail` what it stalls on.
     RoleStalled,
+    /// The lead asks the user about a goal (`question`); `label` is the goal
+    /// ("Goal 3"), `detail` the question.
+    GoalQuestion,
 }
 
 impl PushKind {
@@ -112,6 +115,7 @@ impl PushKind {
                 | PushKind::TaskQuestion
                 | PushKind::GoalReview
                 | PushKind::RoleRequest
+                | PushKind::GoalQuestion
         )
     }
 
@@ -131,6 +135,7 @@ impl PushKind {
                 | PushKind::RoleFailed
                 | PushKind::GateError
                 | PushKind::RoleStalled
+                | PushKind::GoalQuestion
         )
     }
 }
@@ -289,7 +294,8 @@ impl Suppressor {
             | PushKind::RoleRequest
             | PushKind::RoleFailed
             | PushKind::GateError
-            | PushKind::RoleStalled => true,
+            | PushKind::RoleStalled
+            | PushKind::GoalQuestion => true,
         }
     }
 
@@ -448,7 +454,7 @@ pub fn wants(dev: &DevicePush, ev: &PushEvent, now: i64) -> bool {
         | PushKind::GateError
         | PushKind::RoleStalled => p.failed,
         PushKind::GoalPlan | PushKind::GoalReview | PushKind::RoleRequest => p.plan,
-        PushKind::TaskQuestion => p.question,
+        PushKind::TaskQuestion | PushKind::GoalQuestion => p.question,
     }
 }
 

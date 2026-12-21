@@ -334,6 +334,9 @@ pub fn goal_notice(change: &GoalChange) -> Option<String> {
     let g = &change.goal;
     let who = change.actor.label();
     let head = format!("[Mother Claude · board] Goal {} ({})", g.id, g.title);
+    if change.is(GoalChangeKind::Answered) {
+        return Some(answered_notice(&head, &who, change));
+    }
     if change.is(GoalChangeKind::SentBack) {
         let note = g
             .history
@@ -395,6 +398,38 @@ pub fn goal_notice(change: &GoalChange) -> Option<String> {
     }
 }
 
+/// What the lead hears when the user answered a question it asked on a
+/// goal: the question, the answer (the user's words opened up as a
+/// message's are) and how many still wait.
+fn answered_notice(head: &str, who: &str, change: &GoalChange) -> String {
+    let g = &change.goal;
+    let answers: Vec<String> = change
+        .questions
+        .iter()
+        .filter_map(|id| g.questions.iter().find(|q| q.id == *id))
+        .filter_map(|q| {
+            let words = q.answer_words()?;
+            Some(format!(
+                "question {} («{}»): {}",
+                q.id,
+                quote(&unmarked(&q.text)),
+                quote(&unmarked(&words))
+            ))
+        })
+        .collect();
+    let left = match g.open_questions().count() {
+        0 => "No question of yours waits on it now.".to_string(),
+        1 => "1 question of yours still waits on it.".to_string(),
+        n => format!("{n} questions of yours still wait on it."),
+    };
+    format!(
+        "{head}: {who} answered {}. {left} team_goal {{\"id\": {}}} reads every question and \
+         answer.",
+        answers.join("; "),
+        g.id
+    )
+}
+
 /// Everything a goal's change sets off: the dashboard gets the goal (and
 /// what it did to tasks, whose holders are told), and the lead hears what
 /// someone else did to it.
@@ -424,6 +459,38 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
             ),
             None,
         );
+    }
+    // The lead asks the user about it: the phone and the desktop hear.
+    if change.is(GoalChangeKind::Questions) {
+        let g = &change.goal;
+        let asked: Vec<&Question> = change
+            .questions
+            .iter()
+            .filter_map(|id| g.questions.iter().find(|q| q.id == *id && q.is_open()))
+            .collect();
+        if let Some(first) = asked.first() {
+            let more = match asked.len() - 1 {
+                0 => String::new(),
+                n => format!(" (and {n} more)"),
+            };
+            let text = format!("{}{more}", quote(&first.text));
+            crate::server::push::on_team_event(
+                state,
+                team_id,
+                crate::server::push::PushKind::GoalQuestion,
+                &format!("Goal {}", g.id),
+                &text,
+            );
+            crate::server::ws::publish_notice(
+                state,
+                crate::claude::model::NoticeLevel::Info,
+                format!(
+                    "The lead of {} asks you about goal {} ({}): {text}",
+                    team.label, g.id, g.title
+                ),
+                None,
+            );
+        }
     }
     // Its final review waits for the user: the phone and the desktop hear.
     let for_user = change.is(GoalChangeKind::FinalReview)

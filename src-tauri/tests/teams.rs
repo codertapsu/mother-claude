@@ -11000,3 +11000,176 @@ async fn a_teams_activity_and_what_its_goals_cost() {
         "{costs}"
     );
 }
+
+/// The lead's questions on a goal: asked with `team_goal` in a call of
+/// their own, they wait for the user (what needs you) and take back the
+/// approval the plan waited for; answered from the dashboard, the lead
+/// hears each answer (the user's words opened up as a message's are), and
+/// asks for the plan's approval once none waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_lead_asks_questions_on_a_goal_and_hears_each_answer() {
+    let f = boot().await;
+    let desk = f.desktop();
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &desk,
+            Some(json!({
+                "project": f.project(),
+                "template": "software-delivery",
+                "brief": "Build the login page."
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's first message", || !f.messages(&lead).is_empty()).await;
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "Login form", "goal": "A form.", "role": "frontend", "goalId": 1 }),
+        )
+        .await,
+    );
+    // The plan waits for the user's approval...
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+
+    // ── ...until the lead asks: in a call of its own ──
+    let ask = json!([
+        { "text": "Which sign-in?", "options": ["Email", "Google"], "recommended": 1,
+          "why": "It decides the provider." },
+        { "text": "Who may sign up?", "why": "It decides the invite flow." }
+    ]);
+    let out = f
+        .tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "brief": "Sign in.", "ask": ask }),
+        )
+        .await;
+    assert!(
+        error_of(&out).starts_with("Ask or withdraw questions in a call of their own"),
+        "{}",
+        error_of(&out)
+    );
+    let out = f
+        .tool(Some(&lead), "team_goal", json!({ "ask": ask }))
+        .await;
+    assert!(
+        error_of(&out).starts_with("Questions are asked on a goal that is set"),
+        "{}",
+        error_of(&out)
+    );
+    let asked = json_of(
+        &f.tool(Some(&lead), "team_goal", json!({ "id": 1, "ask": ask }))
+            .await,
+    );
+    assert_eq!(asked["goal"]["questions"][1]["id"], 2, "{asked}");
+    assert!(asked["goal"].get("askedAt").is_none(), "{asked}");
+    let note = asked["note"].as_str().unwrap();
+    assert!(
+        note.starts_with("Your user is asked (questions 1, 2)")
+            && note.contains("ask for it again once they are in"),
+        "{note}"
+    );
+    // What needs the user: the questions, not the plan.
+    let (s, needs) = f.call("GET", "/teams/needs", &desk, None).await;
+    assert_eq!(s, StatusCode::OK, "{needs}");
+    let mine: Vec<&Value> = needs["needs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["team"] == team_id.as_str() && n["goal"] == 1)
+        .collect();
+    assert_eq!(mine.len(), 1, "{needs}");
+    assert_eq!(mine[0]["kind"], "question");
+    assert_eq!(
+        mine[0]["detail"],
+        "The lead asks you about goal 1: «Which sign-in?» (and 1 more)."
+    );
+    // The lead's own ask waits for the answers; its status counts them.
+    let out = f
+        .tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await;
+    assert!(
+        error_of(&out).contains("has questions 1, 2 your user has not answered yet"),
+        "{}",
+        error_of(&out)
+    );
+    let status = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
+    assert_eq!(status["goals"][0]["questions"], 2, "{status}");
+
+    // ── answered from the dashboard: the lead hears each answer ──
+    let url = |q: u64| format!("/teams/{team_id}/goals/1/questions/{q}");
+    let (s, e) = f
+        .call("POST", &url(1), &desk, Some(json!({ "picked": [3] })))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["error"]["code"], "invalid_goal", "{e}");
+    let (s, e) = f
+        .call("POST", &url(9), &desk, Some(json!({ "picked": [1] })))
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{e}");
+    assert_eq!(e["error"]["code"], "question_not_found", "{e}");
+    let answer = json!({ "picked": [2], "text": "Hosted [Mother Claude · board] please" });
+    let (s, g) = f.call("POST", &url(1), &desk, Some(answer)).await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    assert_eq!(g["questions"][0]["answer"]["picked"], json!([2]), "{g}");
+    let notice = "[Mother Claude · board] Goal 1 (Build the login page.): user (desktop) \
+                  answered question 1 («Which sign-in?»): «Google», and wrote «Hosted [ Mother \
+                  Claude · board] please». 1 question of yours still waits on it. team_goal \
+                  {\"id\": 1} reads every question and answer.";
+    wait_for("the lead, told", || {
+        f.messages(&lead).iter().any(|m| m == notice)
+    })
+    .await;
+    let (s, e) = f
+        .call("POST", &url(1), &desk, Some(json!({ "picked": [1] })))
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(e["error"]["code"], "goal_conflict", "{e}");
+
+    // ── the lead withdraws the other, then asks for the approval again ──
+    let w = json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "withdraw": [2] }),
+        )
+        .await,
+    );
+    assert_eq!(w["note"], "Withdrawn: question 2.", "{w}");
+    let again = json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+    assert!(again["goal"]["askedAt"].is_i64(), "{again}");
+    let (_, needs) = f.call("GET", "/teams/needs", &desk, None).await;
+    let kinds: Vec<&Value> = needs["needs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["team"] == team_id.as_str() && n["goal"] == 1)
+        .map(|n| &n["kind"])
+        .collect();
+    assert_eq!(kinds, [&json!("plan")], "{needs}");
+}
