@@ -317,6 +317,13 @@ export interface ReportRow {
   gates: number;
   gatesPassed: number;
   gatePassRate?: number;
+  /** Completed ends a review read in stages, those accepted at their first
+   * review, and the send-backs before the rest were accepted (absent from
+   * an older server). */
+  reviewed?: number;
+  firstPass?: number;
+  sentBack?: number;
+  firstPassRate?: number;
   escalationRate?: number;
   windowPct?: number;
   windowPctPerCompleted?: number;

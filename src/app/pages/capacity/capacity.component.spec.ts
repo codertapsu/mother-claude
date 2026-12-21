@@ -358,6 +358,10 @@ describe('RoutingReportComponent', () => {
     expect(text).toContain('By class, model and effort');
     expect(text).toContain('implement');
     expect(text).toContain('Sonnet · medium');
+    // The tasks accepted at their first review, and those sent back.
+    const tile = (fixture.nativeElement as HTMLElement).querySelector('.tile.first-pass');
+    expect(tile?.textContent).toContain('Accepted at first review');
+    expect(tile?.textContent).toMatch(/\d+ of \d+ reviewed, \d+ sent back/);
     expect(backend.urls).toContain('/routing/report?days=30');
     const seven = [...(fixture.nativeElement as HTMLElement).querySelectorAll('button')].find(
       (b) => b.textContent?.trim() === '7 days',

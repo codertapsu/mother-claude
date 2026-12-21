@@ -140,6 +140,7 @@ const COSTS = {
       goal: 1,
       title: 'Sign in',
       status: 'active',
+      neededYou: 2,
       tasks: 3,
       completed: 2,
       failed: 1,
@@ -236,11 +237,12 @@ describe('TeamActivityComponent', () => {
     const rows = [...el.querySelectorAll<HTMLElement>('table.costs tbody tr')];
     const cells = (r: Element | null) => [...(r?.querySelectorAll('th, td') ?? [])].map(text);
     expect(rows.map((r) => r.dataset['goal'])).toEqual(['1', 'none']);
-    expect(cells(rows[0])).toEqual(['1. Sign in', '2 / 3', '$3.50', '1.20M', '$1.75']);
-    expect(cells(rows[1])).toEqual(['No goal', '1 / 1', '$0.50', '90k', '$0.50']);
+    expect(cells(rows[0])).toEqual(['1. Sign in', '2 / 3', '2', '$3.50', '1.20M', '$1.75']);
+    expect(cells(rows[1])).toEqual(['No goal', '1 / 1', '', '$0.50', '90k', '$0.50']);
     expect(cells(el.querySelector('table.costs tfoot tr'))).toEqual([
       'All',
       '3 / 4',
+      '2',
       '$4.00',
       '1.29M',
       '—',

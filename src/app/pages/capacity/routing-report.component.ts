@@ -100,6 +100,21 @@ import { formatTokens, formatUsd } from '../../shared/util';
               'gates passed {pct}' | t: { pct: ratio(r.totals.gatePassRate) }
             }}</span>
           </div>
+          @if (r.totals.reviewed) {
+            <div class="card tile first-pass">
+              <span class="field-label">{{ 'Accepted at first review' | t }}</span>
+              <span class="big">{{ ratio(r.totals.firstPassRate) }}</span>
+              <span class="muted small">{{
+                '{n} of {m} reviewed, {sent} sent back'
+                  | t
+                    : {
+                        n: r.totals.firstPass ?? 0,
+                        m: r.totals.reviewed,
+                        sent: r.totals.sentBack ?? 0,
+                      }
+              }}</span>
+            </div>
+          }
           <div class="card tile">
             <span class="field-label">{{ 'Cache hits' | t }}</span>
             <span class="big">{{ ratio(r.totals.cacheHitRatio) }}</span>
@@ -127,6 +142,7 @@ import { formatTokens, formatUsd } from '../../shared/util';
                 <th scope="col" class="n">{{ 'Per completed' | t }}</th>
                 <th scope="col" class="n">{{ 'Escalated' | t }}</th>
                 <th scope="col" class="n">{{ 'Gates passed' | t }}</th>
+                <th scope="col" class="n">{{ 'First review' | t }}</th>
               </tr>
             </thead>
             <tbody>
@@ -138,6 +154,7 @@ import { formatTokens, formatUsd } from '../../shared/util';
                   <td class="n">{{ usd(c.costPerCompletedUsd) }}</td>
                   <td class="n">{{ ratio(c.escalationRate) }}</td>
                   <td class="n">{{ ratio(c.gatePassRate) }}</td>
+                  <td class="n">{{ ratio(c.firstPassRate) }}</td>
                 </tr>
               }
             </tbody>
@@ -156,6 +173,7 @@ import { formatTokens, formatUsd } from '../../shared/util';
                 <th scope="col" class="n">{{ 'Tokens each' | t }}</th>
                 <th scope="col" class="n">{{ 'Cache hits' | t }}</th>
                 <th scope="col" class="n">{{ 'Escalated' | t }}</th>
+                <th scope="col" class="n">{{ 'First review' | t }}</th>
               </tr>
             </thead>
             <tbody>
@@ -173,6 +191,7 @@ import { formatTokens, formatUsd } from '../../shared/util';
                   <td class="n">{{ tokens(x.tokensPerCompleted) }}</td>
                   <td class="n">{{ ratio(x.cacheHitRatio) }}</td>
                   <td class="n">{{ ratio(x.escalationRate) }}</td>
+                  <td class="n">{{ ratio(x.firstPassRate) }}</td>
                 </tr>
               }
             </tbody>

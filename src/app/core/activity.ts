@@ -62,6 +62,8 @@ export interface GoalCost extends ReportRow {
   /** While the board has the goal. */
   title?: string;
   status?: GoalStatus;
+  /** How often it needed you, while the board has it. */
+  neededYou?: number;
 }
 
 /** `GET /api/teams/{id}/costs`. */
@@ -145,6 +147,10 @@ function rowOf(v: unknown): ReportRow | null {
     gates: n('gates'),
     gatesPassed: n('gatesPassed'),
     gatePassRate: opt('gatePassRate'),
+    reviewed: opt('reviewed'),
+    firstPass: opt('firstPass'),
+    sentBack: opt('sentBack'),
+    firstPassRate: opt('firstPassRate'),
     escalationRate: opt('escalationRate'),
     windowPct: opt('windowPct'),
     windowPctPerCompleted: opt('windowPctPerCompleted'),
@@ -168,6 +174,8 @@ export function normalizeTeamCosts(v: unknown): TeamCosts {
     if (str(r['title'])) cost.title = str(r['title']);
     const status = GOAL_STATUSES.find((s) => s === r['status']);
     if (status) cost.status = status;
+    const asked = num(r['neededYou']);
+    if (asked !== undefined) cost.neededYou = asked;
     goals.push(cost);
   }
   return {

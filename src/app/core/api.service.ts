@@ -132,12 +132,15 @@ import {
 } from './moves';
 import type {
   AnswerBody,
+  AppliedSuggestion,
+  ApplySuggestionBody,
   Decision,
   DeliverableView,
   DiffQuery,
   GateView,
   GoalDraft,
   GoalPatch,
+  GoalRetrospective,
   MessageSent,
   NewProject,
   NewProjectBody,
@@ -1914,6 +1917,29 @@ export class ApiService {
    * picked (their numbers) and what you wrote. The lead hears it. */
   answerGoalQuestion(id: string, goal: number, q: number, body: AnswerBody): Promise<TeamGoal> {
     return this.post<TeamGoal>(`/teams/${enc(id)}/goals/${goal}/questions/${q}`, body);
+  }
+
+  /** How a goal went, computed at each read. */
+  goalRetrospective(id: string, goal: number): Promise<GoalRetrospective> {
+    return this.req<GoalRetrospective>(`/teams/${enc(id)}/goals/${goal}/retrospective`);
+  }
+
+  /** Apply a suggestion of the lead's as your own edit of the team. */
+  applyGoalSuggestion(
+    id: string,
+    goal: number,
+    s: number,
+    body: ApplySuggestionBody,
+  ): Promise<AppliedSuggestion> {
+    return this.post<AppliedSuggestion>(
+      `/teams/${enc(id)}/goals/${goal}/suggestions/${s}/apply`,
+      body,
+    );
+  }
+
+  /** Leave a suggestion of the lead's as it is. */
+  dismissGoalSuggestion(id: string, goal: number, s: number): Promise<TeamGoal> {
+    return this.post<TeamGoal>(`/teams/${enc(id)}/goals/${goal}/suggestions/${s}/dismiss`, {});
   }
 
   /** Send a plan the lead asked you to approve back to it, saying what to

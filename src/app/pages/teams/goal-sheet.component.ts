@@ -42,6 +42,8 @@ import {
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { GoalQuestionsComponent } from './goal-questions.component';
+import { GoalRetroComponent } from './goal-retro.component';
+import { GoalSuggestionsComponent } from './goal-suggestions.component';
 import { TaskGateComponent } from './task-gate.component';
 import { VerdictFormComponent, movedOn } from './verdict-form.component';
 import { VerdictListComponent } from './verdict-list.component';
@@ -101,6 +103,8 @@ export function goalStatusLabel(g: TeamGoal): string {
   imports: [
     FormsModule,
     GoalQuestionsComponent,
+    GoalRetroComponent,
+    GoalSuggestionsComponent,
     SheetComponent,
     TaskGateComponent,
     TimeAgoComponent,
@@ -349,6 +353,12 @@ export function goalStatusLabel(g: TeamGoal): string {
               <div class="field-label">{{ 'Report' | t }}</div>
               <p class="brief">{{ g.report }}</p>
             </div>
+          }
+          @if (tasks().length || ended()) {
+            <mc-goal-retro class="card retro" [team]="team().id" [goal]="g" />
+          }
+          @if (g.suggestions?.length) {
+            <mc-goal-suggestions [team]="team()" [goal]="g" (changed)="changed.emit($event)" />
           }
           @if (decisions().length) {
             <div>

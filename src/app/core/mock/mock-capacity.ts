@@ -627,6 +627,10 @@ function row(
     cacheWrite: Math.round(tokens * 0.05),
     gates,
     gatesPassed: passed,
+    // A review read each completed task; about one in three was sent back.
+    reviewed: completed,
+    firstPass: completed - Math.floor(completed / 3),
+    sentBack: Math.floor(completed / 3),
     perToken: 0,
   });
 }
@@ -648,6 +652,9 @@ function sum(a: ReportRow, b: ReportRow): ReportRow {
     cacheWrite: a.cacheWrite + b.cacheWrite,
     gates: a.gates + b.gates,
     gatesPassed: a.gatesPassed + b.gatesPassed,
+    reviewed: (a.reviewed ?? 0) + (b.reviewed ?? 0),
+    firstPass: (a.firstPass ?? 0) + (b.firstPass ?? 0),
+    sentBack: (a.sentBack ?? 0) + (b.sentBack ?? 0),
   };
 }
 
@@ -661,6 +668,9 @@ function finish(r: ReportRow): ReportRow {
     tokensPerCompleted: r.completed ? Math.round(r.tokens / r.completed) : undefined,
     cacheHitRatio: inputs ? Math.round((r.cacheRead / inputs) * 1e4) / 1e4 : undefined,
     gatePassRate: r.gates ? Math.round((r.gatesPassed / r.gates) * 1e4) / 1e4 : undefined,
+    firstPassRate: r.reviewed
+      ? Math.round(((r.firstPass ?? 0) / r.reviewed) * 1e4) / 1e4
+      : undefined,
     escalationRate: r.tasks ? Math.round((r.escalated / r.tasks) * 1e4) / 1e4 : undefined,
     minutesPerCompleted: r.completed ? 24.5 : undefined,
   };

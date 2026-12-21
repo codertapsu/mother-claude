@@ -4,6 +4,7 @@
 // are translated where they are read (docs/I18N.md).
 
 import { tr } from './i18n/i18n';
+import type { ReportRow } from './capacity';
 import type { SessionSummary } from './models';
 import type { RoutineView } from './routines';
 import { pathWithin, samePath } from './paths';
@@ -748,6 +749,102 @@ export function openQuestions(g: TeamGoal): GoalQuestion[] {
   return (g.questions ?? []).filter(questionOpen);
 }
 
+/** What a suggestion of the lead's would change (`board::SuggestionKind`);
+ * `other`: a kind a newer version wrote, shown and never applied. */
+export type SuggestionKind = 'charterAppend' | 'reviewRounds' | 'stage' | 'check' | 'other';
+
+/** A change the lead suggests to its team as it closes a goal
+ * (`board::Suggestion`): it changes the team only once you apply it, as an
+ * edit of yours. */
+export interface GoalSuggestion {
+  /** Its number on its goal, from 1. */
+  id: number;
+  kind: SuggestionKind;
+  /** The role whose charter it adds to (`charterAppend`). */
+  role?: string;
+  /** The line it adds to a charter, or the change in a line. */
+  text?: string;
+  /** The rounds (`reviewRounds`), the stage or the check it adds. */
+  value?: unknown;
+  /** What the goal showed. */
+  why: string;
+  state: 'open' | 'applied' | 'dismissed';
+  suggestedAt: number;
+  suggestedBy: string;
+  decided?: { at: number; by: string };
+}
+
+/** `POST …/goals/{goal}/suggestions/{s}/apply`. */
+export interface ApplySuggestionBody {
+  /** The SHA-256 of the commands a check would have Mother Claude run. */
+  acceptCommand?: string;
+  /** Change the template the team was made from too, as a new version. */
+  alsoTemplate?: boolean;
+}
+
+export interface AppliedSuggestion {
+  team: TeamView;
+  goal?: TeamGoal;
+  /** With `alsoTemplate`: the template as saved (`null`: it could not be). */
+  template?: TeamTemplate | null;
+}
+
+/** The send-backs of a goal's tasks at one review stage (`retro::StageCount`;
+ * `stage` empty: a review without stages). */
+export interface StageCount {
+  stage: string;
+  count: number;
+}
+
+/** One role's part in a goal (`retro::RoleRetro`). */
+export interface RoleRetro {
+  role: string;
+  title: string;
+  /** Its tasks in this goal, and how many were sent back. */
+  tasks: number;
+  sentBack: number;
+  /** On the team's whole board: its tasks a review read, and how many of
+   * them were sent back at least once. */
+  reviewed: number;
+  reviewedSentBack: number;
+  /** Why it is flagged: a record clearly worse than the rest of the team's. */
+  flag?: string;
+}
+
+/** `GET /api/teams/{id}/goals/{goal}/retrospective`: how a goal went,
+ * computed at each read (`orchestration::retro`). */
+export interface GoalRetrospective {
+  goal: number;
+  title: string;
+  status: GoalStatus;
+  createdAt: number;
+  endedAt?: number;
+  /** From its creation to its end, or to now while it is open. */
+  minutes: number;
+  tasks: { total: number; done: number; failed: number; cancelled: number; open: number };
+  /** Its tasks a review read, and those accepted at their first review. */
+  reviewed: number;
+  firstPass: number;
+  sentBack: StageCount[];
+  /** Failed runs of Mother Claude's checks: on its tasks, on its whole change. */
+  checksFailed: number;
+  wholeFailed: number;
+  /** Times a new session of a role took one of its tasks over. */
+  freshSessions: number;
+  rulings: number;
+  neededYou: {
+    plans: number;
+    questions: number;
+    taskQuestions: number;
+    verdicts: number;
+    rulings: number;
+    total: number;
+  };
+  cost?: ReportRow;
+  roles: RoleRetro[];
+  estimateNote: string;
+}
+
 /** A goal of a team's board: what its tasks are for. */
 export interface TeamGoal {
   id: number;
@@ -775,6 +872,8 @@ export interface TeamGoal {
   finish?: GoalFinished;
   /** What the lead asked you about it, and your answers: what was agreed. */
   questions?: GoalQuestion[];
+  /** What the lead suggests changing in the team, from its close. */
+  suggestions?: GoalSuggestion[];
   createdBy: string;
   createdAt: number;
   updatedAt: number;

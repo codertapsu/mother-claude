@@ -22,8 +22,10 @@ import { ROUTINES_MAX, Routine, RoutineTask, RoutineView } from '../routines';
 import { Repeat, normalizeRepeat } from '../schedules';
 import {
   CHECK_ID_MAX,
+  Check,
   Decision,
   GATE_CHECK,
+  GoalRetrospective,
   GoalReview,
   GoalStatus,
   MAX_CHECKS,
@@ -55,8 +57,10 @@ import {
   TEAM_SETTINGS,
   DeliverableView,
   DiffFile,
+  ReviewStage,
   ReviewState,
   RoleRequest,
+  RoleRetro,
   TeamNeed,
   TeamNeedOf,
   VerdictDraft,
@@ -844,6 +848,18 @@ export class MockTeams {
       });
     }
     if (rest === 'goals' && method === 'POST') return this.createGoal(team, b);
+    const retro = /^goals\/(\d+)\/retrospective$/.exec(rest);
+    if (retro && method === 'GET') {
+      const goal = this.goal(team, Number(retro[1]));
+      if (!goal) return fail(404, 'goal_not_found', `No goal ${retro[1]} on this board.`);
+      return json(this.retrospective(team, goal));
+    }
+    const sm = /^goals\/(\d+)\/suggestions\/(\d+)\/(apply|dismiss)$/.exec(rest);
+    if (sm && method === 'POST') {
+      const goal = this.goal(team, Number(sm[1]));
+      if (!goal) return fail(404, 'goal_not_found', `No goal ${sm[1]} on this board.`);
+      return this.decideSuggestion(team, goal, Number(sm[2]), sm[3] === 'apply', b);
+    }
     const am = /^goals\/(\d+)\/questions\/(\d+)$/.exec(rest);
     if (am && method === 'POST') {
       const goal = (this.goals.get(team.id) ?? []).find((g) => g.id === Number(am[1]));
@@ -3114,13 +3130,248 @@ export class MockTeams {
         return {
           ...finish(byGoal.get(id) ?? row()),
           ...(id !== undefined ? { goal: id } : {}),
-          ...(g ? { title: g.title, status: g.status } : {}),
+          ...(g
+            ? { title: g.title, status: g.status, neededYou: this.neededYou(team, g).total }
+            : {}),
         };
       }),
       total: finish(total),
       pending: 0,
       estimateNote:
         'Estimates: token usage from the sessions’ transcripts priced at first-party API rates. On plan accounts (Pro, Max, Team) the work is paid in usage windows, so dollars are what it would have cost through the API.',
+    });
+  }
+
+  /** What a goal asked of you (`retro::needed_you`), as far as the mock's
+   * histories tell. */
+  private neededYou(team: TeamView, g: TeamGoal): GoalRetrospective['neededYou'] {
+    const byUser = (by: string) => by.startsWith('user');
+    const tasks = (this.tasks.get(team.id) ?? []).filter(
+      (t) => t.goalId === g.id || t.reviewOfGoal === g.id,
+    );
+    const plans = (g.history ?? []).filter(
+      (h) => h.action === 'asked' && !(h.detail ?? '').startsWith('question'),
+    ).length;
+    const questions = (g.questions ?? []).length;
+    const verdicts =
+      (g.review?.verdicts ?? []).filter((v) => byUser(v.by)).length +
+      tasks.reduce(
+        (n, t) =>
+          n + (t.history ?? []).filter((h) => h.action === 'verdict' && byUser(h.by)).length,
+        0,
+      );
+    return {
+      plans,
+      questions,
+      taskQuestions: 0,
+      verdicts,
+      rulings: 0,
+      total: plans + questions + verdicts,
+    };
+  }
+
+  /** `GET /teams/{id}/goals/{goal}/retrospective`: how a goal went,
+   * computed from the mock's board at each read. */
+  private retrospective(team: TeamView, g: TeamGoal): GoalRetrospective {
+    const now = Date.now();
+    const all = this.tasks.get(team.id) ?? [];
+    const tasks = all.filter((t) => t.goalId === g.id && t.reviewOf === undefined);
+    const count = (st: string) => tasks.filter((t) => t.status === st).length;
+    const sentBacks = (t: TeamTask) =>
+      (t.history ?? []).filter((h) => h.action === 'sent back').length;
+    const reviewedTask = (t: TeamTask) =>
+      all.some((r) => r.reviewOf === t.id) || (t.history ?? []).some((h) => h.action === 'verdict');
+    const reviewed = tasks.filter(reviewedTask);
+    const roles = new Map<string, RoleRetro>();
+    for (const t of tasks) {
+      const id = t.role ?? '';
+      if (!id) continue;
+      const r = roles.get(id) ?? {
+        role: id,
+        title: team.roles.find((x) => x.id === id)?.title ?? id,
+        tasks: 0,
+        sentBack: 0,
+        reviewed: all.filter((x) => x.role === id && x.reviewOf === undefined && reviewedTask(x))
+          .length,
+        reviewedSentBack: all.filter(
+          (x) => x.role === id && x.reviewOf === undefined && sentBacks(x) > 0,
+        ).length,
+      };
+      r.tasks += 1;
+      r.sentBack += sentBacks(t) > 0 ? 1 : 0;
+      roles.set(id, r);
+    }
+    const back = tasks.reduce((n, t) => n + sentBacks(t), 0);
+    const end = g.endedAt ?? now;
+    const costUsd = tasks
+      .filter((t) => ['done', 'failed', 'cancelled'].includes(t.status))
+      .reduce((n, t) => n + 0.4 + ((t.id * 37) % 23) / 10, 0);
+    return {
+      goal: g.id,
+      title: g.title,
+      status: g.status,
+      createdAt: g.createdAt,
+      ...(g.endedAt !== undefined ? { endedAt: g.endedAt } : {}),
+      minutes: Math.round(((end - g.createdAt) / 60_000) * 10) / 10,
+      tasks: {
+        total: tasks.length,
+        done: count('done'),
+        failed: count('failed'),
+        cancelled: count('cancelled'),
+        open: tasks.length - count('done') - count('failed') - count('cancelled'),
+      },
+      reviewed: reviewed.length,
+      firstPass: reviewed.filter((t) => !sentBacks(t)).length,
+      sentBack: back ? [{ stage: 'reviewer', count: back }] : [],
+      checksFailed: tasks.filter((t) => t.gate?.state === 'failed').length,
+      wholeFailed: g.review?.gate?.state === 'failed' ? 1 : 0,
+      freshSessions: 0,
+      rulings: 0,
+      neededYou: this.neededYou(team, g),
+      ...(costUsd
+        ? {
+            cost: {
+              class: 'all',
+              model: 'all',
+              effort: 'all',
+              tasks: tasks.length,
+              completed: count('done'),
+              failed: count('failed'),
+              escalated: 0,
+              cancelled: count('cancelled'),
+              withUsage: tasks.length,
+              costUsd: Math.round(costUsd * 1e6) / 1e6,
+              tokens: Math.round(costUsd * 310_000),
+              input: 0,
+              output: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              gates: 0,
+              gatesPassed: 0,
+              perToken: 0,
+            },
+          }
+        : {}),
+      roles: [...roles.values()],
+      estimateNote:
+        'Estimates: token usage from the sessions’ transcripts priced at first-party API rates. On plan accounts (Pro, Max, Team) the work is paid in usage windows, so dollars are what it would have cost through the API.',
+    };
+  }
+
+  /** `POST …/goals/{goal}/suggestions/{s}/apply|dismiss`: a suggestion of
+   * the lead's applied as your edit of the team (with its checks: a check's
+   * command confirmed first; `alsoTemplate` changes your template too), or
+   * left as it is. */
+  private decideSuggestion(
+    team: TeamView,
+    goal: TeamGoal,
+    id: number,
+    apply: boolean,
+    b: Body,
+  ): Response {
+    const sugg = (goal.suggestions ?? []).find((x) => x.id === id);
+    if (!sugg) return fail(404, 'suggestion_not_found', `Goal ${goal.id} has no suggestion ${id}.`);
+    if (sugg.state !== 'open') {
+      return fail(
+        409,
+        'suggestion_decided',
+        `Suggestion ${id} of goal ${goal.id} is ${sugg.state} already.`,
+      );
+    }
+    const decided = (state: 'applied' | 'dismissed') => {
+      const now = Date.now();
+      const next: TeamGoal = structuredClone(goal);
+      next.suggestions = (next.suggestions ?? []).map((x) =>
+        x.id === id ? { ...x, state, decided: { at: now, by: this.by() } } : x,
+      );
+      next.updatedAt = now;
+      this.saveGoal(team, next);
+      return this.shownGoal(team, next);
+    };
+    if (!apply) {
+      const g = decided('dismissed');
+      this.update(team, () => undefined);
+      return json(g);
+    }
+    const t = this.templateOf(team);
+    const next: TeamTemplate = structuredClone(t);
+    const notApplicable = (m: string) => fail(422, 'suggestion_not_applicable', m);
+    if (sugg.kind === 'charterAppend') {
+      const role = next.roles.find((r) => r.id === sugg.role);
+      if (!role) return notApplicable(`Your team has no role "${sugg.role ?? ''}".`);
+      const line = (sugg.text ?? '').trim();
+      if ((role.charter ?? '').includes(line)) {
+        return notApplicable(`${role.id}'s charter says this already.`);
+      }
+      const charter = (role.charter ?? '').trimEnd();
+      role.charter = charter ? `${charter}\n\n${line}` : line;
+    } else if (sugg.kind === 'reviewRounds' && typeof sugg.value === 'number') {
+      next.review = { stages: [], ...next.review, maxRounds: sugg.value };
+    } else if (sugg.kind === 'stage' && sugg.value && typeof sugg.value === 'object') {
+      next.review = {
+        ...(next.review ?? {}),
+        stages: [...(next.review?.stages ?? []), sugg.value as ReviewStage],
+      };
+    } else if (sugg.kind === 'check' && sugg.value && typeof sugg.value === 'object') {
+      next.integration = {
+        ...(next.integration ?? {}),
+        checks: [...(next.integration?.checks ?? []), sugg.value as Check],
+      };
+    } else {
+      return notApplicable(
+        'Mother Claude does not know this kind of suggestion: it cannot be applied.',
+      );
+    }
+    let template: TeamTemplate | null | undefined;
+    if (b['alsoTemplate'] === true) {
+      const own = this.user.get(team.templateId);
+      if (!own) {
+        return fail(
+          409,
+          'template_builtin',
+          'This team was made from a built-in template, which never changes: apply it to the team alone, or save the team’s template as your own first.',
+        );
+      }
+      template = own;
+    }
+    const before = runsGateUnasked(t) ? commandsSha(t) : null;
+    const after = runsGateUnasked(next) ? commandsSha(next) : null;
+    if (after !== null && after !== before) {
+      const unconfirmed = this.confirmGate(next, b, "Having Mother Claude run a team's checks");
+      if (unconfirmed) return unconfirmed;
+      this.gateSha.set(team.id, after);
+    }
+    const res = this.edited(team, next, null, {});
+    if (!res.ok) return res;
+    if (template) {
+      const copy: Partial<TemplateEntry> = structuredClone(template);
+      delete copy.builtin;
+      delete copy.report;
+      delete copy.revisions;
+      const saved = copy as TeamTemplate;
+      if (sugg.kind === 'charterAppend') {
+        const role = saved.roles.find((r) => r.id === sugg.role);
+        if (role) role.charter = next.roles.find((r) => r.id === sugg.role)?.charter;
+      } else if (sugg.kind === 'check') {
+        saved.integration = { ...(saved.integration ?? {}), checks: next.integration?.checks };
+      } else {
+        saved.review = next.review;
+      }
+      const was = this.user.get(saved.id);
+      if (was) this.keepVersion(was, saved);
+      this.user.set(saved.id, {
+        ...saved,
+        builtin: false,
+        report: { errors: [], warnings: templateWarnings(saved) },
+      });
+      this.host.broadcast({ t: 'teams', templates: true });
+      template = saved;
+    }
+    const g = decided('applied');
+    return json({
+      team: this.update(team, () => undefined),
+      goal: g,
+      ...(template !== undefined ? { template } : {}),
     });
   }
 
@@ -3933,6 +4184,45 @@ export class MockTeams {
         base: GOAL4_BASE,
         report:
           'The account page shows the last sign-in (time, browser, city). Task 12 did it; its final review approved it at every stage. Rulings: none.',
+        // What the lead would change in the team, from this goal.
+        suggestions: [
+          {
+            id: 1,
+            kind: 'charterAppend',
+            role: 'frontend',
+            text: 'Before task_done, open each page you changed at a phone’s width and say what you saw.',
+            why: 'The account page was sent back once for a layout that broke on a phone.',
+            state: 'open',
+            suggestedAt: now - 19 * M,
+            suggestedBy: lead,
+          },
+          {
+            id: 2,
+            kind: 'check',
+            value: {
+              id: 'unit',
+              title: 'The unit tests',
+              cmd: 'npm test -- --watch=false',
+              paths: ['src/**'],
+            },
+            text: 'Run the unit tests on each task that changes the app.',
+            why: 'Task 12’s tests ran only in the reviewer’s checkout.',
+            state: 'open',
+            suggestedAt: now - 19 * M,
+            suggestedBy: lead,
+          },
+          {
+            id: 3,
+            kind: 'reviewRounds',
+            value: 2,
+            text: 'Two rounds with a role’s conversation, then a new session.',
+            why: 'No task needed a third round.',
+            state: 'dismissed',
+            suggestedAt: now - 19 * M,
+            suggestedBy: lead,
+            decided: { at: now - 18 * M, by: 'user (desktop)' },
+          },
+        ],
         review: {
           at: { stage: 'user', reviewer: 'user', round: 1 },
           state: 'approved',

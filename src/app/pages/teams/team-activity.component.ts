@@ -87,6 +87,15 @@ type Filter = 'all' | ActivityKind;
                 <tr>
                   <th scope="col">{{ 'Goal' | t }}</th>
                   <th scope="col" class="n">{{ 'Completed' | t }}</th>
+                  <th
+                    scope="col"
+                    class="n"
+                    [attr.title]="
+                      'Plan approvals, questions, verdicts and rulings it asked of you' | t
+                    "
+                  >
+                    {{ 'Needed you' | t }}
+                  </th>
                   <th scope="col" class="n">{{ 'Est. cost' | t }}</th>
                   <th scope="col" class="n wide">{{ 'Tokens' | t }}</th>
                   <th scope="col" class="n wide">{{ 'Per completed' | t }}</th>
@@ -105,6 +114,7 @@ type Filter = 'all' | ActivityKind;
                       }
                     </th>
                     <td class="n">{{ g.completed }} / {{ g.tasks }}</td>
+                    <td class="n">{{ g.neededYou ?? '' }}</td>
                     <td class="n">{{ usd(g.costUsd) }}</td>
                     <td class="n wide">{{ tokens(g.tokens) }}</td>
                     <td class="n wide">{{ usd(g.costPerCompletedUsd) }}</td>
@@ -116,6 +126,7 @@ type Filter = 'all' | ActivityKind;
                   <tr>
                     <th scope="row">{{ 'All' | t }}</th>
                     <td class="n">{{ c.total.completed }} / {{ c.total.tasks }}</td>
+                    <td class="n">{{ askedOf(c) }}</td>
                     <td class="n">{{ usd(c.total.costUsd) }}</td>
                     <td class="n wide">{{ tokens(c.total.tokens) }}</td>
                     <td class="n wide">{{ usd(c.total.costPerCompletedUsd) }}</td>
@@ -497,4 +508,10 @@ export class TeamActivityComponent {
 
   protected readonly usd = formatUsd;
   protected readonly tokens = formatTokens;
+
+  /** How often the goals the board still has needed you, in all. */
+  protected askedOf(c: TeamCosts): number | string {
+    const known = c.goals.filter((g) => g.neededYou !== undefined);
+    return known.length ? known.reduce((n, g) => n + (g.neededYou ?? 0), 0) : '';
+  }
 }
