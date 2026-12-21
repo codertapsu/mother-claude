@@ -277,6 +277,7 @@ pub fn registry() -> Registry {
     core_tools(&mut r);
     crate::extension::mcp::register(&mut r);
     crate::orchestration::mcp::register(&mut r);
+    crate::orchestration::proposals::register(&mut r);
     crate::machines::work::mcp::register(&mut r);
     sessions::register(&mut r);
     r

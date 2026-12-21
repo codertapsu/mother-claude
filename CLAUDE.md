@@ -241,7 +241,14 @@ audit keeps the text's SHA-256), and their kinds cannot name a permission
 mode, a computer, an account, a budget, or a role's paths or tools.
 **A template from a file** (`core/template-file.ts`) is shown whole before
 it is saved, the computers and accounts it names left out; it starts
-nothing.
+nothing. **A template a session proposes** (`team_template_propose`, any
+session's and never a team tool; `orchestration::proposals`) is checked
+as a save would check it, every problem answered; one that passes waits
+in `<app data dir>/workflows/.proposed/` (ten at most, seven days, three
+an hour per session, its computers and accounts left out) until the user
+saves it through that same import sheet (`POST /api/team-templates
+{template, proposal}`) or dismisses it (`ManageData`): no card, nothing
+started, and nothing else reads it.
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

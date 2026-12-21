@@ -852,6 +852,8 @@ struct TeamsFile {
 pub struct Teams {
     data_dir: Option<PathBuf>,
     pub templates: TemplateStore,
+    /// The templates sessions proposed, waiting for the user.
+    pub proposals: super::proposals::ProposalStore,
     pub boards: BoardStore,
     /// What each team's roles and the user wrote to each other.
     pub threads: ThreadStore,
@@ -885,6 +887,7 @@ impl Teams {
         Self {
             data_dir: data_dir.map(Path::to_path_buf),
             templates: TemplateStore::load(data_dir),
+            proposals: super::proposals::ProposalStore::load(data_dir),
             boards: BoardStore::new(data_dir),
             threads: ThreadStore::new(data_dir),
             gates: super::gate::Gates::default(),

@@ -125,7 +125,7 @@ pub async fn all(Authed(_): Authed, State(state): State<AppState>) -> Json<Value
 
 /// A session as people know it: its title, else its name, else its
 /// project.
-fn session_name(s: &crate::claude::model::SessionSummary) -> String {
+pub(crate) fn session_name(s: &crate::claude::model::SessionSummary) -> String {
     s.title
         .clone()
         .filter(|t| !t.trim().is_empty())

@@ -12958,3 +12958,210 @@ async fn a_templates_routines_are_offered_at_the_start_and_keep_their_history() 
         assert_eq!(s, StatusCode::NOT_FOUND, "{bad}: {e}");
     }
 }
+
+/// The templates sessions proposed, as a paired phone reads them.
+async fn proposals_of(f: &Fixture, token: &str) -> Vec<Value> {
+    let (s, v) = f.call("GET", "/team-template-proposals", token, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    v["proposals"].as_array().unwrap().clone()
+}
+
+/// A session proposes a template (docs/TEAMS.md "A session proposes a
+/// template"): every problem answered and nothing kept; one that passes
+/// waits for the user with its computers and accounts left out — a notice
+/// and nothing more: no template, no team; three an hour per session;
+/// dismissed by a device that manages data, never by the local-script
+/// token; saved by the import's own save, which takes it off the list. The
+/// audit keeps hashes, never the why.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_proposes_a_template_its_user_reads_before_saving() {
+    let f = boot().await;
+    let desk = f.desktop();
+    let phone = f.phone();
+    let session = "0b7d6c2e-1f3a-4c5d-8e9f-a0b1c2d3e4f5";
+    let mut bus = f.st.bus.subscribe();
+    let template = |id: &str| {
+        json!({
+            "id": id,
+            "name": format!("Docs {id}"),
+            "roles": [
+                { "id": "lead", "title": "Lead", "lead": true, "autostart": true },
+                { "id": "writer", "title": "Writer", "machine": "os:windows",
+                  "charter": "Write the pages." }
+            ]
+        })
+    };
+    let propose = |template: Value, why: &str| json!({ "template": template, "why": why });
+
+    // ── every problem answered, nothing kept ──
+    let mut bad = template("docs");
+    bad["roles"][0]["lead"] = json!(false);
+    bad["roles"][1]["colour"] = json!("red");
+    let e = error_of(
+        &f.tool(
+            Some(session),
+            "team_template_propose",
+            propose(bad, "Docs."),
+        )
+        .await,
+    );
+    assert!(
+        e.starts_with("Mother Claude would not save this template."),
+        "{e}"
+    );
+    assert!(
+        e.contains("\n- roles[1].colour: ") && e.contains("\n- roles: Make one role the lead"),
+        "{e}"
+    );
+    assert!(e.ends_with("(invalid_template)"), "{e}");
+    let e = error_of(
+        &f.tool(
+            Some(session),
+            "team_template_propose",
+            propose(template("docs"), "  "),
+        )
+        .await,
+    );
+    assert!(e.starts_with("Say why"), "{e}");
+    let e = error_of(
+        &f.tool(
+            None,
+            "team_template_propose",
+            propose(template("docs"), "Docs."),
+        )
+        .await,
+    );
+    assert!(e.ends_with("(unknown_session)"), "{e}");
+    assert!(proposals_of(&f, &phone).await.is_empty());
+    assert!(notices(&mut bus).is_empty());
+
+    // ── kept for the user, its computer left out ──
+    let out = json_of(
+        &f.tool(
+            Some(session),
+            "team_template_propose",
+            propose(template("docs"), "The docs fall behind the code."),
+        )
+        .await,
+    );
+    let pid = out["proposal"].as_str().unwrap().to_string();
+    assert_eq!(out["template"], "docs", "{out}");
+    assert_eq!(
+        out["leftOut"],
+        json!([{ "role": "writer", "what": "computer", "value": "os:windows" }]),
+        "{out}"
+    );
+    let seen = notices(&mut bus);
+    assert!(
+        seen.iter()
+            .any(|n| n.starts_with("A session proposed a team template, “Docs docs”")),
+        "{seen:?}"
+    );
+    let all = proposals_of(&f, &phone).await;
+    assert_eq!(all.len(), 1, "{all:?}");
+    let p = all[0].clone();
+    assert_eq!(
+        (p["id"].as_str(), p["session"].as_str(), p["why"].as_str()),
+        (
+            Some(pid.as_str()),
+            Some(session),
+            Some("The docs fall behind the code.")
+        ),
+        "{p}"
+    );
+    assert_eq!(p["template"]["roles"][1]["id"], "writer", "{p}");
+    assert!(p["template"]["roles"][1].get("machine").is_none(), "{p}");
+    assert_eq!(p["report"]["errors"], json!([]), "{p}");
+    assert!(
+        f.st.teams.templates.get("docs").is_none(),
+        "no template yet"
+    );
+    let (_, teams) = f.call("GET", "/teams", &desk, None).await;
+    assert_eq!(teams["teams"], json!([]), "no team: {teams}");
+    let line =
+        f.st.devices
+            .audit
+            .recent(50)
+            .into_iter()
+            .find(|a| a.action == "team.template.propose")
+            .expect("the proposal's audit line");
+    let detail = line.detail.unwrap();
+    assert_eq!(detail["proposal"], json!(pid));
+    assert!(detail["whySha256"].is_string(), "{detail}");
+    assert!(!detail.to_string().contains("fall behind"), "{detail}");
+
+    // ── three an hour ──
+    for id in ["docs-2", "docs-3"] {
+        json_of(
+            &f.tool(
+                Some(session),
+                "team_template_propose",
+                propose(template(id), "Another."),
+            )
+            .await,
+        );
+    }
+    let e = error_of(
+        &f.tool(
+            Some(session),
+            "team_template_propose",
+            propose(template("docs-4"), "Another."),
+        )
+        .await,
+    );
+    assert!(e.ends_with("(rate_limited)"), "{e}");
+    let by_template = |all: &[Value], id: &str| -> String {
+        all.iter()
+            .find(|p| p["template"]["id"] == id)
+            .and_then(|p| p["id"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let all = proposals_of(&f, &phone).await;
+    let ids: Vec<&str> = all
+        .iter()
+        .map(|p| p["template"]["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["docs-3", "docs-2", "docs"], "newest first");
+
+    // ── dismissed: never the local-script token ──
+    let second = by_template(&all, "docs-2");
+    let url = format!("/team-template-proposals/{second}");
+    let (s, _) = f.call("DELETE", &url, &f.st.auth.script_token, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) = f.call("DELETE", &url, &phone, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, e) = f.call("DELETE", &url, &phone, None).await;
+    assert_eq!(
+        (s, e["error"]["code"].clone()),
+        (StatusCode::NOT_FOUND, json!("proposal_not_found"))
+    );
+
+    // ── saved as the import saves it: off the list ──
+    let (s, saved) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &desk,
+            Some(json!({ "template": p["template"], "proposal": pid })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{saved}");
+    assert!(saved.get("proposal").is_none(), "{saved}");
+    let (stored, builtin) = f.st.teams.templates.get("docs").expect("saved");
+    assert!(!builtin && stored.extra.is_empty(), "{stored:?}");
+    let ids: Vec<String> = proposals_of(&f, &phone)
+        .await
+        .iter()
+        .map(|p| p["template"]["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids, ["docs-3"]);
+    let created =
+        f.st.devices
+            .audit
+            .recent(50)
+            .into_iter()
+            .find(|a| a.action == "team.template.create")
+            .expect("the save's audit line");
+    assert_eq!(created.detail.unwrap()["proposal"], json!(pid));
+}

@@ -34,6 +34,7 @@ pub mod needs;
 pub mod pause;
 pub mod playbook;
 pub mod projects;
+pub mod proposals;
 pub mod requests;
 pub mod retro;
 pub mod revisions;

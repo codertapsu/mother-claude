@@ -71,6 +71,11 @@ pub fn router() -> axum::Router<AppState> {
             "/team-templates/{id}/revisions/{n}/restore",
             post(restore_revision),
         )
+        .route("/team-template-proposals", get(super::proposals::list))
+        .route(
+            "/team-template-proposals/{id}",
+            axum::routing::delete(super::proposals::dismiss),
+        )
         .route(
             "/teams",
             get(list_teams)
@@ -337,30 +342,40 @@ pub async fn validate_template(
     }
 }
 
-/// `POST /api/team-templates` (a template) → `201` the template.
+/// `POST /api/team-templates` (a template, or `{template, proposal}`) →
+/// `201` the template. A proposal it names (`proposal`: the import sheet
+/// read the template from it) goes once the template is saved.
 pub async fn create_template(
     ManageData(ctx): ManageData,
     State(state): State<AppState>,
-    Body(body): Body<Value>,
+    Body(mut body): Body<Value>,
 ) -> ApiResult<Response> {
+    let proposal = body
+        .as_object_mut()
+        .and_then(|o| o.remove("proposal"))
+        .and_then(|v| v.as_str().map(str::to_string))
+        .filter(|p| super::proposals::is_proposal_id(p));
     let t = template_from(body)?;
     let saved = state
         .teams
         .templates
         .save(t, true)
         .map_err(template_error)?;
-    audit(
-        &state,
-        &ctx,
-        "team.template.create",
-        json!({ "template": saved.id }),
-    );
+    let from = proposal.filter(|p| state.teams.proposals.remove(p));
+    let mut detail = json!({ "template": saved.id });
+    if let Some(p) = &from {
+        detail["proposal"] = json!(p);
+    }
+    audit(&state, &ctx, "team.template.create", detail);
     note_device_action(
         &state,
         &ctx,
         &format!("added the team template {:?}", saved.name),
     );
     super::delegation::publish_templates(&state);
+    if from.is_some() {
+        super::proposals::publish(&state);
+    }
     Ok((StatusCode::CREATED, Json(saved)).into_response())
 }
 

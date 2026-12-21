@@ -50,6 +50,10 @@ pub struct TeamsFrame {
     /// The templates changed: refetch them.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub templates: bool,
+    /// A session proposed a template, or one was saved or dismissed:
+    /// refetch them (`GET /api/team-template-proposals`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub proposals: bool,
 }
 
 /// The hook events the teams observe.
