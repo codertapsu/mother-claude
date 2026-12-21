@@ -206,6 +206,65 @@ describe('TeamRoutinesComponent', () => {
     expect(el.querySelector('.warn-line')).toBeNull();
   });
 
+  it("shows a routine's last runs with each filed task's cost, read again after a run", async () => {
+    asDesktop();
+    let reads = 0;
+    backend.routes.set(`${BASE}/${weekly.id}/history`, () => {
+      reads += 1;
+      const at = (h: number) => Date.now() - h * H;
+      return {
+        status: 200,
+        body: {
+          runs: [
+            {
+              at: at(2),
+              due: at(2),
+              outcome: 'filed',
+              task: 7,
+              title: 'Update the dependencies',
+              status: 'done',
+              cost: { tasks: 1, costUsd: 1.25 },
+            },
+            { at: at(170), due: at(170), outcome: 'skipped', task: 3 },
+            { at: at(338), due: at(338), outcome: 'failed', detail: 'No role of kind checker' },
+          ],
+          total: { tasks: 1, costUsd: 1.25 },
+          pending: 1,
+        },
+      };
+    });
+    const opened: number[] = [];
+    const { item, act, settle } = await render(teamWith([weekly, missed]));
+    fixture.componentInstance.openTask.subscribe((n) => opened.push(n));
+    expect(act(weekly.id, 'history').getAttribute('aria-expanded')).toBe('false');
+    act(weekly.id, 'history').click();
+    await settle();
+    await settle();
+    expect(act(weekly.id, 'history').getAttribute('aria-expanded')).toBe('true');
+    const rows = [...item(weekly.id).querySelectorAll('mc-routine-history li')];
+    expect(rows.map((r) => r.getAttribute('data-outcome'))).toEqual(['filed', 'skipped', 'failed']);
+    expect(text(rows[0])).toContain('Filed task 7');
+    expect(text(rows[0])).toContain('Update the dependencies');
+    expect(text(rows[0])).toContain('Done');
+    expect(text(rows[0])).toContain('$1.25');
+    expect(text(rows[1])).toContain('Skipped: task 3 it filed last is still open');
+    expect(rows[2].classList).toContain('bad');
+    expect(text(rows[2])).toContain('Not filed: No role of kind checker');
+    expect(text(item(weekly.id).querySelector('mc-routine-history .total'))).toBe(
+      'Est. $1.25 for the tasks it filed. 1 task end is still being read.',
+    );
+    rows[0].querySelector<HTMLButtonElement>('button.link')!.click();
+    expect(opened).toEqual([7]);
+    // Filed again, it reads its history again.
+    act(weekly.id, 'file').click();
+    await settle();
+    await settle();
+    expect(reads).toBe(2);
+    act(weekly.id, 'history').click();
+    await settle();
+    expect(item(weekly.id).querySelector('mc-routine-history')).toBeNull();
+  });
+
   it('files now, turns one off, and removes one once asked', async () => {
     asDesktop();
     const { item, act, settle } = await render(teamWith([weekly, missed]));

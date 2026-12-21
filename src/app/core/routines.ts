@@ -3,6 +3,7 @@
 // by Mother Claude's own timer: no model, no tokens. The types, reading the
 // server's answers tolerantly, and their words.
 
+import type { ReportRow } from './capacity';
 import { tr } from './i18n/i18n';
 import { Repeat, ScheduleZone, momentText, normalizeRepeat, untilText } from './schedules';
 
@@ -73,6 +74,32 @@ export interface RoutinesList {
   routines: Routine[];
   /** The team's computer: its offset from UTC. */
   zone: ScheduleZone | null;
+}
+
+/** One of a routine's runs as its history shows it: a filed one with its
+ * task as the board has it now and what it cost (estimates). */
+export interface RoutineHistoryRun extends RoutineRun {
+  title?: string;
+  status?: string;
+  cost?: ReportRow;
+}
+
+/** `GET /api/teams/{id}/routines/{rid}/history`: its last runs, newest
+ * first, what they cost in all, and how many of their ends are still being
+ * read. Computed at each read. */
+export interface RoutineHistory {
+  runs: RoutineHistoryRun[];
+  total: ReportRow | null;
+  pending: number;
+}
+
+/** A routine a template comes with (`routines::RoutineDef`): offered when a
+ * team starts from it, kept only when its starter picks it. */
+export interface TemplateRoutine {
+  repeat: Repeat;
+  task: RoutineTask;
+  skipIfOpen?: boolean;
+  [extra: string]: unknown;
 }
 
 /** `POST /api/teams/{id}/routines`. */
@@ -166,6 +193,28 @@ export function normalizeRoutines(v: unknown): RoutinesList {
       : [],
     zone: zone === undefined ? null : { offsetMinutes: zone },
   };
+}
+
+/** What the server's report row says, when it reads as one. */
+function costOf(v: unknown): ReportRow | undefined {
+  const c = rec(v);
+  return c && num(c['costUsd']) !== undefined ? (c as unknown as ReportRow) : undefined;
+}
+
+export function normalizeRoutineHistory(v: unknown): RoutineHistory {
+  const o = rec(v) ?? {};
+  const runs: RoutineHistoryRun[] = [];
+  for (const x of Array.isArray(o['runs']) ? o['runs'] : []) {
+    const run: RoutineHistoryRun | undefined = runOf(x);
+    if (!run) continue;
+    const r = rec(x) ?? {};
+    if (str(r['title'])) run.title = str(r['title']);
+    if (str(r['status'])) run.status = str(r['status']);
+    const cost = costOf(r['cost']);
+    if (cost) run.cost = cost;
+    runs.push(run);
+  }
+  return { runs, total: costOf(o['total']) ?? null, pending: num(o['pending']) ?? 0 };
 }
 
 export function normalizeRoutineFiled(v: unknown): RoutineFiled {

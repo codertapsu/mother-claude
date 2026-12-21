@@ -22,6 +22,8 @@ import {
   checkCommands,
   checksOf,
 } from '../../core/teams';
+import { TemplateRoutine } from '../../core/routines';
+import { repeatText } from '../../core/schedules';
 import { LeftOut, TemplateImport } from '../../core/template-file';
 import { SheetComponent } from '../../shared/sheet.component';
 import { effortLabel, modeLabel } from '../../shared/util';
@@ -140,6 +142,31 @@ import { effortLabel, modeLabel } from '../../shared/util';
               <p class="small finish-line">{{ f }}</p>
             }
           </section>
+
+          @if (routines().length) {
+            <section class="routines">
+              <h4 class="field-label">{{ 'Routines it offers' | t }}</h4>
+              <p class="small muted">
+                {{
+                  'A team that starts from it keeps only the ones its starter picks: none files a task before then.'
+                    | t
+                }}
+              </p>
+              @for (r of routines(); track $index) {
+                <article class="routine" [attr.data-routine]="$index">
+                  <div class="small">
+                    <strong>{{ r.task.title }}</strong> · {{ repeatWords(r) }}
+                    @if (r.task.role) {
+                      · {{ routineRole(r.task.role) }}
+                    }
+                  </div>
+                  @if (r.task.goal) {
+                    <p class="small text">{{ r.task.goal }}</p>
+                  }
+                </article>
+              }
+            </section>
+          }
 
           <section>
             <h4 class="field-label">
@@ -287,6 +314,9 @@ export class TemplateImportSheetComponent {
   private checks = 0;
 
   protected readonly roles = computed<RoleDef[]>(() => this.plan()?.template.roles ?? []);
+  protected readonly routines = computed<TemplateRoutine[]>(() =>
+    Array.isArray(this.plan()?.template.routines) ? this.plan()!.template.routines! : [],
+  );
   protected readonly gate = computed(() => this.plan()?.template.integration?.gate?.trim() ?? '');
   /** Every check besides the gate, with what it is for: shown whole, as
    * the gate is (one without a command runs nothing). */
@@ -345,6 +375,15 @@ export class TemplateImportSheetComponent {
     } finally {
       this.busy.set(false);
     }
+  }
+
+  protected repeatWords(r: TemplateRoutine): string {
+    return r.repeat ? repeatText(r.repeat) : '';
+  }
+
+  /** The title of the role a routine files for, by its id. */
+  protected routineRole(id: string): string {
+    return this.roles().find((r) => r.id === id)?.title || id;
   }
 
   protected issueLine(i: TemplateIssue): string {

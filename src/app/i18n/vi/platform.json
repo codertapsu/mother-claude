@@ -1620,5 +1620,11 @@
   "How it goes so far": "Diễn biến đến giờ",
   "Applied by {who}": "{who} đã áp dụng",
   "Dismissed by {who}": "{who} đã bỏ qua",
-  "Dismiss||a suggestion": "Bỏ qua"
+  "Dismiss||a suggestion": "Bỏ qua",
+  "A team that starts from it keeps only the ones its starter picks: none files a task before then.": "Một nhóm khởi động từ mẫu này chỉ giữ những tác vụ định kỳ mà người khởi động chọn: trước đó không tác vụ nào được tạo.",
+  "Est. {usd} for the tasks it filed.": "Ước tính {usd} cho các tác vụ nó đã tạo.",
+  "It has not run yet.": "Nó chưa chạy lần nào.",
+  "Its history could not be read: {error}": "Không đọc được lịch sử của nó: {error}",
+  "Routines it offers": "Các tác vụ định kỳ đi kèm",
+  "The template comes with these. The ones you tick file their tasks on the board at their times, as the team’s own: you can change or remove them later.": "Mẫu có sẵn những tác vụ định kỳ này. Những cái bạn đánh dấu sẽ tạo tác vụ trên bảng vào đúng giờ của chúng, như của riêng nhóm: bạn có thể đổi hoặc gỡ bỏ chúng sau."
 }

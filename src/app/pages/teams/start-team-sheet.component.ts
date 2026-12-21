@@ -42,6 +42,8 @@ import {
   runsGateUnasked,
   templateGroups,
 } from '../../core/teams';
+import { TemplateRoutine } from '../../core/routines';
+import { repeatText } from '../../core/schedules';
 import { SheetComponent } from '../../shared/sheet.component';
 import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component';
 import { TeamJourneyComponent } from './team-journey.component';
@@ -389,6 +391,32 @@ export interface StartPreset {
           </div>
           <span class="field-hint">{{ finishHint() }}</span>
         </fieldset>
+
+        @if (template()?.routines?.length) {
+          <fieldset class="routines">
+            <legend class="field-label">{{ 'Routines' | t }}</legend>
+            <span class="field-hint">{{
+              'The template comes with these. The ones you tick file their tasks on the board at their times, as the team’s own: you can change or remove them later.'
+                | t
+            }}</span>
+            @for (r of template()!.routines!; track $index) {
+              <label class="check routine-offer" [attr.data-routine]="$index">
+                <input
+                  type="checkbox"
+                  name="routine"
+                  [checked]="picked().includes($index)"
+                  (change)="pick($index, $any($event.target).checked)"
+                />
+                <span>
+                  <strong>{{ r.task.title }}</strong> · {{ repeatWords(r) }}
+                  @if (r.task.role) {
+                    · {{ roleTitle(r.task.role) }}
+                  }
+                </span>
+              </label>
+            }
+          </fieldset>
+        }
 
         @if (template(); as t) {
           <fieldset class="roles">
@@ -738,6 +766,12 @@ export class StartTeamSheetComponent {
     source: () => this.template()?.id,
     computation: () => null,
   });
+  /** The template's routines the team is to keep, by their places in it:
+   * none until the person ticks them, as each files tasks on its own. */
+  protected readonly picked = linkedSignal<string | undefined, number[]>({
+    source: () => this.template()?.id,
+    computation: () => [],
+  });
   protected readonly overrides = signal<Record<string, RoleOverride>>({});
   /** Where each of the template's folders is, by its id. */
   protected readonly folders = signal<Record<string, FolderBinding>>({});
@@ -1062,6 +1096,20 @@ export class StartTeamSheetComponent {
     });
   }
 
+  protected pick(n: number, on: boolean): void {
+    this.picked.update((p) =>
+      on ? [...new Set([...p, n])].sort((a, b) => a - b) : p.filter((x) => x !== n),
+    );
+  }
+
+  protected repeatWords(r: TemplateRoutine): string {
+    return repeatText(r.repeat);
+  }
+
+  protected roleTitle(id: string): string {
+    return this.template()?.roles.find((r) => r.id === id)?.title ?? id;
+  }
+
   /** Start the team; `acceptCommand`: the SHA-256 of the gate command the
    * person confirmed. */
   protected async start(acceptCommand?: string): Promise<void> {
@@ -1094,6 +1142,7 @@ export class StartTeamSheetComponent {
           ? { approvals: { ...t.approvals, plan: this.approver(), finish: this.finisher() } }
           : {}),
         ...(acceptCommand ? { acceptCommand } : {}),
+        ...(this.picked().length ? { routines: this.picked() } : {}),
       });
       this.brief.set('');
       this.overrides.set({});

@@ -25,6 +25,7 @@ import { repeatText } from '../../core/schedules';
 import { DANGEROUS_MODES, TeamView } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
+import { RoutineHistoryComponent } from './routine-history.component';
 import { RoutineSheetComponent } from './routine-sheet.component';
 
 /**
@@ -39,7 +40,7 @@ import { RoutineSheetComponent } from './routine-sheet.component';
  */
 @Component({
   selector: 'mc-team-routines',
-  imports: [IconComponent, RoutineSheetComponent, TimeAgoComponent, TPipe],
+  imports: [IconComponent, RoutineHistoryComponent, RoutineSheetComponent, TimeAgoComponent, TPipe],
   template: `
     <div class="head">
       <h2>{{ 'Routines' | t }}</h2>
@@ -138,6 +139,17 @@ import { RoutineSheetComponent } from './routine-sheet.component';
               >
                 <mc-icon name="edit" [size]="13" /> {{ 'Change' | t }}
               </button>
+              @if (r.runs || r.last) {
+                <button
+                  class="btn small ghost"
+                  type="button"
+                  data-act="history"
+                  [attr.aria-expanded]="showing().has(r.id)"
+                  (click)="toggleHistory(r)"
+                >
+                  {{ 'History' | t }}
+                </button>
+              }
               <button
                 class="btn small ghost"
                 type="button"
@@ -148,6 +160,14 @@ import { RoutineSheetComponent } from './routine-sheet.component';
                 {{ 'Remove' | t }}
               </button>
             </div>
+            @if (showing().has(r.id)) {
+              <mc-routine-history
+                class="history"
+                [team]="team().id"
+                [routine]="r"
+                (openTask)="openTask.emit($event)"
+              />
+            }
           </li>
         }
       </ul>
@@ -263,6 +283,8 @@ export class TeamRoutinesComponent {
   protected readonly sheetOpen = signal(false);
   /** The routine the sheet changes (null: a new one). */
   protected readonly editing = signal<Routine | null>(null);
+  /** The routines whose history is open, by id. */
+  protected readonly showing = signal<ReadonlySet<string>>(new Set());
 
   /** Its routines are the dangerous right's (a role without permission
    * prompts), and this client lacks it. */
@@ -341,6 +363,14 @@ export class TeamRoutinesComponent {
     } finally {
       this.busy.set(false);
     }
+  }
+
+  protected toggleHistory(r: Routine): void {
+    this.showing.update((open) => {
+      const next = new Set(open);
+      if (!next.delete(r.id)) next.add(r.id);
+      return next;
+    });
   }
 
   protected edit(r: Routine | null): void {

@@ -18,7 +18,7 @@
 import { ACTIVITY_KINDS, ActivityEvent, ActivityKind } from '../activity';
 import { ReportRow } from '../capacity';
 import { ProjectInfo, SessionSummary } from '../models';
-import { ROUTINES_MAX, Routine, RoutineTask, RoutineView } from '../routines';
+import { ROUTINES_MAX, Routine, RoutineRun, RoutineTask, RoutineView } from '../routines';
 import { Repeat, normalizeRepeat } from '../schedules';
 import {
   CHECK_ID_MAX,
@@ -660,6 +660,8 @@ export class MockTeams {
   private readonly threads = new Map<string, TeamMessage[]>();
   /** Each team's routines, whole, in the order they were made. */
   private readonly routines = new Map<string, Routine[]>();
+  /** Each routine's last runs, oldest first (`Routine.history`), by its id. */
+  private readonly routineRuns = new Map<string, RoutineRun[]>();
   /** What was done to each team itself (the audit's `team.*` lines), oldest
    * first. */
   private readonly teamEvents = new Map<string, ActivityEvent[]>();
@@ -1112,6 +1114,19 @@ export class MockTeams {
         `Say where the ${left.title} folder is: the template needs it.`,
       );
     }
+    // The template's routines its starter picked, by their places in it.
+    const offered = Array.isArray(template.routines) ? template.routines : [];
+    const picks: number[] = [];
+    for (const n of Array.isArray(b['routines']) ? (b['routines'] as unknown[]) : []) {
+      if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n >= offered.length) {
+        return fail(
+          422,
+          'invalid_routine',
+          `The template has ${offered.length} routines: there is no routine ${String(n)} (they count from 0).`,
+        );
+      }
+      if (!picks.includes(n)) picks.push(n);
+    }
     if (
       roles.some((r) => ['bypassPermissions', 'dontAsk'].includes(r.permissionMode ?? '')) &&
       !this.host.desktop
@@ -1178,7 +1193,7 @@ export class MockTeams {
     this.teams.set(team.id, team);
     this.tasks.set(team.id, []);
     if (runsGateUnasked(template)) this.gateSha.set(team.id, commandsSha(template));
-    this.running.set(team.id, {
+    const own: TeamTemplate = {
       ...structuredClone(template),
       roles: roles.map((r) => {
         const def: RoleDef = { ...r };
@@ -1186,7 +1201,30 @@ export class MockTeams {
         return def;
       }),
       approvals: team.approvals,
-    });
+    };
+    // Its copy of the template keeps none of the routines it offered: the
+    // picked ones are the team's own.
+    delete own.routines;
+    this.running.set(team.id, own);
+    if (picks.length) {
+      this.setRoutines(
+        team,
+        picks.map((n, i) => {
+          const r = offered[n];
+          return {
+            id: `rt_${(Date.now() + i).toString(16).padStart(12, '0').slice(-12)}`,
+            repeat: r.repeat,
+            task: structuredClone(r.task),
+            skipIfOpen: r.skipIfOpen === true,
+            enabled: true,
+            nextAt: nextTimes(r.repeat, now, 1)[0],
+            runs: 0,
+            createdAt: now,
+            createdBy: this.host.desktop ? 'Desktop' : 'Phone',
+          };
+        }),
+      );
+    }
     // The brief is the board's first goal: the lead plans it.
     const brief = typeof b['brief'] === 'string' ? b['brief'].trim() : '';
     this.goals.set(
@@ -2012,11 +2050,17 @@ export class MockTeams {
       this.setRoutines(team, [...list, r]);
       return json(r, 201);
     }
-    const m = /^(rt_[0-9a-f]{12})(\/run)?$/.exec(sub);
+    const m = /^(rt_[0-9a-f]{12})(\/run|\/history)?$/.exec(sub);
     const found = m ? list.find((x) => x.id === m[1]) : undefined;
     if (!m || !found) return fail(404, 'routine_not_found', 'No such routine.');
-    if (m[2] && method === 'POST') {
+    if (m[2] === '/history' && method === 'GET') return json(this.routineHistory(team, found));
+    if (m[2] === '/run' && method === 'POST') {
       const task = this.fileRoutine(team, found, now);
+      const runs = this.routineRuns.get(found.id) ?? (found.last ? [found.last] : []);
+      this.routineRuns.set(found.id, [
+        ...runs.slice(-19),
+        { at: now, due: now, outcome: 'filed', task },
+      ]);
       const r: Routine = {
         ...found,
         runs: found.runs + 1,
@@ -2086,6 +2130,38 @@ export class MockTeams {
       return `No role of the kind "${t.kind}" in this team.`;
     }
     return null;
+  }
+
+  /** `GET …/routines/{rid}/history`: its last runs, newest first, each
+   * filed one with its task as the board has it and what it cost. */
+  private routineHistory(team: TeamView, r: Routine): unknown {
+    const runs = this.routineRuns.get(r.id) ?? (r.last ? [r.last] : []);
+    const tasks = this.tasks.get(team.id) ?? [];
+    let total = 0;
+    let filed = 0;
+    const shown = [...runs].reverse().map((run) => {
+      const t = run.outcome === 'filed' ? tasks.find((x) => x.id === run.task) : undefined;
+      if (!t) return run;
+      const ended = ['done', 'failed', 'cancelled'].includes(t.status);
+      const cost = 0.4 + ((t.id * 37) % 23) / 10;
+      if (ended) {
+        total += cost;
+        filed += 1;
+      }
+      return {
+        ...run,
+        title: t.title,
+        status: t.status,
+        ...(ended
+          ? { cost: { tasks: 1, completed: t.status === 'done' ? 1 : 0, costUsd: cost } }
+          : {}),
+      };
+    });
+    return {
+      runs: shown,
+      total: { tasks: filed, costUsd: Math.round(total * 1e6) / 1e6 },
+      pending: 0,
+    };
   }
 
   /** A team's routines, kept and carried by its view. */
@@ -4607,6 +4683,12 @@ export class MockTeams {
         createdAt: now - 20 * 1440 * M,
         createdBy: 'Phone',
       },
+    ]);
+    const week = 7 * 1440 * M;
+    this.routineRuns.set('rt_0a1b2c3d4e5f', [
+      { at: monday - 3 * week + 20_000, due: monday - 3 * week, outcome: 'filed', task: 3 },
+      { at: monday - 2 * week + 20_000, due: monday - 2 * week, outcome: 'skipped', task: 3 },
+      { at: monday - week + 20_000, due: monday - week, outcome: 'filed', task: 7 },
     ]);
     team.routines = this.routineViewsOf(team.id);
     // What was done to the team itself, as its audit lines say.

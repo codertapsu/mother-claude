@@ -67,6 +67,16 @@ const theirs: TeamTemplate = {
     finish: 'pr',
     target: 'main',
   },
+  routines: [
+    {
+      repeat: { kind: 'weekly', days: [1], time: '09:00' },
+      task: {
+        title: 'Update the dependencies',
+        goal: 'Bump the minor versions and run the tests.',
+        role: 'dev',
+      },
+    },
+  ],
 };
 
 describe('TemplatesPageComponent: a template to and from a file', () => {
@@ -221,6 +231,12 @@ describe('TemplatesPageComponent: a template to and from a file', () => {
     expect(text(sheet.querySelector('.finish-line'))).toBe(
       'Once a goal is approved, the lead pushes its work and opens a pull request against main.',
     );
+    // The routines it offers, each with what its task says.
+    const routine = sheet.querySelector('.routines .routine[data-routine="0"]');
+    expect(text(routine)).toMatch(/^Update the dependencies · Every Mon at .+ · Developer/);
+    expect(text(routine?.querySelector('.text'))).toBe(
+      'Bump the minor versions and run the tests.',
+    );
     const role = (id: string) => sheet.querySelector(`.role[data-role="${id}"]`);
     expect(text(role('lead'))).toContain('Lead (lead)');
     expect(text(role('lead'))).toContain('It runs on opus · High; permissions: Ask.');
@@ -252,6 +268,7 @@ describe('TemplatesPageComponent: a template to and from a file', () => {
     ]);
     expect(t.roles[1].charter).toBe(theirs.roles[1].charter);
     expect(t.integration).toEqual(theirs.integration);
+    expect(t.routines).toEqual(theirs.routines);
     // Saved, and nothing started.
     expect(backend.calls.filter((c) => c.startsWith('POST') && c.includes('/teams'))).toEqual([]);
     expect(text(el.querySelector('.notice.done'))).toBe(

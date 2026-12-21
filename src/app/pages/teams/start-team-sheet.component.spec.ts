@@ -341,6 +341,45 @@ describe('StartTeamSheetComponent', () => {
     });
   });
 
+  it("offers the template's routines, and keeps only the ones ticked", async () => {
+    asDesktop();
+    const weekly: TemplateEntry = {
+      ...plain,
+      id: 'rhythm',
+      name: 'Rhythm',
+      builtin: false,
+      routines: [
+        {
+          repeat: { kind: 'weekly', days: [1], time: '09:00' },
+          task: { title: 'Update the dependencies', role: 'lead' },
+        },
+        { repeat: { kind: 'daily', time: '08:30' }, task: { title: 'Read the error reports' } },
+      ],
+    };
+    await render([weekly, plain]);
+    const offers = [...el().querySelectorAll<HTMLElement>('fieldset.routines .routine-offer')];
+    expect(offers.length).toBe(2);
+    expect(text(offers[0])).toMatch(/^Update the dependencies · Every Mon at 0?9:00.* · Lead$/);
+    expect(text(offers[1])).toMatch(/^Read the error reports · Every day at 0?8:30/);
+    // None is ticked until the person picks one.
+    const boxes = offers.map((o) => o.querySelector('input') as HTMLInputElement);
+    expect(boxes.map((b) => b.checked)).toEqual([false, false]);
+    boxes[1].click();
+    await settle();
+    button('Choose…').click();
+    await settle();
+    submit().click();
+    await settle();
+    expect(backend.bodyOf('POST /teams')).toEqual({
+      project: '/Users/me/dev/picked',
+      template: 'rhythm',
+      routines: [1],
+    });
+    // A template without routines offers none.
+    await render([plain]);
+    expect(el().querySelector('fieldset.routines')).toBeNull();
+  });
+
   it('gives a phone the known projects only', async () => {
     await render([plain]);
     expect(el().querySelector('input[name="projectPath"]')).toBeNull();

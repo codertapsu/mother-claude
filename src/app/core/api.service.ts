@@ -99,10 +99,12 @@ import {
   Routine,
   RoutineBody,
   RoutineFiled,
+  RoutineHistory,
   RoutinePatch,
   RoutinesList,
   normalizeRoutine,
   normalizeRoutineFiled,
+  normalizeRoutineHistory,
   normalizeRoutines,
 } from './routines';
 import {
@@ -1738,6 +1740,13 @@ export class ApiService {
       method: 'DELETE',
     });
     return normalizeRoutines(left).routines;
+  }
+
+  /** A routine's last runs, each filed one with its task and its cost. */
+  async routineHistory(team: string, id: string): Promise<RoutineHistory> {
+    return normalizeRoutineHistory(
+      await this.req<unknown>(`/teams/${enc(team)}/routines/${enc(id)}/history`),
+    );
   }
 
   /** *File now*: its task on the board at once, whatever its time and

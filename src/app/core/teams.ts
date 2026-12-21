@@ -6,7 +6,7 @@
 import { tr } from './i18n/i18n';
 import type { ReportRow } from './capacity';
 import type { SessionSummary } from './models';
-import type { RoutineView } from './routines';
+import type { RoutineView, TemplateRoutine } from './routines';
 import { pathWithin, samePath } from './paths';
 
 /** Where a task is on the board. */
@@ -351,6 +351,9 @@ export interface TeamTemplate {
    * node and `REVIEW_NODE` for the review node (role ids never contain
    * `@`). */
   layout?: Record<string, NodePosition>;
+  /** Routines it comes with: offered when a team starts from it, each kept
+   * only when its starter picks it (five at most). */
+  routines?: TemplateRoutine[];
   [extra: string]: unknown;
 }
 
@@ -1512,6 +1515,9 @@ export interface StartTeamBody {
   /** The SHA-256 of the gate command the person confirmed: a team whose
    * gate Mother Claude runs starts only with it (`409 confirm_command`). */
   acceptCommand?: string;
+  /** The template's routines the team keeps, by their places in it (from
+   * 0); none when absent. */
+  routines?: number[];
 }
 
 /** `409 confirm_command`'s details: the command Mother Claude would run
