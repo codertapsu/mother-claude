@@ -12546,7 +12546,7 @@ async fn the_lead_closes_a_goal_with_suggestions_its_user_reads() {
         )
         .await;
     assert_eq!(status, StatusCode::CONFLICT, "{e}");
-    assert_eq!(e["error"]["code"], "template_builtin");
+    assert_eq!(e["error"]["code"], "builtin_template");
     let (status, out) = f.call("POST", &apply(1), &desk, Some(json!({}))).await;
     assert_eq!(status, StatusCode::OK, "{out}");
     assert_eq!(out["goal"]["suggestions"][0]["state"], "applied", "{out}");

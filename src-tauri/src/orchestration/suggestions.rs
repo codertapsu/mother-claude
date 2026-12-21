@@ -182,8 +182,9 @@ fn text_sha256(s: &Suggestion) -> Option<String> {
 /// suggestion_not_applicable` when it would not take it any longer; `409
 /// suggestion_decided` once applied or dismissed). With `alsoTemplate`,
 /// the user's template the team was made from changes too, as a new
-/// version (`409 template_builtin` for a built-in), checked before the
-/// team changes. The audit keeps the text's SHA-256, never the text.
+/// version (`409 builtin_template` for a built-in, as every template route
+/// says), checked before the team changes. The audit keeps the text's
+/// SHA-256, never the text.
 pub async fn apply(
     ManageData(ctx): ManageData,
     State(state): State<AppState>,
@@ -213,7 +214,7 @@ pub async fn apply(
                     })?;
             if builtin {
                 return Err(ApiError::conflict(
-                    "template_builtin",
+                    "builtin_template",
                     "This team was made from a built-in template, which never changes: apply \
                      it to the team alone, or save the team's template as your own first.",
                 ));

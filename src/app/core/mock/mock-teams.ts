@@ -3470,7 +3470,7 @@ export class MockTeams {
       if (!own) {
         return fail(
           409,
-          'template_builtin',
+          'builtin_template',
           'This team was made from a built-in template, which never changes: apply it to the team alone, or save the team’s template as your own first.',
         );
       }
