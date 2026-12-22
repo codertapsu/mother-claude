@@ -120,6 +120,9 @@ pub struct Goal {
     /// check's newest ([`Package`]).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub packages: Vec<Package>,
+    /// The task of the leading team it is ([`GoalFrom`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<GoalFrom>,
     pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -578,6 +581,9 @@ pub struct GoalDraft {
     pub status: Option<GoalStatus>,
     /// The goals it comes after ([`Goal::after`]).
     pub after: Vec<u64>,
+    /// The task of a leading team it is: Mother Claude's to say.
+    #[serde(skip)]
+    pub from: Option<GoalFrom>,
 }
 
 /// A change to a goal. Absent fields are left alone; an empty `planRef` or
@@ -631,6 +637,9 @@ pub fn plan_rev<'a>(goal: &Goal, work: impl Iterator<Item = &'a Task>) -> String
             // revision it had.
             if !t.deliverables.is_empty() {
                 packet["deliverables"] = serde_json::json!(t.deliverables);
+            }
+            if let Some(team) = &t.team {
+                packet["team"] = serde_json::json!(team.id);
             }
             packet
         })
@@ -1517,6 +1526,14 @@ impl Board {
             }
         };
         let plan_ref = plan_ref(draft.plan_ref.as_deref().unwrap_or_default())?;
+        if let Some(f) = &draft.from {
+            if let Some(g) = self.goal_from(&f.team, f.task) {
+                return Err(BoardError::Conflict(format!(
+                    "Goal {} is that task already.",
+                    g.id
+                )));
+            }
+        }
         let after = self.check_after(None, &draft.after)?;
         // Its work starts at once only when what it comes after is done.
         let free = self.after_done(&after);
@@ -1539,6 +1556,7 @@ impl Board {
                 .then(|| rule.base.clone())
                 .flatten(),
             after,
+            from: draft.from,
             created_by: by.clone(),
             created_at: now,
             updated_at: now,

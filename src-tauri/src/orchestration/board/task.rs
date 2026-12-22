@@ -648,6 +648,10 @@ pub struct Task {
     /// and the one that does keeps it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// Or the team it is for, one that works for this one: a goal on that
+    /// team's board, and nothing a role of this one takes ([`ForTeam`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<ForTeam>,
     /// A task class (`router::TaskClass`, camelCase).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub class: Option<String>,
@@ -847,12 +851,12 @@ impl Task {
     }
 
     /// Who it is for, as a notice names it: its role, else any role of its
-    /// kind.
+    /// kind, or a team.
     pub fn for_whom(&self) -> Option<String> {
         match (&self.role, &self.kind) {
             (Some(r), _) => Some(r.clone()),
             (None, Some(k)) => Some(format!("any {k}")),
-            (None, None) => None,
+            (None, None) => self.team.as_ref().map(ForTeam::named),
         }
     }
 
@@ -912,6 +916,7 @@ impl Task {
             title: self.title.clone(),
             role: self.role.clone(),
             kind: self.kind.clone(),
+            team: self.team.as_ref().map(|t| t.label.clone()),
             status: self.status,
             priority: self.priority,
             class: self.class.clone(),
@@ -940,6 +945,9 @@ pub struct TaskRow {
     pub role: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    /// The team it is for (its label).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
     pub status: TaskStatus,
     pub priority: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -985,6 +993,11 @@ pub struct TaskDraft {
     /// A kind of role instead of a role: the first of that kind to take it
     /// keeps it.
     pub kind: Option<String>,
+    /// Or a team that works for this one, by its label or id; `for_team` is
+    /// that team, once it was looked up (`links::resolve`).
+    pub team: Option<String>,
+    #[serde(skip)]
+    pub for_team: Option<ForTeam>,
     pub class: Option<String>,
     pub priority: Option<u8>,
     pub files: Vec<String>,
@@ -1149,6 +1162,7 @@ impl Board {
             } => Some(self.proposer(session, role, &draft)?),
             _ => None,
         };
+        check_team_draft(&draft, proposer.is_some())?;
         let title = clean(&draft.title, TITLE_MAX);
         if title.is_empty() {
             return Err(BoardError::Invalid("A task needs a title.".into()));
@@ -1207,6 +1221,7 @@ impl Board {
             acceptance: clean_list(&draft.acceptance, ITEMS_MAX, ITEM_MAX),
             role: role.map(str::to_string),
             kind: kind.map(str::to_string),
+            team: draft.for_team,
             class: draft.class,
             goal_id,
             depends_on,
@@ -1368,6 +1383,12 @@ impl Board {
             return Err(BoardError::Conflict(format!(
                 "Task {id} is {}, not todo: it cannot be claimed.",
                 task.status.as_str()
+            )));
+        }
+        if let Some(t) = &task.team {
+            return Err(BoardError::Denied(format!(
+                "Task {id} is for {}, not for a role of this team.",
+                t.named()
             )));
         }
         match (&task.role, &task.kind) {
@@ -1761,7 +1782,11 @@ impl Board {
             let w = t.wait.as_ref().filter(|w| {
                 matches!(
                     w.kind,
-                    WaitKind::Goal | WaitKind::After | WaitKind::Deps | WaitKind::Merge
+                    WaitKind::Goal
+                        | WaitKind::After
+                        | WaitKind::Deps
+                        | WaitKind::Merge
+                        | WaitKind::Team
                 )
             })?;
             if !unblock || t.blocked.as_deref() != Some(w.text().as_str()) {
@@ -1777,7 +1802,7 @@ impl Board {
                 _ => t.depends_on.as_slice(),
             };
             let status = patch.status.unwrap_or(t.status);
-            let after = facts.wanted_for(status, false, goal, deps)?;
+            let after = facts.wanted_for(status, false, goal, deps, t.team.as_ref())?;
             Some(BoardError::Conflict(still_waits(id, &after)))
         });
         let task = self.get_mut(id)?;
@@ -1831,6 +1856,23 @@ impl Board {
                 return Err(BoardError::Conflict(format!(
                     "Task {id} is goal {g}'s final review: it ends with its verdict (task_review \
                      {{\"goal\": {g}, \"verdict\": …}}), or cancel it."
+                )));
+            }
+        }
+        // A task for a team is that team's until it hands its work over.
+        if let Some(t) = &task.team {
+            if patch.role.is_some() || patch.kind.is_some() || patch.model.is_some() {
+                return Err(BoardError::Denied(format!(
+                    "Task {id} is for {}: cancel it, and write another for a role.",
+                    t.named()
+                )));
+            }
+            let ends = matches!(patch.status, Some(TaskStatus::Done | TaskStatus::Failed));
+            if ends && task.status == TaskStatus::Todo {
+                return Err(BoardError::Conflict(format!(
+                    "Task {id} is with {}: it ends once that team has handed its work over, or \
+                     when you cancel it.",
+                    t.named()
                 )));
             }
         }

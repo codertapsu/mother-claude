@@ -684,6 +684,11 @@ pub fn goals_text(
             Some(line) => format!("{block}\n\n{line}"),
             None => block,
         };
+        // What it starts from, when it is the task of the team that leads.
+        let block = match super::super::links::first_words(team, g) {
+            Some(line) => format!("{block}\n\n{line}"),
+            None => block,
+        };
         // Where its final review stands, when it is in one.
         let block = match super::super::delegation::final_line(team, g) {
             Some(line) => format!("{block}\n\n{line}"),

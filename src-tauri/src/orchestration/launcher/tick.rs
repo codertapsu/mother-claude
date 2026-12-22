@@ -214,6 +214,8 @@ pub async fn tick(state: &AppState) {
     crate::machines::work::roles::lead::refresh_all(state);
     // The routines due now file their tasks, which this pass hands out.
     super::super::routines::tick(state, now).await;
+    // What the teams that work for another have for each other.
+    super::super::links::tick(state).await;
     let mut running = running_workers(state).await;
     let mut wants = Vec::new();
     let teams = state.teams.all();
@@ -272,6 +274,7 @@ pub(super) async fn brief_to_goal(state: &AppState, team: &Team) {
         plan_ref: None,
         status: Some(GoalStatus::Active),
         after: Vec::new(),
+        from: None,
     };
     let made = state.teams.boards.mutate(&team.project, |b| {
         b.create_goal(

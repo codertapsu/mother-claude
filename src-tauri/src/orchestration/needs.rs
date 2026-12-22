@@ -1023,6 +1023,7 @@ mod tests {
         let move_ = |what: &str, goal, task, since| Move {
             who: Who::Lead,
             role: None,
+            team: None,
             what: what.into(),
             goal,
             task,

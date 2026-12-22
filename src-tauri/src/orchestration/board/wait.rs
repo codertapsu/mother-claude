@@ -37,6 +37,10 @@ pub struct Wait {
     /// for access.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ask_user: bool,
+    /// The label of the team that does it ([`WaitKind::Team`]; `on`: the
+    /// goal it is on that team's board).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -67,6 +71,9 @@ pub enum WaitKind {
     /// somebody holds may have: it lasts while its question stands, and the
     /// answer (unblocking the task) ends it.
     Need,
+    /// It is another team's work ([`ForTeam`]): it waits for that team to
+    /// take it, then to hand its work over. No role of this one starts it.
+    Team,
     /// A kind a newer version wrote: kept as it came, and the wait with it
     /// (that version clears it).
     #[serde(untagged)]
@@ -130,6 +137,15 @@ impl Wait {
         }
     }
 
+    fn team(team: &ForTeam) -> Self {
+        Self {
+            kind: WaitKind::Team,
+            on: team.goal.into_iter().collect(),
+            team: Some(team.label.clone()),
+            ..Default::default()
+        }
+    }
+
     /// The same wait, whatever else a newer version added to it.
     fn same(&self, other: &Self) -> bool {
         self.kind == other.kind
@@ -137,6 +153,7 @@ impl Wait {
             && self.ended == other.ended
             && self.need == other.need
             && self.ask_user == other.ask_user
+            && self.team == other.team
     }
 
     /// The tasks it waits for that have not ended.
@@ -198,6 +215,13 @@ impl Wait {
                 need_words(self.need.as_deref()),
                 if self.ask_user { " from the user" } else { "" }
             ),
+            (WaitKind::Team, on) => {
+                let team = self.team.as_deref().unwrap_or("other");
+                match on {
+                    Some(g) => format!("With the {team} team: its goal {g}."),
+                    None => format!("Goes to the {team} team next."),
+                }
+            }
             (WaitKind::Other(_), _) => "Waits.".into(),
         }
     }
@@ -242,6 +266,11 @@ pub(super) fn still_waits(id: u64, w: &Wait) -> String {
              with merged true on that task); or change what it depends on (dependsOn).",
             tasks_named(&w.on)
         ),
+        WaitKind::Team => format!(
+            "Task {id} is with the {} team, and ends once that team hands its work over; cancel \
+             it to take it back.",
+            w.team.as_deref().unwrap_or("other")
+        ),
         _ if !w.ended.is_empty() => format!(
             "Task {id} cannot start: {} ended without being done. Reopen {}, or change what it \
              depends on (dependsOn).",
@@ -279,14 +308,16 @@ impl WaitFacts {
                 return Some(w.clone());
             }
         }
-        self.wanted_for(t.status, t.is_proposal(), t.goal_id, &t.depends_on)
+        let team = t.team.as_ref();
+        self.wanted_for(t.status, t.is_proposal(), t.goal_id, &t.depends_on, team)
     }
 
     /// The wait a task in `status` (a `proposal` nobody accepted yet), for
     /// `goal`, depending on `deps` should have: one that nobody holds waits
     /// to be accepted, then for its goal's plan, then for the goals its goal
     /// comes after, then for what it depends on, then for that work to be
-    /// merged. A task done and merged lets it start — and so does one no
+    /// merged — and one for a `team` for that team, all the time it works on
+    /// it. A task done and merged lets it start — and so does one no
     /// longer on the board, which keeps every task an open one depends on.
     pub(super) fn wanted_for(
         &self,
@@ -294,6 +325,7 @@ impl WaitFacts {
         proposal: bool,
         goal: Option<u64>,
         deps: &[u64],
+        team: Option<&ForTeam>,
     ) -> Option<Wait> {
         if status != TaskStatus::Todo {
             return None;
@@ -328,7 +360,10 @@ impl WaitFacts {
             .filter(|d| self.unmerged.contains(d))
             .copied()
             .collect();
-        (!merges.is_empty()).then(|| Wait::merge(merges))
+        if !merges.is_empty() {
+            return Some(Wait::merge(merges));
+        }
+        team.map(Wait::team)
     }
 }
 

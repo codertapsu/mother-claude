@@ -691,6 +691,7 @@ pub async fn start_team(
                 plan_ref: None,
                 status: None,
                 after: Vec::new(),
+                from: None,
             };
             let actor = Actor::User(starter.clone());
             let rule = super::super::board::GoalRule::default();

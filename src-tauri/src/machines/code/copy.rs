@@ -133,28 +133,31 @@ fn entries(op: &GitOp, top: &Path, commit: &str) -> Result<Vec<Entry>, CodeError
         .collect())
 }
 
-/// The Git LFS objects `files` point at, their size in all.
-fn large_files(op: &GitOp, info: &RepoInfo, files: &[Entry]) -> Result<(Vec<String>, u64), NoCopy> {
-    let mut lfs = false;
+/// The Git LFS objects `files` point at.
+fn lfs_objects(op: &GitOp, info: &RepoInfo, files: &[Entry]) -> Result<Vec<String>, CodeError> {
     let attributes = |e: &&Entry| e.path == ".gitattributes" || e.path.ends_with("/.gitattributes");
+    let mut lfs = false;
     for e in files.iter().filter(attributes) {
-        if op
-            .git(&info.top, &["cat-file", "blob", &e.oid])?
-            .contains("filter=lfs")
-        {
+        let text = op.git(&info.top, &["cat-file", "blob", &e.oid])?;
+        if text.contains("filter=lfs") {
             lfs = true;
             break;
         }
     }
     if !lfs {
-        return Ok((Vec::new(), 0));
+        return Ok(Vec::new());
     }
     let blobs = files
         .iter()
         .filter(|e| e.mode.starts_with("100"))
         .map(|e| e.oid.clone())
         .collect();
-    let oids = lfs_pointers(op, &info.top, blobs)?;
+    lfs_pointers(op, &info.top, blobs)
+}
+
+/// [`lfs_objects`], all of them on this computer, and their size in all.
+fn large_files(op: &GitOp, info: &RepoInfo, files: &[Entry]) -> Result<(Vec<String>, u64), NoCopy> {
+    let oids = lfs_objects(op, info, files)?;
     if oids.is_empty() {
         return Ok((oids, 0));
     }
@@ -174,6 +177,37 @@ fn large_files(op: &GitOp, info: &RepoInfo, files: &[Entry]) -> Result<(Vec<Stri
         });
     }
     Ok((oids, sizes.into_iter().flatten().sum()))
+}
+
+/// The large files Git LFS keeps for `commit` in the repository `from`, in
+/// the one at `to` too, as far as they are on this computer.
+pub(super) fn share_objects(
+    op: &GitOp,
+    from: &RepoInfo,
+    commit: &str,
+    to: &RepoInfo,
+) -> Result<(), CodeError> {
+    let files = entries(op, &from.top, commit)?;
+    for oid in lfs_objects(op, from, &files)? {
+        if lfs_object(&from.common_dir, &oid).is_file() {
+            share_object(&from.common_dir, &to.common_dir, &oid)?;
+        }
+    }
+    Ok(())
+}
+
+/// One of them: shared on the disk where it can be, else copied.
+fn share_object(from: &Path, to: &Path, oid: &str) -> Result<(), CodeError> {
+    let (from, to) = (lfs_object(from, oid), lfs_object(to, oid));
+    if !is_lfs_oid(oid) || to.exists() {
+        return Ok(());
+    }
+    to.parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| {
+            std::fs::hard_link(&from, &to).or_else(|_| std::fs::copy(&from, &to).map(|_| ()))
+        })
+        .map_err(io_err("copy a large file of Git LFS"))
 }
 
 /// Whether git left some of the repository's files at its remote.
@@ -375,20 +409,8 @@ fn share_large_files(op: &GitOp, plan: &CopyPlan, copy: &RepoInfo) -> Result<(),
     if plan.large.is_empty() {
         return Ok(());
     }
-    for oid in plan.large.iter().filter(|o| is_lfs_oid(o)) {
-        let (from, to) = (
-            lfs_object(&plan.common_dir, oid),
-            lfs_object(&copy.common_dir, oid),
-        );
-        if to.exists() {
-            continue;
-        }
-        to.parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| {
-                std::fs::hard_link(&from, &to).or_else(|_| std::fs::copy(&from, &to).map(|_| ()))
-            })
-            .map_err(io_err("copy a large file of Git LFS"))?;
+    for oid in &plan.large {
+        share_object(&plan.common_dir, &copy.common_dir, oid)?;
     }
     op.git(&copy.top, &["lfs", "checkout"])?;
     // The files changed under git's index: it looks again.

@@ -619,6 +619,32 @@ with a repository of its own (`orchestration::links`).
 * `plans`: who answers its plans and questions, the lead of the team it
   works for (`lead`, the default) or you (`user`).
 
+**A task for a team.** The leading lead (or you) writes it as any task,
+naming the team instead of a role (`task_create {team: "shop-pay"}`,
+`team_roles` lists them): its goal, acceptance criteria, files, what it
+depends on. It waits as any task does — for its goal's plan, the goals and
+tasks before it, their merges — and then for the team (`Task.team`,
+`WaitKind::Team`): *With the shop-pay team: its goal 3.* No role of the
+leading team takes it, nobody claims it, and it is done only once that team
+hands its work over; cancelling it takes it back.
+
+When its turn comes, Mother Claude
+
+1. puts **the application's newest code** — the leading team's branch as it
+   is — into the copy, as `refs/mother-claude/app` (not into a repository of
+   the team's own), and
+2. files **a goal** on that team's board, in planning, with the task's text
+   as its brief (`Goal.from`: the team, the task). The team's lead hears of
+   it as of any goal, brings that commit into its branch first, and plans,
+   gives out, checks and reviews the work on its own board.
+
+A change of the task's packet reaches the goal; cancelling the task cancels
+it. The two boards are moved by the launcher's loop (`links::tick`), one at
+a time and by what each says now: a restart in the middle only takes a step
+again, and there is one goal for a task however often it is tried. Nothing
+moves while one of the two teams is stopped or paused. What went wrong is in
+the task's history (*not handed over*), and is tried again.
+
 The link is kept by the team that works for another (`Team.led_by`), and
 nowhere else; both teams' views name it (`ledBy`, `leads`). `PATCH
 /api/teams/{id}/link {plans?, owns?}` (`ManageData`) changes it: the guard

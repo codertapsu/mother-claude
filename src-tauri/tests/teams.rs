@@ -5176,6 +5176,247 @@ async fn a_team_works_for_another_and_keeps_to_what_it_owns() {
     refused((s, e), StatusCode::CONFLICT, "team_not_led");
 }
 
+/// Mother Claude opened again on the same data: what one that closed in the
+/// middle of something left. (Its tools stay off: no session starts.)
+fn opened_again(f: &Fixture) -> AppState {
+    let mut auth = Auth::ephemeral();
+    auth.config_dir = Some(f.data.clone());
+    let st = Inner::new(
+        ClaudeHome::for_account_dir(f.st.home.base().to_path_buf()),
+        ServerConfig {
+            host: "127.0.0.1".into(),
+            port: 0,
+        },
+        auth,
+    );
+    st.mcp.set_enabled(false).unwrap();
+    st
+}
+
+/// A leading team on the fixture's project and one that works for it in a
+/// copy, `shop-pay`, neither with a session (Mother Claude's tools are
+/// off): their ids, and the copy.
+async fn two_teams(f: &Fixture) -> (String, String, PathBuf) {
+    f.st.mcp.set_enabled(false).unwrap();
+    let desk = f.desktop();
+    repository(&f.project);
+    let made = json!({ "project": f.project(), "name": "shop-pay" });
+    let (s, copy) = f.call("POST", "/teams/copies", &desk, Some(made)).await;
+    assert_eq!(s, StatusCode::CREATED, "{copy}");
+    let (s, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &desk,
+            Some(json!({
+                "id": "module", "name": "Module",
+                "integration": { "review": true },
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true},
+                    {"id": "dev", "title": "Developer"}
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    let mut ids: Vec<String> = Vec::new();
+    for folder in [json!(f.project()), copy["path"].clone()] {
+        let mut body = json!({ "project": folder, "template": "module" });
+        if let Some(shop) = ids.first() {
+            body["ledBy"] = json!({ "team": shop, "owns": ["src/pay/**"] });
+        }
+        let (s, v) = f.call("POST", "/teams", &desk, Some(body)).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        ids.push(v["id"].as_str().unwrap().to_string());
+    }
+    let path = PathBuf::from(copy["path"].as_str().unwrap());
+    (ids.remove(0), ids.remove(0), path)
+}
+
+/// A task for a whole team becomes one goal on its board, with the
+/// application's newest code in its copy, once its turn comes — whatever
+/// step Mother Claude closed at — and its changes and its cancel follow
+/// (docs/TEAMS.md "Teams that work for a team").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_for_a_team_becomes_one_goal_there() {
+    use mother_claude_lib::orchestration::board::{Goal, RoleRef, Task, TaskPatch, TaskStatus};
+    let f = boot().await;
+    let (shop, pay, copy) = two_teams(&f).await;
+    let desk = f.desktop();
+    let project = f.st.teams.get(&shop).unwrap().project;
+    let there = f.st.teams.get(&pay).unwrap().project;
+    let goals = |st: &AppState| -> Vec<Goal> { st.teams.boards.read(&there, |b| b.goals.clone()) };
+    let task_of = |st: &AppState, id: u64| -> Task {
+        st.teams
+            .boards
+            .read(&project, |b| b.get(id).cloned())
+            .unwrap()
+    };
+    let write = |team: &str, body: Value| {
+        let (f, desk, path) = (&f, desk.clone(), format!("/teams/{team}/tasks"));
+        async move { f.call("POST", &path, &desk, Some(body)).await }
+    };
+    // ── only for a team that works for this one ──
+    let pay_by_card = json!({ "title": "Pay", "goal": "Pay by card.", "team": "shop-pay",
+                              "acceptance": ["A test card pays"], "files": ["src/pay/**"],
+                              "dependsOn": [1] });
+    let mut unknown = pay_by_card.clone();
+    unknown["team"] = json!("art");
+    unknown["dependsOn"] = json!([]);
+    let (s, e) = write(&shop, unknown.clone()).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(
+        e["error"]["message"],
+        "No team \"art\" works for this one (teams: shop-pay)."
+    );
+    let (s, e) = write(&pay, unknown).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+
+    // ── it waits as any task does ──
+    let contract = json!({ "title": "The contract", "goal": "Write it.", "role": "dev" });
+    let (s, v) = write(&shop, contract).await;
+    assert_eq!((s, &v["id"]), (StatusCode::CREATED, &json!(1)), "{v}");
+    let (s, v) = write(&shop, pay_by_card).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v["team"], json!({ "id": pay, "label": "shop-pay" }));
+    launcher::tick(&f.st).await;
+    assert!(goals(&f.st).is_empty(), "the contract comes first");
+    f.st.teams
+        .boards
+        .mutate_settled(&project, |b| {
+            let dev = RoleRef::new("dev", None);
+            b.assign(1, "s1", &dev, 1)?;
+            let done = TaskPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            };
+            let user = mother_claude_lib::orchestration::board::Actor::User("Mac".into());
+            b.update(1, done, &user, &[dev], 2)
+        })
+        .unwrap();
+    let newest = commit_in(
+        &f.project,
+        &[("contract.md", "The contract.\n")],
+        "contract",
+    );
+
+    // ── its turn: the code, then the goal, then each side names the other ──
+    launcher::tick(&f.st).await;
+    let made = goals(&f.st);
+    assert_eq!(made.len(), 1, "{made:?}");
+    let g = &made[0];
+    assert_eq!(
+        (g.title.as_str(), g.created_by.as_str()),
+        ("Pay", "the shop team")
+    );
+    assert_eq!(
+        g.brief,
+        "Pay by card.\n\nDone when:\n- A test card pays\n\nFiles it is about:\n- \
+         src/pay/**\n\n(Task 2 of the shop team, which leads this one.)"
+    );
+    let from = g.from.as_ref().unwrap();
+    assert_eq!((from.team.as_str(), from.task), (shop.as_str(), 2));
+    assert_eq!(from.code.as_deref(), Some(newest.as_str()));
+    assert_eq!(git(&copy, &["rev-parse", "refs/mother-claude/app"]), newest);
+    assert_ne!(
+        git(&copy, &["rev-parse", "HEAD"]),
+        newest,
+        "its lead merges it"
+    );
+    let t = task_of(&f.st, 2);
+    assert_eq!(
+        t.blocked.as_deref(),
+        Some("With the shop-pay team: its goal 1.")
+    );
+    let team = f.st.teams.get(&shop).unwrap();
+    let moves = f.st.teams.boards.read(&project, |b| {
+        mother_claude_lib::orchestration::moves::of(&team, b)
+    });
+    let theirs = serde_json::to_value(moves.last().unwrap()).unwrap();
+    assert_eq!(
+        (&theirs["who"], &theirs["team"]),
+        (&json!("team"), &json!(pay))
+    );
+
+    // ── Mother Claude closes and opens again, at any step: one goal ──
+    let forget = |st: &AppState| {
+        // (It closed after the goal was written, before the task said so.)
+        let _ = st.teams.boards.mutate_settled(&project, |b| {
+            let t = b.tasks.iter_mut().find(|t| t.id == 2).unwrap();
+            t.team.as_mut().unwrap().goal = None;
+            Ok::<_, ()>(())
+        });
+    };
+    forget(&f.st);
+    for _ in 0..3 {
+        let again = opened_again(&f);
+        launcher::tick(&again).await;
+        launcher::tick(&again).await;
+        assert_eq!(goals(&again).len(), 1);
+        assert_eq!(task_of(&again, 2).team.unwrap().goal, Some(1));
+        forget(&again);
+    }
+
+    // ── its packet changes: so does the goal ──
+    let last = opened_again(&f);
+    launcher::tick(&last).await;
+    let change = |b: &mut mother_claude_lib::orchestration::board::Board, p: TaskPatch| {
+        let user = mother_claude_lib::orchestration::board::Actor::User("Mac".into());
+        b.update(2, p, &user, &[], 3)
+    };
+    let invoice = TaskPatch {
+        goal: Some("Pay by card or invoice.".into()),
+        ..Default::default()
+    };
+    let boards = &last.teams.boards;
+    boards.mutate(&project, |b| change(b, invoice)).unwrap();
+    launcher::tick(&last).await;
+    let g = goals(&last).remove(0);
+    assert!(
+        g.brief.starts_with("Pay by card or invoice."),
+        "{}",
+        g.brief
+    );
+    let edits = |g: &Goal| g.history.iter().filter(|h| h.action == "edited").count();
+    assert_eq!(edits(&g), 1);
+    assert_eq!(g.history.last().unwrap().by, "the shop team");
+    launcher::tick(&last).await;
+    assert_eq!(edits(&goals(&last)[0]), 1, "said once");
+
+    // ── cancelled there: cancelled here, and never made again ──
+    let cancel = TaskPatch {
+        status: Some(TaskStatus::Cancelled),
+        ..Default::default()
+    };
+    boards
+        .mutate_settled(&project, |b| change(b, cancel))
+        .unwrap();
+    launcher::tick(&last).await;
+    launcher::tick(&last).await;
+    let all = goals(&last);
+    assert_eq!((all.len(), all[0].status.as_str()), (1, "cancelled"));
+
+    // ── neither moves while one of them is stopped ──
+    last.teams.update(&pay, |t| t.stopped = true);
+    let more = mother_claude_lib::orchestration::board::TaskDraft {
+        title: "Refunds".into(),
+        team: Some("shop-pay".into()),
+        ..Default::default()
+    };
+    let mut draft = more;
+    let leader = last.teams.get(&shop).unwrap();
+    mother_claude_lib::orchestration::links::resolve(&last, &leader, &mut draft).unwrap();
+    let user = mother_claude_lib::orchestration::board::Actor::User("Mac".into());
+    boards
+        .mutate(&project, |b| b.create(draft, &user, &[], 4))
+        .unwrap();
+    launcher::tick(&last).await;
+    assert_eq!(goals(&last).len(), 1);
+    last.teams.update(&pay, |t| t.stopped = false);
+    launcher::tick(&last).await;
+    assert_eq!(goals(&last).len(), 2);
+}
+
 /// Goals: the brief is goal 1, the lead hears of each open goal once — in
 /// its first message, or while it runs — and the board's work is for them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

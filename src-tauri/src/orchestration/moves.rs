@@ -1,6 +1,6 @@
 //! Whose move it is (docs/TEAMS.md "Whose move it is"): for every open goal
-//! and task of a team, who acts next — the lead, a role, the user or Mother
-//! Claude — what that is, and since when.
+//! and task of a team, who acts next — the lead, a role, a team that works
+//! for this one, the user or Mother Claude — what that is, and since when.
 //!
 //! It is computed from the board's and the team's own states each time it
 //! is read, and never stored, as what needs you is ([`super::needs`]); a
@@ -24,6 +24,8 @@ pub enum Who {
     Lead,
     /// A role other than the lead: [`Move::role`].
     Role,
+    /// A team that works for this one: [`Move::team`], its id.
+    Team,
     User,
     MotherClaude,
 }
@@ -36,6 +38,9 @@ pub struct Move {
     /// The role whose move it is (`who: role`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    /// The team whose move it is (`who: team`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
     /// What the move is, in a sentence to whoever makes it.
     pub what: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -51,6 +56,7 @@ impl Move {
         Self {
             who,
             role: None,
+            team: None,
             what,
             goal: None,
             task: None,
@@ -397,6 +403,23 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
                     format!("Task {id} {title} needs {what}{question}."),
                     t.updated_at,
                 )
+            }
+            WaitKind::Team => {
+                let team = t.team.clone().unwrap_or_default();
+                let what = match team.goal {
+                    Some(g) => format!(
+                        "Task {id} {title} is with the {} team: its goal {g}.",
+                        team.label
+                    ),
+                    None => format!("Hand task {id} {title} to the {} team.", team.label),
+                };
+                let who = match team.goal {
+                    Some(_) => Who::Team,
+                    None => Who::MotherClaude,
+                };
+                let mut m = Move::new(who, what, t.updated_at);
+                m.team = (who == Who::Team).then_some(team.id);
+                m
             }
             _ => return None,
         };

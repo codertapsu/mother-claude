@@ -60,6 +60,7 @@ mod review;
 mod store;
 mod suggestion;
 mod task;
+mod team;
 mod text;
 mod wait;
 mod whole;
@@ -77,6 +78,7 @@ pub use review::*;
 pub use store::*;
 pub use suggestion::*;
 pub use task::*;
+pub use team::*;
 pub use text::*;
 pub use wait::*;
 use whole::*;
@@ -207,6 +209,10 @@ pub enum Actor {
         role: String,
         lead: bool,
     },
+    /// The team this board's team works for, by its label: what its lead
+    /// asks of this one, moved here by Mother Claude
+    /// (`orchestration::links`).
+    Leading(String),
     /// Mother Claude itself (handing a task to a session it starts).
     System,
 }
@@ -218,12 +224,16 @@ impl Actor {
             Self::User(who) => format!("user ({who})"),
             Self::Session { role, lead, .. } if *lead => format!("{role} (lead)"),
             Self::Session { role, .. } => role.clone(),
+            Self::Leading(team) => format!("the {team} team"),
             Self::System => "Mother Claude".to_string(),
         }
     }
 
     fn manages(&self) -> bool {
-        matches!(self, Self::User(_) | Self::Session { lead: true, .. })
+        matches!(
+            self,
+            Self::User(_) | Self::Leading(_) | Self::Session { lead: true, .. }
+        )
     }
 
     fn session(&self) -> Option<&str> {

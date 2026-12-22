@@ -276,6 +276,8 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         #[serde(default)]
         kind: Option<String>,
         #[serde(default)]
+        team: Option<String>,
+        #[serde(default)]
         class: Option<String>,
         #[serde(default)]
         priority: Option<u8>,
@@ -294,7 +296,7 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     }
     let a: Args = parse(args)?;
     let named = |x: &Option<String>| x.as_deref().is_some_and(|s| !s.trim().is_empty());
-    if !named(&a.role) && !named(&a.kind) {
+    if !named(&a.role) && !named(&a.kind) && !named(&a.team) {
         return Err(ToolError::invalid(
             "Name the role that does it (role), or a kind for any role of that kind (kind): \
              team_roles lists both.",
@@ -314,6 +316,8 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         acceptance: a.acceptance,
         role: a.role,
         kind: a.kind,
+        team: a.team.filter(|t| !t.trim().is_empty()),
+        for_team: None,
         class: a.class,
         priority: a.priority,
         files: a.files,
@@ -324,6 +328,7 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         depends_on: a.depends_on,
         parent: a.parent,
     };
+    super::links::resolve(state, &m.team, &mut draft).map_err(ToolError::invalid)?;
     super::board::classify_draft(state, &mut draft).await;
     let who = actor(&m);
     let roles = m.team.roster();
@@ -372,6 +377,12 @@ fn waits_note(t: &Task, w: &Wait, by_user: bool, merges: bool) -> String {
             "It starts by itself once the work of {} is merged: Mother Claude finds your merge, \
              and hands it out then.",
             tasks_named(&w.on)
+        ),
+        (WaitKind::Team, _) => format!(
+            "The {} team takes it next, as a goal on its own board: it plans the work, does it \
+             and reviews it, then hands it over to you. Mother Claude tells you when it needs \
+             you.",
+            w.team.as_deref().unwrap_or("other")
         ),
         _ => w.text(),
     }
@@ -1045,7 +1056,7 @@ async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOut
             row
         })
         .collect();
-    Ok(ToolOutput::json(json!({
+    let mut out = json!({
         "you": {
             "role": m.binding.role,
             "lead": m.binding.lead,
@@ -1055,7 +1066,27 @@ async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOut
         "project": m.team.project,
         "roles": roles,
         "integration": m.team.template.integration,
-    })))
+    });
+    // The teams that work for this one, which its lead gives tasks to, and
+    // the one it works for.
+    let led = super::links::led_teams(state, &m.team.id);
+    if m.binding.lead && !led.is_empty() {
+        let rows = led.iter().map(|t| {
+            json!({
+                "team": t.label,
+                "does": t.template.description,
+                "owns": t.led_by.as_ref().map(|l| l.owns.clone()),
+                "inACopyOfThisProject": super::links::in_a_copy(state, &m.team, t),
+                "stopped": t.stopped,
+                "paused": t.paused.is_some(),
+            })
+        });
+        out["teams"] = json!(rows.collect::<Vec<_>>());
+    }
+    if let Some(by) = &view.led_by {
+        out["worksFor"] = json!({ "team": by.label, "owns": by.by.owns });
+    }
+    Ok(ToolOutput::json(out))
 }
 
 async fn team_status(state: &AppState, m: Member, _args: Value) -> Result<ToolOutput, ToolError> {
@@ -1268,6 +1299,7 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             plan_ref: a.plan_ref,
             status: a.status,
             after: a.after.unwrap_or_default(),
+            from: None,
         };
         let asked_active = a.status == Some(GoalStatus::Active);
         let rule = super::delegation::goal_rule(state, &m.team, None, a.status, false).await;

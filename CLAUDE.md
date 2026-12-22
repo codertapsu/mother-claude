@@ -257,7 +257,13 @@ started, and nothing else reads it.
 else; one level only, `409 team_is_led`): in a copy of its project or a
 repository of its own. The guard holds every role of it, the lead too, to
 the globs it `owns` in its home folder besides the role's own paths — on a
-paired computer that computer does (the capability `teamOwns`).
+paired computer that computer does (the capability `teamOwns`). A task of
+the leading team may be for a team (`Task.team`, held as `WaitKind::Team`
+all the time: no role of the leading team takes it): it becomes one goal on
+that team's board (`Goal.from`), the application's newest code put into its
+copy first (`code::share_commit`, `refs/mother-claude/app`). `links::tick`
+moves them, one board at a time and by what both say now, never by what
+happened: every step may be taken again.
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

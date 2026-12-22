@@ -8,16 +8,28 @@
 //! works for nobody, and one that works for another leads nobody, so there
 //! is no loop either. The team works in a copy of the leading team's project
 //! ([`super::copies`]), or in a repository of its own.
+//!
+//! A task the leading team writes for it ([`super::board::ForTeam`]) becomes
+//! a goal on its board ([`super::board::GoalFrom`]). Mother Claude moves
+//! them, in the launcher's loop ([`tick`]): each step reads one board, then
+//! writes the other, and says what the two should be rather than what
+//! happened, so a restart anywhere in between only takes it again.
 
 use axum::extract::{Path, State};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::board::{
+    packet_sha, Actor, ForTeam, Goal, GoalDraft, GoalFrom, GoalPatch, GoalRule, GoalStatus, Task,
+    TaskDraft, TaskStatus, WaitKind,
+};
 use super::routes::{audit, team_of};
 use super::teams::{self, Team, TeamView};
 use super::templates::is_inside_relative;
 use crate::claude::paths;
+use crate::claude::registry::now_ms;
+use crate::machines::code;
 use crate::server::auth::{note_device_action, ManageData};
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::routes::Body;
@@ -259,4 +271,235 @@ pub fn audited(link: Option<&LedBy>) -> Value {
         Value::Null,
         |l| json!({ "team": l.team, "plans": l.plans, "owns": l.owns.len() }),
     )
+}
+
+// ─────────────────────────── a task for a team ───────────────────────────
+
+/// Whether `team` works in a copy of `leader`'s project: its code and the
+/// application's are one.
+pub fn in_a_copy(state: &AppState, leader: &Team, team: &Team) -> bool {
+    let of = state.teams.copies.of(&team.project);
+    of.is_some_and(|of| paths::same_path(&of, &leader.project))
+}
+
+/// The team a draft of `leader`'s names (its label or its id): one that
+/// works for it. A refusal, in words, names the ones there are.
+pub fn resolve(state: &AppState, leader: &Team, draft: &mut TaskDraft) -> Result<(), String> {
+    draft.for_team = None;
+    let Some(name) = draft.team.as_deref().map(str::trim) else {
+        return Ok(());
+    };
+    let led = led_teams(state, &leader.id);
+    let found = led
+        .iter()
+        .find(|t| t.id == name || t.label.eq_ignore_ascii_case(name));
+    match found {
+        Some(t) => {
+            draft.for_team = Some(ForTeam {
+                id: t.id.clone(),
+                label: t.label.clone(),
+                ..Default::default()
+            });
+            Ok(())
+        }
+        None if led.is_empty() => {
+            Err("No team works for this one: a task is for one of its roles.".into())
+        }
+        None => {
+            let labels: Vec<&str> = led.iter().map(|t| t.label.as_str()).collect();
+            Err(format!(
+                "No team {name:?} works for this one (teams: {}).",
+                labels.join(", ")
+            ))
+        }
+    }
+}
+
+/// What the goal says that `task` of `leader` becomes: its title and brief.
+pub fn packet_of(leader: &Team, task: &Task) -> (String, String) {
+    let mut brief = task.goal.trim().to_string();
+    let mut list = |head: &str, items: &[String]| {
+        if !items.is_empty() {
+            let items: Vec<String> = items.iter().map(|i| format!("- {i}")).collect();
+            brief.push_str(&format!("\n\n{head}:\n{}", items.join("\n")));
+        }
+    };
+    list("Done when", &task.acceptance);
+    list("Constraints", &task.constraints);
+    list("Files it is about", &task.files);
+    brief.push_str(&format!(
+        "\n\n(Task {} of the {} team, which leads this one.)",
+        task.id, leader.label
+    ));
+    (task.title.clone(), brief.trim().to_string())
+}
+
+/// What the lead of a team does first with a goal of the team it works for:
+/// the application's newest code into its own.
+pub fn first_words(team: &Team, goal: &Goal) -> Option<String> {
+    let from = goal.from.as_ref()?;
+    let code = from.code.as_ref()?;
+    let branch = team
+        .template
+        .team_branch()
+        .map_or("the branch this folder is on".to_string(), str::to_string);
+    (goal.status == GoalStatus::Planning).then(|| {
+        format!(
+            "Before you plan it, bring the application's newest code into {branch}: git merge \
+             --no-edit {code}, in this team's home folder, by itself, as its own Bash call. \
+             Mother Claude put that commit into this repository."
+        )
+    })
+}
+
+/// One pass over the teams that work for another: what each side has for
+/// the other moves on. Never while either is stopped or paused.
+pub async fn tick(state: &AppState) {
+    let rests = |t: &Team| t.stopped || t.paused.is_some();
+    for team in state.teams.all() {
+        let leader = team.led_by.as_ref().and_then(|l| state.teams.get(&l.team));
+        if let Some(leader) = leader.filter(|l| !rests(l) && !rests(&team)) {
+            give(state, &leader, &team).await;
+            take_back(state, &leader, &team).await;
+        }
+    }
+}
+
+/// `leader`'s open tasks for `team`: each a goal there once it waits for
+/// nothing else, as its packet says now.
+async fn give(state: &AppState, leader: &Team, team: &Team) {
+    let boards = &state.teams.boards;
+    for task in boards.read(&leader.project, |b| b.team_tasks(&team.id)) {
+        let goal = boards.read(&team.project, |b| b.goal_from(&leader.id, task.id).cloned());
+        let goal = match goal {
+            Some(g) => g,
+            None => {
+                let due = task.wait.as_ref().is_some_and(|w| w.kind == WaitKind::Team);
+                let was = task.team.as_ref().and_then(|t| t.goal);
+                // One that was there and is no more is not made again.
+                if !due || was.is_some() {
+                    continue;
+                }
+                match file(state, leader, team, &task).await {
+                    Ok(g) => g,
+                    Err(why) => {
+                        trouble(state, leader, team, &task, &why).await;
+                        continue;
+                    }
+                }
+            }
+        };
+        let taken = boards.mutate(&leader.project, |b| {
+            b.taken_by_team(task.id, goal.id, now_ms()).ok_or(())
+        });
+        if let Ok(change) = taken {
+            super::delegation::on_change(state, &leader.id, change).await;
+        }
+        let (title, brief) = packet_of(leader, &task);
+        let said = goal.from.as_ref().map(|f| f.packet.as_str());
+        if !goal.status.ended() && said != Some(packet_sha(&title, &brief).as_str()) {
+            let by = Actor::Leading(leader.label.clone());
+            let changed = boards.mutate(&team.project, |b| {
+                b.from_changed(goal.id, &title, &brief, &by, now_ms())
+            });
+            if let Ok(change) = changed {
+                super::delegation::on_goal_change(state, &team.id, change).await;
+            }
+        }
+    }
+}
+
+/// The goal `task` becomes, the application's newest code put into the
+/// team's copy first.
+async fn file(state: &AppState, leader: &Team, team: &Team, task: &Task) -> Result<Goal, String> {
+    let code = bring_code(state, leader, team).await?;
+    let (title, brief) = packet_of(leader, task);
+    let from = GoalFrom {
+        team: leader.id.clone(),
+        label: leader.label.clone(),
+        task: task.id,
+        packet: packet_sha(&title, &brief),
+        code,
+        ..Default::default()
+    };
+    let draft = GoalDraft {
+        title,
+        brief,
+        from: Some(from),
+        ..Default::default()
+    };
+    let by = Actor::Leading(leader.label.clone());
+    let made = state.teams.boards.mutate(&team.project, |b| {
+        b.create_goal(draft, &by, &GoalRule::default(), now_ms())
+    });
+    let change = made.map_err(|e| e.to_string())?;
+    let goal = change.goal.clone();
+    super::delegation::on_goal_change(state, &team.id, change).await;
+    Ok(goal)
+}
+
+/// The application's newest code in the copy `team` works in: the commit,
+/// `None` for a repository of its own.
+async fn bring_code(
+    state: &AppState,
+    leader: &Team,
+    team: &Team,
+) -> Result<Option<String>, String> {
+    if !in_a_copy(state, leader, team) {
+        return Ok(None);
+    }
+    let Some(tip) = super::delegation::branch_tip(state, leader).await else {
+        return Err(format!("{} has no commit to start from", leader.project));
+    };
+    let git = state.machines.moves.git();
+    let (from, to) = (leader.project.clone(), team.project.clone());
+    let commit = tip.clone();
+    tokio::task::spawn_blocking(move || {
+        let name = code::APPLICATION_REF;
+        code::share_commit(&git, from.as_ref(), &commit, to.as_ref(), name)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("the application's code could not be put into its copy: {e}"))?;
+    Ok(Some(tip))
+}
+
+/// Why `task` is not with `team` yet: in its history, once, and tried again
+/// at every pass.
+async fn trouble(state: &AppState, leader: &Team, team: &Team, task: &Task, why: &str) {
+    let why = format!("the {} team could not take it: {why}", team.label);
+    let noted = state.teams.boards.mutate(&leader.project, |b| {
+        b.note_trouble(task.id, &why, now_ms()).ok_or(())
+    });
+    if noted.is_ok() {
+        tracing::warn!(team = %team.id, task = task.id, "{why}");
+        state.teams.view_changed(&leader.id);
+    }
+}
+
+/// `team`'s open goals that came from `leader`: one whose task was
+/// cancelled there, or is gone, is cancelled too.
+async fn take_back(state: &AppState, leader: &Team, team: &Team) {
+    let boards = &state.teams.boards;
+    for goal in boards.read(&team.project, |b| b.goals_from(&leader.id)) {
+        let Some(from) = &goal.from else {
+            continue;
+        };
+        let task = boards.read(&leader.project, |b| b.get(from.task).map(|t| t.status));
+        if !matches!(task, None | Some(TaskStatus::Cancelled)) {
+            continue;
+        }
+        let patch = GoalPatch {
+            status: Some(GoalStatus::Cancelled),
+            ..Default::default()
+        };
+        let by = Actor::Leading(leader.label.clone());
+        let ended = boards.mutate_settled(&team.project, |b| {
+            b.update_goal(goal.id, patch, &by, &GoalRule::default(), now_ms())
+        });
+        if let Ok((change, settled)) = ended {
+            super::delegation::on_goal_change(state, &team.id, change).await;
+            super::delegation::on_changes(state, &team.id, settled).await;
+        }
+    }
 }

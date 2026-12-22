@@ -75,6 +75,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     "acceptance": { "type": "array", "items": { "type": "string" }, "description": "Checks the result must pass." },
                     "role": { "type": "string", "description": "The role that does it (a role id from team_roles)." },
                     "kind": { "type": "string", "description": "Instead of role: any role of this kind (team_roles lists each role's kind)." },
+                    "team": { "type": "string", "description": "Instead of role, the lead's: a team that works for this one, by its label (team_roles lists them). The task becomes a goal on that team's board: it plans, does and reviews the work itself, then hands it over." },
                     "class": { "type": "string", "enum": classes, "description": "What kind of work it is (picks the model)." },
                     "priority": { "type": "integer", "minimum": 0, "maximum": 3 },
                     "files": { "type": "array", "items": { "type": "string" }, "description": "Files to read or change, relative to the project." },
@@ -359,7 +360,8 @@ pub fn definitions() -> Vec<ToolDef> {
                 session name, state (notStarted, waiting, starting, running, idle, stopped), \
                 what it is for, the files it may change, whether it is read-only or works in \
                 a worktree, its kind (the roles of one kind share the tasks written for the \
-                kind), and which role you are."
+                kind), and which role you are. For a lead whose team other teams work for: \
+                those teams (teams), each a name task_create takes as team."
                 .into(),
             input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             annotations: read_only(),

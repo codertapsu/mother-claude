@@ -309,6 +309,7 @@ mod tests {
         let m = |n: i64| Move {
             who: Who::Lead,
             role: None,
+            team: None,
             what: format!("Move {n}."),
             goal: None,
             task: Some(n as u64),

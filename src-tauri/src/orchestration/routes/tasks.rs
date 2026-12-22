@@ -337,6 +337,8 @@ pub async fn create_task(
     if let Some(m) = &draft.model {
         owned::validate_model(&m.model)?;
     }
+    super::super::links::resolve(&state, &team, &mut draft)
+        .map_err(|m| ApiError::unprocessable("invalid_task", m))?;
     super::super::board::classify_draft(&state, &mut draft).await;
     let actor = Actor::User(who(&state, &ctx));
     let roles = team.roster();

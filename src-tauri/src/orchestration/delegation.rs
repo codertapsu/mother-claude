@@ -423,6 +423,10 @@ pub fn record(state: &AppState, team: &Team, change: &Change) {
 /// it are never counted twice.
 fn outcome_of(team: &Team, change: &Change, now: i64) -> Option<TaskOutcome> {
     let t = &change.task;
+    if t.team.is_some() {
+        // Another team's work: its own tasks are recorded there.
+        return None;
+    }
     let result = if change.ended() {
         match t.status {
             TaskStatus::Done => TaskResult::Done,

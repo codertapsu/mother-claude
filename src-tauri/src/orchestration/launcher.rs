@@ -1759,6 +1759,7 @@ mod tests {
             packages: Vec::new(),
             after: Vec::new(),
             plan_rev: None,
+            from: None,
             extra: BTreeMap::new(),
         }
     }
@@ -2322,6 +2323,7 @@ mod tests {
                 plan_ref: Some("docs/plans/login.md".into()),
                 status: Some(GoalStatus::Active),
                 after: Vec::new(),
+                from: None,
             },
             &lead,
             &super::super::board::GoalRule::default(),
@@ -2540,6 +2542,7 @@ mod tests {
             plan_ref: Some("docs/plans/login.md".into()),
             status: Some(GoalStatus::Active),
             after: Vec::new(),
+            from: None,
         };
         b.create_goal(goal, &lead, &GoalRule::default(), 1).unwrap();
         let be = t.role("backend").unwrap().role_ref();
