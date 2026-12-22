@@ -104,7 +104,18 @@ pub const USAGE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long the helper may take to boot and answer `initialize`.
 const HELPER_INIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a whole helper read may take.
+#[cfg(not(test))]
 const HELPER_TIMEOUT: Duration = Duration::from_secs(50);
+/// How long the helper's read waits for the usage itself.
+#[cfg(not(test))]
+const HELPER_ANSWER_TIMEOUT: Duration = USAGE_TIMEOUT;
+// In the unit tests a read the test holds ends only by what the test does:
+// on a machine loaded by the whole suite, 15 s once ran out before a test's
+// stop of the helper reached it.
+#[cfg(test)]
+const HELPER_TIMEOUT: Duration = Duration::from_secs(180);
+#[cfg(test)]
+const HELPER_ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 /// Scheduler tick.
 const TICK: Duration = Duration::from_secs(30);
 
@@ -1724,7 +1735,7 @@ async fn converse(
     )
     .await?;
     tokio::time::timeout(
-        USAGE_TIMEOUT,
+        HELPER_ANSWER_TIMEOUT,
         answer_to(&mut lines, &mut stdin, "mc_usage_read"),
     )
     .await
