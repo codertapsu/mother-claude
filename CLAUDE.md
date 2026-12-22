@@ -496,8 +496,9 @@ foreign sessions); subagent files are written per block. Transcripts are pruned
 after 30 days. Our code deletes one only when the user deletes it
 (docs/ACCOUNTS.md §14.3), into an undo copy unless they chose otherwise, and
 shows one in Finder or File Explorer only for the desktop, by the index's path.
-`~/.claude/daemon/roster.json`, `history.jsonl` and `daemon.log`
-exist but nothing reads them (`home.rs` only knows their paths).
+`~/.claude/daemon/roster.json` and `daemon.log` exist but nothing reads
+them; `history.jsonl` (prompt history, by project) is read only by a move or
+copy between accounts and by backups.
 
 The roster no longer spawns `claude agents --json` (its shape drifts and it is
 slow): pidfiles give status and liveness is `kill(pid, 0)` (on Windows an

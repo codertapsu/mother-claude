@@ -92,18 +92,6 @@ impl ClaudeHome {
         self.base.join("jobs")
     }
 
-    pub fn daemon_dir(&self) -> PathBuf {
-        self.base.join("daemon")
-    }
-
-    pub fn roster_path(&self) -> PathBuf {
-        self.daemon_dir().join("roster.json")
-    }
-
-    pub fn daemon_log(&self) -> PathBuf {
-        self.base.join("daemon.log")
-    }
-
     pub fn history_file(&self) -> PathBuf {
         self.base.join("history.jsonl")
     }
@@ -147,11 +135,6 @@ impl ClaudeHome {
         self.base.join("todos")
     }
 
-    /// `jobs/<id>/state.json` (may not exist).
-    pub fn job_state_path(&self, session_id: &str) -> PathBuf {
-        self.jobs_dir().join(session_id).join("state.json")
-    }
-
     /// Directory holding a project's transcripts: `projects/<encoded-cwd>/`.
     pub fn transcript_dir(&self, cwd: &str) -> PathBuf {
         self.projects_dir().join(encode_cwd(cwd))
@@ -166,18 +149,6 @@ impl ClaudeHome {
     /// usually means Full Disk Access has not been granted.
     pub fn has_full_disk_access(&self) -> bool {
         std::fs::read_dir(self.projects_dir()).is_ok()
-    }
-
-    /// List the encoded project directory names under `projects/`.
-    pub fn list_project_dirs(&self) -> Vec<String> {
-        let Ok(entries) = std::fs::read_dir(self.projects_dir()) else {
-            return Vec::new();
-        };
-        entries
-            .filter_map(|e| e.ok())
-            .filter(|e| e.path().is_dir())
-            .filter_map(|e| e.file_name().into_string().ok())
-            .collect()
     }
 }
 
@@ -243,10 +214,6 @@ mod tests {
     #[test]
     fn resolve_honors_explicit_base() {
         let home = ClaudeHome::with_base("/tmp/cfg");
-        assert_eq!(
-            home.roster_path(),
-            PathBuf::from("/tmp/cfg/daemon/roster.json")
-        );
         assert_eq!(home.jobs_dir(), PathBuf::from("/tmp/cfg/jobs"));
         assert_eq!(home.history_file(), PathBuf::from("/tmp/cfg/history.jsonl"));
     }
@@ -278,6 +245,5 @@ mod tests {
     fn missing_projects_dir_reports_no_access() {
         let home = ClaudeHome::with_base("/nonexistent-xyz-123");
         assert!(!home.has_full_disk_access());
-        assert!(home.list_project_dirs().is_empty());
     }
 }

@@ -1,26 +1,18 @@
-//! Legacy session registry (v1 data model).
+//! Transcript summaries for the HTTP bridge (the v1 data model's last part).
 //!
-//! The live dashboard no longer builds its session list here: the roster comes
-//! from `sessions/<pid>.json` (`claude/live.rs`), transcript aggregates from the
-//! incremental index (`claude/index.rs`), and the v2 summaries from
-//! `claude/summaries.rs`.
-//!
-//! What remains in use: [`stored_transcript`] (the HTTP bridge resolves a stored
-//! conversation by id), [`summarize_transcript`] (integration tests) and
-//! [`now_ms`]. The rest ([`build_registry`], [`read_state_jsons`],
-//! [`RegistryInputs`]) is the pre-v2 merge of `claude agents --json`, full
-//! transcript scans and `jobs/<id>/state.json`, kept only until it is removed.
+//! The dashboard builds its session list elsewhere: the roster from
+//! `sessions/<pid>.json` (`claude/live.rs`), transcript aggregates from the
+//! incremental index (`claude/index.rs`) and the summaries from
+//! `claude/summaries.rs`. What remains here: [`stored_transcript_in`] (the
+//! HTTP bridge resolves a stored conversation by id), [`summarize_transcript`]
+//! (integration tests), the types they answer with, and [`now_ms`].
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::control::OwnedSessionMeta;
 use super::home::ClaudeHome;
-use super::schema::{AgentEntry, ContentBlock, MessageContent, StateJson, TranscriptEvent};
-
-/// Window (ms) within which recent transcript activity counts as "working".
-const WORKING_WINDOW_MS: i64 = 20_000;
+use super::schema::{ContentBlock, MessageContent, TranscriptEvent};
 
 /// Editor/CLI surface a session was started from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -50,19 +42,6 @@ impl Surface {
             Surface::Unknown
         }
     }
-}
-
-/// Derived lifecycle state of a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SessionState {
-    Working,
-    NeedsInput,
-    Idle,
-    Completed,
-    Failed,
-    Stopped,
-    Unknown,
 }
 
 /// One selectable option of a pending question.
@@ -149,43 +128,6 @@ pub struct UsageSummary {
     pub cache_read_tokens: u64,
     pub cache_creation_tokens: u64,
     pub total_tokens: u64,
-}
-
-/// The unified, dashboard-facing session record.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Session {
-    pub id: String,
-    pub cwd: String,
-    pub project_name: String,
-    pub surface: Surface,
-    pub owned: bool,
-    pub state: SessionState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_activity: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pid: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub git_branch: Option<String>,
-    pub running: bool,
-    pub message_count: u64,
-    pub usage: UsageSummary,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pending: Option<PendingInput>,
-    /// Background tasks (bash / agents / workflows) this session launched.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tasks: Vec<BackgroundTask>,
-    /// Whether live answer/permission injection is possible for this session.
-    /// True only for owned sessions (foreign sessions are monitor + lifecycle).
-    pub can_inject: bool,
 }
 
 /// A background task/agent/workflow a session launched, with its lifecycle
@@ -625,21 +567,9 @@ fn truncate_chars(s: &str, max: usize) -> String {
 
 /// The summary of one stored transcript, answered from the shared
 /// transcript index (no second index, nothing re-read that the index already
-/// holds). `None` when no main transcript has that session id. Blocking.
-pub fn stored_transcript(
-    index: &super::index::TranscriptIndex,
-    home: &ClaudeHome,
-    id: &str,
-) -> Option<TranscriptSummary> {
-    stored_transcript_in(
-        index,
-        &[(super::accounts::DEFAULT_ID.to_string(), home.clone())],
-        id,
-    )
-}
-
-/// [`stored_transcript`] across every account's directory (a re-list, when
-/// one is needed, covers all of them, so no account's sessions drop out).
+/// holds), across every account's directory (a re-list, when one is needed,
+/// covers all of them, so no account's sessions drop out). `None` when no
+/// main transcript has that session id. Blocking.
 pub fn stored_transcript_in(
     index: &super::index::TranscriptIndex,
     homes: &[(String, ClaudeHome)],
@@ -725,295 +655,10 @@ fn summary_from_index(id: &str, fi: &super::index::FileIndex) -> TranscriptSumma
     }
 }
 
-/// Read every `jobs/<id>/state.json` into a map keyed by session id.
-pub fn read_state_jsons(home: &ClaudeHome) -> HashMap<String, StateJson> {
-    let mut map = HashMap::new();
-    let Ok(entries) = std::fs::read_dir(home.jobs_dir()) else {
-        return map;
-    };
-    for entry in entries.filter_map(|e| e.ok()) {
-        let dir = entry.path();
-        if !dir.is_dir() {
-            continue;
-        }
-        let Some(id) = dir.file_name().and_then(|s| s.to_str()).map(String::from) else {
-            continue;
-        };
-        let state_path = dir.join("state.json");
-        if let Ok(text) = std::fs::read_to_string(&state_path) {
-            match serde_json::from_str::<StateJson>(&text) {
-                Ok(state) => {
-                    map.insert(id, state);
-                }
-                Err(e) => {
-                    tracing::debug!(path = %state_path.display(), error = %e, "skip state.json")
-                }
-            }
-        }
-    }
-    map
-}
-
-/// Run `claude agents --json [--all]`. Never errors out the dashboard: on any
-/// failure (CLI missing, non-zero exit, bad JSON) it logs and returns empty.
-pub async fn query_agents(all: bool) -> Vec<AgentEntry> {
-    let mut cmd = crate::proc::command(super::claude_bin());
-    cmd.arg("agents").arg("--json");
-    if all {
-        cmd.arg("--all");
-    }
-    let output = match cmd.output().await {
-        Ok(o) => o,
-        Err(e) => {
-            tracing::warn!(error = %e, "failed to run `claude agents --json`");
-            return Vec::new();
-        }
-    };
-    if !output.status.success() {
-        tracing::warn!(
-            status = ?output.status.code(),
-            stderr = %String::from_utf8_lossy(&output.stderr),
-            "`claude agents --json` exited non-zero"
-        );
-        return Vec::new();
-    }
-    match serde_json::from_slice::<Vec<AgentEntry>>(&output.stdout) {
-        Ok(v) => v,
-        Err(e) => {
-            tracing::warn!(error = %e, "could not parse `claude agents --json` output");
-            Vec::new()
-        }
-    }
-}
-
-/// Inputs to [`build_registry`]; grouped to keep the signature tidy.
-pub struct RegistryInputs<'a> {
-    pub agents: &'a [AgentEntry],
-    pub transcripts: &'a [TranscriptSummary],
-    pub owned: &'a HashSet<String>,
-    pub pending: &'a HashMap<String, PendingInput>,
-    pub states: &'a HashMap<String, StateJson>,
-    pub now_ms: i64,
-    /// Whether running foreign sessions can be driven via PTY injection.
-    pub foreign_injection: bool,
-    /// Live owned sessions, so freshly-spawned/resumed ones are listed even
-    /// before their transcript file exists.
-    pub owned_live: &'a [OwnedSessionMeta],
-}
-
-/// The folder's last component, by the separators of the system that
-/// recorded it (`app` of `C:\dev\app` on a Mac too).
-fn project_name(cwd: &str) -> String {
-    super::paths::last_component(cwd).unwrap_or(cwd).to_string()
-}
-
-fn map_explicit_state(state: &StateJson) -> Option<SessionState> {
-    let raw = state
-        .state
-        .as_deref()
-        .or(state.status.as_deref())?
-        .to_ascii_lowercase();
-    Some(match raw.as_str() {
-        "working" | "running" | "active" | "busy" => SessionState::Working,
-        "needs-input" | "needs_input" | "waiting" | "blocked" => SessionState::NeedsInput,
-        "idle" | "ready" => SessionState::Idle,
-        "completed" | "done" | "finished" | "exited" => SessionState::Completed,
-        "failed" | "error" | "errored" => SessionState::Failed,
-        "stopped" | "killed" | "cancelled" | "canceled" => SessionState::Stopped,
-        _ => return None,
-    })
-}
-
-/// Merge all inputs into a sorted (most-recent-first) session list. Pure and
-/// deterministic given `now_ms`, so it is fully unit-testable.
-pub fn build_registry(inputs: RegistryInputs) -> Vec<Session> {
-    let RegistryInputs {
-        agents,
-        transcripts,
-        owned,
-        pending,
-        states,
-        now_ms,
-        foreign_injection,
-        owned_live,
-    } = inputs;
-
-    let agent_by_id: HashMap<&str, &AgentEntry> = agents
-        .iter()
-        .filter_map(|a| a.session_id.as_deref().map(|id| (id, a)))
-        .collect();
-    let transcript_by_id: HashMap<&str, &TranscriptSummary> =
-        transcripts.iter().map(|t| (t.id.as_str(), t)).collect();
-
-    // Union of all known session ids.
-    let mut ids: HashSet<String> = HashSet::new();
-    ids.extend(agent_by_id.keys().map(|s| s.to_string()));
-    ids.extend(transcript_by_id.keys().map(|s| s.to_string()));
-
-    let mut sessions: Vec<Session> = ids
-        .into_iter()
-        .map(|id| {
-            let agent = agent_by_id.get(id.as_str()).copied();
-            let transcript = transcript_by_id.get(id.as_str()).copied();
-            let running = agent.is_some();
-            let owned_flag = owned.contains(&id);
-            // Only daemon *background* jobs can be PTY-attached (`claude attach`);
-            // interactive foreign sessions (VS Code, CLI) cannot be injected.
-            let is_background = agent.and_then(|a| a.kind.as_deref()) == Some("background");
-
-            let cwd = agent
-                .and_then(|a| a.cwd.clone())
-                .or_else(|| transcript.and_then(|t| t.cwd.clone()))
-                .unwrap_or_default();
-
-            let last_activity = transcript.and_then(|t| t.last_activity);
-            // Live (owned/sidecar) pending wins, but only while the session
-            // can still consume an answer (running, or owned — our own
-            // headless children may be absent from the agents roster).
-            // Otherwise a running FOREIGN session whose transcript ends on an
-            // unanswered question surfaces that; owned transcripts are skipped
-            // (their prompts are only trustworthy from the live map — the
-            // trailing tool_use looks unanswered until the SDK appends the
-            // result and would flap the just-answered card back open).
-            let pending_input = pending
-                .get(&id)
-                .cloned()
-                .filter(|_| running || owned_flag)
-                .or_else(|| {
-                    if running && !owned_flag {
-                        transcript.and_then(|t| t.pending.clone())
-                    } else {
-                        None
-                    }
-                });
-
-            // Derive state: explicit state.json > pending > running+recency > rest.
-            let state = if let Some(s) = states.get(&id).and_then(map_explicit_state) {
-                s
-            } else if pending_input.is_some() {
-                SessionState::NeedsInput
-            } else if running {
-                match last_activity {
-                    Some(ts) if now_ms - ts <= WORKING_WINDOW_MS => SessionState::Working,
-                    _ => SessionState::Idle,
-                }
-            } else if transcript.is_some() {
-                SessionState::Completed
-            } else {
-                SessionState::Unknown
-            };
-
-            Session {
-                id: id.clone(),
-                project_name: project_name(&cwd),
-                cwd,
-                surface: transcript.map(|t| t.surface).unwrap_or(Surface::Unknown),
-                owned: owned_flag,
-                state,
-                model: transcript.and_then(|t| t.model.clone()),
-                title: transcript.and_then(|t| t.title.clone()),
-                started_at: agent
-                    .and_then(|a| a.started_at)
-                    .or_else(|| transcript.and_then(|t| t.started_at)),
-                last_activity,
-                pid: agent.and_then(|a| a.pid),
-                kind: agent.and_then(|a| a.kind.clone()),
-                git_branch: transcript.and_then(|t| t.git_branch.clone()),
-                running,
-                message_count: transcript.map(|t| t.message_count).unwrap_or(0),
-                usage: transcript.map(|t| t.usage.clone()).unwrap_or_default(),
-                pending: pending_input,
-                tasks: transcript.map(|t| t.tasks.clone()).unwrap_or_default(),
-                // Owned sessions are driven over stdin; running foreign *background*
-                // jobs can be driven via PTY injection when it is enabled.
-                can_inject: owned_flag || (foreign_injection && running && is_background),
-            }
-        })
-        .collect();
-
-    // Include freshly-spawned/resumed owned sessions that have no agent entry or
-    // transcript yet, so they appear in the dashboard immediately.
-    let present: HashSet<String> = sessions.iter().map(|s| s.id.clone()).collect();
-    for meta in owned_live {
-        if present.contains(&meta.id) {
-            continue;
-        }
-        let pending_input = pending.get(&meta.id).cloned();
-        sessions.push(Session {
-            id: meta.id.clone(),
-            project_name: project_name(&meta.cwd),
-            cwd: meta.cwd.clone(),
-            surface: Surface::Unknown,
-            owned: true,
-            state: if pending_input.is_some() {
-                SessionState::NeedsInput
-            } else {
-                SessionState::Working
-            },
-            model: None,
-            title: None,
-            started_at: Some(meta.started_at),
-            last_activity: Some(meta.started_at),
-            pid: None,
-            kind: None,
-            git_branch: None,
-            running: true,
-            message_count: 0,
-            usage: UsageSummary::default(),
-            pending: pending_input,
-            tasks: Vec::new(),
-            can_inject: true,
-        });
-    }
-
-    // Most recently active first; ties broken by id for determinism.
-    sessions.sort_by(|a, b| {
-        b.last_activity
-            .cmp(&a.last_activity)
-            .then_with(|| a.id.cmp(&b.id))
-    });
-    sessions
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::claude::schema::parse_transcript;
-
-    fn agent(id: &str, pid: u32, cwd: &str) -> AgentEntry {
-        agent_kind(id, pid, cwd, "interactive")
-    }
-
-    fn agent_kind(id: &str, pid: u32, cwd: &str, kind: &str) -> AgentEntry {
-        AgentEntry {
-            pid: Some(pid),
-            cwd: Some(cwd.to_string()),
-            kind: Some(kind.to_string()),
-            started_at: Some(1000),
-            session_id: Some(id.to_string()),
-            ..Default::default()
-        }
-    }
-
-    fn inputs<'a>(
-        agents: &'a [AgentEntry],
-        transcripts: &'a [TranscriptSummary],
-        owned: &'a HashSet<String>,
-        pending: &'a HashMap<String, PendingInput>,
-        states: &'a HashMap<String, StateJson>,
-        now: i64,
-    ) -> RegistryInputs<'a> {
-        RegistryInputs {
-            agents,
-            transcripts,
-            owned,
-            pending,
-            states,
-            now_ms: now,
-            foreign_injection: false,
-            owned_live: &[],
-        }
-    }
 
     #[test]
     fn surface_mapping() {
@@ -1047,203 +692,6 @@ mod tests {
             s.last_activity,
             Some(parse_ts_ms("2026-06-23T08:00:05.000Z").unwrap())
         );
-    }
-
-    #[test]
-    fn running_recent_is_working_old_is_idle() {
-        let now = 1_000_000;
-        let agents = vec![agent("a", 1, "/x/app")];
-        let recent = TranscriptSummary {
-            id: "a".into(),
-            cwd: Some("/x/app".into()),
-            last_activity: Some(now - 5_000),
-            ..Default::default()
-        };
-        let owned = HashSet::new();
-        let pending = HashMap::new();
-        let states = HashMap::new();
-
-        let r = build_registry(inputs(&agents, &[recent], &owned, &pending, &states, now));
-        assert_eq!(r[0].state, SessionState::Working);
-        assert!(r[0].running);
-        assert!(!r[0].owned);
-
-        let stale = TranscriptSummary {
-            id: "a".into(),
-            last_activity: Some(now - 60_000),
-            ..Default::default()
-        };
-        let r = build_registry(inputs(&agents, &[stale], &owned, &pending, &states, now));
-        assert_eq!(r[0].state, SessionState::Idle);
-    }
-
-    #[test]
-    fn not_running_with_transcript_is_completed() {
-        let now = 1_000_000;
-        let t = TranscriptSummary {
-            id: "gone".into(),
-            last_activity: Some(now - 5_000),
-            ..Default::default()
-        };
-        let (owned, pending, states) = (HashSet::new(), HashMap::new(), HashMap::new());
-        let r = build_registry(inputs(&[], &[t], &owned, &pending, &states, now));
-        assert_eq!(r[0].state, SessionState::Completed);
-        assert!(!r[0].running);
-    }
-
-    #[test]
-    fn pending_forces_needs_input_only_when_no_explicit_state() {
-        let now = 1_000_000;
-        let agents = vec![agent("a", 1, "/x/app")];
-        let t = TranscriptSummary {
-            id: "a".into(),
-            last_activity: Some(now - 1_000),
-            ..Default::default()
-        };
-        let owned: HashSet<String> = ["a".to_string()].into_iter().collect();
-        let mut pending = HashMap::new();
-        pending.insert(
-            "a".to_string(),
-            PendingInput {
-                kind: PendingKind::Permission,
-                tool: Some("Bash".into()),
-                prompt: Some("run ls?".into()),
-                header: None,
-                options: Vec::new(),
-                multi_select: false,
-                detail: Some("ls -la".into()),
-                request_id: Some("req1".into()),
-                answerable: true,
-                dangerous: false,
-            },
-        );
-        let states = HashMap::new();
-        let r = build_registry(inputs(&agents, &[t], &owned, &pending, &states, now));
-        assert_eq!(r[0].state, SessionState::NeedsInput);
-        assert!(r[0].owned);
-        assert!(r[0].can_inject);
-        assert!(r[0].pending.is_some());
-    }
-
-    #[test]
-    fn explicit_state_json_overrides_derivation() {
-        let now = 1_000_000;
-        let agents = vec![agent("a", 1, "/x/app")];
-        let t = TranscriptSummary {
-            id: "a".into(),
-            last_activity: Some(now - 1_000),
-            ..Default::default()
-        };
-        let (owned, pending) = (HashSet::new(), HashMap::new());
-        let mut states = HashMap::new();
-        states.insert(
-            "a".to_string(),
-            StateJson {
-                state: Some("failed".into()),
-                ..Default::default()
-            },
-        );
-        let r = build_registry(inputs(&agents, &[t], &owned, &pending, &states, now));
-        assert_eq!(r[0].state, SessionState::Failed);
-    }
-
-    #[test]
-    fn foreign_sessions_cannot_inject_by_default() {
-        let now = 1_000_000;
-        let agents = vec![agent("foreign", 9, "/x/app")];
-        let (owned, pending, states) = (HashSet::new(), HashMap::new(), HashMap::new());
-        let r = build_registry(inputs(&agents, &[], &owned, &pending, &states, now));
-        assert!(!r[0].owned);
-        assert!(!r[0].can_inject);
-    }
-
-    #[test]
-    fn running_background_foreign_can_inject_when_enabled() {
-        let now = 1_000_000;
-        let agents = vec![agent_kind("foreign", 9, "/x/app", "background")];
-        let (owned, pending, states) = (HashSet::new(), HashMap::new(), HashMap::new());
-        let mut input = inputs(&agents, &[], &owned, &pending, &states, now);
-        input.foreign_injection = true;
-        let r = build_registry(input);
-        assert!(!r[0].owned);
-        assert!(r[0].running);
-        assert!(
-            r[0].can_inject,
-            "running foreign background job should be injectable"
-        );
-    }
-
-    #[test]
-    fn owned_live_session_is_listed_before_any_transcript() {
-        let now = 1_000_000;
-        let (owned, pending, states) = (HashSet::new(), HashMap::new(), HashMap::new());
-        let live = [OwnedSessionMeta {
-            id: "fresh-owned".into(),
-            cwd: "/x/app".into(),
-            started_at: now - 500,
-        }];
-        let mut input = inputs(&[], &[], &owned, &pending, &states, now);
-        input.owned_live = &live;
-        let r = build_registry(input);
-        assert_eq!(r.len(), 1);
-        assert_eq!(r[0].id, "fresh-owned");
-        assert!(r[0].owned);
-        assert!(r[0].running);
-        assert!(r[0].can_inject);
-        assert_eq!(r[0].project_name, "app");
-    }
-
-    #[test]
-    fn interactive_foreign_cannot_inject_even_when_enabled() {
-        let now = 1_000_000;
-        // Interactive (e.g. VS Code) sessions can't be PTY-attached.
-        let agents = vec![agent_kind("vscode", 9, "/x/app", "interactive")];
-        let (owned, pending, states) = (HashSet::new(), HashMap::new(), HashMap::new());
-        let mut input = inputs(&agents, &[], &owned, &pending, &states, now);
-        input.foreign_injection = true;
-        let r = build_registry(input);
-        assert!(r[0].running);
-        assert!(
-            !r[0].can_inject,
-            "interactive foreign session is not injectable"
-        );
-    }
-
-    #[test]
-    fn completed_foreign_cannot_inject_even_when_enabled() {
-        let now = 1_000_000;
-        // No agent entry => not running; only a transcript.
-        let t = TranscriptSummary {
-            id: "gone".into(),
-            last_activity: Some(now - 5_000),
-            ..Default::default()
-        };
-        let (owned, pending, states) = (HashSet::new(), HashMap::new(), HashMap::new());
-        let transcripts = [t];
-        let mut input = inputs(&[], &transcripts, &owned, &pending, &states, now);
-        input.foreign_injection = true;
-        let r = build_registry(input);
-        assert!(!r[0].running);
-        assert!(!r[0].can_inject, "a non-running session can't be attached");
-    }
-
-    #[test]
-    fn sorts_most_recent_first() {
-        let now = 1_000_000;
-        let t1 = TranscriptSummary {
-            id: "old".into(),
-            last_activity: Some(100),
-            ..Default::default()
-        };
-        let t2 = TranscriptSummary {
-            id: "new".into(),
-            last_activity: Some(900),
-            ..Default::default()
-        };
-        let (owned, pending, states) = (HashSet::new(), HashMap::new(), HashMap::new());
-        let r = build_registry(inputs(&[], &[t1, t2], &owned, &pending, &states, now));
-        assert_eq!(r[0].id, "new");
-        assert_eq!(r[1].id, "old");
     }
 
     #[test]
@@ -1364,53 +812,20 @@ mod tests {
         assert_eq!(p.options[1].description.as_deref(), Some("with text"));
     }
 
-    #[test]
-    fn running_foreign_question_surfaces_needs_input_but_dead_session_does_not() {
-        let now = 1_000_000;
-        let t = TranscriptSummary {
-            id: "f".into(),
-            cwd: Some("/x/app".into()),
-            last_activity: Some(now - 1_000),
-            pending: Some(PendingInput {
-                kind: PendingKind::Question,
-                tool: Some("AskUserQuestion".into()),
-                prompt: Some("Which one?".into()),
-                header: None,
-                options: Vec::new(),
-                multi_select: false,
-                detail: None,
-                request_id: None,
-                answerable: false,
-                dangerous: false,
-            }),
-            ..Default::default()
-        };
-        let (owned, pending, states) = (HashSet::new(), HashMap::new(), HashMap::new());
-
-        // Running foreign session → the transcript question surfaces.
-        let agents = vec![agent("f", 7, "/x/app")];
-        let r = build_registry(inputs(
-            &agents,
-            std::slice::from_ref(&t),
-            &owned,
-            &pending,
-            &states,
-            now,
-        ));
-        assert_eq!(r[0].state, SessionState::NeedsInput);
-        assert!(r[0].pending.is_some());
-
-        // Same transcript, process gone → no pending, completed.
-        let r = build_registry(inputs(
-            &[],
-            std::slice::from_ref(&t),
-            &owned,
-            &pending,
-            &states,
-            now,
-        ));
-        assert_eq!(r[0].state, SessionState::Completed);
-        assert!(r[0].pending.is_none());
+    /// The Default account's directory alone.
+    fn stored_transcript(
+        index: &crate::claude::index::TranscriptIndex,
+        home: &ClaudeHome,
+        id: &str,
+    ) -> Option<TranscriptSummary> {
+        stored_transcript_in(
+            index,
+            &[(
+                crate::claude::accounts::DEFAULT_ID.to_string(),
+                home.clone(),
+            )],
+            id,
+        )
     }
 
     #[test]

@@ -37,20 +37,6 @@ fn parses_every_transcript_event_type_from_fixture() {
     assert_eq!(summary.usage.total_tokens, 2755);
 }
 
-#[test]
-fn parses_agents_and_roster_fixtures() {
-    let agents: Vec<claude::AgentEntry> =
-        serde_json::from_str(&std::fs::read_to_string(fixture("agents.json")).unwrap()).unwrap();
-    assert_eq!(agents.len(), 2);
-    assert_eq!(agents[0].session_id.as_deref(), Some("fixture-1"));
-    assert_eq!(agents[1].kind.as_deref(), Some("background"));
-
-    let roster: claude::Roster =
-        serde_json::from_str(&std::fs::read_to_string(fixture("roster.json")).unwrap()).unwrap();
-    assert_eq!(roster.supervisor_pid, Some(37911));
-    assert!(roster.workers.is_empty());
-}
-
 /// Read the next JSON text frame (skipping pings), with a timeout.
 async fn next_json<S>(ws: &mut S) -> Option<serde_json::Value>
 where

@@ -8,62 +8,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// One entry from `claude agents --json`.
-///
-/// Observed on 2.1.185: `{pid, cwd, kind, startedAt, sessionId}`. `state` and
-/// `waitingFor` are modeled here in case a future version adds them, but they are
-/// currently absent — session state is derived elsewhere (see the registry).
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub struct AgentEntry {
-    #[serde(default)]
-    pub pid: Option<u32>,
-    #[serde(default)]
-    pub cwd: Option<String>,
-    #[serde(default)]
-    pub kind: Option<String>,
-    #[serde(default, rename = "startedAt")]
-    pub started_at: Option<i64>,
-    #[serde(default, rename = "sessionId")]
-    pub session_id: Option<String>,
-    #[serde(default)]
-    pub state: Option<String>,
-    #[serde(default, rename = "waitingFor")]
-    pub waiting_for: Option<Value>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// `~/.claude/daemon/roster.json`. `workers` is a map keyed by worker id.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub struct Roster {
-    #[serde(default)]
-    pub proto: Option<u32>,
-    #[serde(default, rename = "supervisorPid")]
-    pub supervisor_pid: Option<u32>,
-    #[serde(default, rename = "updatedAt")]
-    pub updated_at: Option<i64>,
-    #[serde(default)]
-    pub workers: Map<String, Value>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
-/// `~/.claude/jobs/<id>/state.json`. Shape is undocumented and may be absent
-/// entirely; kept maximally tolerant.
-#[derive(Debug, Clone, Default, Deserialize, Serialize)]
-pub struct StateJson {
-    #[serde(default)]
-    pub state: Option<String>,
-    #[serde(default)]
-    pub status: Option<String>,
-    #[serde(default, rename = "waitingFor")]
-    pub waiting_for: Option<Value>,
-    #[serde(default)]
-    pub cwd: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
-}
-
 /// A single line from a `projects/<encoded-cwd>/<session-id>.jsonl` transcript.
 ///
 /// `tool_use` / `tool_result` are **not** top-level types — they appear as blocks
@@ -280,35 +224,6 @@ impl HookPayload {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_agent_entry_without_state_field() {
-        // The real 2.1.185 shape — no `state`, no `waitingFor`.
-        let json = r#"{"pid":4011,"cwd":"/a/b","kind":"interactive","startedAt":1782182119394,"sessionId":"ee712ae5"}"#;
-        let e: AgentEntry = serde_json::from_str(json).unwrap();
-        assert_eq!(e.pid, Some(4011));
-        assert_eq!(e.session_id.as_deref(), Some("ee712ae5"));
-        assert_eq!(e.kind.as_deref(), Some("interactive"));
-        assert!(e.state.is_none());
-    }
-
-    #[test]
-    fn agent_entry_tolerates_unknown_fields() {
-        let json = r#"{"sessionId":"x","brandNewField":42,"nested":{"a":1}}"#;
-        let e: AgentEntry = serde_json::from_str(json).unwrap();
-        assert_eq!(e.session_id.as_deref(), Some("x"));
-        assert!(e.extra.contains_key("brandNewField"));
-        assert!(e.extra.contains_key("nested"));
-    }
-
-    #[test]
-    fn parses_roster_with_map_workers() {
-        let json = r#"{"proto":1,"supervisorPid":37911,"updatedAt":1782202069189,"workers":{}}"#;
-        let r: Roster = serde_json::from_str(json).unwrap();
-        assert_eq!(r.proto, Some(1));
-        assert_eq!(r.supervisor_pid, Some(37911));
-        assert!(r.workers.is_empty());
-    }
 
     #[test]
     fn parses_assistant_event_with_usage_and_blocks() {

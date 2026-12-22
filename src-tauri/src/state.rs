@@ -28,7 +28,7 @@ use crate::claude::model::{NoticeLevel, SessionSummary};
 use crate::claude::tmux::TmuxState;
 use crate::claude::uievents::Timeline;
 use crate::claude::usage::UsageStore;
-use crate::claude::{AuthStatus, ClaudeHome, Session};
+use crate::claude::{AuthStatus, ClaudeHome};
 use crate::pending::PendingStore;
 use crate::server::auth::Auth;
 use crate::server::devices::DeviceStore;
@@ -98,9 +98,6 @@ pub struct Inner {
     /// The session list every client sees + diff bookkeeping. Write only via
     /// `server::ws::{publish_sessions, upsert_session, patch_session}`.
     pub snapshot: RwLock<Snapshot>,
-    /// Legacy registry rows from the last refresh. B2 (replaced by the new
-    /// data layer).
-    pub registry: RwLock<Vec<Session>>,
     /// Pending human decisions. Foundation (`pending.rs`).
     pub pending: PendingStore,
     /// What Claude may do without asking (`pending::rules`,
@@ -244,7 +241,6 @@ impl Inner {
             fingerprint: RwLock::new(None),
             owned: RwLock::new(HashSet::new()),
             snapshot: RwLock::new(Snapshot::default()),
-            registry: RwLock::new(Vec::new()),
             pending: PendingStore::new(),
             rules: crate::pending::rules::Rules::load(data_dir),
             hub: Hub::new(),
@@ -319,17 +315,11 @@ impl Inner {
         if let Some(p) = self.index.transcript_path(id) {
             return Some(p);
         }
-        let cwd = match self.find_session(id).await {
-            Some(s) => s.cwd,
-            None => self
-                .registry
-                .read()
-                .await
-                .iter()
-                .find(|s| s.id == id)
-                .map(|s| s.cwd.clone())
-                .unwrap_or_default(),
-        };
+        let cwd = self
+            .find_session(id)
+            .await
+            .map(|s| s.cwd)
+            .unwrap_or_default();
         (!cwd.is_empty()).then(|| self.home.transcript_path(&cwd, id))
     }
 

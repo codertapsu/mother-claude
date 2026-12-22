@@ -59,13 +59,12 @@ pub use git::{
 };
 pub use home::{best_effort_decode, encode_cwd, user_home_dir, ClaudeHome};
 pub use registry::{
-    build_registry, query_agents, read_state_jsons, stored_transcript, summarize_transcript,
-    PendingInput, PendingKind, QuestionOption, RegistryInputs, Session, SessionState, Surface,
-    TranscriptSummary, UsageSummary,
+    summarize_transcript, PendingInput, PendingKind, QuestionOption, Surface, TranscriptSummary,
+    UsageSummary,
 };
 pub use schema::{
-    parse_transcript, parse_transcript_line, AgentEntry, ContentBlock, Message, MessageContent,
-    Roster, StateJson, TranscriptEvent, Usage,
+    parse_transcript, parse_transcript_line, ContentBlock, Message, MessageContent,
+    TranscriptEvent, Usage,
 };
 pub use settings::{read_launch_defaults, LaunchDefaults, ModelOption};
 pub use transcript::{read_all as read_transcript, TranscriptTailer};
