@@ -55,6 +55,9 @@ pub struct Rule {
     /// The folder its globs are relative to (its worktree or the project).
     pub base: String,
     pub globs: Vec<String>,
+    /// What its team owns there, when it works for another team: a file must
+    /// be one of these too. Empty: no limit.
+    pub owns: Vec<String>,
     pub read_only: bool,
     /// The lead's session name, when the role has a lead to write to (the
     /// reason then says so): `None` for the lead itself and for a role
@@ -66,7 +69,7 @@ pub struct Rule {
 impl Rule {
     /// Whether it limits anything.
     pub fn limits(&self) -> bool {
-        self.read_only || !self.globs.is_empty()
+        self.read_only || !self.globs.is_empty() || !self.owns.is_empty()
     }
 }
 
@@ -937,7 +940,12 @@ fn outside(rule: &Rule, target: &Parts) -> Option<String> {
         return None;
     }
     let base = Parts::absolute(&rule.base);
-    let globs = rule.globs.join(", ");
+    // Whose limit it is, and what that leaves.
+    let role = (
+        format!("the {} role may change", rule.role_title),
+        &rule.globs,
+    );
+    let team = ("this team owns".to_string(), &rule.owns);
     let Some(rel) = base.as_ref().and_then(|b| target.below(b)) else {
         if exempt(target) {
             return None;
@@ -945,12 +953,10 @@ fn outside(rule: &Rule, target: &Parts) -> Option<String> {
         if rule.read_only {
             return Some(read_only());
         }
-        if rule.globs.is_empty() {
-            return None;
-        }
+        let (who, globs) = [role, team].into_iter().find(|(_, g)| !g.is_empty())?;
         return Some(format!(
-            "the {} role may change only {globs} inside {}, and {} is not in that folder",
-            rule.role_title,
+            "{who} only {} inside {}, and {} is not in that folder",
+            globs.join(", "),
             base.map(|b| b.display())
                 .unwrap_or_else(|| rule.base.clone()),
             target.display()
@@ -959,22 +965,18 @@ fn outside(rule: &Rule, target: &Parts) -> Option<String> {
     if rule.read_only {
         return Some(read_only());
     }
-    if rule.globs.is_empty()
-        || rule
-            .globs
-            .iter()
-            .any(|g| glob_matches(g, &rel, target.windows))
-    {
-        return None;
-    }
+    let (who, globs) = [role, team].into_iter().find(|(_, globs)| {
+        let names = |g: &String| glob_matches(g, &rel, target.windows);
+        !globs.is_empty() && !globs.iter().any(names)
+    })?;
     let shown = if rel.is_empty() {
         ".".to_string()
     } else {
         rel.join("/")
     };
     Some(format!(
-        "the {} role may change only {globs} (relative to {}), and {shown} is outside them",
-        rule.role_title,
+        "{who} only {} (relative to {}), and {shown} is outside them",
+        globs.join(", "),
         base.map(|b| b.display()).unwrap_or_default()
     ))
 }
@@ -1286,6 +1288,7 @@ mod tests {
             role_title: "Frontend".into(),
             base: base.into(),
             globs: globs.iter().map(|g| g.to_string()).collect(),
+            owns: Vec::new(),
             read_only: false,
             lead_name: Some("app/lead".into()),
         }
@@ -1433,6 +1436,52 @@ mod tests {
         // Temp folders and /dev belong to nobody.
         let tmp = json!({ "file_path": "/tmp/scratch.txt" });
         assert_eq!(check(&ro, "Write", &tmp, None, None), None);
+    }
+
+    #[test]
+    fn a_led_teams_roles_keep_to_what_the_team_owns_besides_their_own_paths() {
+        let base = "/Users/me/shop-pay";
+        let write = |p: &str| json!({ "file_path": format!("{base}/{p}") });
+        let why = |r: &Rule, p: &str| check(r, "Write", &write(p), None, None).map(|d| d.reason);
+        let owns = vec!["apps/pay/**".to_string()];
+        // A role without paths of its own: the team's.
+        let lead = Rule {
+            owns: owns.clone(),
+            ..rule(base, &[])
+        };
+        assert_eq!(why(&lead, "apps/pay/index.ts"), None);
+        assert_eq!(
+            why(&lead, "package.json").unwrap(),
+            "this team owns only apps/pay/** (relative to /Users/me/shop-pay), and package.json \
+             is outside them"
+        );
+        let elsewhere = json!({ "file_path": "/Users/me/shop/apps/pay/index.ts" });
+        let d = check(&lead, "Write", &elsewhere, None, None).unwrap();
+        assert!(
+            d.reason
+                .starts_with("this team owns only apps/pay/** inside /Users/me/shop-pay, and"),
+            "{}",
+            d.reason
+        );
+        // With its own: a file must be one of both.
+        let docs = Rule {
+            owns,
+            ..rule(base, &["*.md", "apps/shop/**"])
+        };
+        assert_eq!(why(&docs, "apps/pay/README.md"), None);
+        assert!(why(&docs, "apps/pay/index.ts")
+            .unwrap()
+            .starts_with("the Frontend role may change only *.md, apps/shop/**"));
+        for theirs in ["README.md", "apps/shop/index.ts"] {
+            assert!(
+                why(&docs, theirs).unwrap().starts_with("this team owns"),
+                "{theirs}"
+            );
+        }
+        // A shell is held the same way.
+        let sh = json!({ "command": "echo x > ../../package.json" });
+        let cwd = format!("{base}/apps/pay");
+        assert!(check(&lead, "Bash", &sh, Some(&cwd), None).is_some());
     }
 
     #[test]

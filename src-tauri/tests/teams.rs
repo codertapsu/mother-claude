@@ -4990,6 +4990,192 @@ async fn the_desktop_makes_a_copy_of_a_project_for_a_team() {
     assert!(pay.join(".git").is_dir());
 }
 
+/// A team that works for another (docs/TEAMS.md "Teams that work for a
+/// team"): in a copy of its project, holding every role to what the team
+/// owns; one level only, and never on a copy of something else.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_team_works_for_another_and_keeps_to_what_it_owns() {
+    use mother_claude_lib::orchestration::guard;
+    let f = boot().await;
+    let desk = f.desktop();
+    repository(&f.project);
+    let parent = f.project.parent().unwrap().to_path_buf();
+    let site = parent.join("site");
+    std::fs::create_dir_all(site.join(".git")).unwrap();
+    repository(&site);
+    let copy = |project: PathBuf, name: &'static str| {
+        let (f, desk) = (&f, desk.clone());
+        async move {
+            let body = json!({ "project": project, "name": name });
+            let (s, v) = f.call("POST", "/teams/copies", &desk, Some(body)).await;
+            assert_eq!(s, StatusCode::CREATED, "{v}");
+            v["path"].as_str().unwrap().to_string()
+        }
+    };
+    let (s, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &desk,
+            Some(json!({
+                "id": "module", "name": "Module",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true},
+                    {"id": "dev", "title": "Developer"},
+                    {"id": "docs", "title": "Writer", "paths": ["*.md"]}
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    let start = |project: String, by: Value| {
+        let (f, desk) = (&f, desk.clone());
+        async move {
+            let mut body = json!({ "project": project, "template": "module" });
+            if !by.is_null() {
+                body["ledBy"] = by;
+            }
+            f.call("POST", "/teams", &desk, Some(body)).await
+        }
+    };
+    let id = |(s, v): (StatusCode, Value)| {
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        v["id"].as_str().unwrap().to_string()
+    };
+    let refused = |(s, e): (StatusCode, Value), status: StatusCode, code: &str| {
+        assert_eq!(s, status, "{e}");
+        assert_eq!(e["error"]["code"], code, "{e}");
+    };
+    let shop = id(start(f.project(), Value::Null).await);
+    let pay_dir = copy(f.project.clone(), "shop-pay").await;
+    let by = |team: &str, owns: Value| json!({ "team": team, "owns": owns });
+    let bad = StatusCode::UNPROCESSABLE_ENTITY;
+
+    // ── refused ──
+    let nobody = by("tm_0000000000000000", json!([]));
+    refused(
+        start(pay_dir.clone(), nobody).await,
+        StatusCode::NOT_FOUND,
+        "team_not_found",
+    );
+    for out in ["../shop/**", "/etc", "~/x"] {
+        let r = start(pay_dir.clone(), by(&shop, json!([out]))).await;
+        refused(r, bad, "invalid_link");
+    }
+    let other = copy(site.clone(), "site-pay").await;
+    refused(
+        start(other, by(&shop, json!([]))).await,
+        bad,
+        "invalid_link",
+    );
+
+    // ── started, and named on both sides ──
+    let owns = json!(["src/pay/**", " docs/pay/** ", "src/pay/**"]);
+    let pay = id(start(pay_dir.clone(), by(&shop, owns)).await);
+    let (_, v) = f.call("GET", &format!("/teams/{pay}"), &desk, None).await;
+    assert_eq!(v["copyOf"], f.project());
+    assert_eq!(
+        v["ledBy"],
+        json!({ "team": shop, "label": "shop", "plans": "lead",
+                "owns": ["src/pay/**", "docs/pay/**"] })
+    );
+    let (_, v) = f.call("GET", &format!("/teams/{shop}"), &desk, None).await;
+    assert_eq!(v["leads"], json!([{ "team": pay, "label": "shop-pay" }]));
+    assert!(v.get("ledBy").is_none());
+    // One level: a team that works for another leads none.
+    let art_dir = copy(f.project.clone(), "shop-art").await;
+    refused(
+        start(art_dir.clone(), by(&pay, json!([]))).await,
+        StatusCode::CONFLICT,
+        "team_is_led",
+    );
+    // A repository of its own works for it too, all of it its own.
+    let api = id(start(site.to_string_lossy().into_owned(), by(&shop, json!([]))).await);
+    assert!(f
+        .st
+        .teams
+        .get(&api)
+        .unwrap()
+        .led_by
+        .unwrap()
+        .owns
+        .is_empty());
+
+    // ── every role is held to it, the lead too ──
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&pay, "lead").expect("the lead started");
+    let task = json!({ "title": "Pay", "goal": "Pay.", "role": "docs" });
+    let (s, v) = f
+        .call("POST", &format!("/teams/{pay}/tasks"), &desk, Some(task))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    launcher::tick(&f.st).await;
+    let docs = f.role_session(&pay, "docs").expect("the writer started");
+    let denied = |session: &str, rel: &str| {
+        let input = json!({ "file_path": format!("{pay_dir}/{rel}"), "content": "x" });
+        guard::decide(&f.st, session, "Write", &input, Some(&pay_dir))
+    };
+    assert_eq!(denied(&lead, "src/pay/index.ts"), None);
+    let why = denied(&lead, "package.json").expect("not the team's");
+    assert!(
+        why.contains("this team owns only src/pay/**, docs/pay/**"),
+        "{why}"
+    );
+    assert_eq!(denied(&docs, "docs/pay/README.md"), None);
+    assert!(denied(&docs, "README.md").is_some(), "its team's alone");
+    assert!(denied(&docs, "docs/pay/x.ts").is_some(), "its own alone");
+    let pay_log = std::path::Path::new(&pay_dir).join("fake-claude.log");
+    let argv_of = |session: &str| -> Vec<String> {
+        let log = std::fs::read_to_string(&pay_log).unwrap_or_default();
+        log.lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter_map(|l| l.get("argv").cloned())
+            .filter_map(|a| serde_json::from_value::<Vec<String>>(a).ok())
+            .rfind(|a| a.iter().any(|x| x == session))
+            .unwrap_or_default()
+    };
+    wait_for("the writer's launch", || !argv_of(&docs).is_empty()).await;
+    let charter = flag(&argv_of(&docs), "--append-system-prompt").unwrap();
+    assert!(
+        charter.contains("You may change only *.md (relative to")
+            && charter.contains("and of these only what this team owns: src/pay/**, docs/pay/**."),
+        "{charter}"
+    );
+
+    // ── changed while it runs: held to it at once, told at its next start ──
+    let link = format!("/teams/{pay}/link");
+    let change = json!({ "owns": ["src/pay/**", "package.json"], "plans": "user" });
+    let (s, e) = f
+        .call(
+            "PATCH",
+            &link,
+            &f.st.auth.script_token,
+            Some(change.clone()),
+        )
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    let (s, v) = f.call("PATCH", &link, &desk, Some(change)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["ledBy"]["plans"], "user");
+    assert_eq!(denied(&lead, "package.json"), None);
+    assert!(denied(&docs, "docs/pay/README.md").is_some());
+    let slot = |role: &str| f.st.teams.get(&pay).unwrap().slot(role);
+    assert!(slot("lead").charter_changed && slot("docs").charter_changed);
+    let (s, e) = f
+        .call("PATCH", &link, &desk, Some(json!({ "owns": ["/etc"] })))
+        .await;
+    refused((s, e), bad, "invalid_link");
+    let (s, e) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{shop}/link"),
+            &desk,
+            Some(json!({})),
+        )
+        .await;
+    refused((s, e), StatusCode::CONFLICT, "team_not_led");
+}
+
 /// Goals: the brief is goal 1, the lead hears of each open goal once — in
 /// its first message, or while it runs — and the board's work is for them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -665,6 +665,7 @@ mod tests {
             role_requests: Vec::new(),
             paused: None,
             routines: Vec::new(),
+            led_by: None,
             extra: BTreeMap::new(),
         }
     }

@@ -371,6 +371,11 @@ pub async fn start(
     if task.is_some_and(Task::is_review) && !peer.capabilities.iter().any(|c| c == super::REVIEW) {
         return Err(StartError::Waiting(vec![super::review_update(&name)]));
     }
+    // Nor does it start where nothing would hold it to its team's files.
+    let both = !role.paths.is_empty() && !team.owned_by(role).is_empty();
+    if both && !peer.capabilities.iter().any(|c| c == super::OWNS) {
+        return Err(StartError::Waiting(vec![super::owns_update(&name)]));
+    }
     let git = state.machines.moves.git();
     // The code it works at: its folder on this computer (in place none
     // travels). It is also the project this computer counts the role in.
@@ -612,12 +617,19 @@ pub async fn start(
         fresh_code: super::sets_fresh_code(state, &peer.id),
         in_place: in_place.clone(),
     };
+    // A computer that does not know what a team owns holds the role to one
+    // list: its own, or else its team's (one with both was refused above).
+    let (paths, owns) = match (team.owned_by(role), role.paths.is_empty()) {
+        (owns, true) => (owns.to_vec(), Vec::new()),
+        (owns, false) => (role.paths.clone(), owns.to_vec()),
+    };
     let spec = RoleSpec {
         session_name: team.session_name(&role.id),
         charter: launcher::charter_for(team, role, Some(&place)),
         agents: Some(launcher::agents_json(team)),
-        paths: role.paths.clone(),
+        paths,
         read_only: role.read_only,
+        owns,
         add_dirs: role.add_dirs.clone(),
         permission_mode: role.mode().to_string(),
         model: decision.choice.model.clone(),

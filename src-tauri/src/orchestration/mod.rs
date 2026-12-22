@@ -62,6 +62,7 @@ pub mod capacity_api;
 pub mod classify;
 pub mod host;
 pub mod limits;
+pub mod links;
 pub mod outcomes;
 pub mod policy;
 pub mod reports;

@@ -252,6 +252,12 @@ an hour per session, its computers and accounts left out) until the user
 saves it through that same import sheet (`POST /api/team-templates
 {template, proposal}`) or dismisses it (`ManageData`): no card, nothing
 started, and nothing else reads it.
+**A team may work for one other team** (`orchestration::links`,
+`Team.led_by {team, plans, owns}`, kept by the team that works and nowhere
+else; one level only, `409 team_is_led`): in a copy of its project or a
+repository of its own. The guard holds every role of it, the lead too, to
+the globs it `owns` in its home folder besides the role's own paths — on a
+paired computer that computer does (the capability `teamOwns`).
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

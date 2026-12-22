@@ -128,6 +128,10 @@ pub const DELIVERABLES: &str = "teamDeliverables";
 /// that was taken from the role. On a computer without it a role gets new
 /// code only as its session starts.
 pub const FRESH_CODE: &str = "teamFreshCode";
+/// The capability a computer lists when it holds a role it runs to what the
+/// role's team owns ([`RoleSpec::owns`]) besides the role's own paths. A
+/// computer without it runs no role that has both.
+pub const OWNS: &str = "teamOwns";
 /// The folder under `machines/work/` holding the roles' folders.
 pub const DIR: &str = "roles";
 /// A role's record in its folder (on the computer that runs it).
@@ -458,6 +462,12 @@ pub fn review_update(name: &str) -> String {
     format!("Update Mother Claude on {name}: it does not review a team's work yet.")
 }
 
+/// What a role waits with when the computer it runs on does not know what
+/// its team owns yet (it does not list [`OWNS`]).
+pub fn owns_update(name: &str) -> String {
+    format!("Update Mother Claude on {name}: it does not hold a role to what its team owns yet.")
+}
+
 /// Whether `spec` names this computer itself (its name or id).
 pub fn names_this(state: &AppState, spec: &str) -> bool {
     let s = spec.trim();
@@ -570,6 +580,10 @@ pub struct RoleSpec {
     /// The guard's globs, relative to the worktree, and read-only.
     pub paths: Vec<String>,
     pub read_only: bool,
+    /// What its team owns, relative to the worktree: a file must be one of
+    /// these too ([`OWNS`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owns: Vec<String>,
     /// `--add-dir`, relative to the worktree.
     pub add_dirs: Vec<String>,
     pub permission_mode: String,
@@ -635,6 +649,8 @@ pub struct HostedRecord {
     /// The guard: its globs (relative to the worktree), read-only.
     #[serde(default)]
     pub paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owns: Vec<String>,
     #[serde(default)]
     pub read_only: bool,
     /// It runs without permission prompts.
@@ -1077,6 +1093,7 @@ pub fn guard_rule(state: &AppState, session: &str) -> Option<Rule> {
         role_title: r.role_title,
         base: r.folder,
         globs: r.paths,
+        owns: r.owns,
         read_only: r.read_only,
         lead_name,
     };

@@ -392,7 +392,8 @@ fn check_spec(s: &RoleSpec) -> ApiResult<()> {
             return Err(bad("The role definitions."));
         }
     }
-    if !check_relative(&s.paths, true) || !check_relative(&s.add_dirs, false) {
+    let globs = check_relative(&s.paths, true) && check_relative(&s.owns, true);
+    if !globs || !check_relative(&s.add_dirs, false) {
         return Err(bad("The role's paths."));
     }
     if !owned::PERMISSION_MODES.contains(&s.permission_mode.as_str()) {
@@ -660,6 +661,7 @@ pub async fn start(
             "charter": opts.append_system_prompt,
             "guardHooks": opts.guard_hooks,
             "paths": b.spec.paths,
+            "owns": b.spec.owns,
             "readOnly": b.spec.read_only,
             "permissionMode": mode,
             "model": opts.model,
@@ -696,6 +698,7 @@ pub async fn start(
         r.model = Some(spec.model.clone());
         r.effort = spec.effort.clone();
         r.paths = spec.paths.clone();
+        r.owns = spec.owns.clone();
         r.read_only = spec.read_only;
         r.dangerous = dangerous;
         r.account = Some(account.clone());
@@ -1293,6 +1296,7 @@ mod tests {
             charter: "# Team role: Windows".into(),
             agents: Some(json!({ "lead": { "prompt": "x" }, "windows": { "prompt": "y" } })),
             paths: vec!["src/win/**".into()],
+            owns: vec!["src/**".into()],
             read_only: false,
             add_dirs: vec!["tools".into()],
             permission_mode: "acceptEdits".into(),

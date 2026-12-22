@@ -484,7 +484,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 2. `feat(teams): a lead with nothing to do gives its place back`
 - [x] 3. `feat(teams): a copy of a project for a team`
 - [x] 4. `feat(teams): a copy counts as its project`
-- [ ] 5. `feat(teams): a team that works for another`
+- [x] 5. `feat(teams): a team that works for another`
 - [ ] 6. `feat(teams): a task for a team becomes its goal`
 - [ ] 7. `feat(teams): the leading lead answers a team's plan and questions`
 - [ ] 8. `feat(teams): hand over, review, merge`
@@ -533,3 +533,4 @@ that turned into several commits, or was done differently, says so here and unde
 | M3.1 | An idle worker gives its place back at once when another team waits | After 15 seconds with nothing to do, since a role's next task often comes right after its last. A team that never runs out of work would still keep its places for good, so it also gives one up between two of its tasks, once another team has waited 10 minutes and runs fewer. On a paired computer that computer says another team waits, as its places are shared there |
 | M3.2 | (new) | A lead whose session ended by itself starts again at its next move too: until now every update or restart of Mother Claude left a lead down that was planning or reviewing, and its team stood still until somebody started it |
 | M3.3 | `Team.copy_of` | `<app data dir>/copies.json`, written by the route that makes a copy and by nothing else: a copy counts as its project, so whoever starts a team must not be able to say that a folder is one. The team's view reads it (`copyOf`) |
+| M3.5 | `Team.owns` | `Team.led_by.owns`: what a team owns has a meaning only while it works for another. It is changed later with `PATCH …/link`, and a paired computer must know of it (`teamOwns`) before it runs a role that has paths of its own as well |

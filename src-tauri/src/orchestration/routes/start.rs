@@ -26,6 +26,9 @@ pub struct StartBody {
     /// Which computer a check that names one runs on, by the check's id: a
     /// paired one's id or name, where several are what it names.
     pub check_machines: BTreeMap<String, String>,
+    /// The team it works for, who answers its plans, and what it owns
+    /// (docs/TEAMS.md "Teams that work for a team").
+    pub led_by: Option<super::super::links::LedBy>,
 }
 
 /// Where a team's checks run, in the words of its confirmation: on each
@@ -624,6 +627,10 @@ pub async fn start_team(
             ),
         ));
     }
+    let led_by = match &body.led_by {
+        Some(l) => Some(super::super::links::check(&state, &project, l)?),
+        None => None,
+    };
     let folders = check_folders(&state, &template, &home, caller, &project, &body.folders)?;
     // What each role needs where it works.
     for role in &template.roles {
@@ -719,6 +726,7 @@ pub async fn start_team(
         role_requests: Vec::new(),
         paused: None,
         routines,
+        led_by,
         extra: BTreeMap::new(),
     };
     let id = team.id.clone();
@@ -735,6 +743,7 @@ pub async fn start_team(
             "goal": team.brief_goal,
             "gateCommandSha256": team.gate_sha256,
             "routines": team.routines.len(),
+            "ledBy": super::super::links::audited(team.led_by.as_ref()),
         }),
     );
     note_device_action(

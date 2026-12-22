@@ -1924,6 +1924,56 @@ async fn a_role_elsewhere_of_a_team_in_a_copy_uses_the_projects_checkout_there()
     assert_eq!(branches(&w.r.a), "", "nothing lands in the project itself");
 }
 
+/// A role elsewhere of a team that works for another is held there to what
+/// its team owns besides its own paths; a computer that does not know that
+/// yet starts none that has both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_elsewhere_keeps_to_what_its_team_owns() {
+    use mother_claude_lib::orchestration::guard;
+    let w = world_with(true).await;
+    let leading = w.team("WIN-BOX").await;
+    let ask = json!({ "project": w.r.a, "name": "app-pay" });
+    let (s, made) = w.a.call("POST", "/teams/copies", Some(ask)).await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let body = json!({
+        "project": made["path"], "template": "cross-platform",
+        "ledBy": { "team": leading, "owns": ["src/pay/**"] }
+    });
+    let (s, v) = w.a.call("POST", "/teams", Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let team = v["id"].as_str().unwrap().to_string();
+    let task = w.task_for_windows(&team, "Windows build").await;
+    older(&w.b, &w.a, &["teamOwns"]);
+    let e = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .unwrap_err();
+    assert!(
+        e.to_string().contains(
+            "Update Mother Claude on WIN-BOX: it does not hold a role to what its team owns yet."
+        ),
+        "{e}"
+    );
+    assert!(w.b.st.machines.recorded_role_spawns().is_empty());
+    updated(&w.b);
+    greet(&w.b, &w.a).await;
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    assert_eq!(spawn["paths"], json!(["src/**", "build.ps1"]));
+    assert_eq!(spawn["owns"], json!(["src/pay/**"]));
+    let folder = spawn["cwd"].as_str().unwrap().to_string();
+    let denied = |rel: &str| {
+        let input = json!({ "file_path": format!("{folder}/{rel}"), "content": "x" });
+        guard::decide(&w.b.st, &session, "Write", &input, Some(&folder))
+    };
+    assert_eq!(denied("src/pay/win.rs"), None);
+    for theirs in ["src/main.rs", "build.ps1"] {
+        let why = denied(theirs).expect("another team's");
+        assert!(why.contains("this team owns only src/pay/**"), "{why}");
+    }
+}
+
 /// The places of a computer are shared by the teams that run roles on it,
 /// whichever computer leads them: that computer says when another team waits
 /// for a role's place, and the lead's gives it back.

@@ -117,6 +117,10 @@ pub fn router() -> axum::Router<AppState> {
         .route("/teams/projects", post(super::projects::create))
         .route("/teams/copies", post(super::copies::create))
         .route("/teams/{id}", get(get_team).delete(delete_team))
+        .route(
+            "/teams/{id}/link",
+            axum::routing::patch(super::links::change),
+        )
         .route("/teams/{id}/stop", post(stop_team))
         .route("/teams/{id}/resume", post(resume_team))
         .route("/teams/{id}/pause", post(pause_team))

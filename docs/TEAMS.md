@@ -594,6 +594,37 @@ otherwise, from the branch checked out there unless `branch` names one.
   what it makes coming back to the copy. A folder is still in one team at a
   time, and the project's cap of role sessions counts each folder alone.
 
+## Teams that work for a team
+
+An application too large for one team is shared by several: one team leads
+it, and others each do a part — a module of its repository, or a mini-app
+with a repository of its own (`orchestration::links`).
+
+**Started for another team**: `ledBy {team, plans?, owns?}` in the body of
+`POST /api/teams`.
+
+* `team`: the one that leads. **One level only**: a team that works for
+  another leads none (`409 team_is_led`), so there is no loop; a team leads
+  at most 8 (`409 too_many_teams`).
+* **Where it works**: a copy of the leading team's project (*A copy of a
+  project*), or a repository of its own. A copy of any other project is
+  refused (`422 invalid_link`): its work would have nowhere to go.
+* `owns`: what of its home folder its roles may change, by globs relative to
+  it (50 at most; none: all of it, as for a repository of its own). **The
+  guard holds every role to it, the lead too**, besides the role's own
+  paths: a file must be one of both. A role in another of the team's folders
+  is held to its own paths alone. On a paired computer that computer holds
+  the role to it (the capability `teamOwns`; a role with paths of its own
+  waits there until that computer is updated).
+* `plans`: who answers its plans and questions, the lead of the team it
+  works for (`lead`, the default) or you (`user`).
+
+The link is kept by the team that works for another (`Team.led_by`), and
+nowhere else; both teams' views name it (`ledBy`, `leads`). `PATCH
+/api/teams/{id}/link {plans?, owns?}` (`ManageData`) changes it: the guard
+holds the sessions here to it at once, the lead is told, and each role's
+charter says so from its next start.
+
 ## How a team runs
 
 The launcher's loop (`orchestration::launcher::tick`, every 3 s and on every
@@ -2354,7 +2385,8 @@ of it.
 ## The guard
 
 For a role session, an `Edit`, `Write`, `MultiEdit` or `NotebookEdit` whose
-target is outside the role's path globs is **denied**, and so is a `Bash` or
+target is outside the role's path globs — or outside what its team owns,
+when that works for another (*Teams that work for a team*) — is **denied**, and so is a `Bash` or
 `PowerShell` command whose write targets are detectably outside — with the
 reason told to the model ("Mother Claude's team guard stopped this Write: the
 Frontend role may change only src/app/** (relative to …), and
@@ -3151,6 +3183,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
 | `POST /api/teams/copies` | the desktop only: what a copy of a project would hold (`dryRun`), or the copy (*A copy of a project*) |
+| `…/link` (`PATCH {plans?, owns?}`) | `ManageData`: who answers a led team's plans, and what it owns (*Teams that work for a team*); `409 team_not_led`, `422 invalid_link` |
 | `GET /api/teams/events` | any authenticated caller |
 | `GET /api/teams/needs` | any authenticated caller: what every running team waits for from you (*What needs you*) |
 

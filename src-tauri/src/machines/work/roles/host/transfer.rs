@@ -170,6 +170,7 @@ pub(super) fn new_record(
         effort: None,
         account_name: None,
         paths: Vec::new(),
+        owns: Vec::new(),
         read_only: false,
         dangerous: false,
         denials: 0,

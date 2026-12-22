@@ -42,6 +42,7 @@ pub const CAPABILITIES: &[&str] = &[
     super::work::roles::BOARD3,
     super::work::roles::DELIVERABLES,
     super::work::roles::FRESH_CODE,
+    super::work::roles::OWNS,
     SYNC,
     INTRODUCTIONS,
     REVOKE_EVERYWHERE,

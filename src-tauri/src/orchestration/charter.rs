@@ -931,7 +931,8 @@ impl Charter<'_> {
         if role.read_only {
             return "- You change no files: report what you find.\n".to_string();
         }
-        if role.paths.is_empty() {
+        let owns = self.team.owned_by(role);
+        if role.paths.is_empty() && owns.is_empty() {
             return String::new();
         }
         let base = match self.place {
@@ -942,10 +943,21 @@ impl Charter<'_> {
             true => "ask your user",
             false => "ask the lead",
         };
+        let only = match (role.paths.is_empty(), owns.is_empty()) {
+            (false, false) => format!(
+                "{} (relative to {base}), and of these only what this team owns: {}",
+                role.paths.join(", "),
+                owns.join(", ")
+            ),
+            (true, _) => format!(
+                "what this team owns: {} (relative to {base})",
+                owns.join(", ")
+            ),
+            _ => format!("{} (relative to {base})", role.paths.join(", ")),
+        };
         format!(
-            "- You may change only {} (relative to {base}). Mother Claude denies changes \
-             elsewhere: {ask} when another file needs one.\n",
-            role.paths.join(", "),
+            "- You may change only {only}. Mother Claude denies changes elsewhere: {ask} when \
+             another file needs one.\n"
         )
     }
 
@@ -1759,6 +1771,7 @@ mod tests {
             role_requests: Vec::new(),
             paused: None,
             routines: Vec::new(),
+            led_by: None,
             extra: BTreeMap::new(),
         }
     }

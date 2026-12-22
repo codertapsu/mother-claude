@@ -457,11 +457,25 @@ pub struct Team {
     /// Tasks it files on a schedule (docs/TEAMS.md "Routines").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routines: Vec<super::routines::Routine>,
+    /// The team it works for, and what it owns there (docs/TEAMS.md "Teams
+    /// that work for a team").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub led_by: Option<super::links::LedBy>,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, Value>,
 }
 
 impl Team {
+    /// What `role` may change in the home folder besides its own paths: what
+    /// its team owns there. Empty: no limit, or it works in another folder.
+    pub fn owned_by(&self, role: &RoleDef) -> &[String] {
+        let home = self.folder_of(role).is_some_and(|f| f.slot.is_none());
+        match &self.led_by {
+            Some(l) if home => &l.owns,
+            _ => &[],
+        }
+    }
+
     /// The role requests that wait for the user, oldest first.
     pub fn open_role_requests(&self) -> impl Iterator<Item = &RoleRequest> {
         self.role_requests.iter().filter(|r| r.is_open())
@@ -1250,6 +1264,7 @@ impl Teams {
             role_title: role.title.clone(),
             base: team.base_of(role),
             globs: role.paths.clone(),
+            owns: team.owned_by(role).to_vec(),
             read_only: role.read_only,
             lead_name: team
                 .lead()
@@ -1536,6 +1551,11 @@ pub struct TeamView {
     /// The project its folder is a copy of ([`super::copies`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copy_of: Option<String>,
+    /// The team it works for, and the teams it leads ([`super::links`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub led_by: Option<super::links::LedByView>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub leads: Vec<super::links::TeamName>,
     pub label: String,
     pub template_id: String,
     pub template_name: String,
@@ -1918,10 +1938,13 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             .map(|r| r.id.clone())
             .collect(),
     });
+    let (led_by, leads) = super::links::view_of(state, team);
     TeamView {
         id: team.id.clone(),
         project: team.project.clone(),
         copy_of: state.teams.copies.of(&team.project),
+        led_by,
+        leads,
         label: team.label.clone(),
         template_id: team.template_id.clone(),
         template_name: team.template.name.clone(),
@@ -1975,6 +1998,7 @@ mod tests {
             role_requests: Vec::new(),
             paused: None,
             routines: Vec::new(),
+            led_by: None,
             extra: BTreeMap::new(),
         }
     }
