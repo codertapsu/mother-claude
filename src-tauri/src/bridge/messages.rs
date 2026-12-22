@@ -23,7 +23,7 @@ use super::error::{BridgeError, BridgeResult};
 /// The API version header every request carries.
 pub const ANTHROPIC_VERSION: &str = "2023-06-01";
 /// Model used when a caller does not name one.
-pub const DEFAULT_MODEL: &str = "claude-opus-5";
+pub const DEFAULT_MODEL: &str = "claude-opus-5-6";
 /// `max_tokens` default for a non-streaming request — low enough to stay under
 /// HTTP timeouts, high enough not to truncate ordinary answers.
 pub const DEFAULT_MAX_TOKENS: u64 = 16_000;

@@ -30,14 +30,14 @@ Start the API on **HTTP API** (or tick *Start when Mother Claude opens*,
 curl -sS http://127.0.0.1:5612/v1/messages \
   -H 'anthropic-version: 2023-06-01' \
   -H 'content-type: application/json' \
-  -d '{"model":"claude-sonnet-5-5","max_tokens":1024,
+  -d '{"model":"claude-sonnet-5-6","max_tokens":1024,
        "messages":[{"role":"user","content":"Hello, Claude"}]}'
 ```
 
 ```python
 import anthropic
 client = anthropic.Anthropic(base_url="http://127.0.0.1:5612", api_key="unused")
-print(client.messages.create(model="claude-sonnet-5-5", max_tokens=1024,
+print(client.messages.create(model="claude-sonnet-5-6", max_tokens=1024,
       messages=[{"role": "user", "content": "Hello, Claude"}]).content[0].text)
 ```
 
