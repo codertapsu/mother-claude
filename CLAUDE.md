@@ -279,11 +279,16 @@ boards live in the app data dir (`workflows/`, `teams.json`, `boards/`, 0600,
 atomic), never in a project or a config directory; a template keeps the
 versions its saves replaced (`workflows/.history/<id>/`, the last 20,
 `orchestration::revisions`), and bringing one back saves it as the newest; worktrees are Claude
-Code's own (`-w <role>`, `<project>/.claude/worktrees/<role>`). The one
-folder our code makes for a team is a **new project's**, on the desktop's
-request only (`POST /api/teams/projects`, `orchestration::projects`):
-never inside a config directory or the data folder, an empty git
-repository with one empty commit (`machines::code::init_repository`). The
+Code's own (`-w <role>`, `<project>/.claude/worktrees/<role>`). The only
+folders our code makes for a team are a **new project's** and a **copy of
+a project** (a team that shares an application works in its own), on the
+desktop's request only and never inside a config directory or the data
+folder: `POST /api/teams/projects` (`orchestration::projects`), an empty
+git repository with one empty commit (`machines::code::init_repository`);
+`POST /api/teams/copies` (`orchestration::copies`), a local clone of one
+branch without a remote (`machines::code::make_copy`), refused rather than
+made in part (submodules, missing Git LFS files) and remembered in `<app
+data dir>/copies.json`, which nothing else writes. The
 **ownership guard** denies a role session's write outside its path globs
 (Mac and Windows paths alike) with the reason, and audits it: for owned
 sessions through the `PreToolUse` callback registered in `initialize`

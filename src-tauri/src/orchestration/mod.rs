@@ -23,6 +23,7 @@ pub mod activity;
 pub mod board;
 pub mod charter;
 pub mod computers;
+pub mod copies;
 pub mod delegation;
 pub mod deliverables;
 pub mod events;

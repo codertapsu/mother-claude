@@ -13,7 +13,9 @@
 //! reset to each snapshot, the files git ignores kept. A task handed to
 //! another computer (`task`) gets a worktree of its own at the snapshot;
 //! what its session did comes back as a snapshot of that worktree and
-//! becomes a branch on the asking computer, moved only forward.
+//! becomes a branch on the asking computer, moved only forward. A team that
+//! works for another gets a copy of its repository on this computer
+//! (`copy`).
 //!
 //! Ported from spike S2 (`spikes/machines/code/roundtrip.mjs`; findings
 //! F1–F9 in `RESULTS-S2.md`). Invariants:
@@ -35,8 +37,10 @@
 
 mod apply;
 mod check;
+mod copy;
 mod deliver;
 mod git;
+mod include;
 mod init;
 mod preflight;
 mod repo;
@@ -57,11 +61,13 @@ pub use check::{
     holdable_here, is_lfs_oid, is_oid, safe_name, safe_rel_path, valid_branch, valid_remote_name,
     valid_session,
 };
+pub use copy::{folder_mark, make_copy, plan_copy, same_disk, CopyPlan, NoCopy};
 pub use deliver::{
     in_commit, in_folder, read_blob, read_in_folder, sha256_of, FileCheck, FileRead, FileState,
     HASHED_MAX, MAX_DELIVERABLES, SINCE_GRACE_MS,
 };
 pub use git::{Git, GitOp, GitOutput, GitRunner};
+pub use include::{Carried, LOCAL_SETTINGS, WORKTREE_INCLUDE};
 pub use init::{init_repository, FIRST_COMMIT};
 pub use preflight::{
     branch_relation, checkout_state, target_check, BranchRelation, CheckoutState, TargetCheck,

@@ -311,7 +311,11 @@ fn blobs_not_in(
 }
 
 /// The Git LFS objects these blobs point at.
-fn lfs_pointers(op: &GitOp, top: &Path, mut blobs: Vec<String>) -> Result<Vec<String>, CodeError> {
+pub(super) fn lfs_pointers(
+    op: &GitOp,
+    top: &Path,
+    mut blobs: Vec<String>,
+) -> Result<Vec<String>, CodeError> {
     blobs.sort();
     blobs.dedup();
     if blobs.is_empty() {

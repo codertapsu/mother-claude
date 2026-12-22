@@ -904,6 +904,8 @@ pub struct Teams {
     pub gates: super::gate::Gates,
     /// When each team's code was last looked at for work that was merged.
     pub(crate) merges: super::merged::Looks,
+    /// Which folders are copies of which projects.
+    pub copies: super::copies::Copies,
     inner: Mutex<TeamsInner>,
     /// What still needs the user, and which of it was reminded of.
     reminders: Mutex<super::needs::Reminders>,
@@ -936,6 +938,7 @@ impl Teams {
             threads: ThreadStore::new(data_dir),
             gates: super::gate::Gates::default(),
             merges: super::merged::Looks::default(),
+            copies: super::copies::Copies::load(data_dir),
             inner: Mutex::new(inner),
             reminders: Mutex::default(),
             wake: std::sync::Arc::new(tokio::sync::Notify::new()),
@@ -1530,6 +1533,9 @@ pub struct RoleMachine {
 pub struct TeamView {
     pub id: String,
     pub project: String,
+    /// The project its folder is a copy of ([`super::copies`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<String>,
     pub label: String,
     pub template_id: String,
     pub template_name: String,
@@ -1915,6 +1921,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
     TeamView {
         id: team.id.clone(),
         project: team.project.clone(),
+        copy_of: state.teams.copies.of(&team.project),
         label: team.label.clone(),
         template_id: team.template_id.clone(),
         template_name: team.template.name.clone(),

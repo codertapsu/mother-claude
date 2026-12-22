@@ -4842,6 +4842,137 @@ async fn the_desktop_makes_a_new_project_for_a_team() {
     assert!(Path::new(&path).join(".git").is_dir(), "the project stays");
 }
 
+/// A copy of a project for a team of its own (docs/TEAMS.md "A copy of a
+/// project"): the desktop sees first what it holds and takes, nothing is
+/// made where it may not be, the copy has no remote and the project's own
+/// files stay as they were, and a team starts on it as on any project.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_desktop_makes_a_copy_of_a_project_for_a_team() {
+    let f = boot().await;
+    let desk = f.desktop();
+    repository(&f.project);
+    git(
+        &f.project,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/shop.git",
+        ],
+    );
+    std::fs::write(f.project.join("half.txt"), "a thought\n").unwrap();
+    let before = git(&f.project, &["status", "--porcelain"]);
+    let parent = f.project.parent().unwrap().to_path_buf();
+    let copy = |body: Value| {
+        let (f, desk) = (&f, desk.clone());
+        async move { f.call("POST", "/teams/copies", &desk, Some(body)).await }
+    };
+    let refused = |(s, e): (StatusCode, Value), status: StatusCode, code: &str| {
+        assert_eq!(s, status, "{e}");
+        assert_eq!(e["error"]["code"], code, "{e}");
+    };
+
+    // ── only the desktop, and first what it would be ──
+    let ask = json!({ "project": f.project(), "dryRun": true });
+    let (s, e) = f
+        .call("POST", "/teams/copies", &f.phone(), Some(ask.clone()))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    let (s, plan) = copy(ask).await;
+    assert_eq!(s, StatusCode::OK, "{plan}");
+    assert_eq!(plan["name"], "shop-copy");
+    assert_eq!(plan["branch"], "main");
+    assert_eq!(plan["commit"], git(&f.project, &["rev-parse", "HEAD"]));
+    assert_eq!(plan["uncommitted"], 1);
+    assert_eq!(plan["historyShared"], true);
+    assert_eq!(
+        (&plan["exists"], &plan["fits"]),
+        (&json!(false), &json!(true))
+    );
+    assert!(plan["needsBytes"].as_u64().unwrap() > 0, "{plan}");
+    assert!(plan["freeBytes"].as_u64().unwrap() > 0, "{plan}");
+    let folders = || std::fs::read_dir(&parent).unwrap().count();
+    assert_eq!(folders(), 1, "nothing was made");
+
+    // ── refused, and nothing is made ──
+    let at = |parent: &Path, name: &str| json!({ "project": f.project(), "parent": parent, "name": name });
+    let bad = StatusCode::UNPROCESSABLE_ENTITY;
+    refused(copy(at(&parent, "a/b")).await, bad, "invalid_name");
+    refused(
+        copy(at(&parent.join("missing"), "x")).await,
+        bad,
+        "invalid_cwd",
+    );
+    std::fs::create_dir_all(&f.data).unwrap();
+    for inside in [f.st.home.base(), f.data.as_path(), f.project.as_path()] {
+        refused(copy(at(inside, "x")).await, bad, "folder_not_allowed");
+        assert!(!inside.join("x").exists());
+    }
+    let other = kept::tempdir().unwrap();
+    let not_git = json!({ "project": other.path() });
+    refused(copy(not_git).await, bad, "not_a_repository");
+    let branch = json!({ "project": f.project(), "branch": "nowhere" });
+    refused(copy(branch).await, bad, "unknown_branch");
+    assert_eq!(folders(), 1);
+
+    // ── made ──
+    let (s, made) = copy(at(&parent, "shop-pay")).await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let pay = parent.join("shop-pay");
+    assert_eq!(Path::new(made["path"].as_str().unwrap()), pay);
+    assert_eq!(made["copyOf"], f.project());
+    assert_eq!(made["commit"], git(&pay, &["rev-parse", "HEAD"]));
+    assert_eq!(git(&pay, &["remote"]), "");
+    assert_eq!(git(&pay, &["status", "--porcelain"]), "");
+    assert!(!pay.join("half.txt").exists());
+    assert_eq!(git(&f.project, &["status", "--porcelain"]), before);
+    assert_eq!(folders(), 2, "no half copy beside them");
+    assert!(f
+        .st
+        .devices
+        .audit
+        .recent(50)
+        .iter()
+        .any(|e| e.action == "team.copy.create"));
+    refused(
+        copy(at(&parent, "shop-pay")).await,
+        StatusCode::CONFLICT,
+        "folder_exists",
+    );
+    refused(
+        copy(json!({ "project": pay })).await,
+        StatusCode::CONFLICT,
+        "is_a_copy",
+    );
+
+    // ── a team on it, beside the project's own; its end leaves it there ──
+    let start = |project: PathBuf| {
+        let (f, desk) = (&f, desk.clone());
+        async move {
+            let body = json!({
+                "project": project, "template": "software-delivery",
+                "overrides": { "lead": { "autostart": false } }
+            });
+            let (s, team) = f.call("POST", "/teams", &desk, Some(body)).await;
+            assert_eq!(s, StatusCode::CREATED, "{team}");
+            team
+        }
+    };
+    let shop = start(f.project.clone()).await;
+    assert!(shop.get("copyOf").is_none(), "{shop}");
+    let team = start(pay.clone()).await;
+    assert_eq!(team["copyOf"], f.project());
+    let id = team["id"].as_str().unwrap();
+    for (method, path) in [
+        ("POST", format!("/teams/{id}/stop")),
+        ("DELETE", format!("/teams/{id}")),
+    ] {
+        let (s, e) = f.call(method, &path, &desk, None).await;
+        assert!(s.is_success(), "{e}");
+    }
+    assert!(pay.join(".git").is_dir());
+}
+
 /// Goals: the brief is goal 1, the lead hears of each open goal once — in
 /// its first message, or while it runs — and the board's work is for them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

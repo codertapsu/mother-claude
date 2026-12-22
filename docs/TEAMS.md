@@ -39,8 +39,9 @@ Everything marked **verified** was checked against Claude Code 2.1.319 on
 
 Nothing is ever written in the project or in an account's config directory
 by Mother Claude's own code: the files above are all in the app data dir.
-The one exception is a new project's folder, made on the desktop's request
-(*A team on a new project*).
+The two exceptions are folders the desktop asks for: a new project's (*A
+team on a new project*), and a copy of a project for a team of its own (*A
+copy of a project*).
 The worktrees under `<project>/.claude/worktrees/` are made by Claude Code
 itself (`-w`).
 
@@ -542,6 +543,47 @@ then *Make the folder*; the team is then started on it.
   started on `path` as on any folder. Claude Code has not been trusted in
   a new folder yet, which only matters to a team started from somewhere
   else than the desktop (`403 untrusted_cwd`).
+
+## A copy of a project
+
+Several teams can share an application, each in a copy of its repository:
+two teams in one checkout would share a branch and mix up their roles'
+worktrees. `POST /api/teams/copies {project, parent?, name?, branch?,
+dryRun?}` — the desktop only — makes one: next to the project unless
+`parent` names another folder, called `<project>-copy` unless `name` says
+otherwise, from the branch checked out there unless `branch` names one.
+
+* **Asked twice.** With `dryRun` nothing is made, and the answer says what
+  the copy would hold and take: its `branch` and `commit`, how many `files`,
+  `needsBytes` on that disk and what is free there, whether git's history is
+  shared with the project's (`historyShared`: hard links, on the same disk),
+  the files changed there and not committed (`uncommitted`: not part of a
+  copy), and about how much the files git ignores take there
+  (`ignoredBytes`: dependencies and build output, which a copy makes anew).
+  A copy that would leave less than 2 GiB free is refused (`422 no_room`).
+* **What it holds**: a clone of that one branch, its history and the tags.
+  No remote, so nothing is pushed from it by mistake; no other branch, no
+  role's worktree, no hook. It commits as the project does (its own
+  `user.name`, signing and line endings), and it has the files git ignores
+  that the project wants in every checkout: the ones its `.worktreeinclude`
+  names, read as Claude Code reads it for a worktree, and
+  `.claude/settings.local.json`, what you allowed there.
+* **Whole, or not at all**: a repository with submodules (`422
+  has_submodules`), one cloned without all its files (`422 partial_clone`),
+  one whose Git LFS files are not all on this computer (`422
+  large_files_missing`) is refused, and so are a folder inside a repository
+  (`422 not_the_top_folder`), a worktree (`422 is_a_worktree`), a detached
+  HEAD (`422 no_branch`) and a copy (`409 is_a_copy`: the copy of that
+  project is made instead). Where it goes is checked as a new project's
+  folder is; it is never inside the project itself.
+* **Made beside its name** (`.<name>.mc-copy-…`) and put in place once it is
+  whole; what a Mother Claude that closed in the middle left is taken away
+  at the next start.
+* **Remembered** in `<app data dir>/copies.json` (0600): which folder is a
+  copy of which project, by the folder itself, so another one made at the
+  same path later is none. Only this request writes it. The team's view says
+  what its folder is a copy of (`copyOf`). Removing a team leaves its copy
+  where it is.
 
 ## How a team runs
 
@@ -3099,6 +3141,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/activity` (`GET`, `?before=`, `?limit=`, `?kind=`), `…/costs` (`GET`) | any authenticated caller: what happened in the team, and what its goals cost, estimated (*Activity and cost*; `422 invalid_kind`) |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
+| `POST /api/teams/copies` | the desktop only: what a copy of a project would hold (`dryRun`), or the copy (*A copy of a project*) |
 | `GET /api/teams/events` | any authenticated caller |
 | `GET /api/teams/needs` | any authenticated caller: what every running team waits for from you (*What needs you*) |
 
