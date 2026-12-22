@@ -44,7 +44,7 @@ const CUSTOM = '__custom__';
           <input
             [ngModel]="customModel()"
             (ngModelChange)="customModel.set($event)"
-            [placeholder]="'e.g. {example}' | t: { example: 'claude-fable-5[1m]' }"
+            [placeholder]="'e.g. {example}' | t: { example: 'claude-fable-5-2' }"
             spellcheck="false"
             autocapitalize="off"
           />
