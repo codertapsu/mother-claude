@@ -2,8 +2,8 @@
 //! "Checks"): with `integration.gateRunner: auto`, a worker's `task_done`
 //! queues a run of those for its folder and class (`Board::finish_with`),
 //! and this runs them in turn in the role's own worktree on this computer —
-//! one run at a time on a computer, each command with the time the
-//! template gives it — through what runs another computer's commands
+//! one at a time on a computer, each command with the time the template
+//! gives it — through what runs another computer's commands
 //! (`machines::work::shell`: a scrubbed environment, the whole process tree
 //! ended on a cancel or a timeout). Its end goes back to the board
 //! (`Board::gate_ended`): a pass is verified evidence and opens the review,
@@ -18,28 +18,45 @@
 //! touched). Its end goes to `Board::whole_ended`: a pass opens the review,
 //! a failure asks the lead for the fix tasks.
 //!
+//! A check that names another computer runs there ([`there`], docs/TEAMS.md
+//! "Checks on other computers"): a run then has a lane for each computer,
+//! its steps in turn in each, the computers side by side, all on one
+//! commit; the first step that does not pass ends the run. A team with such
+//! a check has the tasks of its roles on other computers checked too, on
+//! the commit each brought back: here in a work folder of the team's own
+//! (`<app data>/gates/<team>/tasks`), as a goal's whole change is.
+//!
 //! Its whole output is kept in `<app data>/gates/<team>/<task>-<run>.log`
-//! (`goal-<goal>-<run>.log` for a goal's; 0600; the last [`LOGS_KEPT`]
-//! runs of each, gone with the team, the work folder too). The
-//! board keeps its state, so a run Mother Claude's restart (or its team's
-//! stop) cut waits for its turn again. It runs only the commands the
-//! person who started, last resumed or last changed the team confirmed
-//! (`Team::gate_sha256`), and never one the classifier flags
+//! (`goal-<goal>-<run>.log` for a goal's, `…-<run>-<check>.log` for a check
+//! on another computer; 0600; the last [`LOGS_KEPT`] runs of each, gone
+//! with the team, the work folders too). The board keeps its state, so a
+//! run Mother Claude's restart (or its team's stop) cut waits for its turn
+//! again. It runs only the commands the person who started, last resumed or
+//! last changed the team confirmed, each on the computer they confirmed it
+//! for (`Team::gate_sha256`), and never one the classifier flags
 //! (`pending::sensitive_command`).
 
+mod there;
+
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::json;
+use tokio::sync::watch;
 
 use super::board::{
-    BoardError, Change, GateEnd, GateState, GateStep, GoalChange, Task, TaskStatus,
+    Board, BoardError, GateEnd, GateNews, GateRun, GateState, GateStep, ReviewRule,
 };
 use super::teams::Team;
+use crate::machines::code;
 use crate::machines::work::output::Output;
 use crate::machines::work::shell::{self, Ending, Shell, Sink};
 use crate::state::AppState;
+
+/// What a run checks: a task's work, or a goal's whole change.
+pub use super::board::GateOf as Subject;
 
 /// The runs of one task whose logs are kept (the last ones).
 pub const LOGS_KEPT: u32 = 3;
@@ -52,6 +69,9 @@ const DIR: &str = "gates";
 /// The work folder of a team's runs on goals' whole changes, in its
 /// folder there.
 const WHOLE: &str = "whole";
+/// The one of its runs on the tasks of roles on other computers (with the
+/// folder slot they work in, when that is not the home folder).
+const TASKS: &str = "tasks";
 /// How long a cancel waits for its run to end.
 const CANCEL_WAIT: Duration = Duration::from_secs(15);
 
@@ -64,13 +84,6 @@ enum Stop {
     Cut(String),
 }
 
-/// What a run checks: a task's work, or a goal's whole change.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Subject {
-    Task(u64),
-    Goal(u64),
-}
-
 impl Subject {
     /// The name of its logs: the task's id, or `goal-<id>`.
     fn key(self) -> String {
@@ -81,37 +94,98 @@ impl Subject {
     }
 }
 
-/// The gate that runs on this computer.
+/// The computer commands run on, one at a time on each: this one (`None`),
+/// or a paired one by its id.
+type Lane = Option<String>;
+
+/// What runs in a lane.
 #[derive(Debug)]
 struct Running {
     team: String,
     subject: Subject,
     run: u32,
-    cancel: tokio::sync::watch::Sender<bool>,
+    lane: Lane,
+    cancel: watch::Sender<bool>,
     stop: Option<Stop>,
 }
 
-/// The gates of this computer (`state.teams.gates`): at most one runs.
+impl Running {
+    fn is(&self, team: &str, subject: Subject, run: u32) -> bool {
+        (self.team.as_str(), self.subject, self.run) == (team, subject, run)
+    }
+}
+
+/// The gates Mother Claude runs (`state.teams.gates`): at most one on each
+/// computer.
 #[derive(Debug, Default)]
 pub struct Gates {
-    running: Mutex<Option<Running>>,
-    /// Signalled whenever a run ends.
+    running: Mutex<Vec<Running>>,
+    /// Signalled whenever a lane's part of a run ends.
     ended: tokio::sync::Notify,
     /// The time each command gets, in place of its template's minutes
     /// (tests shorten it).
     timeout: Mutex<Option<Duration>>,
+    /// Until when a computer that could not run a team's checks is not
+    /// asked again (epoch ms), by the team and the computer.
+    held: Mutex<HashMap<(String, String), i64>>,
 }
 
 impl Gates {
-    fn lock(&self) -> MutexGuard<'_, Option<Running>> {
+    fn lock(&self) -> MutexGuard<'_, Vec<Running>> {
         self.running.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// The gate that runs: its team, what it checks and its run.
-    pub fn current(&self) -> Option<(String, Subject, u32)> {
+    /// What runs: its team, what it checks, its run and its lane.
+    fn jobs(&self) -> Vec<(String, Subject, u32, Lane)> {
         self.lock()
-            .as_ref()
-            .map(|r| (r.team.clone(), r.subject, r.run))
+            .iter()
+            .map(|r| (r.team.clone(), r.subject, r.run, r.lane.clone()))
+            .collect()
+    }
+
+    /// What runs, on whichever computer: its team, what it checks and its
+    /// run (the first of them).
+    pub fn current(&self) -> Option<(String, Subject, u32)> {
+        let first = self.jobs().into_iter().next();
+        first.map(|(team, subject, run, _)| (team, subject, run))
+    }
+
+    /// Take `lane` for run `run` of `subject`: what its cancel reaches.
+    /// `None`: something runs there.
+    fn begin(
+        &self,
+        team: &str,
+        subject: Subject,
+        run: u32,
+        lane: &Lane,
+    ) -> Option<watch::Receiver<bool>> {
+        let mut g = self.lock();
+        if g.iter().any(|r| r.lane == *lane) {
+            return None;
+        }
+        let (cancel, rx) = watch::channel(false);
+        g.push(Running {
+            team: team.to_string(),
+            subject,
+            run,
+            lane: lane.clone(),
+            cancel,
+            stop: None,
+        });
+        Some(rx)
+    }
+
+    /// `lane` is free again.
+    fn end(&self, lane: &Lane) {
+        self.lock().retain(|r| r.lane != *lane);
+    }
+
+    /// Why what runs in `lane` is being stopped.
+    fn stop_of(&self, lane: &Lane) -> Option<Stop> {
+        self.lock()
+            .iter()
+            .find(|r| r.lane == *lane)
+            .and_then(|r| r.stop.clone())
     }
 
     /// Give every command `d` instead of its template's minutes (`None`:
@@ -128,20 +202,41 @@ impl Gates {
             .unwrap_or_else(|| Duration::from_secs(u64::from(minutes) * 60))
     }
 
-    /// Stop the gate that runs, when it is run `run` of `subject` of
-    /// `team` (any run of anything: `None`).
-    fn stop(&self, which: Option<(&str, Subject, u32)>, why: Stop) -> bool {
-        let mut g = self.lock();
-        let Some(r) = g.as_mut() else {
-            return false;
-        };
-        if which.is_some_and(|(team, subject, run)| {
-            (team, subject, run) != (r.team.as_str(), r.subject, r.run)
-        }) {
+    /// Stop run `run` of `subject` of `team`, on every computer it runs on.
+    /// Whether it ran on any.
+    fn stop(&self, team: &str, subject: Subject, run: u32, why: Stop) -> bool {
+        let mut any = false;
+        for r in self.lock().iter_mut().filter(|r| r.is(team, subject, run)) {
+            r.stop.get_or_insert(why.clone());
+            let _ = r.cancel.send(true);
+            any = true;
+        }
+        any
+    }
+
+    /// Whether run `run` of `subject` of `team` runs on a computer.
+    fn runs(&self, team: &str, subject: Subject, run: u32) -> bool {
+        self.lock().iter().any(|r| r.is(team, subject, run))
+    }
+
+    /// Stop it, and wait for it to end (at most [`CANCEL_WAIT`]). Whether it
+    /// ran.
+    async fn stop_and_wait(&self, team: &str, subject: Subject, run: u32, why: Stop) -> bool {
+        if !self.stop(team, subject, run, why) {
             return false;
         }
-        r.stop.get_or_insert(why);
-        let _ = r.cancel.send(true);
+        let _ = tokio::time::timeout(CANCEL_WAIT, async {
+            loop {
+                let ended = self.ended.notified();
+                tokio::pin!(ended);
+                ended.as_mut().enable();
+                if !self.runs(team, subject, run) {
+                    break;
+                }
+                ended.await;
+            }
+        })
+        .await;
         true
     }
 }
@@ -166,26 +261,64 @@ fn team_dir(state: &AppState, team: &str) -> Option<PathBuf> {
 
 /// Where run `run` of task `task`'s gate keeps its output.
 pub fn log_path(state: &AppState, team: &str, task: u64, run: u32) -> Option<PathBuf> {
-    log_of(state, team, Subject::Task(task), run)
+    log_of(state, team, Subject::Task(task), run, None)
 }
 
 /// Where run `run` on goal `goal`'s whole change keeps its output.
 pub fn whole_log_path(state: &AppState, team: &str, goal: u64, run: u32) -> Option<PathBuf> {
-    log_of(state, team, Subject::Goal(goal), run)
+    log_of(state, team, Subject::Goal(goal), run, None)
 }
 
-fn log_of(state: &AppState, team: &str, subject: Subject, run: u32) -> Option<PathBuf> {
-    team_dir(state, team).map(|d| d.join(format!("{}-{run}.log", subject.key())))
+/// Where run `run` of `subject` keeps its output here, or that of `check`
+/// on another computer.
+fn log_of(
+    state: &AppState,
+    team: &str,
+    subject: Subject,
+    run: u32,
+    check: Option<&str>,
+) -> Option<PathBuf> {
+    let key = subject.key();
+    let name = match check {
+        Some(c) => format!("{key}-{run}-{c}.log"),
+        None => format!("{key}-{run}.log"),
+    };
+    team_dir(state, team).map(|d| d.join(name))
 }
 
-/// The work folder of a team's runs on goals' whole changes.
-fn whole_dir(state: &AppState, team: &str) -> Option<PathBuf> {
-    team_dir(state, team).map(|d| d.join(WHOLE))
+/// A page of the log of `subject`'s run `g`, or of its check `check` on
+/// another computer (while that runs, the end of what it printed).
+pub fn log_page(
+    state: &AppState,
+    team: &str,
+    subject: Subject,
+    g: &GateRun,
+    check: Option<&str>,
+    from: i64,
+    max: usize,
+) -> Option<crate::machines::work::output::Page> {
+    let step = check.and_then(|c| {
+        let mut of = g.steps.iter().filter(|s| s.machine.is_some());
+        of.find(|s| s.check == c)
+    });
+    let path = log_of(state, team, subject, g.run, step.map(|s| s.check.as_str()))?;
+    let page = |p: &Path| crate::machines::work::output::read_page(p, from, max).ok();
+    match step {
+        Some(s) if s.state.pending() => there::live(state, s).or_else(|| page(&path)),
+        _ => page(&path),
+    }
 }
 
-/// The folder for a run's log, made private, with the older logs of what
-/// it checks gone but the last [`LOGS_KEPT`] (this one counted).
-fn prepare_log(state: &AppState, team: &str, subject: Subject, run: u32) -> Option<PathBuf> {
+/// The folder for a run's log ([`log_of`]), made private, with the older
+/// logs of what it checks gone but the last [`LOGS_KEPT`] (this one
+/// counted).
+fn prepare_log(
+    state: &AppState,
+    team: &str,
+    subject: Subject,
+    run: u32,
+    check: Option<&str>,
+) -> Option<PathBuf> {
     let dir = team_dir(state, team)?;
     if let Err(e) = std::fs::create_dir_all(&dir) {
         tracing::warn!(error = %e, "the gate's log folder could not be made");
@@ -198,44 +331,56 @@ fn prepare_log(state: &AppState, team: &str, subject: Subject, run: u32) -> Opti
             let _ = std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o700));
         }
     }
-    let key = subject.key();
-    for old in 1..=run.saturating_sub(LOGS_KEPT) {
-        let _ = std::fs::remove_file(dir.join(format!("{key}-{old}.log")));
-    }
-    Some(dir.join(format!("{key}-{run}.log")))
+    drop_logs(&dir, &subject.key(), run.saturating_sub(LOGS_KEPT));
+    log_of(state, team, subject, run, check)
 }
 
-/// A team's gate logs go with it, and its work folder for goals' whole
-/// changes, unregistered from the home repository first (a run there is
-/// stopped and waited for).
-pub async fn forget_team(state: &AppState, team: &Team) {
-    let running = state
-        .teams
-        .gates
-        .current()
-        .filter(|(t, _, _)| *t == team.id);
-    if let Some((_, subject, run)) = running {
-        let ended = state.teams.gates.ended.notified();
-        tokio::pin!(ended);
-        ended.as_mut().enable();
-        let which = Some((team.id.as_str(), subject, run));
-        if state
-            .teams
-            .gates
-            .stop(which, Stop::Cancel("as its team was removed".into()))
-        {
-            let _ = tokio::time::timeout(CANCEL_WAIT, ended).await;
+/// The logs of the runs of `key` up to run `last` in `dir`, removed.
+fn drop_logs(dir: &Path, key: &str, last: u32) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if log_run(&name, key).is_some_and(|run| run <= last) {
+            let _ = std::fs::remove_file(e.path());
         }
     }
+}
+
+/// The run of `key` whose log a file called `name` is.
+fn log_run(name: &str, key: &str) -> Option<u32> {
+    let of = name.strip_prefix(key)?.strip_prefix('-')?;
+    of.strip_suffix(".log")?.split('-').next()?.parse().ok()
+}
+
+/// A team's gate logs go with it, and its work folders, here — unregistered
+/// from their repositories first (what runs is stopped and waited for) —
+/// and on the computers its checks ran on.
+pub async fn forget_team(state: &AppState, team: &Team) {
+    for (id, subject, run, _) in state.teams.gates.jobs() {
+        if id == team.id {
+            let why = Stop::Cancel("as its team was removed".into());
+            state
+                .teams
+                .gates
+                .stop_and_wait(&team.id, subject, run, why)
+                .await;
+        }
+    }
+    there::forget(state, team);
     let Some(dir) = team_dir(state, &team.id) else {
         return;
     };
     let git = state.machines.moves.git();
     let home = PathBuf::from(&team.project);
+    let mut made = vec![(home.clone(), dir.join(WHOLE)), (home, dir.join(TASKS))];
+    for (slot, f) in team.folders.iter().filter(|(_, f)| f.machine.is_none()) {
+        made.push((PathBuf::from(&f.path), dir.join(format!("{TASKS}-{slot}"))));
+    }
     let _ = tokio::task::spawn_blocking(move || {
-        let whole = dir.join(WHOLE);
-        if whole.exists() {
-            if let Err(e) = crate::machines::code::remove_work_tree(&git, &home, &whole) {
+        for (repo, folder) in made.iter().filter(|(_, folder)| folder.exists()) {
+            if let Err(e) = code::remove_work_tree(&git, repo, folder) {
                 tracing::warn!(error = %e, "a team's work folder could not be removed from its repository");
             }
         }
@@ -244,179 +389,168 @@ pub async fn forget_team(state: &AppState, team: &Team) {
     .await;
 }
 
-/// One step of the gates, from the launcher's loop: the gate that runs is
-/// stopped when nothing waits for it any more (cut when its team was
-/// stopped, to run again); with none running, a run the board says runs
-/// is one a restart cut (it waits again), and the gate that waited longest
-/// among the teams that run starts.
+/// One step of the gates, from the launcher's loop: what runs is stopped
+/// when nothing waits for it any more (cut when its team was stopped, to
+/// run again); what the board says runs and nothing here does is what a
+/// restart cut (it waits again); and on each computer where nothing runs,
+/// what waited longest among the teams that run starts.
 pub async fn pump(state: &AppState) {
-    if let Some((team_id, subject, run)) = state.teams.gates.current() {
-        let team = state.teams.get(&team_id);
-        let wanted = team.as_ref().is_some_and(|t| {
-            state.teams.boards.read(&t.project, |b| match subject {
-                Subject::Task(task) => b.get(task).is_some_and(|x| {
-                    x.status == TaskStatus::Review
-                        && x.gate
-                            .as_ref()
-                            .is_some_and(|g| g.run == run && g.state == GateState::Running)
-                }),
-                Subject::Goal(g) => b
-                    .whole_run(g)
-                    .is_some_and(|x| x.run == run && x.state == GateState::Running),
-            })
-        });
-        let which = Some((team_id.as_str(), subject, run));
-        match team {
-            Some(t) if t.stopped && wanted => {
-                state
-                    .teams
-                    .gates
-                    .stop(which, Stop::Cut("its team was stopped".into()));
-            }
-            _ if !wanted => {
-                let why = match subject {
-                    Subject::Task(_) => "as its task went on without it",
-                    Subject::Goal(_) => "as its goal went on without it",
-                };
-                state.teams.gates.stop(which, Stop::Cancel(why.into()));
-            }
-            _ => {}
-        }
-        return;
-    }
+    stop_unwanted(state);
     let teams = state.teams.all();
-    let now = now_ms();
     for team in &teams {
-        // Read first: a board is written only when it has one to cut.
-        if state
-            .teams
-            .boards
-            .read(&team.project, |b| b.gates_running().is_empty())
-        {
-            continue;
-        }
-        let cut = state
-            .teams
-            .boards
-            .mutate(&team.project, |b| {
-                Ok::<_, BoardError>(
-                    b.gates_running()
-                        .into_iter()
-                        .filter_map(|(id, run)| b.gate_cut(id, run, "Mother Claude stopped", now))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .unwrap_or_default();
-        super::delegation::on_changes(state, &team.id, cut).await;
+        cut_lost(state, team).await;
     }
-    for team in &teams {
-        if state
-            .teams
-            .boards
-            .read(&team.project, |b| b.whole_running().is_empty())
-        {
-            continue;
-        }
-        let cut = state
-            .teams
-            .boards
-            .mutate(&team.project, |b| {
-                Ok::<_, BoardError>(
-                    b.whole_running()
-                        .into_iter()
-                        .filter_map(|(g, run)| b.whole_cut(g, run, "Mother Claude stopped", now))
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .unwrap_or_default();
-        for c in cut {
-            super::delegation::on_goal_change(state, &team.id, c).await;
-        }
-    }
-    // A paused team's wait for it to go on (one that runs finishes, as a
-    // step does).
-    let next = teams
+    // A paused team's wait for it to go on (what runs finishes, as a step
+    // does).
+    let mut waiting: Vec<(i64, &Team, Subject, GateRun)> = teams
         .iter()
         .filter(|t| !t.stopped && t.paused.is_none())
         .flat_map(|t| {
-            let (tasks, goals) = state
-                .teams
-                .boards
-                .read(&t.project, |b| (b.gates_queued(), b.whole_queued()));
-            let tasks = tasks
-                .into_iter()
-                .map(|(id, run, at)| (at, t.id.clone(), Subject::Task(id), run));
-            let goals = goals
-                .into_iter()
-                .map(|(id, run, at)| (at, t.id.clone(), Subject::Goal(id), run));
-            tasks.chain(goals).collect::<Vec<_>>()
+            let runs = state.teams.boards.read(&t.project, Board::gate_runs);
+            runs.into_iter().map(move |(of, g)| (g.queued_at, t, of, g))
         })
-        .min();
-    match next {
-        Some((_, team, Subject::Task(task), run)) => start(state, &team, task, run).await,
-        Some((_, team, Subject::Goal(g), run)) => start_whole(state, &team, g, run).await,
-        None => {}
+        .collect();
+    waiting.sort_by(|a, b| (a.0, &a.1.id, a.2).cmp(&(b.0, &b.1.id, b.2)));
+    for (_, team, subject, g) in &waiting {
+        for lane in g.lanes_waiting() {
+            if state.teams.gates.jobs().iter().any(|(.., l)| *l == lane) {
+                continue;
+            }
+            match &lane {
+                None => here(state, team, *subject, g.run).await,
+                Some(machine) => there::start(state, team, *subject, g.run, machine).await,
+            }
+        }
     }
 }
 
-/// What the board made of a run's end, for those it concerns.
-enum Ended {
-    Task(Box<Option<Change>>),
-    Goal(Box<Option<GoalChange>>),
+/// Stop what runs for a run that is over, or whose team was stopped.
+fn stop_unwanted(state: &AppState) {
+    for (team_id, subject, run, _) in state.teams.gates.jobs() {
+        let team = state.teams.get(&team_id);
+        // Whatever each computer does at this moment: one that is between
+        // two steps, or done with its own, is no reason to stop the others.
+        let wanted = team.as_ref().is_some_and(|t| {
+            let boards = &state.teams.boards;
+            boards.read(&t.project, |b| b.gate_goes_on(subject, run))
+        });
+        let why = match team {
+            Some(t) if t.stopped && wanted => Stop::Cut("its team was stopped".into()),
+            _ if !wanted => Stop::Cancel(match subject {
+                Subject::Task(_) => "as its task went on without it".into(),
+                Subject::Goal(_) => "as its goal went on without it".into(),
+            }),
+            _ => continue,
+        };
+        state.teams.gates.stop(&team_id, subject, run, why);
+    }
 }
 
-/// Apply how run `run` of `subject` ended on the board (`None`: it was cut,
-/// `why`, and waits for its turn again), settled.
-fn apply_end(
+/// What `team`'s board says runs and nothing here does waits for its turn
+/// again: a restart cut it.
+async fn cut_lost(state: &AppState, team: &Team) {
+    let jobs = state.teams.gates.jobs();
+    // Read first: a board is written only when it has one to cut.
+    let lost: Vec<(Subject, u32, Lane)> = state.teams.boards.read(&team.project, |b| {
+        b.gate_runs()
+            .into_iter()
+            .flat_map(|(of, g)| {
+                let lanes = g.lanes_running().into_iter();
+                lanes.map(move |lane| (of, g.run, lane)).collect::<Vec<_>>()
+            })
+            .filter(|(of, run, lane)| {
+                !jobs
+                    .iter()
+                    .any(|(t, o, r, l)| (t, o, r, l) == (&team.id, of, run, lane))
+            })
+            .collect()
+    });
+    for (subject, run, lane) in lost {
+        cut(
+            state,
+            team,
+            subject,
+            run,
+            &lane,
+            "Mother Claude stopped",
+            false,
+        )
+        .await;
+    }
+}
+
+/// What runs of a run in `lane` was cut, `why`: it waits for its turn
+/// again. `drop`: what goes on of it on another computer is let go of too.
+async fn cut(
     state: &AppState,
     team: &Team,
     subject: Subject,
     run: u32,
-    end: Option<GateEnd>,
+    lane: &Lane,
     why: &str,
-) -> Option<(Ended, Vec<Change>)> {
+    drop: bool,
+) {
+    on_board(state, team, |b, _| {
+        let split = b.gate_run(subject).is_some_and(GateRun::split);
+        let now = now_ms();
+        match subject {
+            _ if split => b.lane_cut(subject, run, lane.as_deref(), why, drop, now),
+            Subject::Task(t) => b
+                .gate_cut(t, run, why, now)
+                .map(|c| GateNews::Task(Box::new(c))),
+            Subject::Goal(g) => b
+                .whole_cut(g, run, why, now)
+                .map(|c| GateNews::Goal(Box::new(c))),
+        }
+    })
+    .await;
+}
+
+/// Change `team`'s board, settled, and tell those it concerns what `f` made
+/// of it. Whether it changed anything.
+async fn on_board(
+    state: &AppState,
+    team: &Team,
+    f: impl FnOnce(&mut Board, &ReviewRule) -> Option<GateNews>,
+) -> bool {
     let rule = state
         .teams
         .get(&team.id)
         .unwrap_or_else(|| team.clone())
         .review_rule();
-    let now = now_ms();
-    state
+    let applied = state
         .teams
         .boards
-        .mutate_settled(&team.project, |b| {
-            Ok::<_, BoardError>(match (subject, end) {
-                (Subject::Task(t), Some(end)) => {
-                    Ended::Task(Box::new(b.gate_ended(t, run, end, &rule, now)))
-                }
-                (Subject::Task(t), None) => Ended::Task(Box::new(b.gate_cut(t, run, why, now))),
-                (Subject::Goal(g), Some(end)) => {
-                    Ended::Goal(Box::new(b.whole_ended(g, run, end, &rule, now)))
-                }
-                (Subject::Goal(g), None) => Ended::Goal(Box::new(b.whole_cut(g, run, why, now))),
-            })
-        })
-        .ok()
+        .mutate_settled(&team.project, |b| Ok::<_, BoardError>(f(b, &rule)));
+    let Ok((news, settled)) = applied else {
+        return false;
+    };
+    let any = news.is_some();
+    match news {
+        Some(GateNews::Task(c)) => super::delegation::on_change(state, &team.id, *c).await,
+        Some(GateNews::Goal(c)) => super::delegation::on_goal_change(state, &team.id, *c).await,
+        None => {}
+    }
+    super::delegation::on_changes(state, &team.id, settled).await;
+    any
 }
 
-/// Tell those a run's end concerns ([`apply_end`]).
-async fn tell(state: &AppState, team: &str, ended: Option<(Ended, Vec<Change>)>) {
-    let Some((ended, settled)) = ended else {
-        return;
-    };
-    match ended {
-        Ended::Task(c) => {
-            if let Some(c) = *c {
-                super::delegation::on_change(state, team, c).await;
-            }
-        }
-        Ended::Goal(c) => {
-            if let Some(c) = *c {
-                super::delegation::on_goal_change(state, team, c).await;
-            }
-        }
+/// Run `run` of `subject` ended as `end`, on the board.
+fn end_run(
+    b: &mut Board,
+    subject: Subject,
+    run: u32,
+    end: GateEnd,
+    rule: &ReviewRule,
+) -> Option<GateNews> {
+    match subject {
+        Subject::Task(t) => b
+            .gate_ended(t, run, end, rule, now_ms())
+            .map(|c| GateNews::Task(Box::new(c))),
+        Subject::Goal(g) => b
+            .whole_ended(g, run, end, rule, now_ms())
+            .map(|c| GateNews::Goal(Box::new(c))),
     }
-    super::delegation::on_changes(state, team, settled).await;
 }
 
 /// End run `run` of `subject` before it ran (`note`: why it could not).
@@ -426,267 +560,277 @@ async fn not_run(state: &AppState, team: &Team, subject: Subject, run: u32, note
         note: Some(note),
         ..Default::default()
     };
-    let ended = apply_end(state, team, subject, run, Some(end), "");
-    tell(state, &team.id, ended).await;
+    on_board(state, team, |b, rule| end_run(b, subject, run, end, rule)).await;
 }
 
-/// Where task `task`'s gate runs: its role's own worktree on this computer.
-fn worktree_of(team: &Team, task: &Task) -> Result<PathBuf, String> {
-    let role = task
-        .role
-        .as_deref()
-        .and_then(|r| team.role(r))
-        .ok_or_else(|| "its task has no role of this team".to_string())?;
-    if team.gate_rule().is_none_or(|g| !g.roles.contains(&role.id)) {
-        return Err(format!(
-            "the team does not have Mother Claude run its gate for the {} role",
-            role.id
-        ));
-    }
-    match super::work::checkout_of(team, role) {
-        Some(c) if c.own => Ok(c.path),
-        _ => Err(format!(
-            "the {} role's worktree is not there ({})",
-            role.id,
-            team.base_of(role)
-        )),
-    }
-}
-
-/// Start run `run` of task `task_id`'s gate in its role's worktree, when
-/// everything it needs is there; else it ends at once, saying why.
-async fn start(state: &AppState, team_id: &str, task_id: u64, run: u32) {
-    let Some(team) = state.teams.get(team_id) else {
-        return;
-    };
-    let Some(task) = state
+/// The run of `subject` that has something to run in `lane`, when it is
+/// still run `run`; ended, saying why, when what it runs is not what the
+/// team's checks are now, on the computers they are confirmed for, or when
+/// Mother Claude never runs it unasked.
+async fn ready(
+    state: &AppState,
+    team: &Team,
+    subject: Subject,
+    run: u32,
+    lane: &Lane,
+) -> Option<GateRun> {
+    let g = state
         .teams
         .boards
-        .read(&team.project, |b| b.get(task_id).cloned())
-    else {
-        return;
-    };
-    let Some(g) = task.gate.as_ref() else {
-        return;
-    };
-    let parts: Vec<(String, String)> = g
-        .parts()
-        .into_iter()
-        .map(|(check, cmd)| (check.to_string(), cmd.to_string()))
-        .collect();
-    let stepped = !g.steps.is_empty();
-    let dir = match worktree_of(&team, &task) {
-        Ok(d) => d,
-        Err(why) => return not_run(state, &team, Subject::Task(task_id), run, why).await,
-    };
-    // Each a check of its template as it is now, whose commands were
-    // confirmed when the team was started, last resumed or last changed.
+        .read(&team.project, |b| b.gate_run(subject).cloned())
+        .filter(|g| g.run == run && g.lanes_waiting().contains(lane))?;
     let checks = team.template.checks();
-    let known = parts
-        .iter()
-        .all(|(check, cmd)| checks.iter().any(|c| &c.id == check && &c.cmd == cmd));
-    if !known || !team.commands_confirmed() {
-        let why = match parts.len() {
-            1 => {
+    let known = |check: &str, cmd: &str, on: Option<&str>| {
+        let machine = team.check_machines.get(check);
+        checks.iter().any(|c| {
+            c.id == check && c.cmd == cmd && (c.on_whole() || matches!(subject, Subject::Task(_)))
+        }) && machine.and_then(|m| m.machine.as_deref()) == on
+    };
+    let all = match g.steps.is_empty() {
+        true => g.parts().iter().all(|(check, cmd)| known(check, cmd, None)),
+        false => g
+            .steps
+            .iter()
+            .all(|s| known(&s.check, &s.cmd, s.machine.as_deref())),
+    };
+    let parts = g.parts();
+    if !all || !team.commands_confirmed() {
+        let why = match (subject, parts.len()) {
+            (Subject::Task(_), 1) => {
                 "its command is not the one confirmed when the team was started or last \
-                  resumed: resume the team to confirm it"
+                 resumed: resume the team to confirm it"
             }
             _ => {
                 "its commands are not the ones confirmed when the team was started or last \
-                  resumed: resume the team to confirm them"
+                 resumed: resume the team to confirm them"
             }
         };
-        return not_run(state, &team, Subject::Task(task_id), run, why.to_string()).await;
+        not_run(state, team, subject, run, why.to_string()).await;
+        return None;
     }
-    if let Some(why) = elsewhere(&team, &parts) {
-        return not_run(state, &team, Subject::Task(task_id), run, why).await;
+    let env = crate::pending::DangerEnv::current(Some(&team.project));
+    let flagged = parts
+        .iter()
+        .find_map(|(_, cmd)| crate::pending::sensitive_command(cmd, &env));
+    if let Some(why) = flagged {
+        let why = format!("the command {why}, which Mother Claude never runs unasked");
+        not_run(state, team, subject, run, why).await;
+        return None;
     }
-    let env = crate::pending::DangerEnv::current(Some(&dir.to_string_lossy()));
-    for (_, cmd) in &parts {
-        if let Some(why) = crate::pending::sensitive_command(cmd, &env) {
-            let why = format!("the command {why}, which Mother Claude never runs unasked");
-            return not_run(state, &team, Subject::Task(task_id), run, why).await;
-        }
-    }
-    let git = state.machines.moves.git();
-    let at = dir.clone();
-    let commit = tokio::task::spawn_blocking(move || crate::machines::code::head_of(&git, &at))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten();
-    let (cancel, rx) = tokio::sync::watch::channel(false);
-    *state.teams.gates.lock() = Some(Running {
-        team: team.id.clone(),
-        subject: Subject::Task(task_id),
-        run,
-        cancel,
-        stop: None,
-    });
-    let started = state
-        .teams
-        .boards
-        .mutate(&team.project, |b| {
-            Ok::<_, BoardError>(b.gate_started(task_id, run, commit, now_ms()))
-        })
-        .ok()
-        .flatten();
-    let Some(change) = started else {
-        *state.teams.gates.lock() = None;
-        return;
-    };
-    super::delegation::on_change(state, &team.id, change).await;
-    let log = prepare_log(state, &team.id, Subject::Task(task_id), run);
-    let parts = parts_of(state, &team, parts);
-    let st = state.clone();
-    tokio::spawn(async move {
-        let subject = Subject::Task(task_id);
-        job(&st, &team, subject, run, &parts, stepped, &dir, log, rx).await;
-    });
+    Some(g)
 }
 
-/// Start run `run` on goal `g`'s whole change, when everything it needs
-/// is there: its commands the team's checks on the whole change as
-/// confirmed, the team's branch read — then its work folder is set to it,
-/// and the commands run there, at the home folder's place in it. Else it
-/// ends at once, saying why.
-async fn start_whole(state: &AppState, team_id: &str, g: u64, run: u32) {
-    let Some(team) = state.teams.get(team_id) else {
-        return;
+/// Where what a run checks is.
+#[derive(Debug, Clone)]
+struct Place {
+    /// The folder of the repository that holds its commit: the role's own
+    /// worktree, or the folder the team works in.
+    repo: PathBuf,
+    /// Where its commands run on this computer.
+    dir: PathBuf,
+    /// The same below its repository's top (`""`: the top).
+    rel: String,
+    /// The commit it is; `None`: whatever the worktree is at.
+    commit: Option<String>,
+    /// The work folder of Mother Claude's own that is set to it before a
+    /// command runs here: a worktree of `repo`'s.
+    own: Option<PathBuf>,
+}
+
+/// Where the work that `g` checks is: a task's in its role's own worktree
+/// here, or on the commit its role brought back from another computer; a
+/// goal's on the team's branch. Once the run has started anywhere, at the
+/// commit it started on. `Ok(None)`: it is still on its way here.
+async fn place_of(
+    state: &AppState,
+    team: &Team,
+    subject: Subject,
+    g: &GateRun,
+) -> Result<Option<Place>, String> {
+    let git = state.machines.moves.git();
+    let own_folder = |name: String| {
+        team_dir(state, &team.id)
+            .map(|d| d.join(name))
+            .ok_or_else(|| "Mother Claude has no data folder to run it in".to_string())
     };
-    let Some(x) = state
-        .teams
-        .boards
-        .read(&team.project, |b| b.whole_run(g).cloned())
-    else {
-        return;
-    };
-    if x.run != run || x.state != GateState::Queued {
-        return;
-    }
-    let subject = Subject::Goal(g);
-    let parts: Vec<(String, String)> = x
-        .parts()
-        .into_iter()
-        .map(|(check, cmd)| (check.to_string(), cmd.to_string()))
-        .collect();
-    let checks = team.template.checks();
-    let known = parts.iter().all(|(check, cmd)| {
-        checks
-            .iter()
-            .any(|c| &c.id == check && &c.cmd == cmd && c.on_whole())
-    });
-    if !known || !team.commands_confirmed() {
-        let why = "its commands are not the ones confirmed when the team was started or last \
-                   resumed: resume the team to confirm them";
-        return not_run(state, &team, subject, run, why.to_string()).await;
-    }
-    if let Some(why) = elsewhere(&team, &parts) {
-        return not_run(state, &team, subject, run, why).await;
-    }
-    let Some(folder) = whole_dir(state, &team.id) else {
-        let why = "Mother Claude has no data folder to run it in".to_string();
-        return not_run(state, &team, subject, run, why).await;
-    };
-    let home = PathBuf::from(&team.project);
-    let Some(head) = super::delegation::branch_tip(state, &team).await else {
-        let why = "the team's branch could not be read in the home folder (is it a git \
-                   repository?)"
-            .to_string();
-        return not_run(state, &team, subject, run, why).await;
-    };
-    let dir = match super::work::prefix_in(state, &home).await {
-        Some(p) => folder.join(p),
-        None => folder.clone(),
-    };
-    let env = crate::pending::DangerEnv::current(Some(&dir.to_string_lossy()));
-    for (_, cmd) in &parts {
-        if let Some(why) = crate::pending::sensitive_command(cmd, &env) {
-            let why = format!("the command {why}, which Mother Claude never runs unasked");
-            return not_run(state, &team, subject, run, why).await;
+    let (repo, commit, own) = match subject {
+        Subject::Goal(_) => {
+            let head = match &g.commit {
+                Some(c) => Some(c.clone()),
+                None => super::delegation::branch_tip(state, team).await,
+            };
+            let Some(head) = head else {
+                return Err(
+                    "the team's branch could not be read in the home folder (is it a git \
+                            repository?)"
+                        .into(),
+                );
+            };
+            let own = own_folder(WHOLE.into())?;
+            (PathBuf::from(&team.project), head, own)
         }
+        Subject::Task(id) => {
+            let task = state
+                .teams
+                .boards
+                .read(&team.project, |b| b.get(id).cloned())
+                .ok_or("its task is gone")?;
+            let role = task
+                .role
+                .as_deref()
+                .and_then(|r| team.role(r))
+                .ok_or("its task has no role of this team")?;
+            if team.gate_rule().is_none_or(|x| !x.roles.contains(&role.id)) {
+                return Err(format!(
+                    "the team does not have Mother Claude run its gate for the {} role",
+                    role.id
+                ));
+            }
+            if !team.runs_elsewhere(role) {
+                return match super::work::checkout_of(team, role) {
+                    Some(c) if c.own => {
+                        let at = c.path.clone();
+                        let commit = match &g.commit {
+                            Some(c) => Some(c.clone()),
+                            None => tokio::task::spawn_blocking(move || code::head_of(&git, &at))
+                                .await
+                                .ok()
+                                .and_then(Result::ok)
+                                .flatten(),
+                        };
+                        Ok(Some(Place {
+                            repo: c.path.clone(),
+                            dir: c.path,
+                            rel: String::new(),
+                            commit,
+                            own: None,
+                        }))
+                    }
+                    _ => Err(format!(
+                        "the {} role's worktree is not there ({})",
+                        role.id,
+                        team.base_of(role)
+                    )),
+                };
+            }
+            // A role on another computer: what it brought back is here, or
+            // comes yet.
+            let back = task.remote.as_ref();
+            let coming = back
+                .is_some_and(|r| r.pending && now_ms() - r.at < super::launcher::LANDING_GRACE_MS);
+            let brought = task.work.as_ref().and_then(|w| w.head.clone());
+            let brought = brought.or_else(|| {
+                // It changed nothing: the code it started from.
+                let from = task.start.as_ref().map(|s| s.tip.clone())?;
+                back.is_some_and(|r| !r.pending && r.tip.is_none() && r.commits == 0)
+                    .then_some(from)
+            });
+            let Some(commit) = g.commit.clone().or(brought) else {
+                if coming {
+                    return Ok(None);
+                }
+                let note = back.and_then(|r| r.note.clone()).unwrap_or_default();
+                return Err(format!(
+                    "its work did not come here{}",
+                    match note.as_str() {
+                        "" => String::new(),
+                        n => format!(" ({})", n.trim_end_matches('.')),
+                    }
+                ));
+            };
+            let name = match role.folder_slot() {
+                Some(slot) => format!("{TASKS}-{slot}"),
+                None => TASKS.to_string(),
+            };
+            let own = own_folder(name)?;
+            (PathBuf::from(team.project_of(&role.id)), commit, own)
+        }
+    };
+    let rel = super::work::prefix_in(state, &repo)
+        .await
+        .unwrap_or_default();
+    Ok(Some(Place {
+        dir: match rel.is_empty() {
+            true => own.clone(),
+            false => own.join(&rel),
+        },
+        repo,
+        rel,
+        commit: Some(commit),
+        own: Some(own),
+    }))
+}
+
+/// Start what this computer has to run of run `run` of `subject`, when
+/// everything it needs is there; else the run ends at once, saying why.
+async fn here(state: &AppState, team: &Team, subject: Subject, run: u32) {
+    let Some(g) = ready(state, team, subject, run, &None).await else {
+        return;
+    };
+    let place = match place_of(state, team, subject, &g).await {
+        Ok(Some(p)) => p,
+        Ok(None) => return,
+        Err(why) => return not_run(state, team, subject, run, why).await,
+    };
+    let split = g.split();
+    let parts = match split {
+        true => g.waiting_on(None),
+        false => g
+            .parts()
+            .into_iter()
+            .map(|(check, cmd)| GateStep::new(check, cmd))
+            .collect(),
+    };
+    let parts = parts_of(state, team, &parts);
+    let Some(cancel) = state.teams.gates.begin(&team.id, subject, run, &None) else {
+        return;
+    };
+    let commit = place.commit.clone();
+    let first = parts.first().map(|p| p.check.clone()).unwrap_or_default();
+    let started = on_board(state, team, |b, _| {
+        let now = now_ms();
+        match subject {
+            _ if split => b.step_started(subject, run, &first, commit.as_deref(), now),
+            Subject::Task(t) => b
+                .gate_started(t, run, commit, now)
+                .map(|c| GateNews::Task(Box::new(c))),
+            Subject::Goal(g) => b
+                .whole_started(g, run, commit, now)
+                .map(|c| GateNews::Goal(Box::new(c))),
+        }
+    })
+    .await;
+    if !started {
+        state.teams.gates.end(&None);
+        return;
     }
-    let (cancel, rx) = tokio::sync::watch::channel(false);
-    *state.teams.gates.lock() = Some(Running {
-        team: team.id.clone(),
+    let job = Job {
         subject,
         run,
-        cancel,
-        stop: None,
-    });
-    let started = state
-        .teams
-        .boards
-        .mutate(&team.project, |b| {
-            Ok::<_, BoardError>(b.whole_started(g, run, Some(head.clone()), now_ms()))
-        })
-        .ok()
-        .flatten();
-    let Some(change) = started else {
-        *state.teams.gates.lock() = None;
-        return;
+        parts,
+        split,
+        // A run of the gate alone is one command, written as it always was.
+        stepped: !g.steps.is_empty(),
+        place,
+        log: prepare_log(state, &team.id, subject, run, None),
     };
-    super::delegation::on_goal_change(state, &team.id, change).await;
-    let log = prepare_log(state, &team.id, subject, run);
-    let parts = parts_of(state, &team, parts);
-    let st = state.clone();
-    tokio::spawn(async move {
-        let git = st.machines.moves.git();
-        let (repo, at, commit) = (home.clone(), folder.clone(), head.clone());
-        let reset = tokio::task::spawn_blocking(move || {
-            crate::machines::code::reset_work_tree(&git, &repo, &at, &commit)
-        })
-        .await;
-        let why = match reset {
-            Ok(Ok(_)) => None,
-            Ok(Err(e)) => Some(e.to_string()),
-            Err(e) => Some(e.to_string()),
-        };
-        match why {
-            None => job(&st, &team, subject, run, &parts, true, &dir, log, rx).await,
-            Some(e) => {
-                let end = GateEnd {
-                    state: GateState::Error,
-                    note: Some(format!(
-                        "its work folder could not be set to the team's branch ({e})"
-                    )),
-                    ..Default::default()
-                };
-                let ended = apply_end(&st, &team, subject, run, Some(end), "");
-                *st.teams.gates.lock() = None;
-                tell(&st, &team.id, ended).await;
-                st.teams.gates.ended.notify_waiters();
-                st.teams.nudge();
-            }
-        }
-    });
-}
-
-/// Why a run does not start here: one of its checks (`parts`: their ids and
-/// commands) is for another computer.
-fn elsewhere(team: &Team, parts: &[(String, String)]) -> Option<String> {
-    let on = |check: &String| team.check_machines.get(check)?.machine.as_ref();
-    let (check, _) = parts.iter().find(|(check, _)| on(check).is_some())?;
-    let name = &team.check_machines[check].name;
-    Some(format!(
-        "the check {check} is for {name}, and Mother Claude does not run checks on another \
-         computer yet"
-    ))
+    let (st, team) = (state.clone(), team.clone());
+    tokio::spawn(async move { run_here(&st, &team, job, cancel).await });
 }
 
 /// A run's commands, each with the time its check gives it.
-fn parts_of(state: &AppState, team: &Team, parts: Vec<(String, String)>) -> Vec<Part> {
+fn parts_of(state: &AppState, team: &Team, steps: &[GateStep]) -> Vec<Part> {
     let checks = team.template.checks();
-    parts
-        .into_iter()
-        .map(|(check, cmd)| {
-            let minutes = checks.iter().find(|c| c.id == check).map_or_else(
+    steps
+        .iter()
+        .map(|s| {
+            let minutes = checks.iter().find(|c| c.id == s.check).map_or_else(
                 || team.template.gate_minutes(),
                 |c| team.template.check_minutes(c),
             );
             Part {
-                check,
-                cmd,
+                check: s.check.clone(),
+                cmd: s.cmd.clone(),
                 timeout: state.teams.gates.timeout_for(minutes),
             }
         })
@@ -754,118 +898,175 @@ fn ended_as(
     })
 }
 
-/// Run the gate's commands in turn, each into the run's log, and apply how
-/// the run ended: the first that does not pass ends it.
-#[allow(clippy::too_many_arguments)]
-async fn job(
-    state: &AppState,
-    team: &Team,
+/// What this computer runs of a run.
+struct Job {
     subject: Subject,
     run: u32,
-    parts: &[Part],
+    parts: Vec<Part>,
+    /// Other computers run the rest of it: each of these steps is told to
+    /// the board as it ends.
+    split: bool,
+    /// Its commands are steps (not the gate alone).
     stepped: bool,
-    dir: &Path,
+    place: Place,
     log: Option<PathBuf>,
-    cancel: tokio::sync::watch::Receiver<bool>,
-) {
+}
+
+/// Set the work folder of a run's own to its commit, for the commands that
+/// run here in it.
+async fn set_place(state: &AppState, p: &Place) -> Result<(), String> {
+    let (Some(own), Some(commit)) = (p.own.clone(), p.commit.clone()) else {
+        return Ok(());
+    };
+    let (git, repo) = (state.machines.moves.git(), p.repo.clone());
+    tokio::task::spawn_blocking(move || code::reset_work_tree(&git, &repo, &own, &commit))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.map(|_| ()).map_err(|e| e.to_string()))
+        .map_err(|e| format!("its work folder could not be set to the code ({e})"))
+}
+
+/// Run a run's commands here in turn, each into its log, and tell the board
+/// how it ended: the first that does not pass ends it.
+async fn run_here(state: &AppState, team: &Team, job: Job, cancel: watch::Receiver<bool>) {
     let began = std::time::Instant::now();
+    let (subject, run) = (job.subject, job.run);
     let mut steps: Vec<GateStep> = Vec::new();
     let mut end: Option<GateEnd> = None;
-    let mut cut = false;
+    let mut was_cut = None;
     let mut exit = None;
-    for part in parts {
-        let out = Arc::new(Mutex::new(Output::new(log.as_deref(), TAIL_KEEP)));
-        if stepped {
-            let head = format!("── {}: {} ──\n", part.check, part.cmd);
-            out.lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(head.as_bytes());
+    let ready = set_place(state, &job.place).await;
+    for (i, part) in job.parts.iter().enumerate() {
+        if job.split && i > 0 {
+            let next = on_board(state, team, |b, _| {
+                b.step_started(subject, run, &part.check, None, now_ms())
+            });
+            if !next.await {
+                // Another computer's step ended the run.
+                break;
+            }
         }
-        let into = out.clone();
-        let sink: Sink = Arc::new(move |b: &[u8]| {
-            into.lock().unwrap_or_else(|p| p.into_inner()).push(b);
-        });
-        let deadline = tokio::time::Instant::now() + part.timeout;
-        let cancelled = *cancel.borrow();
-        let ending = match cancelled {
-            // Cancelled between two commands: the next does not start.
-            true => Ok(Ending::Cancelled),
-            false => {
-                shell::execute(
-                    Shell::here(),
-                    &part.cmd,
-                    dir,
-                    sink,
-                    cancel.clone(),
-                    deadline,
-                )
-                .await
+        let this = match &ready {
+            Err(why) => Some(GateEnd {
+                state: GateState::Error,
+                note: Some(why.clone()),
+                ..Default::default()
+            }),
+            Ok(()) => {
+                let (ending, tail) = execute(&job, part, &cancel).await;
+                if let Ok(Ending::Exited(code)) = &ending {
+                    exit = *code;
+                }
+                let stop = state.teams.gates.stop_of(&None);
+                let this = ended_as(&ending, tail, &stop, part.timeout);
+                if this.is_none() {
+                    was_cut = Some(match stop {
+                        Some(Stop::Cut(why)) => why,
+                        _ => "it was stopped".into(),
+                    });
+                }
+                this
             }
         };
-        if let Ok(Ending::Exited(code)) = &ending {
-            exit = *code;
-        }
-        let tail = {
-            let mut o = out.lock().unwrap_or_else(|p| p.into_inner());
-            o.flush();
-            o.tail(TAIL_BYTES)
-        };
-        let stop = state
-            .teams
-            .gates
-            .lock()
-            .as_ref()
-            .filter(|r| r.team == team.id && r.subject == subject && r.run == run)
-            .and_then(|r| r.stop.clone());
-        let Some(this) = ended_as(
-            &ending.map_err(|e| e.to_string()),
-            tail,
-            &stop,
-            part.timeout,
-        ) else {
-            cut = true;
+        let Some(this) = this else {
             break;
         };
-        steps.push(GateStep {
-            check: part.check.clone(),
-            cmd: part.cmd.clone(),
+        let step = GateStep {
             state: this.state,
             exit: this.exit,
             tail: this.tail.clone(),
             note: this.note.clone(),
-            ..Default::default()
-        });
+            ..GateStep::new(&part.check, &part.cmd)
+        };
         let passed = this.state == GateState::Passed;
         end = Some(this);
+        if job.split {
+            on_board(state, team, |b, rule| {
+                b.step_ended(subject, run, step, rule, now_ms())
+            })
+            .await;
+        } else {
+            steps.push(step);
+        }
         if !passed {
             break;
         }
     }
-    let end = match cut {
-        true => None,
-        false => end.map(|mut e| {
-            if stepped {
-                e.steps = steps;
-            }
-            e
-        }),
+    let outcome = match &was_cut {
+        Some(_) => None,
+        None => end.as_ref().map(|e| e.state),
     };
-    let stop = state
-        .teams
-        .gates
-        .lock()
-        .as_ref()
-        .filter(|r| r.team == team.id && r.subject == subject && r.run == run)
-        .and_then(|r| r.stop.clone());
-    let cmds: Vec<&str> = parts.iter().map(|p| p.cmd.as_str()).collect();
-    let outcome = end.as_ref().map(|e| e.state);
-    let why = match &stop {
-        Some(Stop::Cut(w)) => w.as_str(),
-        _ => "it was stopped",
+    if let Some(why) = &was_cut {
+        cut(state, team, subject, run, &None, why, false).await;
+    } else if let Some(mut e) = end.filter(|_| !job.split) {
+        if job.stepped {
+            e.steps = steps;
+        }
+        on_board(state, team, |b, rule| end_run(b, subject, run, e, rule)).await;
+    }
+    let cmds: Vec<&str> = job.parts.iter().map(|p| p.cmd.as_str()).collect();
+    note(state, team, subject, run, None, outcome, exit, began, &cmds);
+    done(state, &None);
+}
+
+/// One command of a run, in its place here: how it ended, and the end of
+/// what it printed.
+async fn execute(
+    job: &Job,
+    part: &Part,
+    cancel: &watch::Receiver<bool>,
+) -> (Result<Ending, String>, String) {
+    let out = Arc::new(Mutex::new(Output::new(job.log.as_deref(), TAIL_KEEP)));
+    if job.stepped {
+        let head = format!("── {}: {} ──\n", part.check, part.cmd);
+        out.lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(head.as_bytes());
+    }
+    let into = out.clone();
+    let sink: Sink = Arc::new(move |b: &[u8]| {
+        into.lock().unwrap_or_else(|p| p.into_inner()).push(b);
+    });
+    let deadline = tokio::time::Instant::now() + part.timeout;
+    let cancelled = *cancel.borrow();
+    let ending = match cancelled {
+        // Cancelled between two commands: the next does not start.
+        true => Ok(Ending::Cancelled),
+        false => {
+            let dir = &job.place.dir;
+            shell::execute(
+                Shell::here(),
+                &part.cmd,
+                dir,
+                sink,
+                cancel.clone(),
+                deadline,
+            )
+            .await
+            .map_err(|e| e.to_string())
+        }
     };
-    let ended = apply_end(state, team, subject, run, end, why);
-    *state.teams.gates.lock() = None;
-    tell(state, &team.id, ended).await;
+    let mut o = out.lock().unwrap_or_else(|p| p.into_inner());
+    o.flush();
+    let tail = o.tail(TAIL_BYTES);
+    drop(o);
+    (ending, tail)
+}
+
+/// The audit's line on what a computer (`on`: a paired one's id) ran of a
+/// run.
+#[allow(clippy::too_many_arguments)]
+fn note(
+    state: &AppState,
+    team: &Team,
+    subject: Subject,
+    run: u32,
+    on: Option<&str>,
+    outcome: Option<GateState>,
+    exit: Option<i32>,
+    began: std::time::Instant,
+    cmds: &[&str],
+) {
     let (what, id) = match subject {
         Subject::Task(t) => ("task", t),
         Subject::Goal(g) => ("goal", g),
@@ -880,135 +1081,62 @@ async fn job(
                 "team": team.id,
                 what: id,
                 "run": run,
+                "machine": on,
                 "state": outcome.map_or("cut", GateState::as_str),
                 "exit": exit,
                 "ms": began.elapsed().as_millis() as u64,
-                "commandSha256": super::board::commands_sha256(&cmds),
+                "commandSha256": super::board::commands_sha256(cmds),
             })),
             ..crate::server::devices::audit::AuditEntry::now()
         });
+}
+
+/// What ran in `lane` is over: the next may start there.
+fn done(state: &AppState, lane: &Lane) {
+    state.teams.gates.end(lane);
     state.teams.gates.ended.notify_waiters();
     state.teams.nudge();
 }
 
 /// Cancel task `task`'s gate on `team` (`by`: who, for its note): one that
-/// waits ends at once, one that runs has its process tree ended. Whether
-/// there was one to cancel.
+/// waits ends at once, one that runs has its process trees ended, on every
+/// computer. Whether there was one to cancel.
 pub async fn cancel(state: &AppState, team: &Team, task: u64, by: &str) -> bool {
-    let why = format!("by {by}");
-    // One that waits, as the board says when it changes: a run that starts
-    // meanwhile finds nothing to start.
-    if end_on_board(state, team, task, GateState::Queued, &why).await {
-        return true;
-    }
-    let Some(run) = state.teams.boards.read(&team.project, |b| {
-        b.get(task)
-            .filter(|t| t.gate_pending())
-            .and_then(|t| t.gate.as_ref())
-            .filter(|g| g.state == GateState::Running)
-            .map(|g| g.run)
-    }) else {
-        return false;
-    };
-    let ended = state.teams.gates.ended.notified();
-    tokio::pin!(ended);
-    ended.as_mut().enable();
-    if state.teams.gates.stop(
-        Some((&team.id, Subject::Task(task), run)),
-        Stop::Cancel(why.clone()),
-    ) {
-        let _ = tokio::time::timeout(CANCEL_WAIT, ended).await;
-        return true;
-    }
-    // The board says it runs, and nothing here runs it (a restart cut it,
-    // and the loop has yet to see it).
-    end_on_board(state, team, task, GateState::Running, &why).await
+    cancel_run(state, team, Subject::Task(task), by).await
 }
 
-/// Cancel the run on goal `g`'s whole change (`by`: who, for its note): one
-/// that waits ends at once, one that runs has its process tree ended; its
-/// final review goes on without it. Whether there was one to cancel.
+/// Cancel the run on goal `g`'s whole change (`by`: who, for its note), as
+/// [`cancel`]: its final review goes on without it. Whether there was one to
+/// cancel.
 pub async fn cancel_whole(state: &AppState, team: &Team, g: u64, by: &str) -> bool {
-    let why = format!("by {by}");
-    if end_whole_on_board(state, team, g, GateState::Queued, &why).await {
-        return true;
-    }
-    let Some(run) = state.teams.boards.read(&team.project, |b| {
-        b.whole_run(g)
-            .filter(|x| x.state == GateState::Running)
-            .map(|x| x.run)
-    }) else {
+    cancel_run(state, team, Subject::Goal(g), by).await
+}
+
+async fn cancel_run(state: &AppState, team: &Team, subject: Subject, by: &str) -> bool {
+    let pending = |b: &Board| b.gate_run(subject).map(|g| g.run);
+    let Some(run) = state.teams.boards.read(&team.project, pending) else {
         return false;
     };
-    let ended = state.teams.gates.ended.notified();
-    tokio::pin!(ended);
-    ended.as_mut().enable();
-    if state.teams.gates.stop(
-        Some((&team.id, Subject::Goal(g), run)),
-        Stop::Cancel(why.clone()),
-    ) {
-        let _ = tokio::time::timeout(CANCEL_WAIT, ended).await;
-        return true;
-    }
-    end_whole_on_board(state, team, g, GateState::Running, &why).await
-}
-
-/// End goal `g`'s run on its whole change on the board as cancelled
-/// (`why`), when it is in `state` there as the board changes. Whether it
-/// was.
-async fn end_whole_on_board(
-    state: &AppState,
-    team: &Team,
-    g: u64,
-    at: GateState,
-    why: &str,
-) -> bool {
-    let rule = team.review_rule();
-    let applied = state.teams.boards.mutate_settled(&team.project, |b| {
-        let run = b.whole_run(g).filter(|x| x.state == at).map(|x| x.run);
-        let end = GateEnd {
-            state: GateState::Cancelled,
-            note: Some(why.to_string()),
-            ..Default::default()
-        };
-        Ok::<_, BoardError>(run.and_then(|run| b.whole_ended(g, run, end, &rule, now_ms())))
+    let why = format!("by {by}");
+    let stop = Stop::Cancel(why.clone());
+    let ran = state
+        .teams
+        .gates
+        .stop_and_wait(&team.id, subject, run, stop)
+        .await;
+    // One that only waits, or that nothing here runs (a restart cut it, and
+    // the loop has yet to see it): as the board says when it changes, so a
+    // run that starts meanwhile finds nothing to start.
+    let end = GateEnd {
+        state: GateState::Cancelled,
+        note: Some(why),
+        ..Default::default()
+    };
+    let ended = on_board(state, team, |b, rule| {
+        b.gate_run(subject).filter(|g| g.run == run)?;
+        end_run(b, subject, run, end, rule)
     });
-    match applied {
-        Ok((Some(c), settled)) => {
-            super::delegation::on_goal_change(state, &team.id, c).await;
-            super::delegation::on_changes(state, &team.id, settled).await;
-            true
-        }
-        _ => false,
-    }
-}
-
-/// End task `task`'s gate on the board as cancelled (`why`), when it is in
-/// `state` there as the board changes. Whether it was.
-async fn end_on_board(state: &AppState, team: &Team, task: u64, at: GateState, why: &str) -> bool {
-    let rule = team.review_rule();
-    let applied = state.teams.boards.mutate_settled(&team.project, |b| {
-        let run = b
-            .get(task)
-            .filter(|t| t.gate_pending())
-            .and_then(|t| t.gate.as_ref())
-            .filter(|g| g.state == at)
-            .map(|g| g.run);
-        let end = GateEnd {
-            state: GateState::Cancelled,
-            note: Some(why.to_string()),
-            ..Default::default()
-        };
-        Ok::<_, BoardError>(run.and_then(|run| b.gate_ended(task, run, end, &rule, now_ms())))
-    });
-    match applied {
-        Ok((Some(c), settled)) => {
-            super::delegation::on_change(state, &team.id, c).await;
-            super::delegation::on_changes(state, &team.id, settled).await;
-            true
-        }
-        _ => false,
-    }
+    ended.await || ran
 }
 
 #[cfg(test)]
@@ -1020,5 +1148,59 @@ mod tests {
         assert_eq!(spoken(Duration::from_secs(30 * 60)), "30 min");
         assert_eq!(spoken(Duration::from_secs(2)), "2 s");
         assert_eq!(spoken(Duration::from_secs(90)), "90 s");
+    }
+
+    #[test]
+    fn the_logs_of_older_runs_are_told_from_the_others() {
+        assert_eq!(log_run("4-2.log", "4"), Some(2));
+        assert_eq!(log_run("4-2-windows.log", "4"), Some(2));
+        assert_eq!(log_run("4-2-on-2.log", "4"), Some(2));
+        assert_eq!(log_run("goal-4-12.log", "goal-4"), Some(12));
+        // Another task's, a goal's, no log.
+        assert_eq!(log_run("41-2.log", "4"), None);
+        assert_eq!(log_run("goal-4-2.log", "4"), None);
+        assert_eq!(log_run("goal-41-2.log", "goal-4"), None);
+        assert_eq!(log_run("4-2", "4"), None);
+        assert_eq!(log_run("whole", "4"), None);
+        let dir = tempfile::tempdir().unwrap();
+        for f in ["4-1.log", "4-1-windows.log", "4-2.log", "5-1.log"] {
+            std::fs::write(dir.path().join(f), "").unwrap();
+        }
+        drop_logs(dir.path(), "4", 1);
+        let mut left: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["4-2.log", "5-1.log"]);
+    }
+
+    #[test]
+    fn one_run_is_under_way_on_a_computer_and_all_its_parts_stop_together() {
+        let gates = Gates::default();
+        let (task, goal) = (Subject::Task(4), Subject::Goal(1));
+        let pc: Lane = Some("m1".into());
+        let here = gates.begin("tm_1", task, 1, &None).unwrap();
+        assert!(
+            gates.begin("tm_2", goal, 1, &None).is_none(),
+            "one at a time"
+        );
+        let there = gates.begin("tm_1", task, 1, &pc).unwrap();
+        assert!(gates.runs("tm_1", task, 1) && !gates.runs("tm_1", task, 2));
+        assert!(!gates.stop("tm_1", goal, 1, Stop::Cancel("x".into())));
+        assert!(gates.stop("tm_1", task, 1, Stop::Cut("its team was stopped".into())));
+        assert!(*here.borrow() && *there.borrow());
+        // The first reason stands.
+        gates.stop("tm_1", task, 1, Stop::Cancel("by desktop".into()));
+        assert_eq!(
+            gates.stop_of(&pc),
+            Some(Stop::Cut("its team was stopped".into()))
+        );
+        gates.end(&None);
+        assert!(gates.begin("tm_2", goal, 1, &None).is_some());
+        assert!(gates.runs("tm_1", task, 1), "the other computer goes on");
+        gates.end(&pc);
+        assert!(!gates.runs("tm_1", task, 1));
     }
 }

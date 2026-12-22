@@ -191,11 +191,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         .as_ref()
         .filter(|_| change.is(ChangeKind::GateFailed))
     {
-        let failed = format!(
-            "{head}: Mother Claude's gate (`{}`) {}.",
-            g.shown_cmd(),
-            g.line()
-        );
+        let failed = format!("{head}: Mother Claude's gate ({}) {}.", g.shown(), g.line());
         let round = t.review.as_ref().map_or(0, |r| r.round);
         to_lead = Some(if change.is(ChangeKind::RulingDue) {
             format!(

@@ -20,8 +20,8 @@
 //! `GET|PUT /peer/work/runs/{id}/files/{name}?offset=`, `POST …/{id}/start`,
 //! `GET …/{id}?wait=&size=&state=`, `GET …/{id}/output?from=&max=`,
 //! `POST …/{id}/cancel`, `GET …/{id}/artifact?path=`,
-//! `GET …/{id}/artifact/bytes?path=&offset=`, `POST /peer/work/echo`,
-//! `POST /peer/work/echo-back`. Tasks, under the same `run` grant
+//! `GET …/{id}/artifact/bytes?path=&offset=`, `POST /peer/work/forget`,
+//! `POST /peer/work/echo`, `POST /peer/work/echo-back`. Tasks, under the same `run` grant
 //! (`tasks::target`): `POST /peer/work/tasks/prepare`,
 //! `POST /peer/work/tasks`, `PUT /peer/work/tasks/{id}/files/{name}?offset=`,
 //! `POST …/{id}/start`, `GET …/{id}?wait=&state=&results=&landed=&idle=`,
@@ -76,6 +76,7 @@ pub fn peer_router() -> Router<AppState> {
             "/peer/work/runs/{id}/artifact/bytes",
             get(peer_artifact_bytes),
         )
+        .route("/peer/work/forget", post(peer_forget))
         .route("/peer/work/echo", post(peer_echo))
         .route("/peer/work/echo-back", post(peer_echo_back))
         // Tasks handed to this computer (decision 6).
@@ -403,6 +404,15 @@ async fn peer_task_result_bytes(
             .into_response(),
         Err(e) => e.into_response(),
     }
+}
+
+async fn peer_forget(
+    ctx: ClientContext,
+    State(state): State<AppState>,
+    Body(body): Body<target::ForgetBody>,
+) -> ApiResult<Json<Value>> {
+    let from = target::running_peer(&state, &ctx)?;
+    target::forget(&state, &from, body).await.map(Json)
 }
 
 async fn peer_echo(ctx: ClientContext, State(state): State<AppState>) -> ApiResult<Json<Value>> {

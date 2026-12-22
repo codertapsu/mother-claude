@@ -151,6 +151,18 @@ pub fn work_id(source: &str, project: &str) -> String {
     format!("wk_{}", &digest[..16])
 }
 
+/// The work folder of team `team`'s checks (docs/TEAMS.md "Checks on other
+/// computers") on the project at `project`, on behalf of `source`: its own,
+/// so a session's runs neither wait for them nor change its files.
+pub fn team_work_id(source: &str, project: &str, team: &str) -> String {
+    let key = crate::claude::paths::path_key(project);
+    let text = format!("{source}\n{key}\n{team}");
+    format!(
+        "wk_{}",
+        &crate::claude::secrets::sha256_hex(text.as_bytes())[..16]
+    )
+}
+
 /// The program a command line starts (its first word, without a folder or
 /// `.exe`), for records that never hold the line itself.
 pub fn program_of(command: &str) -> String {
@@ -262,6 +274,25 @@ pub struct FetchedArtifact {
     pub at: i64,
 }
 
+/// What asked for a run when no session did: a check of a team
+/// (`orchestration::gate`), confirmed as the team started.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CheckRun {
+    /// The team's id on the asking computer, and its label.
+    pub team: String,
+    pub label: String,
+    /// The check's id in its template, and its title.
+    pub check: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    /// The task whose work it checks, or the goal whose whole change.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<u64>,
+}
+
 /// A run, as either computer keeps it (`run.json`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -282,6 +313,9 @@ pub struct RunRecord {
     pub session: Option<String>,
     #[serde(default)]
     pub session_title: Option<String>,
+    /// The team's check that asked, in place of a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<CheckRun>,
     /// The project's top on the asking computer, as it writes it.
     pub project: String,
     #[serde(default)]
@@ -585,6 +619,39 @@ impl WorkState {
             .flatten()
     }
 
+    /// Beside a work folder of a team's checks: when it was last used.
+    pub(crate) fn team_mark(&self, work: &str) -> Option<PathBuf> {
+        let name = format!("{work}.team");
+        self.folder(work).map(|f| f.with_file_name(name))
+    }
+
+    /// A work folder of a team's checks is used now.
+    pub(crate) fn mark_team(&self, work: &str) {
+        if let Some(p) = self.team_mark(work) {
+            let now = super::now().to_string();
+            if let Err(e) = crate::persist::write_private(&p, now.as_bytes()) {
+                tracing::warn!(error = %e, "a work folder's use could not be noted");
+            }
+        }
+    }
+
+    /// The work folders of teams' checks here, each with its last use.
+    pub(crate) fn team_marks(&self) -> Vec<(String, i64)> {
+        let entries = self.dir.as_ref().and_then(|d| std::fs::read_dir(d).ok());
+        let mark = |e: std::fs::DirEntry| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let work = name.strip_suffix(".team").filter(|w| is_work_id(w))?;
+            let at = std::fs::read_to_string(e.path()).ok()?;
+            Some((work.to_string(), at.trim().parse().ok()?))
+        };
+        entries
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(mark)
+            .collect()
+    }
+
     /// A run's own folder (its record, output, incoming and outgoing files).
     pub fn run_dir(&self, id: &str) -> Option<PathBuf> {
         is_run_id(id)
@@ -745,6 +812,7 @@ pub fn audit(state: &AppState, action: &str, r: &RunRecord) {
             "run": r.id,
             "direction": r.direction,
             "session": r.session,
+            "team": r.check.as_ref().map(|c| &c.team),
             "program": r.program,
             "commandSha256": r.command_sha256,
             "folder": r.folder,
@@ -802,8 +870,11 @@ pub fn session_run(state: &AppState, session: &str, id: &str) -> Option<Arc<Run>
 
 /// At app start: the runs this computer asked for that had not ended are
 /// followed again (the other computer may still run them); so are its
-/// tasks, and the tasks a stop cut off here have their work taken.
+/// tasks, and the tasks a stop cut off here have their work taken. The work
+/// folders of other computers' teams that nobody used for long go.
 pub fn start(state: &AppState) {
+    let st = state.clone();
+    tokio::spawn(async move { target::drop_unused(&st, super::now()).await });
     for run in state.machines.work.all() {
         if run.peek(|r| r.direction == Direction::Out && !r.state.ended()) {
             source::follow(state, run);

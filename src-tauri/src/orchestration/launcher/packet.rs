@@ -97,7 +97,7 @@ pub fn packet(task: &Task, board: &Board) -> String {
     // what to fix, and, past its role's rounds, that this session takes it
     // over.
     if let Some(g) = task.gate_sent_back() {
-        out.push_str(&gate_failed(g));
+        out.push_str(&gate_failed(g, task.remote.is_some()));
     } else if let Some(v) = task
         .verdicts
         .last()
@@ -405,7 +405,13 @@ pub(super) fn sent_back(v: &Verdict) -> String {
 
 /// What a worker's packet says of the gate run that sent its task back:
 /// what ran where, how it ended, the end of its output, and what to do.
-pub(super) fn gate_failed(g: &GateRun) -> String {
+/// `elsewhere`: its role works on another computer than the team's.
+pub(super) fn gate_failed(g: &GateRun, elsewhere: bool) -> String {
+    let place = match g.failing().filter(|s| s.machine.is_some()) {
+        Some(s) => format!("on {}", s.machine_name),
+        None if elsewhere => "on the team's computer".to_string(),
+        None => "in your worktree".to_string(),
+    };
     let at = g
         .commit
         .as_deref()
@@ -416,7 +422,7 @@ pub(super) fn gate_failed(g: &GateRun) -> String {
         t => format!("Its output ends:\n```\n{t}\n```"),
     };
     format!(
-        "\nSent back by the gate: Mother Claude ran `{}` in your worktree{at}, and it {}. \
+        "\nSent back by the gate: Mother Claude ran `{}` {place}{at}, and it {}. \
          {tail}\nFix what fails, commit, and finish again with task_done: Mother Claude runs the \
          gate again before anything else.\n",
         g.shown_cmd(),

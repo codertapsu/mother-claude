@@ -1,7 +1,22 @@
 //! A task's gate: the command Mother Claude runs between a task's end and its review.
 
 use super::*;
+use crate::orchestration::computers::CheckComputers;
 use crate::orchestration::templates::{Check, GATE_CHECK};
+
+/// What a run checks: a task's work, or a goal's whole change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum GateOf {
+    Task(u64),
+    Goal(u64),
+}
+
+/// What a step of a run made of what it checks, for those it concerns.
+#[derive(Debug, Clone)]
+pub enum GateNews {
+    Task(Box<Change>),
+    Goal(Box<GoalChange>),
+}
 
 /// Mother Claude's run of its team's gate on a worker's finished task
 /// (docs/TEAMS.md "The gate"): queued at `task_done`, run in the role's
@@ -56,7 +71,8 @@ pub struct GateRun {
 
 /// One command of a gate run that has several ([`GateRun::steps`]), run in
 /// turn in the same worktree: the run stops at the first that does not
-/// pass, and those after it are not run.
+/// pass, and those after it are not run. Those for another computer run
+/// there meanwhile, in turn too ([`GateRun::split`]).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct GateStep {
@@ -74,6 +90,34 @@ pub struct GateStep {
     /// Why it did not run or finish.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// The paired computer it runs on (its id); absent: this one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// That computer's name.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub machine_name: String,
+    /// Its run there (`run_…`), which goes on while Mother Claude starts
+    /// again here.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub there: Option<String>,
+    /// Why it waits for that computer, and since when.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits: Option<GateWait>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<i64>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// A step that waits for the computer it runs on: that computer is off, or
+/// could not run it now. It is tried again by itself.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GateWait {
+    pub why: String,
+    pub since: i64,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -86,6 +130,27 @@ impl GateStep {
             cmd: cmd.to_string(),
             ..Default::default()
         }
+    }
+
+    /// Its command as a line names it: "`npm test`", "`npm test` on
+    /// DESKTOP-PC".
+    pub fn words(&self) -> String {
+        match &self.machine {
+            Some(_) => format!("`{}` on {}", self.cmd, self.machine_name),
+            None => format!("`{}`", self.cmd),
+        }
+    }
+
+    /// It waits for its turn again, or for its computer: nothing of the
+    /// run before stays but its run there.
+    fn requeue(&mut self) {
+        *self = Self {
+            there: self.there.take(),
+            machine: self.machine.take(),
+            machine_name: std::mem::take(&mut self.machine_name),
+            extra: std::mem::take(&mut self.extra),
+            ..Self::new(&self.check, &self.cmd)
+        };
     }
 }
 
@@ -173,15 +238,132 @@ impl GateRun {
         self.failing().map_or(self.cmd.as_str(), |s| s.cmd.as_str())
     }
 
+    /// The same as a line writes it, with the computer it ran on when that
+    /// is another one: "`npm test` on DESKTOP-PC".
+    pub fn shown(&self) -> String {
+        self.failing()
+            .map_or_else(|| format!("`{}`", self.cmd), GateStep::words)
+    }
+
     /// What it runs, in words: "`npm test`", or "`npm run lint`, then
-    /// `npm test`".
+    /// `npm test`" — and, once some of it runs elsewhere, by computer:
+    /// "`npm test`, and `npm test` on DESKTOP-PC".
     pub fn commands_words(&self) -> String {
-        let cmds: Vec<String> = self
-            .parts()
-            .into_iter()
-            .map(|(_, c)| format!("`{c}`"))
+        if self.steps.is_empty() {
+            return format!("`{}`", self.cmd);
+        }
+        let lanes: Vec<String> = self
+            .lanes()
+            .iter()
+            .map(|on| {
+                let of = self.steps.iter().filter(|s| s.machine == *on);
+                of.map(GateStep::words).collect::<Vec<_>>().join(", then ")
+            })
             .collect();
-        cmds.join(", then ")
+        lanes.join(", and ")
+    }
+
+    /// Some of it runs on another computer: its steps then go by computer,
+    /// each computer's in turn and the computers side by side, and each
+    /// step's state is its own while the run goes on.
+    pub fn split(&self) -> bool {
+        self.steps.iter().any(|s| s.machine.is_some())
+    }
+
+    /// The computers it runs on (`None`: this one), in the order of their
+    /// first step.
+    pub fn lanes(&self) -> Vec<Option<String>> {
+        let mut out: Vec<Option<String>> = Vec::new();
+        for s in &self.steps {
+            if !out.contains(&s.machine) {
+                out.push(s.machine.clone());
+            }
+        }
+        if out.is_empty() {
+            out.push(None);
+        }
+        out
+    }
+
+    /// The computers where something of it has yet to run and nothing of it
+    /// does now, while it goes on.
+    pub fn lanes_waiting(&self) -> Vec<Option<String>> {
+        if !self.split() {
+            return match self.state {
+                GateState::Queued => vec![None],
+                _ => Vec::new(),
+            };
+        }
+        if !self.state.pending() {
+            return Vec::new();
+        }
+        let of = |on: &Option<String>, st: GateState| {
+            self.steps.iter().any(|s| s.machine == *on && s.state == st)
+        };
+        self.lanes()
+            .into_iter()
+            .filter(|on| of(on, GateState::Queued) && !of(on, GateState::Running))
+            .collect()
+    }
+
+    /// The computers something of it runs on now.
+    pub fn lanes_running(&self) -> Vec<Option<String>> {
+        if !self.split() {
+            return match self.state {
+                GateState::Running => vec![None],
+                _ => Vec::new(),
+            };
+        }
+        let runs = |on: &Option<String>| {
+            let mut of = self.steps.iter().filter(|s| s.machine == *on);
+            of.any(|s| s.state == GateState::Running)
+        };
+        self.lanes().into_iter().filter(runs).collect()
+    }
+
+    /// What computer `on` has yet to run of it, in order.
+    pub fn waiting_on(&self, on: Option<&str>) -> Vec<GateStep> {
+        self.steps
+            .iter()
+            .filter(|s| s.machine.as_deref() == on && s.state == GateState::Queued)
+            .cloned()
+            .collect()
+    }
+
+    /// Where a split run stands by its steps: it runs while one does, else
+    /// it waits.
+    fn stand(&mut self) {
+        let runs = self.steps.iter().any(|s| s.state == GateState::Running);
+        self.state = match runs {
+            true => GateState::Running,
+            false => GateState::Queued,
+        };
+    }
+
+    /// How a split run ended, when its steps say it did: the first that did
+    /// not pass ends it, as does the last one passing.
+    fn over(&self) -> Option<GateEnd> {
+        let of = |f: &dyn Fn(GateState) -> bool| self.steps.iter().find(|s| f(s.state));
+        let ended = of(&|s| s.failed())
+            .or_else(|| of(&|s| s == GateState::Error))
+            .or_else(|| of(&|s| s == GateState::Cancelled));
+        let last = match ended {
+            Some(s) => s,
+            None if self.steps.iter().all(|s| s.state == GateState::Passed) => self.steps.last()?,
+            None => return None,
+        };
+        Some(GateEnd {
+            state: last.state,
+            exit: last.exit,
+            tail: last.tail.clone(),
+            note: last.note.clone(),
+            steps: self
+                .steps
+                .iter()
+                .filter(|s| !s.state.pending())
+                .cloned()
+                .collect(),
+        })
     }
 
     /// What it runs, as a line names it: "the gate (`npm test`)", "the
@@ -254,6 +436,7 @@ impl GateRun {
             .map(|n| clean(&n, NOTE_MAX))
             .filter(|n| !n.is_empty());
         for step in &mut self.steps {
+            step.waits = None;
             if let Some(s) = end.steps.iter().find(|s| s.check == step.check) {
                 step.state = s.state;
                 step.exit = s.exit;
@@ -265,8 +448,11 @@ impl GateRun {
                     .filter(|n| !n.is_empty());
             }
             if step.state.pending() {
+                step.note = Some(match step.state {
+                    GateState::Running => "stopped: the run was over".into(),
+                    _ => "not run".into(),
+                });
                 step.state = GateState::Cancelled;
-                step.note = Some("not run".into());
             }
         }
     }
@@ -294,6 +480,40 @@ impl GateRun {
     }
 }
 
+impl GateRun {
+    /// What of it waits for a computer, for a line that says it runs: "
+    /// On DESKTOP-PC it waits: DESKTOP-PC is offline."
+    pub(super) fn waits_words(&self) -> String {
+        let mut out = String::new();
+        let mut said: Vec<&str> = Vec::new();
+        for s in self.steps.iter().filter(|s| s.state == GateState::Queued) {
+            let Some(w) = s
+                .waits
+                .as_ref()
+                .filter(|_| !said.contains(&s.machine_name.as_str()))
+            else {
+                continue;
+            };
+            said.push(&s.machine_name);
+            out.push_str(&format!(
+                " On {} it waits: {}",
+                s.machine_name,
+                sentence(&w.why)
+            ));
+        }
+        out
+    }
+}
+
+/// `s` as a sentence of its own: with its full stop.
+fn sentence(s: &str) -> String {
+    let s = s.trim();
+    match s.ends_with(['.', '!', '?']) {
+        true => s.to_string(),
+        false => format!("{s}."),
+    }
+}
+
 /// What a reviewer, the lead or the user is told while task `task`'s gate
 /// runs (or waits to): its review opens once the gate passes.
 pub(super) fn gate_runs(task: &Task, user: bool) -> String {
@@ -302,11 +522,16 @@ pub(super) fn gate_runs(task: &Task, user: bool) -> String {
         Some(GateState::Running) => "runs",
         _ => "waits for its turn",
     };
+    let place = match g.is_some_and(GateRun::split) {
+        true => "on its work",
+        false => "in its role's worktree",
+    };
     format!(
-        "Task {}'s gate {what}: Mother Claude runs {} in its role's worktree, and its review \
-         opens once the gate passes. {}",
+        "Task {}'s gate {what}: Mother Claude runs {} {place}, and its review opens once the \
+         gate passes.{} {}",
         task.id,
         g.map(|g| g.commands_words()).unwrap_or_default(),
+        g.map(GateRun::waits_words).unwrap_or_default(),
         match user {
             true =>
                 "You can cancel the gate, accept the task outright (status done), send it \
@@ -340,6 +565,8 @@ pub struct GateRule {
     /// The folder slot each of them works in, when it is not the home
     /// folder.
     pub folders: BTreeMap<String, String>,
+    /// Where each check that names a computer runs.
+    pub computers: CheckComputers,
 }
 
 impl GateRule {
@@ -353,7 +580,20 @@ impl GateRule {
                 ..Default::default()
             }],
             roles: roles.iter().map(|r| r.to_string()).collect(),
-            folders: BTreeMap::new(),
+            ..Default::default()
+        }
+    }
+
+    /// The step that runs `check`, on its computer.
+    fn step(&self, check: &Check) -> GateStep {
+        let on = self
+            .computers
+            .get(&check.id)
+            .filter(|c| c.machine.is_some());
+        GateStep {
+            machine: on.and_then(|c| c.machine.clone()),
+            machine_name: on.map(|c| c.name.clone()).unwrap_or_default(),
+            ..GateStep::new(&check.id, &check.cmd)
         }
     }
 
@@ -371,7 +611,7 @@ impl GateRule {
         self.checks
             .iter()
             .filter(|c| c.covers(slot, task.class.as_deref()) && touched(&c.paths, changed))
-            .map(|c| GateStep::new(&c.id, &c.cmd))
+            .map(|c| self.step(c))
             .collect()
     }
 
@@ -384,7 +624,7 @@ impl GateRule {
         self.checks
             .iter()
             .filter(|c| c.on_whole() && touched(&c.paths, changed))
-            .map(|c| GateStep::new(&c.id, &c.cmd))
+            .map(|c| self.step(c))
             .collect()
     }
 
@@ -402,6 +642,285 @@ impl GateRule {
 /// files Mother Claude cannot tell apart (or did not read).
 fn touched(paths: &[String], changed: Option<&Changed>) -> bool {
     paths.is_empty() || changed.is_none_or(|ch| ch.touches(paths, cfg!(windows)) != Some(false))
+}
+
+impl Board {
+    /// The runs that have yet to end, each with what it checks: the tasks'
+    /// in review, then the goals' whose final review waits for theirs.
+    pub fn gate_runs(&self) -> Vec<(GateOf, GateRun)> {
+        let tasks = self.tasks.iter().filter(|t| t.gate_pending());
+        let tasks = tasks.filter_map(|t| Some((GateOf::Task(t.id), t.gate.clone()?)));
+        let goals = self
+            .whole_pending()
+            .map(|(g, run)| (GateOf::Goal(g.id), run.clone()));
+        tasks.chain(goals).collect()
+    }
+
+    /// The run of `of` that has yet to end.
+    pub fn gate_run(&self, of: GateOf) -> Option<&GateRun> {
+        match of {
+            GateOf::Task(t) => self
+                .get(t)
+                .filter(|t| t.gate_pending())
+                .and_then(|t| t.gate.as_ref()),
+            GateOf::Goal(g) => self.whole_run(g),
+        }
+    }
+
+    /// Whether run `run` of `of` has yet to end, on whichever computer.
+    pub fn gate_goes_on(&self, of: GateOf, run: u32) -> bool {
+        self.gate_run(of).is_some_and(|g| g.run == run)
+    }
+
+    /// Run `run` of `of`, a split one that has yet to end, changed by `f`,
+    /// which says what its history tells of it (`Some(None)`: a change its
+    /// history leaves out). `None`: that run is over, or nothing changed.
+    fn split_run(
+        &mut self,
+        of: GateOf,
+        run: u32,
+        now: i64,
+        f: impl FnOnce(&mut GateRun) -> Option<Option<String>>,
+    ) -> Option<GateNews> {
+        self.gate_run(of).filter(|g| g.run == run && g.split())?;
+        match of {
+            GateOf::Task(id) => {
+                let task = self.get_mut(id).ok()?;
+                let line = f(task.gate.as_mut()?)?;
+                match line {
+                    Some(line) => task.log(now, SYSTEM, "gate", Some(line)),
+                    None => task.updated_at = now,
+                }
+                Some(GateNews::Task(Box::new(Change {
+                    task: task.clone(),
+                    kinds: Vec::new(),
+                    actor: Actor::System,
+                    before: task.status,
+                    held_by: None,
+                })))
+            }
+            GateOf::Goal(id) => {
+                let goal = self.goal_mut(id).ok()?;
+                let line = f(goal.review.as_mut()?.gate.as_mut()?)?;
+                if let Some(line) = line {
+                    goal.log(now, SYSTEM, "checks", Some(line));
+                }
+                goal.updated_at = now;
+                Some(GateNews::Goal(Box::new(GoalChange {
+                    goal: goal.clone(),
+                    kinds: Vec::new(),
+                    actor: Actor::System,
+                    before: goal.status,
+                    tasks: Vec::new(),
+                    questions: Vec::new(),
+                })))
+            }
+        }
+    }
+
+    /// Check `check` of the split run `run` of `of` starts on its computer,
+    /// on `commit`: the run's own from its first step on. `None`: it waits
+    /// for nothing any more.
+    pub fn step_started(
+        &mut self,
+        of: GateOf,
+        run: u32,
+        check: &str,
+        commit: Option<&str>,
+        now: i64,
+    ) -> Option<GateNews> {
+        self.split_run(of, run, now, |g| {
+            let first = g.started_at.is_none();
+            let s = g
+                .steps
+                .iter_mut()
+                .find(|s| s.check == check && s.state == GateState::Queued)?;
+            s.state = GateState::Running;
+            s.started_at = Some(now);
+            if g.commit.is_none() {
+                g.commit = commit.filter(|c| is_oid(c)).map(str::to_string);
+            }
+            g.started_at.get_or_insert(now);
+            g.stand();
+            Some(first.then(|| format!("run {run} started")))
+        })
+    }
+
+    /// The run of check `check` on its computer (`there`: `run_…`): its
+    /// code goes there, and then its command `runs` — only from then on it
+    /// no longer waits for that computer.
+    pub fn step_there(
+        &mut self,
+        of: GateOf,
+        run: u32,
+        check: &str,
+        there: &str,
+        runs: bool,
+        now: i64,
+    ) -> Option<GateNews> {
+        self.split_run(of, run, now, |g| {
+            let s = g
+                .steps
+                .iter_mut()
+                .find(|s| s.check == check && s.state == GateState::Running)?;
+            let known = s.there.as_deref() == Some(there);
+            let waited = runs && s.waits.take().is_some();
+            s.there = Some(there.to_string());
+            (!known || waited).then_some(None)
+        })
+    }
+
+    /// What the paired computer `machine` has yet to run of `run` waits for
+    /// it, `why` — a step that ran there goes back to waiting too (that
+    /// computer could not go on with it).
+    pub fn lane_waits(
+        &mut self,
+        of: GateOf,
+        run: u32,
+        machine: &str,
+        why: &str,
+        now: i64,
+    ) -> Option<GateNews> {
+        let why = clean(why, NOTE_MAX);
+        self.split_run(of, run, now, |g| {
+            let mut news = None;
+            for s in &mut g.steps {
+                if s.machine.as_deref() != Some(machine) || !s.state.pending() {
+                    continue;
+                }
+                if s.state == GateState::Running {
+                    // Since when it waits stays, however often it is tried.
+                    let waits = s.waits.take();
+                    s.requeue();
+                    s.there = None;
+                    s.waits = waits;
+                    news.get_or_insert(None);
+                }
+                match &mut s.waits {
+                    Some(w) if w.why == why => {}
+                    Some(w) => {
+                        w.why.clone_from(&why);
+                        news.get_or_insert(None);
+                    }
+                    none => {
+                        *none = Some(GateWait {
+                            why: why.clone(),
+                            since: now,
+                            ..Default::default()
+                        });
+                        let on = &s.machine_name;
+                        news = Some(Some(format!("run {run} waits for {on}: {why}")));
+                    }
+                }
+            }
+            g.stand();
+            news
+        })
+    }
+
+    /// What runs of the split run `run` on computer `on` (`None`: this one)
+    /// was cut before it ended (Mother Claude or its team stopped): that
+    /// computer's steps run again from the first, unless all had passed. A
+    /// step that goes on there by itself keeps its run (`there`), to be
+    /// picked up; `drop` forgets it.
+    pub fn lane_cut(
+        &mut self,
+        of: GateOf,
+        run: u32,
+        on: Option<&str>,
+        why: &str,
+        drop: bool,
+        now: i64,
+    ) -> Option<GateNews> {
+        self.split_run(of, run, now, |g| {
+            let of = |s: &&mut GateStep| s.machine.as_deref() == on;
+            if !g
+                .steps
+                .iter_mut()
+                .filter(of)
+                .any(|s| s.state == GateState::Running)
+            {
+                return None;
+            }
+            for s in g.steps.iter_mut().filter(of) {
+                // Here a step builds on the ones before it, in one folder.
+                if s.state == GateState::Running || on.is_none() {
+                    s.requeue();
+                }
+                if drop {
+                    s.there = None;
+                }
+            }
+            g.stand();
+            if g.steps
+                .iter()
+                .all(|s| s.state == GateState::Queued && s.there.is_none())
+            {
+                g.started_at = None;
+                g.commit = None;
+            }
+            let on = match on {
+                Some(m) => g
+                    .steps
+                    .iter()
+                    .find(|s| s.machine.as_deref() == Some(m))
+                    .map(|s| format!(" on {}", s.machine_name))
+                    .unwrap_or_default(),
+                None => String::new(),
+            };
+            Some(Some(format!(
+                "run {run} was cut{on} ({why}): it runs again"
+            )))
+        })
+    }
+
+    /// How a step of the split run `run` of `of` ended (`end`: its check,
+    /// state, exit code, output's end and note). The run goes on with the
+    /// others, or is over with it: the first step that does not pass ends
+    /// it ([`Self::gate_ended`], [`Self::whole_ended`]), as does the last
+    /// one passing. `None`: that step does not run any more.
+    pub fn step_ended(
+        &mut self,
+        of: GateOf,
+        run: u32,
+        end: GateStep,
+        rule: &ReviewRule,
+        now: i64,
+    ) -> Option<GateNews> {
+        let mut over = None;
+        let news = self.split_run(of, run, now, |g| {
+            let s = g
+                .steps
+                .iter_mut()
+                .find(|s| s.check == end.check && s.state == GateState::Running)?;
+            s.state = end.state;
+            s.exit = end.exit;
+            s.tail = tail_of(&end.tail, EVIDENCE_TAIL_MAX);
+            s.note = end
+                .note
+                .as_deref()
+                .map(|n| clean(n, NOTE_MAX))
+                .filter(|n| !n.is_empty());
+            s.ended_at = Some(now);
+            s.waits = None;
+            over = g.over();
+            if over.is_none() {
+                g.stand();
+            }
+            Some(None)
+        })?;
+        let Some(end) = over else {
+            return Some(news);
+        };
+        match of {
+            GateOf::Task(id) => self
+                .gate_ended(id, run, end, rule, now)
+                .map(|c| GateNews::Task(Box::new(c))),
+            GateOf::Goal(g) => self
+                .whole_ended(g, run, end, rule, now)
+                .map(|c| GateNews::Goal(Box::new(c))),
+        }
+    }
 }
 
 impl Board {
@@ -526,18 +1045,22 @@ impl Board {
                     r.gate_passed = Some(true);
                     // Each command it ran is verified evidence; all of this
                     // run's are kept.
-                    let ran: Vec<(&str, Option<i32>, &str)> = match g.steps.is_empty() {
-                        true => vec![(g.cmd.as_str(), g.exit, g.tail.as_str())],
+                    let ran: Vec<(&str, &str, Option<i32>, &str)> = match g.steps.is_empty() {
+                        true => vec![(g.cmd.as_str(), "", g.exit, g.tail.as_str())],
                         false => g
                             .steps
                             .iter()
-                            .map(|s| (s.cmd.as_str(), s.exit, s.tail.as_str()))
+                            .map(|s| {
+                                let on = s.machine_name.as_str();
+                                (s.cmd.as_str(), on, s.exit, s.tail.as_str())
+                            })
                             .collect(),
                     };
                     let keep = MAX_EVIDENCE.max(ran.len());
-                    for (cmd, exit, tail) in ran {
+                    for (cmd, on, exit, tail) in ran {
                         r.evidence.push(Evidence {
                             cmd: clean(cmd, CMD_MAX),
+                            on: on.to_string(),
                             exit,
                             tail: tail.to_string(),
                             verified: true,

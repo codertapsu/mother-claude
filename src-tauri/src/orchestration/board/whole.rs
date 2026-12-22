@@ -18,9 +18,10 @@ pub(super) fn checks_run(g: u64, r: &GoalReview, user: bool) -> String {
     };
     format!(
         "Mother Claude's run of {} on goal {g}'s whole change {what}: its final review opens at \
-         stage {} once they pass.{}",
+         stage {} once they pass.{}{}",
         run.map(GateRun::named).unwrap_or_default(),
         r.at.stage,
+        run.map(GateRun::waits_words).unwrap_or_default(),
         match user {
             true => " You can cancel the run: the review then goes on without it.",
             false => "",
@@ -50,7 +51,7 @@ pub(super) fn checks_words(run: &GateRun) -> String {
 impl Board {
     /// The goals whose final review has a run of the checks on its whole
     /// change pending (an active goal, its review open): each with it.
-    fn whole_pending(&self) -> impl Iterator<Item = (&Goal, &GateRun)> {
+    pub(super) fn whole_pending(&self) -> impl Iterator<Item = (&Goal, &GateRun)> {
         self.goals
             .iter()
             .filter(|g| g.status == GoalStatus::Active)

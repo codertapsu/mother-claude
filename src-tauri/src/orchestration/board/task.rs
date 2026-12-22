@@ -277,6 +277,10 @@ pub struct Evidence {
     /// role's claim. Never taken from what a role sent.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub verified: bool,
+    /// The computer Mother Claude ran it on, when that is another one (its
+    /// name).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub on: String,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -291,7 +295,7 @@ impl Evidence {
             exit: self.exit,
             tail: tail_of(&self.tail, EVIDENCE_TAIL_MAX),
             verified: false,
-            extra: BTreeMap::new(),
+            ..Default::default()
         })
     }
 }

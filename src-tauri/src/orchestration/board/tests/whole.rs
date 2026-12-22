@@ -29,7 +29,7 @@ fn whole_rule() -> ReviewRule {
             },
         ],
         roles: vec!["impl-a".into(), "impl-b".into()],
-        folders: Default::default(),
+        ..Default::default()
     });
     rule
 }

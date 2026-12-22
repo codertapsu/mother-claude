@@ -364,7 +364,21 @@ worker's own worktree on this computer (else the lead runs them), one run
 at a time, between its `task_done` and the review, and stops at the first
 that does not pass (`Board::gate_ended`: a pass
 is the only verified evidence; a failure sends the task back with the
-output, a round of its review). A check marked `whole` runs on a goal's
+output, a round of its review). **A check may name a paired computer**
+(`Check.machine`: a name, an id, `os:windows`; which one is settled at the
+start, `orchestration::computers`, `Team::check_machines`): it is confirmed
+*with* that computer (`Team::commands_sha256`: an older build then reads
+commands nobody confirmed) and runs there under its `run` grant for this
+one, never a command either side flags, without a card
+(`orchestration::gate::there`, over `machines::work`'s routes, in a work
+folder of the team's own there at the commit under test). A run then has a
+lane for each computer (`GateRun::split`, `Board::step_ended`), one command
+at a time on each. Only the command passes or fails: a computer that is off
+or refuses is a step that waits (`GateStep.waits`), never a failure and
+never a pass. Such a team has the work its roles on other computers brought
+back checked too, here in `<app data>/gates/<team>/tasks`. A session never
+names the computer of a check (a suggestion's is refused, a proposal's left
+out), and never reaches such a run (`RunRecord.check`). A check marked `whole` runs on a goal's
 whole change instead, in the same lane, once its work has ended and
 before its final review's task opens (`GoalReview.gate`,
 `Board::whole_ended`): in `<app data>/gates/<team>/whole`, a detached

@@ -331,11 +331,11 @@ fn checks_failed(head: &str, id: u64, r: &super::super::board::GoalReview) -> Op
         t => format!("Its output ends:\n```\n{t}\n```"),
     };
     Some(format!(
-        "{head}: Mother Claude ran {} on its whole change{at}, and `{}` {}. {tail}\nWrite the \
+        "{head}: Mother Claude ran {} on its whole change{at}, and {} {}. {tail}\nWrite the \
          fix tasks it needs (task_create with goalId {}, each for the role that should do it); \
          once they have ended, the checks run again, then its final review at stage {}.",
         run.named(),
-        run.shown_cmd(),
+        run.shown(),
         run.line(),
         id,
         r.at.stage

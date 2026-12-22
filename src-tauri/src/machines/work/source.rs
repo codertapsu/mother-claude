@@ -443,19 +443,22 @@ pub(crate) fn files_of(dir: &Path, meta: &code::SnapshotMeta) -> Result<Vec<Valu
 }
 
 /// Where `peer` would run `command` for the project at `project` (its top,
-/// as this computer writes it): nothing is written there yet.
+/// as this computer writes it), in the work folder of `team`'s checks for
+/// one of those (a computer from before them has one folder for all):
+/// nothing is written there yet.
 pub(crate) async fn ask_where(
     state: &AppState,
     peer: &PeerRecord,
     project: &str,
     command: &str,
+    team: Option<&str>,
 ) -> Result<There, ToolError> {
     let v = call(
         state,
         &peer.id,
         "POST",
         "/peer/work/prepare",
-        Some(&json!({ "project": project, "command": command })),
+        Some(&json!({ "project": project, "command": command, "team": team })),
         false,
         CALL,
     )
@@ -470,10 +473,12 @@ pub(crate) async fn ask_where(
 
 /// A run to start on a paired computer ([`begin`]), once somebody allowed
 /// it: whose code, what runs, where in it, and for whom.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Order {
-    /// The top of the working tree whose code is sent.
+    /// The top of the working tree whose code is sent: as it is now, or
+    /// this commit of its repository.
     pub top: PathBuf,
+    pub at: Option<String>,
     /// The project that is, as this computer writes it ([`Asker::project`]).
     pub project: String,
     /// Where it runs, relative to the project's top (`""`: the top).
@@ -482,9 +487,10 @@ pub(crate) struct Order {
     pub timeout_secs: u64,
     pub artifacts: Option<String>,
     pub dangerous: bool,
-    /// The session that asked.
+    /// The session that asked, or the team's check that did.
     pub session: Option<String>,
     pub session_title: Option<String>,
+    pub check: Option<super::CheckRun>,
     pub approved_by: Option<String>,
     pub grant: Option<String>,
 }
@@ -493,6 +499,36 @@ pub(crate) struct Order {
 /// record here, the code snapshotted, sent and started there, then
 /// followed. An error ends its record, saying why.
 pub(crate) async fn begin(
+    state: &AppState,
+    peer: &PeerRecord,
+    there: &There,
+    order: Order,
+) -> Result<Arc<Run>, ToolError> {
+    let (top, at) = (order.top.clone(), order.at.clone());
+    let run = enter(state, peer, there, order)?;
+    carry(state, &run, &top, at.as_deref(), there).await?;
+    Ok(run)
+}
+
+/// [`begin`], answered as soon as the run has its record: its code goes
+/// there in the background, and what fails ends the record.
+pub(crate) fn begin_soon(
+    state: &AppState,
+    peer: &PeerRecord,
+    there: There,
+    order: Order,
+) -> Result<Arc<Run>, ToolError> {
+    let (top, at) = (order.top.clone(), order.at.clone());
+    let run = enter(state, peer, &there, order)?;
+    let (st, r) = (state.clone(), run.clone());
+    tokio::spawn(async move {
+        let _ = carry(&st, &r, &top, at.as_deref(), &there).await;
+    });
+    Ok(run)
+}
+
+/// The record of `order`, whose code is on its way from now on.
+fn enter(
     state: &AppState,
     peer: &PeerRecord,
     there: &There,
@@ -508,6 +544,7 @@ pub(crate) async fn begin(
         shell: there.shell.clone(),
         session: order.session,
         session_title: order.session_title,
+        check: order.check,
         project_name: crate::machines::setup::folders::name_of(&order.project),
         project: order.project,
         work: there.work.clone(),
@@ -546,21 +583,39 @@ pub(crate) async fn begin(
     state.machines.work.save(&run);
     audit(state, "machine.run.asked", &run.record());
     publish(state);
-    if let Err(e) = send(state, &run, &order.top, there).await {
+    Ok(run)
+}
+
+/// Takes a run's code there, starts it and follows it.
+async fn carry(
+    state: &AppState,
+    run: &Arc<Run>,
+    top: &Path,
+    at: Option<&str>,
+    there: &There,
+) -> Result<(), ToolError> {
+    if let Err(e) = send(state, run, top, at, there).await {
         let now = m::now();
-        run.update(|r| {
-            r.state = RunState::Error;
-            r.error = Some(e.message.clone());
-            r.ended_at = Some(now);
+        let over = run.update(|r| {
+            // Cancelled while its code went there: it stays so.
+            let over = r.state.ended();
+            if !over {
+                r.state = RunState::Error;
+                r.error = Some(e.message.clone());
+                r.ended_at = Some(now);
+            }
+            over
         });
-        state.machines.work.save(&run);
-        audit(state, "machine.run", &run.record());
-        publish(state);
-        drop_there(state, &run);
+        if !over {
+            state.machines.work.save(run);
+            audit(state, "machine.run", &run.record());
+            publish(state);
+        }
+        drop_there(state, run);
         return Err(e);
     }
     follow(state, run.clone());
-    Ok(run)
+    Ok(())
 }
 
 /// Tells the other computer that no more of a run's code comes, when it can
@@ -652,7 +707,7 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
         None => asker.rel.clone(),
     };
     let project = asker.project.display().to_string();
-    let there = ask_where(state, &peer, &project, &command).await?;
+    let there = ask_where(state, &peer, &project, &command, None).await?;
     // Who agrees: a standing grant, or a person here. Dangerous when this
     // computer's classifier or the other's says so (each reads paths its
     // own way).
@@ -702,6 +757,7 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
     };
     let order = Order {
         top: asker.top,
+        at: None,
         project,
         cwd,
         command,
@@ -710,6 +766,7 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
         dangerous: dangerous.is_some(),
         session: Some(asker.session),
         session_title: asker.title,
+        check: None,
         approved_by: allowed.by,
         grant: allowed.grant,
     };
@@ -718,11 +775,13 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
     Ok(describe(&r, WAIT_SECS))
 }
 
-/// The snapshot of the working tree at `top` taken, sent and started there.
+/// The snapshot of the working tree at `top` — as it is, or its commit `at`
+/// — taken, sent and started there.
 async fn send(
     state: &AppState,
     run: &Arc<Run>,
     top: &Path,
+    at: Option<&str>,
     there: &There,
 ) -> Result<(), ToolError> {
     let r = run.record();
@@ -739,6 +798,7 @@ async fn send(
     let mut req =
         code::SnapshotRequest::new(&there.work, epoch, &m::this_name(state), dir.join("code"));
     req.haves = there.haves.clone();
+    req.at = at.map(str::to_string);
     // Every 32nd goes unchained, so old snapshots' commits can go.
     req.chain = !epoch.is_multiple_of(32);
     let git = state.machines.moves.git();
@@ -779,6 +839,7 @@ async fn send(
             "dangerous": r.dangerous,
             "session": r.session,
             "sessionTitle": r.session_title,
+            "check": r.check,
             "files": files,
         })),
         r.dangerous,
@@ -1170,7 +1231,8 @@ pub async fn own_run(state: &AppState, caller: &Caller, id: &str) -> Result<Arc<
         .machines
         .work
         .get(id)
-        .filter(|r| r.peek(|r| r.direction == Direction::Out))
+        // A team's check is no session's.
+        .filter(|r| r.peek(|r| r.direction == Direction::Out && r.check.is_none()))
         .ok_or_else(unknown)?;
     let (session, project) = run.peek(|r| (r.session.clone(), r.project.clone()));
     if caller.session_id.is_some() && session == caller.session_id {
@@ -1198,6 +1260,40 @@ pub async fn wait(
     let secs = secs.unwrap_or(WAIT_SECS).clamp(1, WAIT_SECS);
     let r = run.wait_end(secs).await;
     Ok(describe(&r, secs))
+}
+
+/// A page of what run `r` printed, from the computer that ran it (kept
+/// there for a day).
+pub(crate) async fn output_there(
+    state: &AppState,
+    r: &RunRecord,
+    from: i64,
+    max: u64,
+) -> Result<super::output::Page, ToolError> {
+    let max = max.clamp(1024, super::output::MAX_PAGE as u64);
+    let path = format!("/peer/work/runs/{}/output?from={from}&max={max}", r.id);
+    let v = call(state, &r.machine, "GET", &path, None, false, CALL).await?;
+    let num = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+    let text = v.get("text").and_then(Value::as_str).unwrap_or_default();
+    Ok(super::output::Page {
+        from: num("from"),
+        to: num("to"),
+        size: num("size"),
+        text: text.to_string(),
+        more: v.get("more").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+/// Tells `machine` that team `team` is gone, and with it the work folder
+/// its checks on `project` had there (a computer from before them has
+/// none of its own; one that cannot be told lets it go once it was not used
+/// for long: `target::drop_unused`).
+pub(crate) async fn forget_work(state: &AppState, machine: &str, project: &str, team: &str) {
+    let body = json!({ "project": project, "team": team });
+    let path = "/peer/work/forget";
+    if let Err(e) = call(state, machine, "POST", path, Some(&body), false, CALL).await {
+        tracing::info!(error = %e.message, "a team's work folder stays on another computer");
+    }
 }
 
 /// `machine_output {id, from, max}`: a page of the whole output, kept on
@@ -1473,6 +1569,7 @@ mod tests {
             shell: "pwsh".into(),
             session: None,
             session_title: None,
+            check: None,
             project: "/Users/me/app".into(),
             project_name: "app".into(),
             work: "wk_0123456789abcdef".into(),

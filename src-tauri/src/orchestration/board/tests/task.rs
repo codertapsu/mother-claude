@@ -900,6 +900,7 @@ fn a_task_finishes_with_concerns_and_evidence() {
             exit: Some(i),
             tail: format!("{}end {i}\n", "x".repeat(3000)),
             verified: true,
+            on: "DESKTOP-PC".into(),
             extra: [("pid".to_string(), serde_json::json!(42))].into(),
         })
         .collect();

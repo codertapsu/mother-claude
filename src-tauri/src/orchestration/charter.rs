@@ -10,6 +10,7 @@
 //! there as a reviewed diff, never by accident. Regenerate them with
 //! `UPDATE_CHARTERS=1 cargo test --lib orchestration::charter`.
 
+use super::computers::CheckComputers;
 use super::playbook::Step;
 use super::teams::Team;
 use super::templates::{FinishStep, Handoff, RoleDef, Stage};
@@ -1119,12 +1120,17 @@ impl Charter<'_> {
                 .filter(|r| !r.read_only)
                 .all(|r| gated.contains(&r.id.as_str()));
         // Mother Claude's gate, first: on whose tasks it runs.
-        let words = checks_words(t);
+        let words = checks_words(t, &self.team.check_machines);
+        let away = |id: &&str| t.role(id).is_some_and(|r| self.team.runs_elsewhere(r));
+        let whose = match gated.iter().any(away) {
+            true => "a worktree of their own",
+            false => "a worktree here",
+        };
         let mc_gate = match (&auto, &words) {
             (Some(_), Some(w)) if every => Some(format!("runs {w} on each first")),
-            (Some(_), Some(w)) if !gated.is_empty() => Some(format!(
-                "runs {w} first on the tasks of workers in a worktree here"
-            )),
+            (Some(_), Some(w)) if !gated.is_empty() => {
+                Some(format!("runs {w} first on the tasks of workers in {whose}"))
+            }
             _ => None,
         };
         // What the lead does itself before a task's work counts as merged.
@@ -1240,7 +1246,8 @@ impl Charter<'_> {
                 "it approves the goal",
             ),
         };
-        let first = match whole_words(t).filter(|_| self.team.gate_rule().is_some()) {
+        let whole = whole_words(t, &self.team.check_machines);
+        let first = match whole.filter(|_| self.team.gate_rule().is_some()) {
             Some(w) => format!(
                 "Mother Claude runs {w} on the whole change, then opens its final review on it \
                  once they pass (a failure comes to you with the output: write the fix tasks it \
@@ -1581,9 +1588,10 @@ const CHECK_WORDS_MAX: usize = 200;
 /// What must pass on a worker's finished task (`Template::checks`), as a
 /// charter names it: "the gate (`npm test`)" for the gate alone, as always;
 /// else "the checks (`npm run lint`; `cargo test` for implement tasks in
-/// The API)", each command cut at [`CHECK_WORDS_MAX`] characters. `None`:
+/// The API)", each command cut at [`CHECK_WORDS_MAX`] characters and with
+/// the computer it runs on when that is another one (`on`). `None`:
 /// nothing.
-fn checks_words(t: &super::templates::Template) -> Option<String> {
+fn checks_words(t: &super::templates::Template, on: &CheckComputers) -> Option<String> {
     use super::templates::{GATE_CHECK, HOME_FOLDER};
     let checks: Vec<_> = t.checks().into_iter().filter(|c| !c.whole).collect();
     if let [c] = checks.as_slice() {
@@ -1613,8 +1621,11 @@ fn checks_words(t: &super::templates::Template) -> Option<String> {
         };
         let when = when_changed(&c.paths);
         match (classes.is_empty(), folder.is_empty()) {
-            (true, true) => format!("`{cmd}`{when}"),
-            _ => format!("`{cmd}` for{classes} tasks{folder}{when}"),
+            (true, true) => format!("`{cmd}`{}{when}", on_computer(c, on)),
+            _ => format!(
+                "`{cmd}`{} for{classes} tasks{folder}{when}",
+                on_computer(c, on)
+            ),
         }
     };
     match checks.is_empty() {
@@ -1629,7 +1640,7 @@ fn checks_words(t: &super::templates::Template) -> Option<String> {
 /// The checks Mother Claude runs on a goal's whole change, as the lead's
 /// charter names them: "`npm run e2e`", "`a`, then `b` when src/**
 /// changes"; `None` for none.
-fn whole_words(t: &super::templates::Template) -> Option<String> {
+fn whole_words(t: &super::templates::Template, on: &CheckComputers) -> Option<String> {
     let words: Vec<String> = t
         .checks()
         .iter()
@@ -1639,13 +1650,23 @@ fn whole_words(t: &super::templates::Template) -> Option<String> {
                 true => c.cmd.chars().take(CHECK_WORDS_MAX).collect::<String>() + "…",
                 false => c.cmd.clone(),
             };
+            let on = on_computer(c, on);
             match when_changed(&c.paths) {
-                w if w.is_empty() => format!("`{cmd}`"),
-                w => format!("`{cmd}` ({})", w.trim()),
+                w if w.is_empty() => format!("`{cmd}`{on}"),
+                w => format!("`{cmd}`{on} ({})", w.trim()),
             }
         })
         .collect();
     (!words.is_empty()).then(|| words.join(", then "))
+}
+
+/// The computer a check runs on, after its command: " on DESKTOP-PC";
+/// nothing for this one.
+fn on_computer(c: &super::templates::Check, on: &CheckComputers) -> String {
+    match on.get(&c.id).filter(|x| x.machine.is_some()) {
+        Some(x) => format!(" on {}", x.name),
+        None => String::new(),
+    }
 }
 
 /// When a check runs or a stage takes a task by the files it changed
@@ -2600,7 +2621,7 @@ mod tests {
         );
         // The gate alone reads as it always did.
         assert_eq!(
-            checks_words(&templates::builtins()[0]).as_deref(),
+            checks_words(&templates::builtins()[0], &Default::default()).as_deref(),
             templates::builtins()[0]
                 .gate_command()
                 .map(|g| format!("the gate (`{g}`)"))

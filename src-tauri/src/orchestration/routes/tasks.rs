@@ -30,9 +30,10 @@ pub async fn get_task(
         .ok_or_else(|| board_error(BoardError::NotFound(task)))
 }
 
-/// `GET /api/teams/{id}/tasks/{task}/gate?from=&max=` → the task's last
-/// gate run and a page of its log (`from`: a byte, from the end when
-/// negative; the last 64 KiB by default).
+/// `GET /api/teams/{id}/tasks/{task}/gate?check=&from=&max=` → the task's
+/// last gate run and a page of its log (`from`: a byte, from the end when
+/// negative; the last 64 KiB by default) — of the check `check` when that
+/// runs on another computer.
 pub async fn get_gate(
     Authed(_ctx): Authed,
     State(state): State<AppState>,
@@ -48,14 +49,7 @@ pub async fn get_gate(
         .ok_or_else(|| {
             ApiError::not_found("gate_not_run", format!("Task {task}'s gate never ran."))
         })?;
-    let page = super::super::gate::log_path(&state, &team.id, task, gate.run).and_then(|p| {
-        crate::machines::work::output::read_page(
-            &p,
-            q.from.unwrap_or(-(GATE_PAGE as i64)),
-            q.max.unwrap_or(GATE_PAGE),
-        )
-        .ok()
-    });
+    let page = q.page(&state, &team, GateOf::Task(task), &gate);
     Ok(Json(json!({ "gate": gate, "log": page })))
 }
 
@@ -65,8 +59,31 @@ pub(super) const GATE_PAGE: usize = 64 * 1024;
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct GateQuery {
+    /// A check that runs on another computer: its log.
+    pub(super) check: Option<String>,
     pub(super) from: Option<i64>,
     pub(super) max: Option<usize>,
+}
+
+impl GateQuery {
+    /// The page asked for of the log of `of`'s run `gate`.
+    pub(super) fn page(
+        &self,
+        state: &AppState,
+        team: &Team,
+        of: GateOf,
+        gate: &GateRun,
+    ) -> Option<crate::machines::work::output::Page> {
+        super::super::gate::log_page(
+            state,
+            &team.id,
+            of,
+            gate,
+            self.check.as_deref(),
+            self.from.unwrap_or(-(GATE_PAGE as i64)),
+            self.max.unwrap_or(GATE_PAGE),
+        )
+    }
 }
 
 /// `POST /api/teams/{id}/tasks/{task}/gate` → `202` the task: its gate

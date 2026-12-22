@@ -551,20 +551,29 @@ impl Team {
     /// tasks: when the template has it run them (`Template::runs_unasked`),
     /// on the tasks of each worker in a worktree of its own on this
     /// computer (elsewhere, or in a shared checkout, the lead runs them as
-    /// before), each check on its folder's and classes' tasks.
+    /// before), each check on its folder's and classes' tasks. Once a check
+    /// names a computer, on the tasks of each worker on another computer
+    /// too: at the commit it brings back (never one in place there, whose
+    /// work stays there).
     pub fn gate_rule(&self) -> Option<super::board::GateRule> {
         if !self.template.runs_unasked() {
             return None;
         }
+        let checks = self.template.checks();
+        let everywhere = checks.iter().any(|c| c.machine_spec().is_some());
         let gated: Vec<&RoleDef> = self
             .template
             .roles
             .iter()
-            .filter(|r| !r.lead && r.worktree && !self.runs_elsewhere(r))
-            .filter(|r| self.folder_of(r).is_some())
+            .filter(|r| !r.lead && self.folder_of(r).is_some())
+            .filter(|r| match self.runs_elsewhere(r) {
+                true => everywhere && self.in_place_on(r).is_none(),
+                false => r.worktree,
+            })
             .collect();
         Some(super::board::GateRule {
-            checks: self.template.checks(),
+            checks,
+            computers: self.check_machines.clone(),
             roles: gated.iter().map(|r| r.id.clone()).collect(),
             folders: gated
                 .iter()

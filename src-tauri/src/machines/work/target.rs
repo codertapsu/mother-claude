@@ -24,8 +24,8 @@ use serde_json::{json, Value};
 use super::output::{self, Output};
 use super::shell::{self, Ending, Shell};
 use super::{
-    audit, is_run_id, publish, tail_of, work_id, Artifact, Direction, Run, RunRecord, RunState,
-    LIVE_TAIL, MAX_ARTIFACT, MAX_ARTIFACTS, MAX_COMMAND, MAX_TIMEOUT_SECS, TAIL,
+    audit, is_run_id, publish, tail_of, team_work_id, work_id, Artifact, Direction, Run, RunRecord,
+    RunState, LIVE_TAIL, MAX_ARTIFACT, MAX_ARTIFACTS, MAX_COMMAND, MAX_TIMEOUT_SECS, TAIL,
 };
 use crate::claude::paths;
 use crate::machines::chunks::{self, AppendError, Refusal};
@@ -51,6 +51,8 @@ const MAX_WALK: usize = 200_000;
 /// arrived for this long: the computer that sends it went away in the
 /// middle.
 pub const CODE_IDLE_MS: i64 = 10 * 60_000;
+/// A work folder of a team's checks is kept this long after its last run.
+pub const TEAM_FOLDER_MS: i64 = 30 * 24 * 60 * 60 * 1000;
 /// How often that is looked at while code comes.
 pub(crate) const CODE_LOOK: Duration = Duration::from_secs(60);
 /// What such a run or task says.
@@ -211,6 +213,18 @@ pub struct PrepareBody {
     /// this one calls it dangerous (paths written this computer's way).
     #[serde(default)]
     pub command: Option<String>,
+    /// The team whose check it is, for its own work folder.
+    #[serde(default)]
+    pub team: Option<String>,
+}
+
+/// The work folder of a run `from` asks for: the project's, or — for a
+/// team's check — that team's.
+fn work_of(from: &str, project: &str, team: Option<&str>) -> String {
+    match team {
+        Some(t) => team_work_id(from, project, t),
+        None => work_id(from, project),
+    }
 }
 
 /// `POST /peer/work/prepare`: where the project is here, its work folder,
@@ -226,7 +240,11 @@ pub async fn prepare(state: &AppState, from: &str, body: PrepareBody) -> ApiResu
             let env = crate::pending::DangerEnv::current(Some(&checkout.to_string_lossy()));
             crate::pending::sensitive_command(c, &env)
         });
-    let work = work_id(from, &body.project);
+    let team = body.team.as_deref();
+    if team.is_some_and(|t| !crate::orchestration::teams::is_team_id(t)) {
+        return Err(bad("The team."));
+    }
+    let work = work_of(from, &body.project, team);
     let folder = state
         .machines
         .work
@@ -250,6 +268,65 @@ pub async fn prepare(state: &AppState, from: &str, body: PrepareBody) -> ApiResu
         "shallow": haves.shallow,
         "dangerous": dangerous,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ForgetBody {
+    pub project: String,
+    pub team: String,
+}
+
+/// `POST /peer/work/forget {project, team}`: a team of `from`'s is gone,
+/// and the work folder its checks on the project had here goes too.
+pub async fn forget(state: &AppState, from: &str, body: ForgetBody) -> ApiResult<Value> {
+    if !crate::orchestration::teams::is_team_id(&body.team) {
+        return Err(bad("The team."));
+    }
+    let work = team_work_id(from, &body.project, &body.team);
+    let removed = drop_folder(state, &work).await;
+    Ok(json!({ "removed": removed }))
+}
+
+/// Remove a work folder of a team's checks, and its entry in the checkout
+/// it is a worktree of — never while a run uses it. Whether it is gone.
+async fn drop_folder(state: &AppState, work: &str) -> bool {
+    let w = &state.machines.work;
+    let (Some(folder), Some(mark)) = (w.folder(work), w.team_mark(work)) else {
+        return false;
+    };
+    let lock = w.lock_of(work);
+    let Ok(_one) = lock.try_lock_owned() else {
+        return false;
+    };
+    let git = state.machines.moves.git();
+    tokio::task::spawn_blocking(move || {
+        if folder.is_dir() {
+            let checkout = code::checkouts(&git, &folder).map(|(_, main)| main);
+            let gone = checkout.and_then(|c| code::remove_work_tree(&git, &c, &folder));
+            if let Err(e) = gone {
+                // Its checkout is gone: the folder is all there is.
+                tracing::info!(error = %e, "a team's work folder is no worktree any more");
+            }
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+        if folder.exists() {
+            return false;
+        }
+        let _ = std::fs::remove_file(mark);
+        true
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// The work folders of teams' checks nobody used for [`TEAM_FOLDER_MS`] go:
+/// their team is gone, and its computer could not say so.
+pub async fn drop_unused(state: &AppState, now: i64) {
+    for (work, used) in state.machines.work.team_marks() {
+        if now - used > TEAM_FOLDER_MS {
+            drop_folder(state, &work).await;
+        }
+    }
 }
 
 // ─── a run coming in ───────────────────────────────────────────────────────────
@@ -282,6 +359,9 @@ pub struct BeginBody {
     pub session: Option<String>,
     #[serde(default)]
     pub session_title: Option<String>,
+    /// The team's check that asks, in place of a session.
+    #[serde(default)]
+    pub check: Option<super::CheckRun>,
     pub files: Vec<FileSpec>,
 }
 
@@ -352,6 +432,16 @@ fn check_begin(b: &BeginBody, in_dir: &Path) -> ApiResult<()> {
     {
         return Err(bad("The session."));
     }
+    if let Some(c) = &b.check {
+        let long = |s: &str| s.len() > 300;
+        if !crate::orchestration::teams::is_team_id(&c.team)
+            || long(&c.label)
+            || long(&c.check)
+            || long(&c.title)
+        {
+            return Err(bad("The team's check."));
+        }
+    }
     if b.files.len() > MAX_FILES {
         return Err(bad("Too many files."));
     }
@@ -402,7 +492,8 @@ pub async fn begin(
 ) -> ApiResult<Value> {
     let dir = in_dir(state, &b.run)?;
     check_begin(&b, &dir)?;
-    if b.work != work_id(from, &b.project) {
+    let team = b.check.as_ref().map(|c| c.team.as_str());
+    if b.work != work_of(from, &b.project, team) {
         return Err(bad("The work folder."));
     }
     let checkout = locate(state, from, &b.project).await?;
@@ -443,6 +534,7 @@ pub async fn begin(
             shell: shell.kind.as_str().to_string(),
             session: b.session.clone(),
             session_title: b.session_title.clone(),
+            check: b.check.clone(),
             project: b.project.clone(),
             project_name: if b.project_name.is_empty() {
                 crate::machines::setup::folders::name_of(&b.project)
@@ -749,6 +841,9 @@ async fn runner(state: AppState, run: Arc<Run>, snap: String) {
         }
     }
     state.machines.work.note_reset(&r.work);
+    if r.check.is_some() {
+        state.machines.work.mark_team(&r.work);
+    }
     let dir = if r.cwd.is_empty() {
         PathBuf::from(&r.folder)
     } else {

@@ -139,7 +139,7 @@ async fn hand(
 
 /// How long a review waits for the work of a role on another computer that
 /// is still on its way here before it opens on what is here.
-pub(super) const LANDING_GRACE_MS: i64 = 10 * 60_000;
+pub(in crate::orchestration) const LANDING_GRACE_MS: i64 = 10 * 60_000;
 
 /// What `role` takes next in a pass of the loop, of `tasks`: a task to do
 /// for it or its kind that it may take, that waits for nothing and that no

@@ -1577,9 +1577,10 @@ task goes next:
   PowerShell on Windows: the command is written for it), a scrubbed
   environment, the whole process tree ended on a cancel or a timeout. One
   gate at a time on a computer, the one that waited longest first, for at
-  most `gateMinutes`. A worker without a worktree of its own, or one on
-  another computer, keeps the lead's gate (the template's validation
-  says so); a review task and the lead's own tasks have none.
+  most `gateMinutes`. A worker without a worktree of its own keeps the
+  lead's gate (the template's validation says so), and so does one on
+  another computer, unless a check names a computer (*Checks on other
+  computers*); a review task and the lead's own tasks have none.
 * **The task waits for it.** `task_done` answers at once: the task is in
   review with its gate queued (`gate`: its `run`, `state`, the command,
   when it was queued, started and ended, the commit, the exit code, the end
@@ -1730,8 +1731,41 @@ None: this computer, as the gate.
   shows each beside its computer (`computer`, `machine`). Another computer
   is another confirmation. A Mother Claude from before this reads commands
   nobody confirmed, and asks rather than run a Windows command here.
-* It runs for at most 120 minutes: what a computer gives a run of another
-  one.
+* **It runs there as a run of this computer's does** (docs/MACHINES.md
+  "Running commands on another computer"; `orchestration::gate::there`),
+  without a card: you confirmed it. The commit under test is sent — what the
+  worker committed, what a role on another computer brought back, or for a
+  `whole` check the team's branch, never the files somebody is writing — into
+  a **work folder of the team's own** there, set to it; the project's
+  checkout there is untouched, and the files git ignores stay between runs.
+  The command is in that computer's shell (PowerShell on Windows). That
+  computer needs a copy of the project, and must have given this one *Run*.
+  It takes at most 120 minutes: what a computer gives a run of another one.
+* **A run has a lane for each computer.** What runs here runs in turn, as
+  ever; what runs on DESKTOP-PC runs in turn there, meanwhile: one at a time
+  on each computer, all on the run's one commit. The first step that does
+  not pass ends the run and stops the others, and its output goes back to
+  the role, naming the computer. When every step passed, each is evidence on
+  the task with the computer it ran on (`evidence[].on`). The log of a check
+  there is its own (`GET …/gate?check=windows`; while it runs, the end of
+  what it printed).
+* **Only the command passes or fails.** That computer off, its *Run*
+  permission missing, no copy of the project there, a file in use, a lost
+  connection: the step **waits**, says why and since when
+  (`steps[].waits`), and is tried again by itself, a minute later at the
+  latest once that computer can. No verdict is given meanwhile. A run there
+  goes on while Mother Claude starts again here, and its result is picked
+  up; stopping the team ends it there, and it runs again later.
+* **Once a check names a computer, the work of roles on other computers is
+  checked too**, by every check for their tasks, here and there: here in
+  `<app data>/gates/<team>/tasks`, a work folder of Mother Claude's own set
+  to the commit the role brought back (never for a role in place in another
+  computer's folder: its work stays there, and the lead checks it).
+* It is the team's, not a session's: `machine_wait` and the like do not
+  reach it. That computer lists it under **Computers › Activity › Runs**,
+  where its user can cancel it: the task's review then goes on without it.
+  Removing the team removes its work folders on both computers; one on a
+  computer that cannot be told goes there once nobody used it for 30 days.
 * **Which computer is yours to say, never a session's**: a check the lead
   suggests may name none, and one that a session's proposal or an imported
   file names is left out and listed, as a role's is.
@@ -2994,9 +3028,12 @@ Every change is audited (`team.*`) and a device's is told to the desktop.
   permission modes remain the security boundary).
 * `--max-budget-usd` is a client-side estimate and only applies to accounts
   that pay per token; on a plan the budget shows as *not applied*.
-* The gate Mother Claude runs runs only in a worker's own worktree on this
-  computer; for a role on another computer, or in a shared checkout, the
-  lead runs it as before.
+* Mother Claude runs a team's gate and checks on the work of a worker in a
+  worktree of its own and, once a check names a computer, on what a role on
+  another computer brings back. For a role in a shared checkout, or in place
+  in another computer's folder, the lead runs them. What a paired computer
+  answers of a check is that computer's word: Mother Claude cannot prove what
+  ran there.
 * Foreign sessions cannot be started, stopped or resumed by a team; a dead
   one's role is taken over by an owned session when work arrives. Nor can
   a team's pause hold one, or a role on another computer: they are told to

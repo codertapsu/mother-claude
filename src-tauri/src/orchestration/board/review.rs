@@ -714,8 +714,8 @@ impl Board {
                 )
             }
             Some(g) => format!(
-                " Mother Claude's run of the gate (`{}`) {}.",
-                g.shown_cmd(),
+                " Mother Claude's run of the gate ({}) {}.",
+                g.shown(),
                 g.line()
             ),
             None => String::new(),

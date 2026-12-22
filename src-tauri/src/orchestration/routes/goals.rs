@@ -1,7 +1,7 @@
 //! The board's goals: their plans, their checks, their final review, the
 //! lead's questions; and the decisions the board keeps.
 
-use super::tasks::{diff_asked, GateQuery, GATE_PAGE};
+use super::tasks::{diff_asked, GateQuery};
 use super::*;
 
 /// `GET /api/teams/{id}/goals/{goal}/diff?file=&max=` → what the goal's
@@ -119,9 +119,9 @@ pub async fn get_goal(
         .ok_or_else(|| board_error(BoardError::NoGoal(goal)))
 }
 
-/// `GET /api/teams/{id}/goals/{goal}/gate?from=&max=` → the last run of
-/// the checks on the goal's whole change and a page of its log (`from`: a
-/// byte, from the end when negative; the last 64 KiB by default).
+/// `GET /api/teams/{id}/goals/{goal}/gate?check=&from=&max=` → the last run
+/// of the checks on the goal's whole change and a page of its log, as a
+/// task's.
 pub async fn get_goal_gate(
     Authed(_ctx): Authed,
     State(state): State<AppState>,
@@ -143,14 +143,7 @@ pub async fn get_goal_gate(
                 format!("No checks ran on goal {goal}'s whole change."),
             )
         })?;
-    let page = super::super::gate::whole_log_path(&state, &team.id, goal, gate.run).and_then(|p| {
-        crate::machines::work::output::read_page(
-            &p,
-            q.from.unwrap_or(-(GATE_PAGE as i64)),
-            q.max.unwrap_or(GATE_PAGE),
-        )
-        .ok()
-    });
+    let page = q.page(&state, &team, GateOf::Goal(goal), &gate);
     Ok(Json(json!({ "gate": gate, "log": page })))
 }
 

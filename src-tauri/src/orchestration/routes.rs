@@ -26,8 +26,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::board::{
-    Actor, AnswerDraft, BoardError, Decision, Goal, GoalChangeKind, GoalDraft, GoalPatch,
-    GoalStatus, TaskDraft, TaskPatch,
+    Actor, AnswerDraft, BoardError, Decision, GateOf, GateRun, Goal, GoalChangeKind, GoalDraft,
+    GoalPatch, GoalStatus, TaskDraft, TaskPatch,
 };
 use super::computers;
 use super::teams::{self, RoleOverride, Starter, Team, TeamFolder};

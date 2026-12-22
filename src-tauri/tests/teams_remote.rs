@@ -39,7 +39,9 @@ use mother_claude_lib::machines::grants::{Grant, GrantPair};
 use mother_claude_lib::machines::work::roles;
 use mother_claude_lib::machines::{self, code::GitRunner, transport};
 use mother_claude_lib::orchestration::delegation::{Author, SendError};
-use mother_claude_lib::orchestration::{board, charter, delegation, launcher, needs, teams, work};
+use mother_claude_lib::orchestration::{
+    board, charter, delegation, gate, launcher, needs, teams, work,
+};
 use mother_claude_lib::server::{self, auth::Auth, Ingress};
 use mother_claude_lib::state::{AppState, Inner, ServerConfig};
 use reqwest::StatusCode;
@@ -66,7 +68,12 @@ struct Machine {
 
 async fn machine(lookup: &MemoryLookup, name: &str) -> Machine {
     isolate();
-    let dir = kept::tempdir().unwrap();
+    machine_in(lookup, name, kept::tempdir().unwrap()).await
+}
+
+/// A computer whose data and Claude home are in `dir`: a new one, or one
+/// that starts again.
+async fn machine_in(lookup: &MemoryLookup, name: &str, dir: TempDir) -> Machine {
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(dir.path().join("data"));
     std::fs::create_dir_all(dir.path().join("data")).unwrap();
@@ -394,6 +401,7 @@ struct World {
     a: Machine,
     b: Machine,
     r: Repos,
+    lookup: MemoryLookup,
 }
 
 async fn world_with(b_gives_run: bool) -> World {
@@ -424,7 +432,7 @@ async fn world_with_grants(a_gives: Value, b_gives: Value) -> World {
         assert!(Instant::now() < deadline, "the root never reached B");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    World { a, b, r }
+    World { a, b, r, lookup }
 }
 
 /// A template whose `windows` role runs on `machine`; its lead runs on A.
@@ -4793,4 +4801,431 @@ async fn a_check_names_its_computer_which_is_confirmed_with_its_command() {
         view["checkMachines"][0]["whyNot"], "WIN-BOX is no longer paired with this computer.",
         "{view:#}"
     );
+}
+
+// ── checks on other computers (docs/TEAMS.md "Checks on other computers") ──
+
+/// A team whose `windows` role works on WIN-BOX, each of its finished tasks
+/// checked with `here` on A and with `there` on WIN-BOX.
+fn checked_everywhere(here: &str, there: &str) -> Value {
+    let mut t = template("WIN-BOX");
+    t["id"] = json!("checked-everywhere");
+    t["integration"]["gate"] = json!(here);
+    t["integration"]["gateRunner"] = json!("auto");
+    t["integration"]["checks"] = json!([
+        { "id": "windows", "title": "On Windows", "cmd": there, "machine": "WIN-BOX" }
+    ]);
+    t
+}
+
+impl World {
+    /// A team of `template`, every command it runs confirmed.
+    async fn confirmed(&self, template: Value) -> String {
+        let id = template["id"].as_str().unwrap().to_string();
+        self.save_template(template).await;
+        let mut body = json!({ "project": self.r.a.to_string_lossy(), "template": id });
+        let (s, e) = self.a.call("POST", "/teams", Some(body.clone())).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{e}");
+        body["acceptCommand"] = e["error"]["sha256"].clone();
+        let (s, v) = self.a.call("POST", "/teams", Some(body)).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        v["id"].as_str().unwrap().to_string()
+    }
+
+    /// The `windows` role's session for task `task`, the `n`th started on
+    /// B, and the folder it works in there.
+    async fn windows_on(&self, team: &str, task: u64, n: usize) -> (String, PathBuf) {
+        let session = launcher::start_role(&self.a.st, team, "windows", Some(task), &[])
+            .await
+            .expect("started on B");
+        let spawn = spawned(&self.b, n).await;
+        let folder = PathBuf::from(spawn["cwd"].as_str().unwrap());
+        self.b
+            .st
+            .mark_owned(&session, &folder.to_string_lossy(), n as i64)
+            .await;
+        (session, folder)
+    }
+
+    /// Task `task` of `team` once `pred` holds, Mother Claude's checks
+    /// pumped meanwhile as the launcher's loop does.
+    async fn checked(
+        &self,
+        team: &str,
+        task: u64,
+        what: &str,
+        pred: impl Fn(&Value) -> bool,
+    ) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            gate::pump(&self.a.st).await;
+            let t = self.a.task(team, task).await;
+            if pred(&t) {
+                return t;
+            }
+            assert!(Instant::now() < deadline, "{what}: {:#}", t["gate"]);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// A run on B runs its command.
+    async fn running_on_b(&self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !self
+            .runs_on_b()
+            .await
+            .iter()
+            .any(|r| r["state"] == "running")
+        {
+            assert!(Instant::now() < deadline, "it never ran there");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// The runs B knows, newest first.
+    async fn runs_on_b(&self) -> Vec<Value> {
+        let (s, v) = self.b.call("GET", "/machines/runs", None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        v["runs"].as_array().unwrap().clone()
+    }
+}
+
+async fn finish(m: &Machine, session: &str, task: u64) -> String {
+    let args = json!({ "id": task, "summary": "Done." });
+    let r = m.tool(session, "task_done", args).await;
+    assert!(!is_error(&r), "{}", text(&r));
+    text(&r)
+}
+
+/// The state of each step of a task's run.
+fn steps(t: &Value) -> Vec<&str> {
+    let steps = t["gate"]["steps"].as_array().unwrap();
+    steps.iter().map(|s| s["state"].as_str().unwrap()).collect()
+}
+
+/// What a role on another computer brought back is checked on every
+/// computer the team's checks name, at the commit it became here, in
+/// folders of Mother Claude's own: nobody's checkout changes. What passes is
+/// verified with where it ran; what fails there sends the task back with
+/// that computer's output.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_task_is_checked_on_each_computer_at_its_commit() {
+    let w = world_with(true).await;
+    let team = w
+        .confirmed(checked_everywhere("cat a.txt", "cat win.txt"))
+        .await;
+    let at_a = git(&w.r.a, &["rev-parse", "HEAD"]);
+    let first = w.task_for_windows(&team, "Windows build").await;
+    let (session, folder) = w.windows_on(&team, first, 1).await;
+    put(&folder, "win.txt", "built on windows\n");
+    let said = finish(&w.b, &session, first).await;
+    assert!(
+        said.contains(
+            "Mother Claude runs the checks (`cat a.txt`, and `cat win.txt` on WIN-BOX) on your \
+             work first"
+        ),
+        "{said}"
+    );
+    let t = w.a.task(&team, first).await;
+    assert_eq!(
+        (steps(&t), &t["gate"]["state"]),
+        (vec!["queued"; 2], &json!("queued"))
+    );
+
+    // ── both pass: verified, each where it ran, at the task's commit ──
+    let t = w
+        .checked(&team, first, "both pass", |t| {
+            t["gate"]["state"] == "passed"
+        })
+        .await;
+    assert_eq!(steps(&t), ["passed", "passed"], "{t:#}");
+    assert_eq!(t["gate"]["commit"], t["work"]["head"]);
+    let there = &t["gate"]["steps"][1];
+    assert_eq!(there["machine"], w.b.id());
+    assert_eq!(there["machineName"], "WIN-BOX");
+    assert!(there["tail"].as_str().unwrap().contains("built on windows"));
+    let evidence = &t["result"]["evidence"];
+    assert_eq!(evidence[0]["cmd"], "cat a.txt", "{evidence:#}");
+    assert!(evidence[0].get("on").is_none(), "{evidence:#}");
+    assert_eq!(
+        (&evidence[1]["on"], &evidence[1]["verified"]),
+        (&json!("WIN-BOX"), &json!(true))
+    );
+    assert_eq!(t["status"], "review");
+    // In folders of its own: neither checkout is touched.
+    for (repo, head) in [
+        (&w.r.a, &at_a),
+        (&w.r.b, &git(&w.r.b, &["rev-parse", "HEAD"])),
+    ] {
+        assert!(!repo.join("win.txt").exists());
+        assert_eq!(&git(repo, &["rev-parse", "HEAD"]), head);
+        assert_eq!(git(repo, &["status", "--porcelain"]), "");
+    }
+    // B lists the run as the team's: no session's, in the team's own folder.
+    let runs = w.runs_on_b().await;
+    assert_eq!(runs.len(), 1, "{runs:#?}");
+    let run = &runs[0];
+    assert_eq!(run["check"]["team"], team.as_str(), "{run:#}");
+    assert_eq!(
+        (
+            &run["check"]["check"],
+            &run["check"]["title"],
+            &run["check"]["task"]
+        ),
+        (&json!("windows"), &json!("On Windows"), &json!(first))
+    );
+    assert!(run["session"].is_null(), "{run:#}");
+    let project = dunce::canonicalize(&w.r.a).unwrap();
+    let project = project.to_string_lossy();
+    assert_ne!(run["work"], machines::work::work_id(&w.a.id(), &project));
+    let of_team = machines::work::team_work_id(&w.a.id(), &project, &team);
+    assert_eq!(run["work"], of_team);
+    // Its log, and the one here.
+    let log = |q: &str| {
+        let (a, path) = (&w.a, format!("/teams/{team}/tasks/{first}/gate{q}"));
+        async move { a.call("GET", &path, None).await.1["log"]["text"].to_string() }
+    };
+    assert!(log("?check=windows").await.contains("built on windows"));
+    let here = log("").await;
+    assert!(here.contains("── gate: cat a.txt ──"), "{here}");
+    assert!(!here.contains("built on windows"), "{here}");
+    // No session follows, reads or cancels a team's check.
+    w.a.st
+        .mark_owned("a0ee0000-1111-4222-8333-444455556666", &project, 1)
+        .await;
+    for tool in ["machine_wait", "machine_output", "machine_cancel"] {
+        let args = json!({ "id": run["id"] });
+        let r =
+            w.a.tool("a0ee0000-1111-4222-8333-444455556666", tool, args)
+                .await;
+        assert!(
+            is_error(&r) && text(&r).contains("not_found"),
+            "{}",
+            text(&r)
+        );
+    }
+
+    // ── a failure there: back to its role, with that computer's output ──
+    let second = w.task_for_windows(&team, "Windows paths").await;
+    launcher::stop_role(&w.a.st, &team, "windows", "between tasks").await;
+    let (session, folder) = w.windows_on(&team, second, 2).await;
+    put(&folder, "other.txt", "no win.txt in this one\n");
+    finish(&w.b, &session, second).await;
+    let t = w
+        .checked(&team, second, "fails there", |t| {
+            t["gate"]["state"] == "failed"
+        })
+        .await;
+    assert_eq!(t["status"], "todo", "{t:#}");
+    assert_eq!(steps(&t)[1], "failed");
+    let kept = w.a.st.teams.get(&team).unwrap().project;
+    let packet =
+        w.a.st
+            .teams
+            .boards
+            .read(&kept, |b| launcher::packet(b.get(second).unwrap(), b));
+    let at = t["gate"]["commit"].as_str().unwrap();
+    assert!(
+        packet.contains(&format!(
+            "Sent back by the gate: Mother Claude ran `cat win.txt` on WIN-BOX at commit {}, and \
+             it failed with exit code 1.",
+            &at[..12]
+        )),
+        "{packet}"
+    );
+
+    // ── the team gone: its folders go with it, on both computers ──
+    let there = PathBuf::from(run["folder"].as_str().unwrap());
+    assert!(there.is_dir());
+    let (s, v) =
+        w.a.call("POST", &format!("/teams/{team}/stop"), Some(json!({})))
+            .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = w.a.call("DELETE", &format!("/teams/{team}"), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while there.exists() {
+        assert!(Instant::now() < deadline, "its folder stays on B");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let trees = git(&w.r.b, &["worktree", "list", "--porcelain"]);
+    assert!(!trees.contains(&of_team), "{trees}");
+    assert!(!w.a._dir.path().join("data/gates").join(&team).exists());
+    let trees = git(&w.r.a, &["worktree", "list", "--porcelain"]);
+    assert!(!trees.contains("gates"), "{trees}");
+}
+
+/// A computer that is off, or that says no, is no failed test: its check
+/// waits, says why and since when, and runs once it can. Nobody gives a
+/// verdict meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_waits_for_its_computer_and_runs_once_it_can() {
+    let w = world_with(true).await;
+    let team = w
+        .confirmed(checked_everywhere("cat a.txt", "cat a.txt"))
+        .await;
+    let task = w.task_for_windows(&team, "Windows build").await;
+    let (session, folder) = w.windows_on(&team, task, 1).await;
+    put(&folder, "src/win.rs", "// windows\n");
+    finish(&w.b, &session, task).await;
+    transport::go_offline(&w.b.st).await;
+    let waits = |t: &Value| t["gate"]["steps"][1]["waits"].clone();
+    let t = w
+        .checked(&team, task, "it waits", |t| {
+            steps(t) == ["passed", "queued"] && !waits(t).is_null()
+        })
+        .await;
+    let off = waits(&t)["why"].as_str().unwrap().to_string();
+    assert!(
+        off.starts_with("WIN-BOX is offline") || off.starts_with("WIN-BOX can't be reached"),
+        "{off}"
+    );
+    assert_eq!(
+        (&t["gate"]["state"], &t["status"]),
+        (&json!("queued"), &json!("review"))
+    );
+    let since = waits(&t)["since"].clone();
+    let (s, e) =
+        w.a.call(
+            "POST",
+            &format!("/teams/{team}/tasks/{task}/review"),
+            Some(json!({ "verdict": "approve", "spec": "ok" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    let why = e["error"]["message"].as_str().unwrap();
+    assert!(
+        why.contains(&format!("On WIN-BOX it waits: {off}")),
+        "{why}"
+    );
+
+    // Back, without its Run permission: another reason, the same wait.
+    transport::come_back(&w.b.st);
+    transport::ensure_started(&w.b.st).await.unwrap();
+    let grants_of = |run: bool| {
+        let (b, path) = (&w.b, format!("/machines/{}", w.a.id()));
+        async move {
+            let (s, v) = b
+                .call("PATCH", &path, Some(json!({ "grants": grants(run) })))
+                .await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+        }
+    };
+    grants_of(false).await;
+    greet(&w.a, &w.b).await;
+    w.a.st.teams.gates.ask_again(&team);
+    let t = w
+        .checked(&team, task, "not allowed", |t| {
+            waits(t)["why"]
+                .as_str()
+                .is_some_and(|w| w.contains("Run permission"))
+        })
+        .await;
+    assert_eq!(waits(&t)["since"], since, "it waits since the first time");
+    assert!(w.runs_on_b().await.is_empty());
+
+    // Allowed: it runs, and the review opens.
+    grants_of(true).await;
+    greet(&w.a, &w.b).await;
+    let t = w
+        .checked(&team, task, "it runs", |t| t["gate"]["state"] == "passed")
+        .await;
+    assert_eq!(steps(&t), ["passed", "passed"]);
+    assert!(waits(&t).is_null(), "{t:#}");
+}
+
+/// A command there that never ends is stopped there once its time is up,
+/// its whole process tree with it, and so is one somebody cancels here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_elsewhere_is_stopped_at_its_time_and_on_a_cancel() {
+    let w = world_with(true).await;
+    let team = w
+        .confirmed(checked_everywhere("cat a.txt", "sleep 120"))
+        .await;
+    let task = w.task_for_windows(&team, "Windows build").await;
+    let (session, folder) = w.windows_on(&team, task, 1).await;
+    put(&folder, "src/win.rs", "// windows\n");
+    finish(&w.b, &session, task).await;
+    w.a.st.teams.gates.set_timeout(Some(Duration::from_secs(2)));
+    let t = w
+        .checked(&team, task, "out of time", |t| {
+            t["gate"]["state"] == "timedOut"
+        })
+        .await;
+    assert_eq!(t["gate"]["steps"][1]["note"], "within 2 s", "{t:#}");
+    assert_eq!(t["status"], "todo", "a failure: back to its role");
+    let over = |v: &[Value]| v.iter().all(|r| r["state"] == "cancelled");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !over(&w.runs_on_b().await) {
+        assert!(Instant::now() < deadline, "it goes on there");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    w.a.st.teams.gates.set_timeout(None);
+    launcher::stop_role(&w.a.st, &team, "windows", "between rounds").await;
+    let (session, folder) = w.windows_on(&team, task, 2).await;
+    put(&folder, "src/win.rs", "// windows, again\n");
+    finish(&w.b, &session, task).await;
+    w.checked(&team, task, "it runs there", |t| {
+        steps(t)[1] == "running" && t["gate"]["steps"][1]["there"].is_string()
+    })
+    .await;
+    w.running_on_b().await;
+    let path = format!("/teams/{team}/tasks/{task}/gate");
+    let (s, v) = w.a.call("DELETE", &path, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["gate"]["state"], "cancelled", "{v:#}");
+    assert_eq!(v["status"], "review", "its review goes on without it");
+    assert_eq!(w.runs_on_b().await[0]["state"], "cancelled");
+    let (s, _) = w.a.call("DELETE", &path, None).await;
+    assert_eq!(s, StatusCode::CONFLICT, "there is none to cancel");
+
+    // The team's folder there goes by itself once nobody used it for long
+    // (its computer may never say that the team is gone).
+    use machines::work::target::{drop_unused, TEAM_FOLDER_MS};
+    let folder = PathBuf::from(w.runs_on_b().await[0]["folder"].as_str().unwrap());
+    let now = chrono::Utc::now().timestamp_millis();
+    drop_unused(&w.b.st, now + TEAM_FOLDER_MS - 60_000).await;
+    assert!(folder.is_dir());
+    drop_unused(&w.b.st, now + TEAM_FOLDER_MS + 60_000).await;
+    assert!(!folder.exists());
+}
+
+/// A check on another computer goes on there while Mother Claude starts
+/// again here: its result is picked up, and nothing runs twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_elsewhere_goes_on_while_mother_claude_starts_again_here() {
+    let mut w = world_with(true).await;
+    let team = w
+        .confirmed(checked_everywhere("cat a.txt", "sleep 5; cat win.txt"))
+        .await;
+    let task = w.task_for_windows(&team, "Windows build").await;
+    let (session, folder) = w.windows_on(&team, task, 1).await;
+    put(&folder, "win.txt", "slow, and right\n");
+    finish(&w.b, &session, task).await;
+    w.checked(&team, task, "it runs there", |t| {
+        steps(t) == ["passed", "running"] && t["gate"]["steps"][1]["there"].is_string()
+    })
+    .await;
+    w.running_on_b().await;
+    // Mother Claude stops on A, and starts again.
+    transport::stop(&w.a.st).await;
+    let again = kept::tempdir().unwrap();
+    let dir = std::mem::replace(&mut w.a._dir, again);
+    w.a = machine_in(&w.lookup, "MAC-LEAD", dir).await;
+    machines::start(&w.a.st);
+    let t = w.a.task(&team, task).await;
+    assert_eq!(steps(&t), ["passed", "running"], "as it was: {t:#}");
+    let t = w
+        .checked(&team, task, "picked up", |t| t["gate"]["state"] == "passed")
+        .await;
+    let there = &t["gate"]["steps"][1];
+    assert!(there["tail"].as_str().unwrap().contains("slow, and right"));
+    assert_eq!(w.runs_on_b().await.len(), 1, "it ran once");
+    let cut = t["history"].as_array().unwrap().iter().any(|h| {
+        h["detail"]
+            .as_str()
+            .is_some_and(|d| d == "run 1 was cut on WIN-BOX (Mother Claude stopped): it runs again")
+    });
+    assert!(cut, "{t:#}");
 }

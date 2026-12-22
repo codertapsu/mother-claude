@@ -211,6 +211,7 @@ fn mother_claudes_gate_runs_between_task_done_and_done() {
             exit: Some(0),
             tail: "ok".into(),
             verified: true,
+            on: String::new(),
             extra: BTreeMap::new(),
         }],
         ..report(&[])
@@ -446,6 +447,7 @@ fn a_run_is_its_steps_and_one_command_reads_as_it_always_did() {
                 exit: Some(0),
                 tail: String::new(),
                 verified: false,
+                on: String::new(),
                 extra: BTreeMap::new(),
             })
             .collect(),
