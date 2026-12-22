@@ -1,0 +1,429 @@
+//! The computers a team's checks run on (docs/TEAMS.md "Checks on other
+//! computers"). A check of the template may name one (`Check::machine`): a
+//! paired computer, or a system (`os:windows`). Which computer that is, is
+//! settled when the team is started, resumed or changed — this computer
+//! when it is one the check names, else the paired one, asked for when
+//! several match — kept on the team ([`CheckComputer`]) and confirmed with
+//! the commands ([`commands_sha256`]): nobody is asked again at each run.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::templates::{Check, Template};
+use crate::machines::work::roles::{self, Candidate, MachineSpec};
+use crate::server::error::{ApiError, ApiResult};
+use crate::state::AppState;
+
+/// The computer a check that names one runs on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CheckComputer {
+    /// The paired computer's id; absent: this computer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// Its name when it was settled.
+    pub name: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Where each check that names a computer runs, by the check's id.
+pub type CheckComputers = BTreeMap<String, CheckComputer>;
+
+/// This computer, as [`pick`] reads it.
+#[derive(Debug, Clone, Default)]
+struct This {
+    id: Option<String>,
+    name: String,
+    os: String,
+}
+
+/// Why no computer was settled for a check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Unsettled {
+    /// Nothing here is what it names.
+    None,
+    /// Several are: which one is the person's to say.
+    Several(Vec<Candidate>),
+    /// The one asked for is not paired, or not what the check names.
+    Mismatch(String),
+}
+
+/// The computer a check that names `spec` runs on: the one `asked` for (a
+/// paired computer's id or name, or this one's), else the one it had
+/// (`before`) while it still is what the check names, else this computer
+/// when it is, else the one paired computer that is.
+fn pick(
+    spec: &MachineSpec,
+    asked: Option<&str>,
+    before: Option<&CheckComputer>,
+    this: &This,
+    paired: &[Candidate],
+) -> Result<CheckComputer, Unsettled> {
+    let named = |c: &Candidate, n: &str| {
+        c.id == n || c.display.eq_ignore_ascii_case(n) || c.name.eq_ignore_ascii_case(n)
+    };
+    let is_this = |n: &str| this.id.as_deref() == Some(n) || this.name.eq_ignore_ascii_case(n);
+    let here = match spec {
+        MachineSpec::Os(os) => *os == this.os,
+        MachineSpec::Named(n) => is_this(n),
+    };
+    let fits: Vec<&Candidate> = match spec {
+        MachineSpec::Os(os) => paired.iter().filter(|c| c.os == *os).collect(),
+        MachineSpec::Named(_) if here => Vec::new(),
+        // One computer has that id; names may be shared.
+        MachineSpec::Named(n) => match paired.iter().find(|c| c.id == *n) {
+            Some(c) => vec![c],
+            None => paired.iter().filter(|c| named(c, n)).collect(),
+        },
+    };
+    let this_one = || CheckComputer {
+        name: this.name.clone(),
+        ..Default::default()
+    };
+    let that = |c: &Candidate| CheckComputer {
+        machine: Some(c.id.clone()),
+        name: c.display.clone(),
+        ..Default::default()
+    };
+    if let Some(a) = asked.map(str::trim).filter(|a| !a.is_empty()) {
+        return match fits.iter().find(|c| named(c, a)) {
+            Some(c) => Ok(that(c)),
+            None if here && is_this(a) => Ok(this_one()),
+            None => Err(Unsettled::Mismatch(a.to_string())),
+        };
+    }
+    if let Some(b) = before {
+        match &b.machine {
+            None if here => return Ok(this_one()),
+            Some(m) => {
+                if let Some(c) = fits.iter().find(|c| c.id == *m) {
+                    return Ok(that(c));
+                }
+            }
+            None => {}
+        }
+    }
+    if here {
+        return Ok(this_one());
+    }
+    match fits.as_slice() {
+        [] => Err(Unsettled::None),
+        [one] => Ok(that(one)),
+        many => Err(Unsettled::Several(many.iter().copied().cloned().collect())),
+    }
+}
+
+/// What a check names, in words: "a Windows computer", "DESKTOP-PC".
+fn wanted(spec: &MachineSpec) -> String {
+    match spec {
+        MachineSpec::Os(os) => format!("a {} computer", roles::os_label(os)),
+        MachineSpec::Named(n) => n.clone(),
+    }
+}
+
+/// How a refusal names a check: its title, else its id.
+fn called(c: &Check) -> &str {
+    match c.title.trim() {
+        "" => &c.id,
+        t => t,
+    }
+}
+
+/// This computer.
+fn this(state: &AppState) -> This {
+    This {
+        id: crate::machines::self_id(state),
+        name: crate::machines::this_name(state),
+        os: crate::machines::protocol::this_os().to_string(),
+    }
+}
+
+/// Why a check that names `spec` could not be settled now: nothing here is
+/// what it names (a template-time warning; several is the start's to ask).
+pub fn warning(state: &AppState, spec: &str) -> Option<String> {
+    let spec = roles::parse_spec(spec)?;
+    let paired = roles::candidates(state);
+    match pick(&spec, None, None, &this(state), &paired) {
+        Err(Unsettled::None) => Some(format!(
+            "It runs on {}, and none is paired with this computer: pair it in Computers, or \
+             change its computer.",
+            wanted(&spec)
+        )),
+        _ => None,
+    }
+}
+
+/// Settle where the checks of `template` that name a computer run: as
+/// `asked` (by check id), else as `before`, else as it follows from what is
+/// paired. `422 machine_unknown` when nothing paired is what a check names,
+/// `409 choose_computer {check, computers}` when several are, `422
+/// machine_mismatch` when the one asked for is not, `422 check_unknown` for
+/// a check that is not there or names none.
+pub fn settle(
+    state: &AppState,
+    template: &Template,
+    asked: &BTreeMap<String, String>,
+    before: &CheckComputers,
+) -> ApiResult<CheckComputers> {
+    let checks = template.checks();
+    let naming: Vec<(&Check, MachineSpec)> = checks
+        .iter()
+        .filter_map(|c| Some((c, roles::parse_spec(c.machine_spec()?)?)))
+        .collect();
+    if let Some(id) = asked
+        .keys()
+        .find(|id| !naming.iter().any(|(c, _)| c.id == **id))
+    {
+        return Err(ApiError::unprocessable(
+            "check_unknown",
+            format!("No check {id:?} of this team names a computer."),
+        )
+        .with("check", id.clone()));
+    }
+    if naming.is_empty() {
+        return Ok(CheckComputers::new());
+    }
+    let this = this(state);
+    let paired = roles::candidates(state);
+    let mut out = CheckComputers::new();
+    for (c, spec) in &naming {
+        let ask = asked.get(&c.id).map(String::as_str);
+        let got = pick(spec, ask, before.get(&c.id), &this, &paired);
+        let (what, name) = (wanted(spec), called(c));
+        let settled = got.map_err(|why| match why {
+            Unsettled::None => ApiError::unprocessable(
+                "machine_unknown",
+                format!(
+                    "The check {name} runs on {what}, and none is paired with this computer: \
+                     pair it in Computers, or change the check's computer."
+                ),
+            ),
+            Unsettled::Several(of) => ApiError::conflict(
+                "choose_computer",
+                format!(
+                    "The check {name} runs on {what}, and you have several: {}. Say which.",
+                    of.iter()
+                        .map(|c| c.display.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+            .with(
+                "computers",
+                json!(of
+                    .iter()
+                    .map(|c| json!({ "id": c.id, "name": c.display, "online": c.online }))
+                    .collect::<Vec<_>>()),
+            ),
+            Unsettled::Mismatch(a) => ApiError::unprocessable(
+                "machine_mismatch",
+                format!(
+                    "The check {name} runs on {what}: {a} is not one paired with this computer."
+                ),
+            ),
+        });
+        out.insert(
+            c.id.clone(),
+            settled.map_err(|e| e.with("check", c.id.clone()))?,
+        );
+    }
+    Ok(out)
+}
+
+/// One command as a person confirms it once a check of the team names a
+/// computer.
+#[derive(Serialize)]
+struct Confirmed<'a> {
+    cmd: &'a str,
+    /// The paired computer it runs on (its id); `None`: this one.
+    machine: Option<&'a str>,
+}
+
+/// The SHA-256 of what a person confirms that Mother Claude runs for a team
+/// (`Team::gate_sha256`): of the commands alone, as it always was
+/// ([`Template::checks_sha256`]), until a check names a computer — then of
+/// each command with the computer it runs on, so a Mother Claude from
+/// before that reads commands nobody confirmed and runs none of them here.
+/// `None`: there are none.
+pub fn commands_sha256(template: &Template, computers: &CheckComputers) -> Option<String> {
+    let checks = template.checks();
+    if checks.iter().all(|c| c.machine_spec().is_none()) {
+        return template.checks_sha256();
+    }
+    let list: Vec<Confirmed> = checks
+        .iter()
+        .map(|c| Confirmed {
+            cmd: &c.cmd,
+            machine: match (c.machine_spec(), computers.get(&c.id)) {
+                (None, _) => None,
+                (Some(_), Some(x)) => x.machine.as_deref(),
+                // Settled nowhere: never what somebody confirmed.
+                (Some(_), None) => Some("unsettled"),
+            },
+        })
+        .collect();
+    let text = serde_json::to_string(&list).unwrap_or_default();
+    Some(crate::claude::secrets::sha256_hex(text.as_bytes()))
+}
+
+/// Where a check runs, as the Teams page shows it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CheckPlace {
+    pub check: String,
+    /// The paired computer's id; absent: this computer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    pub name: String,
+    /// Why nothing can run there now (it is offline, it has not given this
+    /// computer its Run permission, …).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why_not: Option<String>,
+}
+
+/// Why nothing can run on the paired computer `machine` (called `name` when
+/// it was settled) now; `None`: it can.
+pub fn why_not(state: &AppState, machine: &str, name: &str) -> Option<String> {
+    match state.machines.store_read(|f| f.peer(machine).cloned()) {
+        Some(peer) => crate::machines::work::source::why_not(state, &peer),
+        None => Some(format!("{name} is no longer paired with this computer.")),
+    }
+}
+
+/// Where the checks that name a computer run, in the template's order.
+pub fn places(
+    state: &AppState,
+    template: &Template,
+    computers: &CheckComputers,
+) -> Vec<CheckPlace> {
+    template
+        .checks()
+        .iter()
+        .filter_map(|c| {
+            let x = computers
+                .get(&c.id)
+                .filter(|_| c.machine_spec().is_some())?;
+            Some(CheckPlace {
+                check: c.id.clone(),
+                machine: x.machine.clone(),
+                name: match &x.machine {
+                    Some(m) if state.machines.store_read(|f| f.peer(m).is_some()) => {
+                        crate::machines::peer_name(state, m)
+                    }
+                    _ => x.name.clone(),
+                },
+                why_not: x
+                    .machine
+                    .as_deref()
+                    .and_then(|m| why_not(state, m, &x.name)),
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn computer(id: &str, name: &str, os: &str) -> Candidate {
+        Candidate {
+            id: id.into(),
+            name: name.into(),
+            display: name.into(),
+            os: os.into(),
+            online: false,
+            may_run: false,
+        }
+    }
+
+    fn mac() -> This {
+        This {
+            id: Some("m0".into()),
+            name: "MacBook".into(),
+            os: "macos".into(),
+        }
+    }
+
+    fn settled(spec: &str, asked: Option<&str>, before: Option<&CheckComputer>) -> String {
+        let paired = [
+            computer("m1", "DESKTOP-PC", "windows"),
+            computer("m2", "Laptop", "windows"),
+            computer("m3", "Mac mini", "macos"),
+            computer("m4", "Server", "linux"),
+        ];
+        let spec = roles::parse_spec(spec).unwrap();
+        match pick(&spec, asked, before, &mac(), &paired) {
+            Ok(c) => format!("{} {}", c.machine.as_deref().unwrap_or("here"), c.name),
+            Err(Unsettled::None) => "none".into(),
+            Err(Unsettled::Several(of)) => format!("several {}", of.len()),
+            Err(Unsettled::Mismatch(a)) => format!("not {a}"),
+        }
+    }
+
+    #[test]
+    fn a_check_runs_here_when_it_may_else_on_the_paired_computer_it_names() {
+        // One of that system, off or not: a check waits for it.
+        assert_eq!(settled("os:linux", None, None), "m4 Server");
+        assert_eq!(settled("desktop-pc", None, None), "m1 DESKTOP-PC");
+        assert_eq!(settled("m2", None, None), "m2 Laptop");
+        // This computer is a Mac: a check for macOS runs here, unless the
+        // other Mac was asked for — which it then keeps.
+        assert_eq!(settled("os:macos", None, None), "here MacBook");
+        assert_eq!(settled("macbook", None, None), "here MacBook");
+        assert_eq!(settled("os:macos", Some("Mac mini"), None), "m3 Mac mini");
+        let mini = CheckComputer {
+            machine: Some("m3".into()),
+            name: "Mac mini".into(),
+            ..Default::default()
+        };
+        assert_eq!(settled("os:macos", None, Some(&mini)), "m3 Mac mini");
+        assert_eq!(
+            settled("os:macos", Some("MacBook"), Some(&mini)),
+            "here MacBook"
+        );
+        // Several: the person says which, once.
+        assert_eq!(settled("os:windows", None, None), "several 2");
+        assert_eq!(settled("os:windows", Some("m2"), None), "m2 Laptop");
+        // What it had is no longer what it names, or no longer paired.
+        assert_eq!(settled("os:windows", None, Some(&mini)), "several 2");
+        assert_eq!(settled("os:freebsd", None, Some(&mini)), "none");
+        assert_eq!(settled("Old PC", None, None), "none");
+        // One that is not what the check names is never taken for it.
+        assert_eq!(settled("os:windows", Some("Server"), None), "not Server");
+        assert_eq!(settled("os:windows", Some("MacBook"), None), "not MacBook");
+    }
+
+    #[test]
+    fn what_is_confirmed_names_the_computers_once_a_check_does() {
+        let mut t = Template::default();
+        t.integration.gate = Some("npm test".into());
+        t.integration.checks = vec![Check {
+            id: "windows".into(),
+            cmd: "npm test".into(),
+            ..Default::default()
+        }];
+        let none = CheckComputers::new();
+        assert_eq!(commands_sha256(&t, &none), t.checks_sha256());
+        t.integration.checks[0].machine = Some("os:windows".into());
+        let on = |machine: Option<&str>| {
+            let c = CheckComputer {
+                machine: machine.map(str::to_string),
+                name: "PC".into(),
+                ..Default::default()
+            };
+            commands_sha256(&t, &CheckComputers::from([("windows".into(), c)])).unwrap()
+        };
+        // An older version reads another list, and runs none of it here.
+        assert_ne!(Some(on(Some("m1"))), t.checks_sha256());
+        assert_ne!(Some(on(None)), t.checks_sha256());
+        // Another computer, or none settled, is not what was confirmed.
+        assert_ne!(on(Some("m1")), on(Some("m2")));
+        assert_ne!(on(Some("m1")), on(None));
+        assert_ne!(commands_sha256(&t, &none).unwrap(), on(None));
+        assert_eq!(on(Some("m1")), on(Some("m1")));
+        assert_eq!(commands_sha256(&Template::default(), &none), None);
+    }
+}

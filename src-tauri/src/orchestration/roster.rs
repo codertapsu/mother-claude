@@ -19,6 +19,8 @@
 //! session that runs or starts, work under way, or a role the review
 //! stages, the flow, the merge or open tasks still name.
 
+use std::collections::BTreeMap;
+
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -532,7 +534,8 @@ fn device_words(edit: &Edit, team: &Team) -> String {
 /// as it is to be; `what`: the fields or settings it changes (none: the
 /// team as it is); `account`: the edited role's own account (`Some(None)`:
 /// the team's); `accept`: the SHA-256 of a gate command the person
-/// confirmed.
+/// confirmed; `machines`: the computer they chose for a check that names
+/// one, by the check's id.
 #[allow(clippy::too_many_arguments)]
 async fn apply(
     state: &AppState,
@@ -543,6 +546,7 @@ async fn apply(
     what: Vec<String>,
     account: Option<Option<String>>,
     accept: Option<&str>,
+    machines: &BTreeMap<String, String>,
 ) -> ApiResult<Team> {
     if what.is_empty() {
         return Ok(before);
@@ -629,8 +633,17 @@ async fn apply(
     // A gate Mother Claude runs: its commands confirmed once more when they
     // are new to the team, or others.
     after.gate_sha256 = None;
+    let checks_change =
+        before.template.integration != after.template.integration || !machines.is_empty();
+    if !after.template.runs_unasked() {
+        after.check_machines.clear();
+    } else if checks_change {
+        // Where they run is settled with them.
+        let was = &before.check_machines;
+        after.check_machines = super::computers::settle(state, &after.template, machines, was)?;
+    }
     if after.template.runs_unasked() {
-        let sha = after.template.checks_sha256().unwrap_or_default();
+        let sha = after.commands_sha256().unwrap_or_default();
         let kept = before.template.runs_unasked() && before.gate_sha256.as_deref() == Some(&sha);
         after.gate_sha256 = match kept {
             true => Some(sha),
@@ -646,6 +659,7 @@ async fn apply(
                 confirm_gate(
                     ctx,
                     &after.template,
+                    &after.check_machines,
                     &after.project,
                     accept,
                     "Having Mother Claude run a team's gate",
@@ -729,6 +743,7 @@ async fn apply(
             t.overrides = after.overrides.clone();
             t.starter = after.starter.clone();
             t.gate_sha256 = after.gate_sha256.clone();
+            t.check_machines = after.check_machines.clone();
             for r in &changed {
                 if let Some(s) = t.roles.get_mut(r).filter(|s| s.session_id.is_some()) {
                     s.charter_changed = true;
@@ -862,6 +877,7 @@ async fn add_asked(
         what,
         None,
         None,
+        &BTreeMap::new(),
     )
     .await
 }
@@ -897,6 +913,7 @@ pub async fn add_role(
         what,
         account,
         None,
+        &BTreeMap::new(),
     )
     .await?;
     let view = teams::view(&state, &team).await;
@@ -966,6 +983,7 @@ pub async fn change_role(
         what,
         account,
         None,
+        &BTreeMap::new(),
     )
     .await?;
     Ok(Json(teams::view(&state, &team).await))
@@ -996,6 +1014,7 @@ pub async fn remove_role(
         what,
         None,
         None,
+        &BTreeMap::new(),
     )
     .await?;
     Ok(Json(teams::view(&state, &team).await))
@@ -1003,11 +1022,13 @@ pub async fn remove_role(
 
 /// `PATCH /api/teams/{id}/settings {approvals?, review?, flow?,
 /// idleStopMinutes?, integration?: {review?, gate?, gateRunner?,
-/// gateMinutes?, checks?, finish?, target?, mergeBy?}, acceptCommand?}` →
+/// gateMinutes?, checks?, finish?, target?, mergeBy?}, acceptCommand?,
+/// checkMachines?}` →
 /// the team: each one given merged into its template (`null` takes one
 /// back: `review: null` leaves no review stages; `checks`, a list, is
 /// replaced whole). A gate or checks Mother Claude is to run anew need
-/// their commands confirmed (`acceptCommand`, as a start).
+/// their commands confirmed (`acceptCommand`, as a start), and a check that
+/// names a computer the one it runs on where several are (`checkMachines`).
 pub async fn change_settings(
     ManageData(ctx): ManageData,
     State(state): State<AppState>,
@@ -1034,7 +1055,7 @@ pub async fn change_settings(
     let mut patch = Map::new();
     for (k, v) in &body {
         match k.as_str() {
-            "acceptCommand" => {}
+            "acceptCommand" | "checkMachines" => {}
             "integration" => {
                 let Value::Object(i) = v else {
                     return Err(ApiError::unprocessable(
@@ -1069,6 +1090,22 @@ pub async fn change_settings(
     if what.is_empty() && template.runs_unasked() && !super::needs::gate_confirmed(&before) {
         what.push("integration.gate".into());
     }
+    // Another computer for a check that names one is a change of its own.
+    let machines: BTreeMap<String, String> = match body.get("checkMachines") {
+        None | Some(Value::Null) => BTreeMap::new(),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| {
+            ApiError::unprocessable(
+                "invalid_settings",
+                "checkMachines is a JSON object: a computer's id or name for each check.",
+            )
+        })?,
+    };
+    if what.is_empty() && !machines.is_empty() && template.runs_unasked() {
+        let was = &before.check_machines;
+        if super::computers::settle(&state, &template, &machines, was)? != *was {
+            what.push("integration.checks".into());
+        }
+    }
     let accept = body
         .get("acceptCommand")
         .and_then(Value::as_str)
@@ -1082,6 +1119,7 @@ pub async fn change_settings(
         what,
         None,
         accept.as_deref(),
+        &machines,
     )
     .await?;
     Ok(Json(teams::view(&state, &team).await))
@@ -1126,6 +1164,7 @@ pub(super) async fn edit_as(
         what,
         None,
         accept,
+        &BTreeMap::new(),
     )
     .await
 }
@@ -1244,6 +1283,7 @@ mod tests {
             brief: None,
             brief_goal: None,
             gate_sha256: None,
+            check_machines: Default::default(),
             role_requests: Vec::new(),
             paused: None,
             routines: Vec::new(),

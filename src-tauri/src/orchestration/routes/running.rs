@@ -26,6 +26,8 @@ pub async fn observed(Authed(_ctx): Authed, State(state): State<AppState>) -> Js
 pub struct ResumeBody {
     /// As [`StartBody::accept_command`].
     pub accept_command: Option<String>,
+    /// As [`StartBody::check_machines`]: another choice than the team's.
+    pub check_machines: BTreeMap<String, String>,
 }
 
 /// `GET /api/teams/{id}` → the team.
@@ -145,7 +147,7 @@ pub(super) fn not_paused(team: &Team) -> ApiResult<()> {
     }
 }
 
-/// `POST /api/teams/{id}/resume {acceptCommand?}`: a stopped team runs
+/// `POST /api/teams/{id}/resume {acceptCommand?, checkMachines?}`: a stopped team runs
 /// again (its lead and the roles with work start as capacity allows). One
 /// whose gate Mother Claude runs asks for its command to be confirmed
 /// again (`409 confirm_command`).
@@ -162,9 +164,20 @@ pub async fn resume_team(
             "Resuming a team with a role that runs without permission prompts",
         )?;
     }
+    // Where its checks run is settled again: a computer may be gone.
+    let check_machines = match team.template.runs_unasked() {
+        true => computers::settle(
+            &state,
+            &team.template,
+            &body.check_machines,
+            &team.check_machines,
+        )?,
+        false => computers::CheckComputers::new(),
+    };
     let gate_sha256 = confirm_gate(
         &ctx,
         &team.template,
+        &check_machines,
         &team.project,
         body.accept_command.as_deref(),
         "Resuming a team whose gate Mother Claude runs",
@@ -172,6 +185,7 @@ pub async fn resume_team(
     state.teams.update(&id, |t| {
         t.stopped = false;
         t.gate_sha256 = gate_sha256.clone();
+        t.check_machines = check_machines.clone();
     });
     audit(
         &state,

@@ -469,7 +469,7 @@ that turned into several commits, or was done differently, says so here and unde
 
 - [x] 1. `refactor(machines): start a run without a session that asks`
 - [x] 2. `fix(machines): a run cut while its code was sent ends, and says so`
-- [ ] 3. `feat(teams): a check names its computer`
+- [x] 3. `feat(teams): a check names its computer`
 - [ ] 4. `feat(teams): run a task's check on another computer`
 - [ ] 5. `feat(teams): run the whole-change check on every computer it names`
 - [ ] 6. `feat(teams): a check waits for a computer that is off`
@@ -525,3 +525,4 @@ that turned into several commits, or was done differently, says so here and unde
 | M1.6 | A task's packet opens with one or two git commands | Up to four: `git stash push` comes first where the worktree holds changes nobody committed, else the reset would drop them. A task sent back goes on from its own work instead of the newest code, and a team whose lead merges nothing starts its tasks as before: there is no newer code to bring |
 | M1.7 | Exactly the command the task gave needs no card | The commands also turn the repository's hooks off where it has any (`-c core.hooksPath=/dev/null`): a worker may change what they run, so an allowed merge could have run code nobody approved |
 | M1.8 | `POST …/roles/{binding}/code` sets the copy at each hand-out | It is asked twice: first what that computer needs (it answers with the work of a task the role lost, which comes back as that task's branch before anything is set), then with the code. A role elsewhere gets the lead's committed code only, never the half-written files of its folder |
+| M2.3 | `os:windows` names a paired computer | …or this one, when it is of that system: a template with a check for macOS and one for Windows then works whichever of the two leads. `Team.check_machines` also keeps the computer's name, so a check for one that is no longer paired still says which it was |

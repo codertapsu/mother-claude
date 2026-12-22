@@ -20,12 +20,14 @@ fn template_from(body: Value) -> ApiResult<Template> {
         .map_err(|e| ApiError::unprocessable("invalid_template", format!("Not a template: {e}")))
 }
 
-/// What a template's roles name of the paired computers: a warning for each
-/// computer no pairing matches (a start refuses them).
+/// What a template's roles and checks name of the paired computers: a
+/// warning for each computer no pairing matches (a start refuses them).
 fn machine_warnings(state: &AppState, t: &Template) -> Vec<templates::Issue> {
-    templates::machine_warnings(t, &|spec| {
-        crate::machines::work::roles::spec_warning(state, spec)
-    })
+    templates::machine_warnings(
+        t,
+        &|spec| crate::machines::work::roles::spec_warning(state, spec),
+        &|spec| computers::warning(state, spec),
+    )
 }
 
 /// `GET /api/team-templates` → `{templates: [{…template, builtin, report}]}`.

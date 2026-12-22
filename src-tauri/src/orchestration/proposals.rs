@@ -62,6 +62,9 @@ pub struct LeftOut {
     /// The role's id; empty for the template's own.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub role: String,
+    /// The check's id, for a computer a check named.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub check: String,
     /// `computer` or `account`.
     pub what: String,
     pub value: String,
@@ -306,6 +309,7 @@ pub fn checked(raw: Value) -> Result<(Template, Vec<LeftOut>, Vec<Issue>), Vec<I
         if let Some(a) = named(obj.remove("account")) {
             left_out.push(LeftOut {
                 role: String::new(),
+                check: String::new(),
                 what: "account".into(),
                 value: a,
             });
@@ -320,6 +324,7 @@ pub fn checked(raw: Value) -> Result<(Template, Vec<LeftOut>, Vec<Issue>), Vec<I
                 if let Some(m) = named(r.remove("machine")) {
                     left_out.push(LeftOut {
                         role: role.clone(),
+                        check: String::new(),
                         what: "computer".into(),
                         value: m,
                     });
@@ -327,10 +332,33 @@ pub fn checked(raw: Value) -> Result<(Template, Vec<LeftOut>, Vec<Issue>), Vec<I
                 if let Some(a) = named(r.remove("account")) {
                     left_out.push(LeftOut {
                         role,
+                        check: String::new(),
                         what: "account".into(),
                         value: a,
                     });
                 }
+            }
+        }
+        let checks = obj
+            .get_mut("integration")
+            .and_then(|i| i.get_mut("checks"))
+            .and_then(Value::as_array_mut);
+        for c in checks
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
+            if let Some(m) = named(c.remove("machine")) {
+                left_out.push(LeftOut {
+                    role: String::new(),
+                    check: c
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    what: "computer".into(),
+                    value: m,
+                });
             }
         }
     }
@@ -608,6 +636,10 @@ mod tests {
                 { "id": "writer", "title": "Writer", "machine": "os:windows",
                   "account": "work", "charter": "Write the pages." }
             ],
+            "integration": { "gateRunner": "auto", "checks": [
+                { "id": "links", "cmd": "npm run links", "machine": "DESKTOP-PC" },
+                { "id": "spelling", "cmd": "npm run spelling" }
+            ] },
             "account": "work"
         })
     }
@@ -620,15 +652,22 @@ mod tests {
         assert!(t.roles[1].extra.is_empty() && t.extra.is_empty(), "{t:?}");
         let what = |role: &str, what: &str, value: &str| LeftOut {
             role: role.into(),
+            check: String::new(),
             what: what.into(),
             value: value.into(),
         };
+        let checks = &t.integration.checks;
+        assert!(checks.iter().all(|c| c.machine.is_none()), "{checks:?}");
         assert_eq!(
             left,
             [
                 what("", "account", "work"),
                 what("writer", "computer", "os:windows"),
                 what("writer", "account", "work"),
+                LeftOut {
+                    check: "links".into(),
+                    ..what("", "computer", "DESKTOP-PC")
+                },
             ]
         );
         assert!(

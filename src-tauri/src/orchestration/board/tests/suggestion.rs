@@ -107,7 +107,7 @@ fn a_suggestion_takes_what_its_kind_says_and_nothing_else() {
     );
     assert_eq!(
         refused(elsewhere),
-        "Suggestion 1's check has what a check does not take: account, machine."
+        "Suggestion 1's check has what a check does not take: account."
     );
     // What each kind needs, and nothing besides.
     let no_why = SuggestionDraft {
@@ -148,6 +148,9 @@ fn a_suggestion_takes_what_its_kind_says_and_nothing_else() {
         refused(of(SuggestionKind::Check, json!({ "classes": "test" })))
             .starts_with("Suggestion 1's check is not one a template takes")
     );
+    let elsewhere = json!({ "id": "windows", "cmd": "npm test", "machine": "os:windows" });
+    assert!(refused(of(SuggestionKind::Check, elsewhere))
+        .contains("which computer runs a check is your user's to set"));
     let long = line("frontend", &"x".repeat(601));
     assert_eq!(
         refused(long),

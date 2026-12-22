@@ -1757,7 +1757,7 @@ export interface TemplateProposal {
   session?: string;
   cwd?: string;
   /** What it named of computers and accounts, left out. */
-  leftOut?: { role?: string; what: string; value: string }[];
+  leftOut?: { role?: string; check?: string; what: string; value: string }[];
   /** What a save would say of it now. */
   report?: TemplateReport;
   sessionName?: string;

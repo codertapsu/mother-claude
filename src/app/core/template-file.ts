@@ -30,12 +30,14 @@ export interface TemplateFile {
   template: TeamTemplate;
 }
 
-/** A setting an import leaves out: the computer a role ran on, or an
- * account, which name the other person's pairings and sign-ins. */
+/** A setting an import leaves out: the computer a role or a check ran on,
+ * or an account, which name the other person's pairings and sign-ins. */
 export interface LeftOut {
   /** The role's id and title; empty for the template's own. */
   role: string;
   title: string;
+  /** The check whose computer it was (its title, else its id). */
+  check?: string;
   what: 'computer' | 'account';
   value: string;
 }
@@ -138,10 +140,18 @@ export function planProposal(
 ): TemplateImport {
   const plan = planImport(p.template, existing);
   const roles = new Map((p.template.roles ?? []).map((r) => [r.id, r.title || r.id] as const));
+  const checks = p.template.integration?.checks ?? [];
   for (const l of p.leftOut ?? []) {
     if (l.what !== 'computer' && l.what !== 'account') continue;
     const role = l.role ?? '';
-    plan.leftOut.push({ role, title: roles.get(role) ?? role, what: l.what, value: l.value });
+    const check = l.check && (checks.find((c) => c.id === l.check)?.title || l.check);
+    plan.leftOut.push({
+      role,
+      title: roles.get(role) ?? role,
+      ...(check ? { check } : {}),
+      what: l.what,
+      value: l.value,
+    });
   }
   plan.proposal = {
     id: p.id,
@@ -155,9 +165,9 @@ export function planProposal(
 
 /**
  * Ready `t` to be imported among `existing` (every template here, built in
- * or the user's): the list's own fields, the computer each role runs on and
- * any account left out and listed; an id or a name already taken here
- * gives way to the next free one. Everything else — charters, modes, the
+ * or the user's): the list's own fields, the computer each role and check
+ * runs on and any account left out and listed; an id or a name already
+ * taken here gives way to the next free one. Everything else — charters, modes, the
  * gate, which roles start with the team — is kept for the person to read.
  */
 export function planImport(
@@ -184,6 +194,14 @@ export function planImport(
     const roleAccount = named(role['account']);
     if (roleAccount) leftOut.push({ role: id, title, what: 'account', value: roleAccount });
     delete role['account'];
+  }
+  const checks = (copy['integration'] as { checks?: unknown } | undefined)?.checks;
+  for (const c of Array.isArray(checks) ? checks : []) {
+    if (!isObject(c)) continue;
+    const machine = named(c['machine']);
+    const check = named(c['title']) || named(c['id']);
+    if (machine) leftOut.push({ role: '', title: '', check, what: 'computer', value: machine });
+    delete c['machine'];
   }
   const out: TemplateImport = { template: copy as TeamTemplate, leftOut };
   const ids = new Set(existing.map((x) => x.id));

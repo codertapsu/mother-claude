@@ -29,6 +29,7 @@ use super::board::{
     Actor, AnswerDraft, BoardError, Decision, Goal, GoalChangeKind, GoalDraft, GoalPatch,
     GoalStatus, TaskDraft, TaskPatch,
 };
+use super::computers;
 use super::teams::{self, RoleOverride, Starter, Team, TeamFolder};
 use super::templates::{self, Check, Template, TemplateError, GATE_CHECK};
 use crate::claude::owned::{self, Caller, EFFORT_LEVELS, PERMISSION_MODES};

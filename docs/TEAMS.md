@@ -1704,6 +1704,38 @@ most six, in order): lint, tests, a build, each with its own result.
     goal's sheet shows the run part by part, with its log (`GET
     …/goals/{n}/gate`).
 
+### Checks on other computers
+
+A check may name **the computer it runs on** (`machine`): a paired
+computer's name or id, or a system — `os:windows`, `os:macos`, `os:linux`.
+None: this computer, as the gate.
+
+```json
+{"id": "windows", "title": "The tests on Windows", "cmd": "npm test",
+ "machine": "os:windows"}
+```
+
+* **Which computer that is, is settled as the team starts**
+  (`orchestration::computers`): this one when it is what the check names
+  (`os:macos` on a Mac), else the paired one that is. When several are, you
+  say which (`checkMachines: {"windows": "DESKTOP-PC"}`, else `409
+  choose_computer` with the list); when none is, `422 machine_unknown`. It
+  need not be on. It is settled again when the team is resumed and when its
+  checks change (`checkMachines` there too); the computer a check had stays
+  while it is still what the check names. The team shows where each runs
+  and why nothing can run there now (`checkMachines`).
+* **Confirmed with its computer.** As soon as one check names a computer,
+  what you confirm is every command *with the computer it runs on*:
+  `acceptCommand` is the SHA-256 of that list, and `409 confirm_command`
+  shows each beside its computer (`computer`, `machine`). Another computer
+  is another confirmation. A Mother Claude from before this reads commands
+  nobody confirmed, and asks rather than run a Windows command here.
+* It runs for at most 120 minutes: what a computer gives a run of another
+  one.
+* **Which computer is yours to say, never a session's**: a check the lead
+  suggests may name none, and one that a session's proposal or an imported
+  file names is left out and listed, as a role's is.
+
 ### Finishing a goal
 
 A goal is done when its whole change is right, not only each of its

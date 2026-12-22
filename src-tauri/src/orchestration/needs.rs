@@ -498,9 +498,7 @@ pub fn of(
 /// checks) are the ones confirmed when it started, was last resumed or
 /// last changed ([`Team::gate_sha256`]).
 pub fn gate_confirmed(team: &Team) -> bool {
-    team.template
-        .checks_sha256()
-        .is_some_and(|sha| team.gate_sha256.as_deref() == Some(sha.as_str()))
+    team.commands_confirmed()
 }
 
 /// How often the loop looks at what still needs the user, for its
@@ -648,6 +646,7 @@ mod tests {
             brief: None,
             brief_goal: None,
             gate_sha256: None,
+            check_machines: Default::default(),
             role_requests: Vec::new(),
             paused: None,
             routines: Vec::new(),

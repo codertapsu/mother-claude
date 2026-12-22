@@ -23,13 +23,17 @@ pub struct StartBody {
     /// The template's routines its team keeps, by their place in it (from
     /// 0): none unless chosen.
     pub routines: Vec<usize>,
+    /// Which computer a check that names one runs on, by the check's id: a
+    /// paired one's id or name, where several are what it names.
+    pub check_machines: BTreeMap<String, String>,
 }
 
 /// Where a team's checks run, in the words of its confirmation: on each
 /// worker's finished task, and — for one marked `whole` — on a goal's whole
-/// change before its final review, in a folder of Mother Claude's own.
-fn where_checks_run(checks: &[Check]) -> &'static str {
-    match (
+/// change before its final review, in a folder of Mother Claude's own; and
+/// on which computer, once one names it.
+fn where_checks_run(checks: &[Check]) -> String {
+    let of = match (
         checks.iter().any(|c| !c.whole),
         checks.iter().any(|c| c.whole),
     ) {
@@ -41,6 +45,10 @@ fn where_checks_run(checks: &[Check]) -> &'static str {
             "on each goal's whole change before its final review, in a folder of its own"
         }
         _ => "in each worker's worktree after the tasks they check",
+    };
+    match checks.iter().any(|c| c.machine_spec().is_some()) {
+        true => format!("{of}, each on the computer named beside it"),
+        false => of.to_string(),
     }
 }
 
@@ -51,11 +59,14 @@ fn where_checks_run(checks: &[Check]) -> &'static str {
 /// (`folder`), and once the person confirmed those very commands — the
 /// SHA-256 of their list as `acceptCommand`, else `409 confirm_command
 /// {command, sha256}`, `command` each on a line of its own, and with
-/// checks besides the gate `commands`, each with its check's id and title.
-/// The SHA-256 the team keeps; `None` for any other team.
+/// checks besides the gate `commands`, each with its check's id and title,
+/// and, for one that names a computer, where it runs (`computers`: its
+/// name, and the paired computer's id). The SHA-256 the team keeps; `None`
+/// for any other team.
 pub(in crate::orchestration) fn confirm_gate(
     ctx: &ClientContext,
     template: &Template,
+    computers: &computers::CheckComputers,
     folder: &str,
     accept: Option<&str>,
     what: &str,
@@ -84,7 +95,7 @@ pub(in crate::orchestration) fn confirm_gate(
             ));
         }
     }
-    let sha = template.checks_sha256().unwrap_or_default();
+    let sha = computers::commands_sha256(template, computers).unwrap_or_default();
     if !accept.is_some_and(|a| a.trim().eq_ignore_ascii_case(&sha)) {
         let cmds: Vec<&str> = checks.iter().map(|c| c.cmd.as_str()).collect();
         let e = match gate_alone {
@@ -106,7 +117,16 @@ pub(in crate::orchestration) fn confirm_gate(
                 "commands",
                 json!(checks
                     .iter()
-                    .map(|c| json!({ "id": c.id, "title": c.title, "cmd": c.cmd }))
+                    .map(|c| {
+                        let mut v = json!({ "id": c.id, "title": c.title, "cmd": c.cmd });
+                        if let Some(x) = computers.get(&c.id) {
+                            v["computer"] = json!(x.name);
+                            if let Some(m) = &x.machine {
+                                v["machine"] = json!(m);
+                            }
+                        }
+                        v
+                    })
                     .collect::<Vec<_>>()),
             ),
         };
@@ -612,10 +632,21 @@ pub async fn start_team(
         let folder = teams::folder_in(&project, &folders, role);
         check_role_place(&state, role, folder.as_ref(), own, caller)?;
     }
+    // Where each check that names a computer runs.
+    let check_machines = match template.runs_unasked() {
+        true => computers::settle(
+            &state,
+            &template,
+            &body.check_machines,
+            &computers::CheckComputers::new(),
+        )?,
+        false => computers::CheckComputers::new(),
+    };
     // Last, once nothing else is refused: what its gate runs, confirmed.
     let gate_sha256 = confirm_gate(
         &ctx,
         &template,
+        &check_machines,
         &project,
         body.accept_command.as_deref(),
         "Starting a team whose gate Mother Claude runs",
@@ -681,6 +712,7 @@ pub async fn start_team(
         brief,
         brief_goal: brief_goal.as_ref().map(|c| c.goal.id),
         gate_sha256,
+        check_machines,
         role_requests: Vec::new(),
         paused: None,
         routines,

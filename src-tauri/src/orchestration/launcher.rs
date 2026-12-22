@@ -1122,6 +1122,7 @@ mod tests {
             brief: Some("Add a login page.".into()),
             brief_goal: None,
             gate_sha256: None,
+            check_machines: Default::default(),
             role_requests: Vec::new(),
             paused: None,
             routines: Vec::new(),

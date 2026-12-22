@@ -4651,3 +4651,146 @@ async fn a_running_team_s_role_goes_to_another_computer_only_with_the_right_and_
         .iter()
         .any(|e| e.action == "machine.role.remove"));
 }
+
+/// A team of one developer here, with these checks besides its gate, all
+/// run by Mother Claude.
+fn checked(id: &str, checks: Value) -> Value {
+    json!({
+        "id": id,
+        "name": "Checked everywhere",
+        "roles": [
+            { "id": "lead", "title": "Lead", "lead": true },
+            { "id": "dev", "title": "Developer", "worktree": true }
+        ],
+        "integration": {
+            "gate": "echo gate-here", "gateRunner": "auto", "checks": checks
+        }
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_names_its_computer_which_is_confirmed_with_its_command() {
+    let w = world_with(true).await;
+    let there = |machine: &str| json!([{ "id": "windows", "title": "On Windows", "cmd": "echo there", "machine": machine }]);
+    w.save_template(checked("both", there("WIN-BOX"))).await;
+    w.save_template(checked("gone", there("OLD-PC"))).await;
+    let start = |template: &str, accept: Value, machines: Value| {
+        let body = json!({
+            "project": w.r.a.to_string_lossy(), "template": template,
+            "acceptCommand": accept, "checkMachines": machines,
+        });
+        let a = &w.a;
+        async move { a.call("POST", "/teams", Some(body)).await }
+    };
+    let code = |v: &Value| v["error"]["code"].as_str().unwrap_or_default().to_string();
+
+    // ── only a computer that is what the check names ──
+    let (_, all) = w.a.call("GET", "/team-templates", None).await;
+    let listed = |id: &str| {
+        all["templates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .unwrap()["report"]["warnings"]
+            .to_string()
+    };
+    assert!(listed("gone").contains("integration.checks[0].machine"));
+    assert!(!listed("both").contains("integration.checks[0].machine"));
+    let (s, e) = start("gone", Value::Null, json!({})).await;
+    assert_eq!(
+        (s, code(&e)),
+        (StatusCode::UNPROCESSABLE_ENTITY, "machine_unknown".into())
+    );
+    assert_eq!(e["error"]["check"], "windows", "{e}");
+    let (_, e) = start("both", Value::Null, json!({ "windows": "MAC-LEAD" })).await;
+    assert_eq!(code(&e), "machine_mismatch", "{e}");
+    let (_, e) = start("both", Value::Null, json!({ "gate": "WIN-BOX" })).await;
+    assert_eq!(code(&e), "check_unknown", "{e}");
+
+    // ── every command confirmed, each beside its computer ──
+    let (s, e) = start("both", Value::Null, json!({})).await;
+    assert_eq!(
+        (s, code(&e)),
+        (StatusCode::CONFLICT, "confirm_command".into())
+    );
+    let message = e["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("each on the computer named beside it"),
+        "{message}"
+    );
+    assert_eq!(
+        e["error"]["commands"],
+        json!([
+            { "id": "gate", "title": "", "cmd": "echo gate-here" },
+            { "id": "windows", "title": "On Windows", "cmd": "echo there",
+              "computer": "WIN-BOX", "machine": w.b.id() },
+        ])
+    );
+    let sha = e["error"]["sha256"].as_str().unwrap().to_string();
+    // The commands alone — what a Mother Claude from before would confirm —
+    // are not enough.
+    let plain = serde_json::to_string(&["echo gate-here", "echo there"]).unwrap();
+    let plain = mother_claude_lib::claude::secrets::sha256_hex(plain.as_bytes());
+    let (_, e) = start("both", json!(plain), json!({})).await;
+    assert_eq!(code(&e), "confirm_command", "{e}");
+    let (s, team) = start("both", json!(sha), json!({})).await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    assert_eq!(
+        team["checkMachines"],
+        json!([{ "check": "windows", "machine": w.b.id(), "name": "WIN-BOX" }])
+    );
+    let id = team["id"].as_str().unwrap().to_string();
+    let kept = || w.a.st.teams.get(&id).unwrap();
+    assert!(kept().commands_confirmed());
+
+    // ── another choice is confirmed anew; the same one is not ──
+    let settings = |body: Value| {
+        let (a, path) = (&w.a, format!("/teams/{id}/settings"));
+        async move { a.call("PATCH", &path, Some(body)).await }
+    };
+    let (s, v) = settings(json!({ "checkMachines": { "windows": "win-box" } })).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(kept().gate_sha256.as_deref(), Some(sha.as_str()));
+    let here = json!([{ "id": "windows", "cmd": "echo there", "machine": "MAC-LEAD" }]);
+    let edit = |accept: Value| {
+        settings(json!({ "integration": { "checks": here }, "acceptCommand": accept }))
+    };
+    let (_, e) = edit(json!(sha)).await;
+    assert_eq!(code(&e), "confirm_command", "{e}");
+    assert_eq!(e["error"]["commands"][1]["computer"], "MAC-LEAD", "{e}");
+    assert!(e["error"]["commands"][1].get("machine").is_none(), "{e}");
+    let now = e["error"]["sha256"].clone();
+    let (s, v) = edit(now).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["checkMachines"],
+        json!([{ "check": "windows", "name": "MAC-LEAD" }])
+    );
+
+    // ── settled again as it resumes: a computer may be gone ──
+    let back = json!([{ "id": "windows", "cmd": "echo there", "machine": "WIN-BOX" }]);
+    let (_, e) = settings(json!({ "integration": { "checks": back } })).await;
+    let accept = e["error"]["sha256"].clone();
+    let body = json!({ "integration": { "checks": back }, "acceptCommand": accept });
+    let (s, v) = settings(body).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) =
+        w.a.call("POST", &format!("/teams/{id}/stop"), Some(json!({})))
+            .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let resume = format!("/teams/{id}/resume");
+    let (_, e) = w.a.call("POST", &resume, Some(json!({}))).await;
+    assert_eq!(code(&e), "confirm_command", "{e}");
+    let (s, v) =
+        w.a.call("DELETE", &format!("/machines/{}", w.b.id()), None)
+            .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (_, e) = w.a.call("POST", &resume, Some(json!({}))).await;
+    assert_eq!(code(&e), "machine_unknown", "{e}");
+    let view = w.a.team(&id).await;
+    assert_eq!(
+        view["checkMachines"][0]["whyNot"], "WIN-BOX is no longer paired with this computer.",
+        "{view:#}"
+    );
+}

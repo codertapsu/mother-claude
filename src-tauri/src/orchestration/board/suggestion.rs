@@ -288,6 +288,13 @@ fn suggestion_of(d: &SuggestionDraft, n: usize) -> Result<Suggestion, BoardError
                     "Suggestion {n}'s check has what a check does not take: {fields}."
                 ));
             }
+            if check.machine_spec().is_some() {
+                return invalid(format!(
+                    "Suggestion {n}'s check names a computer (machine): which computer runs a \
+                     check is your user's to set. Leave it out, and say in why where it should \
+                     run."
+                ));
+            }
             serde_json::to_value(check).map_err(|e| BoardError::Invalid(e.to_string()))?
         }
         SuggestionKind::CharterAppend | SuggestionKind::Other => {

@@ -1664,5 +1664,6 @@
   "The lead merges the work of {tasks}: what builds on it waits for that, and so do the checks, the final review and the close of this goal.": "Trưởng nhóm gộp kết quả của {tasks}: những gì dựa trên đó đang chờ việc này, và các lệnh kiểm tra, bước xem xét cuối cùng việc đóng mục tiêu này cũng vậy.",
   "gave a task the code it starts from": "đã cho một tác vụ mã nguồn xuất phát của nó",
   "noted that the work of a task is merged": "đã ghi nhận kết quả của một tác vụ được gộp",
-  "What builds on it starts from there.": "Những gì dựa trên nó bắt đầu từ đó."
+  "What builds on it starts from there.": "Những gì dựa trên nó bắt đầu từ đó.",
+  "The check {check} ran on {computer}: it runs on the team’s computer unless you choose another.": "Lệnh kiểm tra {check} đã chạy trên {computer}: nó chạy trên máy tính của nhóm trừ khi bạn chọn máy khác."
 }

@@ -485,7 +485,7 @@ async fn start(state: &AppState, team_id: &str, task_id: u64, run: u32) {
     let known = parts
         .iter()
         .all(|(check, cmd)| checks.iter().any(|c| &c.id == check && &c.cmd == cmd));
-    if !known || team.gate_sha256.is_none() || team.gate_sha256 != team.template.checks_sha256() {
+    if !known || !team.commands_confirmed() {
         let why = match parts.len() {
             1 => {
                 "its command is not the one confirmed when the team was started or last \
@@ -497,6 +497,9 @@ async fn start(state: &AppState, team_id: &str, task_id: u64, run: u32) {
             }
         };
         return not_run(state, &team, Subject::Task(task_id), run, why.to_string()).await;
+    }
+    if let Some(why) = elsewhere(&team, &parts) {
+        return not_run(state, &team, Subject::Task(task_id), run, why).await;
     }
     let env = crate::pending::DangerEnv::current(Some(&dir.to_string_lossy()));
     for (_, cmd) in &parts {
@@ -573,10 +576,13 @@ async fn start_whole(state: &AppState, team_id: &str, g: u64, run: u32) {
             .iter()
             .any(|c| &c.id == check && &c.cmd == cmd && c.on_whole())
     });
-    if !known || team.gate_sha256.is_none() || team.gate_sha256 != team.template.checks_sha256() {
+    if !known || !team.commands_confirmed() {
         let why = "its commands are not the ones confirmed when the team was started or last \
                    resumed: resume the team to confirm them";
         return not_run(state, &team, subject, run, why.to_string()).await;
+    }
+    if let Some(why) = elsewhere(&team, &parts) {
+        return not_run(state, &team, subject, run, why).await;
     }
     let Some(folder) = whole_dir(state, &team.id) else {
         let why = "Mother Claude has no data folder to run it in".to_string();
@@ -654,6 +660,18 @@ async fn start_whole(state: &AppState, team_id: &str, g: u64, run: u32) {
             }
         }
     });
+}
+
+/// Why a run does not start here: one of its checks (`parts`: their ids and
+/// commands) is for another computer.
+fn elsewhere(team: &Team, parts: &[(String, String)]) -> Option<String> {
+    let on = |check: &String| team.check_machines.get(check)?.machine.as_ref();
+    let (check, _) = parts.iter().find(|(check, _)| on(check).is_some())?;
+    let name = &team.check_machines[check].name;
+    Some(format!(
+        "the check {check} is for {name}, and Mother Claude does not run checks on another \
+         computer yet"
+    ))
 }
 
 /// A run's commands, each with the time its check gives it.

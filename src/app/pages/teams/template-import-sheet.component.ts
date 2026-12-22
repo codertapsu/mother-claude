@@ -427,6 +427,12 @@ export class TemplateImportSheetComponent {
   }
 
   protected leftOutLine(l: LeftOut): string {
+    if (l.check) {
+      return tr(
+        'The check {check} ran on {computer}: it runs on the team’s computer unless you choose another.',
+        { check: l.check, computer: l.value },
+      );
+    }
     if (!l.role) return tr('The template named the account {account}.', { account: l.value });
     return l.what === 'computer'
       ? tr('{role} ran on {computer}: it runs on the team’s computer unless you choose another.', {

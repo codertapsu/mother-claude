@@ -1,8 +1,9 @@
-import { TeamTemplate, TemplateEntry } from './teams';
+import { TeamTemplate, TemplateEntry, TemplateProposal } from './teams';
 import {
   TEMPLATE_FILE_FORMAT,
   TEMPLATE_FILE_VERSION,
   planImport,
+  planProposal,
   readTemplateFile,
   templateFileName,
   templateFileText,
@@ -124,6 +125,36 @@ describe('a template as a file', () => {
     expect(t.name).toBe('Shop delivery');
     expect(plan.idWas).toBeUndefined();
     expect(plan.nameWas).toBeUndefined();
+  });
+
+  it('leaves out the computer a check runs on, and says which check', () => {
+    const checks = [
+      { id: 'windows', title: 'On Windows', cmd: 'npm test', machine: 'os:windows' },
+      { id: 'lint', cmd: 'npm run lint', machine: 'DESKTOP-PC' },
+      { id: 'here', cmd: 'npm test' },
+    ];
+    const plan = planImport({ ...shared, integration: { ...shared.integration, checks } }, []);
+    expect(plan.leftOut.filter((l) => l.check)).toEqual([
+      { role: '', title: '', check: 'On Windows', what: 'computer', value: 'os:windows' },
+      { role: '', title: '', check: 'lint', what: 'computer', value: 'DESKTOP-PC' },
+    ]);
+    const kept = plan.template.integration?.checks as object[];
+    expect(kept.some((c) => 'machine' in c)).toBe(false);
+    expect(kept.length).toBe(3);
+    // A proposal's, as the server lists it.
+    const p = planProposal(
+      {
+        id: 'tp_0123456789ab',
+        why: 'Both systems.',
+        at: 1,
+        template: plan.template,
+        leftOut: [{ check: 'windows', what: 'computer', value: 'os:windows' }],
+      } as TemplateProposal,
+      [],
+    );
+    expect(p.leftOut).toEqual([
+      { role: '', title: '', check: 'On Windows', what: 'computer', value: 'os:windows' },
+    ]);
   });
 
   it('gives a taken id and name the next free one', () => {

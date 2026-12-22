@@ -428,6 +428,12 @@ pub struct Team {
     /// Claude runs that command and no other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate_sha256: Option<String>,
+    /// Where each check that names a computer runs, by the check's id
+    /// (docs/TEAMS.md "Checks on other computers"): settled when the team
+    /// was started, last resumed or last changed, and confirmed with the
+    /// commands ([`Self::commands_sha256`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub check_machines: super::computers::CheckComputers,
     /// The roles its lead asked for, open and decided (the last
     /// [`ROLE_REQUESTS_KEPT`] decided), oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -527,6 +533,18 @@ impl Team {
             gate: self.gate_rule(),
             finish_by_user: self.template.finish_by_user(),
         }
+    }
+
+    /// The SHA-256 of what Mother Claude runs for it, as a person confirms
+    /// it: `None` when its template has no gate and no check.
+    pub fn commands_sha256(&self) -> Option<String> {
+        super::computers::commands_sha256(&self.template, &self.check_machines)
+    }
+
+    /// Whether that is what was confirmed when it was started, last resumed
+    /// or last changed ([`Self::gate_sha256`]).
+    pub fn commands_confirmed(&self) -> bool {
+        self.gate_sha256.is_some() && self.gate_sha256 == self.commands_sha256()
     }
 
     /// The gate and checks Mother Claude runs on its workers' finished
@@ -1523,6 +1541,9 @@ pub struct TeamView {
     /// "Routines"; `GET …/routines` has their whole tasks).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub routines: Vec<super::routines::RoutineView>,
+    /// Where its checks that name a computer run, in their order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub check_machines: Vec<super::computers::CheckPlace>,
 }
 
 /// A team's folders as the Teams page shows them: every slot of its
@@ -1891,6 +1912,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             .iter()
             .map(super::routines::Routine::view)
             .collect(),
+        check_machines: super::computers::places(state, &team.template, &team.check_machines),
     }
 }
 
@@ -1916,6 +1938,7 @@ mod tests {
             brief: None,
             brief_goal: None,
             gate_sha256: None,
+            check_machines: Default::default(),
             role_requests: Vec::new(),
             paused: None,
             routines: Vec::new(),

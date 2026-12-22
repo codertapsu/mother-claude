@@ -237,24 +237,8 @@ pub fn validate(t: &Template) -> Report {
                 );
             }
         }
-        if let Some(m) = &role.machine {
-            let m = m.trim();
-            if m.chars().count() > MACHINE_MAX || m.chars().any(char::is_control) {
-                r.error(
-                    at("machine"),
-                    format!(
-                        "A paired computer's name or id (at most {MACHINE_MAX} characters), or \
-                         os:windows, os:macos or os:linux."
-                    ),
-                );
-            } else if let Some(os) = m.strip_prefix("os:") {
-                if !MACHINE_OSES.contains(&os.trim()) {
-                    r.error(
-                        at("machine"),
-                        "Use os:windows, os:macos or os:linux, or a paired computer's name or id.",
-                    );
-                }
-            }
+        if let Some(why) = role.machine.as_deref().and_then(machine_problem) {
+            r.error(at("machine"), why);
         }
         if let Some(slot) = role.folder_slot() {
             if role.lead {
@@ -580,6 +564,21 @@ pub(super) fn validate_gate(t: &Template, r: &mut Report) {
     }
 }
 
+/// Why `m` names no computer (a role's or a check's `machine`), if so.
+fn machine_problem(m: &str) -> Option<String> {
+    let m = m.trim();
+    if m.chars().count() > MACHINE_MAX || m.chars().any(char::is_control) {
+        return Some(format!(
+            "A paired computer's name or id (at most {MACHINE_MAX} characters), or os:windows, \
+             os:macos or os:linux."
+        ));
+    }
+    let os = m.strip_prefix("os:")?;
+    (!MACHINE_OSES.contains(&os.trim())).then(|| {
+        "Use os:windows, os:macos or os:linux, or a paired computer's name or id.".to_string()
+    })
+}
+
 /// The problems of the checks besides the gate (`integration.checks`).
 pub(super) fn validate_checks(t: &Template, r: &mut Report) {
     let checks = &t.integration.checks;
@@ -624,6 +623,28 @@ pub(super) fn validate_checks(t: &Template, r: &mut Report) {
                 at("minutes"),
                 format!("From 1 to {GATE_MINUTES_MAX} minutes."),
             );
+        }
+        if let Some(why) = c.machine.as_deref().and_then(machine_problem) {
+            r.error(at("machine"), why);
+        } else if c.machine_spec().is_some() {
+            if c.minutes
+                .is_some_and(|m| (MACHINE_CHECK_MINUTES_MAX + 1..=GATE_MINUTES_MAX).contains(&m))
+            {
+                r.error(
+                    at("minutes"),
+                    format!(
+                        "From 1 to {MACHINE_CHECK_MINUTES_MAX} minutes for a check that names a \
+                         computer."
+                    ),
+                );
+            }
+            if t.integration.gate_runner != Some(GateRunner::Auto) {
+                r.warn(
+                    at("machine"),
+                    "Mother Claude runs checks only with gateRunner auto: without it, the lead \
+                     runs this one there (machine_run).",
+                );
+            }
         }
         match c.folder_slot() {
             Some(f) if f != HOME_FOLDER && t.folder(f).is_none() => r.error(
@@ -814,29 +835,28 @@ pub(super) fn validate_stages(t: &Template, r: &mut Report) {
     }
 }
 
-/// Warnings about the computers its roles name (a template-time warning; a
-/// start refuses): `check(machine)` says why no paired computer matches
-/// it, when none does (`machines::work::roles::spec_warning`). Roles whose
-/// `machine` is invalid already have an error, and the lead never runs
+/// Warnings about the computers its roles and its checks name (a
+/// template-time warning; a start refuses): `role(machine)` and
+/// `check(machine)` say why no computer matches, when none does. A
+/// `machine` that is invalid already has an error, and the lead never runs
 /// elsewhere.
-pub fn machine_warnings(t: &Template, check: &dyn Fn(&str) -> Option<String>) -> Vec<Issue> {
-    t.roles
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| !r.lead)
-        .filter_map(|(i, r)| {
-            let spec = r.machine_spec()?;
-            let os_ok = spec
-                .strip_prefix("os:")
-                .is_none_or(|os| MACHINE_OSES.contains(&os.trim()));
-            if !os_ok || spec.chars().count() > MACHINE_MAX {
-                return None;
-            }
-            check(spec).map(|message| Issue {
-                path: format!("roles[{i}].machine"),
-                message,
-            })
-        })
+pub fn machine_warnings(
+    t: &Template,
+    role: &dyn Fn(&str) -> Option<String>,
+    check: &dyn Fn(&str) -> Option<String>,
+) -> Vec<Issue> {
+    let named = |spec: Option<&str>, path: String, why: &dyn Fn(&str) -> Option<String>| {
+        let spec = spec.filter(|s| machine_problem(s).is_none())?;
+        why(spec).map(|message| Issue { path, message })
+    };
+    let roles = t.roles.iter().enumerate().filter(|(_, r)| !r.lead);
+    let checks = t.integration.checks.iter().enumerate();
+    roles
+        .filter_map(|(i, r)| named(r.machine_spec(), format!("roles[{i}].machine"), role))
+        .chain(checks.filter_map(|(i, c)| {
+            let path = format!("integration.checks[{i}].machine");
+            named(c.machine_spec(), path, check)
+        }))
         .collect()
 }
 

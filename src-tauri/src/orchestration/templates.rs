@@ -45,6 +45,10 @@ pub const DEFAULT_IDLE_STOP_MINUTES: u32 = 30;
 pub const MACHINE_OSES: [&str; 3] = ["windows", "macos", "linux"];
 /// The longest `machine` (a computer's name, id or `os:`).
 pub const MACHINE_MAX: usize = 64;
+/// The longest a check that names a computer may run, in minutes: what a
+/// paired computer gives a run of another one
+/// (`machines::work::MAX_TIMEOUT_SECS`).
+pub const MACHINE_CHECK_MINUTES_MAX: u32 = 120;
 
 /// Folders a template may name besides the home folder.
 pub const MAX_FOLDERS: usize = 8;
@@ -391,11 +395,25 @@ pub struct Check {
     /// there, and its `paths` match what the whole goal changed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub whole: bool,
+    /// The computer it runs on (docs/TEAMS.md "Checks on other computers"):
+    /// a paired one's name or id, or `os:windows`, `os:macos`, `os:linux` —
+    /// this computer when it is of that system, else a paired one, settled
+    /// as the team starts (`computers::settle`). Absent: this computer.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
 
 impl Check {
+    /// The computer it names (`machine`, not empty).
+    pub fn machine_spec(&self) -> Option<&str> {
+        self.machine
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+    }
+
     /// The folder it is for (`folder`, not empty: a slot's id, or `home`);
     /// `None`: every folder.
     pub fn folder_slot(&self) -> Option<&str> {
@@ -795,12 +813,17 @@ impl Template {
     }
 
     /// How long Mother Claude gives `check`: its own minutes, else the
-    /// gate's ([`Self::gate_minutes`]).
+    /// gate's ([`Self::gate_minutes`]) — at most
+    /// [`MACHINE_CHECK_MINUTES_MAX`] for one that names a computer.
     pub fn check_minutes(&self, check: &Check) -> u32 {
-        check
+        let minutes = check
             .minutes
             .filter(|m| (1..=GATE_MINUTES_MAX).contains(m))
-            .unwrap_or_else(|| self.gate_minutes())
+            .unwrap_or_else(|| self.gate_minutes());
+        match check.machine_spec() {
+            Some(_) => minutes.min(MACHINE_CHECK_MINUTES_MAX),
+            None => minutes,
+        }
     }
 
     /// How long Mother Claude gives the gate ([`Integration::gate_minutes`]).
@@ -1858,14 +1881,67 @@ mod tests {
         assert!(r.ok());
         assert_eq!(r.warnings[0].path, "roles[1].worktree");
         // A computer nobody paired is a warning at template time.
-        let warnings = machine_warnings(&t, &|spec| {
+        let unpaired = |spec: &str| {
             (spec == "DESKTOP-PC").then(|| "No paired computer is called it.".to_string())
-        });
+        };
+        let warnings = machine_warnings(&t, &unpaired, &|_| None);
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert_eq!(warnings[0].path, "roles[1].machine");
-        assert!(machine_warnings(&bad, &|_| Some("x".into()))
+        let every = |_: &str| Some("x".to_string());
+        assert!(machine_warnings(&bad, &every, &every)
             .iter()
             .all(|w| w.path != "roles[0].machine" && w.path != "roles[1].machine"));
+    }
+
+    #[test]
+    fn a_check_may_name_the_computer_it_runs_on() {
+        let with = |check: Value| {
+            let mut t = builtins()[0].clone();
+            t.integration.gate_runner = Some(GateRunner::Auto);
+            t.integration.checks = vec![serde_json::from_value(check).unwrap()];
+            t
+        };
+        let check = |over: Value| {
+            let mut v = json!({ "id": "windows", "cmd": "npm test", "machine": "os:windows" });
+            for (k, x) in over.as_object().unwrap() {
+                v[k] = x.clone();
+            }
+            with(v)
+        };
+        let t = check(json!({}));
+        assert!(validate(&t).ok(), "{:?}", validate(&t));
+        assert_eq!(t.integration.checks[0].machine_spec(), Some("os:windows"));
+        // A paired computer gives a run two hours at most.
+        let of = |t: &Template| t.check_minutes(t.checks().last().unwrap());
+        let mut long = check(json!({ "minutes": 120 }));
+        assert!(validate(&long).ok());
+        assert_eq!(of(&long), 120);
+        long.integration.checks[0].minutes = None;
+        long.integration.gate_minutes = Some(200);
+        assert_eq!(of(&long), 120, "the gate's minutes, as far as they go");
+        long.integration.checks[0].machine = Some("  ".into());
+        assert_eq!(of(&long), 200, "no computer named: this one");
+        for (over, at) in [
+            (json!({ "machine": "os:beos" }), "machine"),
+            (json!({ "machine": "x".repeat(MACHINE_MAX + 1) }), "machine"),
+            (json!({ "minutes": 121 }), "minutes"),
+        ] {
+            let r = validate(&check(over.clone()));
+            let paths: Vec<&str> = r.errors.iter().map(|e| e.path.as_str()).collect();
+            assert_eq!(paths, [format!("integration.checks[0].{at}")], "{over}");
+        }
+        // Mother Claude runs checks, or nobody does by itself.
+        let mut lead = check(json!({}));
+        lead.integration.gate_runner = None;
+        let r = validate(&lead);
+        let warned = |w: &&Issue| w.path == "integration.checks[0].machine";
+        assert!(r.ok() && r.warnings.iter().any(|w| warned(&w)), "{r:?}");
+        // One nothing paired is, is a warning at template time.
+        let why = |spec: &str| Some(format!("no {spec}"));
+        let warnings = machine_warnings(&t, &|_| None, &why);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert_eq!(warnings[0].path, "integration.checks[0].machine");
+        assert_eq!(warnings[0].message, "no os:windows");
     }
 
     #[test]
