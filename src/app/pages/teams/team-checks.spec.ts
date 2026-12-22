@@ -6,9 +6,10 @@ import { ApiError } from '../../core/api.service';
 import { FakeBackend, flush, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { RealtimeService } from '../../core/realtime.service';
+import { commandToConfirm } from '../../core/team-checks';
 import { GateRun, RoleView, TeamGoal, TeamTask, TeamView } from '../../core/teams';
 import { ViewportService } from '../../core/viewport.service';
-import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component';
+import { GateConfirmComponent } from './gate-confirm.component';
 import { TeamComponent } from './team.component';
 
 const role = (over: Partial<RoleView>): RoleView => ({

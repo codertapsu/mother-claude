@@ -23,6 +23,7 @@ import { Repeat, normalizeRepeat } from '../schedules';
 import {
   CHECK_ID_MAX,
   Check,
+  CheckPlace,
   Decision,
   GATE_CHECK,
   GoalRetrospective,
@@ -42,6 +43,9 @@ import {
   THREAD_USER,
   Ruling,
   TaskPatch,
+  GateRun,
+  GateStep,
+  LogPage,
   TaskStatus,
   TaskWait,
   TeamGoal,
@@ -88,6 +92,8 @@ import BUILTIN_TEMPLATES from './builtin-templates.json';
 
 const M = 60_000;
 
+const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+
 /** The commits of the demo's work: where the backend's task started, where
  * it was at its first verdict, and where it ended. */
 const BASE = '9fceb02d0ae598e95dc970b74767f19372d61af8';
@@ -120,6 +126,9 @@ const GOAL3_HEAD = 'e7f6c011776e8db7cd330b54174fd76f7d0216b6';
 /** Goal 4's: the commit its final review approved. */
 const GOAL4_BASE = '7b52009b64fd0a2a49e6d8a939753077792b0554';
 const GOAL4_HEAD = 'b6589fc6ab0dc82cf12099d1c2d40ab994e8410c';
+/** Goal 6's whole change, whose Windows check waits for its computer. */
+const GOAL6_BASE = '356a192b7913b04c54574d18c28d46e6395428ab';
+const GOAL6_HEAD = 'da4b9237bacccdf19c0760cab7aec4a8359010b0';
 
 /** What the demo's gate printed last. */
 const GATE_TAIL = ` ✓ src/server/auth/login.test.ts (9 tests) 48ms
@@ -892,12 +901,13 @@ export class MockTeams {
     if (rest === 'tasks' && method === 'POST') return this.createTask(team, b);
     const dm = /^tasks\/(\d+)\/deliverables\/(\d+)$/.exec(rest);
     if (dm && method === 'GET') return this.deliverable(team, Number(dm[1]), Number(dm[2]));
-    const wm = /^tasks\/(\d+)\/(diff|gate|review)$/.exec(rest);
+    const wm = /^tasks\/(\d+)\/(diff|gate|gate\/skip|review)$/.exec(rest);
     if (wm) {
       const task = (this.tasks.get(team.id) ?? []).find((t) => t.id === Number(wm[1]));
       if (!task) return fail(404, 'task_not_found', `No task ${wm[1]} on this board.`);
       if (wm[2] === 'diff' && method === 'GET') return this.diff(task, q);
-      if (wm[2] === 'gate' && method === 'GET') return this.gateView(task);
+      if (wm[2] === 'gate' && method === 'GET') return this.gateView(task, q);
+      if (wm[2] === 'gate/skip' && method === 'POST') return this.gateSkip(team, task, b);
       if (wm[2] === 'gate' && method === 'POST') return this.gateAgain(team, task);
       if (wm[2] === 'gate' && method === 'DELETE') return this.gateCancel(team, task);
       if (wm[2] === 'review' && method === 'POST') return this.review(team, task, b);
@@ -933,14 +943,31 @@ export class MockTeams {
       if (!goal) return fail(404, 'goal_not_found', `No goal ${am[1]} on this board.`);
       return this.answerQuestion(team, goal, Number(am[2]), b);
     }
-    const gm = /^goals\/(\d+)(?:\/(send-back|diff|review|gate))?$/.exec(rest);
+    const pkg = /^goals\/(\d+)\/packages\/([^/]+)\/(\d+)(\/reveal)?$/.exec(rest);
+    if (pkg) {
+      const goal = this.goal(team, Number(pkg[1]));
+      const files = goal?.packages?.find((x) => x.check === decodeURIComponent(pkg[2]))?.files;
+      const file = files?.[Number(pkg[3]) - 1];
+      if (!file) {
+        return fail(
+          404,
+          'package_not_found',
+          `Goal ${pkg[1]} has no such file, or it is no longer kept.`,
+        );
+      }
+      if (pkg[4] && method === 'POST') return new Response(null, { status: 204 });
+      // The demo keeps no installer: a line of text in its place.
+      if (!pkg[4] && method === 'GET') return new Response(`Demo of ${file.path}\n`);
+    }
+    const gm = /^goals\/(\d+)(?:\/(send-back|diff|review|gate|gate\/skip))?$/.exec(rest);
     if (gm) {
       const goal = (this.goals.get(team.id) ?? []).find((g) => g.id === Number(gm[1]));
       if (!goal) return fail(404, 'goal_not_found', `No goal ${gm[1]} on this board.`);
       if (gm[2] === 'send-back' && method === 'POST') return this.sendBack(team, goal, b);
       if (gm[2] === 'diff' && method === 'GET') return this.goalDiff(team, goal, q);
       if (gm[2] === 'review' && method === 'POST') return this.reviewGoal(team, goal, b);
-      if (gm[2] === 'gate' && method === 'GET') return this.goalGateView(goal);
+      if (gm[2] === 'gate' && method === 'GET') return this.goalGateView(goal, q);
+      if (gm[2] === 'gate/skip' && method === 'POST') return this.goalGateSkip(team, goal, b);
       if (gm[2] === 'gate' && method === 'DELETE') return this.goalGateCancel(team, goal);
       if (!gm[2] && method === 'GET') return json(this.shownGoal(team, goal));
       if (!gm[2] && method === 'PATCH') return this.patchGoal(team, goal, b);
@@ -1847,6 +1874,7 @@ export class MockTeams {
     t.roleRequests = open.length ? structuredClone(open) : undefined;
     const needs = this.needsOf(t);
     t.needs = needs.length ? needs : undefined;
+    t.checkMachines = placesOf(t);
   }
 
   /** What a team waits for from the user, as the server's `needs::of` says
@@ -1961,6 +1989,28 @@ export class MockTeams {
             ? 'Mother Claude runs this command on each finished task, and it is not the one confirmed for the team: confirm it, or give the gate back to the lead.'
             : 'Mother Claude runs these commands on each finished task, and they are not the ones confirmed for the team: confirm them, or give the gate back to the lead.',
       });
+    }
+    // Checks that have waited ten minutes for their computer.
+    const waiting = (g: GateRun | undefined, what: string, over: Partial<TeamNeed>) => {
+      const s = gatePending(g) ? g?.steps?.find((x) => x.state === 'queued' && !!x.waits) : null;
+      if (!s?.waits || now - s.waits.since < 10 * M) return;
+      const min = Math.round((now - s.waits.since) / M);
+      const why = s.waits.why.replace(/\.$/, '');
+      out.push({
+        kind: 'checkWaits',
+        since: s.waits.since,
+        title: '',
+        detail: `${what} has waited ${min} min to be checked on ${s.machineName}: ${why}. It runs by itself once ${s.machineName} can; or go on without it.`,
+        machine: s.machine,
+        machineName: s.machineName,
+        ...over,
+      });
+    };
+    for (const k of tasks.filter((x) => !taskEnded(x))) {
+      waiting(k.gate, `Task ${k.id}'s work`, { title: k.title, task: k.id, role: k.role });
+    }
+    for (const g of (this.goals.get(t.id) ?? []).filter((x) => x.status === 'active')) {
+      waiting(g.review?.gate, `Goal ${g.id}'s whole change`, { title: g.title, goal: g.id });
     }
     const notRun = tasks
       .filter((k) => k.gate?.state === 'error')
@@ -2552,10 +2602,13 @@ export class MockTeams {
     return json(out);
   }
 
-  /** `GET /teams/{id}/tasks/{task}/gate`: its last run and its whole log. */
-  private gateView(task: TeamTask): Response {
+  /** `GET /teams/{id}/tasks/{task}/gate?check=`: its last run and its whole
+   * log, or a check's on another computer. */
+  private gateView(task: TeamTask, q?: URLSearchParams | null): Response {
     const g = task.gate;
     if (!g) return fail(404, 'gate_not_run', `Task ${task.id}'s gate never ran.`);
+    const there = logThere(g, q);
+    if (there) return json({ gate: g, log: there });
     const text = `> storefront@1.4.0 test\n> vitest run\n\n RUN  v3.2.4 /Users/marcus/dev/storefront\n\n${g.tail ?? ''}\n`;
     return json({
       gate: g,
@@ -2563,16 +2616,45 @@ export class MockTeams {
     });
   }
 
-  /** `GET /teams/{id}/goals/{goal}/gate`: the last run of the checks on
-   * its whole change, and its log. */
-  private goalGateView(goal: TeamGoal): Response {
+  /** `GET /teams/{id}/goals/{goal}/gate?check=`: the last run of the checks
+   * on its whole change, and its log. */
+  private goalGateView(goal: TeamGoal, q?: URLSearchParams | null): Response {
     const g = goal.review?.gate;
     if (!g) return fail(404, 'gate_not_run', `No checks ran on goal ${goal.id}'s whole change.`);
+    const there = logThere(g, q);
+    if (there) return json({ gate: g, log: there });
     const text = `── whole: ${g.cmd} ──\n> storefront@1.4.0 build\n> vite build\n\n${g.tail ?? ''}\n`;
     return json({
       gate: g,
       log: { from: 0, to: text.length, size: text.length, text, more: false },
     });
+  }
+
+  /** `POST /teams/{id}/tasks/{task}/gate/skip {machine}`: its checks go on
+   * without a computer that keeps them waiting. */
+  private gateSkip(team: TeamView, task: TeamTask, b: Body): Response {
+    const next = withoutComputer(task.gate, str(b['machine']), this.by());
+    if (typeof next === 'string') return fail(409, 'gate_not_waiting', next);
+    return json(this.withTask(team, task.id, (t) => (t.gate = next)));
+  }
+
+  /** `POST /teams/{id}/goals/{goal}/gate/skip {machine}`: the same for the
+   * checks on its whole change; the goal says so for good. */
+  private goalGateSkip(team: TeamView, goal: TeamGoal, b: Body): Response {
+    const gate = withoutComputer(goal.review?.gate, str(b['machine']), this.by());
+    if (typeof gate === 'string') return fail(409, 'gate_not_waiting', gate);
+    const now = Date.now();
+    const next: TeamGoal = {
+      ...goal,
+      updatedAt: now,
+      review: { ...goal.review!, gate },
+    };
+    this.goals.set(
+      team.id,
+      (this.goals.get(team.id) ?? []).map((x) => (x.id === goal.id ? next : x)),
+    );
+    this.publish({ t: 'teams', teamId: team.id, goal: next });
+    return json(this.shownGoal(team, next));
   }
 
   /** `DELETE /teams/{id}/goals/{goal}/gate`: its run stops, and its final
@@ -3086,7 +3168,18 @@ export class MockTeams {
             {
               command,
               sha256,
-              commands: checks.map((c) => ({ id: c.id, title: c.title ?? '', cmd: c.cmd })),
+              commands: checks.map((c) => {
+                const def = checksOf(t.integration).find((x) => x.id === c.id);
+                const at = def?.machine ? placeOf(def) : null;
+                return {
+                  id: c.id,
+                  title: c.title ?? '',
+                  cmd: c.cmd,
+                  ...(at ? { computer: at.name } : {}),
+                  ...(at?.machine ? { machine: at.machine } : {}),
+                  ...(def?.artifacts?.length ? { files: def.artifacts } : {}),
+                };
+              }),
             },
           );
     }
@@ -4186,12 +4279,23 @@ export class MockTeams {
       account: 'default',
       stopped: false,
       createdAt: now - 45 * M,
-      // Started with Mother Claude running the gate, and the build on a
-      // goal's whole change.
+      // Started with Mother Claude running the gate; the build and the
+      // Windows installer on a goal's whole change, the installer on the
+      // Windows computer.
       integration: {
         ...(sd.integration ?? {}),
         gateRunner: 'auto',
-        checks: [{ id: 'build', title: 'The build', cmd: 'npm run build', whole: true }],
+        checks: [
+          { id: 'build', title: 'The build', cmd: 'npm run build', whole: true },
+          {
+            id: 'installer',
+            title: 'The Windows installer',
+            cmd: 'npm run package',
+            whole: true,
+            machine: 'os:windows',
+            artifacts: ['out/*.msi'],
+          },
+        ],
       },
       idleStopMinutes: 30,
       reviews: true,
@@ -4262,7 +4366,8 @@ export class MockTeams {
           base: GOAL3_BASE,
           head: GOAL3_HEAD,
           openedAt: now - 16 * M,
-          // The build passed on its whole change before its review opened.
+          // The build passed on its whole change before its review opened,
+          // and the installer was made on DESKTOP-PC.
           gate: {
             run: 1,
             state: 'passed',
@@ -4280,6 +4385,16 @@ export class MockTeams {
                 state: 'passed',
                 exit: 0,
                 tail: '✓ 214 modules transformed.\n✓ built in 41.20s',
+              },
+              {
+                check: 'installer',
+                cmd: 'npm run package',
+                state: 'passed',
+                exit: 0,
+                tail: 'Building installer…\nout\\storefront-1.5.0-x64.msi',
+                machine: DESKTOP_PC.machine,
+                machineName: DESKTOP_PC.name,
+                there: 'run_00000000000000a6',
               },
             ],
           },
@@ -4315,6 +4430,24 @@ export class MockTeams {
             },
           ],
         },
+        packages: [
+          {
+            check: 'installer',
+            title: 'The Windows installer',
+            machine: DESKTOP_PC.machine,
+            machineName: DESKTOP_PC.name,
+            run: 1,
+            commit: GOAL3_HEAD,
+            at: now - 15 * M,
+            files: [
+              {
+                path: 'out/storefront-1.5.0-x64.msi',
+                size: 48_234_496,
+                sha256: fakeSha256('storefront-1.5.0-x64.msi'),
+              },
+            ],
+          },
+        ],
         createdBy: lead,
         createdAt: now - 34 * M,
         updatedAt: now - 4 * M,
@@ -4468,6 +4601,60 @@ export class MockTeams {
           { at: now - 6 * M, by: 'user (desktop)', action: 'created' },
           { at: now - 6 * M, by: 'user (desktop)', action: 'comes after', detail: 'goal 1' },
           { at: now - 3 * M, by: lead, action: 'asked', detail: 'questions 1, 2' },
+        ],
+      },
+      // Its work done; the Windows installer waits for a computer that is
+      // off, and its final review with it.
+      {
+        id: 6,
+        title: 'Dark mode on the account page',
+        brief: 'The account page follows the dark mode the rest of the shop has.',
+        status: 'active',
+        base: GOAL6_BASE,
+        review: {
+          at: { stage: 'reviewer', reviewer: 'role', by: 'reviewer', round: 1 },
+          state: 'open',
+          base: GOAL6_BASE,
+          head: GOAL6_HEAD,
+          openedAt: now - 15 * M,
+          gate: {
+            run: 1,
+            state: 'queued',
+            cmd: 'npm run build',
+            queuedAt: now - 15 * M,
+            startedAt: now - 15 * M,
+            commit: GOAL6_HEAD,
+            steps: [
+              {
+                check: 'build',
+                cmd: 'npm run build',
+                state: 'passed',
+                exit: 0,
+                tail: '✓ 214 modules transformed.\n✓ built in 40.87s',
+              },
+              {
+                check: 'installer',
+                cmd: 'npm run package',
+                state: 'queued',
+                machine: DESKTOP_PC.machine,
+                machineName: DESKTOP_PC.name,
+                waits: { why: 'DESKTOP-PC is offline.', since: now - 14 * M },
+              },
+            ],
+          },
+        },
+        createdBy: lead,
+        createdAt: now - 32 * M,
+        updatedAt: now - 14 * M,
+        history: [
+          { at: now - 32 * M, by: lead, action: 'created' },
+          { at: now - 31 * M, by: 'user (desktop)', action: 'status', detail: 'planning → active' },
+          {
+            at: now - 14 * M,
+            by: 'Mother Claude',
+            action: 'checks',
+            detail: 'run 1 waits for DESKTOP-PC: DESKTOP-PC is offline.',
+          },
         ],
       },
     ]);
@@ -4719,6 +4906,15 @@ export class MockTeams {
         result: { summary: 'A line under the email: when, which browser, which city.' },
         model: { model: 'sonnet', effort: 'medium' },
       }),
+      task(13, 'The account page in dark mode', 'frontend', 'done', {
+        class: 'implement',
+        goalId: 6,
+        work: { base: GOAL6_BASE, head: GOAL6_HEAD },
+        endedAt: now - 17 * M,
+        merge: { state: 'found', commit: GOAL6_HEAD, at: now - 16 * M },
+        result: { summary: 'The page uses the theme’s colours; both modes were checked.' },
+        model: { model: 'sonnet', effort: 'medium' },
+      }),
     ];
     this.teams.set(team.id, team);
     this.running.set(team.id, {
@@ -4750,7 +4946,7 @@ export class MockTeams {
       },
     ]);
     this.tasks.set(team.id, tasks);
-    this.nextTask.set(team.id, 13);
+    this.nextTask.set(team.id, 14);
     // A weekly routine for the backend, and a daily one turned off.
     const monday = nextTimes({ kind: 'weekly', days: [1], time: '09:00' }, now, 1)[0];
     this.routines.set(team.id, [
@@ -5096,6 +5292,58 @@ function nextTimes(r: Repeat, now: number, n: number): number[] {
   return out;
 }
 
+/** The demo's Windows computer (`mock-machines`). */
+const DESKTOP_PC = { machine: 'f'.repeat(32), name: 'DESKTOP-PC' };
+
+/** Where a check that names a computer runs: a Windows one on DESKTOP-PC,
+ * one for macOS here, any other on the computer it names. */
+function placeOf(c: Check): { machine?: string; name: string } {
+  const spec = (c.machine ?? '').trim();
+  if (['os:windows', DESKTOP_PC.machine, 'desktop-pc'].includes(spec.toLowerCase())) {
+    return DESKTOP_PC;
+  }
+  if (spec === 'os:macos') return { name: 'MacBook' };
+  return { machine: spec, name: spec };
+}
+
+/** `TeamView.checkMachines`: where each check that names a computer runs. */
+function placesOf(t: Pick<TeamTemplate, 'integration'>): CheckPlace[] | undefined {
+  if (!runsGateUnasked(t)) return undefined;
+  const of = checksOf(t.integration).filter((c) => !!c.machine && !!c.cmd);
+  return of.length ? of.map((c) => ({ check: c.id, ...placeOf(c) })) : undefined;
+}
+
+/** The log of the check `q` names, when it ran on another computer. */
+function logThere(g: GateRun, q?: URLSearchParams | null): LogPage | null {
+  const s = g.steps?.find((x) => !!x.machine && x.check === q?.get('check'));
+  if (!s) return null;
+  const text = `PS> ${s.cmd}\n\n${s.tail ?? ''}\n`;
+  return { from: 0, to: text.length, size: text.length, text, more: false };
+}
+
+/** Run `g` once `by` went on without computer `machine`; else why not. */
+function withoutComputer(g: GateRun | undefined, machine: string, by: string): GateRun | string {
+  const waits = (g?.steps ?? []).filter((s) => s.machine === machine && s.state === 'queued');
+  if (!g || !waits.length) return 'None of these checks waits for that computer.';
+  const now = Date.now();
+  const steps = g.steps!.map((s): GateStep => {
+    if (!waits.includes(s)) return s;
+    const { waits: w, coming, ...rest } = s;
+    return coming
+      ? {
+          ...rest,
+          state: 'passed',
+          exit: 0,
+          endedAt: now,
+          note: `its files stay on ${s.machineName}, as ${by} decided`,
+        }
+      : { ...rest, state: 'cancelled', endedAt: now, skippedBy: by, note: w?.why };
+  });
+  if (steps.some((s) => s.state === 'queued' || s.state === 'running')) return { ...g, steps };
+  const without = steps.some((s) => s.skippedBy);
+  return { ...g, steps, state: without ? 'cancelled' : 'passed', endedAt: now };
+}
+
 /** Where a team's checks run, as the server's confirmation says it
  * (`routes::where_checks_run`): the gate and a check on each finished
  * task, a `whole` one on a goal's whole change. */
@@ -5117,6 +5365,11 @@ function whereChecksRun(i: TeamTemplate['integration']): string {
 function commandsSha(t: Pick<TeamTemplate, 'integration'>): string {
   const cmds = checkCommands(t.integration).map((c) => c.cmd);
   if (!cmds.length) return '';
+  const checks = checksOf(t.integration);
+  if (checks.some((c) => !!c.machine || !!c.artifacts?.length)) {
+    const of = checks.map((c) => [c.id, c.machine ? placeOf(c).machine : null, c.artifacts ?? []]);
+    return fakeSha256(JSON.stringify([cmds, of]));
+  }
   return fakeSha256(cmds.length === 1 ? cmds[0] : JSON.stringify(cmds));
 }
 

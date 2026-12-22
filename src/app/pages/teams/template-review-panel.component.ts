@@ -162,44 +162,62 @@ const STAGE_CLASSES = TASK_CLASSES.filter((c) => c !== 'review');
               (input)="set(n, { focus: value($event) || undefined })"
             ></textarea>
           </label>
-          <fieldset class="classes">
-            <legend class="lbl">{{ 'Tasks it reviews' | t }}</legend>
-            @for (c of classes; track c) {
-              <label class="chip">
-                <input
-                  type="checkbox"
-                  [name]="'stage-class-' + n + '-' + c"
-                  [checked]="hasClass(s, c)"
-                  [disabled]="!ed.editable()"
-                  (change)="toggleClass(n, s, c, checked($event))"
-                />
-                <span>{{ className(c) }}</span>
-              </label>
-            }
-          </fieldset>
-          <span class="field-hint">{{
-            strs(s.classes).length
-              ? ('Only tasks of these classes; a task without a class is of class Other.' | t)
-              : ('None ticked: every task.' | t)
-          }}</span>
-          <label class="field">
-            <span class="lbl">{{ 'Only when these files change' | t }}</span>
-            <textarea
-              class="mono"
-              [name]="'stage-paths-' + n"
-              rows="2"
-              spellcheck="false"
-              autocapitalize="off"
-              placeholder="server/auth/**"
-              [value]="globsText(s.paths)"
-              [readOnly]="!ed.editable()"
-              (change)="setGlobs(n, value($event))"
-            ></textarea>
-            <span class="field-hint">{{
-              'One glob per line, from the role’s folder: the stage takes a task only when it changed one of these files (or Mother Claude could not read what it changed). Empty: every task. A goal’s final review goes through every stage.'
-                | t
-            }}</span>
+          <label class="check">
+            <input
+              type="checkbox"
+              [name]="'stage-final-' + n"
+              [checked]="s.finalOnly === true"
+              [disabled]="!ed.editable()"
+              (change)="setFinalOnly(n, checked($event))"
+            />
+            <span>{{ 'Only a goal’s final review' | t }}</span>
           </label>
+          <span class="field-hint">{{
+            s.finalOnly
+              ? ('It tries the whole change once, when the goal’s work has ended: no task goes through it.'
+                | t)
+              : ('Off: every task it takes, and each goal’s final review.' | t)
+          }}</span>
+          @if (s.finalOnly !== true) {
+            <fieldset class="classes">
+              <legend class="lbl">{{ 'Tasks it reviews' | t }}</legend>
+              @for (c of classes; track c) {
+                <label class="chip">
+                  <input
+                    type="checkbox"
+                    [name]="'stage-class-' + n + '-' + c"
+                    [checked]="hasClass(s, c)"
+                    [disabled]="!ed.editable()"
+                    (change)="toggleClass(n, s, c, checked($event))"
+                  />
+                  <span>{{ className(c) }}</span>
+                </label>
+              }
+            </fieldset>
+            <span class="field-hint">{{
+              strs(s.classes).length
+                ? ('Only tasks of these classes; a task without a class is of class Other.' | t)
+                : ('None ticked: every task.' | t)
+            }}</span>
+            <label class="field">
+              <span class="lbl">{{ 'Only when these files change' | t }}</span>
+              <textarea
+                class="mono"
+                [name]="'stage-paths-' + n"
+                rows="2"
+                spellcheck="false"
+                autocapitalize="off"
+                placeholder="server/auth/**"
+                [value]="globsText(s.paths)"
+                [readOnly]="!ed.editable()"
+                (change)="setGlobs(n, value($event))"
+              ></textarea>
+              <span class="field-hint">{{
+                'One glob per line, from the role’s folder: the stage takes a task only when it changed one of these files (or Mother Claude could not read what it changed). Empty: every task. A goal’s final review goes through every stage.'
+                  | t
+              }}</span>
+            </label>
+          }
           <label class="field">
             <span class="lbl">{{ 'Id' | t }}</span>
             <input
@@ -410,9 +428,15 @@ export class TemplateReviewPanelComponent {
     const lead = leadOf(this.t());
     return lead ? tr('{role}, the lead', { role: titleOf(this.t(), lead.id) }) : tr('The lead');
   });
-  /** Some stage takes only some classes: the others are reviewed as
-   * `integration.review` says. */
-  protected readonly partial = computed(() => this.stages().some((s) => strs(s.classes).length));
+  /** Some stage takes only some classes, or every one is for the final
+   * review alone: the other tasks are reviewed as `integration.review`
+   * says. */
+  protected readonly partial = computed(() => {
+    const onTasks = this.stages().filter((s) => s.finalOnly !== true);
+    return this.stages().length > 0 && onTasks.length === 0
+      ? true
+      : onTasks.some((s) => strs(s.classes).length);
+  });
   protected readonly rounds = computed(() => {
     const r = this.t().review;
     const n = r && typeof r === 'object' ? r.maxRounds : undefined;
@@ -470,6 +494,15 @@ export class TemplateReviewPanelComponent {
     const now = strs(s.classes);
     const list = on ? [...now.filter((x) => x !== c), c] : now.filter((x) => x !== c);
     this.set(n, { classes: list.length ? list : undefined });
+  }
+
+  /** For a goal's final review alone: which tasks it takes is then no
+   * question. */
+  protected setFinalOnly(n: number, on: boolean): void {
+    this.set(
+      n,
+      on ? { finalOnly: true, classes: undefined, paths: undefined } : { finalOnly: undefined },
+    );
   }
 
   /** Globs as typed: one per line. */

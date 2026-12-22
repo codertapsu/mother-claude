@@ -13,27 +13,29 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ActivatedRoute, ParamMap, Router, RouterLink } from '@angular/router';
 
 import { ApiService, describeError } from '../../core/api.service';
-import { tr } from '../../core/i18n/i18n';
+import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { RealtimeService } from '../../core/realtime.service';
 import {
-  CommandToConfirm,
+  CheckPlace,
   RoleView,
   TeamGoal,
   TeamMessage,
   TeamNeedOf,
   TeamTask,
   TeamView,
+  checkName,
   goalsInOrder,
   needsOfTeam,
   upsertGoal,
   upsertMessage,
   upsertTask,
 } from '../../core/teams';
+import { ChecksAsk } from '../../core/team-checks';
 import { IconComponent } from '../../shared/icon.component';
 import { PageHeadComponent, PageState } from '../../shared/page-head.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
-import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component';
+import { ChecksAskComponent } from './checks-ask.component';
 import { RoleRequestSheetComponent } from './role-request-sheet.component';
 import { TeamActivityComponent } from './team-activity.component';
 import { TeamBoardComponent } from './team-board.component';
@@ -81,7 +83,7 @@ function wantedOf(q: ParamMap): Wanted | null {
   selector: 'mc-team',
   imports: [
     RouterLink,
-    GateConfirmComponent,
+    ChecksAskComponent,
     IconComponent,
     PageHeadComponent,
     RoleRequestSheetComponent,
@@ -192,26 +194,36 @@ function wantedOf(q: ParamMap): Wanted | null {
             <p class="small">{{ t.brief }}</p>
           </details>
         }
-        @if (command(); as c) {
-          <mc-gate-confirm
-            class="confirm"
-            [command]="c"
-            [label]="'Run it and resume the team' | t"
-            [busy]="busy()"
-            (confirmed)="resume($event)"
-            (cancelled)="command.set(null)"
-          />
+        @if (t.checkMachines?.length && !t.stopped) {
+          <details class="brief places" [open]="placesOff()">
+            <summary class="muted small">{{ 'Where its checks run' | t }}</summary>
+            <ul class="small">
+              @for (c of t.checkMachines; track c.check) {
+                <li [attr.data-check]="c.check">
+                  <strong>{{ checkTitle(c.check) }}</strong> ·
+                  <span>{{ placeName(c) }}</span>
+                  @if (c.whyNot) {
+                    <span class="why">{{ c.whyNot }}</span>
+                  }
+                </li>
+              }
+            </ul>
+          </details>
         }
-        @if (gateCommand(); as c) {
-          <mc-gate-confirm
-            class="confirm"
-            [command]="c"
-            [label]="'Confirm the command' | t"
-            [busy]="busy()"
-            (confirmed)="confirmGate($event)"
-            (cancelled)="gateCommand.set(null)"
-          />
-        }
+        <mc-checks-ask
+          class="confirm"
+          [ask]="resuming"
+          [label]="'Run it and resume the team' | t"
+          [busy]="busy()"
+          (answered)="resume($event)"
+        />
+        <mc-checks-ask
+          class="confirm"
+          [ask]="confirming"
+          [label]="'Confirm the command' | t"
+          [busy]="busy()"
+          (answered)="confirmGate($event)"
+        />
         @if (error()) {
           <p class="notice error" role="alert">{{ error() }}</p>
         }
@@ -299,7 +311,22 @@ function wantedOf(q: ParamMap): Wanted | null {
       .brief p {
         white-space: pre-wrap;
       }
-      .confirm {
+      .places ul {
+        list-style: none;
+        margin: 0.35rem 0 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 0.25rem;
+      }
+      .places li {
+        overflow-wrap: anywhere;
+      }
+      .places .why {
+        display: block;
+        color: var(--amber);
+      }
+      .confirm:not(:empty) {
         margin-bottom: 0.75rem;
       }
       .routines,
@@ -358,8 +385,12 @@ export class TeamComponent {
     return ids.map((id) => t?.roles.find((r) => r.id === id)?.title ?? id).join(', ');
   });
   protected readonly error = signal('');
-  /** The gate command a resume must confirm first (`409 confirm_command`). */
-  protected readonly command = signal<CommandToConfirm | null>(null);
+  /** A computer some of its checks run on cannot run them now. */
+  protected readonly placesOff = computed(
+    () => !!this.team()?.checkMachines?.some((c) => !!c.whyNot),
+  );
+  /** What a resume asks first about the checks Mother Claude runs. */
+  protected readonly resuming = new ChecksAsk();
   /** The team's roles and settings are being changed, a role shown first
    * (docs/TEAMS.md "Changing a running team"). */
   protected readonly changing = signal<{ role: string | null } | null>(null);
@@ -374,9 +405,9 @@ export class TeamComponent {
   protected readonly request = computed(
     () => this.team()?.roleRequests?.find((r) => r.id === this.requestId()) ?? null,
   );
-  /** The gate's command to confirm as it is (`409 confirm_command` from
-   * settings that change nothing else). */
-  protected readonly gateCommand = signal<CommandToConfirm | null>(null);
+  /** What confirming the checks as they are asks first (settings that
+   * change nothing else). */
+  protected readonly confirming = new ChecksAsk();
   /** What the address asked to open, until the team is shown. */
   private wanted: Wanted | null = null;
 
@@ -473,6 +504,15 @@ export class TeamComponent {
     }
   }
 
+  protected checkTitle(id: string): string {
+    return checkName(this.team()?.integration, id);
+  }
+
+  /** "DESKTOP-PC", "This Mac". */
+  protected placeName(c: CheckPlace): string {
+    return c.machine ? c.name : tr('This {computer}', { computer: computerNoun() });
+  }
+
   protected stop(): void {
     if (!confirm(tr('Stop every role session of this team? Their conversations are kept.'))) {
       return;
@@ -480,18 +520,16 @@ export class TeamComponent {
     void this.act(() => this.api.stopTeam(this.id));
   }
 
-  /** Resume the team; `acceptCommand`: the SHA-256 of the gate command the
-   * person confirmed, for a team whose gate Mother Claude runs. */
-  protected resume(acceptCommand?: string): void {
+  /** Resume the team; `accept`: the SHA-256 of the commands the person
+   * confirmed, for a team whose gate and checks Mother Claude runs. */
+  protected resume(accept?: string): void {
     void this.act(async () => {
       try {
-        const view = await this.api.resumeTeam(this.id, acceptCommand);
-        this.command.set(null);
+        const view = await this.api.resumeTeam(this.id, this.resuming.answer(accept));
+        this.resuming.clear();
         return view;
       } catch (e) {
-        const ask = acceptCommand ? null : commandToConfirm(e);
-        if (!ask) throw e;
-        this.command.set(ask);
+        if (!this.resuming.asked(e, accept)) throw e;
         return undefined;
       }
     });
@@ -604,7 +642,7 @@ export class TeamComponent {
       }
       case 'gate':
         if (n.task !== undefined) board?.open(n.task);
-        else void this.askGate();
+        else this.confirmGate();
         return;
       case 'stalled':
         if (n.role !== undefined) this.showRole(n.role);
@@ -621,26 +659,19 @@ export class TeamComponent {
     }
   }
 
-  /** Settings that change nothing else confirm the gate's command as it is:
-   * the server asks for it first (`409 confirm_command`). */
-  private async askGate(): Promise<void> {
-    await this.act(async () => {
+  /** Settings that change nothing else confirm the commands as they are:
+   * the server asks for them first (`409 confirm_command`); `accept`: their
+   * SHA-256, once the person did. */
+  protected confirmGate(accept?: string): void {
+    void this.act(async () => {
       try {
-        return await this.api.changeTeamSettings(this.id, {});
+        const view = await this.api.changeTeamSettings(this.id, {}, this.confirming.answer(accept));
+        this.confirming.clear();
+        return view;
       } catch (e) {
-        const ask = commandToConfirm(e);
-        if (!ask) throw e;
-        this.gateCommand.set(ask);
+        if (!this.confirming.asked(e, accept)) throw e;
         return undefined;
       }
-    });
-  }
-
-  protected confirmGate(sha256: string): void {
-    void this.act(async () => {
-      const view = await this.api.changeTeamSettings(this.id, {}, sha256);
-      this.gateCommand.set(null);
-      return view;
     });
   }
 
@@ -650,7 +681,7 @@ export class TeamComponent {
       const view = await this.api.changeTeamSettings(this.id, {
         integration: { gateRunner: null, gateMinutes: null },
       });
-      this.gateCommand.set(null);
+      this.confirming.clear();
       return view;
     });
   }

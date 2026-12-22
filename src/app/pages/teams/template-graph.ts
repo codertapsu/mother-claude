@@ -216,7 +216,10 @@ export function stageByOf(t: TeamTemplate, role: string): string {
 /** "Reviewer → Lead → You": who reviews, stage after stage. */
 export function stagesSummary(t: TeamTemplate): string {
   return stagesOf(t)
-    .map((s) => stageWho(t, s.by) || '?')
+    .map((s) => {
+      const who = stageWho(t, s.by) || '?';
+      return s.finalOnly === true ? tr('{who} (final review only)', { who }) : who;
+    })
     .join(' → ');
 }
 

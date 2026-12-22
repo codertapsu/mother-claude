@@ -1,7 +1,7 @@
 import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
 
 import { taskClassLabel } from '../../core/capacity';
-import { tr } from '../../core/i18n/i18n';
+import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
   Approvals,
@@ -19,8 +19,11 @@ import {
   GATE_MINUTES_MAX,
   HANDOFF_NOTE_MAX,
   Integration,
+  MACHINE_CHECK_MINUTES_MAX,
   MAX_CHECKS,
   MAX_FOLDERS,
+  MAX_PACKAGE_FILES,
+  OSES,
   TASK_CLASSES,
   TEMPLATE_CATEGORIES,
   TeamTemplate,
@@ -30,6 +33,7 @@ import {
   checksOf,
   finalReviewWords,
   finishWords,
+  machineWords,
   parseGlobs,
 } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
@@ -180,10 +184,13 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             </option>
           </select>
           <span class="field-hint">{{
-            gateAuto()
-              ? ('In the role’s own worktree on this computer, one run at a time: a failure sends the task back with the output, a pass opens its review. For a role elsewhere or without a worktree of its own, the lead runs it.'
-                | t)
-              : ('As the lead’s charter says, in its own session.' | t)
+            !gateAuto()
+              ? ('As the lead’s charter says, in its own session.' | t)
+              : elsewhere()
+                ? ('One run at a time on each computer: a failure sends the task back with the output, a pass opens its review. For a role without a worktree of its own, the lead runs it.'
+                  | t)
+                : ('In the role’s own worktree on this computer, one run at a time: a failure sends the task back with the output, a pass opens its review. For a role elsewhere or without a worktree of its own, the lead runs it.'
+                  | t)
           }}</span>
         </label>
         @if (gateAuto()) {
@@ -268,6 +275,38 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
                     | t)
                   : ('On each finished task, after the gate.' | t)
               }}</span>
+              <label class="field">
+                <span class="lbl">{{ 'Computer' | t }}</span>
+                <select
+                  [name]="'check-machine-' + n"
+                  [disabled]="!ed.editable()"
+                  (change)="setCheck(n, { machine: value($event) || undefined })"
+                >
+                  <option value="" [selected]="!str(c.machine)">
+                    {{ 'This {computer}' | t: { computer: computer() } }}
+                  </option>
+                  @for (p of ed.peers(); track p.id) {
+                    <option [value]="p.name" [selected]="str(c.machine) === p.name">
+                      {{ p.name }}
+                    </option>
+                  }
+                  @for (os of oses; track os) {
+                    <option [value]="os" [selected]="str(c.machine) === os">
+                      {{ where(os) }}
+                    </option>
+                  }
+                  @if (unknownMachine(c)) {
+                    <option [value]="str(c.machine)" selected>{{ str(c.machine) }}</option>
+                  }
+                </select>
+                <span class="field-hint">{{
+                  str(c.machine)
+                    ? ('It runs there by itself once that computer gave this one its Run permission, and waits while it is off. Where several fit, you choose one as the team starts.'
+                      | t)
+                    : ('Choose another to test on its system: a check for Windows, one for macOS.'
+                      | t)
+                }}</span>
+              </label>
               @if (!c.whole) {
                 @if (folders().length) {
                   <label class="field">
@@ -333,6 +372,26 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
                       | t)
                 }}</span>
               </label>
+              @if (c.whole) {
+                <label class="field">
+                  <span class="lbl">{{ 'Files to bring back' | t }}</span>
+                  <textarea
+                    class="mono"
+                    [name]="'check-files-' + n"
+                    rows="2"
+                    spellcheck="false"
+                    autocapitalize="off"
+                    placeholder="dist/*.msi"
+                    [value]="globsText(c.artifacts)"
+                    [readOnly]="!ed.editable()"
+                    (change)="setFiles(n, value($event))"
+                  ></textarea>
+                  <span class="field-hint">{{
+                    'Such as an installer, one glob per line: the goal keeps the newest, up to {n} files and 1 GB. Mother Claude never opens or runs them.'
+                      | t: { n: maxFiles }
+                  }}</span>
+                </label>
+              }
               @if (gateAuto()) {
                 <label class="field">
                   <span class="lbl">{{ 'Time limit (minutes)' | t }}</span>
@@ -340,7 +399,7 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
                     type="number"
                     [name]="'check-minutes-' + n"
                     min="1"
-                    [attr.max]="gateMax"
+                    [attr.max]="str(c.machine) ? thereMax : gateMax"
                     step="1"
                     [placeholder]="gateMinutes() || gateDefault"
                     [value]="c.minutes ?? ''"
@@ -881,6 +940,10 @@ export class TemplatePanelComponent {
   protected readonly checkIdMax = CHECK_ID_MAX;
   protected readonly checkTitleMax = CHECK_TITLE_MAX;
   protected readonly checkClasses = CHECK_CLASSES;
+  protected readonly computer = computerNoun;
+  protected readonly oses = OSES;
+  protected readonly maxFiles = MAX_PACKAGE_FILES;
+  protected readonly thereMax = MACHINE_CHECK_MINUTES_MAX;
 
   protected readonly t = this.ed.template;
   protected readonly integ = computed<Integration>(() => {
@@ -920,6 +983,8 @@ export class TemplatePanelComponent {
   });
   /** The checks besides the gate, as written. */
   protected readonly checks = computed(() => checksOf(this.integ()));
+  /** A check names a computer: the work of roles elsewhere is checked too. */
+  protected readonly elsewhere = computed(() => this.checks().some((c) => !!str(c.machine)));
   /** Who reviews, stage after stage ('' without stages). */
   protected readonly staged = computed(() => stagesSummary(this.t()));
   /** What the lead does with a goal's work once it is approved. */
@@ -1092,12 +1157,31 @@ export class TemplatePanelComponent {
     this.ed.apply(updateCheck(this.t(), n, patch));
   }
 
-  /** On a goal's whole change: in the home folder, for no class. */
+  /** On a goal's whole change: in the home folder, for no class; only
+   * such a one brings files back. */
   protected setWhole(n: number, on: boolean): void {
     this.setCheck(
       n,
-      on ? { whole: true, folder: undefined, classes: undefined } : { whole: undefined },
+      on
+        ? { whole: true, folder: undefined, classes: undefined }
+        : { whole: undefined, artifacts: undefined },
     );
+  }
+
+  protected setFiles(n: number, text: string): void {
+    const list = parseGlobs(text);
+    this.setCheck(n, { artifacts: list.length ? list : undefined });
+  }
+
+  /** It names a computer that is neither paired nor a system. */
+  protected unknownMachine(c: Check): boolean {
+    const m = str(c.machine);
+    return !!m && !this.oses.includes(m) && !this.ed.peers().some((p) => p.name === m);
+  }
+
+  /** "any Windows computer". */
+  protected where(os: string): string {
+    return machineWords(os);
   }
 
   protected toggleCheckClass(n: number, c: Check, k: string, on: boolean): void {

@@ -22,7 +22,14 @@ export class FileSaverService {
       const path = await invoke<string | null>('save_file', { name, text });
       return path ? { kind: 'saved', path } : { kind: 'cancelled' };
     }
-    const url = URL.createObjectURL(new Blob([text], { type }));
+    this.download(name, new Blob([text], { type }));
+    return { kind: 'downloaded' };
+  }
+
+  /** `blob` as the browser's download called `name` (never in the desktop
+   * app's window, which saves none on macOS). */
+  download(name: string, blob: Blob): void {
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = name;
@@ -31,6 +38,5 @@ export class FileSaverService {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    return { kind: 'downloaded' };
   }
 }

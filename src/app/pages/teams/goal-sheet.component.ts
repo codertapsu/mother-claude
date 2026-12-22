@@ -45,6 +45,7 @@ import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { GoalQuestionsComponent } from './goal-questions.component';
 import { GoalRetroComponent } from './goal-retro.component';
+import { GoalPackagesComponent } from './goal-packages.component';
 import { GoalSuggestionsComponent } from './goal-suggestions.component';
 import { TaskGateComponent } from './task-gate.component';
 import { VerdictFormComponent, movedOn } from './verdict-form.component';
@@ -104,6 +105,7 @@ export function goalStatusLabel(g: TeamGoal): string {
   selector: 'mc-goal-sheet',
   imports: [
     FormsModule,
+    GoalPackagesComponent,
     GoalQuestionsComponent,
     GoalRetroComponent,
     GoalSuggestionsComponent,
@@ -289,6 +291,9 @@ export function goalStatusLabel(g: TeamGoal): string {
               }
               <mc-verdict-list subject="goal" [verdicts]="r.verdicts" />
             </div>
+          }
+          @if (g.packages?.length) {
+            <mc-goal-packages [team]="team()" [goal]="g" />
           }
           @if (finalYours()) {
             @if (finalMoved()) {

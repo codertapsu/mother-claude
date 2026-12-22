@@ -475,7 +475,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 6. `feat(teams): a check waits for a computer that is off`
 - [x] 7. `feat(teams): bring back the packages a check makes`
 - [x] 8. `feat(teams): a review stage for the final review only`
-- [ ] 9. `feat(ui): checks per computer, waiting checks, packages`
+- [x] 9. `feat(ui): checks per computer, waiting checks, packages`
 - [ ] 10. `docs(teams): checks on every system`
 
 ### M3 — Teams that work for a team

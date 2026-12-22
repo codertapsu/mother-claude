@@ -72,6 +72,38 @@ describe('teamJourney', () => {
     );
   });
 
+  it('names the checks and their computers, and keeps a final stage out of the tasks', () => {
+    const base = builtin('end-to-end-delivery');
+    const t: TeamTemplate = {
+      ...base,
+      integration: {
+        ...base.integration,
+        checks: [
+          { id: 'win', title: 'The tests on Windows', cmd: 'npm test', machine: 'os:windows' },
+          { id: 'dmg', cmd: 'make dmg', whole: true },
+          { id: 'msi', title: 'The installer', cmd: 'make msi', machine: 'PC', whole: true },
+        ],
+      },
+      review: {
+        stages: [...(base.review?.stages ?? []), { id: 'try', by: 'user', finalOnly: true }],
+      },
+    };
+    const j = teamJourney(t);
+    const at = (id: string) => j.stations.find((s) => s.id === id);
+    expect(at('gate')?.text).toContain(
+      'Then its checks: The tests on Windows (any Windows computer).',
+    );
+    expect(at('final')?.text).toContain(
+      'Mother Claude first checks the whole change: make dmg; The installer (PC).',
+    );
+    // The tasks go through the reviewer alone; the goal through both.
+    expect(at('review')?.stages?.map((s) => s.who)).toEqual(['Reviewer']);
+    expect(at('final')?.who).toBe('Reviewer → You');
+    // Without checks the words stay as they were.
+    const plain = teamJourney(base).stations.find((s) => s.id === 'final');
+    expect(plain?.text).not.toContain('first checks');
+  });
+
   it('software delivery: the lead runs the gate and merges; a read-only scout hands on', () => {
     const j = teamJourney(builtin('software-delivery'));
     expect(ids(builtin('software-delivery'))).not.toContain('gate');

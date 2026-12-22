@@ -331,6 +331,12 @@ const KIND = 'kind:';
                     <details class="run">
                       <summary class="small">
                         <span class="mono">{{ e.cmd }}</span>
+                        @if (e.on) {
+                          {{ ' '
+                          }}<span class="muted on">{{
+                            'on {computer}' | t: { computer: e.on }
+                          }}</span>
+                        }
                         @if (e.exit !== undefined) {
                           <span
                             class="badge"

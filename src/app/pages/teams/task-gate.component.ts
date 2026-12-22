@@ -10,7 +10,8 @@ import {
 } from '@angular/core';
 
 import { ApiService, describeError } from '../../core/api.service';
-import { tr } from '../../core/i18n/i18n';
+import { formatBytes } from '../../core/data-jobs';
+import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
   GATE_STATE_LABELS,
@@ -26,6 +27,8 @@ import {
   gatePending,
   shortCommit,
 } from '../../core/teams';
+import { GateLane, filesWords, gateLanes, gateSplit } from '../../core/team-checks';
+import { IconComponent } from '../../shared/icon.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { formatDuration } from '../../shared/util';
 
@@ -33,19 +36,25 @@ import { formatDuration } from '../../shared/util';
  * Mother Claude's run of the team's gate and checks on a task — or, given
  * a goal, of the checks on its whole change: each check's command, where
  * it is, how it ended and the end of what it printed — the only evidence
- * Mother Claude checked itself. The whole log is read on demand. A task's
- * run runs again (the dangerous right) once its task waits in review; a
- * run stops while it waits or runs.
+ * Mother Claude checked itself. A run on several computers goes by
+ * computer: what each has done, why it waits for one that is off, and
+ * going on without it. The whole log is read on demand. A task's run runs
+ * again (the dangerous right) once its task waits in review; a run stops
+ * while it waits or runs.
  */
 @Component({
   selector: 'mc-task-gate',
-  imports: [TimeAgoComponent, TPipe],
+  imports: [IconComponent, TimeAgoComponent, TPipe],
   template: `
     @if (gate(); as g) {
       <div class="gate" [attr.data-gate]="g.state">
         <div class="row head">
           <span class="field-label">{{ heading() }}</span>{{ ' ' }}
-          <span [class]="'badge ' + tone(g)">{{ label(g) }}</span>
+          @if (waitsElsewhere(); as who) {
+            <span class="badge warn">{{ 'Waits for {computer}' | t: { computer: who } }}</span>
+          } @else {
+            <span [class]="'badge ' + tone(g)">{{ label(g) }}</span>
+          }
           @if (g.exit !== undefined) {
             {{ ' '
             }}<span class="badge" [class.ok]="g.exit === 0" [class.danger]="g.exit !== 0">{{
@@ -57,24 +66,91 @@ import { formatDuration } from '../../shared/util';
           }
         </div>
         @if (g.steps?.length) {
-          <ol class="steps">
-            @for (s of g.steps; track $index) {
-              <li [attr.data-step]="s.state">
-                <div class="row step-head">
-                  <span [class]="'badge ' + stepTone(g, s)">{{ stepLabel(g, s) }}</span>{{ ' '
-                  }}<span class="step-name">{{ name(s.check) }}</span>
-                  @if (s.exit !== undefined && s.exit !== 0) {
-                    {{ ' '
-                    }}<span class="badge danger">{{ 'exit {code}' | t: { code: s.exit } }}</span>
-                  }
+          @for (l of lanes(); track l.machine) {
+            <div [class.lane]="split()" [attr.data-lane]="l.machine || 'here'">
+              @if (split()) {
+                <div class="row lane-head">
+                  <mc-icon name="monitor" [size]="13" />
+                  <strong class="small">{{ laneName(l) }}</strong>
                 </div>
-                <div class="mono small wrap">{{ s.cmd }}</div>
-                @if (s.note) {
-                  <p class="small warn-line wrap">{{ s.note }}</p>
+              }
+              <ol class="steps">
+                @for (s of l.steps; track s.check) {
+                  <li [attr.data-step]="s.state" [attr.data-check]="s.check">
+                    <div class="row step-head">
+                      <span [class]="'badge ' + stepTone(g, s)">{{ stepLabel(g, s) }}</span>{{ ' '
+                      }}<span class="step-name">{{ name(s.check) }}</span>
+                      @if (s.exit !== undefined && s.exit !== 0) {
+                        {{ ' '
+                        }}<span class="badge danger">{{
+                          'exit {code}' | t: { code: s.exit }
+                        }}</span>
+                      }
+                      @if (s.machine && hasLog(s)) {
+                        <span class="spacer"></span>
+                        <button
+                          class="link small"
+                          type="button"
+                          [disabled]="busy()"
+                          (click)="readLog(s.check)"
+                        >
+                          {{ 'Its log' | t }}
+                        </button>
+                      }
+                    </div>
+                    <div class="mono small wrap">{{ s.cmd }}</div>
+                    @if (s.skippedBy) {
+                      <p class="small warn-line wrap">
+                        {{
+                          'Never ran: {who} went on without {computer}.'
+                            | t: { who: s.skippedBy, computer: laneName(l) }
+                        }}
+                        {{ s.note }}
+                      </p>
+                    } @else if (s.note) {
+                      <p class="small warn-line wrap">{{ s.note }}</p>
+                    }
+                    @if (s.coming; as c) {
+                      <p class="small muted">
+                        {{
+                          'It passed; the files it made are on their way here: {files}, {size}.'
+                            | t: { files: files(c.files), size: bytes(c.bytes) }
+                        }}
+                      </p>
+                    }
+                    @if (logOf() === s.check && s.machine) {
+                      @if (log(); as p) {
+                        <pre class="tail">{{ p.text || ('It printed nothing.' | t) }}</pre>
+                      }
+                    }
+                  </li>
                 }
-              </li>
-            }
-          </ol>
+              </ol>
+              @if (l.waits; as w) {
+                <div class="waits">
+                  <p class="small warn-line wrap">
+                    {{ w.why }}
+                    <span class="muted">{{ 'First tried' | t }} <mc-time [ms]="w.since" /></span>
+                  </p>
+                  <p class="small muted">
+                    {{
+                      'It is tried again by itself once {computer} can.'
+                        | t: { computer: laneName(l) }
+                    }}
+                  </p>
+                  <button
+                    class="btn small"
+                    type="button"
+                    name="go-on-without"
+                    [disabled]="busy()"
+                    (click)="goOnWithout(l)"
+                  >
+                    {{ 'Go on without {computer}' | t: { computer: laneName(l) } }}
+                  </button>
+                </div>
+              }
+            </div>
+          }
         } @else {
           <div class="mono small wrap">{{ g.cmd }}</div>
         }
@@ -86,7 +162,7 @@ import { formatDuration } from '../../shared/util';
             }
           } @else if (g.startedAt) {
             {{ 'Started' | t }} <mc-time [ms]="g.startedAt" />
-          } @else if (g.state === 'queued') {
+          } @else if (g.state === 'queued' && !waitsElsewhere()) {
             {{ 'Waits for its turn: one gate runs at a time on this computer.' | t }}
           }
           @if (g.commit) {
@@ -99,23 +175,23 @@ import { formatDuration } from '../../shared/util';
         @if (g.state === 'passed' && g.thenDone) {
           <p class="small muted">{{ 'Its pass ended the task: this team reviews nothing.' | t }}</p>
         }
-        @if (log(); as l) {
+        @if (!logOf() && log(); as l) {
           @if (l.from > 0) {
             <p class="small muted">
               {{ 'The log is {size}: its end is shown.' | t: { size: size(l.size) } }}
             </p>
           }
           <pre class="tail">{{ l.text || ('It printed nothing.' | t) }}</pre>
-        } @else if (g.tail) {
+        } @else if (g.tail && !logOf()) {
           <pre class="tail">{{ g.tail }}</pre>
         }
         @if (error()) {
           <p class="notice error small" role="alert">{{ error() }}</p>
         }
         <div class="row actions">
-          @if (!pending()) {
+          @if (!pending() && ranHere()) {
             <button class="btn small" type="button" [disabled]="busy()" (click)="readLog()">
-              {{ log() ? ('Read the log again' | t) : ('Show the whole log' | t) }}
+              {{ log() && !logOf() ? ('Read the log again' | t) : ('Show the whole log' | t) }}
             </button>
           }
           <span class="spacer"></span>
@@ -183,6 +259,40 @@ import { formatDuration } from '../../shared/util';
         font-size: 0.85rem;
         font-weight: 600;
       }
+      .link {
+        background: none;
+        border: 0;
+        padding: 0.15rem 0;
+        color: var(--accent-text);
+        font: inherit;
+        font-size: 0.8rem;
+        text-decoration: underline;
+        cursor: pointer;
+      }
+      .lane {
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        padding: 0.45rem 0.6rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.3rem;
+        min-width: 0;
+      }
+      .lane-head {
+        gap: 0.35rem;
+        align-items: center;
+      }
+      .waits {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.3rem;
+        border-top: 1px solid var(--border);
+        padding-top: 0.4rem;
+      }
+      .waits p {
+        margin: 0;
+      }
     `,
   ],
 })
@@ -200,13 +310,27 @@ export class TaskGateComponent {
 
   protected readonly busy = signal(false);
   protected readonly error = signal('');
-  /** The end of the whole log, once read. */
+  /** The end of the whole log, once read; `logOf`: the check on another
+   * computer whose it is ('' for what ran here). */
   protected readonly log = signal<LogPage | null>(null);
+  protected readonly logOf = signal('');
 
   protected readonly gate = computed(() => this.task()?.gate ?? this.goal()?.review?.gate);
   protected readonly pending = computed(() => gatePending(this.gate()));
   /** It runs more than the gate: a goal's run, or one of several checks. */
   protected readonly several = computed(() => !!this.goal() || !!this.gate()?.steps?.length);
+  /** Its steps by computer, and whether some run on another one. */
+  protected readonly lanes = computed(() => gateLanes(this.gate()));
+  protected readonly split = computed(() => gateSplit(this.gate()));
+  /** The computer it waits for, once nothing of it runs meanwhile; ''. */
+  protected readonly waitsElsewhere = computed(() => {
+    const running = !!this.gate()?.steps?.some((s) => s.state === 'running');
+    return running ? '' : (this.lanes().find((l) => !!l.waits)?.name ?? '');
+  });
+  /** Something of it ran on this computer: it has a log here. */
+  protected readonly ranHere = computed(
+    () => !this.split() || !!this.gate()?.steps?.some((s) => !s.machine && this.hasLog(s)),
+  );
   protected readonly heading = computed(() => {
     if (!this.task() && this.goal()) {
       return tr('The checks on its whole change, run by Mother Claude');
@@ -235,9 +359,28 @@ export class TaskGateComponent {
       this.runKey();
       untracked(() => {
         this.log.set(null);
+        this.logOf.set('');
         this.error.set('');
       });
     });
+  }
+
+  /** "This Mac", "DESKTOP-PC". */
+  protected laneName(l: GateLane): string {
+    return l.machine ? l.name : tr('This {computer}', { computer: computerNoun() });
+  }
+
+  /** It has run, or runs: it printed something somewhere. */
+  protected hasLog(s: GateStep): boolean {
+    return s.state !== 'queued' && !s.skippedBy;
+  }
+
+  protected files(n: number): string {
+    return filesWords(n);
+  }
+
+  protected bytes(n: number): string {
+    return formatBytes(n);
   }
 
   protected label(g: GateRun): string {
@@ -281,17 +424,19 @@ export class TaskGateComponent {
       : `${Math.ceil(bytes / 1024)} KB`;
   }
 
-  protected async readLog(): Promise<void> {
+  /** Read the log of what ran here, or of `check` on another computer. */
+  protected async readLog(check?: string): Promise<void> {
     await this.act(async () => {
       const t = this.task();
       const g = this.goal();
       const v = t
-        ? await this.api.getTaskGate(this.team().id, t.id)
+        ? await this.api.getTaskGate(this.team().id, t.id, check)
         : g
-          ? await this.api.getGoalGate(this.team().id, g.id)
+          ? await this.api.getGoalGate(this.team().id, g.id, check)
           : null;
       if (!v) return;
       this.log.set(v.log ?? null);
+      this.logOf.set(v.log ? (check ?? '') : '');
       if (!v.log) this.error.set(tr('Its log is gone: the end above is what is kept.'));
     });
   }
@@ -301,6 +446,36 @@ export class TaskGateComponent {
     if (!t) return;
     await this.act(async () => {
       this.changed.emit(await this.api.runTaskGate(this.team().id, t.id));
+    });
+  }
+
+  /** The checks go on without computer `l`, which keeps them waiting: no
+   * pass, said for good — or, where only the files its command made still
+   * wait there, without those. */
+  protected async goOnWithout(l: GateLane): Promise<void> {
+    const t = this.task();
+    const g = this.goal();
+    const computer = this.laneName(l);
+    const ask = l.filesOnly
+      ? tr(
+          'Go on without its files? The check passed on {computer}: only what it made stays there.',
+          { computer },
+        )
+      : t
+        ? tr(
+            'Go on without {computer}? Its checks never run on this task then: that is no pass, and its review says who decided it.',
+            { computer },
+          )
+        : tr(
+            'Go on without {computer}? Its checks never run on this change then: that is no pass, and the goal says for good who decided it.',
+            { computer },
+          );
+    if (!confirm(ask)) return;
+    await this.act(async () => {
+      if (t) this.changed.emit(await this.api.skipTaskGate(this.team().id, t.id, l.machine));
+      else if (g) {
+        this.goalChanged.emit(await this.api.skipGoalGate(this.team().id, g.id, l.machine));
+      }
     });
   }
 

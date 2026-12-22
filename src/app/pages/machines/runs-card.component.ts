@@ -14,7 +14,14 @@ import { ApiService, describeError } from '../../core/api.service';
 import { formatBytes } from '../../core/data-jobs';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { MachineRun, runEnded, runStateLabel, runTone, shellName } from '../../core/runs';
+import {
+  MachineRun,
+  runCheckWords,
+  runEnded,
+  runStateLabel,
+  runTone,
+  shellName,
+} from '../../core/runs';
 import { RunsService } from '../../core/runs.service';
 import { ChipComponent } from '../../shared/chip.component';
 import { IconComponent } from '../../shared/icon.component';
@@ -60,7 +67,7 @@ const REFRESH_MS = 3000;
         </div>
         <p class="muted small">
           {{
-            'Commands your sessions run on another computer, at their own code, and the ones other computers run here. Each is kept a day.'
+            'Commands your sessions and your teams’ checks run on another computer, at their own code, and the ones other computers run here. Each is kept a day.'
               | t
           }}
         </p>
@@ -83,6 +90,9 @@ const REFRESH_MS = 3000;
                 <mc-chip [tone]="tone(r)">{{ label(r) }}</mc-chip>
               </div>
               <code class="mono cmd">{{ r.command }}</code>
+              @if (r.check; as c) {
+                <span class="small detail for">{{ checkWords(c) }}</span>
+              }
               <span class="muted small meta">
                 @if (r.exitCode !== null && r.exitCode !== undefined) {
                   <span>{{ 'exit code {n}' | t: { n: r.exitCode } }}</span>
@@ -303,6 +313,8 @@ export class RunsCardComponent {
   protected label(r: MachineRun): string {
     return runStateLabel(r.state);
   }
+
+  protected readonly checkWords = runCheckWords;
 
   protected tone(r: MachineRun): Tone {
     return runTone(r.state);

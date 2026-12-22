@@ -197,11 +197,24 @@ export interface Check {
   /** It runs on a goal's whole change, in the home folder, instead of on
    * each task. */
   whole?: boolean;
+  /** The computer it runs on: a paired one's name or id, or `os:windows`,
+   * `os:macos`, `os:linux`. Absent: this computer, as the gate. */
+  machine?: string;
+  /** The files it brings back once its command passed, such as an
+   * installer: globs below the folder it runs in. Only for a `whole`
+   * one. */
+  artifacts?: string[];
   [extra: string]: unknown;
 }
 
 /** Checks a template may have besides its gate. */
 export const MAX_CHECKS = 6;
+/** Globs of files a check may bring back, and files it brings at most. */
+export const MAX_PACKAGE_FILES = 10;
+/** The most minutes a check that names a computer may take. */
+export const MACHINE_CHECK_MINUTES_MAX = 120;
+/** The systems a role or a check may name in place of a computer. */
+export const OSES: readonly string[] = ['os:windows', 'os:macos', 'os:linux'];
 export const CHECK_ID_MAX = 32;
 export const CHECK_TITLE_MAX = 80;
 /** Globs a check or a review stage may name. */
@@ -228,6 +241,8 @@ export interface ReviewStage {
    * matches (or Mother Claude could not read what it changed); empty:
    * whatever it changed. A goal's final review is in every stage. */
   paths?: string[];
+  /** For a goal's final review alone: no task goes through it. */
+  finalOnly?: boolean;
   [extra: string]: unknown;
 }
 
@@ -495,6 +510,8 @@ export interface TaskHistoryEntry {
  * claim), or Mother Claude's own run of the team's gate (`verified`). */
 export interface Evidence {
   cmd: string;
+  /** The computer Mother Claude ran it on, when that was another one. */
+  on?: string;
   exit?: number;
   /** The end of what it printed. */
   tail?: string;
@@ -877,6 +894,8 @@ export interface TeamGoal {
   questions?: GoalQuestion[];
   /** What the lead suggests changing in the team, from its close. */
   suggestions?: GoalSuggestion[];
+  /** What the checks on its whole change made and Mother Claude keeps. */
+  packages?: GoalPackage[];
   createdBy: string;
   createdAt: number;
   updatedAt: number;
@@ -1129,6 +1148,62 @@ export interface GateStep {
   tail?: string;
   /** Why it did not run or finish. */
   note?: string;
+  /** The paired computer it runs on (its id), and its name; absent: this
+   * one. */
+  machine?: string;
+  machineName?: string;
+  /** Its run there (`run_…`). */
+  there?: string;
+  /** Why it waits for that computer, and since when. */
+  waits?: GateWait;
+  /** Who decided to go on without it: it never ran. */
+  skippedBy?: string;
+  /** Its command passed there; the files it brings back are on their way. */
+  coming?: { files: number; bytes: number };
+  startedAt?: number;
+  endedAt?: number;
+}
+
+/** A step that waits for the computer it runs on (`board::GateWait`). */
+export interface GateWait {
+  why: string;
+  since: number;
+}
+
+/** What a check made of a goal's whole change and Mother Claude keeps: the
+ * newest of each check (`board::Package`). */
+export interface GoalPackage {
+  /** The check's id, and its title. */
+  check: string;
+  title?: string;
+  /** The paired computer it was made on; absent: this one. */
+  machine?: string;
+  machineName?: string;
+  /** The run that made it, and the commit it was made of. */
+  run: number;
+  commit?: string;
+  at: number;
+  files: PackageFile[];
+  /** What of the files its check names did not come, and why. */
+  note?: string;
+}
+
+/** One file of a package: never opened or run by Mother Claude. */
+export interface PackageFile {
+  /** Below the folder its check ran in, with `/`. */
+  path: string;
+  size: number;
+  sha256: string;
+}
+
+/** Where a check that names a computer runs (`computers::CheckPlace`). */
+export interface CheckPlace {
+  check: string;
+  /** The paired computer's id; absent: this computer. */
+  machine?: string;
+  name: string;
+  /** Why nothing can run there now. */
+  whyNot?: string;
 }
 
 /** A page of a gate run's log. */
@@ -1435,6 +1510,8 @@ export interface TeamView {
   paused?: TeamPaused;
   /** The tasks it files on a schedule (docs/TEAMS.md "Routines"). */
   routines?: RoutineView[];
+  /** Where each check that names a computer runs. */
+  checkMachines?: CheckPlace[];
 }
 
 /** A role the lead asked for (`team_propose_role`, docs/TEAMS.md "A role
@@ -1560,6 +1637,9 @@ export interface StartTeamBody {
   /** The template's routines the team keeps, by their places in it (from
    * 0); none when absent. */
   routines?: number[];
+  /** The computer each check that names one runs on, where several are what
+   * it names: a computer's id or name, by the check's id. */
+  checkMachines?: Record<string, string>;
 }
 
 /** `409 confirm_command`'s details: the command Mother Claude would run
@@ -1568,8 +1648,17 @@ export interface CommandToConfirm {
   /** Every command, each on a line of its own. */
   command: string;
   sha256: string;
-  /** With checks besides the gate: each command with its check. */
-  commands?: { id: string; title?: string; cmd: string }[];
+  /** With checks besides the gate: each command with its check, the
+   * computer it runs on when it names one (`machine`: a paired one's id)
+   * and the files it brings back. */
+  commands?: {
+    id: string;
+    title?: string;
+    cmd: string;
+    computer?: string;
+    machine?: string;
+    files?: string[];
+  }[];
 }
 
 /** `POST /api/teams/projects`: a new project folder (the desktop only). */

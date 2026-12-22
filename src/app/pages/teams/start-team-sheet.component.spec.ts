@@ -186,6 +186,91 @@ describe('StartTeamSheetComponent', () => {
     });
   });
 
+  it('says where each check runs, and asks which computer when several fit', async () => {
+    asDesktop();
+    const everywhere: TemplateEntry = {
+      ...plain,
+      id: 'both',
+      name: 'Both systems',
+      builtin: false,
+      integration: {
+        gateRunner: 'auto',
+        gate: 'npm test',
+        checks: [
+          { id: 'mac', title: 'On macOS', cmd: 'npm test', machine: 'os:macos' },
+          { id: 'win', title: 'On Windows', cmd: 'npm run win', machine: 'os:windows' },
+          { id: 'here', cmd: 'npm run lint' },
+        ],
+      },
+    };
+    const linux: TemplateEntry = {
+      ...everywhere,
+      id: 'linux',
+      name: 'On Linux',
+      integration: {
+        gateRunner: 'auto',
+        checks: [{ id: 'l', cmd: 'make', machine: 'os:linux' }],
+      },
+    };
+    const rows = () => [...el().querySelectorAll('.checks-on .slot')].map((x) => text(x));
+    // One computer of each system: said, nothing to choose.
+    await render([everywhere, linux]);
+    await choose('project', 'shop');
+    expect(rows().length).toBe(2);
+    expect(rows()[0]).toMatch(/^On macOS npm test ?This \w+$/);
+    expect(rows()[1]).toMatch(/^On Windows npm run win ?DESKTOP-PC$/);
+    expect(submit().disabled).toBe(false);
+    // None of that system: it cannot start, and says why.
+    await choose('template', 'On Linux');
+    expect(rows()[0]).toContain('It names any Linux computer, and none is paired with this one');
+    expect(submit().disabled).toBe(true);
+    fixture.destroy();
+
+    // Two Windows computers: the person says which.
+    const laptop = peer({ id: 'e'.repeat(32), name: 'Laptop', online: false });
+    backend.routes.set('/machines', () => ({
+      status: 200,
+      body: machinesView({ enabled: true, peers: [peer(), laptop] }),
+    }));
+    const asked: unknown[] = [];
+    backend.routes.set('/teams', (_m, body) => {
+      asked.push(body);
+      const accepted = !!(body as { acceptCommand?: string }).acceptCommand;
+      return accepted
+        ? { status: 201, body: { id: 'tm_aaaaaaaaaaaa' } }
+        : {
+            status: 409,
+            body: {
+              error: {
+                code: 'confirm_command',
+                message: 'Confirm them.',
+                command: 'npm test',
+                sha256: 'f'.repeat(64),
+              },
+            },
+          };
+    });
+    await render([everywhere]);
+    await choose('project', 'shop');
+    expect(submit().disabled).toBe(true);
+    await choose('check-on-win', 'Laptop (off now)');
+    expect(submit().disabled).toBe(false);
+    submit().click();
+    await settle();
+    button('Run it and start the team').click();
+    await settle();
+    const machines = { win: 'e'.repeat(32) };
+    expect(asked).toEqual([
+      { project: '/Users/me/dev/shop', template: 'both', checkMachines: machines },
+      {
+        project: '/Users/me/dev/shop',
+        template: 'both',
+        checkMachines: machines,
+        acceptCommand: 'f'.repeat(64),
+      },
+    ]);
+  });
+
   it('starts the brief from an example, shows how the team works, and opens on a preset', async () => {
     asDesktop();
     const research: TemplateEntry = {

@@ -65,6 +65,8 @@ describe('the Machines mock (`?mock=1&mockmachines=1`)', () => {
     expect(list.map((r) => [r.direction, r.state])).toEqual([
       ['out', 'running'],
       ['out', 'done'],
+      // A team's check, asked for by no session.
+      ['out', 'done'],
       ['out', 'failed'],
       ['in', 'done'],
     ]);

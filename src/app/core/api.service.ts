@@ -173,6 +173,7 @@ import type {
   VerdictDraft,
   WorkDiff,
 } from './teams';
+import type { ChecksAnswer } from './team-checks';
 import {
   AccountDefaults,
   AccountPatch,
@@ -1696,8 +1697,8 @@ export class ApiService {
 
   /** Start a stopped team again; one whose gate Mother Claude runs needs the
    * SHA-256 of the command the person confirmed (`409 confirm_command`). */
-  resumeTeam(id: string, acceptCommand?: string): Promise<TeamView> {
-    return this.post<TeamView>(`/teams/${enc(id)}/resume`, acceptCommand ? { acceptCommand } : {});
+  resumeTeam(id: string, answers: ChecksAnswer = {}): Promise<TeamView> {
+    return this.post<TeamView>(`/teams/${enc(id)}/resume`, answers);
   }
 
   /** Pause a running team: each of its sessions at its safe moment (`now`:
@@ -1812,16 +1813,17 @@ export class ApiService {
     return this.req<TeamView>(`/teams/${enc(id)}/roles/${enc(role)}`, { method: 'DELETE' });
   }
 
-  /** Change a running team's settings (a merge patch); `acceptCommand`: the
-   * SHA-256 of a gate command Mother Claude is to run anew, confirmed. */
+  /** Change a running team's settings (a merge patch); `answers`: the
+   * SHA-256 of the commands Mother Claude is to run anew, confirmed, and
+   * the computers its checks run on. */
   changeTeamSettings(
     id: string,
     patch: Record<string, unknown>,
-    acceptCommand?: string,
+    answers: ChecksAnswer = {},
   ): Promise<TeamView> {
     return this.req<TeamView>(`/teams/${enc(id)}/settings`, {
       method: 'PATCH',
-      body: JSON.stringify(acceptCommand ? { ...patch, acceptCommand } : patch),
+      body: JSON.stringify({ ...patch, ...answers }),
     });
   }
 
@@ -1876,9 +1878,10 @@ export class ApiService {
     return this.req<WorkDiff>(`/teams/${enc(id)}/tasks/${task}/diff${diffQuery(q)}`);
   }
 
-  /** A task's last run of the team's gate, and the end of its log. */
-  getTaskGate(id: string, task: number): Promise<GateView> {
-    return this.req<GateView>(`/teams/${enc(id)}/tasks/${task}/gate`);
+  /** A task's last run of the team's gate and checks, and the end of its
+   * log (or of `check`'s, which runs on another computer). */
+  getTaskGate(id: string, task: number, check?: string): Promise<GateView> {
+    return this.req<GateView>(`/teams/${enc(id)}/tasks/${task}/gate${query({ check })}`);
   }
 
   /** Run the team's gate on a task in review again (the dangerous right:
@@ -1892,10 +1895,35 @@ export class ApiService {
     return this.req<TeamTask>(`/teams/${enc(id)}/tasks/${task}/gate`, { method: 'DELETE' });
   }
 
+  /** A task's checks go on without a computer that keeps them waiting
+   * (its id): no pass, and the task says who decided so. */
+  skipTaskGate(id: string, task: number, machine: string): Promise<TeamTask> {
+    return this.post<TeamTask>(`/teams/${enc(id)}/tasks/${task}/gate/skip`, { machine });
+  }
+
   /** The last run of the checks on a goal's whole change, and the end of
-   * its log. */
-  getGoalGate(id: string, goal: number): Promise<GateView> {
-    return this.req<GateView>(`/teams/${enc(id)}/goals/${goal}/gate`);
+   * its log (or of `check`'s, which runs on another computer). */
+  getGoalGate(id: string, goal: number, check?: string): Promise<GateView> {
+    return this.req<GateView>(`/teams/${enc(id)}/goals/${goal}/gate${query({ check })}`);
+  }
+
+  /** The checks on a goal's whole change go on without a computer that
+   * keeps them waiting: the goal says so for good. */
+  skipGoalGate(id: string, goal: number, machine: string): Promise<TeamGoal> {
+    return this.post<TeamGoal>(`/teams/${enc(id)}/goals/${goal}/gate/skip`, { machine });
+  }
+
+  /** The `n`th file (from 1) a check made of a goal's whole change, to
+   * save. */
+  async fetchGoalPackage(id: string, goal: number, check: string, n: number): Promise<Blob> {
+    const path = `/teams/${enc(id)}/goals/${goal}/packages/${enc(check)}/${n}`;
+    const res = await this.send(path, { method: 'GET' }, { accept: '*/*' });
+    return res.blob();
+  }
+
+  /** That file selected in Finder or File Explorer (the desktop only). */
+  revealGoalPackage(id: string, goal: number, check: string, n: number): Promise<void> {
+    return this.post(`/teams/${enc(id)}/goals/${goal}/packages/${enc(check)}/${n}/reveal`, {});
   }
 
   /** Stop the checks on a goal's whole change: its final review goes on

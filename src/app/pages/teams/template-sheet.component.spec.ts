@@ -860,6 +860,26 @@ describe('TemplateSheetComponent', () => {
     ]);
     expect(el().querySelector('input[name="check-class-0-test"]')).toBeNull();
     expect(text(node(MERGE_NODE))).toContain('gate: npm test · 1 check');
+    // On another computer, bringing files back; both go with the choice.
+    const machine = () => el().querySelector('select[name="check-machine-0"]') as HTMLSelectElement;
+    machine().value = 'os:windows';
+    machine().dispatchEvent(new Event('change', { bubbles: true }));
+    const out = el().querySelector('textarea[name="check-files-0"]') as HTMLTextAreaElement;
+    out.value = 'dist/*.msi\n';
+    out.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(ed().template().integration?.checks?.[0]).toMatchObject({
+      machine: 'os:windows',
+      artifacts: ['dist/*.msi'],
+    });
+    expect((el().querySelector('input[name="check-minutes-0"]') as HTMLInputElement).max).toBe(
+      '120',
+    );
+    (el().querySelector('input[name="check-whole-0"]') as HTMLInputElement).click();
+    await settle();
+    expect(ed().template().integration?.checks?.[0]).toMatchObject({ machine: 'os:windows' });
+    expect(ed().template().integration?.checks?.[0].artifacts).toBeUndefined();
+    expect(el().querySelector('textarea[name="check-files-0"]')).toBeNull();
     // Removed, asked first as it has a command: the field goes with the last.
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     button('Remove this check').click();
@@ -883,6 +903,22 @@ describe('TemplateSheetComponent', () => {
     ]);
     files.value = '';
     files.dispatchEvent(new Event('change', { bubbles: true }));
+    await settle();
+    expect(ed().template().review?.stages).toEqual([{ id: 'security', by: 'lead' }]);
+
+    // For a goal's final review alone: which tasks it takes is no question.
+    expect(el().querySelector('input[name="merge-review"]')).toBeNull();
+    (el().querySelector('input[name="stage-final-0"]') as HTMLInputElement).click();
+    await settle();
+    expect(ed().template().review?.stages).toEqual([
+      { id: 'security', by: 'lead', finalOnly: true },
+    ]);
+    expect(el().querySelector('textarea[name="stage-paths-0"]')).toBeNull();
+    expect(el().querySelector('input[name="stage-class-0-fix"]')).toBeNull();
+    expect(text(node(REVIEW_NODE))).toContain('(final review only)');
+    // No stage takes a task then: the lead does, or nobody.
+    expect(el().querySelector('input[name="merge-review"]')).not.toBeNull();
+    (el().querySelector('input[name="stage-final-0"]') as HTMLInputElement).click();
     await settle();
     expect(ed().template().review?.stages).toEqual([{ id: 'security', by: 'lead' }]);
   });

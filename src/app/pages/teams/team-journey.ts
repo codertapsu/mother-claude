@@ -5,6 +5,7 @@ import {
   Integration,
   RoleDef,
   TeamTemplate,
+  checksOf,
   finalReviewWords,
   finishWords,
   machineWords,
@@ -215,6 +216,20 @@ function integrationOf(t: TeamTemplate): Integration {
   return t.integration && typeof t.integration === 'object' ? t.integration : {};
 }
 
+/** The checks on each task, or on a goal's whole change, by what they are
+ * called and where they run: "The tests on Windows (any Windows
+ * computer)". */
+function checksText(i: Integration, whole: boolean): string {
+  return checksOf(i)
+    .filter((c) => (c.whole === true) === whole && !!str(c.cmd))
+    .map((c) => {
+      const name = str(c.title) || str(c.cmd);
+      const where = machineWords(str(c.machine));
+      return where ? tr('{check} ({computer})', { check: name, computer: where }) : name;
+    })
+    .join('; ');
+}
+
 /** How a team made from `t` works, and the beats that animate it. */
 export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journey {
   const plan: Approver = choice.plan ?? t.approvals?.plan ?? 'lead';
@@ -225,9 +240,14 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
   const you = tr('You');
   const gate = str(i.gate);
   const auto = runsGateUnasked(t);
+  // The checks besides the gate, on each task and on the whole change.
+  const taskChecks = auto ? checksText(i, false) : '';
+  const wholeChecks = auto ? checksText(i, true) : '';
   const branch = str(i.branch);
   const merges = leadMerges(t);
-  const stages = stagesOf(t).filter((s) => !!str(s.by));
+  // A stage for the final review alone takes no task.
+  const everyStage = stagesOf(t).filter((s) => !!str(s.by));
+  const stages = everyStage.filter((s) => s.finalOnly !== true);
   const leadReviews = !stages.length && i.review !== false;
   const max = t.review?.maxRounds;
   const rounds = typeof max === 'number' && max > 0 ? max : DEFAULT_MAX_ROUNDS;
@@ -371,10 +391,13 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
       who: tr('Mother Claude'),
       actor: 'mc',
       icon: 'terminal',
-      text: tr(
-        'Mother Claude runs {command} in the worker’s own worktree as soon as it reports a task done. A pass is the evidence that counts.',
-        { command: gate },
-      ),
+      text: [
+        tr(
+          'Mother Claude runs {command} in the worker’s own worktree as soon as it reports a task done. A pass is the evidence that counts.',
+          { command: gate },
+        ),
+        ...(taskChecks ? [tr('Then its checks: {checks}.', { checks: taskChecks })] : []),
+      ].join(' '),
       back: tr('A failure goes straight back to the worker, with the output.'),
     });
     beats.push({
@@ -485,8 +508,8 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
 
   // Who reviews the whole change: the stages, else the lead when the team
   // reviews, then you when you give the final verdict.
-  const finalWho = stages.length
-    ? stages.map((s) => stageWho(t, s.by))
+  const finalWho = everyStage.length
+    ? everyStage.map((s) => stageWho(t, s.by))
     : i.review !== false
       ? [leadTitle]
       : [];
@@ -497,7 +520,9 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
     who: finalWho.join(' → ') || leadTitle,
     actor: finish === 'user' ? 'you' : 'lead',
     icon: 'diff',
-    text: finalReviewWords(t, finish),
+    text: wholeChecks
+      ? `${tr('Mother Claude first checks the whole change: {checks}.', { checks: wholeChecks })} ${finalReviewWords(t, finish)}`
+      : finalReviewWords(t, finish),
     back: tr('Changes asked for become fix tasks that the lead writes.'),
   });
   beats.push({

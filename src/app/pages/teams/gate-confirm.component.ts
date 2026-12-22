@@ -1,40 +1,19 @@
 import { Component, computed, input, output } from '@angular/core';
 
-import { ApiError } from '../../core/api.service';
+import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { CommandToConfirm, GATE_CHECK } from '../../core/teams';
-import { tr } from '../../core/i18n/i18n';
-
-/** The commands a start or resume must confirm first (`409
- * confirm_command`): the gate's, or every check's with its check; else
- * `null`. */
-export function commandToConfirm(e: unknown): CommandToConfirm | null {
-  if (!(e instanceof ApiError) || e.code !== 'confirm_command') return null;
-  const raw = e.extra['commands'];
-  const commands = Array.isArray(raw)
-    ? raw
-        .filter((c): c is Record<string, unknown> => !!c && typeof c === 'object')
-        .map((c) => ({
-          id: typeof c['id'] === 'string' ? c['id'] : '',
-          ...(typeof c['title'] === 'string' && c['title'] ? { title: c['title'] } : {}),
-          cmd: typeof c['cmd'] === 'string' ? c['cmd'] : '',
-        }))
-    : [];
-  return {
-    command: e.detail('command'),
-    sha256: e.detail('sha256'),
-    ...(commands.length ? { commands } : {}),
-  };
-}
+import { IconComponent } from '../../shared/icon.component';
 
 /**
  * A gate — or checks — Mother Claude would run unasked, shown before a
- * team starts or resumes with them: every command, then confirming them —
- * their SHA-256 goes back as `acceptCommand` — or not.
+ * team starts or resumes with them: every command, with the computer it
+ * runs on once one names another and the files it brings back, then
+ * confirming them — their SHA-256 goes back as `acceptCommand` — or not.
  */
 @Component({
   selector: 'mc-gate-confirm',
-  imports: [TPipe],
+  imports: [IconComponent, TPipe],
   template: `
     <div class="notice warn small" role="alert">
       @if (checks().length) {
@@ -44,11 +23,31 @@ export function commandToConfirm(e: unknown): CommandToConfirm | null {
               | t
           }}
         </p>
+        @if (elsewhere()) {
+          <p class="more">
+            {{
+              'Each runs on the computer beside it, without asking there either: that computer’s Run permission allows it.'
+                | t
+            }}
+          </p>
+        }
         <ul class="checks">
           @for (c of checks(); track $index) {
-            <li>
-              <span class="name">{{ c.name }}</span>
+            <li [attr.data-check]="c.id">
+              <div class="top">
+                <span class="name">{{ c.name }}</span>
+                @if (elsewhere()) {
+                  <span class="where" [class.other]="c.other"
+                    ><mc-icon name="monitor" [size]="12" /> {{ c.where }}</span
+                  >
+                }
+              </div>
               <pre class="cmd"><code>{{ c.cmd }}</code></pre>
+              @if (c.files.length) {
+                <p class="files">
+                  {{ 'Brings back:' | t }} <span class="mono">{{ c.files.join(', ') }}</span>
+                </p>
+              }
             </li>
           }
         </ul>
@@ -85,6 +84,9 @@ export function commandToConfirm(e: unknown): CommandToConfirm | null {
       p {
         margin: 0;
       }
+      .more {
+        margin-top: 0.3rem;
+      }
       .cmd {
         white-space: pre-wrap;
         overflow-wrap: anywhere;
@@ -95,15 +97,36 @@ export function commandToConfirm(e: unknown): CommandToConfirm | null {
       }
       .checks {
         list-style: none;
-        margin: 0.3rem 0 0;
+        margin: 0.4rem 0 0;
         padding: 0;
         display: flex;
         flex-direction: column;
-        gap: 0.4rem;
+        gap: 0.55rem;
+      }
+      .top {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.2rem 0.5rem;
       }
       .name {
         font-weight: 600;
         font-size: 0.85rem;
+      }
+      .where {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        font-size: 0.8rem;
+        color: var(--muted);
+      }
+      .where.other {
+        color: var(--text);
+        font-weight: 600;
+      }
+      .files {
+        margin-top: 0.3rem;
+        overflow-wrap: anywhere;
       }
       .acts {
         display: flex;
@@ -128,11 +151,19 @@ export class GateConfirmComponent {
   readonly confirmed = output<string>();
   readonly cancelled = output<void>();
 
-  /** Every check with what it is called, when there are several. */
+  /** Every check with what it is called and where it runs, when there are
+   * several. */
   protected readonly checks = computed(() =>
     (this.command().commands ?? []).map((c) => ({
+      id: c.id,
       name: c.id === GATE_CHECK ? tr('The gate') : c.title || c.id,
       cmd: c.cmd,
+      files: c.files ?? [],
+      other: !!c.machine,
+      where:
+        c.machine && c.computer ? c.computer : tr('This {computer}', { computer: computerNoun() }),
     })),
   );
+  /** One of them runs on another computer: each then says where. */
+  protected readonly elsewhere = computed(() => this.checks().some((c) => c.other));
 }

@@ -13,7 +13,8 @@ import {
   TeamView,
 } from '../../core/teams';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
-import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component';
+import { commandToConfirm } from '../../core/team-checks';
+import { GateConfirmComponent } from './gate-confirm.component';
 
 const rec = (v: unknown): Record<string, unknown> | null =>
   v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;

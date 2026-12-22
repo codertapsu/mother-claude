@@ -83,6 +83,32 @@ export interface MachineRun {
   /** The asking side: the other computer did not answer the last time. */
   unreachable: boolean;
   updatedAt: number;
+  /** The team's check that asked, in place of a session. */
+  check?: RunCheck | null;
+}
+
+/** What asked for a run when no session did: a check of a team. */
+export interface RunCheck {
+  team: string;
+  /** The team's label, and the check's id and title. */
+  label: string;
+  check: string;
+  title?: string;
+  /** The task whose work it checks, or the goal whose whole change. */
+  task?: number;
+  goal?: number;
+}
+
+/** "The tests on Windows, for the shop team: task 4". */
+export function runCheckWords(c: RunCheck): string {
+  const p = { check: c.title?.trim() || c.check, team: c.label };
+  if (typeof c.goal === 'number') {
+    return tr('{check}, for the {team} team: the whole change of goal {n}', { ...p, n: c.goal });
+  }
+  if (typeof c.task === 'number') {
+    return tr('{check}, for the {team} team: task {n}', { ...p, n: c.task });
+  }
+  return tr('{check}, for the {team} team', p);
 }
 
 /** `GET /api/machines/runs`. */

@@ -81,6 +81,28 @@ describe('RunsCardComponent', () => {
     return fixture.nativeElement as HTMLElement;
   };
 
+  it('says which team’s check a run was for', async () => {
+    const check = { team: 'tm_1', label: 'shop', check: 'win', title: 'On Windows', task: 4 };
+    const el = await render([
+      run({ id: 'run_1111111111111111', session: null, sessionTitle: null, check }),
+      run({
+        id: 'run_2222222222222222',
+        session: null,
+        sessionTitle: null,
+        check: { ...check, title: '', task: undefined, goal: 2 },
+      }),
+      run(),
+    ]);
+    const said = [...el.querySelectorAll('ul.list > li')].map((li) =>
+      text(li.querySelector('.for')),
+    );
+    expect(said).toEqual([
+      'On Windows, for the shop team: task 4',
+      'win, for the shop team: the whole change of goal 2',
+      '',
+    ]);
+  });
+
   it('lists runs both ways with how each stands, and cancels a running one', async () => {
     asDesktop({ hostOs: 'macos' });
     const running = run({

@@ -23,7 +23,6 @@ import { ProjectInfo } from '../../core/models';
 import { folderAbove, folderExample, folderPathProblem, samePath } from '../../core/paths';
 import {
   Approver,
-  CommandToConfirm,
   FolderBinding,
   FolderSlot,
   PROJECT_NAME_MAX,
@@ -42,10 +41,17 @@ import {
   runsGateUnasked,
   templateGroups,
 } from '../../core/teams';
+import {
+  CheckComputer,
+  ChecksAsk,
+  KnownComputers,
+  checksElsewhere,
+  computersFor,
+} from '../../core/team-checks';
 import { TemplateRoutine } from '../../core/routines';
 import { repeatText } from '../../core/schedules';
 import { SheetComponent } from '../../shared/sheet.component';
-import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component';
+import { ChecksAskComponent } from './checks-ask.component';
 import { TeamJourneyComponent } from './team-journey.component';
 
 /** What *Start a team* opens with: a template, and a brief to give its
@@ -63,7 +69,7 @@ export interface StartPreset {
  * the choices made here run it. */
 @Component({
   selector: 'mc-start-team-sheet',
-  imports: [FormsModule, GateConfirmComponent, SheetComponent, TeamJourneyComponent, TPipe],
+  imports: [ChecksAskComponent, FormsModule, SheetComponent, TeamJourneyComponent, TPipe],
   template: `
     <mc-sheet [open]="open()" [title]="'Start a team' | t" (closed)="closed.emit()">
       <form class="stack form" (ngSubmit)="start()">
@@ -546,6 +552,48 @@ export interface StartPreset {
           </fieldset>
         }
 
+        @if (checkRows().length) {
+          <fieldset class="box checks-on">
+            <legend class="field-label">{{ 'Where its checks run' | t }}</legend>
+            <p class="field-hint">
+              {{
+                'Mother Claude runs them itself, there in a folder of its own at the code under test, once that computer gave this one its Run permission. While it is off they wait.'
+                  | t
+              }}
+            </p>
+            @for (c of checkRows(); track c.id) {
+              <div class="slot" [attr.data-check]="c.id">
+                <div class="small">
+                  <strong>{{ c.name }}</strong>{{ ' ' }}<span class="mono wrap">{{ c.cmd }}</span>
+                </div>
+                @if (c.choices.length > 1) {
+                  <select
+                    [name]="'check-on-' + c.id"
+                    [attr.aria-label]="'Computer for {check}' | t: { check: c.name }"
+                    (change)="setCheckMachine(c.id, $any($event.target).value)"
+                  >
+                    @if (!c.picked) {
+                      <option value="" selected>{{ 'Choose a computer' | t }}</option>
+                    }
+                    @for (m of c.choices; track m.id) {
+                      <option [value]="m.id" [selected]="c.picked === m.id">
+                        {{ computerWords(m) }}
+                      </option>
+                    }
+                  </select>
+                } @else if (c.choices.length) {
+                  <span class="small">{{ computerWords(c.choices[0]) }}</span>
+                } @else {
+                  <span class="problem small">{{
+                    'It names {computer}, and none is paired with this one: pair it in Computers first.'
+                      | t: { computer: c.spec }
+                  }}</span>
+                }
+              </div>
+            }
+          </fieldset>
+        }
+
         @if (inPlace().length) {
           <p class="notice small">
             {{
@@ -579,7 +627,7 @@ export interface StartPreset {
             }
           </p>
         }
-        @if (gateUnasked() && !command()) {
+        @if (gateUnasked() && !asks.command() && !asks.computer()) {
           <p class="notice warn">
             {{
               'Mother Claude runs this team’s gate itself after every task a worker finishes: you confirm its command before the team starts.'
@@ -596,15 +644,13 @@ export interface StartPreset {
         @if (error()) {
           <p class="notice error" role="alert">{{ error() }}</p>
         }
-        @if (command(); as c) {
-          <mc-gate-confirm
-            [command]="c"
-            [label]="'Run it and start the team' | t"
-            [busy]="busy()"
-            (confirmed)="start($event)"
-            (cancelled)="command.set(null)"
-          />
-        } @else {
+        <mc-checks-ask
+          [ask]="asks"
+          [label]="'Run it and start the team' | t"
+          [busy]="busy()"
+          (answered)="start($event)"
+        />
+        @if (!asks.command() && !asks.computer()) {
           <div class="row">
             <span class="spacer"></span>
             <button class="btn" type="button" (click)="closed.emit()">{{ 'Cancel' | t }}</button>
@@ -664,6 +710,9 @@ export interface StartPreset {
       }
       .problem {
         color: var(--danger, var(--error));
+      }
+      .wrap {
+        overflow-wrap: anywhere;
       }
       .grid {
         display: grid;
@@ -760,11 +809,14 @@ export class StartTeamSheetComponent {
   protected readonly finisher = linkedSignal<Approver>(
     () => this.template()?.approvals?.finish ?? 'lead',
   );
-  /** The gate command to confirm before the team starts, once the server
-   * asked (`409 confirm_command`); another template forgets it. */
-  protected readonly command = linkedSignal<string | undefined, CommandToConfirm | null>({
+  /** What the start asks first about the checks Mother Claude runs;
+   * another template forgets it. */
+  protected readonly asks = new ChecksAsk();
+  /** The computers chosen for the checks that name one, by check; another
+   * template forgets them. */
+  protected readonly checkMachines = linkedSignal<string | undefined, Record<string, string>>({
     source: () => this.template()?.id,
-    computation: () => null,
+    computation: () => ({}),
   });
   /** The template's routines the team is to keep, by their places in it:
    * none until the person ticks them, as each files tasks on its own. */
@@ -790,12 +842,15 @@ export class StartTeamSheetComponent {
   protected readonly error = signal('');
   /** The paired computers a role may run on. */
   protected readonly peers = signal<PeerMachine[]>([]);
+  /** This computer, once the list was read. */
+  protected readonly self = signal<KnownComputers['self'] | null>(null);
   /** The choice that runs a role here whatever its template names. */
   protected readonly HERE = '\u0000here';
 
   protected readonly template = computed(
     () => this.templates().find((t) => t.id === this.templateId()) ?? this.templates()[0],
   );
+  private readonly templateKey = computed(() => this.template()?.id ?? '');
   /** The templates under their headings, as the Templates page lists them. */
   protected readonly groups = computed(() => templateGroups(this.templates()));
   /** The template's examples, to start the brief from. */
@@ -863,9 +918,32 @@ export class StartTeamSheetComponent {
     const t = this.template();
     return !!t && runsGateUnasked(t);
   });
+  /** The checks that name a computer Mother Claude would run, each with
+   * the ones it may run on and the one it does: this computer when it is
+   * what the check names, else the only one paired that is. None until the
+   * computers are known (the server settles it then). */
+  protected readonly checkRows = computed(() => {
+    const t = this.template();
+    const self = this.self();
+    if (!t || !self || !this.gateUnasked()) return [];
+    const all = { self, peers: this.peers() };
+    return checksElsewhere(t.integration).map((c) => {
+      const choices = computersFor(c.machine ?? '', all);
+      const only = choices[0]?.here || choices.length === 1 ? choices[0].id : '';
+      return {
+        id: c.id,
+        name: c.title?.trim() || c.id,
+        cmd: c.cmd.trim(),
+        spec: machineWords(c.machine),
+        choices,
+        picked: this.checkMachines()[c.id] ?? only,
+      };
+    });
+  });
   protected readonly canStart = computed(
     () =>
       !this.busy() &&
+      this.checkRows().every((c) => !!c.picked) &&
       !!this.project().trim() &&
       !!this.template() &&
       !this.missing().length &&
@@ -890,6 +968,10 @@ export class StartTeamSheetComponent {
         }
         if (preset.brief !== undefined) this.brief.set(preset.brief);
       });
+    });
+    effect(() => {
+      this.templateKey();
+      untracked(() => this.asks.clear());
     });
     effect(() => {
       if (!this.open()) return;
@@ -1021,12 +1103,25 @@ export class StartTeamSheetComponent {
 
   private async loadPeers(): Promise<void> {
     try {
-      this.peers.set((await this.api.getMachines()).peers ?? []);
+      const v = await this.api.getMachines();
+      this.peers.set(v.peers ?? []);
+      this.self.set(v.self ?? null);
     } catch {
       // Machines unavailable (an older server, a phone without it): no
       // computer choice.
       this.peers.set([]);
+      this.self.set(null);
     }
+  }
+
+  protected setCheckMachine(check: string, id: string): void {
+    this.checkMachines.update((m) => ({ ...m, [check]: id }));
+  }
+
+  /** "This Mac", "DESKTOP-PC", "DESKTOP-PC (off now)". */
+  protected computerWords(c: CheckComputer): string {
+    if (c.here) return tr('This {computer}', { computer: computerNoun() });
+    return c.online ? c.name : tr('{name} (off now)', { name: c.name });
   }
 
   /** What the template names for a role, as the "no change" choice. */
@@ -1110,9 +1205,9 @@ export class StartTeamSheetComponent {
     return this.template()?.roles.find((r) => r.id === id)?.title ?? id;
   }
 
-  /** Start the team; `acceptCommand`: the SHA-256 of the gate command the
-   * person confirmed. */
-  protected async start(acceptCommand?: string): Promise<void> {
+  /** Start the team; `accept`: the SHA-256 of the commands the person
+   * confirmed. */
+  protected async start(accept?: string): Promise<void> {
     const t = this.template();
     if (!this.canStart() || !t) return;
     this.busy.set(true);
@@ -1127,6 +1222,14 @@ export class StartTeamSheetComponent {
       if (!path) continue;
       folders[s.id] = f?.machine ? { path, machine: f.machine } : { path };
     }
+    // Where several computers are what a check names, the one shown.
+    const chosen = Object.fromEntries(
+      this.checkRows()
+        .filter((c) => c.choices.length > 1)
+        .map((c) => [c.id, c.picked]),
+    );
+    const answer = this.asks.answer(accept);
+    const checkMachines = { ...chosen, ...answer.checkMachines };
     try {
       const team = await this.api.startTeam({
         project: this.project().trim(),
@@ -1141,18 +1244,18 @@ export class StartTeamSheetComponent {
         this.finisher() !== (t.approvals?.finish ?? 'lead')
           ? { approvals: { ...t.approvals, plan: this.approver(), finish: this.finisher() } }
           : {}),
-        ...(acceptCommand ? { acceptCommand } : {}),
+        ...answer,
+        ...(Object.keys(checkMachines).length ? { checkMachines } : {}),
         ...(this.picked().length ? { routines: this.picked() } : {}),
       });
       this.brief.set('');
       this.overrides.set({});
       this.folders.set({});
-      this.command.set(null);
+      this.checkMachines.set({});
+      this.asks.clear();
       this.started.emit(team);
     } catch (e) {
-      const ask = acceptCommand ? null : commandToConfirm(e);
-      this.command.set(ask);
-      if (!ask) this.error.set(describeError(e).text);
+      if (!this.asks.asked(e, accept)) this.error.set(describeError(e).text);
     } finally {
       this.busy.set(false);
     }

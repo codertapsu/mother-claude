@@ -245,6 +245,7 @@ describe('MockTeams', () => {
       [2, 'planning', true],
       [3, 'active', false],
       [5, 'planning', false],
+      [6, 'active', false],
       [4, 'done', false],
     ]);
     const task = async (id: number) =>
@@ -440,18 +441,54 @@ describe('MockTeams', () => {
     expect(approved.body.planRev).toBeUndefined();
   });
 
+  it('goes on without a computer that is off, and hands out what a check made', async () => {
+    const id = 'tm_demo00000001';
+    const pc = 'f'.repeat(32);
+    const skip = (machine: string) => call(`/teams/${id}/goals/6/gate/skip`, 'POST', { machine });
+    expect((await skip('x')).body.error.code).toBe('gate_not_waiting');
+    const goal = (await skip(pc)).body as TeamGoal;
+    const step = goal.review?.gate?.steps?.[1];
+    expect(goal.review?.gate?.state).toBe('cancelled');
+    expect(step).toMatchObject({ skippedBy: 'user (desktop)', note: 'DESKTOP-PC is offline.' });
+    expect(step?.waits).toBeUndefined();
+    expect((await skip(pc)).status).toBe(409);
+    await Promise.resolve();
+    const team = (await call(`/teams/${id}`)).body as TeamView;
+    expect(team.needs?.map((n) => n.kind)).not.toContain('checkWaits');
+
+    // The installer of goal 3: its log there, its file, and no other.
+    const q = new URLSearchParams({ check: 'installer' });
+    const log = await mock.route(`/teams/${id}/goals/3/gate`, 'GET', undefined, q)?.json();
+    expect(log.log.text).toContain('storefront-1.5.0-x64.msi');
+    const file = (n: number) => `/teams/${id}/goals/3/packages/installer/${n}`;
+    expect((await call(`${file(1)}/reveal`, 'POST')).status).toBe(204);
+    expect((await call(file(2))).body.error.code).toBe('package_not_found');
+  });
+
   it("asks to confirm the gate's command before a team runs it unasked", async () => {
     const team = (await call('/teams')).body.teams[0] as TeamView;
     expect(team.integration.gateRunner).toBe('auto');
     // Resuming the demo team: its commands first (the gate, then the
-    // build on a goal's whole change), then their SHA-256 back.
+    // build and the Windows installer on a goal's whole change, each with
+    // its computer and its files), then their SHA-256 back.
     const asked = await call(`/teams/${team.id}/resume`, 'POST', {});
     expect(asked.status).toBe(409);
     expect(asked.body.error.code).toBe('confirm_command');
-    expect(asked.body.error.command).toBe('npm test\nnpm run build');
+    expect(asked.body.error.command).toBe('npm test\nnpm run build\nnpm run package');
     expect(asked.body.error.commands).toEqual([
       { id: 'gate', title: '', cmd: 'npm test' },
       { id: 'build', title: 'The build', cmd: 'npm run build' },
+      {
+        id: 'installer',
+        title: 'The Windows installer',
+        cmd: 'npm run package',
+        computer: 'DESKTOP-PC',
+        machine: 'f'.repeat(32),
+        files: ['out/*.msi'],
+      },
+    ]);
+    expect(team.checkMachines).toEqual([
+      { check: 'installer', machine: 'f'.repeat(32), name: 'DESKTOP-PC' },
     ]);
     expect(asked.body.error.sha256).toMatch(/^[0-9a-f]{64}$/);
     const resumed = await call(`/teams/${team.id}/resume`, 'POST', {
@@ -658,7 +695,7 @@ describe('MockTeams', () => {
     const asked = await call(`${base}/settings`, 'PATCH', gate);
     expect(asked.status).toBe(409);
     expect(asked.body.error.code).toBe('confirm_command');
-    expect(asked.body.error.command).toBe('npm run check\nnpm run build');
+    expect(asked.body.error.command).toBe('npm run check\nnpm run build\nnpm run package');
     const sure = { ...gate, acceptCommand: asked.body.error.sha256 };
     const set = await call(`${base}/settings`, 'PATCH', sure);
     expect(set.status).toBe(200);
@@ -788,12 +825,14 @@ describe('MockTeams', () => {
     const needs = (await call('/teams/needs')).body.needs as TeamNeedOf[];
     // Oldest first: a question passed on to you, a lead that sits quiet
     // though reminded of the proposal it is to answer, a final review at
-    // your stage, a role that waits for room, the plan that waits for you,
-    // the lead's questions on a goal, a role the lead asks for.
+    // your stage, checks that wait for a computer that is off, a role that
+    // waits for room, the plan that waits for you, the lead's questions on
+    // a goal, a role the lead asks for.
     expect(needs.map((n) => n.kind)).toEqual([
       'question',
       'stalled',
       'finalReview',
+      'checkWaits',
       'roleWaits',
       'plan',
       'question',
@@ -804,14 +843,18 @@ describe('MockTeams', () => {
     expect(needs[1].detail).toBe(
       'The Lead role has sat idle for 24 min, though Mother Claude reminded it of what waits for it: Accept task 7 «Show how strong the password is», which the frontend role proposes, or decline it (task_update).',
     );
-    expect(needs[4]).toMatchObject({ kind: 'plan', goal: 2, title: 'Password reset by email' });
-    expect(needs[5]).toMatchObject({ kind: 'question', goal: 5, title: 'Two-step sign-in' });
-    expect(needs[5].task).toBeUndefined();
-    expect(needs[5].detail).toBe(
+    expect(needs[3]).toMatchObject({ goal: 6, machineName: 'DESKTOP-PC' });
+    expect(needs[3].detail).toBe(
+      "Goal 6's whole change has waited 14 min to be checked on DESKTOP-PC: DESKTOP-PC is offline. It runs by itself once DESKTOP-PC can; or go on without it.",
+    );
+    expect(needs[5]).toMatchObject({ kind: 'plan', goal: 2, title: 'Password reset by email' });
+    expect(needs[6]).toMatchObject({ kind: 'question', goal: 5, title: 'Two-step sign-in' });
+    expect(needs[6].task).toBeUndefined();
+    expect(needs[6].detail).toBe(
       'The lead asks you about goal 5: «Who must use the second step?» (and 1 more).',
     );
     const team = (await call(`/teams/${id}`)).body as TeamView;
-    expect(team.needs?.length).toBe(7);
+    expect(team.needs?.length).toBe(8);
     expect(team.roleRequests?.map((q) => q.role.id)).toEqual(['docs']);
 
     // Answered: refusals first, then a grant.

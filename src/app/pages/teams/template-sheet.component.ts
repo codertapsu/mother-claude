@@ -14,7 +14,6 @@ import { ApiService, describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
-  CommandToConfirm,
   TeamRevision,
   TeamTemplate,
   TeamView,
@@ -23,9 +22,10 @@ import {
   teamEdits,
   templateJson,
 } from '../../core/teams';
+import { ChecksAsk } from '../../core/team-checks';
 import { IconComponent } from '../../shared/icon.component';
 import { SheetComponent } from '../../shared/sheet.component';
-import { GateConfirmComponent, commandToConfirm } from './gate-confirm.component';
+import { ChecksAskComponent } from './checks-ask.component';
 import { StartPreset } from './start-team-sheet.component';
 import { TeamJourneyComponent } from './team-journey.component';
 import { TemplateCanvasComponent } from './template-canvas.component';
@@ -100,7 +100,7 @@ function ownAccounts(team: TeamView): Record<string, string> {
   selector: 'mc-template-sheet',
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    GateConfirmComponent,
+    ChecksAskComponent,
     IconComponent,
     SheetComponent,
     TeamJourneyComponent,
@@ -273,15 +273,12 @@ function ownAccounts(team: TeamView): Record<string, string> {
         @if (note()) {
           <p class="notice small" role="status">{{ note() }}</p>
         }
-        @if (command(); as c) {
-          <mc-gate-confirm
-            [command]="c"
-            [label]="'Run it and save' | t"
-            [busy]="busy()"
-            (confirmed)="saveTeam($event)"
-            (cancelled)="command.set(null)"
-          />
-        }
+        <mc-checks-ask
+          [ask]="asks"
+          [label]="'Run it and save' | t"
+          [busy]="busy()"
+          (answered)="saveTeam($event)"
+        />
         <div class="row foot">
           <span class="spacer"></span>
           @if (readOnly()) {
@@ -295,7 +292,7 @@ function ownAccounts(team: TeamView): Record<string, string> {
             <button
               class="btn primary"
               type="button"
-              [disabled]="busy() || loading() || !!command()"
+              [disabled]="busy() || loading() || !!asks.command() || !!asks.computer()"
               (click)="saveTeam()"
             >
               {{ busy() ? ('Saving…' | t) : ('Save changes' | t) }}
@@ -508,9 +505,9 @@ export class TemplateSheetComponent {
   private readonly checkedAt = signal(-1);
   /** `team` mode: the team's template is being read. */
   protected readonly loading = signal(false);
-  /** `team` mode: a gate command a change must confirm (`409
-   * confirm_command`). */
-  protected readonly command = signal<CommandToConfirm | null>(null);
+  /** `team` mode: what a change asks first about the checks Mother Claude
+   * runs. */
+  protected readonly asks = new ChecksAsk();
   /** `team` mode: the team's template as it was last read, and each role's
    * own account then — what a save changes from. */
   private baseline: TeamTemplate | null = null;
@@ -577,7 +574,7 @@ export class TemplateSheetComponent {
     this.view.set('visual');
     this.error.set('');
     this.note.set('');
-    this.command.set(null);
+    this.asks.clear();
     this.checkedAt.set(-1);
     this.loading.set(true);
     try {
@@ -720,11 +717,11 @@ export class TemplateSheetComponent {
 
   /**
    * `team` mode: send what changed — roles added, changed, the settings,
-   * roles removed — then close. `acceptCommand`: the SHA-256 of a gate
-   * command Mother Claude is to run anew, once confirmed. A refusal says
-   * why and keeps the sheet open; what was made before it is the team's.
+   * roles removed — then close. `accept`: the SHA-256 of the commands
+   * Mother Claude is to run anew, once confirmed. A refusal says why and
+   * keeps the sheet open; what was made before it is the team's.
    */
-  protected async saveTeam(acceptCommand?: string): Promise<void> {
+  protected async saveTeam(accept?: string): Promise<void> {
     const team = this.team();
     const before = this.baseline;
     if (!team || !before) return;
@@ -751,20 +748,18 @@ export class TemplateSheetComponent {
         made = true;
       }
       if (edits.settings) {
-        view = await this.api.changeTeamSettings(team.id, edits.settings, acceptCommand);
+        view = await this.api.changeTeamSettings(team.id, edits.settings, this.asks.answer(accept));
         made = true;
       }
       for (const id of edits.remove) {
         view = await this.api.removeTeamRole(team.id, id);
         made = true;
       }
-      this.command.set(null);
+      this.asks.clear();
       if (view) this.teamChanged.emit(view);
       this.closed.emit();
     } catch (e) {
-      const ask = acceptCommand ? null : commandToConfirm(e);
-      if (ask) this.command.set(ask);
-      else this.error.set(describeError(e).text);
+      if (!this.asks.asked(e, accept)) this.error.set(describeError(e).text);
       if (made) await this.rebase();
     } finally {
       this.busy.set(false);

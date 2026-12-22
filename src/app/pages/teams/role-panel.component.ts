@@ -14,6 +14,7 @@ import {
   RoleDef,
   TASK_CLASSES,
   lines,
+  OSES,
   machineWords,
 } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
@@ -35,7 +36,6 @@ import {
   updateRole,
 } from './template-graph';
 
-const OSES = ['os:windows', 'os:macos', 'os:linux'];
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 const strs = (v: unknown) =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
