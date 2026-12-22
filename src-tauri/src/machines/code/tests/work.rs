@@ -4,7 +4,7 @@
 //! files git ignores kept, the checkout itself never touched, no hook run.
 
 use super::*;
-use crate::machines::code::{fetch_snapshot, reset_work_tree, top_of, CodeError};
+use crate::machines::code::{fetch_snapshot, head_of, reset_work_tree, top_of, CodeError};
 
 const WORK: &str = "wk_0123456789abcdef";
 
@@ -166,4 +166,143 @@ fn a_folder_that_is_not_the_work_folder_is_made_again() {
         fetch_snapshot(&git, &w.dst, &dir, "wk_ffffffffffffffff"),
         Err(CodeError::WrongSession)
     ));
+}
+
+/// What asks for a snapshot at `commit`, made for what `to` has.
+fn at_commit(w: &World, to: &Path, commit: &str, epoch: u64) -> SnapshotRequest {
+    let dir = w.dir.join(format!("at-{epoch}")).join("code");
+    let mut req = SnapshotRequest::new(WORK, epoch, "machine-a", dir);
+    req.haves = haves(&runner(), to, Some(WORK)).expect("haves").haves;
+    req.at = Some(commit.to_string());
+    req
+}
+
+/// The source on another branch, a merge there stopped on a conflict, and
+/// staged, changed and new files besides.
+fn in_the_middle_of_things(w: &World) {
+    w.fx.git(&w.src, &["checkout", "-q", "-b", "one", "origin/main"]);
+    put(&w.src, "c.txt", "one\n");
+    w.fx.git(&w.src, &["commit", "-q", "-am", "one"]);
+    w.fx.git(&w.src, &["checkout", "-q", "-b", "two", "origin/main"]);
+    put(&w.src, "c.txt", "two\n");
+    w.fx.git(&w.src, &["commit", "-q", "-am", "two"]);
+    assert!(!w.fx.ok(&w.src, &["merge", "-q", "one"]), "a conflict");
+    put(&w.src, "staged.txt", "staged\n");
+    w.fx.git(&w.src, &["add", "staged.txt"]);
+    put(&w.src, "a.txt", "half written\n");
+    put(&w.src, "untracked.txt", "untracked\n");
+}
+
+#[test]
+fn a_snapshot_of_a_commit_takes_nothing_from_the_folder() {
+    let w = World::new();
+    w.seed_with(&[BASE_FILES]);
+    w.clones();
+    w.hooks();
+    let git = runner();
+    put(&w.src, "a.txt", "alpha, committed\n");
+    put(&w.src, "added.txt", "added\n");
+    std::fs::remove_file(w.src.join("d.txt")).unwrap();
+    w.fx.git(&w.src, &["add", "-A"]);
+    w.fx.git(&w.src, &["commit", "-q", "-m", "the team's work"]);
+    let commit = w.fx.git(&w.src, &["rev-parse", "HEAD"]);
+    in_the_middle_of_things(&w);
+    // (Not `probe`: an index with a conflict writes no tree.)
+    let as_it_is = || {
+        (
+            w.fx.git(&w.src, &["status", "--porcelain", "-uall"]),
+            w.fx.git(&w.src, &["symbolic-ref", "HEAD"]),
+            w.fx.git(&w.src, &["for-each-ref", "refs/heads"]),
+            std::fs::read(w.src.join(".git").join("index")).expect("the index"),
+            files_under(&w.src),
+        )
+    };
+    let before = as_it_is();
+
+    // The folder's own state cannot be sent now; the commit can.
+    let mut req = at_commit(&w, &w.dst, &commit, 1);
+    req.at = None;
+    assert!(matches!(
+        snapshot(&git, &w.src, &req),
+        Err(CodeError::InProgress(_))
+    ));
+    req.at = Some(commit.clone());
+    let meta = snapshot(&git, &w.src, &req).expect("a snapshot of the commit");
+    let tree =
+        w.fx.git(&w.src, &["rev-parse", &format!("{commit}^{{tree}}")]);
+    assert_eq!(meta.base.as_deref(), Some(commit.as_str()));
+    assert_eq!((&meta.wt_tree, &meta.idx_tree), (&tree, &tree));
+    assert_eq!(meta.branch, None, "never the branch checked out there");
+    assert_eq!(meta.status, "");
+    assert!(as_it_is() == before, "the folder is as it was");
+
+    let fetched = fetch_snapshot(&git, &w.dst, &req.out_dir, WORK).expect("fetched");
+    let folder = w.dir.join("work").join(WORK);
+    reset_work_tree(&git, &w.dst, &folder, &fetched.meta.snap).expect("set to it");
+    let want: Vec<String> =
+        w.fx.git(&w.src, &["ls-tree", "-r", "--name-only", &commit])
+            .lines()
+            .map(String::from)
+            .collect();
+    assert_eq!(files_under(&folder), want);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("a.txt")).unwrap(),
+        "alpha, committed\n"
+    );
+    // The commit itself came along: a folder can be at it, as the team's
+    // own history has it.
+    reset_work_tree(&git, &w.dst, &folder, &commit).expect("at the commit");
+    assert_eq!(head_of(&git, &folder).unwrap().as_deref(), Some(&*commit));
+    assert_eq!(files_under(&folder), want);
+    assert!(w.fired().is_empty(), "no hook ran: {:?}", w.fired());
+}
+
+#[test]
+fn a_commit_the_target_has_can_be_sent_again() {
+    let w = World::new();
+    w.seed_with(&[BASE_FILES, &[("big.bin", "the target has this\n")]]);
+    w.clones();
+    let git = runner();
+    let commit = w.fx.git(&w.src, &["rev-parse", "HEAD"]);
+    let earlier = w.fx.git(&w.src, &["rev-parse", "HEAD~1"]);
+    for (epoch, at) in [(1, &commit), (2, &commit), (3, &earlier)] {
+        let req = at_commit(&w, &w.dst, at, epoch);
+        let meta = snapshot(&git, &w.src, &req).expect("snapshot");
+        let f = fetch_snapshot(&git, &w.dst, &req.out_dir, WORK).expect("fetched");
+        assert_eq!(f.meta.base.as_ref(), Some(at));
+        assert_ne!(&meta.snap, at, "a commit of its own: a bundle needs one");
+    }
+}
+
+#[test]
+fn a_snapshot_is_of_a_commit_named_by_its_whole_id() {
+    let w = World::new();
+    w.seed_with(&[BASE_FILES]);
+    w.clones();
+    let git = runner();
+    let commit = w.fx.git(&w.src, &["rev-parse", "HEAD"]);
+    w.fx.git(&w.src, &["tag", "-a", "v1", "-m", "v1"]);
+    let tag = w.fx.git(&w.src, &["rev-parse", "v1"]);
+    let tree = w.fx.git(&w.src, &["rev-parse", "HEAD^{tree}"]);
+    for no in [
+        "HEAD",
+        "main",
+        "--all",
+        "",
+        &commit[..12],
+        &tag,
+        &tree,
+        &"0".repeat(40),
+    ] {
+        let req = at_commit(&w, &w.dst, no, 1);
+        assert!(
+            matches!(snapshot(&git, &w.src, &req), Err(CodeError::Invalid { .. })),
+            "{no:?}"
+        );
+    }
+    assert_eq!(
+        w.fx.git(&w.src, &["for-each-ref", "refs/mother-claude"]),
+        "",
+        "nothing is kept of a snapshot that was refused"
+    );
 }

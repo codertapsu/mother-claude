@@ -454,7 +454,7 @@ that turned into several commits, or was done differently, says so here and unde
 ### M1 — The same code everywhere
 
 - [x] 1. `fix(teams): a role's worktree starts from the team's code`
-- [ ] 2. `feat(machines): a snapshot of a commit`
+- [x] 2. `feat(machines): a snapshot of a commit`
 - [ ] 3. `fix(teams): set up a role's copy again when that failed`
 - [ ] 4. `feat(teams): a branch per task for a role on another computer`
 - [ ] 5. `feat(teams): work that builds on a task waits for its merge`

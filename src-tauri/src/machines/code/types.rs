@@ -138,6 +138,11 @@ pub struct SnapshotRequest {
     /// What the commits say they are (`mother-claude: <label> (<epoch>)`),
     /// instead of a move's or a code sync's words.
     pub label: Option<String>,
+    /// This commit's files, by its whole id, instead of the folder's: what
+    /// is checked out there, staged, changed or half merged stays out of
+    /// it. The snapshot's base is the commit, its two trees are the
+    /// commit's own, and [`Self::branch`] is the only branch it can name.
+    pub at: Option<String>,
 }
 
 impl SnapshotRequest {
@@ -155,6 +160,7 @@ impl SnapshotRequest {
             sync: false,
             extra_parents: Vec::new(),
             label: None,
+            at: None,
         }
     }
 }
@@ -256,6 +262,8 @@ pub struct WtCheck {
     rename_all_fields = "camelCase"
 )]
 pub enum Raw {
+    /// Not on disk there, or not looked at: a snapshot of a commit
+    /// ([`SnapshotRequest::at`]) reads no folder.
     Missing,
     Symlink {
         target: String,

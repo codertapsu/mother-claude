@@ -53,12 +53,13 @@ fn a_long_path_arrives() {
     );
 }
 
-#[test]
-fn git_lfs_objects_travel_in_the_move_folder() {
+/// Two clones of a project that keeps `*.bin` in Git LFS; none where git-lfs
+/// is not installed.
+fn lfs_world() -> Option<World> {
     let w = World::new();
     if !w.fx.ok(&w.dir, &["lfs", "version"]) {
         eprintln!("skipped: git-lfs is not installed");
-        return;
+        return None;
     }
     let lfs: &[(&str, &str)] = &[
         ("filter.lfs.clean", "git-lfs clean -- %f"),
@@ -78,6 +79,49 @@ fn git_lfs_objects_travel_in_the_move_folder() {
     w.fx.git(&w.seed, &["lfs", "push", "--all", "origin"]);
     w.clone_to(&w.src, lfs);
     w.clone_to(&w.dst, lfs);
+    Some(w)
+}
+
+#[test]
+fn a_commits_git_lfs_objects_travel_when_the_target_lacks_them() {
+    let Some(w) = lfs_world() else {
+        return;
+    };
+    let git = runner();
+    // Committed there, pushed nowhere: only this computer has the file.
+    put(&w.src, "new.bin", noise(21, 50_000));
+    w.fx.git(&w.src, &["add", "new.bin"]);
+    w.fx.git(&w.src, &["commit", "-q", "-m", "a large file"]);
+    let commit = w.fx.git(&w.src, &["rev-parse", "HEAD"]);
+    std::fs::remove_file(w.src.join("new.bin")).expect("gone from the folder");
+    let send = |epoch: u64, haves: Vec<String>| {
+        let dir = w.dir.join(format!("at-{epoch}"));
+        let mut req = SnapshotRequest::new("ses_at", epoch, "machine-a", &dir);
+        req.haves = haves;
+        req.at = Some(commit.clone());
+        let meta = snapshot(&git, &w.src, &req).expect("snapshot");
+        let carried = meta.lfs.expect("lfs").carried.len();
+        let f = super::super::fetch_snapshot(&git, &w.dst, &dir, "ses_at").expect("fetched");
+        (carried, f.lfs_installed)
+    };
+    let has = |w: &World| haves(&git, &w.dst, None).expect("haves").haves;
+    assert_eq!(send(1, has(&w)), (1, 1), "the one the target lacks");
+    let folder = w.dir.join("work");
+    super::super::reset_work_tree(&git, &w.dst, &folder, &commit).expect("set to it");
+    assert_eq!(
+        std::fs::read(folder.join("new.bin")).expect("new.bin"),
+        noise(21, 50_000)
+    );
+    assert_eq!(send(2, has(&w)), (0, 0), "it has the commit now");
+    // A target that names nothing it has gets every file's.
+    assert_eq!(send(3, Vec::new()), (2, 1));
+}
+
+#[test]
+fn git_lfs_objects_travel_in_the_move_folder() {
+    let Some(w) = lfs_world() else {
+        return;
+    };
     put(&w.src, "big.bin", noise(12, 100_000));
     put(&w.src, "new.bin", noise(13, 50_000));
     let r = w.round("ses_lfs", Transfer::Bundle, Landing::Checkout);

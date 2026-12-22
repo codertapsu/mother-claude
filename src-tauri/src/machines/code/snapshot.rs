@@ -14,9 +14,9 @@ use super::repo::{
     status_z, tree_diff, unmerged, DirCache, TreeEntry,
 };
 use super::types::{
-    io_err, BundleInfo, CodeError, Haves, LfsInfo, ManifestEntry, MoveRefs, RemoteInfo,
-    SnapshotMeta, SnapshotRequest, Transfer, TransferKind, Warning, BUNDLE, FORMAT, MAX_HAVES,
-    META,
+    io_err, BundleInfo, CodeError, Haves, LfsInfo, ManifestEntry, MoveRefs, Raw, RemoteInfo,
+    SnapshotMeta, SnapshotRequest, Transfer, TransferKind, Warning, WtCheck, BUNDLE, FORMAT,
+    MAX_HAVES, META,
 };
 
 /// Deletes the refs of `session`'s snapshot `epoch` in the repository at
@@ -256,8 +256,8 @@ fn warnings(
     Ok(w)
 }
 
-/// The Git LFS objects the snapshot's new blobs point at.
-fn lfs_pointers(
+/// The blobs of the snapshot's commits that `base` does not hold.
+fn changed_blobs(
     op: &GitOp,
     top: &Path,
     base: Option<&str>,
@@ -282,6 +282,36 @@ fn lfs_pointers(
             }
         }
     }
+    Ok(blobs)
+}
+
+/// The blobs of `commit`'s files that none of `used` (the target's commits
+/// here) holds: all of them when it has none.
+fn blobs_not_in(
+    op: &GitOp,
+    top: &Path,
+    commit: &str,
+    used: &[String],
+) -> Result<Vec<String>, CodeError> {
+    let mut blobs: Vec<String> = ls_tree(op, top, commit)?
+        .into_iter()
+        .filter(|e| e.kind == "blob" && e.mode != "120000")
+        .map(|e| e.oid)
+        .collect();
+    if !used.is_empty() {
+        let out = op
+            .cmd(top)
+            .args(["rev-list", "--objects", commit, "--not"])
+            .args(used)
+            .text()?;
+        let new: HashSet<&str> = out.lines().filter_map(|l| l.split(' ').next()).collect();
+        blobs.retain(|b| new.contains(b.as_str()));
+    }
+    Ok(blobs)
+}
+
+/// The Git LFS objects these blobs point at.
+fn lfs_pointers(op: &GitOp, top: &Path, mut blobs: Vec<String>) -> Result<Vec<String>, CodeError> {
     blobs.sort();
     blobs.dedup();
     if blobs.is_empty() {
@@ -329,11 +359,26 @@ fn ms(t: Instant) -> u64 {
     t.elapsed().as_millis() as u64
 }
 
+/// The commit `id` is, by its whole id: a name, a tag or an option is none.
+fn commit_here(op: &GitOp, top: &Path, id: &str) -> Result<String, CodeError> {
+    let found = if is_oid(id) {
+        op.rev(top, &format!("{id}^{{commit}}"))?
+    } else {
+        None
+    };
+    found.filter(|c| c == id).ok_or_else(|| CodeError::Invalid {
+        what: "commit (not in this repository)",
+        value: id.to_string(),
+    })
+}
+
 /// §5.10 snapshot: the dirty state of the checkout at `repo` as two commits
 /// (what is staged, and the working tree with untracked files and without
 /// ignored ones), kept under `refs/mother-claude/moves/<session>/<epoch>`
 /// and written into the move folder (a bundle) or pushed to hidden refs.
 /// The checkout's index, HEAD, branches and files are never touched (F4).
+/// With [`SnapshotRequest::at`], a commit's files instead, whatever state
+/// the checkout is in.
 pub fn snapshot(
     git: &GitRunner,
     repo: &Path,
@@ -366,19 +411,34 @@ pub fn snapshot(
     let mut t = Instant::now();
     let info = repo_info(&op, repo)?;
     let top = info.top.clone();
-    if let Some(what) = busy(&info) {
-        return Err(CodeError::InProgress(what));
-    }
-    if unmerged(&op, &top)? {
-        return Err(CodeError::Unmerged);
-    }
-
-    let (idx_tree, wt_tree, wt_check) = checked_trees(&op, &info)?;
+    let at = match &req.at {
+        Some(id) => Some(commit_here(&op, &top, id)?),
+        None => None,
+    };
+    let (idx_tree, wt_tree, wt_check) = if let Some(commit) = &at {
+        // Nothing of the folder is read: what is checked out there, staged
+        // or half merged is not what was asked for.
+        let tree = op.git(&top, &["rev-parse", &format!("{commit}^{{tree}}")])?;
+        let as_it_is = WtCheck {
+            ok: true,
+            ..WtCheck::default()
+        };
+        (tree.clone(), tree, as_it_is)
+    } else {
+        if let Some(what) = busy(&info) {
+            return Err(CodeError::InProgress(what));
+        }
+        if unmerged(&op, &top)? {
+            return Err(CodeError::Unmerged);
+        }
+        checked_trees(&op, &info)?
+    };
     timings.insert("trees".to_string(), ms(t));
     t = Instant::now();
 
-    let base = info.head.clone();
-    let branch = req.branch.clone().or_else(|| info.sym.clone());
+    let base = at.clone().or_else(|| info.head.clone());
+    let own_branch = info.sym.clone().filter(|_| at.is_none());
+    let branch = req.branch.clone().or(own_branch);
     let bundle_move = req.transfer == Transfer::Bundle;
     let offered = req.haves.iter().filter(|h| is_oid(h)).count();
     let used = if bundle_move {
@@ -478,10 +538,16 @@ pub fn snapshot(
             mode: e.mode.clone(),
             kind: e.kind.clone(),
             oid: e.oid.clone(),
-            raw: raw_of(&op, &top, &e.path, &mut cache)?,
+            raw: match at {
+                Some(_) => Raw::Missing,
+                None => raw_of(&op, &top, &e.path, &mut cache)?,
+            },
         });
     }
-    let status = status_z(&op, &top)?;
+    let status = match at {
+        Some(_) => String::new(),
+        None => status_z(&op, &top)?,
+    };
     let warnings = warnings(&op, &top, &entries, &idx_tree, &status, base.as_deref())?;
     timings.insert("manifest".to_string(), ms(t));
     t = Instant::now();
@@ -552,7 +618,13 @@ pub fn snapshot(
 
     let mut lfs = None;
     if warnings.contains(&Warning::Lfs) && op.cmd(&top).args(["lfs", "version"]).ok()? {
-        let pointers = lfs_pointers(&op, &top, base.as_deref(), &[&snap, &index_commit])?;
+        // At a commit, the snapshot changes nothing on its base: what the
+        // target lacks is what none of its own commits holds.
+        let blobs = match &at {
+            Some(commit) => blobs_not_in(&op, &top, commit, &used)?,
+            None => changed_blobs(&op, &top, base.as_deref(), &[&snap, &index_commit])?,
+        };
+        let pointers = lfs_pointers(&op, &top, blobs)?;
         let (mut carried, mut missing) = (Vec::new(), Vec::new());
         if req.carry_lfs {
             for oid in &pointers {
@@ -609,4 +681,43 @@ pub fn snapshot(
     };
     write_json(&out_dir.join(META), &meta)?;
     Ok(meta)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What Git LFS commits in a large file's place.
+    fn pointer(oid: &str) -> String {
+        format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 9\n")
+    }
+
+    // Git LFS itself is not needed for this: a pointer is a small text file.
+    #[test]
+    fn a_commits_large_files_are_the_ones_the_target_lacks() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let top = dir.path();
+        let op = GitRunner::new().isolated().begin().expect("git runs");
+        op.git(top, &["init", "-q"]).expect("init");
+        let commit = |files: &[(&str, String)]| {
+            for (name, text) in files {
+                std::fs::write(top.join(name), text).expect("write");
+            }
+            op.git(top, &["add", "-A"]).expect("add");
+            op.git(top, &["commit", "-q", "-m", "c"]).expect("commit");
+            op.git(top, &["rev-parse", "HEAD"]).expect("HEAD")
+        };
+        let (a, b, c) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        let first = commit(&[("kept.bin", pointer(&a)), ("changed.bin", pointer(&b))]);
+        let second = commit(&[("changed.bin", pointer(&c)), ("notes.txt", "x\n".into())]);
+        let missing = |at: &str, used: &[String]| {
+            lfs_pointers(&op, top, blobs_not_in(&op, top, at, used).expect("blobs"))
+                .expect("pointers")
+        };
+        assert_eq!(missing(&second, std::slice::from_ref(&first)), [c.as_str()]);
+        assert_eq!(missing(&second, &[]), [a.as_str(), c.as_str()]);
+        assert!(missing(&second, std::slice::from_ref(&second)).is_empty());
+        // An older commit than the target has: nothing of it is missing.
+        assert!(missing(&first, std::slice::from_ref(&second)).is_empty());
+    }
 }
