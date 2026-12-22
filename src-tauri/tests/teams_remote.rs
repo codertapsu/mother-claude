@@ -5532,21 +5532,39 @@ fn packaging(id: &str, checks: Value) -> Value {
     t
 }
 
-/// What a check makes in the folder git ignores, on either computer: run by
-/// zsh on both here.
-const INSTALLER: &str = "mkdir -p target/x64 && printf 'for windows' > target/x64/app.msi";
+/// A command that writes `text`, and nothing else, to `rel` in the shell the
+/// two computers have here: zsh, or PowerShell.
+fn makes(rel: &str, text: &str) -> String {
+    let folder = rel.rsplit_once('/').map_or(".", |(f, _)| f);
+    match cfg!(windows) {
+        true => format!(
+            "New-Item -ItemType Directory -Force {folder} | Out-Null; \
+             [IO.File]::WriteAllText(\"$PWD/{rel}\", '{text}')"
+        ),
+        false => format!("mkdir -p {folder} && printf '{text}' > {rel}"),
+    }
+}
+
+/// What a check makes in the folder git ignores, on either computer.
+fn installer() -> String {
+    makes("target/x64/app.msi", "for windows")
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_goal_keeps_the_packages_its_checks_make_on_every_computer() {
     let w = world_with(true).await;
     w.a.st.reveal.record_only();
-    let link = "ln -sf /etc/hosts target/x64/link.msi && printf k > target/x64/id_rsa.msi";
+    let mut all = format!("{}; {}", installer(), makes("target/x64/id_rsa.msi", "k"));
+    if cfg!(unix) {
+        // (Making a link takes a right of its own on Windows.)
+        all.push_str("; ln -sf /etc/hosts target/x64/link.msi");
+    }
     let t = packaging(
         "packages",
         json!([
-            { "id": "mac", "cmd": "mkdir -p target && printf 'for the mac' > target/app.dmg",
+            { "id": "mac", "cmd": makes("target/app.dmg", "for the mac"),
               "whole": true, "artifacts": ["target/*.dmg"] },
-            { "id": "windows", "title": "Installer", "cmd": format!("{INSTALLER} && {link}"),
+            { "id": "windows", "title": "Installer", "cmd": all,
               "machine": "WIN-BOX", "whole": true, "artifacts": ["target/**/*.msi", "out/*.zip"] }
         ]),
     );
@@ -5633,8 +5651,15 @@ async fn a_goal_keeps_the_packages_its_checks_make_on_every_computer() {
     let (s, e) = w.a.call("POST", &path("windows/1/reveal"), None).await;
     assert_eq!(s, StatusCode::NO_CONTENT, "{e}");
     let shown = w.a.st.reveal.recorded();
-    let of = shown[0].args.last().unwrap().to_string_lossy().into_owned();
-    assert!(of.ends_with("/files/1/windows-1/app.msi"), "{of}");
+    let of = match (&shown[0].raw, shown[0].args.last()) {
+        // `/select,"<path>"` for Explorer.
+        (Some(raw), _) => raw.to_string_lossy().split('"').nth(1).unwrap().to_string(),
+        (None, path) => path.unwrap().to_string_lossy().into_owned(),
+    };
+    assert!(
+        Path::new(&of).ends_with(Path::new("files/1/windows-1/app.msi")),
+        "{of}"
+    );
     assert_eq!(std::fs::read_to_string(&of).unwrap(), "for windows");
 
     // ── they go with the team ──
@@ -5651,7 +5676,7 @@ async fn a_goal_keeps_the_packages_its_checks_make_on_every_computer() {
 #[tokio::test(flavor = "multi_thread")]
 async fn packages_wait_there_until_they_can_come_and_the_command_runs_once() {
     let w = world_with(true).await;
-    let checks = json!([{ "id": "windows", "cmd": INSTALLER, "machine": "WIN-BOX",
+    let checks = json!([{ "id": "windows", "cmd": installer(), "machine": "WIN-BOX",
                           "whole": true, "artifacts": ["target/x64/*"] }]);
     // A Mother Claude there that cannot send them yet.
     older(&w.b, &w.a, &["runFiles"]);
@@ -5707,7 +5732,7 @@ async fn packages_wait_there_until_they_can_come_and_the_command_runs_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn going_on_without_packages_still_there_is_a_pass_that_says_so() {
     let w = world_with(true).await;
-    let checks = json!([{ "id": "windows", "cmd": INSTALLER, "machine": "WIN-BOX",
+    let checks = json!([{ "id": "windows", "cmd": installer(), "machine": "WIN-BOX",
                           "whole": true, "artifacts": ["target/x64/*"] }]);
     let team = w.confirmed(packaging("packages-stay", checks)).await;
     w.a.st.machines.work.keep_free(u64::MAX);

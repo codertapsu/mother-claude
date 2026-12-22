@@ -93,8 +93,10 @@ fn matching(top: &Path, glob: &str) -> Vec<(Artifact, Option<SystemTime>)> {
             base.push((*s).to_string());
         }
     }
-    let start = base.iter().fold(top.to_path_buf(), |p, s| p.join(s));
     let mut out = Vec::new();
+    let Some(start) = below(top, &base) else {
+        return out;
+    };
     let mut seen = 0usize;
     let mut stack = vec![(start, base)];
     while let Some((dir, comps)) = stack.pop() {
@@ -226,19 +228,32 @@ fn some(of: &[String]) -> String {
     }
 }
 
+/// The folder `parts` name below `top`, when each of them is a folder there
+/// and none a link.
+fn below<S: AsRef<str>>(top: &Path, parts: &[S]) -> Option<PathBuf> {
+    let mut path = top.to_path_buf();
+    for part in parts {
+        path.push(part.as_ref());
+        // (A link, a junction too, is no folder of its own.)
+        let kind = std::fs::symlink_metadata(&path).ok()?.file_type();
+        if !kind.is_dir() {
+            return None;
+        }
+    }
+    Some(path)
+}
+
 /// The file `rel` below `top`, when it is a plain file there and no link is
-/// in its way.
+/// in its way — whatever case it is written in, where the disk takes any.
 pub fn inside(top: &Path, rel: &str) -> Option<PathBuf> {
     if !code::safe_rel_path(rel) {
         return None;
     }
-    let below = rel.split('/').fold(PathBuf::new(), |p, s| p.join(s));
-    let path = top.join(&below);
-    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
-        return None;
-    }
-    let (real, top) = (path.canonicalize().ok()?, top.canonicalize().ok()?);
-    (real.strip_prefix(top).ok()? == below).then_some(path)
+    let parts: Vec<&str> = rel.split('/').collect();
+    let (name, folders) = parts.split_last()?;
+    let path = below(top, folders)?.join(name);
+    let there = std::fs::symlink_metadata(&path).ok()?;
+    there.file_type().is_file().then_some(path)
 }
 
 #[cfg(test)]
@@ -373,6 +388,23 @@ mod tests {
         assert_eq!(some(&many), "f1, f2, f3 and 2 more");
     }
 
+    #[test]
+    fn a_folder_is_the_one_there_however_its_name_is_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let top = dir.path();
+        put(top, "dist/app.msi", 3);
+        let glob = ["Dist/*.msi".to_string()];
+        let found = find(top, &glob, later(), Most::default());
+        if !top.join("DIST").exists() {
+            // This disk tells them apart: another folder.
+            assert!(found.files.is_empty());
+            return;
+        }
+        assert_eq!(paths(&found), ["Dist/app.msi"]);
+        let there = inside(top, "Dist/app.msi").expect("the file it found");
+        assert_eq!(std::fs::read(there).unwrap(), b"xxx");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_link_is_no_file_of_the_folder_wherever_it_is_in_the_path() {
@@ -384,6 +416,10 @@ mod tests {
         std::os::unix::fs::symlink(&out, top.join("dist/more")).unwrap();
         let found = find(&top, &["**/*.msi".to_string()], later(), Most::default());
         assert_eq!(paths(&found), ["dist/app.msi"]);
+        // Nor what a glob reaches through one by its name.
+        let through = ["dist/more/*.msi".to_string()];
+        let found = find(&top, &through, later(), Most::default());
+        assert!(found.files.is_empty(), "{found:?}");
         assert_eq!(
             inside(&top, "dist/app.msi"),
             Some(top.join("dist").join("app.msi"))
