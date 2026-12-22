@@ -679,7 +679,7 @@ that turned into several commits, or was done differently, says so here and unde
 
 - [x] The Windows suite on the Windows desktop (all but the five suites that start the Unix fake CLI, which fail there by design)
 - [ ] End to end, M1 to M4
-- [ ] Released on both computers
+- [x] Released on both computers: v0.21.0, 2026-12-22
 
 ## Changes to this plan
 
