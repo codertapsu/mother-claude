@@ -179,6 +179,7 @@ pub(super) fn new_record(
         half_set: false,
         haves: b.haves.clone(),
         last: None,
+        result_tip: None,
         result_files: Vec::new(),
         result_base: None,
         spec: None,
@@ -338,12 +339,28 @@ fn set_worktree(
     .map(|_| ())
 }
 
+/// Whether a role's worktree may move to the lead's newer code: it holds
+/// nothing but the `results` made of it (`returned`), and none of them is
+/// lost that way. A lead that keeps each as a branch of its own task has
+/// them once it took them (`taken`); one that keeps a single branch for the
+/// role must have merged the last (`merged`), or the next result would take
+/// that work off the branch again.
+fn may_move(returned: bool, results: u32, taken: Option<u32>, merged: bool) -> bool {
+    returned && (merged || taken.is_some_and(|n| n >= results))
+}
+
 /// The code that came in, fetched into this computer's checkout and the
 /// role's worktree set to it — made the first time, and again when setting
-/// it did not finish; later moved to the lead's newer code only when it
-/// holds nothing the lead has not got back and the role does not go on with
-/// a task it holds (else it keeps its own work, and says so).
-pub(super) async fn take_code(state: &AppState, h: &Arc<Hosted>, held: bool) -> ApiResult<()> {
+/// it did not finish; later moved to the lead's newer code only when that
+/// loses nothing ([`may_move`]; `taken`: [`super::StartBody::taken`]) and
+/// the role does not go on with a task it holds (else it keeps its own
+/// work, and says so).
+pub(super) async fn take_code(
+    state: &AppState,
+    h: &Arc<Hosted>,
+    held: bool,
+    taken: Option<u32>,
+) -> ApiResult<()> {
     let r = h.record();
     // Never in a folder that is not a worktree of ours: this resets it.
     if r.in_place.is_some() {
@@ -393,13 +410,13 @@ pub(super) async fn take_code(state: &AppState, h: &Arc<Hosted>, held: bool) -> 
     let (st, role) = (state.clone(), h.clone());
     let made = tokio::task::spawn_blocking(move || {
         let f = code::fetch_snapshot(&git, &checkout, &code_dir, &role.binding)?;
-        // …and the lead's newer code holds what came back (it merged the
-        // role's branch): only then is the role's own work not lost.
+        // …and the lead's newer code holds what came back (it merged it),
+        // or the lead keeps it apart.
         let merged = match &last_tip {
             Some(tip) => code::contains(&git, &checkout, tip, &f.meta.snap)?,
             None => true,
         };
-        let moved = fresh || (returned && merged);
+        let moved = fresh || may_move(returned, r.results, taken, merged);
         if moved {
             // Kept before the first file changes: whatever stops it from
             // here on, the next start sets the worktree again.
@@ -430,25 +447,36 @@ pub(super) async fn take_code(state: &AppState, h: &Arc<Hosted>, held: bool) -> 
             r.half_set = false;
             r.base = Some(snap.clone());
             r.base_tree = Some(tree.clone());
-            // The next result still descends from the last one (the branch
-            // only moves forward), and counts as unchanged until the role
-            // changes something in the newer code.
-            r.last = r.last.take().map(|l| TaskTip {
-                head: Some(snap.clone()),
-                wt_tree: tree.clone(),
-                snap: l.snap,
-                tip: l.tip,
-            });
+            r.last = match taken {
+                // The next result is a task's of its own: it descends from
+                // this code alone, never from another task's work.
+                Some(_) => None,
+                // The role's one branch only moves forward: the next result
+                // still descends from the last one, and counts as unchanged
+                // until the role changes something in the newer code.
+                None => r.last.take().map(|l| TaskTip {
+                    head: Some(snap.clone()),
+                    wt_tree: tree.clone(),
+                    snap: l.snap,
+                    tip: l.tip,
+                }),
+            };
             r.kept_note = None;
         } else {
-            r.kept_note = Some(if held {
-                "It goes on with the task it holds, in its worktree as it left it.".into()
+            let note = if held {
+                "It goes on with the task it holds, in its worktree as it left it."
+            } else if !returned {
+                "Its worktree holds work it has not given back with a task: it kept it rather \
+                 than take the lead's newer code."
+            } else if taken.is_some() {
+                "Its last result has not reached the lead's computer yet: it kept its worktree \
+                 rather than take the lead's newer code (its next start takes it)."
             } else {
                 "Its worktree holds work the lead has not merged yet: it kept it rather than take \
                  the lead's newer code (once the lead merges the role's branch, its next start \
                  takes it)."
-                    .into()
-            });
+            };
+            r.kept_note = Some(note.into());
         }
     });
     state.machines.work.roles.save(h);
@@ -530,6 +558,7 @@ pub(crate) async fn collect(
     };
     h.update(|r| {
         r.results = seq;
+        r.result_tip = Some(tip.clone());
         r.last = Some(tip);
         r.result_files = files;
         r.result_base = Some(base);
@@ -559,16 +588,17 @@ pub(crate) async fn collect(
 pub async fn result_info(state: &AppState, from: &str, binding: &str) -> ApiResult<Value> {
     let h = hosted_of(state, binding, from)?;
     let r = h.record();
-    if r.results == 0 || r.last.is_none() {
+    // (A record from before `result_tip` has it in `last`.)
+    let Some(tip) = r.result_tip.or(r.last).filter(|_| r.results > 0) else {
         return Err(ApiError::not_found(
             "no_result",
             "The role has no result yet.",
         ));
-    }
+    };
     Ok(json!({
         "seq": r.results,
         "files": r.result_files,
-        "last": r.last,
+        "last": tip,
         "base": r.result_base,
         "task": r.result_task,
     }))
@@ -619,4 +649,24 @@ pub async fn result_bytes(
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
         .map_err(|e| ApiError::internal(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::may_move;
+
+    #[test]
+    fn a_worktree_moves_to_newer_code_only_when_no_result_is_lost() {
+        // A lead with a branch for each task: once it has every result,
+        // merged or not.
+        assert!(may_move(true, 2, Some(2), false));
+        assert!(!may_move(true, 2, Some(1), false), "one is on its way");
+        assert!(may_move(true, 0, Some(0), true), "nothing made yet");
+        // A lead with one branch for the role: once it merged the last.
+        assert!(!may_move(true, 2, None, false));
+        assert!(may_move(true, 2, None, true));
+        // Never over work nobody took.
+        assert!(!may_move(false, 2, Some(2), true));
+        assert!(!may_move(false, 0, None, true));
+    }
 }

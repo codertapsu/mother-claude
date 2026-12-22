@@ -315,6 +315,12 @@ pub struct StartBody {
     /// The lead sent its code (`POST /peer/teams/roles` and the files).
     #[serde(default)]
     pub code: bool,
+    /// How many of the role's results the lead took, by a lead that keeps
+    /// each as a branch of its own task: none of them is lost when the
+    /// worktree moves to newer code. A lead from before that names none: it
+    /// keeps one branch for the role, which goes on from its last result.
+    #[serde(default)]
+    pub taken: Option<u32>,
     pub spec: RoleSpec,
     /// Its first message: its task packet, or nothing.
     #[serde(default)]
@@ -487,7 +493,7 @@ pub async fn start(
         if b.code {
             h.update(|r| r.state = HostState::Starting);
             publish(state);
-            take_code(state, &h, b.held).await?;
+            take_code(state, &h, b.held, b.taken).await?;
         }
         if h.peek(HostedRecord::needs_code) {
             return Err(ApiError::conflict(

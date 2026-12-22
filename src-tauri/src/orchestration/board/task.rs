@@ -307,16 +307,16 @@ pub struct RemoteWork {
     /// The computer the role ran on (its id) and its name.
     pub machine: String,
     pub machine_name: String,
-    /// `mother-claude/<computer>/<team>/<role>`, once its work is here. In
-    /// place: the branch checked out in its folder there.
+    /// `mother-claude/<computer>/<team>/<role>-<task>`, once its work is
+    /// here. In place: the branch checked out in its folder there.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     /// The commit the branch got for this task. In place: the commit its
     /// folder there was at.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tip: Option<String>,
-    /// The commit this work began on here: the role's branch before it,
-    /// when it went on from there, else the code the role got. Never in
+    /// The commit this work began on here: the role's last result before
+    /// it, when it went on from there, else the code the role got. Never in
     /// place.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,

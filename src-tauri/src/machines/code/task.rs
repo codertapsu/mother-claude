@@ -52,17 +52,25 @@ pub fn task_branch(machine_name: &str, task: &str) -> Option<String> {
     valid_branch(&branch).then_some(branch)
 }
 
-/// The branch a team role on another computer's work becomes in the lead's
-/// project (docs/PLAN-MACHINES.md Phase 4 decision 9):
-/// `refs/heads/mother-claude/<machine>/<team>/<role>`, the computer's and
-/// the team's names made safe for a ref. `None` when the role's id could
-/// not be part of one.
-pub fn role_branch(machine_name: &str, team: &str, role: &str) -> Option<String> {
+/// The branch a task of a team role on another computer becomes in the
+/// lead's project (docs/TEAMS.md "A role on another computer"):
+/// `refs/heads/mother-claude/<machine>/<team>/<role>-<task>`, the computer's
+/// and the team's names made safe for a ref. One for each task: what the
+/// lead turns down, squashes or has not merged yet stays where it is, and
+/// the next task starts without it. Work that names no task becomes
+/// `…/<role>`. `None` when the role's id could not be part of a name.
+pub fn role_branch(
+    machine_name: &str,
+    team: &str,
+    role: &str,
+    task: Option<u64>,
+) -> Option<String> {
     if !valid_session(role) || role.starts_with('.') {
         return None;
     }
+    let of_task = task.map(|n| format!("-{n}")).unwrap_or_default();
     let branch = format!(
-        "{TASK_BRANCH_PREFIX}{}/{}/{role}",
+        "{TASK_BRANCH_PREFIX}{}/{}/{role}{of_task}",
         safe_name(machine_name),
         safe_name(team)
     );
@@ -550,18 +558,22 @@ mod tests {
     }
 
     #[test]
-    fn a_remote_role_s_branch_is_named_for_the_computer_the_team_and_the_role() {
+    fn a_remote_role_s_branch_is_named_for_the_computer_the_team_the_role_and_the_task() {
         assert_eq!(
-            role_branch("DESKTOP-PC", "shop", "windows").as_deref(),
-            Some("refs/heads/mother-claude/DESKTOP-PC/shop/windows")
+            role_branch("DESKTOP-PC", "shop", "windows", Some(7)).as_deref(),
+            Some("refs/heads/mother-claude/DESKTOP-PC/shop/windows-7")
         );
         assert_eq!(
-            role_branch("Khanh's PC", "my.app", "ios").as_deref(),
-            Some("refs/heads/mother-claude/Khanh-s-PC/my-app/ios"),
+            role_branch("Khanh's PC", "my.app", "ios", Some(12)).as_deref(),
+            Some("refs/heads/mother-claude/Khanh-s-PC/my-app/ios-12"),
             "names made safe for a ref"
         );
+        assert_eq!(
+            role_branch("DESKTOP-PC", "shop", "windows", None).as_deref(),
+            Some("refs/heads/mother-claude/DESKTOP-PC/shop/windows")
+        );
         for bad in ["", "../x", "a b", "-x", ".x"] {
-            assert!(role_branch("PC", "shop", bad).is_none(), "{bad:?}");
+            assert!(role_branch("PC", "shop", bad, Some(1)).is_none(), "{bad:?}");
         }
     }
 

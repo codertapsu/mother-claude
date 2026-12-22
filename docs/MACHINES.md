@@ -1073,11 +1073,11 @@ work coming back to the Mac as a branch.
   begin with.
 - **Its work comes back as a branch.** When it finishes a task, what it
   committed and left uncommitted becomes the branch
-  **`mother-claude/DESKTOP-PC/<team>/<role>`** in the lead's project —
-  never checked out or merged, moved only forward — and the task names it.
-  The lead reviews and merges it. The next task starts from the lead's
-  newer code once the lead merged that branch; until then the role keeps
-  its own work in its worktree.
+  **`mother-claude/DESKTOP-PC/<team>/<role>-<task>`** in the lead's project
+  — never checked out or merged, moved only forward — and the task names it.
+  The lead reviews and merges it. Each task has a branch of its own: the
+  role's next one starts from the lead's newer code whether or not this one
+  was merged, and one that is sent back goes on from its own work.
 - **The lead stops and resumes it**: *Stop* on the team page, its idle stop
   and stopping the team stop its session there; its next work resumes it
   (the same conversation, in the same worktree). So does **a message you

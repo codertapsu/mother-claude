@@ -7,10 +7,10 @@
 //! the team's thread with its sender's right, [`team_message`]), follows it
 //! ([`refresh_all`]: its session's state into the team's view), takes back
 //! what it did when it finishes a task ([`land`]: the branch
-//! `mother-claude/<computer>/<team>/<role>`, forward only) and answers its
-//! board calls ([`board_call`]: only with the binding). A role removed with
-//! its team is taken away there ([`remove`]) — at once, or as soon as that
-//! computer can be asked ([`retry_removals`]).
+//! `mother-claude/<computer>/<team>/<role>-<task>`, forward only) and
+//! answers its board calls ([`board_call`]: only with the binding). A role
+//! removed with its team is taken away there ([`remove`]) — at once, or as
+//! soon as that computer can be asked ([`retry_removals`]).
 //!
 //! A role whose own folder is on another computer works there **in place**
 //! ([`super::InPlace`]): the same steps without the code — the computer is
@@ -535,6 +535,12 @@ pub async fn start(
         },
         (None, Some(top)) if there.wants_code || secret.is_some() => {
             code_sent = true;
+            // A task that came back before goes on from its own work, which
+            // is here, whatever the role did since.
+            let own = task
+                .and_then(|t| t.remote.as_ref())
+                .filter(|w| !w.in_place)
+                .and_then(|w| w.tip.clone());
             send_code(
                 state,
                 team,
@@ -543,6 +549,7 @@ pub async fn start(
                 &binding,
                 secret.as_deref(),
                 top,
+                own,
                 there.haves.clone(),
                 &acting,
             )
@@ -594,6 +601,9 @@ pub async fn start(
         "resume": resume,
         "held": held,
         "code": code_sent,
+        // Each on a branch of its own task here: the copy there may move to
+        // newer code whether or not they were merged.
+        "taken": kept.landed,
         "spec": spec,
         "prompt": opening.text,
         "account": account_ask(state, team, &role.id),
@@ -1393,7 +1403,7 @@ fn refused() -> ApiError {
 /// A board call from a role on another computer: accepted only with the
 /// binding this computer minted for that team, role and computer, and the
 /// role's current session; then the board's normal rules, as for a role
-/// session here. `task_done` first takes its work back as the role's
+/// session here. `task_done` first takes its work back as the task's
 /// branch, which the task records. Answers `{result}` or `{error}` (the
 /// tool's own refusal).
 pub async fn board_call(state: &AppState, ctx: &ClientContext, b: BoardCall) -> ApiResult<Value> {
@@ -1448,7 +1458,8 @@ pub async fn board_call(state: &AppState, ctx: &ClientContext, b: BoardCall) -> 
         // In place: where its work stands there, as that computer read it.
         ("task_done", _, Some(w)) if r.in_place => Some(work_in_place(state, &r, w)),
         ("task_done", Some(_), _) if !r.in_place => {
-            Some(land_for_done(state, &team.id, &b.role, &r).await)
+            let done = crate::orchestration::mcp::task_id(&b.args).ok();
+            Some(land_for_done(state, &team.id, &b.role, &r, done).await)
         }
         _ => None,
     };

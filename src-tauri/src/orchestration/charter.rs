@@ -925,14 +925,16 @@ impl Charter<'_> {
                     machine = p.machine_name,
                 );
             }
-            let branch = crate::machines::code::role_branch(&p.machine_name, &team.label, &role.id)
-                .map(|b| crate::machines::code::short_branch(&b).to_string())
-                .unwrap_or_else(|| format!("mother-claude/…/{}", role.id));
+            let branch =
+                crate::machines::code::role_branch(&p.machine_name, &team.label, &role.id, None)
+                    .map(|b| crate::machines::code::short_branch(&b).to_string())
+                    .unwrap_or_else(|| format!("mother-claude/…/{}", role.id));
             return format!(
                 "- Commit your work in this worktree; never push, never merge, and name no branch \
                  of your own. When you finish a task with task_done, Mother Claude brings what \
                  you committed and what you left in the working tree back to the lead's \
-                 computer as the branch {branch}, for the lead to review and merge.\n"
+                 computer as that task's own branch ({branch}-7 for task 7), for the lead to \
+                 review and merge.\n"
             );
         }
         if !role.worktree {

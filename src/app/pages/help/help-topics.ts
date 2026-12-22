@@ -3871,7 +3871,7 @@ const TOPICS: HelpTopicSource[] = [
         ],
         points: [
           "It works there in a worktree of its own, at this project's code. Your copy there is not touched.",
-          'Its tasks are on this board. When it finishes one, its work comes back here as the branch `mother-claude/<computer>/<team>/<role>`, which the task names; the lead reviews and merges it.',
+          'Its tasks are on this board. When it finishes one, its work comes back here as a branch of that task, `mother-claude/<computer>/<team>/<role>-<task>`, which the task names; the lead reviews and merges it. The next task starts from your newer code either way.',
           "Its card says **on DESKTOP-PC**, and why it waits or could not start. That computer's **Teams › Capacity** counts it, not this one's; this one's lists it apart, under **On your other computers**, with that computer's last decision.",
           "It writes to the lead and the other roles in the team's thread, and reads what they write, when both computers run this version of Mother Claude; until then it writes on its task.",
           'A role whose folder is on that computer works in that folder itself (in a worktree of its own there when it uses one): nothing is copied either way, and its work stays there. That computer needs to give this one **Run** and **Drive**, and Claude Code there must trust the folder. Mother Claude never resets or removes that folder.',

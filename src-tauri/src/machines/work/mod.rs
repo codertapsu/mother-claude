@@ -63,7 +63,8 @@
 //! computer runs there — started, stopped and resumed by the lead's
 //! launcher, admitted by that computer, in a worktree of its own at the
 //! lead's code — and its board calls reach the lead's board with a binding;
-//! what it commits comes back as `mother-claude/<machine>/<team>/<role>`.
+//! what it did for a task comes back as
+//! `mother-claude/<machine>/<team>/<role>-<task>`.
 
 pub mod grants;
 pub mod mcp;

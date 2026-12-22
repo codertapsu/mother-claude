@@ -1189,9 +1189,9 @@ anybody names. The task keeps them as `work`:
   (`dirty`) and the diff says it does not hold them.
 * **A role on another computer at the lead's code**: the commits its
   results brought back (*A role on another computer*): its range starts at
-  the role's branch as it was, when the role went on from it, else at the
-  code it got, and ends at the commit it brought back — which holds what it
-  left uncommitted, so nothing is refused or left out. A `task_done` that
+  the code it got — at the role's last result, when it went on from that
+  one — and ends at the commit it brought back, which holds what it left
+  uncommitted, so nothing is refused or left out. A `task_done` that
   brought nothing back records nothing.
 * **A role in a folder of another computer** keeps its work there, and is
   read there, by that computer, as a role here is read here: where its
@@ -2143,10 +2143,11 @@ launcher stay on the computer that started it.
   session there through the peer link, and stop, idle stop and resume come
   from this launcher. A resume continues its conversation there (`--resume`,
   in its worktree) when that computer has it. Its worktree is kept between
-  starts; a start moves it to the lead's newer code only when it holds
-  nothing the lead has not got back and the lead's code holds what came
-  back (the lead merged its branch) — otherwise it keeps the role's own
-  work and says so. **A worktree that was only half set** — a file in use, a
+  starts; a start moves it to the lead's newer code when it holds nothing
+  this computer has not got back, merged or not (each task's work is a
+  branch of its own here) — otherwise it keeps the role's own work and says
+  so. A task that is sent back goes on from its own work, whatever the role
+  did since. **A worktree that was only half set** — a file in use, a
   full disk, that computer going down in the middle — is never worked in:
   the next start gets the code again and sets it anew (`halfSet` in the
   role's record there, kept before the first file changes), and so does one
@@ -2219,12 +2220,17 @@ launcher stay on the computer that started it.
   running session is never handed one.
 * **Its work.** When it finishes a task (`task_done`), that computer
   snapshots its worktree — its commits and what it left uncommitted — and
-  this computer fetches it into the project as the branch
-  **`mother-claude/<computer>/<team>/<role>`**: never checked out, never
-  merged, moved only forward (part 2's branch rules), whatever branch the
-  role named. The task's result names the branch, and the task records it
-  with what it changed (`remote`: the computer, the branch, its commits and
-  files); the lead reviews and merges it.
+  this computer fetches it into the project as the task's own branch
+  **`mother-claude/<computer>/<team>/<role>-<task>`**: never checked out,
+  never merged, moved only forward (part 2's branch rules) by each further
+  round of that task, whatever branch the role named. The task's result
+  names the branch, and the task records it with what it changed (`remote`:
+  the computer, the branch, its commits and files); the lead reviews and
+  merges it. One it turns down, squashes or leaves for later holds nothing
+  up: the role's next task starts from the lead's code without it. (A
+  computer from before v0.22.0 keeps the role's work in its worktree until
+  the lead merged it, so there a task's branch may hold the work before it
+  too.)
 * **Where it counts.** Its session runs on that computer, so it counts in
   that computer's admission and on its Teams › Capacity (*for <the lead's
   computer>*), never here; the team page shows the role *on DESKTOP-PC*,
@@ -2264,7 +2270,7 @@ instead (above), and its work comes back as a branch.
 |---|---|---|
 | Where it works | a worktree in that computer's data folder, at a snapshot of this computer's code | the folder itself; with `worktree`, its own worktree in it (Claude Code's `-w <role>`: `<folder>/.claude/worktrees/<role>`) |
 | What travels | this computer's code there, its work back | nothing |
-| Its finished work | the branch `mother-claude/<computer>/<team>/<role>` here | stays there: the task records the folder, the branch and the commit |
+| Its finished work | the branch `mother-claude/<computer>/<team>/<role>-<task>` here | stays there: the task records the folder, the branch and the commit |
 | That computer's permissions for this one | *Run* | *Run* and *Drive* |
 | Removing the role or the team | removes its worktree there | removes nothing there but what Mother Claude kept of it |
 

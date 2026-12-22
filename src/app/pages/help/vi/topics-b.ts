@@ -1100,7 +1100,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         ],
         points: [
           'Ở đó nó làm việc trong một worktree riêng, với mã nguồn của dự án này. Bản sao của bạn ở đó không bị động đến.',
-          'Các tác vụ của nó nằm trên bảng này. Khi xong một tác vụ, kết quả của nó quay về đây thành nhánh `mother-claude/<computer>/<team>/<role>`, được ghi trên tác vụ; trưởng nhóm xem xét rồi gộp nhánh đó.',
+          'Các tác vụ của nó nằm trên bảng này. Khi xong một tác vụ, kết quả của nó quay về đây thành một nhánh riêng của tác vụ đó, `mother-claude/<computer>/<team>/<role>-<task>`, được ghi trên tác vụ; trưởng nhóm xem xét rồi gộp nhánh đó. Dù nhánh đã được gộp hay chưa, tác vụ tiếp theo vẫn bắt đầu từ mã mới hơn của bạn.',
           'Ô của nó ghi **trên DESKTOP-PC**, kèm lý do nó phải chờ hoặc không khởi chạy được. **Nhóm › Công suất** của máy kia tính phiên này, không phải của máy này; máy này liệt kê nó riêng, trong mục **Trên các máy tính khác của bạn**, kèm quyết định gần nhất của máy kia.',
           'Nó nhắn cho trưởng nhóm và các vai trò khác trong luồng trao đổi của nhóm, và đọc những gì họ viết, khi cả hai máy đều chạy phiên bản Mother Claude này; cho đến lúc đó, nó ghi lên tác vụ của mình.',
           'Vai trò có thư mục nằm trên máy đó làm việc ngay trong chính thư mục đó (trong một worktree riêng ở đó nếu vai trò dùng worktree): không có gì được sao chép theo chiều nào, và kết quả của nó ở lại đó. Máy đó cần cấp cho máy này quyền **Chạy** và **Điều khiển**, và Claude Code ở đó phải tin cậy thư mục này. Mother Claude không bao giờ đặt lại hay xóa thư mục đó.',

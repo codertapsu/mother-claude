@@ -42,9 +42,12 @@
 //! **What comes back.** When the role finishes a task (`task_done`), the
 //! computer that runs it snapshots the worktree (its commits and what it
 //! left in the working tree) and the lead fetches it into the project as
-//! `refs/heads/mother-claude/<computer>/<team>/<role>` — the task code's
-//! branch rules: never checked out, never merged, moved only forward — and
-//! the board's task records it ([`crate::orchestration::board::RemoteWork`]).
+//! `refs/heads/mother-claude/<computer>/<team>/<role>-<task>` — the task
+//! code's branch rules: never checked out, never merged, moved only forward —
+//! and the board's task records it
+//! ([`crate::orchestration::board::RemoteWork`]). One branch for each task:
+//! once the lead has it, the role's worktree may start the next one on newer
+//! code, whatever becomes of this one.
 //! A role that works in place brings nothing back: the task records where
 //! its work is there (the branch and its commit, as that computer read
 //! them).
@@ -674,10 +677,15 @@ pub struct HostedRecord {
     /// Commits the lead has (results leave them out).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub haves: Vec<String>,
-    /// The last result made.
+    /// The last result made in the worktree as it is set now: the next one
+    /// descends from it. None once the worktree moved to newer code for
+    /// another task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last: Option<TaskTip>,
-    /// The newest result's files and the code it was made on.
+    /// The newest result, as the lead fetches it, its files and the code it
+    /// was made on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_tip: Option<TaskTip>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub result_files: Vec<FileSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -688,7 +696,7 @@ pub struct HostedRecord {
 }
 
 /// Fields that stay in the record.
-const INTERNAL: [&str; 11] = [
+const INTERNAL: [&str; 12] = [
     "secret",
     "account",
     "base",
@@ -696,6 +704,7 @@ const INTERNAL: [&str; 11] = [
     "halfSet",
     "haves",
     "last",
+    "resultTip",
     "resultFiles",
     "resultBase",
     "spec",

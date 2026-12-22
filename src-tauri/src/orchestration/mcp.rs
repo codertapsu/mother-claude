@@ -707,8 +707,9 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             _ if w.in_place => stays_there(w),
             (Some(b), _) => format!(
                 "Your work is the branch {b} on the lead's computer now (it is never checked \
-                 out or merged there: the lead reviews it). Keep working in your worktree; a \
-                 later task_done moves the branch forward."
+                 out or merged there: the lead reviews it). Keep working in your worktree: \
+                 finishing this task again moves the branch forward, and another task gets a \
+                 branch of its own."
             ),
             (None, Some(n)) => n.clone(),
             (None, None) => "Your work stays in your worktree here.".to_string(),

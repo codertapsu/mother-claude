@@ -10,7 +10,8 @@ use super::*;
 const LAND_WAIT: Duration = Duration::from_secs(80);
 
 /// The lead's code, snapshotted and sent (part 2's transfer): `begin`, then
-/// each file in chunks from what arrived there.
+/// each file in chunks from what arrived there. `at`: this commit of it
+/// instead of its folder as it is ([`code::SnapshotRequest::at`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn send_code(
     state: &AppState,
@@ -20,6 +21,7 @@ pub(super) async fn send_code(
     binding: &str,
     secret: Option<&str>,
     top: &Path,
+    at: Option<String>,
     haves: Vec<String>,
     acting: &str,
 ) -> Result<(), StartError> {
@@ -37,6 +39,7 @@ pub(super) async fn send_code(
     let this = m::this_name(state);
     let mut req = code::SnapshotRequest::new(binding, now().max(1) as u64, &this, dir.join("code"));
     req.haves = haves;
+    req.at = at;
     req.chain = false;
     req.label = Some(format!(
         "{} team role {} from {}",
@@ -189,38 +192,87 @@ async fn fetch_file(
         .map_err(|e| e.to_string())?
 }
 
-/// The role's newest result there, fetched and made its branch here —
-/// `refs/heads/mother-claude/<computer>/<team>/<role>`, never checked out,
-/// never merged, moved only forward — and the board's task it was made for
-/// records it. `Err`: why it is not the branch (yet).
+/// The role's newest result there, fetched and made its task's branch here —
+/// `refs/heads/mother-claude/<computer>/<team>/<role>-<task>`, never checked
+/// out, never merged, moved only forward — and the board's task it was made
+/// for records it. `Err`: why it is not the branch (yet).
 pub async fn land(state: &AppState, team_id: &str, role: &str) -> Result<RemoteWork, String> {
-    let team = state.teams.get(team_id).ok_or("The team is gone.")?;
-    let r = team.slot(role).remote.ok_or("The role runs here.")?;
-    if r.in_place {
-        return Err("The role works in a folder of its computer: its work stays there.".into());
-    }
-    {
-        let mut busy = state
+    land_once(state, team_id, role, None)
+        .await
+        .unwrap_or_else(|| Err("Its work is being taken already.".into()))
+}
+
+/// [`land`], for the `task_done` of task `done` when there is one; `None`:
+/// its work is being taken by another call right now.
+async fn land_once(
+    state: &AppState,
+    team_id: &str,
+    role: &str,
+    done: Option<u64>,
+) -> Option<Result<RemoteWork, String>> {
+    let taking = || {
+        state
             .machines
             .work
             .roles
             .landing
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if !busy.insert(r.binding.clone()) {
-            return Err("Its work is being taken already.".into());
-        }
+            .unwrap_or_else(|e| e.into_inner())
+    };
+    // (Read again by every call: what one before it took is in the slot.)
+    let Some(binding) = state
+        .teams
+        .get(team_id)
+        .and_then(|t| t.slot(role).remote)
+        .map(|r| r.binding)
+    else {
+        return Some(Err("The role runs here.".into()));
+    };
+    if !taking().insert(binding.clone()) {
+        return None;
     }
-    let out = land_inner(state, &team, role, &r).await;
-    state
-        .machines
-        .work
-        .roles
-        .landing
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&r.binding);
-    out
+    let out = match state.teams.get(team_id) {
+        None => Err("The team is gone.".to_string()),
+        Some(team) => match team.slot(role).remote {
+            Some(r) if r.in_place => {
+                Err("The role works in a folder of its computer: its work stays there.".into())
+            }
+            Some(r) => land_inner(state, &team, role, &r, done).await,
+            None => Err("The role runs here.".into()),
+        },
+    };
+    taking().remove(&binding);
+    Some(out)
+}
+
+/// What the `task_done` of task `done` is told when the newest result is
+/// here already: that task's own work, as the board keeps it (another look
+/// took it first, or the answer to an earlier `task_done` was lost) — else
+/// that nothing came with it.
+fn here_already(
+    state: &AppState,
+    team: &Team,
+    r: &RemoteSlot,
+    name: String,
+    done: Option<u64>,
+) -> RemoteWork {
+    let own = done.and_then(|id| {
+        state
+            .teams
+            .boards
+            .read(&team.project, |b| b.get(id).and_then(|t| t.remote.clone()))
+            .filter(|w| w.tip.is_some() && w.tip == r.tip)
+    });
+    own.unwrap_or_else(|| RemoteWork {
+        machine: r.machine.clone(),
+        machine_name: name,
+        note: Some(match &r.branch {
+            Some(b) => format!("Nothing new since its last result, which is the branch {b}."),
+            None => "Nothing new since its last result.".to_string(),
+        }),
+        at: now(),
+        ..Default::default()
+    })
 }
 
 async fn land_inner(
@@ -228,6 +280,7 @@ async fn land_inner(
     team: &Team,
     role: &str,
     r: &RemoteSlot,
+    done: Option<u64>,
 ) -> Result<RemoteWork, String> {
     let name = m::peer_name(state, &r.machine);
     let info = call(
@@ -243,18 +296,7 @@ async fn land_inner(
     .map_err(|e| e.message)?;
     let seq = info.get("seq").and_then(Value::as_u64).unwrap_or(0) as u32;
     if seq <= r.landed {
-        // Here already: nothing new since its last task (whose work then
-        // changed nothing).
-        return Ok(RemoteWork {
-            machine: r.machine.clone(),
-            machine_name: name,
-            branch: r.branch.clone(),
-            tip: r.tip.clone(),
-            base: r.tip.clone(),
-            note: Some("Nothing new since its last result: its branch is as it was.".into()),
-            at: now(),
-            ..Default::default()
-        });
+        return Ok(here_already(state, team, r, name, done));
     }
     let task = info.get("task").and_then(Value::as_u64);
     let last: TaskTip = info
@@ -272,7 +314,7 @@ async fn land_inner(
         .get("files")
         .and_then(|f| serde_json::from_value(f.clone()).ok())
         .unwrap_or_default();
-    let branch = code::role_branch(&name, &team.label, role)
+    let branch = code::role_branch(&name, &team.label, role, task)
         .ok_or("The role's branch could not be named.")?;
     let dir = state
         .machines
@@ -318,19 +360,18 @@ async fn land_inner(
     .await
     .map_err(|e| e.to_string())?;
     let _ = std::fs::remove_dir_all(&in_dir);
-    // Where this work began here: the branch's last commit when the role
+    // Where this work began here: the last result's commit when the role
     // went on from it, else the code the role got.
     let from = {
         let (git, project) = (
             state.machines.moves.git(),
             PathBuf::from(team.project_of(role)),
         );
-        let (prev, got) = (r.tip.clone(), base.clone());
+        let (prev, got, tip) = (r.tip.clone(), base.clone(), last.tip.clone());
         tokio::task::spawn_blocking(move || {
-            prev.filter(|p| {
-                code::is_oid(p) && code::contains(&git, &project, &got, p).unwrap_or(false)
-            })
-            .unwrap_or(got)
+            let holds = |b: &str, a: &str| code::contains(&git, &project, a, b).unwrap_or(false);
+            prev.filter(|p| code::is_oid(p) && holds(p, &got) && holds(&tip, p))
+                .unwrap_or(got)
         })
         .await
         .unwrap_or_else(|_| base.clone())
@@ -411,17 +452,26 @@ async fn land_inner(
     Ok(work)
 }
 
-/// `task_done`'s work, made the role's branch before the task finishes —
-/// within [`LAND_WAIT`]; past it the branch lands in the background and
-/// the task records it then.
+/// The work of the `task_done` of task `done`, made its branch before the
+/// task finishes — within [`LAND_WAIT`]; past it the branch lands in the
+/// background and the task records it then.
 pub(super) async fn land_for_done(
     state: &AppState,
     team_id: &str,
     role: &str,
     r: &RemoteSlot,
+    done: Option<u64>,
 ) -> RemoteWork {
     let (st, t, ro) = (state.clone(), team_id.to_string(), role.to_string());
-    let job = tokio::spawn(async move { land(&st, &t, &ro).await });
+    let job = tokio::spawn(async move {
+        loop {
+            // A look at the role may be taking it at this moment.
+            if let Some(out) = land_once(&st, &t, &ro, done).await {
+                return out;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
     let name = m::peer_name(state, &r.machine);
     let pending = |note: String| RemoteWork {
         machine: r.machine.clone(),

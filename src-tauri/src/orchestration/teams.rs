@@ -313,8 +313,8 @@ pub struct RemoteSlot {
     /// The code its worktree was last set to (this computer's snapshot).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
-    /// Results taken here, the branch they became and its tip, and why the
-    /// last one did not move it.
+    /// Results taken here, the branch the newest became (its task's) and
+    /// its tip, and why it did not become one.
     pub landed: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,

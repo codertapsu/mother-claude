@@ -456,7 +456,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 1. `fix(teams): a role's worktree starts from the team's code`
 - [x] 2. `feat(machines): a snapshot of a commit`
 - [x] 3. `fix(teams): set up a role's copy again when that failed`
-- [ ] 4. `feat(teams): a branch per task for a role on another computer`
+- [x] 4. `feat(teams): a branch per task for a role on another computer`
 - [ ] 5. `feat(teams): work that builds on a task waits for its merge`
 - [ ] 6. `feat(teams): a task starts from the team's newest code`
 - [ ] 7. `feat(teams): the git command a task gives needs no card`

@@ -970,7 +970,9 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
         )
         .await;
     assert!(!is_error(&r), "{}", text(&r));
-    let branch = "mother-claude/WIN-BOX/app/windows";
+    let of_task = |n: u64| format!("mother-claude/WIN-BOX/app/windows-{n}");
+    let branch = of_task(first);
+    let branch = branch.as_str();
     assert!(text(&r).contains(branch), "{}", text(&r));
     let t = w.a.task(&team, first).await;
     assert_eq!(t["status"], "review", "{t:#}");
@@ -1030,7 +1032,8 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     // Never checked out or merged: A's checkout is as it was.
     assert_eq!(git(&w.r.a, &["rev-parse", "HEAD"]), a_head);
     assert_eq!(git(&w.r.a, &["status", "--porcelain", "-uall"]), a_status);
-    // The second task's end moves the branch forward.
+    // The second task, handed to the same running session, goes on from the
+    // first one's work: its own branch does too, and the first one's stays.
     git(&folder, &["add", "-A"]);
     git(&folder, &["commit", "-q", "-m", "the path fix"]);
     put(&folder, "src/paths.rs", "pub const SEP: char = '\\\\';\n");
@@ -1042,14 +1045,19 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
         )
         .await;
     assert!(!is_error(&r), "{}", text(&r));
-    let tip2 = git(&w.r.a, &["rev-parse", branch]);
+    let next = of_task(second);
+    let tip2 = git(&w.r.a, &["rev-parse", &next]);
     assert_ne!(tip1, tip2);
-    assert!(
-        git_ok(&w.r.a, &["merge-base", "--is-ancestor", &tip1, &tip2]),
-        "the branch moved forward, never rewritten"
+    assert_eq!(git(&w.r.a, &["rev-parse", branch]), tip1);
+    assert!(git_ok(
+        &w.r.a,
+        &["merge-base", "--is-ancestor", &tip1, &tip2]
+    ));
+    assert!(show(&next, "src/paths.rs").contains("SEP"));
+    assert_eq!(
+        w.a.task(&team, second).await["remote"]["branch"],
+        next.as_str()
     );
-    assert!(show(branch, "src/paths.rs").contains("SEP"));
-    assert_eq!(w.a.task(&team, second).await["remote"]["branch"], branch);
     // The next task's range goes on from where the last one ended, and
     // its role reads it through its computer.
     assert_eq!(
@@ -1100,8 +1108,8 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     assert_eq!(role["state"], "stopped", "{role:#}");
     assert!(launcher::running_workers(&w.b.st).await.is_empty());
     // Its next start is there again, under the same binding, in the same
-    // worktree — which holds work A has not merged, so it keeps it rather
-    // than take A's newer code.
+    // worktree — at A's code as it is now: what the role did before is safe
+    // on its branches here, merged or not.
     let third = w.task_for_windows(&team, "Windows icons").await;
     let again = launcher::start_role(&w.a.st, &team, "windows", Some(third), &[])
         .await
@@ -1109,15 +1117,11 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     let spawn2 = spawned(&w.b, 2).await;
     assert_eq!(spawn2["session"], again.as_str());
     assert_eq!(spawn2["cwd"], spawn["cwd"]);
-    assert_eq!(read(&folder, "build.ps1"), "cargo build --release\n");
-    assert!(folder.join("src/paths.rs").is_file());
+    assert_eq!(read(&folder, "a.txt"), "alpha, changed on the Mac\n");
+    assert!(!folder.join("build.ps1").exists(), "A has not merged it");
+    assert!(!folder.join("src/paths.rs").exists());
     let (_, v) = w.b.call("GET", "/machines/roles", None).await;
-    assert!(
-        v["roles"][0]["keptNote"]
-            .as_str()
-            .is_some_and(|n| n.contains("not merged")),
-        "{v:#}"
-    );
+    assert!(v["roles"][0]["keptNote"].is_null(), "{v:#}");
     assert_eq!(
         w.a.st
             .teams
@@ -1129,9 +1133,7 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
             .binding,
         binding
     );
-    // It finishes that task with nothing more to bring back; once A merged
-    // the role's branch, its next start (for a new task) takes A's newer
-    // code.
+    // It finishes that task with nothing to bring back: no branch for it.
     w.b.st
         .mark_owned(&again, &folder.to_string_lossy(), 2)
         .await;
@@ -1143,7 +1145,11 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
         )
         .await;
     assert!(!is_error(&r), "{}", text(&r));
-    assert_eq!(git(&w.r.a, &["rev-parse", branch]), tip2, "nothing new");
+    assert!(!git_ok(
+        &w.r.a,
+        &["rev-parse", "-q", "--verify", &of_task(third)]
+    ));
+    assert!(w.a.task(&team, third).await["remote"].is_null());
     // Nothing came back for it: no range, and its diff says so.
     let (s, e) =
         w.a.call("GET", &format!("/teams/{team}/tasks/{third}/diff"), None)
@@ -1156,7 +1162,7 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
         .contains("brought no commit back"));
     launcher::stop_role(&w.a.st, &team, "windows", "between tasks").await;
     git(&w.r.a, &["stash", "-q"]);
-    git(&w.r.a, &["merge", "-q", "--no-edit", branch]);
+    git(&w.r.a, &["merge", "-q", "--no-edit", &next]);
     git(&w.r.a, &["stash", "pop", "-q"]);
     put(&w.r.a, "docs/plan.md", "The lead's newer work.\n");
     let fourth = w.task_for_windows(&team, "Windows installer").await;
@@ -1171,6 +1177,157 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
         "merged"
     );
     launcher::stop_role(&w.a.st, &team, "windows", "done").await;
+}
+
+/// What the lead does with a finished task's branch is its own business: one
+/// it turned down or merged as another commit holds nothing up, and work it
+/// has not merged yet is not lost. Each task starts at the lead's code as it
+/// is then, and its branch holds that task's work alone — through every
+/// round of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_task_of_a_role_elsewhere_has_a_branch_that_nothing_else_waits_for() {
+    let w = world_with(true).await;
+    let team = w.team("WIN-BOX").await;
+    let of_task = |n: u64| format!("mother-claude/WIN-BOX/app/windows-{n}");
+    let show = |rev: &str, path: &str| git(&w.r.a, &["show", &format!("{rev}:{path}")]);
+    let has = |rev: &str, path: &str| git_ok(&w.r.a, &["cat-file", "-e", &format!("{rev}:{path}")]);
+    let commit = |dir: &Path, path: &str, text: &str| {
+        put(dir, path, text);
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", path]);
+    };
+    // The role's session for a new task, and its worktree.
+    let start = |task: u64, n: usize| {
+        let (w, team) = (&w, team.clone());
+        async move {
+            let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+                .await
+                .expect("started on B");
+            let spawn = spawned(&w.b, n).await;
+            let folder = PathBuf::from(spawn["cwd"].as_str().unwrap());
+            w.b.st
+                .mark_owned(&session, &folder.to_string_lossy(), n as i64)
+                .await;
+            (session, folder)
+        }
+    };
+    let done = |session: String, task: u64| {
+        let w = &w;
+        async move {
+            let args = json!({ "id": task, "summary": "Done." });
+            let r = w.b.tool(&session, "task_done", args).await;
+            assert!(!is_error(&r), "{}", text(&r));
+            text(&r)
+        }
+    };
+    let stop = |why: &'static str| {
+        let (w, team) = (&w, team.clone());
+        async move { launcher::stop_role(&w.a.st, &team, "windows", why).await }
+    };
+
+    // ── turned down: nothing of it is merged, and A goes on ──
+    let first = w.task_for_windows(&team, "Windows build").await;
+    let (session, folder) = start(first, 1).await;
+    commit(&folder, "build.ps1", "cargo build --release\n");
+    let said = done(session, first).await;
+    assert!(said.contains(&of_task(first)), "{said}");
+    stop("between tasks").await;
+    commit(&w.r.a, "docs/plan.md", "Without a build script.\n");
+
+    let second = w.task_for_windows(&team, "Windows paths").await;
+    let (session, _) = start(second, 2).await;
+    assert_eq!(read(&folder, "docs/plan.md"), "Without a build script.\n");
+    assert!(!folder.join("build.ps1").exists(), "not in the team's code");
+    commit(&folder, "src/paths.rs", "pub const SEP: char = '/';\n");
+    done(session.clone(), second).await;
+    let (one, two) = (of_task(first), of_task(second));
+    assert!(has(&one, "build.ps1") && !has(&one, "src/paths.rs"));
+    assert!(has(&two, "src/paths.rs") && !has(&two, "build.ps1"));
+    assert!(
+        !git_ok(&w.r.a, &["merge-base", "--is-ancestor", &one, &two]),
+        "merging the second never claims the first"
+    );
+    let t = w.a.task(&team, second).await;
+    assert_eq!(
+        t["result"]["changed"]["names"],
+        json!(["src/paths.rs"]),
+        "its range is its own work: {t:#}"
+    );
+
+    // ── a second round of the same task moves its branch forward ──
+    let send_back = |task: u64| {
+        let (w, team) = (&w, team.clone());
+        async move {
+            let path = format!("/teams/{team}/tasks/{task}");
+            let back = json!({ "status": "todo", "note": "Not yet." });
+            let (st, v) = w.a.call("PATCH", &path, Some(back)).await;
+            assert_eq!(st, StatusCode::OK, "{v}");
+        }
+    };
+    send_back(second).await;
+    let r =
+        w.b.tool(&session, "task_claim", json!({ "id": second }))
+            .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let before = git(&w.r.a, &["rev-parse", &two]);
+    commit(&folder, "src/paths.rs", "pub const SEP: char = '|';\n");
+    done(session, second).await;
+    assert!(git_ok(
+        &w.r.a,
+        &["merge-base", "--is-ancestor", &before, &two]
+    ));
+    assert_eq!(show(&two, "src/paths.rs"), "pub const SEP: char = '|';");
+    stop("between tasks").await;
+
+    // ── …also the first one's, in a new start, after other work: it goes on
+    //    from its own work, not from the second one's ──
+    send_back(first).await;
+    let (session, _) = start(first, 3).await;
+    assert_eq!(read(&folder, "build.ps1"), "cargo build --release\n");
+    assert!(!folder.join("src/paths.rs").exists());
+    commit(&folder, "build.ps1", "cargo build --release --locked\n");
+    let before = git(&w.r.a, &["rev-parse", &one]);
+    done(session, first).await;
+    assert!(git_ok(
+        &w.r.a,
+        &["merge-base", "--is-ancestor", &before, &one]
+    ));
+    assert!(!has(&one, "src/paths.rs"));
+    let t = w.a.task(&team, first).await;
+    assert_eq!(
+        t["result"]["changed"]["names"],
+        json!(["build.ps1"]),
+        "both rounds, from where it first began: {t:#}"
+    );
+    stop("between tasks").await;
+
+    // ── squashed: its commit is in no history of A's, its files are ──
+    git(&w.r.a, &["merge", "-q", "--squash", &one]);
+    git(
+        &w.r.a,
+        &["commit", "-q", "-m", "The build script after all"],
+    );
+    let third = w.task_for_windows(&team, "Windows signing").await;
+    let (session, _) = start(third, 4).await;
+    assert_eq!(
+        read(&folder, "build.ps1"),
+        "cargo build --release --locked\n"
+    );
+    assert!(!folder.join("src/paths.rs").exists(), "not merged yet");
+    commit(
+        &folder,
+        "build.ps1",
+        "cargo build --release\nsigntool sign app.exe\n",
+    );
+    done(session, third).await;
+    stop("done").await;
+
+    // ── and what waited is merged later: nothing was lost on the way ──
+    git(&w.r.a, &["merge", "-q", "--no-edit", &of_task(third)]);
+    git(&w.r.a, &["merge", "-q", "--no-edit", &two]);
+    assert!(read(&w.r.a, "build.ps1").contains("signtool"));
+    assert!(read(&w.r.a, "src/paths.rs").contains("SEP"));
+    assert_eq!(read(&w.r.a, "docs/plan.md"), "Without a build script.\n");
 }
 
 /// Setting the role's copy to the lead's code can stop half way: a file in

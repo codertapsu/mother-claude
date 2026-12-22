@@ -417,7 +417,11 @@ team tools reach the lead's board only through the binding the lead minted
 (`check_binding`: id, computer, team, role, secret, current session); it
 counts where it runs (`RunningWorker::for_machine`), never twice; its
 `task_done` brings its work back as `mother-claude/<computer>/<team>/
-<role>`, forward only, which the task records (`Task::remote`). **A role
+<role>-<task>`, forward only, which the task records (`Task::remote`): a
+branch for each task, so its worktree there may take newer code once the
+lead has the last result, merged or not (`host::transfer::may_move`; a
+lead from before v0.22.0 kept one branch for the role, which must hold it
+first). **A role
 whose folder is on a paired computer works there in place**
 (`roles::InPlace`; the capability `teamRolesInPlace`, listed — never
 `versions::may_have` — when the team starts and at each start, else `409
