@@ -163,10 +163,14 @@ pub fn first_words(task: &Task) -> Option<String> {
     for c in &start.commands {
         out.push_str(&format!("    {c}\n"));
     }
-    let has = |what: &str| start.commands.iter().any(|c| c.starts_with(what));
+    let has = |what: &str| {
+        let does =
+            |c: &String| crate::machines::code::verb_of(c).is_some_and(|v| v.starts_with(what));
+        start.commands.iter().any(does)
+    };
     let mut notes = Vec::new();
-    if has("git stash") || has("git branch") {
-        let kept = match (has("git stash"), has("git branch")) {
+    if has("stash") || has("branch") {
+        let kept = match (has("stash"), has("branch")) {
             (true, true) => "in the stash and on that branch",
             (true, false) => "in the stash",
             _ => "on that branch",
@@ -175,7 +179,7 @@ pub fn first_words(task: &Task) -> Option<String> {
             "What it holds of other work is kept {kept}: it is not part of this task."
         ));
     }
-    if has("git merge --no-edit") {
+    if has("merge --no-edit") {
         notes.push(
             "Your finished work that is not merged yet stays in it. A conflict is yours to \
              resolve: keep what both sides mean, and commit the merge."

@@ -70,7 +70,7 @@ pub use review::{
     DEFAULT_BUDGET, DIRTY_LISTED, MAX_ASKED, MAX_BUDGET, MAX_FILES,
 };
 pub use snapshot::{drop_snapshot, haves, snapshot};
-pub use start::{bring_up, came_in, Bring, BringUp, Steps};
+pub use start::{bring_up, came_in, may_run, merge_command, verb_of, Bring, BringUp, Steps};
 pub use sync::{
     changes, keep_and_put_back, kept_prefix, known_commits, limits_only, prune_snapshots,
     pushed_tip, read_state, root_commits, tip_of, Changes, Checkout, Kept, PutBack, PutBackError,

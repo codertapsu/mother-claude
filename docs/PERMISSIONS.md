@@ -106,6 +106,18 @@ A team's own steps are not permissions (docs/TEAMS.md):
   team's own: states on the board, given by the lead, a role that reviews
   or you (on the goal's or the task's sheet), never a card, and no
   permission covers them.
+- **The git commands a task opens with** need no card (docs/TEAMS.md
+  "Where a task's code comes from"): a role in a worktree of its own brings
+  it to the team's newest code with a command or two Mother Claude wrote
+  into the task's packet, and Mother Claude answers for exactly those
+  (`guard::owned_start_command`, `code::may_run`) — to the letter, in the
+  foreground, by the session that holds the task, in that worktree, each in
+  its turn, and only while it drops nothing of the role's. A changed or
+  chained one, one in another folder and one the worktree is past are asked
+  about like any command. They run nothing but git: where the repository
+  has hooks, which a worker may change, each command turns them off (`-c
+  core.hooksPath=/dev/null`). Each is audited (`team.start.run`), and while
+  the permissions are paused they ask too.
 - **The gate and checks Mother Claude runs** (`gateRunner: "auto"`) are
   code nobody approves at each run — on each finished task, or on a
   goal's whole change in a work folder of Mother Claude's own: starting,

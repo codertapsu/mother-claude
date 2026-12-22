@@ -3,7 +3,9 @@
 //! is what the task starts on — nothing of the role's lost.
 
 use super::*;
-use crate::machines::code::{bring_up, came_in, Bring, BringUp, Steps};
+use crate::machines::code::{
+    bring_up, came_in, may_run, merge_command, verb_of, Bring, BringUp, Steps,
+};
 
 /// The team's repository (`src`, on main) and a role's worktree of it as
 /// Claude Code makes one.
@@ -278,4 +280,154 @@ fn a_worktree_in_the_middle_of_a_merge_gets_no_command() {
     };
     assert_eq!(ask(&gone).unwrap(), None);
     assert!(ask("--hard").is_err());
+}
+
+#[test]
+fn exactly_a_tasks_own_commands_may_run_in_their_turn_and_place() {
+    let t = Team::new();
+    t.commit(&t.dev, "idea.ts", "cancelled\n");
+    put(&t.dev, "a.txt", "half a change\n");
+    let new = t.newer("plan.md");
+    let steps = t.ask(Bring::Clean, &new, &[]);
+    let [stash, branch, reset] = steps.commands.as_slice() else {
+        panic!("{steps:?}");
+    };
+    let may = |command: &str, cwd: &Path| {
+        may_run(
+            &runner(),
+            &t.dev,
+            cwd,
+            &steps.from,
+            &new,
+            &steps.commands,
+            command,
+        )
+        .expect("read")
+    };
+    // Its reset waits for what it leaves to be kept.
+    assert!(may(stash, &t.dev) && may(branch, &t.dev));
+    assert!(!may(reset, &t.dev), "changes there, and no branch yet");
+    // From a folder inside it as well; never in another checkout.
+    std::fs::create_dir_all(t.dev.join("deep/er")).unwrap();
+    assert!(may(stash, &t.dev.join("deep/er")));
+    assert!(!may(stash, &t.w.src), "the user's own checkout");
+    // To the letter: another commit, one chained on, one with an option.
+    for no in [
+        format!("git reset --hard {}", steps.from),
+        format!("{branch} && rm -rf x"),
+        format!("{branch}\n"),
+        format!("{branch} "),
+        "git stash push -u".to_string(),
+        "git stash".to_string(),
+        "rm -rf x".to_string(),
+    ] {
+        assert!(!may(&no, &t.dev), "{no}");
+    }
+    t.git(&t.dev, &["stash", "push"]);
+    assert!(!may(reset, &t.dev), "its commit is on no branch yet");
+    t.git(&t.dev, &["branch", KEEP]);
+    assert!(may(reset, &t.dev));
+    put(&t.dev, "b.txt", "written since\n");
+    assert!(!may(reset, &t.dev), "it would be lost");
+    t.git(&t.dev, &["checkout", "-q", "b.txt"]);
+    t.git(&t.dev, &["reset", "-q", "--hard", &new]);
+    // Done: none of them once more, above all not over new work.
+    let again = |c: &String| may(c, &t.dev);
+    assert!(!steps.commands.iter().any(again));
+    t.commit(&t.dev, "work.ts", "its work\n");
+    assert!(!steps.commands.iter().any(again));
+}
+
+#[test]
+fn a_merge_may_run_wherever_the_work_is_until_it_holds_the_code() {
+    let t = Team::new();
+    let done = t.commit(&t.dev, "form.ts", "task 7\n");
+    let idea = t.commit(&t.dev, "idea.ts", "cancelled\n");
+    let new = t.newer("plan.md");
+    let may = |commands: &[String], command: &str| {
+        let run = may_run(&runner(), &t.dev, &t.dev, &idea, &new, commands, command);
+        run.expect("read")
+    };
+    // After the reset it follows, not before: what was not taken would
+    // come along.
+    let steps = t.ask(Bring::Clean, &new, &[&done]);
+    let merge = steps.commands.last().unwrap();
+    assert!(!may(&steps.commands, merge));
+    for c in &steps.commands[..steps.commands.len() - 1] {
+        assert!(may(&steps.commands, c), "{c}");
+        t.run(&Steps {
+            commands: vec![c.clone()],
+            ..Default::default()
+        });
+    }
+    assert!(may(&steps.commands, merge));
+    // Alone (work that went on without the code): with new commits too.
+    let alone = [merge_command(&runner(), &t.dev, &new).unwrap()];
+    t.commit(&t.dev, "more.ts", "went on\n");
+    assert!(may(&alone, &alone[0]) && !may(&steps.commands, merge));
+    t.git(&t.dev, &["merge", "-q", "--no-edit", &new]);
+    assert!(!may(&alone, &alone[0]), "it holds it");
+}
+
+#[test]
+fn a_repositorys_hooks_never_run_with_them() {
+    let t = Team::new();
+    let old = t.head();
+    let new = t.newer("plan.md");
+    let plain = t.ask(Bring::Clean, &new, &[]);
+    assert_eq!(plain.commands, [format!("git merge --ff-only {new}")]);
+    let may = |steps: &Steps| {
+        may_run(
+            &runner(),
+            &t.dev,
+            &t.dev,
+            &old,
+            &new,
+            &steps.commands,
+            &steps.commands[0],
+        )
+        .unwrap()
+    };
+    assert!(may(&plain));
+    // A hook a file of the worktree runs, as husky sets one up: the command
+    // given before it was there is asked about, a new one turns it off.
+    put(&t.dev, ".husky/post-merge", "#!/bin/sh\ntouch ran\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hook = t.dev.join(".husky/post-merge");
+        std::fs::set_permissions(hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    t.git(&t.dev, &["config", "core.hooksPath", ".husky"]);
+    assert!(!may(&plain));
+    let off = t.ask(Bring::Clean, &new, &[]);
+    assert_eq!(
+        off.commands,
+        [format!(
+            "git -c core.hooksPath=/dev/null merge --ff-only {new}"
+        )]
+    );
+    assert_eq!(
+        verb_of(&off.commands[0]),
+        Some(&*format!("merge --ff-only {new}"))
+    );
+    assert!(may(&off));
+    assert!(merge_command(&runner(), &t.dev, &new)
+        .unwrap()
+        .starts_with("git -c core.hooksPath=/dev/null merge --no-edit "));
+    // As the role runs it: git of its own, not ours.
+    let ran = crate::proc::std_command("git")
+        .current_dir(&t.dev)
+        .args(off.commands[0].split(' ').skip(1))
+        .output()
+        .expect("git runs");
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(t.head(), new);
+    assert!(!t.has("ran"), "its hook did not run");
+    // Samples are none, wherever they are.
+    t.git(&t.dev, &["config", "core.hooksPath", ".none"]);
+    put(&t.dev, ".none/post-merge.sample", "#!/bin/sh\n");
+    let newest = t.newer("more.md");
+    let steps = t.ask(Bring::Clean, &newest, &[]);
+    assert_eq!(steps.commands, [format!("git merge --ff-only {newest}")]);
 }

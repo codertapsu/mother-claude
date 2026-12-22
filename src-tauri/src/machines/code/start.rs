@@ -6,15 +6,122 @@
 //! Nothing of the role's is ever lost by one: finished work that is not
 //! merged yet stays under what comes in, and work that was not taken is
 //! kept on a branch before the worktree leaves it.
+//!
+//! Mother Claude lets its role run exactly these without a permission card
+//! ([`may_run`]), so they run nothing but git: in a repository with hooks —
+//! which its own files may hold, and a worker may change — each of them
+//! turns the hooks off ([`NO_HOOKS`]).
 
 use std::path::Path;
 
+use super::apply::same_place;
 use super::check::{is_oid, valid_branch};
 use super::git::{GitOp, GitRunner};
-use super::repo::{busy, repo_info};
+use super::repo::{busy, native, repo_info, RepoInfo};
 use super::review::tracked_changes;
 use super::task::is_ancestor;
 use super::types::CodeError;
+
+/// How a command starts in a repository with hooks: with none of them.
+const NO_HOOKS: &str = "git -c core.hooksPath=/dev/null ";
+
+/// What `command`, one of a start's, does: what follows `git` and its
+/// options (`merge --no-edit …`). `None`: no command of ours.
+pub fn verb_of(command: &str) -> Option<&str> {
+    command
+        .strip_prefix(NO_HOOKS)
+        .or_else(|| command.strip_prefix("git "))
+}
+
+/// Whether the repository has hooks a git command there would run: a file
+/// of its hooks folder, or of the one its configuration names, that is no
+/// sample.
+fn has_hooks(op: &GitOp, info: &RepoInfo) -> Result<bool, CodeError> {
+    // (Ours, given with every command, comes last.)
+    let named = op
+        .cmd(&info.top)
+        .args(["config", "--type=path", "--get-all", "core.hooksPath"])
+        .output()?;
+    let named = String::from_utf8_lossy(&named.stdout).into_owned();
+    let folder = match named.lines().rev().nth(1) {
+        Some(p) => info.top.join(native(p)),
+        None => info.common_dir.join("hooks"),
+    };
+    let hooks = match std::fs::read_dir(&folder) {
+        Ok(list) => list
+            .flatten()
+            .any(|e| e.path().is_file() && e.path().extension().is_none_or(|x| x != "sample")),
+        Err(_) => false,
+    };
+    Ok(hooks)
+}
+
+/// The command that brings `target` into the work at `folder`, keeping all
+/// of it.
+pub fn merge_command(git: &GitRunner, folder: &Path, target: &str) -> Result<String, CodeError> {
+    let op = git.begin()?;
+    let info = repo_info(&op, folder)?;
+    let git = if has_hooks(&op, &info)? {
+        NO_HOOKS
+    } else {
+        "git "
+    };
+    Ok(format!("{git}merge --no-edit {target}"))
+}
+
+/// Whether `command` — one of `commands`, which bring the worktree
+/// `worktree` from `from` to `tip` — may run now in `cwd`: there, in its
+/// turn, and only while it drops nothing of the role's. A command that no
+/// longer turns off the hooks there are, one given for a worktree that has
+/// moved on since, or one whose work the worktree holds already, may not.
+#[allow(clippy::too_many_arguments)]
+pub fn may_run(
+    git: &GitRunner,
+    worktree: &Path,
+    cwd: &Path,
+    from: &str,
+    tip: &str,
+    commands: &[String],
+    command: &str,
+) -> Result<bool, CodeError> {
+    let Some(does) = verb_of(command).filter(|_| commands.iter().any(|c| c == command)) else {
+        return Ok(false);
+    };
+    let op = git.begin()?;
+    let info = repo_info(&op, cwd)?;
+    let Some(head) = info.head.clone() else {
+        return Ok(false);
+    };
+    if !same_place(&info.top, worktree)
+        || busy(&info).is_some()
+        || (!command.starts_with(NO_HOOKS) && has_hooks(&op, &info)?)
+    {
+        return Ok(false);
+    }
+    let given = |what: &str| {
+        commands
+            .iter()
+            .filter_map(|c| verb_of(c))
+            .find_map(|c| c.strip_prefix(what))
+    };
+    if does.starts_with("merge ") {
+        // After the reset it follows, else wherever the work is: a merge
+        // drops nothing.
+        let there = given("reset --hard ").is_none_or(|on| on == head);
+        return Ok(there && !is_ancestor(&op, &info.top, tip, &head)?);
+    }
+    if head != from {
+        return Ok(false);
+    }
+    if does.starts_with("reset ") {
+        let kept = match given("branch ") {
+            Some(name) => op.rev(&info.top, &format!("refs/heads/{name}"))? == Some(head),
+            None => true,
+        };
+        return Ok(kept && tracked_changes(&op, &info.top)?.is_empty());
+    }
+    Ok(true)
+}
 
 /// What [`bring_up`] is asked.
 #[derive(Clone, Debug)]
@@ -90,19 +197,26 @@ pub fn bring_up(
         steps.base = Some(target.to_string());
         return Ok(Some(steps));
     }
+    let run = if has_hooks(&op, &info)? {
+        NO_HOOKS
+    } else {
+        "git "
+    };
     if !req.unmade {
         if let Some(what) = busy(&info) {
             steps.busy = Some(what);
             return Ok(Some(steps));
         }
         if !tracked_changes(&op, top)?.is_empty() {
-            steps.commands.push("git stash push".into());
+            steps.commands.push(format!("{run}stash push"));
         }
     }
     let on = match req.how {
         _ if head == target => target.to_string(),
         Bring::Clean | Bring::Held if holds(target, &head)? => {
-            steps.commands.push(format!("git merge --ff-only {target}"));
+            steps
+                .commands
+                .push(format!("{run}merge --ff-only {target}"));
             target.to_string()
         }
         _ => {
@@ -126,9 +240,9 @@ pub fn bring_up(
                     || on_another_branch(&op, top, &head, info.sym.as_deref())?;
                 if !kept {
                     let name = free_name(&op, top, req.keep_as)?;
-                    steps.commands.push(format!("git branch {name}"));
+                    steps.commands.push(format!("{run}branch {name}"));
                 }
-                steps.commands.push(format!("git reset --hard {on}"));
+                steps.commands.push(format!("{run}reset --hard {on}"));
             }
             on.to_string()
         }
@@ -136,7 +250,9 @@ pub fn bring_up(
     if holds(&on, target)? {
         steps.base = Some(on);
     } else {
-        steps.commands.push(format!("git merge --no-edit {target}"));
+        steps
+            .commands
+            .push(format!("{run}merge --no-edit {target}"));
     }
     Ok(Some(steps))
 }

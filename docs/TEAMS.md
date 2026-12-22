@@ -1225,6 +1225,16 @@ the commands (`start`: `tip`, `from`, `commands`), and its history says
 what was kept apart and where. A worktree in the middle of a merge or a
 rebase gets no command: its role ends that first.
 
+**Exactly these commands need no permission card**: Mother Claude wrote
+them, and the guard's callback (*The guard*) lets them run — to the letter,
+in that worktree, by the session that holds the task, each in its turn and
+only while it drops nothing (a reset waits until what it leaves is on its
+branch, and never runs over changes nobody committed); another commit, a
+chained command, another folder or a later try is asked about like any
+command ([PERMISSIONS.md](PERMISSIONS.md), *Teams*). In a repository with
+hooks each turns them off (`git -c core.hooksPath=/dev/null …`): what runs
+unasked is git alone, never a script a worker may have changed.
+
 * **A finish without that code is refused** (`behind`): *Your work does not
   hold the code this task starts from … Bring it in: git merge --no-edit
   …*, never the command that would drop what it did. `failed` is never
@@ -2146,7 +2156,9 @@ before every matching call **in every permission mode** — `can_use_tool`
 alone is never asked for an edit in `acceptEdits` (verified) — and
 `can_use_tool` checks again (a denial there raises no card). A **foreign**
 role session goes through the plugin's `PreToolUse` decide hook, its working
-folder taken from the live roster, never from the hook body.
+folder taken from the live roster, never from the hook body. An owned
+session's callback also lets the git commands its task's packet opened with
+run without a card (*Where a task's code comes from*).
 
 ## Worktrees
 

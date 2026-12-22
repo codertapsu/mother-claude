@@ -896,6 +896,38 @@ def run_turn(msg):
             result("denied: " + decision, answered)
         else:
             result("wrote " + path, answered)
+    elif text.startswith("bash "):
+        # A Bash call as `bash [in <folder>] [ask] <command>`: the host's
+        # PreToolUse callback first, then `can_use_tool` unless it let the
+        # call run (`ask`: all the same). `extra`: another input beside it.
+        rest = text[len("bash "):].strip()
+        cwd = os.getcwd()
+        if rest.startswith("in "):
+            cwd, rest = rest[len("in "):].split(" ", 1)
+        ask_too = rest.startswith("ask ")
+        if ask_too:
+            rest = rest[len("ask "):]
+        tool_input = {"command": rest, "description": "Run it"}
+        if rest.startswith("background "):
+            tool_input = {"command": rest[len("background "):], "run_in_background": True}
+        callbacks = [cid for m in (STATE.get("hooks") or {}).get("PreToolUse", [])
+                     if "Bash" in (m.get("matcher") or "Bash") for cid in m.get("hookCallbackIds", [])]
+        tid = "toolu_" + uuidlib.uuid4().hex[:10]
+        said = None
+        for cid in callbacks:
+            _, resp = ask({"subtype": "hook_callback", "callback_id": cid, "tool_use_id": tid,
+                           "input": {"session_id": SESSION, "cwd": cwd, "hook_event_name": "PreToolUse",
+                                     "permission_mode": STATE["mode"], "tool_name": "Bash",
+                                     "tool_input": tool_input, "tool_use_id": tid}})
+            said = ((resp or {}).get("hookSpecificOutput") or {}).get("permissionDecision")
+        behavior = said
+        if said is None or ask_too:
+            request = can_use_tool("Bash", tool_input)
+            request["tool_use_id"] = tid
+            _, resp = ask(request)
+            behavior = (resp or {}).get("behavior")
+        log({"bash": tool_input["command"], "hook": said, "behavior": behavior})
+        result("bash " + str(behavior), answered)
     elif text.startswith("edit-ask "):
         path = text[len("edit-ask "):].strip()
         _, resp = ask(can_use_tool("Edit", {"file_path": path, "old_string": "a", "new_string": "b"}))

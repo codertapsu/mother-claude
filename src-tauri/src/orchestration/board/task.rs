@@ -1614,7 +1614,7 @@ impl Board {
             let kept = s
                 .commands
                 .iter()
-                .find_map(|c| c.strip_prefix("git branch "))
+                .find_map(|c| crate::machines::code::verb_of(c)?.strip_prefix("branch "))
                 .map(|b| format!("; its role's worktree held other work, which is kept on {b}"))
                 .unwrap_or_default();
             let line = format!("from {}{kept}", short_commit(&s.tip));

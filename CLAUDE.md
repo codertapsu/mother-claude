@@ -301,7 +301,12 @@ commands that bring the worktree there (`work::begin_of`,
 unmerged work, or a reset with what was not taken kept on
 `mother-claude/kept/<role>-<task>`; a review at the commit it is of) — run
 by the role, never by us, and its `task_done` is refused without that code
-(`behind`). **A task's diff** (`task_diff`,
+(`behind`). **Exactly those commands need no card**
+(`guard::owned_start_command`, in the guard's `PreToolUse` callback,
+`code::may_run`): to the letter, in the foreground, in the role's own
+worktree, each in its turn and only while it drops nothing — never a
+changed, chained or later one — and with the repository's hooks off, since
+a worker may change what they run. **A task's diff** (`task_diff`,
 `orchestration::work`) runs between commits Mother Claude read itself —
 the code the task starts from and its role's checkout at its
 `task_done` (a worker commits its own worktree first), or what a role

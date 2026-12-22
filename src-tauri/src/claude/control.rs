@@ -750,7 +750,14 @@ struct OwnedHandle {
     note: Mutex<Option<String>>,
     /// Told when the note went out (the lease's copy is taken then).
     note_sent: Option<Box<dyn Fn() + Send + Sync>>,
+    /// The calls (tool use ids) of the commands its task's packet opened
+    /// with that the team's callback let run: a permission request Claude
+    /// Code sends for one all the same is answered with that, once.
+    start_calls: Mutex<VecDeque<String>>,
 }
+
+/// So many calls of a packet's commands are remembered at once.
+const START_CALLS_MAX: usize = 16;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -1214,6 +1221,7 @@ impl ControlRegistry {
             reaped: tokio::sync::watch::channel(false).0,
             note: Mutex::new(note),
             note_sent,
+            start_calls: Mutex::new(VecDeque::new()),
         });
 
         {
@@ -2642,6 +2650,14 @@ async fn handle_cli_request(
     let guard_denial = (subtype == "can_use_tool")
         .then(|| crate::orchestration::guard::owned_can_use_tool(state, &h.id, &req))
         .flatten();
+    // A command its task's packet opened with, which that callback let run
+    // already.
+    let let_run = subtype == "can_use_tool" && {
+        let id = req.get("tool_use_id").and_then(Value::as_str);
+        let mut calls = lock(&h.start_calls);
+        let at = calls.iter().position(|c| Some(c.as_str()) == id);
+        at.and_then(|i| calls.remove(i)).is_some()
+    };
     let reply = match (subtype.as_str(), cancel) {
         ("can_use_tool", Some(_)) if guard_denial.is_some() => {
             lock(&h.incoming).remove(&rid);
@@ -2650,11 +2666,35 @@ async fn handle_cli_request(
                 json!({ "behavior": "deny", "message": guard_denial }),
             ))
         }
+        ("can_use_tool", Some(_)) if let_run => {
+            lock(&h.incoming).remove(&rid);
+            let input = req.get("input").cloned().unwrap_or(Value::Null);
+            Some(protocol::control_success(
+                &rid,
+                json!({ "behavior": "allow", "updatedInput": input }),
+            ))
+        }
         // The team guard's `PreToolUse` callback (`initialize.hooks`).
-        ("hook_callback", _) => Some(protocol::control_success(
-            &rid,
-            crate::orchestration::guard::owned_hook_callback(state, &h.id, &req),
-        )),
+        ("hook_callback", _) => {
+            use crate::orchestration::guard;
+            let denied = guard::owned_hook_callback(state, &h.id, &req);
+            let start = match denied == json!({}) {
+                true => guard::owned_start_command(state, &h.id, &req).await,
+                false => None,
+            };
+            let out = match start {
+                Some((allowed, call)) => {
+                    let mut calls = lock(&h.start_calls);
+                    calls.extend(call);
+                    while calls.len() > START_CALLS_MAX {
+                        calls.pop_front();
+                    }
+                    allowed
+                }
+                None => denied,
+            };
+            Some(protocol::control_success(&rid, out))
+        }
         ("can_use_tool", Some(cancel)) => {
             let item = protocol::item_from_can_use_tool(&h.id, &req);
             let tool_use_id = req.get("tool_use_id").cloned();
@@ -3274,6 +3314,7 @@ mod tests {
             reaped: tokio::sync::watch::channel(false).0,
             note: Mutex::new(None),
             note_sent: None,
+            start_calls: Mutex::new(VecDeque::new()),
         }
     }
 

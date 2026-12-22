@@ -666,11 +666,12 @@ async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
             match super::work::came_in(state, &folder, start, head).await {
                 Some(super::work::CameIn::At(base)) => began = Some((base, false)),
                 Some(super::work::CameIn::Missing) if finishes => {
-                    let left = vec![super::work::merge_in(&start.tip)];
+                    let merge = super::work::merge_in(state, &folder, &start.tip).await;
+                    let text = super::work::bring_in_first(start, &merge);
                     let _ = state.teams.boards.mutate(&m.team.project, |b| {
-                        Ok::<_, BoardError>(b.still_to_run(id, left))
+                        Ok::<_, BoardError>(b.still_to_run(id, vec![merge]))
                     });
-                    return Err(ToolError::new("behind", super::work::bring_in_first(start)));
+                    return Err(ToolError::new("behind", text));
                 }
                 // Failed, or finished by somebody else, without it: all it
                 // did since it was handed out.

@@ -227,7 +227,7 @@ pub async fn still_to_run(
     match came_in(state, &c.path, start, &head).await? {
         CameIn::At(_) => Some(Vec::new()),
         CameIn::Missing if head == start.from => None,
-        CameIn::Missing => Some(vec![merge_in(&start.tip)]),
+        CameIn::Missing => Some(vec![merge_in(state, &c.path, &start.tip).await]),
     }
 }
 
@@ -260,22 +260,78 @@ pub async fn came_in(state: &AppState, path: &Path, start: &Start, head: &str) -
     }
 }
 
-/// The command that brings `tip` into work that went on without it.
-pub fn merge_in(tip: &str) -> String {
-    format!("git merge --no-edit {tip}")
+/// The command that brings `tip` into the work at `path`, which went on
+/// without it ([`code::merge_command`]).
+pub async fn merge_in(state: &AppState, path: &Path, tip: &str) -> String {
+    let git = state.machines.moves.git();
+    let (path, target) = (path.to_path_buf(), tip.to_string());
+    tokio::task::spawn_blocking(move || code::merge_command(&git, &path, &target))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_else(|| format!("git merge --no-edit {tip}"))
 }
 
 /// What a worker whose work lacks the code it was to start from is told
-/// when it says its task is done.
-pub fn bring_in_first(start: &Start) -> String {
+/// when it says its task is done: `merge` brings it in.
+pub fn bring_in_first(start: &Start, merge: &str) -> String {
     format!(
         "Your work does not hold the code this task starts from ({}): what you wrote and checked \
-         was without it. Bring it in: {}, as its own Bash call (a conflict is yours to resolve: \
-         keep what both sides mean, and commit the merge). Then check your work again and call \
-         task_done again (outcome \"failed\" is never refused).",
-        super::board::short_commit(&start.tip),
-        merge_in(&start.tip)
+         was without it. Bring it in: {merge}, as its own Bash call (a conflict is yours to \
+         resolve: keep what both sides mean, and commit the merge). Then check your work again \
+         and call task_done again (outcome \"failed\" is never refused).",
+        super::board::short_commit(&start.tip)
     )
+}
+
+/// Whether session `session` may run `command` in `cwd` without a permission
+/// card: it is, to the letter, a command its task's packet opened with —
+/// the task that session holds, of the role Mother Claude started it for —
+/// in that role's own worktree and in its turn ([`code::may_run`]). Every
+/// other command is asked about as its permission mode says. The task it is
+/// for.
+pub async fn starts_with(
+    state: &AppState,
+    session: &str,
+    command: &str,
+    cwd: &Path,
+) -> Option<u64> {
+    code::verb_of(command)?;
+    let (team, role) = state.teams.owned_role(session)?;
+    let task = state.teams.boards.read(&team.project, |b| {
+        b.tasks
+            .iter()
+            .filter(|t| t.status.held() && t.claimed_by.as_deref() == Some(session))
+            .find(|t| {
+                let given = t.start.as_ref().map(|s| s.commands.as_slice());
+                given.unwrap_or_default().iter().any(|c| c == command)
+            })
+            .cloned()
+    })?;
+    let start = task.start?;
+    let c = checkout_of(&team, team.role(&role)?).filter(|c| c.own)?;
+    let git = state.machines.moves.git();
+    let (cwd, command) = (cwd.to_path_buf(), command.to_string());
+    let may = tokio::task::spawn_blocking(move || {
+        code::may_run(
+            &git,
+            &c.path,
+            &cwd,
+            &start.from,
+            &start.tip,
+            &start.commands,
+            &command,
+        )
+    })
+    .await
+    .ok()?;
+    match may {
+        Ok(may) => may.then_some(task.id),
+        Err(e) => {
+            tracing::warn!(session, error = %e, "whether a task's git command may run could not be read");
+            None
+        }
+    }
 }
 
 /// Where a task's work ended, read as it is finished.

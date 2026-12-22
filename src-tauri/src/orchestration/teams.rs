@@ -1175,6 +1175,19 @@ impl Teams {
         None
     }
 
+    /// The running team and the role of a session Mother Claude started here
+    /// for one: never a session started elsewhere that took a role, nor one
+    /// of a role that runs on another computer.
+    pub fn owned_role(&self, session: &str) -> Option<(Team, String)> {
+        let inner = self.lock();
+        let ours = |t: &&Team| {
+            let slot = t.role_of(session).map(|r| t.slot(r));
+            !t.stopped && slot.is_some_and(|s| !s.foreign && s.remote.is_none())
+        };
+        let team = inner.teams.values().find(ours)?;
+        Some((team.clone(), team.role_of(session)?.to_string()))
+    }
+
     /// What the guard holds a session to (a role session of a running
     /// team whose role limits anything). A stopped team's sessions are not
     /// held: one continued by hand is the user's again.

@@ -19,6 +19,10 @@
 //! either machine; on this machine's own paths the symlink-resolved form must
 //! pass too.
 //!
+//! The same callback lets the git commands a task's packet opens with run
+//! without a permission card ([`owned_start_command`]): Mother Claude wrote
+//! them itself.
+//!
 //! Where it runs: owned sessions register a `PreToolUse` callback in
 //! `initialize` (`hooks`), which the CLI asks before every matching tool call
 //! in every permission mode — `can_use_tool` alone is never asked in
@@ -1102,6 +1106,17 @@ pub fn deny_output(reason: &str) -> Value {
     })
 }
 
+/// The `PreToolUse` answer that lets a call run without asking.
+fn allow_output(reason: &str) -> Value {
+    json!({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+            "permissionDecisionReason": reason,
+        }
+    })
+}
+
 fn home_dir() -> Option<String> {
     crate::claude::user_home_dir().map(|h| h.to_string_lossy().into_owned())
 }
@@ -1185,6 +1200,52 @@ pub fn owned_hook_callback(state: &AppState, session: &str, req: &Value) -> Valu
         Some(text) => deny_output(&text),
         None => json!({}),
     }
+}
+
+/// An owned role session's `hook_callback` for a git command its task's
+/// packet opened with ([`super::work::starts_with`]): the answer that lets
+/// it run without a card, and the call it is for. Only that command to the
+/// letter, in the foreground and with nothing else asked for, only in the
+/// folder the callback itself names, and not while the user paused the
+/// permissions, as everything asks then. `None`: decided as any other call
+/// is.
+pub async fn owned_start_command(
+    state: &AppState,
+    session: &str,
+    req: &Value,
+) -> Option<(Value, Option<String>)> {
+    if req.get("callback_id").and_then(Value::as_str) != Some(HOOK_CALLBACK_ID) {
+        return None;
+    }
+    let input = req.get("input")?;
+    let text = |k: &str| input.get(k).and_then(Value::as_str);
+    if text("hook_event_name") != Some("PreToolUse") || !SHELL_TOOLS.contains(&text("tool_name")?) {
+        return None;
+    }
+    let call = input.get("tool_input").and_then(Value::as_object)?;
+    let known = |k: &String| matches!(k.as_str(), "command" | "description" | "timeout");
+    let command = call.get("command").and_then(Value::as_str)?;
+    if !call.keys().all(known) || state.rules.paused() {
+        return None;
+    }
+    let cwd = text("cwd").filter(|c| !c.is_empty())?;
+    let task = super::work::starts_with(state, session, command, Path::new(cwd)).await?;
+    state
+        .devices
+        .audit
+        .record(crate::server::devices::audit::AuditEntry {
+            action: "team.start.run".into(),
+            principal: Some("session".into()),
+            detail: Some(json!({ "session": session, "task": task, "command": command })),
+            ..crate::server::devices::audit::AuditEntry::now()
+        });
+    let id = input
+        .get("tool_use_id")
+        .or_else(|| req.get("tool_use_id"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let why = format!("Mother Claude gave task {task} this command.");
+    Some((allow_output(&why), id))
 }
 
 /// An owned session's `can_use_tool` request: the denial message, if the

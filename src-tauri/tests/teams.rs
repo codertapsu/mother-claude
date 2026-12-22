@@ -12884,6 +12884,136 @@ async fn each_task_starts_from_the_teams_newest_code() {
     assert_eq!(t["work"]["base"], main.as_str(), "both rounds: {t}");
 }
 
+/// The git commands a task's packet opens with run without a permission
+/// card: those to the letter, in the worktree of the role that holds the
+/// task, until it holds the code. Another commit, a chained command,
+/// another folder or session, one in the background and a later try are
+/// each asked about as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_git_commands_a_task_opens_with_need_no_card() {
+    let f = boot().await;
+    repository(&f.project);
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "asking",
+                "name": "Asking",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "dev", "title": "Developer", "worktree": true, "model": "sonnet",
+                     "permissionMode": "default"}
+                ],
+                "integration": { "review": false, "branch": "main" }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({ "project": f.project(), "template": "asking" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    let hand = |title: &'static str| {
+        let (f, lead, team_id) = (&f, lead.clone(), team_id.clone());
+        async move {
+            json_of(
+                &f.tool(
+                    Some(&lead),
+                    "task_create",
+                    json!({ "title": title, "goal": title, "role": "dev", "class": "fix" }),
+                )
+                .await,
+            );
+            tick_until(&f.st, title, || {
+                let dev = f.role_session(&team_id, "dev");
+                dev.is_some_and(|d| f.messages(&d).iter().any(|m| m.contains(title)))
+            })
+            .await;
+            f.role_session(&team_id, "dev").unwrap()
+        }
+    };
+    let dev = hand("Login form").await;
+    let wt = worktree_for(&f, "dev");
+    let c = commit_in(&wt, &[("src/app/login.ts", "form\n")], "the form");
+    json_of(
+        &f.tool(
+            Some(&dev),
+            "task_done",
+            json!({ "id": 1, "summary": "The form." }),
+        )
+        .await,
+    );
+    git(&f.project, &["merge", "-q", "--no-ff", "-m", "form", &c]);
+    let plan = commit_in(&f.project, &[("PLAN.md", "Next: logout.\n")], "the plan");
+    assert_eq!(hand("Logout").await, dev);
+    let given = format!("git merge --ff-only {plan}");
+
+    // How a session's Bash call ends: let run by the callback, or asked
+    // about — and then denied here.
+    let bash = |session: &str, call: String| {
+        let (f, session) = (&f, session.to_string());
+        async move {
+            let before = f.logged("bash").len();
+            mother_claude_lib::claude::owned::send(&f.st, &session, &format!("bash {call}"), &[])
+                .await
+                .unwrap();
+            let mut asked = false;
+            for _ in 0..500 {
+                if f.logged("bash").len() > before {
+                    break;
+                }
+                if let Some(card) = f.st.pending.list(&session).first() {
+                    asked = true;
+                    let path = format!("/sessions/{session}/respond");
+                    let no = json!({ "requestId": card.id, "decision": "deny" });
+                    f.call("POST", &path, &f.desktop(), Some(no)).await;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let last = f.log().into_iter().rev().find(|l| l.get("bash").is_some());
+            let behavior = last.unwrap()["behavior"].as_str().unwrap().to_string();
+            (asked, behavior)
+        }
+    };
+    let denied = (true, "deny".to_string());
+    let let_run = (false, "allow".to_string());
+    let (at, home) = (wt.display().to_string(), f.project.display().to_string());
+    for (who, call) in [
+        (&dev, format!("in {at} git merge --ff-only {c}")),
+        (&dev, format!("in {at} {given} && touch x")),
+        (&dev, format!("in {at} background {given}")),
+        (&dev, format!("in {home} {given}")),
+        (&lead, format!("in {at} {given}")),
+    ] {
+        assert_eq!(bash(who, call.clone()).await, denied, "{call}");
+    }
+    // Its own, there: no card — also when Claude Code asks all the same.
+    assert_eq!(bash(&dev, format!("in {at} {given}")).await, let_run);
+    assert_eq!(bash(&dev, format!("in {at} ask {given}")).await, let_run);
+    let audited = f.st.devices.audit.recent(100);
+    let line = audited
+        .iter()
+        .find(|e| e.action == "team.start.run")
+        .and_then(|e| e.detail.clone())
+        .expect("audited");
+    assert_eq!(line["command"], given.as_str());
+    assert_eq!((&line["task"], &line["session"]), (&json!(2), &json!(dev)));
+    // Once it ran, a later try is as any command.
+    git(&wt, &["merge", "-q", "--ff-only", &plan]);
+    assert_eq!(bash(&dev, format!("in {at} {given}")).await, denied);
+}
+
 /// A running team's template, as `GET /teams/{id}/template` gives it.
 async fn team_template(f: &Fixture, team: &str) -> Value {
     let (s, t) = f
