@@ -18,7 +18,9 @@ review it and be managed is [PLAN-TEAMS.md](PLAN-TEAMS.md): its progress,
 what changed on the way, and what it leaves for later (*Not in this
 plan*). What came next — work that never stalls unseen, questions on a
 goal, goals in order, deliverables, checks that fit the change and a team
-that learns — is [PLAN-TEAMS-3.md](PLAN-TEAMS-3.md).
+that learns — is [PLAN-TEAMS-3.md](PLAN-TEAMS-3.md). What is being built
+now — the same code everywhere, checks on every system and several teams
+on one application — is [PLAN-TEAMS-4.md](PLAN-TEAMS-4.md).
 
 Everything marked **verified** was checked against Claude Code 2.1.319 on
 2026-11-06 (the spike, at the end of this document).
