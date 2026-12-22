@@ -5,6 +5,9 @@
 //! here binds 5612 or runs Claude: the main server and every added one listen
 //! on ports the system picks.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -26,7 +29,7 @@ const TOKEN: &str = "sk-ant-oat01-ServersTestToken0123456789abcdefghijk";
 fn host_log() -> PathBuf {
     static LOG: OnceLock<PathBuf> = OnceLock::new();
     LOG.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap().keep();
+        let dir = kept::tempdir().unwrap().keep();
         let log = dir.join("host.log");
         let fake =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-bridge-host.js");

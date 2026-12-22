@@ -7,6 +7,9 @@
 //! any paired device's that may manage data, never the local-script
 //! token's. Every client is told. Nothing touches `~/.claude`.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 
 use mother_claude_lib::claude::ClaudeHome;
@@ -18,7 +21,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 fn state() -> AppState {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let base = dir.keep();
     Inner::new(
         ClaudeHome::with_base(&base),

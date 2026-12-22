@@ -3,6 +3,9 @@
 //! pinned sessions as the list knows them (older ones too); only session
 //! ids; a token needed. Nothing touches `~/.claude` or the user's ports.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 
 use mother_claude_lib::claude::model::SessionSummary;
@@ -19,7 +22,7 @@ const B: &str = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
 const MAC: &str = "6c229c70ddb9ad261a5e15885f45f62a";
 
 fn state() -> AppState {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let base = dir.keep();
     Inner::new(
         ClaudeHome::with_base(&base),

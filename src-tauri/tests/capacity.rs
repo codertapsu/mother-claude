@@ -4,6 +4,9 @@
 //! policy is edited on the desktop only. Nothing here touches `~/.claude`,
 //! the Keychain or a real Claude.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 
 use mother_claude_lib::claude::ClaudeHome;
@@ -14,7 +17,7 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 fn state() -> AppState {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let base = dir.keep();
     Inner::new(
         ClaudeHome::with_base(&base),

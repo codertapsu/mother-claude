@@ -5,6 +5,9 @@
 //! No session runs and nothing touches `~/.claude`, the Keychain or the
 //! user's ports.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 
 use mother_claude_lib::claude::model::{
@@ -22,7 +25,7 @@ use serde_json::{json, Value};
 const HOUR: i64 = 3_600_000;
 
 fn state() -> AppState {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let base = dir.keep();
     Inner::new(
         ClaudeHome::with_base(&base),

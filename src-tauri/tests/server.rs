@@ -2,6 +2,9 @@
 //! local, which credential works where, pending decisions end to end, and the
 //! WebSocket v2 handshake. Nothing here touches `~/.claude` or spawns `claude`.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -15,7 +18,7 @@ use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
 fn state() -> AppState {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let base = dir.keep();
     Inner::new(
         ClaudeHome::with_base(&base),

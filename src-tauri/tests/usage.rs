@@ -2,6 +2,9 @@
 //! throttle, and the served shape. Nothing here reads `~/.claude`, spawns
 //! `claude` or starts the refresh scheduler.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 
 use mother_claude_lib::claude::model::{PlanSeverity, PlanUsageSource, PlanWindow};
@@ -13,7 +16,7 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 fn state() -> AppState {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     Inner::new(
         ClaudeHome::with_base(dir.keep()),
         ServerConfig {

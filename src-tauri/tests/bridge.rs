@@ -18,6 +18,9 @@
 // `proc`, which keeps console windows from flashing up on Windows.
 #![allow(clippy::disallowed_methods)]
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 
 use mother_claude_lib::bridge::control::BridgeDefaults;
@@ -30,7 +33,7 @@ use serde_json::{json, Value};
 /// Boot against an isolated Claude home. The offline tests use this: nothing in
 /// CI may read — or write to — the developer's real `~/.claude`.
 async fn boot() -> (String, String, AppState) {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kept::tempdir().expect("tempdir");
     // Leak the tempdir: the server outlives the test body and reads from it.
     let base = dir.keep();
     boot_with_home(ClaudeHome::with_base(&base)).await
@@ -58,7 +61,7 @@ async fn boot_live() -> (String, String, AppState) {
 
 /// Boot the bridge the way the dedicated loopback port serves it: no token.
 async fn boot_tokenless() -> (String, String, AppState) {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kept::tempdir().expect("tempdir");
     let base = dir.keep();
     boot_router(ClaudeHome::with_base(&base), TokenPolicy::Local).await
 }
@@ -193,7 +196,7 @@ async fn api_routes_require_the_token_but_assets_do_not() {
 /// kind of wiring that silently stops authenticating, so prove it here.
 #[tokio::test]
 async fn the_v1_mount_on_the_main_server_is_reachable_and_authenticated() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kept::tempdir().expect("tempdir");
     let base_dir = dir.keep();
     let state = Inner::with_bridge_config(
         ClaudeHome::with_base(&base_dir),
@@ -404,7 +407,7 @@ async fn every_failure_uses_one_error_envelope() {
 /// from "not there".
 #[tokio::test]
 async fn nothing_drives_claude_until_the_bridge_is_started() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kept::tempdir().expect("tempdir");
     let base_dir = dir.keep();
     let (base, _token, state) =
         boot_stopped(ClaudeHome::with_base(&base_dir), TokenPolicy::Local).await;
@@ -463,7 +466,7 @@ async fn nothing_drives_claude_until_the_bridge_is_started() {
 /// back, stop again.
 #[tokio::test]
 async fn the_dashboard_can_start_configure_and_stop_the_bridge() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kept::tempdir().expect("tempdir");
     let base_dir = dir.keep();
     let state = Inner::with_bridge_config(
         ClaudeHome::with_base(&base_dir),
@@ -738,7 +741,7 @@ async fn a_local_script_token_never_lowers_what_the_bridge_port_allows() {
     assert_eq!(tokenless, reqwest::StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(scripted, tokenless);
 
-    let dir = tempfile::tempdir().unwrap().keep();
+    let dir = kept::tempdir().unwrap().keep();
     let (base, _token, state) =
         boot_router(ClaudeHome::with_base(&dir), TokenPolicy::Required).await;
     let resp = http
@@ -803,7 +806,7 @@ async fn a_local_dev_proxy_reaches_the_tokenless_port_but_a_tunnel_does_not() {
 /// and while a tunnel points at the port no tokenless caller is.
 #[tokio::test]
 async fn the_never_policy_opens_the_port_to_tunnels_but_not_its_dangerous_actions() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kept::tempdir().expect("tempdir");
     let base_dir = dir.keep();
     let (base, _token, state) =
         boot_router(ClaudeHome::with_base(&base_dir), TokenPolicy::Never).await;
@@ -873,7 +876,7 @@ async fn the_never_policy_opens_the_port_to_tunnels_but_not_its_dangerous_action
 /// may do that.
 #[tokio::test]
 async fn the_api_screen_switch_opens_the_port_to_tunnels_and_closes_it_again() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kept::tempdir().expect("tempdir");
     let base_dir = dir.keep();
     let state = Inner::with_bridge_config(
         ClaudeHome::with_base(&base_dir),
@@ -969,7 +972,7 @@ async fn the_api_screen_switch_opens_the_port_to_tunnels_and_closes_it_again() {
 /// LAN-reachable server keeps requiring the token.
 #[tokio::test]
 async fn the_never_policy_leaves_the_lan_mount_token_only() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kept::tempdir().expect("tempdir");
     let base_dir = dir.keep();
     let state = Inner::with_bridge_config(
         ClaudeHome::with_base(&base_dir),
@@ -1572,7 +1575,7 @@ async fn live_startup_reports_the_real_claude_account() {
 #[tokio::test]
 #[ignore = "binds the real default bridge port (5612)"]
 async fn live_default_port_serves_the_documented_curl() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = kept::tempdir().expect("tempdir");
     let base_dir = dir.keep();
     let state = Inner::new(
         ClaudeHome::with_base(&base_dir),

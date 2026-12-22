@@ -17,6 +17,9 @@
 //! Nothing touches `~/.claude` or `~/.claude.json` (`CLAUDE_CONFIG_DIR` is
 //! set once, as `tests/moves.rs` does) or spawns `claude`.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
@@ -40,7 +43,7 @@ struct Machine {
 fn isolate() {
     static ONCE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
     ONCE.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap().keep();
+        let dir = kept::tempdir().unwrap().keep();
         std::env::set_var("CLAUDE_CONFIG_DIR", dir.join("unused-config"));
         dir
     });

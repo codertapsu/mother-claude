@@ -10,6 +10,9 @@
 // `proc`, which keeps console windows from flashing up on Windows.
 #![allow(clippy::disallowed_methods)]
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::path::Path;
 use std::process::Stdio;
@@ -32,7 +35,7 @@ use serde_json::{json, Value};
 const S: &str = "0a1b2c3d-1111-4222-8333-444455556666";
 
 fn state() -> AppState {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let base = dir.keep();
     Inner::new(
         ClaudeHome::with_base(&base),

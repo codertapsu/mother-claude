@@ -6,6 +6,9 @@
 //! Nothing here touches `~/.claude` (it is only read, for trust checks), spawns
 //! `claude`, starts the bridge host, or opens a public tunnel.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -23,7 +26,7 @@ use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
 fn state() -> AppState {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let base = dir.keep();
     Inner::with_bridge_config(
         ClaudeHome::with_base(&base),

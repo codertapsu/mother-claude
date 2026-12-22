@@ -11,6 +11,9 @@
 // `proc`, which keeps console windows from flashing up on Windows.
 #![allow(clippy::disallowed_methods)]
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -30,7 +33,7 @@ use tempfile::TempDir;
 fn isolate() {
     static ONCE: OnceLock<PathBuf> = OnceLock::new();
     ONCE.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap().keep();
+        let dir = kept::tempdir().unwrap().keep();
         std::env::set_var("CLAUDE_CONFIG_DIR", dir.join("unused-config"));
         dir
     });

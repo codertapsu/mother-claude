@@ -5,6 +5,9 @@
 //! tools through `mcp::Registry::call`. Nothing here touches `~/.claude`,
 //! the Keychain or the user's ports.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -29,7 +32,7 @@ const OTHER_SESSION: &str = "66666666-7777-4888-9999-000000000000";
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 fn state() -> AppState {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let base = dir.keep();
     Inner::new(
         ClaudeHome::with_base(&base),

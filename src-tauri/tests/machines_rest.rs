@@ -11,6 +11,9 @@
 //! `CLAUDE_CONFIG_DIR` points every `.claude.json` read into the test homes:
 //! nothing here reads or writes the real `~/.claude`.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -30,7 +33,7 @@ use tempfile::TempDir;
 fn isolate() {
     static ONCE: OnceLock<PathBuf> = OnceLock::new();
     ONCE.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap().keep();
+        let dir = kept::tempdir().unwrap().keep();
         let stub = if cfg!(windows) {
             let p = dir.join("claude-stub.cmd");
             std::fs::write(

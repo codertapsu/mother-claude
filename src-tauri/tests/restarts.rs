@@ -5,6 +5,9 @@
 //! all at once, the session list told at once. Nothing touches `~/.claude`
 //! or the user's ports.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::collections::HashSet;
 use std::net::SocketAddr;
 
@@ -22,7 +25,7 @@ const A: &str = "0b9f3c1e-2d4a-4f6b-8c7d-9e0f1a2b3c4d";
 const B: &str = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f";
 
 fn state() -> AppState {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let base = dir.keep();
     Inner::new(
         ClaudeHome::with_base(&base),

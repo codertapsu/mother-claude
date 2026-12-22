@@ -4,6 +4,9 @@
 //! device and a mock push service). Nothing here touches the network beyond
 //! 127.0.0.1.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -16,7 +19,7 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 fn state() -> AppState {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let base = dir.keep();
     Inner::new(
         ClaudeHome::with_base(&base),

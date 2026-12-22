@@ -13,6 +13,9 @@
 #![allow(clippy::disallowed_methods)]
 #![cfg(unix)]
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -44,7 +47,7 @@ fn setup() {
         }
         std::env::set_var("MOTHER_CLAUDE_CLI", &fake);
         std::env::remove_var("MOTHER_CLAUDE_SIDECAR");
-        let dir = tempfile::tempdir().unwrap().keep();
+        let dir = kept::tempdir().unwrap().keep();
         std::env::set_var("CLAUDE_CONFIG_DIR", dir.join("unused-config"));
         dir
     });
