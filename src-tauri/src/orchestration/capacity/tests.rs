@@ -422,6 +422,7 @@ fn waiting(project: &str, role: &str, priority: u8, lead: bool, at: i64) -> Queu
         asks: 1,
         share_at: None,
         slot_bound: true,
+        memory_bound: false,
     }
 }
 
@@ -635,7 +636,8 @@ fn between_teams_the_fewest_workers_go_first_then_the_longest_wait() {
 fn a_place_goes_to_another_team_that_waits_for_it() {
     let mut running = run_of("shop", 3);
     let place = |idle: bool, running: &[RunningWorker], queue: &[QueueEntry]| {
-        place_for("shop", idle, running, queue, T0).map(|w| w.role.clone())
+        let place = if idle { Place::Idle } else { Place::Between };
+        place_for("shop", place, running, queue, T0).map(|w| w.role.clone())
     };
     // Nothing to do: whoever of another team waits, from its first minute.
     let blog = |min: i64| vec![waits("blog", "writer", 3, T0 - min * MIN)];
@@ -670,10 +672,11 @@ fn a_place_goes_to_another_team_that_waits_for_it() {
             reasons: vec!["x".into()],
         },
         slot_bound: true,
+        memory_bound: false,
     };
     let running = run_of("shop", 3);
     q.remember(&ask_of("blog", "writer", 3), "default", &wait, T0);
-    let give = |q: &mut Queue, at: i64| q.give_back("shop", true, &running, at);
+    let give = |q: &mut Queue, at: i64| q.give_back("shop", Place::Idle, &running, at);
     assert_eq!(give(&mut q, T0 + 1).as_deref(), Some("writer in blog"));
     assert_eq!(give(&mut q, T0 + 2), None);
     assert_eq!(give(&mut q, T0 + 20_000), None, "it has not asked since");
@@ -685,6 +688,63 @@ fn a_place_goes_to_another_team_that_waits_for_it() {
     q.only_wait(&["blog".into(), "shop".into()], &[ask_of("shop", "dev", 0)]);
     let left: Vec<String> = q.entries().into_iter().filter_map(|e| e.team).collect();
     assert_eq!(left, ["mch_1/tm_1"]);
+}
+
+#[test]
+fn a_lead_with_nothing_to_do_makes_room_only_for_what_waits_for_memory() {
+    let l = Limits::default();
+    let tight = Signals {
+        memory: Some(MemoryFacts {
+            available: 2 * GIB + 100 * MIB,
+            reserve: 2 * GIB,
+            estimate: 600 * MIB,
+            measured: false,
+        }),
+        ..plenty(T0)
+    };
+    let lead = RunningWorker {
+        lead: true,
+        ..run_of("shop", 1).remove(0)
+    };
+    let mut q = Queue::default();
+    let ask = |q: &mut Queue, s: &Signals, team: &str, running: &[RunningWorker]| {
+        let r = ask_of(team, "dev", 1);
+        let v = decide(&l, s, &r, running, &q.entries());
+        q.remember(&r, "default", &v, T0);
+        v.memory_bound
+    };
+    // Its own team's worker waits for the memory it takes: with room for one
+    // session alone, the two take turns.
+    let only = [lead];
+    assert!(ask(&mut q, &tight, "shop", &only));
+    let place = |place, running: &[RunningWorker], q: &Queue| {
+        place_for("shop", place, running, &q.entries(), T0).map(|w| w.project.clone())
+    };
+    assert_eq!(
+        place(Place::Lead, &only, &q).as_deref(),
+        Some("/Users/me/shop")
+    );
+    // …and the worker, done, makes room for its lead.
+    let r = StartRequest {
+        lead: true,
+        ..ask_of("shop", "ceo", 0)
+    };
+    let mut q = Queue::default();
+    let worker = run_of("shop", 1);
+    let v = decide(&l, &tight, &r, &worker, &[]);
+    assert!(v.memory_bound && v.slot_bound, "{v:?}");
+    q.remember(&r, "default", &v, T0);
+    assert!(place(Place::Idle, &worker, &q).is_some());
+    assert!(place(Place::Between, &worker, &q).is_none(), "not at once");
+    // What waits for your cap gains nothing by a lead that stops.
+    let mut q = Queue::default();
+    assert!(!ask(&mut q, &plenty(T0), "blog", &run_of("shop", 3)));
+    assert!(q.entries()[0].slot_bound);
+    assert!(place(Place::Lead, &only, &q).is_none());
+    // Nor does what waits for the cap and memory both.
+    let mut q = Queue::default();
+    assert!(!ask(&mut q, &tight, "blog", &run_of("shop", 3)));
+    assert!(q.entries()[0].slot_bound);
 }
 
 /// A team of the simulation below: how many workers it has, how long a task
@@ -751,9 +811,10 @@ fn share(cap: usize, teams: &[SimTeam]) -> HashMap<&'static str, (i64, f64)> {
             };
             let running = up(&workers);
             let idle = next > now;
+            let place = if idle { Place::Idle } else { Place::Between };
             queue.note_shares(&running, now);
             let gives = (!idle || now - since >= GIVE_BACK_AFTER_MS)
-                && queue.give_back(t.name, idle, &running, now).is_some();
+                && queue.give_back(t.name, place, &running, now).is_some();
             if gives {
                 workers[i].2 = SimWorker::Down(next);
             } else if !idle {
@@ -889,10 +950,12 @@ fn the_queue_keeps_the_last_decision_and_forgets_stale_ones() {
             reasons: vec!["x".into()],
         },
         slot_bound: true,
+        memory_bound: false,
     };
     let admit = Verdict {
         admission: Admission::Admit,
         slot_bound: false,
+        memory_bound: false,
     };
     let r = req("/Users/me/app", "backend", 1, false);
     q.remember(&r, "default", &wait, T0);

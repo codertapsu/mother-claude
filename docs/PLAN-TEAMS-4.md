@@ -481,7 +481,7 @@ that turned into several commits, or was done differently, says so here and unde
 ### M3 — Teams that work for a team
 
 - [x] 1. `feat(teams): share this computer's places between teams`
-- [ ] 2. `feat(teams): a lead with nothing to do gives its place back`
+- [x] 2. `feat(teams): a lead with nothing to do gives its place back`
 - [ ] 3. `feat(teams): a copy of a project for a team`
 - [ ] 4. `feat(teams): a copy counts as its project`
 - [ ] 5. `feat(teams): a team that works for another`
@@ -531,3 +531,4 @@ that turned into several commits, or was done differently, says so here and unde
 | M2.7 | A check may name files to bring back | Only a check on a goal's whole change may: what is made of one task's branch lacks the others' work, and as the newest it would take the place of the goal's own |
 | M2.7 | `GateStep.files` | `Goal.packages` keeps each check's newest, so a run that is under way again does not hide the last one's; the step says only what is on its way (`GateStep.coming`). They are kept until 30 days after the goal has ended |
 | M3.1 | An idle worker gives its place back at once when another team waits | After 15 seconds with nothing to do, since a role's next task often comes right after its last. A team that never runs out of work would still keep its places for good, so it also gives one up between two of its tasks, once another team has waited 10 minutes and runs fewer. On a paired computer that computer says another team waits, as its places are shared there |
+| M3.2 | (new) | A lead whose session ended by itself starts again at its next move too: until now every update or restart of Mother Claude left a lead down that was planning or reviewing, and its team stood still until somebody started it |

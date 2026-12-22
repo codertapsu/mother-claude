@@ -1,7 +1,9 @@
 //! The launcher's loop: each running team's roles started, handed their next
 //! task, woken and stopped when idle.
 
+use super::quiet::own_moves;
 use super::*;
+use crate::orchestration::capacity::Place;
 
 /// How often the loop runs without being nudged.
 pub const TICK: Duration = Duration::from_secs(3);
@@ -12,6 +14,11 @@ pub const WAIT_PUSH_AFTER_MS: i64 = 10 * 60_000;
 /// A role that could not take its next task's code yet (its session works
 /// there) is asked again after this.
 const CODE_RETRY_MS: i64 = 5_000;
+
+/// A lead whose session ran this long before it ended by itself starts again
+/// for what waits for it; one that ended sooner would most likely end so
+/// again.
+const RAN_MS: i64 = 2 * 60_000;
 
 /// `role`'s running session handed `task`: where its work starts and what
 /// brings its worktree there are read before the packet that says so
@@ -399,15 +406,12 @@ async fn tick_team(
         tasks = state.teams.boards.read(&team.project, |b| b.tasks.clone());
     }
     let open = tasks.iter().any(|t| !t.status.ended());
-    // Finished work the lead has yet to merge: its own to do.
-    let to_merge = tasks.iter().any(|t| t.unmerged().is_some());
     let mut wants: Vec<Want> = Vec::new();
     let mut changed = false;
     let mut live = Vec::new();
     for role in &team.template.roles {
         live.push((role, liveness(state, &team.slot(&role.id)).await));
     }
-    let workers_up = live.iter().filter(|(r, (up, _))| !r.lead && *up).count();
     // A role on a computer whose team tools do not review yet: its session
     // there is handed no review, and it takes one only while stopped — its
     // start then waits, with that computer's update as the reason
@@ -490,10 +494,16 @@ async fn tick_team(
             }
             changed |= end_stall(state, team, role);
             if sid.is_some() && slot.stopped_at.is_none() && !rt.starting {
-                // Its session ended (by itself, or a crash): stopped.
+                // Its session ended (by itself, a crash, or with a Mother
+                // Claude that closed): stopped. What waits for the lead
+                // starts it again, as a held task does its role — not one
+                // that ended as it started.
                 state.teams.update(&team.id, |t| {
                     if let Some(s) = t.roles.get_mut(&role.id) {
                         s.stopped_at = Some(now);
+                        s.rests = role.lead
+                            && !s.foreign
+                            && s.started_at.is_some_and(|at| now - at >= RAN_MS);
                     }
                 });
                 changed = true;
@@ -560,7 +570,8 @@ async fn tick_team(
                     || slot.wanted
                     || woken
                     || untold
-                    || (slot.session_id.is_none() && open);
+                    || (slot.session_id.is_none() && open)
+                    || (slot.rests && !own_moves(state, team, role).is_empty());
                 if wanted {
                     wants.push(Want::of(team, role, None, 0));
                 }
@@ -622,7 +633,7 @@ async fn tick_team(
             if let (Some(t), Some(s)) = (next.as_ref(), sid.as_deref()) {
                 // Between two tasks: a team that has waited long and runs
                 // fewer gets its place, and the task waits for its next one.
-                if let Some(who) = place_taker(state, team, role, &slot, false, running).await {
+                if let Some(who) = place_taker(state, team, role, &slot, true, running).await {
                     let why = format!(
                         "{who} has waited long for a place, and its team runs fewer role \
                          sessions. Task {} waits for the next one",
@@ -678,9 +689,10 @@ async fn tick_team(
         // after, stalled.
         changed |= nudge_quiet(state, team, role, held.as_ref(), now).await;
         changed |= note_stall(state, team, role, now).await;
-        // Idle with nothing to do: stopped after the template's minutes.
+        // Idle with nothing to do (the lead: nothing waits for it, whoever
+        // works): stopped after the template's minutes.
         let nothing = if role.lead {
-            !open && !to_merge && workers_up == 0
+            own_moves(state, team, role).is_empty()
         } else {
             held.is_none() && next.is_none() && !gating
         };
@@ -703,10 +715,12 @@ async fn tick_team(
         };
         // Another team waits for its place.
         if now - since >= capacity::GIVE_BACK_AFTER_MS {
-            if let Some(who) = place_taker(state, team, role, &slot, true, running).await {
-                let why = format!("it had nothing to do, and {who} waits for its place");
+            if let Some(who) = place_taker(state, team, role, &slot, false, running).await {
+                let what = if role.lead { "its memory" } else { "its place" };
+                let why = format!("it had nothing to do, and {who} waits for {what}");
                 let sid = sid.as_deref().unwrap_or_default();
                 give_place(state, team, role, sid, &why, running).await;
+                rest(state, team, role);
                 continue;
             }
         }
@@ -719,6 +733,7 @@ async fn tick_team(
                 "the role was idle with nothing to do",
             )
             .await;
+            rest(state, team, role);
             ws::publish_notice(
                 state,
                 NoticeLevel::Info,
@@ -738,26 +753,42 @@ async fn tick_team(
     wants
 }
 
-/// Who gets the place of `role`'s session, which has nothing to do (`idle`)
-/// or is between two tasks: another team that waits for it on the computer
-/// it runs on ([`capacity::gives_back`]), in the user's words. Nobody while
-/// something of the session's still runs, waits or is paused.
+/// `role`'s session was stopped as it had nothing to do: a lead starts
+/// again at its next move ([`RoleSlot::rests`]), a worker with its next
+/// task.
+fn rest(state: &AppState, team: &Team, role: &RoleDef) {
+    state.teams.update(&team.id, |t| {
+        if let Some(s) = t.roles.get_mut(&role.id) {
+            s.rests = role.lead;
+        }
+    });
+}
+
+/// Who gets the place of `role`'s session, which has nothing to do or is
+/// `between` two tasks: whoever waits for it on the computer it runs on
+/// ([`capacity::gives_back`]), in the user's words. Nobody while something
+/// of the session's still runs, waits or is paused.
 async fn place_taker(
     state: &AppState,
     team: &Team,
     role: &RoleDef,
     slot: &RoleSlot,
-    idle: bool,
+    between: bool,
     running: &[RunningWorker],
 ) -> Option<String> {
-    if role.lead || super::super::teams::quiet(state, slot).await != Some(true) {
+    if super::super::teams::quiet(state, slot).await != Some(true) {
         return None;
     }
     let Some(r) = &slot.remote else {
-        return capacity::gives_back(state, &team.id, idle, running);
+        let place = match (role.lead, between) {
+            (true, _) => Place::Lead,
+            (false, true) => Place::Between,
+            (false, false) => Place::Idle,
+        };
+        return capacity::gives_back(state, &team.id, place, running);
     };
     let there = state.teams.remote_status(&r.binding)?;
-    let wanted = there.place_due || (idle && there.place_wanted);
+    let wanted = there.place_due || (!between && there.place_wanted);
     wanted.then(|| {
         let name = crate::machines::peer_name(state, &r.machine);
         format!("another team on {name}")

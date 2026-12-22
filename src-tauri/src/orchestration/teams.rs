@@ -217,6 +217,12 @@ pub struct RoleSlot {
     /// Someone asked for it (start, `team_request_role`) even without work.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wanted: bool,
+    /// The lead's: Mother Claude stopped its session as it had nothing to
+    /// do, or it ended by itself: the next move of its own starts it again.
+    /// One a person stopped starts at what reaches it next (a notice, a
+    /// goal, a message).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rests: bool,
     /// Where its worktree is, once it ran in one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
@@ -1301,6 +1307,7 @@ impl Teams {
             slot.foreign = foreign;
             slot.started_at = Some(now);
             slot.stopped_at = None;
+            slot.rests = false;
         });
     }
 }
@@ -1417,6 +1424,10 @@ pub struct RoleView {
     pub started_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stopped_at: Option<i64>,
+    /// The lead's: it had nothing to do, and starts again at its next move
+    /// ([`RoleSlot::rests`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rests: bool,
     /// It runs on another computer (its role names one).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<RoleMachine>,
@@ -1850,6 +1861,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             guard_denials: rt.denials + remote_denials,
             started_at: slot.started_at,
             stopped_at: slot.stopped_at,
+            rests: slot.rests && !alive,
             machine,
             folder: role.folder_slot().map(str::to_string),
             no_folder: team.no_folder(role),

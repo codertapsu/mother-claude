@@ -551,7 +551,9 @@ board change) goes over every running team:
 1. **Reconcile**: a role session whose process ended is marked stopped.
 2. **The lead** starts when it never ran and autostarts, when a board notice
    or a goal it has not heard of waits for it, or when someone asked for it.
-   A running lead is told of a goal it has not heard of (*Goals*).
+   One that rests (5 below) starts again at its next move (*Whose move it
+   is*), told what waits for it. A running lead is told of a goal it has not
+   heard of (*Goals*).
 3. **A role with work and no live session** starts for its highest-priority
    todo task (or resumes for the task its stopped session held). Its model
    and effort come from `router::choose` (the role's default, the task's
@@ -568,11 +570,17 @@ board change) goes over every running team:
    computer once that task's code is there (*Where a task's code comes
    from*).
 5. **Idle stop**: a role session that sat idle with nothing to do for the
-   template's minutes is stopped (never mid-turn; the lead only when nothing
-   is open and no worker runs). A worker whose place another team waits for
-   is stopped sooner: after 15 seconds with nothing to do, also when the
-   template never stops idle roles, or between two tasks once the other
-   team has waited 10 minutes and runs fewer. Its conversation stays.
+   template's minutes is stopped, never mid-turn. Its conversation stays.
+   The lead has nothing to do while no move is its own, whoever still
+   works: it then rests (`RoleSlot.rests`), and its next move starts it
+   again. So does a lead whose session ended by itself — Mother Claude was
+   closed or updated, a crash —, unless it ended within two minutes of its
+   start; one a person stopped starts only at what reaches it next.
+   A worker whose place another team waits for is stopped sooner: after 15
+   seconds with nothing to do, also when the template never stops idle
+   roles, or between two tasks once the other team has waited 10 minutes and
+   runs fewer. A lead with nothing to do makes room as soon when a role
+   waits for memory alone.
 6. **A role that sits quiet with something of its own to do** — a worker
    holding a task without its result, a lead with moves of its own — is
    asked for it, and one quiet or silent for too long stalls its team

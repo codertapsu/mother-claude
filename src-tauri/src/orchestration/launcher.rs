@@ -24,8 +24,9 @@
 //! task to an idle role session, resumes a stopped one (`--resume`, a fork
 //! when another process holds the transcript — the existing rule) and stops
 //! a role that sat idle with nothing to do for the template's minutes, or
-//! whose place another team waits for ([`capacity::gives_back`]). It never
-//! stops a session mid-turn. A worker that sits quiet holding a task
+//! whose place another team waits for ([`capacity::gives_back`]). The lead
+//! stops the same way while nothing waits for it, and starts again at its
+//! next move ([`super::moves`]). It never stops a session mid-turn. A worker that sits quiet holding a task
 //! is asked for its result once, then its task goes to the lead; the lead
 //! is reminded of its own moves ([`nudge_quiet`]), and the user of what
 //! still needs them, once ([`remind_needs`]). A message of the team's
@@ -1015,6 +1016,7 @@ async fn stop_role_now(state: &AppState, team_id: &str, role_id: &str, why: &str
         if let Some(s) = t.roles.get_mut(role_id) {
             s.stopped_at = Some(now);
             s.wanted = false;
+            s.rests = false;
         }
     });
     state.teams.with_runtime(team_id, role_id, |r| {

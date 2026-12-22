@@ -190,7 +190,10 @@ elsewhere only when its computer says so, `RemoteStatus::quiet`) holding
 a task that waits for nothing is asked for its result once a round
 (`Task.result_asked_at`); quiet as long again, the task waits for the
 lead's decision (`Board::no_result`, `need: decision`). A quiet lead is
-reminded of each of its own moves once. **A stalled team**
+reminded of each of its own moves once; one that has none is stopped as an
+idle role is, whoever still works, and its next move starts it again
+(`RoleSlot.rests`; so does one whose session ended by itself, never one a
+person stopped). **A stalled team**
 (`needs::stall`, `NeedKind::Stalled`): a role quiet 20 minutes with
 moves of its own still waiting after their reminder, or silent 30 in a
 turn (`teams::silent_since`: its stream's last work, never while a card

@@ -826,7 +826,10 @@ pub(crate) fn opening<'a>(
     let body = Some(opening_body(
         state, team, role, session, task, resumed, goals,
     ))
-    .filter(|b| !b.is_empty());
+    .filter(|b| !b.is_empty())
+    // A lead that rested, back with nothing new to hear of: the move of its
+    // own that started it again.
+    .or_else(|| (slot.rests && resumed).then(|| waits_for_lead(state, team, role))?);
     let (messages, carried) = super::super::delegation::waiting_for_opening(state, team, role);
     let text = update
         .into_iter()
@@ -839,6 +842,13 @@ pub(crate) fn opening<'a>(
         carried,
         goals_told,
     }
+}
+
+/// The lead's own moves that wait, as a reminder names them; `None` without
+/// any.
+fn waits_for_lead(state: &AppState, team: &Team, role: &RoleDef) -> Option<String> {
+    let moves = super::quiet::own_moves(state, team, role);
+    (!moves.is_empty()).then(|| lead_reminder(&moves.iter().collect::<Vec<_>>()))
 }
 
 /// What the lead's first message tells of the goals, and every goal its

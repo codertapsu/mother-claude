@@ -78,6 +78,11 @@ while another team waits for it (`capacity::gives_back`):
 * **Between two tasks** a worker is stopped once another team has waited
   10 minutes and runs at least two fewer here, or none: its next task stays
   on the board and takes its turn. A task that runs is never cut off.
+* **A lead with nothing to do** counts for no place of your cap, only for
+  the memory it takes: it is stopped after 15 seconds when a role waits for
+  memory and nothing else, its own team's too, and starts again at its next
+  move ([TEAMS.md](TEAMS.md) "How a team runs"). A lead that waits for
+  memory gets a worker's room the same way, whichever team's.
 * One place at a time: the next only once the one that waits has asked
   again. A session with something still running in it (a background shell, a
   card open, a pause) keeps its place.

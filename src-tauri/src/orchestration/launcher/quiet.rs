@@ -53,7 +53,7 @@ pub fn result_asked(t: &Task) -> String {
 }
 
 /// `role`'s own moves on its team's board, oldest first.
-fn own_moves(state: &AppState, team: &Team, role: &RoleDef) -> Vec<Move> {
+pub(super) fn own_moves(state: &AppState, team: &Team, role: &RoleDef) -> Vec<Move> {
     let mut mine = state
         .teams
         .boards

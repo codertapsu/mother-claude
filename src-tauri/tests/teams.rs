@@ -6229,6 +6229,169 @@ async fn teams_take_turns_at_this_computers_places() {
     assert_eq!(queue().await, 0);
 }
 
+/// A lead with nothing to do gives its place back (docs/TEAMS.md "How a
+/// team runs"): idle for the template's minutes with nothing that waits for
+/// it, it stops, whoever still works; its next move starts it again, told
+/// what waits, also when the notice of it was lost. One a person stopped
+/// stays down, and one whose session ended by itself comes back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lead_with_nothing_to_do_stops_until_its_next_move() {
+    use mother_claude_lib::claude::owned;
+    use mother_claude_lib::claude::registry::now_ms;
+    let f = boot().await;
+    let desk = f.desktop();
+    let (s, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &desk,
+            Some(json!({
+                "id": "two", "name": "Two",
+                "integration": { "review": true },
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true},
+                    {"id": "dev", "title": "Developer"}
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    let body = json!({ "project": f.project(), "template": "two", "brief": "Build the login." });
+    let (s, team) = f.call("POST", "/teams", &desk, Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
+    let team = team["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team, "lead").expect("the lead started");
+    // (Its transcript makes it resumable; the fake writes none.)
+    let transcript = f.st.home.transcript_path(&f.project(), &lead);
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, "").unwrap();
+    let up = || f.st.control.controls(&lead);
+    // A pass of the loop with the lead idle for long already.
+    let idle_long = || async {
+        until_quiet(&f, &lead).await;
+        launcher::tick(&f.st).await;
+        f.st.teams.with_runtime(&team, "lead", |r| {
+            r.idle_since = r.idle_since.map(|_| now_ms() - 31 * 60_000);
+        });
+        launcher::tick(&f.st).await;
+    };
+    let lead_says = |name: &'static str, args: Value| {
+        let (f, lead) = (&f, lead.clone());
+        async move { json_of(&f.tool(Some(&lead), name, args).await) }
+    };
+    let packet =
+        |title: &str| json!({ "title": title, "goal": "Do it.", "role": "dev", "goalId": 1 });
+    let dev = || f.role_session(&team, "dev").expect("the developer started");
+    let finish = |id: u64| {
+        let (f, dev) = (&f, dev());
+        async move {
+            let args = json!({ "id": id, "summary": "It is in." });
+            json_of(&f.tool(Some(&dev), "task_done", args).await);
+        }
+    };
+    let starts = || {
+        let all = f.log().into_iter().filter_map(|l| l.get("argv").cloned());
+        all.filter(|a| a.to_string().contains(&lead)).count()
+    };
+
+    // ── a goal to plan waits for it: it stays ──
+    idle_long().await;
+    assert!(up(), "the plan is its own to write");
+    lead_says("team_goal", json!({ "id": 1, "status": "active" })).await;
+    lead_says("task_create", packet("Login form")).await;
+    launcher::tick(&f.st).await;
+    assert!(f.st.control.controls(&dev()));
+
+    // ── the developer works on, and nothing waits for the lead ──
+    let mut bus = f.st.bus.subscribe();
+    idle_long().await;
+    assert!(!up(), "it stopped");
+    assert!(f.st.control.controls(&dev()), "the others work on");
+    assert!(f.st.teams.get(&team).unwrap().slot("lead").rests);
+    let said = notices(&mut bus);
+    assert!(
+        said.iter()
+            .any(|n| n == "Stopped the Lead role of shop: idle for 30 min with nothing to do"),
+        "{said:?}"
+    );
+    launcher::tick(&f.st).await;
+    assert!(!up(), "still nothing for it");
+
+    // ── its next move, with the notice of it ──
+    finish(1).await;
+    tick_until(&f.st, "the lead came back", up).await;
+    wait_for("its second start", || starts() == 2).await;
+    let argv = f.argv_of(&lead);
+    assert_eq!(flag(&argv, "--resume").as_deref(), Some(lead.as_str()));
+    let heard = |what: &str| f.messages(&lead).iter().any(|m| m.contains(what));
+    wait_for("the news of the finished task", || heard("It is in.")).await;
+    assert!(!f.st.teams.get(&team).unwrap().slot("lead").rests);
+
+    // ── the notice lost (Mother Claude started again): the move is enough ──
+    lead_says("task_update", json!({ "id": 1, "status": "done" })).await;
+    lead_says("task_create", packet("Login API")).await;
+    launcher::tick(&f.st).await;
+    idle_long().await;
+    assert!(!up());
+    finish(2).await;
+    f.st.teams
+        .with_runtime(&team, "lead", |r| r.pending_notices.clear());
+    tick_until(&f.st, "the lead came back", up).await;
+    let review = "[Mother Claude · board] These wait for you, oldest first:\n- Review task 2 \
+                  «Login API»'s work";
+    wait_for("what waits for it", || heard(review)).await;
+
+    // ── stopped by a person: what waited already does not start it ──
+    let (s, v) = f
+        .call(
+            "POST",
+            &format!("/teams/{team}/roles/lead/stop"),
+            &desk,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    launcher::tick(&f.st).await;
+    launcher::tick(&f.st).await;
+    assert!(!up(), "the review waits, and it stays down");
+    // …until they start it: quietly, as any start by hand.
+    let before = f.messages(&lead).len();
+    let (s, v) = f
+        .call(
+            "POST",
+            &format!("/teams/{team}/roles/lead/start"),
+            &desk,
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("the lead started", up).await;
+    owned::send(&f.st, &lead, "ping", &[]).await.unwrap();
+    wait_for("the next message", || f.messages(&lead).len() > before).await;
+    assert_eq!(f.messages(&lead)[before..].to_vec(), ["ping".to_string()]);
+
+    // ── its session ended by itself: back for what waits, unless it ended
+    // as it started ──
+    let before = starts();
+    for (ran, back) in [(60_000, false), (10 * 60_000, true)] {
+        f.st.teams.update(&team, |t| {
+            let slot = t.roles.get_mut("lead").unwrap();
+            slot.started_at = Some(now_ms() - ran);
+            slot.stopped_at = None;
+        });
+        if up() {
+            until_quiet(&f, &lead).await;
+            owned::kill(&f.st, &lead).await.unwrap();
+            wait_for("its session ended", || !up()).await;
+        }
+        launcher::tick(&f.st).await;
+        launcher::tick(&f.st).await;
+        assert_eq!(up(), back, "after {ran} ms");
+    }
+    wait_for("one start more", || starts() == before + 1).await;
+}
+
 type Bus = tokio::sync::broadcast::Receiver<std::sync::Arc<mother_claude_lib::state::ServerEvent>>;
 
 /// The notices sent on the bus since `rx` subscribed.

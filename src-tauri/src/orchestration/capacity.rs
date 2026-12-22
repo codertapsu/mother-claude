@@ -30,7 +30,8 @@
 //!
 //! A place another team waits for is given back ([`gives_back`]): by a role
 //! with nothing to do, and between two tasks by a team that runs more than
-//! one that has waited [`SHARE_AFTER_MS`].
+//! one that has waited [`SHARE_AFTER_MS`]. A lead with nothing to do gives
+//! back the memory it takes.
 //!
 //! The last decision per (project, role) is kept with its reasons
 //! ([`Queue`]) for the Capacity page, which so shows who waits and why
@@ -196,6 +197,9 @@ pub struct QueueEntry {
     /// with a lower priority leaves a free slot to it.
     #[serde(skip)]
     pub slot_bound: bool,
+    /// …and for memory alone: a lead that stops makes room for it too.
+    #[serde(skip)]
+    pub memory_bound: bool,
 }
 
 /// A role session teams said is running.
@@ -338,14 +342,27 @@ fn before<'a>(
     }
 }
 
-/// Who gets the place that a role of team `team` would give back now
-/// ([`gives_back`]): another team's that waits for one — between two tasks
-/// (not `idle`) only one that has waited [`SHARE_AFTER_MS`] and whose team
-/// runs at least two workers fewer here, or none. A lead goes first, then
-/// the team that runs the fewest, then the one that has waited longest.
+/// A role session that may give its place back ([`gives_back`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// A worker with nothing to do.
+    Idle,
+    /// A worker between two tasks.
+    Between,
+    /// A lead with nothing to do: your cap does not count it, so only what
+    /// waits for memory gains by it.
+    Lead,
+}
+
+/// Who gets the place `place` of team `team` if it is given back now
+/// ([`gives_back`]): another team's role that waits for one, or a lead —
+/// between two tasks only once it has waited [`SHARE_AFTER_MS`], and a
+/// worker only when its team runs at least two fewer here, or none. A lead
+/// goes first, then the team that runs the fewest, then the one that has
+/// waited longest.
 fn place_for<'a>(
     team: &str,
-    idle: bool,
+    place: Place,
     running: &[RunningWorker],
     waiting: &'a [QueueEntry],
     now: i64,
@@ -354,10 +371,16 @@ fn place_for<'a>(
     let of = |t: &str| runs.get(t).copied().unwrap_or(0);
     waiting
         .iter()
-        .filter(|w| w.waits_for_a_slot(now) && w.team_key() != team)
+        .filter(|w| w.waits_for_a_slot(now))
+        .filter(|w| match place {
+            Place::Lead => w.memory_bound,
+            _ => w.lead || w.team_key() != team,
+        })
         .filter(|w| {
             let theirs = of(&w.team_key());
-            idle || (now - w.turn() >= SHARE_AFTER_MS && (theirs == 0 || of(team) > theirs + 1))
+            place != Place::Between
+                || (now - w.turn() >= SHARE_AFTER_MS
+                    && (w.lead || theirs == 0 || of(team) > theirs + 1))
         })
         .min_by_key(|w| (!w.lead, of(&w.team_key()), w.turn()))
 }
@@ -416,7 +439,7 @@ impl Queue {
     fn give_back(
         &mut self,
         team: &str,
-        idle: bool,
+        place: Place,
         running: &[RunningWorker],
         now: i64,
     ) -> Option<String> {
@@ -425,7 +448,7 @@ impl Queue {
             return None;
         }
         let waiting = self.entries();
-        let next = place_for(team, idle, running, &waiting, now)?;
+        let next = place_for(team, place, running, &waiting, now)?;
         // (Told to wait since the last place was given back.)
         if next.at <= self.gave_back_at {
             return None;
@@ -493,6 +516,7 @@ impl Queue {
                 asks: 0,
                 share_at: None,
                 slot_bound: false,
+                memory_bound: false,
             });
         entry.model = req.model.clone();
         entry.priority = req.priority;
@@ -507,6 +531,7 @@ impl Queue {
                 entry.reasons.clear();
                 entry.waiting_since = None;
                 entry.slot_bound = false;
+                entry.memory_bound = false;
             }
             Admission::Wait { reasons } => {
                 if entry.admitted || entry.waiting_since.is_none() {
@@ -515,6 +540,7 @@ impl Queue {
                 entry.admitted = false;
                 entry.reasons = reasons.clone();
                 entry.slot_bound = verdict.slot_bound;
+                entry.memory_bound = verdict.memory_bound;
             }
         }
     }
@@ -576,6 +602,8 @@ impl Queue {
 pub struct Verdict {
     pub admission: Admission,
     pub slot_bound: bool,
+    /// It waits for memory and nothing else.
+    pub memory_bound: bool,
 }
 
 /// "1.1 GB", "600 MB".
@@ -732,6 +760,7 @@ pub fn decide(
 
     // Memory headroom.
     let mut free_mem = usize::MAX;
+    let mut memory_bound = false;
     if let Some(m) = s.memory {
         let headroom = host::headroom(m.available, m.reserve, m.estimate);
         let cap = host::hardware_cap(all_roles, headroom);
@@ -745,6 +774,7 @@ pub fn decide(
                 bytes_label(m.reserve)
             ));
             slot_reasons += 1;
+            memory_bound = true;
         }
     }
 
@@ -795,6 +825,7 @@ pub fn decide(
     }
 
     let slot_bound = !reasons.is_empty() && slot_reasons == reasons.len();
+    let memory_bound = memory_bound && reasons.len() == 1;
     Verdict {
         admission: if reasons.is_empty() {
             Admission::Admit
@@ -802,6 +833,7 @@ pub fn decide(
             Admission::Wait { reasons }
         },
         slot_bound,
+        memory_bound,
     }
 }
 
@@ -881,17 +913,17 @@ pub fn admit(state: &AppState, req: &StartRequest, running: &[RunningWorker]) ->
     verdict.admission
 }
 
-/// Whether a worker of team `team` that runs here stops now for another team
-/// that waits for its place: it has nothing to do (`idle`), or is between
-/// two tasks. In the user's words, who gets it ("reviewer in shop"). One
-/// place at a time: the next once the one who waits has asked again.
+/// Whether a role session of team `team` that runs here (`place`) stops now
+/// for one that waits for its place. In the user's words, who gets it
+/// ("reviewer in shop"). One place at a time: the next once the one who
+/// waits has asked again.
 pub fn gives_back(
     state: &AppState,
     team: &str,
-    idle: bool,
+    place: Place,
     running: &[RunningWorker],
 ) -> Option<String> {
-    lock(&state.scheduler.queue).give_back(team, idle, running, now_ms())
+    lock(&state.scheduler.queue).give_back(team, place, running, now_ms())
 }
 
 /// Whether another team waits here for the place of a worker of team `team`
@@ -903,8 +935,8 @@ pub fn place_wanted(state: &AppState, team: &str, running: &[RunningWorker]) -> 
     let mut queue = lock(&state.scheduler.queue);
     queue.note_shares(running, now);
     let waiting = queue.entries();
-    let wanted = |idle| place_for(team, idle, running, &waiting, now).is_some();
-    (wanted(true), wanted(false))
+    let wanted = |place| place_for(team, place, running, &waiting, now).is_some();
+    (wanted(Place::Idle), wanted(Place::Between))
 }
 
 /// The loop's pass over `teams` (their ids) asks for these starts and no
