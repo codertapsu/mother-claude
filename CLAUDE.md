@@ -339,7 +339,7 @@ or a file in a config directory or our data folder.
 **Review stages** (`Template.review`) are the
 board's, never a prompt's (one with `paths` takes only a task whose change
 touches them, or one Mother Claude could not read: `ReviewRule::stages_with`;
-a goal's final review is in every stage): at a role's or a kind's stage Mother Claude
+one with `finalOnly` takes none; a goal's final review is in every stage): at a role's or a kind's stage Mother Claude
 opens a review task (class `review`, `Task.review_of`) that is never
 handed to or claimed by the role that did the work (`board::may_take`; a
 stage that would be is the lead's); the verdict is `task_review` (the user's `POST

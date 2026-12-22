@@ -1472,6 +1472,11 @@ them — or when Mother Claude could not read what it changed, the safe side
 (`ReviewRule::stages_with`). A security reviewer for `server/auth/**`,
 nobody extra for a typo. A stage that does not take a task is skipped as a
 class it does not take is; a goal's final review goes through every stage.
+**`finalOnly: true`** makes a stage the final review's alone: a tester that
+tries the whole change on its system once, instead of every task. No task
+goes through it, and its `classes` and `paths` are ignored. A Mother Claude
+from before v0.22.0 has it take the tasks as well: more is reviewed there,
+never less.
 A task no stage takes is reviewed as on a team without stages
 (`integration.review`), and the lead's own tasks go through none. The
 board enforces them (`orchestration::board`), never a prompt:

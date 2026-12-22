@@ -753,7 +753,7 @@ pub(super) fn validate_stages(t: &Template, r: &mut Report) {
     // A worker that writes in a checkout it shares: the range of its task's
     // work there may hold other roles' commits, which its review reads as
     // the task's (docs/TEAMS.md "A task's diff").
-    if !stages.is_empty() {
+    if stages.iter().any(|s| !s.final_only) {
         for (i, x) in t.roles.iter().enumerate() {
             if !x.lead && !x.read_only && !x.worktree && x.machine_spec().is_none() {
                 r.warn(
@@ -769,7 +769,7 @@ pub(super) fn validate_stages(t: &Template, r: &mut Report) {
             "review.maxRounds",
             format!("From 1 to {ROUNDS_MAX} rounds."),
         ),
-        Some(_) if stages.is_empty() && !t.runs_unasked() => r.warn(
+        Some(_) if t.task_stages().is_empty() && !t.runs_unasked() => r.warn(
             "review.maxRounds",
             "It counts the rounds of review stages, or the failures in a row of the gate Mother \
              Claude runs: without either it is ignored.",
@@ -822,6 +822,13 @@ pub(super) fn validate_stages(t: &Template, r: &mut Report) {
             r.error(
                 at("focus"),
                 format!("At most {STAGE_FOCUS_MAX} characters."),
+            );
+        }
+        if s.final_only && !(s.classes.is_empty() && s.paths.is_empty()) {
+            r.warn(
+                at("finalOnly"),
+                "A goal's final review goes through every stage, whatever it changed: the \
+                 classes and files of a stage for it alone are ignored.",
             );
         }
         if s.paths.len() > MAX_FILE_GLOBS {

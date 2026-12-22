@@ -57,10 +57,10 @@ pub fn applied(t: &Template, s: &Suggestion) -> Result<Template, String> {
             let Some(n) = s.rounds() else {
                 return Err("The review rounds are a number.".into());
             };
-            if t.stages().is_empty() && t.integration.gate_runner != Some(GateRunner::Auto) {
+            if t.task_stages().is_empty() && t.integration.gate_runner != Some(GateRunner::Auto) {
                 return Err(
-                    "Your team has no review stages and no gate Mother Claude runs: its review \
-                     rounds change nothing."
+                    "Your team has no review stages its tasks go through and no gate Mother \
+                     Claude runs: its review rounds change nothing."
                         .into(),
                 );
             }

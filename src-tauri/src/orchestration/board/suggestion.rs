@@ -160,7 +160,7 @@ fn unknown_fields(extra: &BTreeMap<String, Value>) -> Option<String> {
 }
 
 /// The fields of a stage, as a suggestion's value gives them.
-const STAGE_FIELDS: &str = "{\"id\", \"by\", \"focus\", \"classes\", \"paths\"}";
+const STAGE_FIELDS: &str = "{\"id\", \"by\", \"focus\", \"classes\", \"paths\", \"finalOnly\"}";
 /// The fields of a check, as a suggestion's value gives them.
 const CHECK_FIELDS: &str =
     "{\"id\", \"title\", \"cmd\", \"folder\", \"classes\", \"paths\", \"minutes\", \"whole\", \

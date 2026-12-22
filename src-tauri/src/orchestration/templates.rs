@@ -556,14 +556,20 @@ pub struct Stage {
     /// it changed. A goal's final review is in every stage.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
+    /// It is for a goal's final review alone: no task goes through it (a
+    /// tester that tries the whole once, on its system). A Mother Claude
+    /// from before this has it take each task as well: more is reviewed
+    /// there, never less.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub final_only: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
 
 impl Stage {
-    /// Whether it reviews a task of `class`.
+    /// Whether it reviews a task of `class`: never one for final reviews.
     pub fn covers(&self, class: Option<&str>) -> bool {
-        covers_class(&self.classes, class)
+        !self.final_only && covers_class(&self.classes, class)
     }
 }
 
@@ -701,6 +707,13 @@ impl Template {
     /// Its review stages, in order (none: the lead reviews).
     pub fn stages(&self) -> &[Stage] {
         self.review.as_ref().map_or(&[], |r| r.stages.as_slice())
+    }
+
+    /// The ones a worker's finished task goes through: all but those for a
+    /// goal's final review alone ([`Stage::final_only`]).
+    pub fn task_stages(&self) -> Vec<Stage> {
+        let of = self.stages().iter().filter(|s| !s.final_only);
+        of.cloned().collect()
     }
 
     /// The rounds of review a task's work gets from its role's
@@ -1313,6 +1326,32 @@ mod tests {
         other.classes.push("other".into());
         assert!(other.covers(None) && other.covers(Some(" ")) && other.covers(Some("other")));
         assert!(!other.covers(Some("search")));
+        // One for final reviews alone takes no task, and what would choose
+        // tasks for it is ignored.
+        let mut once = t.clone();
+        let stages = &mut once.review.as_mut().unwrap().stages;
+        stages[1].final_only = true;
+        assert!(!stages[1].covers(None) && !stages[1].covers(Some("fix")));
+        let ids: Vec<String> = once.task_stages().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, ["spec", "final", "you"]);
+        assert!(validate(&once).ok() && once.final_review());
+        let written = serde_json::to_value(&once).unwrap();
+        assert_eq!(written["review"]["stages"][1]["finalOnly"], true);
+        assert!(written["review"]["stages"][0].get("finalOnly").is_none());
+        let warned = |t: &Template, at: &str| validate(t).warnings.iter().any(|w| w.path == at);
+        assert!(!warned(&once, "review.stages[1].finalOnly"));
+        once.review.as_mut().unwrap().stages[0].final_only = true;
+        assert!(
+            warned(&once, "review.stages[0].finalOnly"),
+            "it has classes"
+        );
+        // The rounds count a task's: none, once every stage is the goal's.
+        assert!(!warned(&once, "review.maxRounds"));
+        for s in &mut once.review.as_mut().unwrap().stages {
+            s.final_only = true;
+        }
+        assert!(once.task_stages().is_empty() && once.final_review());
+        assert!(warned(&once, "review.maxRounds"));
         // Written as it is read, what a newer version added kept.
         let back = serde_json::to_value(&t).unwrap();
         assert_eq!(back["review"]["future"], 1);

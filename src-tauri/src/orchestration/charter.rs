@@ -1148,7 +1148,7 @@ impl Charter<'_> {
                 .unwrap_or_default();
             own.push(format!("merge it{into}"));
         }
-        let stages = t.stages();
+        let stages = t.task_stages();
         if !stages.is_empty() {
             let gate = mc_gate
                 .map(|g| format!(" {g}, sends a failure back, and"))
@@ -1165,7 +1165,7 @@ impl Charter<'_> {
                 "Mother Claude{gate} has each finished task reviewed in the team's stages: \
                  {}{mine}. Sent back past its role's rounds, a new session on a stronger model \
                  takes it; after that it waits for your ruling.{then}",
-                self.stage_words(stages)
+                self.stage_words(&stages)
             );
         }
         let mc_gate = mc_gate
@@ -1224,6 +1224,15 @@ impl Charter<'_> {
         }
         let verdict = "task_review {\"goal\": N, …}";
         let mine = stages.iter().any(|s| self.by_lead(s));
+        // The ones of the team, when some are for this review alone.
+        let named = match stages.iter().any(|s| s.final_only) {
+            true => {
+                let user_s = usize::from(t.finish_by_user());
+                let of = &stages[..stages.len().saturating_sub(user_s)];
+                format!("in the stages {}", self.stage_words(of))
+            }
+            false => "in the same stages".to_string(),
+        };
         let (whose, approved) = match (t.stages().is_empty(), t.finish_by_user()) {
             _ if stages.iter().all(|s| self.by_lead(s)) => {
                 (format!("which is yours: {verdict}"), "you approve it")
@@ -1235,7 +1244,7 @@ impl Charter<'_> {
             (true, _) => ("which is your user's".to_string(), "they approve it"),
             (false, user) => (
                 format!(
-                    "in the same stages{}{}",
+                    "{named}{}{}",
                     if user { ", your user's last" } else { "" },
                     if mine {
                         format!(": at yours, {verdict}")
@@ -2592,6 +2601,19 @@ mod tests {
             let text = charter(&staged, &lead);
             assert!(text.contains(&format!("\"{id}\" by ")), "{text}");
             assert!(text.contains(" when server/auth/** changes"), "{text}");
+            assert!(text.contains("in the same stages"), "{text}");
+            // One for the final review alone: no task goes through it, and
+            // the goal's stages are named.
+            let on_task = format!("reviewed in the team's stages: \"{id}\" by ");
+            assert!(text.contains(&on_task), "{text}");
+            let stages = &mut staged.template.review.as_mut().unwrap().stages;
+            stages[0].final_only = true;
+            let text = charter(&staged, &lead);
+            assert!(!text.contains(&on_task), "{text}");
+            assert!(
+                text.contains(&format!("in the stages \"{id}\" by ")),
+                "{text}"
+            );
         }
         // A check on the whole change runs before a goal's final review,
         // never on a task.

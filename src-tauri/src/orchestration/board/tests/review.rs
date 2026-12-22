@@ -1060,3 +1060,36 @@ fn a_stage_for_some_files_takes_a_task_when_they_changed_or_nobody_can_tell() {
     assert!(rule.final_stages().iter().all(|s| s.paths.is_empty()));
     assert_eq!(rule.final_stages().len(), 2);
 }
+
+#[test]
+fn a_stage_for_final_reviews_takes_the_goal_and_never_a_task() {
+    let mut rule = staged(&[("check", "checker"), ("windows", "docs"), ("final", "lead")]);
+    rule.stages[1].final_only = true;
+    // A task: from the first stage on to the last, past the one between.
+    let mut b = finished(&rule, "impl-a");
+    assert_eq!(b.get(1).unwrap().stage().unwrap().stage, "check");
+    let review = b.open_review(1, &rule, 4).remove(0).task.id;
+    let checker = worker("s-checker", "checker");
+    b.claim(review, &checker, &crew(), 5).unwrap();
+    b.review(1, verdict("approve"), &checker, &rule, 6).unwrap();
+    assert_eq!(b.get(1).unwrap().stage().unwrap().stage, "final");
+    // A goal: all three.
+    let ids: Vec<String> = rule.final_stages().into_iter().map(|s| s.id).collect();
+    assert_eq!(ids, ["check", "windows", "final"]);
+
+    // All of them for the goal alone: a task is the lead's to accept, as
+    // without stages.
+    for s in &mut rule.stages {
+        s.final_only = true;
+    }
+    let mut b = finished(&rule, "impl-a");
+    let t = b.get(1).unwrap();
+    assert_eq!((t.status, t.stage().is_some()), (TaskStatus::Review, false));
+    let done = TaskPatch {
+        status: Some(TaskStatus::Done),
+        ..Default::default()
+    };
+    b.update_with(1, done, &lead(), &crew(), &rule, 7).unwrap();
+    assert_eq!(b.get(1).unwrap().status, TaskStatus::Done);
+    assert_eq!(rule.final_stages().len(), 3);
+}

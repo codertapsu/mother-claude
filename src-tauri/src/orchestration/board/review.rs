@@ -396,9 +396,10 @@ impl ReviewRule {
     }
 
     /// The stages that take `task`, in order: none for a review task, or
-    /// the lead's own; a stage that names `paths` only when Mother
-    /// Claude's read of its work ([`TaskReport::changed`]) touches one of
-    /// them, or cannot tell, or there is none.
+    /// the lead's own; never one for final reviews alone; one that names
+    /// `paths` only when Mother Claude's read of its work
+    /// ([`TaskReport::changed`]) touches one of them, or cannot tell, or
+    /// there is none.
     pub fn stages_for(&self, task: &Task) -> Vec<&super::super::templates::Stage> {
         let changed = task.result.as_ref().and_then(|r| r.changed.as_ref());
         self.stages_with(task, changed)
@@ -424,8 +425,9 @@ impl ReviewRule {
     }
 
     /// The stages of a goal's final review (docs/TEAMS.md "Finishing a
-    /// goal"), in order: the team's review stages, each on the whole change
-    /// whatever classes it takes — else the lead's, when the team reviews
+    /// goal"), in order: the team's review stages, the ones for it alone
+    /// among them, each on the whole change whatever classes it takes —
+    /// else the lead's, when the team reviews
     /// — then the user's last when the team asks them (`approvals.finish`),
     /// in place of a stage of theirs among the team's. None: a goal closes
     /// without one, as before.
