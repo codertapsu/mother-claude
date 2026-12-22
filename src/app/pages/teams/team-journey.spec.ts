@@ -57,7 +57,9 @@ describe('teamJourney', () => {
     expect(gate).toEqual(expect.objectContaining({ who: 'Mother Claude', actor: 'mc' }));
     expect(gate.text).toContain('npm test');
     expect(j.stations[5].stages?.map((s) => s.who)).toEqual(['Reviewer']);
-    expect(j.stations[6].text).toBe('Once a task is done, the lead merges it into team.');
+    expect(j.stations[6].text).toBe(
+      'Once a task is done, the lead merges it into team. What builds on it starts from there.',
+    );
     expect(j.stations[8].text).toContain('The lead merges it into main.');
     // The gate fails, the task goes back, then passes.
     const tones = j.beats.map((b) => `${b.station}:${b.tone}`);
@@ -84,7 +86,7 @@ describe('teamJourney', () => {
     expect(review?.who).toBe('Reviewer → The lead');
     expect(review?.back).toContain('After 3 rounds');
     expect(j.stations.find((s) => s.id === 'integrate')?.text).toBe(
-      'Once a task is done, the lead runs npm test on it and merges it into main.',
+      'Once a task is done, the lead runs npm test on it and merges it into main. What builds on it starts from there.',
     );
     // The work starts with the scout and goes on to the frontend.
     const work1 = j.beats.filter((b) => b.station === 'work' && b.tone === 'go');

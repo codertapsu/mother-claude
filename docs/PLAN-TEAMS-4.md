@@ -462,7 +462,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 7. `feat(teams): the git command a task gives needs no card`
 - [x] 8. `feat(teams): and on another computer, while its session runs`
 - [x] 9. `fix(permissions): a Run permission answers Claude Code's own prompt, and runs start from a role's worktree`
-- [ ] 10. `feat(ui): the code a task started from, and what waits for a merge`
+- [x] 10. `feat(ui): the code a task started from, and what waits for a merge`
 - [ ] 11. `docs(teams): where a task's code comes from`
 
 ### M2 — Checks on every system, and the packages they make

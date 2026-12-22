@@ -462,7 +462,7 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
   const into = branch || tr('the team’s branch');
   const leadGate = gate && !auto;
   if (leadGate || merges) {
-    const text =
+    const does =
       leadGate && merges
         ? tr('Once a task is done, the lead runs {command} on it and merges it into {branch}.', {
             command: gate,
@@ -471,6 +471,7 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
         : leadGate
           ? tr('Once a task is done, the lead runs {command} on it.', { command: gate })
           : tr('Once a task is done, the lead merges it into {branch}.', { branch: into });
+    const text = merges ? `${does} ${tr('What builds on it starts from there.')}` : does;
     stations.push({
       id: 'integrate',
       title: leadGate ? tr('Gate and merge') : tr('Merge'),

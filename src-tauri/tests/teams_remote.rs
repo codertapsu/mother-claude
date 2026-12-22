@@ -1219,6 +1219,16 @@ async fn a_running_role_elsewhere_gets_each_tasks_code_before_the_task() {
     w.b.st
         .mark_owned(&session, &folder.to_string_lossy(), 1)
         .await;
+    // While a task's code is on its way to the session, its role says so.
+    let on_its_way = |task: Option<u64>| {
+        w.a.st
+            .teams
+            .with_runtime(&team, "windows", |r| r.handing = task)
+    };
+    on_its_way(Some(7));
+    assert_eq!(w.windows_role(&team).await["handing"], 7);
+    on_its_way(None);
+    assert!(w.windows_role(&team).await.get("handing").is_none());
     let done = |id: u64| {
         let (w, session) = (&w, session.clone());
         async move {

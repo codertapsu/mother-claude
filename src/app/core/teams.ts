@@ -667,8 +667,8 @@ export function acceptanceOf(t: TeamTask): AcceptanceItem[] {
 export interface TaskWait {
   /** `goal` (its goal's plan is not approved yet), `after` (its goal comes
    * after goals that are not done), `deps` (tasks it builds on are not
-   * done), `proposal` (a worker proposed it), `need`; another kind a newer
-   * version wrote. */
+   * done), `merge` (their work is not merged yet), `proposal` (a worker
+   * proposed it), `need`; another kind a newer version wrote. */
   kind: string;
   /** The goal, the goals or the tasks it waits for. */
   on?: number[];
@@ -1059,6 +1059,36 @@ export interface TaskWork {
   shared?: boolean;
 }
 
+/** The code a task starts from (`board::Start`): the team's newest, or the
+ * commit under review for a review task. */
+export interface TaskStart {
+  /** The commit its role's worktree is to hold before the work begins. */
+  tip: string;
+  /** Where that worktree was when the task was handed out. */
+  from: string;
+  /** What its role runs first to bring it there, one git command at a
+   * time; none: it was there already. */
+  commands?: string[];
+  /** A merge or the like was under way in the worktree: its role ends that
+   * first. */
+  busy?: boolean;
+  /** Mother Claude set it itself: its own copy, on another computer. */
+  set?: boolean;
+}
+
+/** Whether a finished task's work is in the team's code (`board::Merge`);
+ * a done task without one has nothing that waits. */
+export interface TaskMerge {
+  /** `waiting`: the lead has not merged it yet; `found`: Mother Claude found
+   * its commit in the team's code; `said`: the lead or you said so. (Another
+   * state is a newer version's: nothing waits for it here.) */
+  state: string;
+  /** The commit its work ended at. */
+  commit: string;
+  /** Since when it waits, or when it was found or said to be merged. */
+  at: number;
+}
+
 /** Where Mother Claude's run of a team's gate is. */
 export type GateState =
   'queued' | 'running' | 'passed' | 'failed' | 'timedOut' | 'cancelled' | 'error';
@@ -1231,6 +1261,10 @@ export interface TeamTask {
   remote?: RemoteWork;
   /** Where its work started and ended. */
   work?: TaskWork;
+  /** The code its role started it from. */
+  start?: TaskStart;
+  /** Done: whether its work is in the team's code. */
+  merge?: TaskMerge;
   /** Where its review is, while it is in review. */
   review?: ReviewState;
   /** It is the review of that task (a review task). */
@@ -1292,6 +1326,9 @@ export interface RoleView {
   waitReasons?: string[];
   waitingSince?: number;
   currentTask?: number;
+  /** The task its running session is about to be handed, while that task's
+   * code is on its way to the computer it runs on. */
+  handing?: number;
   queuedTasks: number;
   lastError?: string;
   guardDenials: number;
@@ -1607,6 +1644,8 @@ export interface TaskPatch {
   /** The files it must deliver: the whole list (`[]` for none). */
   deliverables?: string[];
   ruling?: Ruling;
+  /** Its work is merged, or is not to be: said where git cannot tell. */
+  merged?: true;
 }
 
 /** `POST /api/teams/{id}/roles/{role}/start`. */
@@ -1960,10 +1999,66 @@ export function isProposal(t: TeamTask): boolean {
 }
 
 /** The task waits for Mother Claude (its goal's plan, the goals its goal
- * comes after, the tasks it builds on): nobody unblocks it by hand. */
+ * comes after, the tasks it builds on and the merge of their work): nobody
+ * unblocks it by hand. */
 export function waitsForBoard(t: TeamTask): boolean {
-  const kind = t.wait?.kind;
-  return kind === 'goal' || kind === 'after' || kind === 'deps';
+  return ['goal', 'after', 'deps', 'merge'].includes(t.wait?.kind ?? '');
+}
+
+/** Done, and its work waits for the lead to merge it into the team's code
+ * (`Task::unmerged`): what builds on it waits for that. */
+export function unmerged(t: TeamTask): boolean {
+  return t.status === 'done' && t.merge?.state === 'waiting';
+}
+
+/** Where a finished task's work is on its way into the team's code, in
+ * your words, with what waits for it among `tasks`; empty when it had
+ * nothing to merge. */
+export function mergeLine(t: TeamTask, tasks: readonly TeamTask[] = []): string {
+  if (t.status !== 'done' || !t.merge) return '';
+  const commit = shortCommit(t.merge.commit);
+  switch (t.merge.state) {
+    case 'waiting': {
+      const waiting = tasks
+        .filter((x) => x.wait?.kind === 'merge' && x.wait.on?.includes(t.id))
+        .map((x) => x.id)
+        .sort((a, b) => a - b);
+      return waiting.length
+        ? tr(
+            'Its work ({commit}) waits for the lead to merge it into the team’s code. Until then, {tasks} cannot start.',
+            { commit, tasks: tasksNamed(waiting) },
+          )
+        : tr('Its work ({commit}) waits for the lead to merge it into the team’s code.', {
+            commit,
+          });
+    }
+    case 'found':
+      return tr('Merged: the team’s code holds its work ({commit}).', { commit });
+    case 'said':
+      return tr('Merged as another commit, or not to be merged: the lead or you said so.');
+    default:
+      return '';
+  }
+}
+
+/** The code a task starts from, in your words: which commit, and how its
+ * role's worktree gets there; empty when Mother Claude read none. */
+export function startLine(t: TeamTask): string {
+  const s = t.start;
+  if (!s?.tip) return '';
+  const commit = shortCommit(s.tip);
+  const which = isReview(t)
+    ? tr('The commit it reviews: {commit}.', { commit })
+    : tr('The team’s newest code when it was handed out: {commit}.', { commit });
+  let how = '';
+  if (s.busy) {
+    how = tr('A merge was under way in its role’s worktree: the role ends that first.');
+  } else if (s.set) {
+    how = tr('Mother Claude set its role’s copy on the other computer to it.');
+  } else if (!s.commands?.length) {
+    how = tr('Its role’s worktree held it already.');
+  }
+  return how ? `${which} ${how}` : which;
 }
 
 /** Why a task does not start or go on, in the user's words: its wait, else
@@ -2006,6 +2101,10 @@ export function waitLine(t: TeamTask, team?: TeamView): string {
       }
       return tr('Waits for {tasks} to be done.', { tasks: tasksNamed(w.on ?? []) });
     }
+    case 'merge':
+      return tr('Waits for the lead to merge the work of {tasks}, which it builds on.', {
+        tasks: tasksNamed(w.on ?? []),
+      });
     case 'proposal':
       return t.proposedBy
         ? tr('Proposed by {role}: it starts once you or the lead accept it.', {

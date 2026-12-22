@@ -44,6 +44,7 @@ fn hand_over(state: &AppState, team: &Team, role: &RoleDef, session: &str, task:
     let (state, team, role) = (state.clone(), team.clone(), role.clone());
     let (session, task) = (session.to_string(), task.clone());
     tokio::spawn(async move {
+        super::super::delegation::publish_team(&state, &team.id).await;
         let out = crate::machines::work::roles::lead::renew(&state, &team, &role, &task).await;
         if let Ok(start) = &out {
             let begin = start.clone().map(|start| board::Begin {

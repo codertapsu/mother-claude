@@ -308,6 +308,36 @@ describe('MockTeams', () => {
     expect(await decisions('goal=2')).toEqual([]);
   });
 
+  it('holds what builds on finished work until it is merged, as the server does', async () => {
+    const { body } = await call('/teams');
+    const id = (body.teams as TeamView[]).find((t) => t.roles.length > 2 && !t.stopped)!.id;
+    const task = async (n: number) =>
+      ((await call(`/teams/${id}/tasks`)).body.tasks as TeamTask[]).find((t) => t.id === n)!;
+    // Work of its own waits for the lead's merge; none of its own, never.
+    const done = await call(`/teams/${id}/tasks/2`, 'PATCH', { status: 'done' });
+    expect(done.body.merge).toMatchObject({ state: 'waiting', commit: done.body.work.head });
+    expect((await call(`/teams/${id}/tasks/9`, 'PATCH', { status: 'done' })).body.merge).toBe(
+      undefined,
+    );
+    expect(await task(4)).toMatchObject({
+      status: 'todo',
+      wait: { kind: 'merge', on: [2] },
+      blocked: 'Waits for the work of task 2 to be merged.',
+    });
+    const refused = await call(`/teams/${id}/tasks/4`, 'PATCH', { blocked: '' });
+    expect(refused.status).toBe(409);
+    expect(refused.body.error.message).toContain('waits for the work of task 2 to be merged');
+    // Said to be merged: what builds on it may start.
+    frames.length = 0;
+    const said = await call(`/teams/${id}/tasks/2`, 'PATCH', { merged: true });
+    expect(said.body.merge.state).toBe('said');
+    expect((await task(4)).wait).toBe(undefined);
+    expect(frames.some((f) => f.task?.id === 4)).toBe(true);
+    // Opened again, it has nothing to merge until it is done again.
+    const open = await call(`/teams/${id}/tasks/2`, 'PATCH', { status: 'todo' });
+    expect(open.body.merge).toBe(undefined);
+  });
+
   it("reads a goal's whole change and takes your verdict in its final review", async () => {
     const team = (await call('/teams')).body.teams[0] as TeamView;
     const goal = (n: number) => `/teams/${team.id}/goals/${n}`;

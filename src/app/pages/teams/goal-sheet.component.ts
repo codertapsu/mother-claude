@@ -38,6 +38,8 @@ import {
   pushedWords,
   reviewerWords,
   shortCommit,
+  tasksNamed,
+  unmerged,
 } from '../../core/teams';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
@@ -202,9 +204,15 @@ export function goalStatusLabel(g: TeamGoal): string {
                     <button class="link" type="button" (click)="openTask.emit(t.id)">
                       <span class="faint">#{{ t.id }}</span> {{ t.title }}</button
                     >{{ ' ' }}<span class="muted">· {{ taskStatus(t) }}</span>
+                    @if (toMerge(t)) {
+                      {{ ' ' }}<span class="warn-line">· {{ 'to be merged' | t }}</span>
+                    }
                   </li>
                 }
               </ul>
+              @if (mergesText(); as line) {
+                <p class="small muted merges">{{ line }}</p>
+              }
             } @else {
               <p class="small muted">{{ 'No tasks yet: the lead writes them.' | t }}</p>
             }
@@ -670,6 +678,19 @@ export class GoalSheetComponent {
   protected readonly progress = computed(() =>
     goalProgress(this.goal()?.id ?? -1, this.allTasks()),
   );
+  /** Its finished work that waits for the lead's merge, and what waits
+   * with it. */
+  protected readonly mergesText = computed(() => {
+    const g = this.goal();
+    const ids = this.tasks()
+      .filter(unmerged)
+      .map((t) => t.id);
+    if (!g || goalEnded(g) || !ids.length) return '';
+    return tr(
+      'The lead merges the work of {tasks}: what builds on it waits for that, and so do the checks, the final review and the close of this goal.',
+      { tasks: tasksNamed(ids) },
+    );
+  });
   protected readonly ruling = computed(
     () => !!(this.decided().trim() && this.why().trim() && this.cost().trim()),
   );
@@ -890,6 +911,10 @@ export class GoalSheetComponent {
   protected async saveAfter(): Promise<void> {
     if (!this.afterChanged()) return;
     await this.patch({ after: [...this.afterPick()].sort((a, b) => a - b) });
+  }
+
+  protected toMerge(t: TeamTask): boolean {
+    return unmerged(t);
   }
 
   protected taskStatus(t: TeamTask): string {

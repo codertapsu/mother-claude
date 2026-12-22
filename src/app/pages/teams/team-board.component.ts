@@ -20,9 +20,11 @@ import {
   goalProgress,
   goalWaits,
   needWords,
+  mergeLine,
   openQuestions,
   orderLine,
   reviewerWords,
+  unmerged,
 } from '../../core/teams';
 import { ViewportService } from '../../core/viewport.service';
 import { IconComponent } from '../../shared/icon.component';
@@ -388,6 +390,7 @@ interface Chip {
       }
       .review-chip,
       .questions-chip {
+        background: none;
         cursor: pointer;
         font: inherit;
         font-size: 0.75rem;
@@ -506,6 +509,9 @@ export class TeamBoardComponent {
               tone: '',
             },
       );
+    } else if (w?.kind === 'merge') {
+      const list = (w.on ?? []).map((d) => `#${d}`).join(', ');
+      out.push({ text: tr('waits for the merge of {tasks}', { tasks: list }), tone: '' });
     } else if (w?.kind === 'need') {
       out.push({
         text: w.askUser ? tr('needs you') : tr('needs {need}', { need: needWords(w.need) }),
@@ -514,6 +520,10 @@ export class TeamBoardComponent {
       });
     } else if (t.blocked) {
       out.push({ text: tr('blocked'), tone: 'warn', title: t.blocked });
+    }
+    if (unmerged(t)) {
+      const title = mergeLine(t, this.tasks());
+      out.push({ text: tr('to be merged'), tone: 'info', title });
     }
     if (t.result?.concerns?.length) out.push({ text: tr('concerns'), tone: 'warn' });
     const g = t.gate;

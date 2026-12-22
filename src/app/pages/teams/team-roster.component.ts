@@ -162,6 +162,14 @@ export interface RoleTaken {
               }
             </div>
           }
+          @if (r.handing) {
+            <div class="small muted handing">
+              {{
+                'The code of task #{id} is on its way to {computer}'
+                  | t: { id: r.handing, computer: computerOf(r) }
+              }}
+            </div>
+          }
           @if (askedAt(r); as at) {
             <div class="small warn-line asked">
               {{ 'Asked for its result||at a time' | t }} <mc-time [ms]="at" />

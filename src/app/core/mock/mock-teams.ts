@@ -74,6 +74,7 @@ import {
   goalWorkUnderWay,
   goalsInOrder,
   isReview,
+  unmerged,
   needsInOrder,
   needsOfTeam,
   openQuestions,
@@ -112,6 +113,8 @@ const DELIVERED_FILES: Readonly<Record<string, Partial<DeliverableView>>> = {
 
 /** Goal 3's whole change: where its plan was approved, and the tip of the
  * team's branch when its final review opened. */
+/** The team's newest code when the login form was handed out. */
+const NEWEST = '1f0e3dad99908345f7439f8ffabdffc4b1c9d2e7';
 const GOAL3_BASE = '2c26b46b68ffc68ff99b453c1d30413413422d70';
 const GOAL3_HEAD = 'e7f6c011776e8db7cd330b54174fd76f7d0216b6';
 /** Goal 4's: the commit its final review approved. */
@@ -721,6 +724,8 @@ export class MockTeams {
   private readonly requests = new Map<string, RoleRequest[]>();
   /** The gate command confirmed for each team (its SHA-256). */
   private readonly gateSha = new Map<string, string>();
+  /** Since when a finished task's work waits to be merged. */
+  private readonly mergesSince = Date.now();
   /** Teams whose board changed since their view last went out. */
   private readonly stale = new Set<string>();
 
@@ -2456,9 +2461,14 @@ export class MockTeams {
         next.claimedBy = undefined;
       }
     }
+    if (p.merged && next.merge?.state === 'waiting') {
+      next.merge = { state: 'said', commit: next.merge.commit, at: now };
+      log('merged', 'said so');
+    }
     if (p.ruling)
       this.rule(team, p.ruling, now, (line) => log('ruling', line), next.id, next.goalId);
     next.updatedAt = now;
+    this.keepMerge(next, now);
     this.setWait(team, next, now);
     this.tasks.set(
       team.id,
@@ -2770,7 +2780,7 @@ export class MockTeams {
     if (draft.ruling) this.rule(team, draft.ruling, now, () => undefined, wid, work.goalId);
     this.settle(team, now);
     this.update(team, () => undefined);
-    return json(out);
+    return json((this.tasks.get(team.id) ?? []).find((t) => t.id === out.id) ?? out);
   }
 
   /** The stages of its template that review `task` (its class's). */
@@ -3566,13 +3576,31 @@ export class MockTeams {
     const tasks = this.tasks.get(team.id) ?? [];
     const on: number[] = [];
     const over: number[] = [];
+    const merges: number[] = [];
     for (const d of t.dependsOn ?? []) {
-      const s = tasks.find((x) => x.id === d)?.status;
-      if (!s || s === 'done') continue;
+      const x = tasks.find((y) => y.id === d);
+      if (x && unmerged(x)) merges.push(d);
+      if (!x || x.status === 'done') continue;
       on.push(d);
-      if (ended(s)) over.push(d);
+      if (ended(x.status)) over.push(d);
     }
-    return on.length ? { kind: 'deps', on, ...(over.length ? { ended: over } : {}) } : undefined;
+    if (on.length) return { kind: 'deps', on, ...(over.length ? { ended: over } : {}) };
+    return merges.length ? { kind: 'merge', on: merges } : undefined;
+  }
+
+  /** Whether `t`'s finished work waits to be merged, as the server settles
+   * it (`Board::settle_merges`). Whether anything changed. */
+  private keepMerge(t: TeamTask, now: number): boolean {
+    if (t.status !== 'done') {
+      if (!t.merge) return false;
+      t.merge = undefined;
+      return true;
+    }
+    const w = t.work;
+    if (t.merge || !w?.head || w.base === w.head || w.shared || isReview(t)) return false;
+    if (t.remote?.inPlace || (t.endedAt ?? 0) < this.mergesSince) return false;
+    t.merge = { state: 'waiting', commit: w.head, at: now };
+    return true;
   }
 
   /** Give `t` the wait it should have, its blocked text with it (a text
@@ -3591,12 +3619,16 @@ export class MockTeams {
     return true;
   }
 
-  /** Settle every task's wait, publishing the ones that changed. */
+  /** Settle what finished work waits to be merged, then every task's wait,
+   * publishing the ones that changed. */
   private settle(team: TeamView, now: number): void {
-    const tasks = (this.tasks.get(team.id) ?? []).map((t) => structuredClone(t));
-    const changed = tasks.filter((t) => this.setWait(team, t, now));
-    if (!changed.length) return;
+    const before = this.tasks.get(team.id) ?? [];
+    const tasks = before.map((t) => structuredClone(t));
+    const merges = new Set(tasks.filter((t) => this.keepMerge(t, now)));
+    // What builds on them reads them there.
     this.tasks.set(team.id, tasks);
+    const changed = tasks.filter((t) => this.setWait(team, t, now) || merges.has(t));
+    if (!changed.length) this.tasks.set(team.id, before);
     for (const task of changed) this.publish({ t: 'teams', teamId: team.id, task });
   }
 
@@ -4506,6 +4538,7 @@ export class MockTeams {
         acceptance: ['Wrong password answers 401', 'Tests cover both cases'],
         files: ['src/server/auth/**'],
         work: { base: BASE, head: HEAD },
+        start: { tip: BASE, from: BASE },
         gate: {
           run: 2,
           state: 'passed',
@@ -4590,6 +4623,11 @@ export class MockTeams {
         files: ['src/app/login/login.component.ts'],
         claimedBy: ids.frontend,
         startedAt: now - 20 * M,
+        start: {
+          tip: NEWEST,
+          from: GOAL3_BASE,
+          commands: [`git merge --ff-only ${NEWEST}`],
+        },
         progress: [{ at: now - 8 * M, by: 'frontend', text: 'Form and validation drafted.' }],
         blocked: 'Should "remember me" keep the email address in the form too?',
         wait: { kind: 'need', need: 'decision', askUser: true },
@@ -4632,6 +4670,7 @@ export class MockTeams {
         goal: 'Review the work of task 2 (backend) at stage reviewer, round 2: its diff (task_diff), then your verdict (task_review). It looks at: Does the change do what its task asks, and nothing more? Then: is it well made?',
         claimedBy: ids.reviewer,
         startedAt: now - 9 * M,
+        start: { tip: HEAD, from: ROUND_1, commands: [`git reset --hard ${HEAD}`] },
         // Its session stopped without a verdict: asked once, it went on.
         resultAskedAt: now - 3 * M,
         model: { model: 'opus', effort: 'high' },
@@ -4655,6 +4694,7 @@ export class MockTeams {
         goal: 'POST /api/logout?everywhere=1 ends every session of the account.',
         work: { base: GOAL3_BASE, head: GOAL3_HEAD },
         endedAt: now - 17 * M,
+        merge: { state: 'found', commit: GOAL3_HEAD, at: now - 15 * M },
         result: {
           summary: 'sessions.endAll, the query parameter and a test with two devices.',
           changedFiles: ['src/server/auth/logout.ts', 'src/server/auth/logout.test.ts'],
@@ -4870,6 +4910,8 @@ function waitText(w: TaskWait): string {
       return w.ended?.length
         ? `Cannot start: ${named(w.ended)} ended without being done (reopen ${w.ended.length === 1 ? 'it' : 'them'}, or change dependsOn).`
         : `Waits for ${named(w.on ?? [])} to be done.`;
+    case 'merge':
+      return `Waits for the work of ${named(w.on ?? [])} to be merged.`;
     case 'proposal':
       return 'Proposed: waits for the lead or the user to accept it.';
     default:
@@ -4891,6 +4933,10 @@ function stillWaits(id: number, w: TaskWait): string {
       return `Task ${id} cannot start: its goal comes after ${goalsCalled(ended)}, which ${ended.length === 1 ? 'was' : 'were'} cancelled. Open ${ended.length === 1 ? 'it' : 'them'} again, or change what its goal comes after (team_goal after).`;
     }
     return `Task ${id} waits for ${goalsCalled(on)} to be done, as its goal comes after ${on.length === 1 ? 'it' : 'them'}, and starts once ${on.length === 1 ? 'it is' : 'they are'}; or change what its goal comes after (team_goal after).`;
+  }
+  if (w.kind === 'merge') {
+    const on = w.on ?? [];
+    return `Task ${id} waits for the work of ${named(on)} to be merged, and starts once it is: the lead merges it, or says it was merged as another commit or needs no merge (task_update with merged true on that task); or change what it depends on (dependsOn).`;
   }
   if (w.ended?.length) {
     return `Task ${id} cannot start: ${named(w.ended)} ended without being done. Reopen ${w.ended.length === 1 ? 'it' : 'them'}, or change what it depends on (dependsOn).`;

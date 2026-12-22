@@ -1372,6 +1372,10 @@ pub struct RoleView {
     /// The task its session holds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub current_task: Option<u64>,
+    /// The task its running session is about to be handed, while that
+    /// task's code is on its way to the computer it runs on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handing: Option<u64>,
     /// Tasks waiting for it.
     pub queued_tasks: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1805,6 +1809,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
                 .unwrap_or_default(),
             waiting_since: rt.waiting.as_ref().map(|w| w.since),
             current_task: current,
+            handing: rt.handing.filter(|_| alive),
             queued_tasks: queued,
             last_error: rt.last_error.clone(),
             guard_denials: rt.denials + remote_denials,

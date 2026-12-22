@@ -209,6 +209,8 @@ const TASK_ACTIONS: Readonly<Record<string, () => string>> = {
   escalated: () => tr('escalated a task'),
   model: () => tr('changed the model of a task'),
   branch: () => tr('brought the work of a task back'),
+  start: () => tr('gave a task the code it starts from'),
+  merged: () => tr('noted that the work of a task is merged'),
   needs: () => tr('said what a task needs'),
   asked: () => tr('asked you about a task'),
   ruling: () => tr('ruled on a task'),

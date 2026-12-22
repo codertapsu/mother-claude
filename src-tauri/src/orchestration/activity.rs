@@ -45,6 +45,7 @@ const FACT_ITEMS: usize = 20;
 const LEFT_OUT: &[&str] = &[
     "team.task.",
     "team.goal.",
+    "team.start.",
     "team.message",
     "team.remote.board",
     "team.template.",

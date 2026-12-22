@@ -34,12 +34,15 @@ import {
   deliverablesOf,
   isProposal,
   isReview,
+  mergeLine,
   messageAuthor,
   messageRecipient,
   parseDepends,
   roleTitles,
+  startLine,
   teamKinds,
   mayReadDeliverable,
+  unmerged,
   waitLine,
   waitsForBoard,
 } from '../../core/teams';
@@ -55,17 +58,17 @@ const KIND = 'kind:';
 
 /** One task: its goal, what it builds on and waits for, its packet (each
  * acceptance criterion with its role's answer, each file it must deliver
- * with what Mother Claude found of it, readable here once found), progress,
- * the team's
- * messages about it, its result (with the concerns and the evidence its
- * holder reported, apart from the gate runs Mother Claude made itself, and
- * what Mother Claude read its work to have changed: the files its task does
- * not name among them), the gate Mother Claude ran on it, its
- * review and what its work changed, and its history; and what the user can
- * do with it (reprioritise, reassign, change what it builds on, note,
- * answer what its holder needs, accept or decline a proposal, give a
- * verdict, accept, send back, cancel, reopen). A review task names the task
- * it reviews. */
+ * with what Mother Claude found of it, readable here once found), the code
+ * its role started it from, progress, the team's messages about it, its
+ * result (with the concerns and the evidence its holder reported, apart
+ * from the gate runs Mother Claude made itself, and what Mother Claude read
+ * its work to have changed: the files its task does not name among them),
+ * whether that work is in the team's code, the gate Mother Claude ran on
+ * it, its review and what its work changed, and its history; and what the
+ * user can do with it (reprioritise, reassign, change what it builds on,
+ * note, answer what its holder needs, accept or decline a proposal, give a
+ * verdict, accept, send back, say it is merged, cancel, reopen). A review
+ * task names the task it reviews. */
 @Component({
   selector: 'mc-task-sheet',
   imports: [
@@ -147,8 +150,8 @@ const KIND = 'kind:';
                         <span class="faint">#{{ dt.id }}</span> {{ dt.title }}</button
                       >{{ ' '
                       }}<span
-                        [class.muted]="dt.status === 'done'"
-                        [class.warn-line]="dt.status !== 'done'"
+                        [class.muted]="dt.status === 'done' && !toMerge(dt)"
+                        [class.warn-line]="dt.status !== 'done' || toMerge(dt)"
                         >· {{ statusOf(dt) }}</span
                       >
                     } @else {
@@ -262,6 +265,24 @@ const KIND = 'kind:';
               }
             </div>
           }
+          @if (startText(); as line) {
+            <div class="start-code">
+              <div class="field-label">{{ 'The code it starts from' | t }}</div>
+              <div class="small wrap">{{ line }}</div>
+              @if (t.start?.commands?.length) {
+                <details class="small">
+                  <summary class="muted">
+                    {{ 'What its role runs first in its worktree' | t }}
+                  </summary>
+                  <ol class="commands">
+                    @for (c of t.start?.commands; track $index) {
+                      <li class="mono wrap">{{ c }}</li>
+                    }
+                  </ol>
+                </details>
+              }
+            </div>
+          }
           @if (t.result) {
             <div class="card result">
               <div class="field-label">{{ 'Result' | t }}</div>
@@ -360,6 +381,29 @@ const KIND = 'kind:';
                 @if (w.note) {
                   <div class="small warn-line wrap">{{ w.note }}</div>
                 }
+              }
+            </div>
+          }
+          @if (mergeText(); as line) {
+            <div class="merge" [attr.data-merge]="t.merge?.state">
+              <div class="field-label">{{ 'In the team’s code' | t }}</div>
+              <div class="small wrap">{{ line }}</div>
+              @if (toMerge(t)) {
+                <div class="row said">
+                  <button
+                    class="btn small"
+                    type="button"
+                    name="merged"
+                    [disabled]="busy()"
+                    (click)="sayMerged()"
+                  >
+                    {{ 'It is merged' | t }}
+                  </button>
+                  <span class="small muted">{{
+                    'For a squash or a rebase, which git cannot tell, or work nobody is to merge.'
+                      | t
+                  }}</span>
+                </div>
               }
             </div>
           }
@@ -651,6 +695,18 @@ const KIND = 'kind:';
       .acceptance li + li {
         margin-top: 0.15rem;
       }
+      .commands li + li {
+        margin-top: 0.2rem;
+      }
+      .said {
+        margin-top: 0.3rem;
+        gap: 0.35rem 0.5rem;
+        flex-wrap: wrap;
+      }
+      .said .muted {
+        flex: 1 1 12rem;
+        min-width: 0;
+      }
       .acceptance .stale {
         color: var(--muted);
       }
@@ -724,6 +780,16 @@ export class TaskSheetComponent {
   protected readonly wait = computed(() => {
     const t = this.task();
     return t ? waitLine(t, this.team()) : '';
+  });
+  /** The code its role started it from. */
+  protected readonly startText = computed(() => {
+    const t = this.task();
+    return t ? startLine(t) : '';
+  });
+  /** Done: whether its work is in the team's code, and what waits for it. */
+  protected readonly mergeText = computed(() => {
+    const t = this.task();
+    return t ? mergeLine(t, this.tasks()) : '';
   });
   /** Only Mother Claude ends its wait (its goal's plan, what it builds
    * on): nobody unblocks it by hand. */
@@ -920,8 +986,16 @@ export class TaskSheetComponent {
       : tr('Not among the files its task names: {files}', { files });
   }
 
+  /** A task it builds on: its status, and that its work waits to be
+   * merged. */
   protected statusOf(t: TeamTask): string {
-    return this.statusLabel(t);
+    return this.toMerge(t)
+      ? tr('{status}, to be merged', { status: this.statusLabel(t) })
+      : this.statusLabel(t);
+  }
+
+  protected toMerge(t: TeamTask): boolean {
+    return unmerged(t);
   }
 
   /** A task's title, when the board has it. */
@@ -1039,6 +1113,14 @@ export class TaskSheetComponent {
       ...(this.note().trim() ? { note: this.note().trim() } : {}),
     });
     if (!this.error()) this.note.set('');
+  }
+
+  /** Its work is merged as another commit, or is not to be merged. */
+  protected async sayMerged(): Promise<void> {
+    const sure = tr(
+      'Say that its work is merged, or is not to be? What waits for it then starts from the team’s code as it is now.',
+    );
+    if (confirm(sure)) await this.patch({ merged: true });
   }
 
   protected async cancel(): Promise<void> {
