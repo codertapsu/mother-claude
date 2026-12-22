@@ -659,6 +659,42 @@ you. The history names the leading team (*the shop team*). Nothing else of
 that team is the leading lead's to change: what the work is to do, it
 changes on its own task. `team_status {team}` shows it how the team stands.
 
+**Handing over.** That team does the goal as any of its own: its work, its
+checks, its final review. What comes of it depends on where it works:
+
+* **In a copy** the finish step is always the hand-over (`handOver`),
+  whatever its template says. Its lead closes the goal with a report, and
+  Mother Claude brings the approved commit into the application's
+  repository as a branch, `mother-claude/<team>-<task>` (`…-2` and so on
+  when somebody has that one checked out; no checkout and no other branch
+  there changes). From there it is a worker's finished task
+  (`Board::handed_over`): the leading team's checks run on that commit, in
+  a folder of Mother Claude's own; its review stages read it (`task_diff
+  {id}`: what it brings since the two histories parted); and once it is
+  accepted the leading lead **merges** it, which what builds on it waits
+  for (*Merged*).
+* **In a repository of its own** nothing comes. The goal's final review
+  ends with one stage more, *leading team*: the leading lead reads the whole
+  change there (`task_diff {team, goal}`) and gives the last verdict
+  (`task_review {team, goal, verdict}`), or you do. The team then finishes
+  the goal its template's way (a merge, a pull request), and closing it
+  ends the task, with nothing to merge. A goal you close there without that
+  verdict leaves the task to the leading lead to accept.
+
+What a stage, a check or the lead's own send-back asks for **opens the goal
+again** (`Board::handed_back`, `Goal.from.asked`): its lead reads the
+findings or the check's output, writes the fix tasks, and closes the goal
+again once their work has ended and its own final review has read it — or,
+when none is needed, with a ruling that says why. The task's review goes on
+at the stage that asked, a round later. The rounds count as a role's do
+(*Review stages*), but no new session of a role is started for them: past
+them the leading lead rules.
+
+A goal that team **gives up** (cancels) fails the task; the task opened
+again opens the goal again, where it stood. What a goal ended with is taken
+once for each time it ends (`Task.team.takenAt`), whatever step a restart
+fell into.
+
 The link is kept by the team that works for another (`Team.led_by`), and
 nowhere else; both teams' views name it (`ledBy`, `leads`). `PATCH
 /api/teams/{id}/link {plans?, owns?}` (`ManageData`) changes it: the guard
@@ -792,13 +828,16 @@ team has none.
 
 | What waits | Whose move it is |
 |---|---|
+| a goal the team it is for sent back, and nothing done since (*Teams that work for a team*) | the lead's: the fix tasks, or close it again with a ruling |
 | a goal in planning that nobody asked you about | the lead's: write its tasks, then set it active (or ask you to approve its plan) |
 | a goal whose plan the lead asked you to approve | yours: approve it or send it back |
 | an active goal with no task, or whose tasks all ended with none done | the lead's: write the tasks it needs, or close it with its report |
 | a goal whose work ended, its final review not open yet | Mother Claude's: open it |
 | its final review at your stage; at the lead's | yours; the lead's (with a ruling when one is due) |
+| its final review at the leading team's stage | that team's: its lead's verdict (yours once nobody leads this one) |
 | its final review asked for changes | the lead's: the fix tasks, or a ruling that none is needed |
 | a goal its final review approved, or whose work ended in a team that gives none | the lead's: the finish step, then close it |
+| a task for another team | that team's; what its goal waits for (its plan, questions, last verdict) is a move of the lead's of its own |
 | a task a worker proposed | the lead's: accept or decline it |
 | a task whose holder needs something | the lead's, or yours once it was passed on to you |
 | a task blocked by hand (by an older build) | the lead's |
@@ -2045,6 +2084,7 @@ board keeps both on the goal (`review`, `finish`), never a prompt.
   |---|---|---|
   | `keep` (the default) | closes the goal with its report | its work stays where it is |
   | `merge` | merges `integration.branch` into `integration.target` in the home folder (`git merge`), then closes the goal | Mother Claude checks with git that the target holds the commit the review approved; until it does, `team_goal` says what is missing |
+  | `handOver` | closes the goal with its report | Mother Claude hands the approved commit to the team this one works for (*Teams that work for a team*): every goal that team gave to one in a copy, whatever the template says; for a goal of the team's own, as `keep` |
   | `pr` | pushes the branch and opens a pull request against the target (`git push`, `gh pr create`), then closes the goal with its address (`pullRequest`, `https://…`) | the address is kept as named: Mother Claude does not check it, and reads where the push left the branch (below) |
 
 * **Pushed at the approved commit?** When the lead closes a goal with a

@@ -5197,40 +5197,77 @@ fn opened_again(f: &Fixture) -> AppState {
 /// copy, `shop-pay`, neither with a session (Mother Claude's tools are
 /// off): their ids, and the copy.
 async fn two_teams(f: &Fixture) -> (String, String, PathBuf) {
+    two_teams_as(f, json!({ "integration": { "review": true } })).await
+}
+
+/// [`two_teams`], with `more` of the template both start from.
+async fn two_teams_as(f: &Fixture, more: Value) -> (String, String, PathBuf) {
+    let made = json!({ "project": f.project(), "name": "shop-pay" });
+    repository(&f.project);
+    let (s, copy) = f
+        .call("POST", "/teams/copies", &f.desktop(), Some(made))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{copy}");
+    let path = PathBuf::from(copy["path"].as_str().unwrap());
+    let (shop, pay) = linked_teams(f, &path, more).await;
+    (shop, pay, path)
+}
+
+/// A leading team on the fixture's project, and one on `other` that works
+/// for it: their ids.
+async fn linked_teams(f: &Fixture, other: &Path, more: Value) -> (String, String) {
     f.st.mcp.set_enabled(false).unwrap();
     let desk = f.desktop();
-    repository(&f.project);
-    let made = json!({ "project": f.project(), "name": "shop-pay" });
-    let (s, copy) = f.call("POST", "/teams/copies", &desk, Some(made)).await;
-    assert_eq!(s, StatusCode::CREATED, "{copy}");
-    let (s, t) = f
-        .call(
-            "POST",
-            "/team-templates",
-            &desk,
-            Some(json!({
-                "id": "module", "name": "Module",
-                "integration": { "review": true },
-                "roles": [
-                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true},
-                    {"id": "dev", "title": "Developer"}
-                ]
-            })),
-        )
-        .await;
+    let mut t = json!({
+        "id": "module", "name": "Module",
+        "roles": [
+            {"id": "lead", "title": "Lead", "lead": true, "autostart": true},
+            {"id": "dev", "title": "Developer"}
+        ]
+    });
+    let t_fields = t.as_object_mut().unwrap();
+    t_fields.extend(more.as_object().unwrap().clone());
+    let (s, t) = f.call("POST", "/team-templates", &desk, Some(t)).await;
     assert_eq!(s, StatusCode::CREATED, "{t}");
     let mut ids: Vec<String> = Vec::new();
-    for folder in [json!(f.project()), copy["path"].clone()] {
+    for folder in [&*f.project, other] {
         let mut body = json!({ "project": folder, "template": "module" });
         if let Some(shop) = ids.first() {
             body["ledBy"] = json!({ "team": shop, "owns": ["src/pay/**"] });
         }
-        let (s, v) = f.call("POST", "/teams", &desk, Some(body)).await;
+        let (mut s, mut v) = f.call("POST", "/teams", &desk, Some(body.clone())).await;
+        if v["error"]["code"] == "confirm_command" {
+            body["acceptCommand"] = v["error"]["sha256"].clone();
+            (s, v) = f.call("POST", "/teams", &desk, Some(body)).await;
+        }
         assert_eq!(s, StatusCode::CREATED, "{v}");
         ids.push(v["id"].as_str().unwrap().to_string());
     }
-    let path = PathBuf::from(copy["path"].as_str().unwrap());
-    (ids.remove(0), ids.remove(0), path)
+    (ids.remove(0), ids.remove(0))
+}
+
+/// A team tool as `session`, which runs in `cwd`.
+async fn tool_in(f: &Fixture, cwd: &Path, session: &str, name: &str, args: Value) -> ToolOutput {
+    let ctx = ToolCtx {
+        state: f.st.clone(),
+        caller: Caller {
+            session_id: Some(session.to_string()),
+            pid: None,
+            cwd: Some(cwd.to_string_lossy().into_owned()),
+            owned: true,
+        },
+    };
+    mcp::registry().call(name, ctx, args).await.unwrap()
+}
+
+/// The user messages `session` got, running in `cwd`.
+fn messages_in(cwd: &Path, session: &str) -> Vec<String> {
+    let log = log_in(cwd).into_iter().filter(|l| l["session"] == session);
+    log.filter_map(|l| {
+        let text = l.pointer("/in/message/content/0/text")?;
+        text.as_str().map(str::to_string)
+    })
+    .collect()
 }
 
 /// A task for a whole team becomes one goal on its board, with the
@@ -5430,31 +5467,10 @@ async fn the_leading_lead_answers_a_teams_plan_and_questions() {
     launcher::tick(&f.st).await;
     let lead = f.role_session(&shop, "lead").expect("the leading lead");
     let theirs = f.role_session(&pay, "lead").expect("the other lead");
-    let log = copy.join("fake-claude.log");
-    let heard = |text: &str| -> bool {
-        let log = std::fs::read_to_string(&log).unwrap_or_default();
-        log.lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .filter(|l| l["session"] == theirs)
-            .any(|l| {
-                l.pointer("/in/message/content/0/text")
-                    .is_some_and(|t| t.as_str().is_some_and(|t| t.contains(text)))
-            })
-    };
+    let heard = |text: &str| messages_in(&copy, &theirs).iter().any(|m| m.contains(text));
     let lead_heard = |text: &str| f.messages(&lead).iter().any(|m| m.contains(text));
-    // A tool as the other team's session, in its own folder.
-    let there = |session: &str, name: &'static str, args: Value| {
-        let ctx = ToolCtx {
-            state: f.st.clone(),
-            caller: Caller {
-                session_id: Some(session.to_string()),
-                pid: None,
-                cwd: Some(copy.to_string_lossy().into_owned()),
-                owned: true,
-            },
-        };
-        async move { mcp::registry().call(name, ctx, args).await.unwrap() }
-    };
+    // A tool as the other team's lead, in its own folder.
+    let there = |name: &'static str, args: Value| tool_in(&f, &copy, &theirs, name, args);
     let here = |name: &'static str, args: Value| f.tool(Some(&lead), name, args);
     let needs = || async {
         let (_, v) = f.call("GET", "/teams/needs", &desk, None).await;
@@ -5485,7 +5501,7 @@ async fn the_leading_lead_answers_a_teams_plan_and_questions() {
     })
     .await;
     // Nobody else gives it work, or looks into it.
-    let out = there(&theirs, "team_goal", json!({ "team": "shop", "id": 1 })).await;
+    let out = there("team_goal", json!({ "team": "shop", "id": 1 })).await;
     assert!(
         error_of(&out).contains("No team works for this one"),
         "{out:?}"
@@ -5493,7 +5509,7 @@ async fn the_leading_lead_answers_a_teams_plan_and_questions() {
 
     // ── its plan ──
     let task = json!({ "title": "The form", "goal": "A card form.", "role": "dev", "goalId": 1 });
-    let out = json_of(&there(&theirs, "task_create", task).await);
+    let out = json_of(&there("task_create", task).await);
     assert!(
         out["waits"]
             .as_str()
@@ -5501,7 +5517,7 @@ async fn the_leading_lead_answers_a_teams_plan_and_questions() {
             .starts_with("It starts once the lead of the shop team approves the plan of goal 1"),
         "{out}"
     );
-    let ask = || there(&theirs, "team_goal", json!({ "id": 1, "status": "active" }));
+    let ask = || there("team_goal", json!({ "id": 1, "status": "active" }));
     let out = json_of(&ask().await);
     assert!(
         out["note"]
@@ -5569,7 +5585,7 @@ async fn the_leading_lead_answers_a_teams_plan_and_questions() {
     // ── its questions ──
     let question = json!({ "id": 1, "ask": [{ "text": "Which cards?", "why": "The test cards",
                            "options": ["Visa", "All"] }] });
-    json_of(&there(&theirs, "team_goal", question.clone()).await);
+    json_of(&there("team_goal", question.clone()).await);
     wait_for("the leading lead reads the question", || {
         lead_heard("question 1: «Which cards?» (1: Visa; 2: All) — The test cards")
     })
@@ -5582,7 +5598,7 @@ async fn the_leading_lead_answers_a_teams_plan_and_questions() {
     .await;
 
     // ── passed on: the user's, and no longer the leading lead's ──
-    json_of(&there(&theirs, "team_goal", question).await);
+    json_of(&there("team_goal", question).await);
     json_of(&with(json!({ "askUser": true })).await);
     assert!(needs().await.contains("Which cards?"));
     let mine = json_of(&here("team_status", json!({})).await);
@@ -5641,8 +5657,8 @@ async fn the_leading_lead_answers_a_teams_plan_and_questions() {
     );
     launcher::tick(&f.st).await;
     let task = json!({ "title": "The call", "goal": "Call it.", "role": "dev", "goalId": 2 });
-    json_of(&there(&theirs, "task_create", task).await);
-    let out = json_of(&there(&theirs, "team_goal", json!({ "id": 2, "status": "active" })).await);
+    json_of(&there("task_create", task).await);
+    let out = json_of(&there("team_goal", json!({ "id": 2, "status": "active" })).await);
     assert!(
         out["note"]
             .as_str()
@@ -5654,6 +5670,586 @@ async fn the_leading_lead_answers_a_teams_plan_and_questions() {
     let approve = json!({ "team": "shop-pay", "id": 2, "status": "active" });
     let out = here("team_goal", approve).await;
     assert!(error_of(&out).contains("your user's to answer"), "{out:?}");
+}
+
+/// A role of the team on `cwd` (its id `team`, its board's folder) does task
+/// `id` there: `files` committed in that folder, the task finished as its
+/// session, and accepted by its lead `lead` at the lead's own stage.
+async fn worked_there(
+    f: &Fixture,
+    (team, lead, cwd): (&str, &str, &Path),
+    id: u64,
+    files: &[(&str, &str)],
+) -> String {
+    let board = f.st.teams.get(team).unwrap().project;
+    let held = || {
+        let task = f.st.teams.boards.read(&board, |b| b.get(id).cloned());
+        task.filter(|t| t.status.held()).and_then(|t| t.claimed_by)
+    };
+    tick_until(&f.st, "the task is with its role", || held().is_some()).await;
+    let dev = held().unwrap();
+    let commit = commit_in(cwd, files, &format!("task {id}"));
+    let done = json!({ "id": id, "summary": format!("Task {id} is in.") });
+    json_of(&tool_in(f, cwd, &dev, "task_done", done).await);
+    let ok = json!({ "id": id, "verdict": "approve" });
+    let out = json_of(&tool_in(f, cwd, lead, "task_review", ok).await);
+    assert_eq!(out["task"]["status"], "done", "{out}");
+    commit
+}
+
+/// What a team that works in a copy hands over comes into the application as
+/// a branch and goes through the leading team's own review; what that asks
+/// for opens the goal again; and what builds on it starts once the leading
+/// lead has merged it (docs/TEAMS.md "Teams that work for a team").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_team_hands_over_is_reviewed_and_merged_here() {
+    use mother_claude_lib::orchestration::board::{Goal, MergeState, Task, WaitKind};
+    let f = boot().await;
+    let stage = json!({ "review": { "stages": [{ "id": "final", "by": "lead" }] } });
+    let (shop, pay, copy) = two_teams_as(&f, stage).await;
+    f.st.mcp.set_enabled(true).unwrap();
+    std::fs::create_dir_all(copy.join("src/pay")).unwrap();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&shop, "lead").expect("the leading lead");
+    let theirs = f.role_session(&pay, "lead").expect("the other lead");
+    let here = |name: &'static str, args: Value| f.tool(Some(&lead), name, args);
+    let there = |name: &'static str, args: Value| tool_in(&f, &copy, &theirs, name, args);
+    let lead_heard = |text: &str| f.messages(&lead).iter().any(|m| m.contains(text));
+    let heard = |text: &str| messages_in(&copy, &theirs).iter().any(|m| m.contains(text));
+    let (project, other) = (
+        f.st.teams.get(&shop).unwrap().project,
+        f.st.teams.get(&pay).unwrap().project,
+    );
+    let task = |id: u64| -> Task {
+        let boards = &f.st.teams.boards;
+        boards.read(&project, |b| b.get(id).cloned()).unwrap()
+    };
+    let goal = || -> Goal {
+        let boards = &f.st.teams.boards;
+        boards.read(&other, |b| b.goal(1).cloned()).unwrap()
+    };
+
+    // ── a task for the team, and one that builds on it ──
+    for t in [
+        json!({ "title": "Pay", "goal": "Pay by card.", "team": "shop-pay" }),
+        json!({ "title": "The basket", "goal": "Use it.", "role": "dev", "dependsOn": [1] }),
+    ] {
+        json_of(&here("task_create", t).await);
+    }
+    let contract = commit_in(
+        &f.project,
+        &[("contract.md", "The contract.\n")],
+        "contract",
+    );
+    launcher::tick(&f.st).await;
+    git(
+        &copy,
+        &["merge", "-q", "--no-edit", "refs/mother-claude/app"],
+    );
+    let form = json!({ "title": "The form", "goal": "A card form.", "role": "dev", "goalId": 1 });
+    json_of(&there("task_create", form).await);
+    json_of(&there("team_goal", json!({ "id": 1, "status": "active" })).await);
+    let approve = json!({ "team": "shop-pay", "id": 1, "status": "active" });
+    json_of(&here("team_goal", approve).await);
+    // Nothing of it is here yet.
+    let out = here("task_diff", json!({ "id": 1 })).await;
+    assert!(
+        error_of(&out).contains("comes once that team hands it over"),
+        "{out:?}"
+    );
+
+    // ── that team does it, reviews it whole and closes its goal ──
+    let files = [("src/pay/form.txt", "a card form\n")];
+    let first = worked_there(&f, (&pay, &theirs, &copy), 1, &files).await;
+    let reviewed = |round: u8| {
+        let review = goal().review;
+        review.is_some_and(|r| r.state.as_str() == "open" && r.at.round == round)
+    };
+    let close = |report: &str| {
+        let args = json!({ "id": 1, "status": "done", "report": report });
+        there("team_goal", args)
+    };
+    tick_until(&f.st, "its final review", || reviewed(1)).await;
+    let ok = json!({ "goal": 1, "verdict": "approve" });
+    let out = json_of(&there("task_review", ok.clone()).await);
+    assert!(
+        out.to_string().contains("hands its work"),
+        "it says what closing it does: {out}"
+    );
+    json_of(&close("Cards pay.").await);
+    assert_eq!(goal().finish.unwrap().commit.as_deref(), Some(&*first));
+
+    // ── its work is here, as a branch, for this team's review ──
+    launcher::tick(&f.st).await;
+    let t = task(1);
+    assert_eq!(
+        (t.status.as_str(), t.stage().unwrap().stage.as_str()),
+        ("review", "final")
+    );
+    let branch = "mother-claude/shop-pay-1";
+    let result = t.result.unwrap();
+    assert_eq!(result.summary, "Cards pay.");
+    assert_eq!(result.branch.as_deref(), Some(branch));
+    assert_eq!(result.changed.unwrap().files, 1);
+    assert_eq!(git(&f.project, &["rev-parse", branch]), first);
+    assert_eq!(git(&f.project, &["rev-parse", "HEAD"]), contract);
+    wait_for("the leading lead is told", || {
+        lead_heard(
+            "Task 1 (the shop-pay team) is ready for your review (branch \
+             mother-claude/shop-pay-1, 1 file changed by Mother Claude's read): «Cards pay.».",
+        ) && lead_heard("with findings, and it goes back to the shop-pay team.")
+    })
+    .await;
+    let diff = json_of(&here("task_diff", json!({ "id": 1 })).await);
+    assert_eq!(paths_in(&diff), ["src/pay/form.txt"], "{diff}");
+    assert_eq!(diff["head"], json!(first));
+    launcher::tick(&f.st).await;
+    assert_eq!(task(1).status.as_str(), "review", "taken once");
+
+    // ── it asks for changes: the goal is open again, with what is asked ──
+    let ask = json!({ "id": 1, "verdict": "changes", "summary": "Not yet.", "findings": [
+        { "severity": "important", "file": "src/pay/form.txt", "line": 1, "text": "No refund" }
+    ] });
+    let out = json_of(&here("task_review", ask).await);
+    assert!(
+        out.to_string()
+            .contains("Task 1 goes back to the shop-pay team with your findings"),
+        "{out}"
+    );
+    launcher::tick(&f.st).await;
+    let asked = format!(
+        "The shop team reviewed the work you handed over ({}) and asks for changes: «Not \
+         yet.»\n1. [important] src/pay/form.txt:1 — No refund",
+        &first[..12]
+    );
+    let g = goal();
+    assert_eq!(g.status.as_str(), "active");
+    assert_eq!(g.asked_changes().unwrap().text, asked);
+    assert_eq!(
+        task(1).blocked.as_deref(),
+        Some("With the shop-pay team: its goal 1.")
+    );
+    wait_for("its lead hears what is asked", || {
+        heard("Goal 1 (Pay) is open again. The shop team reviewed") && heard(&asked)
+    })
+    .await;
+    let mine = json_of(&there("team_status", json!({})).await);
+    assert!(
+        mine["yourMoves"]
+            .to_string()
+            .contains("The shop team asked for changes on goal 1"),
+        "{mine}"
+    );
+    let out = close("Cards pay.").await;
+    assert!(
+        error_of(&out).contains("no work of it ended since"),
+        "{out:?}"
+    );
+
+    // ── its fix tasks, its own review again, and once more here ──
+    let fix = json!({ "title": "Refunds", "goal": "Give it back.", "role": "dev", "goalId": 1 });
+    json_of(&there("task_create", fix).await);
+    let id =
+        f.st.teams
+            .boards
+            .read(&other, |b| b.tasks.last().unwrap().id);
+    let files = [("src/pay/refund.txt", "a refund\n")];
+    let second = worked_there(&f, (&pay, &theirs, &copy), id, &files).await;
+    tick_until(&f.st, "its final review again", || reviewed(1)).await;
+    json_of(&there("task_review", ok).await);
+    json_of(&close("Cards pay, and refund.").await);
+    launcher::tick(&f.st).await;
+    let t = task(1);
+    assert_eq!(t.stage().unwrap().round, 2);
+    assert_eq!(git(&f.project, &["rev-parse", branch]), second);
+    let diff = json_of(&here("task_diff", json!({ "id": 1 })).await);
+    assert_eq!(
+        paths_in(&diff),
+        ["src/pay/form.txt", "src/pay/refund.txt"],
+        "the whole of it: {diff}"
+    );
+    let since = json!({ "id": 1, "from": "lastReview" });
+    let diff = json_of(&here("task_diff", since).await);
+    assert_eq!(paths_in(&diff), ["src/pay/refund.txt"], "{diff}");
+    let ok = json!({ "id": 1, "verdict": "approve", "head": second });
+    let out = json_of(&here("task_review", ok).await);
+    assert_eq!(out["task"]["status"], "done", "{out}");
+
+    // ── the leading lead merges it, and what builds on it starts ──
+    launcher::tick(&f.st).await;
+    assert_eq!(task(1).unmerged(), Some(second.as_str()));
+    assert_eq!(task(2).wait.unwrap().kind, WaitKind::Merge);
+    let mine = json_of(&here("team_status", json!({})).await);
+    assert!(
+        mine["yourMoves"]
+            .to_string()
+            .contains(&format!("git merge {}", &second[..12])),
+        "{mine}"
+    );
+    assert!(f.role_session(&shop, "dev").is_none());
+    git(&f.project, &["merge", "-q", "--no-edit", &second]);
+    tick_until(&f.st, "its work is in the application", || {
+        f.role_session(&shop, "dev").is_some()
+    })
+    .await;
+    assert_eq!(task(1).merge.unwrap().state, MergeState::Found);
+    assert!(f.project.join("src/pay/refund.txt").is_file());
+}
+
+/// A hand-over is taken once for each time its goal ends, whatever step
+/// Mother Claude closed at; the leading team's checks run on it; what they
+/// find goes back as any changes do; a goal given up fails its task; and a
+/// branch somebody has checked out is left alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hand_over_is_taken_once_whatever_step_mother_claude_closed_at() {
+    use mother_claude_lib::orchestration::board::{
+        Actor, Board, BoardError, Goal, GoalPatch, GoalStatus, Outcome, ReviewRule, RoleRef, Task,
+        TaskDraft, TaskPatch, TaskReport, TaskStatus,
+    };
+    use mother_claude_lib::orchestration::{delegation, links};
+    let f = boot().await;
+    let gate = json!({ "integration": { "gate": GATE, "gateRunner": "auto", "review": true } });
+    let (shop, pay, copy) = two_teams_as(&f, gate).await;
+    let project = f.st.teams.get(&shop).unwrap().project;
+    let other = f.st.teams.get(&pay).unwrap().project;
+    let desk = || Actor::User("Mac".into());
+    let lead = Actor::Session {
+        session: "s-lead".into(),
+        role: "lead".into(),
+        lead: true,
+    };
+    let dev = Actor::Session {
+        session: "s-dev".into(),
+        role: "dev".into(),
+        lead: false,
+    };
+    let change =
+        |st: &AppState, at: &str, f: &mut dyn FnMut(&mut Board) -> Result<(), BoardError>| {
+            st.teams.boards.mutate_settled(at, |b| f(b)).unwrap();
+        };
+    let task = |st: &AppState| -> Task {
+        let boards = &st.teams.boards;
+        boards.read(&project, |b| b.get(1).cloned()).unwrap()
+    };
+    let goal = |st: &AppState| -> Goal {
+        let boards = &st.teams.boards;
+        boards.read(&other, |b| b.goal(1).cloned()).unwrap()
+    };
+    // The team does task `id` of the goal: `files` committed, and done.
+    let works = |st: &AppState, id: u64, files: &[(&str, &str)]| -> String {
+        let commit = commit_in(&copy, files, &format!("task {id}"));
+        let role = [RoleRef::new("dev", None)];
+        change(st, &other, &mut |b| {
+            let d = TaskDraft {
+                title: format!("Part {id}"),
+                role: Some("dev".into()),
+                goal_id: Some(1),
+                ..Default::default()
+            };
+            assert_eq!(b.create(d, &lead, &role, 1)?.task.id, id);
+            b.claim(id, &dev, &role, 1)?;
+            let r = TaskReport {
+                summary: "In.".into(),
+                ..Default::default()
+            };
+            let now = mother_claude_lib::claude::registry::now_ms();
+            b.finish_with(id, r, Outcome::Done, &ReviewRule::plain(false), &dev, now)?;
+            Ok(())
+        });
+        commit
+    };
+    // Its goal goes to `to`, as the user's: no session runs here.
+    let moves = |st: &AppState, to: GoalStatus| {
+        let st = st.clone();
+        let (other, pay) = (other.clone(), pay.clone());
+        async move {
+            let team = st.teams.get(&pay).unwrap();
+            let rule = delegation::goal_rule(&st, &team, Some(1), Some(to), false).await;
+            let patch = GoalPatch {
+                status: Some(to),
+                report: Some("Cards pay.".into()),
+                ..Default::default()
+            };
+            let now = mother_claude_lib::claude::registry::now_ms();
+            let by = Actor::User("Mac".into());
+            let boards = &st.teams.boards;
+            boards
+                .mutate_settled(&other, |b| b.update_goal(1, patch, &by, &rule, now))
+                .unwrap();
+        }
+    };
+    // Closed and opened again, it goes on; a second pass changes nothing.
+    let closed_and_opened = |what: &'static str| {
+        let (f, project, other) = (&f, project.clone(), other.clone());
+        async move {
+            let st = opened_again(f);
+            launcher::tick(&st).await;
+            let of = |st: &AppState| {
+                let boards = &st.teams.boards;
+                (
+                    boards.read(&project, |b| b.get(1).cloned()),
+                    boards.read(&other, |b| b.goal(1).cloned()),
+                )
+            };
+            let was = of(&st);
+            launcher::tick(&st).await;
+            if was.0.as_ref().is_some_and(|t| !t.gate_pending()) {
+                assert_eq!(of(&st), was, "{what}");
+            }
+            st
+        }
+    };
+
+    // ── the goal, its plan and its work ──
+    let mut draft = TaskDraft {
+        title: "Pay".into(),
+        goal: "Pay by card.".into(),
+        team: Some("shop-pay".into()),
+        ..Default::default()
+    };
+    let leader = f.st.teams.get(&shop).unwrap();
+    links::resolve(&f.st, &leader, &mut draft).unwrap();
+    change(&f.st, &project, &mut |b| {
+        b.create(draft.clone(), &desk(), &[], 1).map(|_| ())
+    });
+    let st = closed_and_opened("the goal is there").await;
+    moves(&st, GoalStatus::Active).await;
+    std::fs::create_dir_all(copy.join("src/pay")).unwrap();
+    let first = works(&st, 1, &[("src/pay/form.txt", "a card form\n")]);
+    moves(&st, GoalStatus::Done).await;
+    // An older try left its branch: it moves on with this one.
+    let branch = "mother-claude/shop-pay-1";
+    git(&f.project, &["branch", branch, "HEAD"]);
+
+    // ── handed over: this team's check runs on it, and fails ──
+    let st = closed_and_opened("handed over").await;
+    assert_eq!(git(&f.project, &["rev-parse", branch]), first);
+    tick_until(&st, "the check's end", || !task(&st).gate_pending()).await;
+    let g = task(&st).gate.unwrap();
+    assert_eq!(
+        (g.state.as_str(), g.commit.as_deref()),
+        ("failed", Some(&*first))
+    );
+    assert!(!f.project.join("src/pay").exists(), "never in the project");
+    assert_eq!(task(&st).status, TaskStatus::Todo);
+    let st = closed_and_opened("handed back").await;
+    let asked = goal(&st).asked_changes().unwrap().text.clone();
+    assert!(
+        asked.starts_with("The shop team's checks failed on the work you handed over.")
+            && asked.contains("missing ok.txt"),
+        "{asked}"
+    );
+
+    // ── fixed, with its branch checked out by somebody here ──
+    let read = f.project.parent().unwrap().join("read");
+    let read = read.to_str().unwrap();
+    git(&f.project, &["worktree", "add", "-q", read, branch]);
+    let second = works(&st, 2, &[("ok.txt", "ok\n")]);
+    moves(&st, GoalStatus::Done).await;
+    let st = closed_and_opened("handed over again").await;
+    assert_eq!(git(&f.project, &["rev-parse", branch]), first, "left alone");
+    let next = format!("{branch}-2");
+    assert_eq!(git(&f.project, &["rev-parse", &next]), second);
+    tick_until(&st, "the check's pass", || !task(&st).gate_pending()).await;
+    let t = task(&st);
+    assert_eq!(t.gate.as_ref().unwrap().state.as_str(), "passed");
+    assert_eq!(t.status, TaskStatus::Review, "the lead's to accept");
+    assert_eq!(t.result.unwrap().branch.as_deref(), Some(&*next));
+
+    // ── sent back by hand, with a note ──
+    let back = TaskPatch {
+        status: Some(TaskStatus::Todo),
+        note: Some("Invoices too.".into()),
+        ..Default::default()
+    };
+    change(&st, &project, &mut |b| {
+        b.update(1, back.clone(), &desk(), &[], 9).map(|_| ())
+    });
+    let st = closed_and_opened("sent back").await;
+    assert_eq!(goal(&st).status, GoalStatus::Active);
+    let asked = goal(&st).asked_changes().unwrap().text.clone();
+    assert_eq!(
+        asked,
+        "The shop team opened its task 1 again: «Invoices too.»"
+    );
+
+    // ── given up there: failed here; wanted after all, it goes on ──
+    moves(&st, GoalStatus::Cancelled).await;
+    let st = closed_and_opened("given up").await;
+    let t = task(&st);
+    assert_eq!(t.status, TaskStatus::Failed);
+    assert_eq!(
+        t.result.unwrap().summary,
+        "The shop-pay team cancelled it: Cards pay."
+    );
+    change(&st, &project, &mut |b| {
+        b.update(1, back.clone(), &desk(), &[], 9).map(|_| ())
+    });
+    let st = closed_and_opened("wanted after all").await;
+    assert_eq!(goal(&st).status, GoalStatus::Active);
+
+    // ── cancelled here, then opened again: so is the goal ──
+    let to = |s: TaskStatus| TaskPatch {
+        status: Some(s),
+        ..Default::default()
+    };
+    change(&st, &project, &mut |b| {
+        let cancel = to(TaskStatus::Cancelled);
+        b.update(1, cancel, &desk(), &[], 9).map(|_| ())
+    });
+    let st = closed_and_opened("cancelled").await;
+    assert_eq!(goal(&st).status, GoalStatus::Cancelled);
+    change(&st, &project, &mut |b| {
+        let again = to(TaskStatus::Todo);
+        b.update(1, again, &desk(), &[], 9).map(|_| ())
+    });
+    let st = closed_and_opened("and opened again").await;
+    assert_eq!(goal(&st).status, GoalStatus::Active);
+}
+
+/// A team with a repository of its own: the leading lead reads the goal's
+/// whole change there, last in that team's final review; it is finished
+/// there, and nothing of it comes here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_team_with_a_repository_of_its_own_is_reviewed_there() {
+    use mother_claude_lib::orchestration::board::{Goal, Reviewer, Task};
+    let f = boot().await;
+    repository(&f.project);
+    let pay_dir = f.project.parent().unwrap().join("pay");
+    std::fs::create_dir_all(pay_dir.join(".git")).unwrap();
+    repository(&pay_dir);
+    std::fs::create_dir_all(pay_dir.join("src/pay")).unwrap();
+    let review = json!({ "integration": { "review": true } });
+    let (shop, pay) = linked_teams(&f, &pay_dir, review).await;
+    f.st.mcp.set_enabled(true).unwrap();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&shop, "lead").expect("the leading lead");
+    let theirs = f.role_session(&pay, "lead").expect("the other lead");
+    let here = |name: &'static str, args: Value| f.tool(Some(&lead), name, args);
+    let there = |name: &'static str, args: Value| tool_in(&f, &pay_dir, &theirs, name, args);
+    let (project, other) = (
+        f.st.teams.get(&shop).unwrap().project,
+        f.st.teams.get(&pay).unwrap().project,
+    );
+    let task = || -> Task {
+        let boards = &f.st.teams.boards;
+        boards.read(&project, |b| b.get(1).cloned()).unwrap()
+    };
+    let goal = || -> Goal {
+        let boards = &f.st.teams.boards;
+        boards.read(&other, |b| b.goal(1).cloned()).unwrap()
+    };
+    let lead_heard = |text: &str| f.messages(&lead).iter().any(|m| m.contains(text));
+    let heard = |text: &str| {
+        messages_in(&pay_dir, &theirs)
+            .iter()
+            .any(|m| m.contains(text))
+    };
+
+    json_of(
+        &here(
+            "task_create",
+            json!({ "title": "Pay", "goal": "Pay by card.", "team": "pay" }),
+        )
+        .await,
+    );
+    launcher::tick(&f.st).await;
+    assert_eq!(goal().from.unwrap().code, None);
+    let form = json!({ "title": "The form", "goal": "A card form.", "role": "dev", "goalId": 1 });
+    json_of(&there("task_create", form).await);
+    json_of(&there("team_goal", json!({ "id": 1, "status": "active" })).await);
+    let approve = json!({ "team": "pay", "id": 1, "status": "active" });
+    json_of(&here("team_goal", approve).await);
+    let accepted = |id: u64| json!({ "id": id, "status": "done" });
+    let work = |id: u64, name: &'static str| {
+        let (f, other, pay_dir, there) = (&f, &other, &pay_dir, &there);
+        async move {
+            let held = || {
+                let t = f.st.teams.boards.read(other, |b| b.get(id).cloned());
+                t.filter(|t| t.status.held()).and_then(|t| t.claimed_by)
+            };
+            tick_until(&f.st, "the task is with its role", || held().is_some()).await;
+            let commit = commit_in(pay_dir, &[(name, "done\n")], name);
+            let done = json!({ "id": id, "summary": "In." });
+            let dev = held().unwrap();
+            json_of(&tool_in(f, pay_dir, &dev, "task_done", done).await);
+            json_of(&there("task_update", accepted(id)).await);
+            commit
+        }
+    };
+    let first = work(1, "src/pay/form.txt").await;
+
+    // ── its own lead first, then the leading one ──
+    let at = |who: Reviewer| goal().review.is_some_and(|r| r.at.reviewer == who);
+    tick_until(&f.st, "its final review", || at(Reviewer::Lead)).await;
+    let ok = json!({ "goal": 1, "verdict": "approve" });
+    let out = json_of(&there("task_review", ok.clone()).await);
+    assert_eq!(
+        out["next"],
+        "Goal 1's final review goes on to stage leading team, by the lead of the team it is for."
+    );
+    assert!(at(Reviewer::Leading));
+    wait_for("the leading lead is asked", || {
+        lead_heard(
+            "The pay team has finished the pay team's goal 1 «Pay» (your task 1), and its own \
+             review approved it.",
+        )
+    })
+    .await;
+    let mine = json_of(&here("team_status", json!({})).await);
+    assert!(
+        mine["yourMoves"]
+            .to_string()
+            .contains("Give your verdict on the pay team's goal 1"),
+        "{mine}"
+    );
+    let out = there("task_review", ok.clone()).await;
+    assert!(
+        error_of(&out).contains("waits for the verdict of the lead of the team it is for"),
+        "{out:?}"
+    );
+    let diff = json_of(&here("task_diff", json!({ "team": "pay", "goal": 1 })).await);
+    assert_eq!(paths_in(&diff), ["src/pay/form.txt"], "{diff}");
+    assert_eq!(diff["head"], json!(first));
+    let ask = json!({ "team": "pay", "goal": 1, "verdict": "changes", "findings": [
+        { "severity": "important", "text": "No refund" }
+    ] });
+    json_of(&here("task_review", ask).await);
+    wait_for("its lead hears what to fix", || {
+        heard("the shop team") && heard("No refund")
+    })
+    .await;
+
+    // ── fixed, approved there, finished there: done here, nothing to merge ──
+    let fix = json!({ "title": "Refunds", "goal": "Give it back.", "role": "dev", "goalId": 1 });
+    json_of(&there("task_create", fix).await);
+    let second = work(2, "src/pay/refund.txt").await;
+    let again = || {
+        goal()
+            .review
+            .is_some_and(|r| r.state.as_str() == "open" && r.at.round == 2)
+    };
+    tick_until(&f.st, "it is read again", again).await;
+    assert!(at(Reviewer::Leading), "by the one that asked");
+    let ok = json!({ "team": "pay", "goal": 1, "verdict": "approve", "head": second });
+    let out = json_of(&here("task_review", ok).await);
+    assert_eq!(out["goal"]["review"]["state"], "approved", "{out}");
+    assert_eq!(
+        out["next"],
+        "Its lead finishes it there and closes it; then your task 1 is done."
+    );
+    assert_eq!(task().status.as_str(), "todo", "until its lead finished it");
+    let done = json!({ "id": 1, "status": "done", "report": "Cards pay." });
+    json_of(&there("team_goal", done).await);
+    launcher::tick(&f.st).await;
+    let t = task();
+    assert_eq!(t.status.as_str(), "done");
+    assert_eq!(t.result.as_ref().unwrap().summary, "Cards pay.");
+    assert!(t.result.unwrap().branch.is_none() && t.merge.is_none() && t.work.is_none());
+    wait_for("the leading lead hears it", || {
+        lead_heard("Task 1 (the pay team) is done: «Cards pay.».")
+    })
+    .await;
 }
 
 /// Goals: the brief is goal 1, the lead hears of each open goal once — in

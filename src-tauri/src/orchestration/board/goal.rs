@@ -419,11 +419,16 @@ pub(super) fn finished(
         pushed_tip: push.and_then(|p| p.tip.clone()),
         commit: approved
             .or_else(|| rule.merged.as_ref().map(|m| m.commit.clone()))
-            .or_else(|| push.map(|p| p.commit.clone())),
+            .or_else(|| push.map(|p| p.commit.clone()))
+            .or_else(|| {
+                rule.base
+                    .clone()
+                    .filter(|_| rule.finish == FinishStep::HandOver)
+            }),
         target: rule
             .target
             .clone()
-            .filter(|_| rule.finish != FinishStep::Keep),
+            .filter(|_| matches!(rule.finish, FinishStep::Merge | FinishStep::Pr)),
         target_tip: merged.and_then(|m| m.target_tip.clone()),
         merged: merged.is_some(),
         pull_request,
@@ -450,6 +455,9 @@ pub(super) fn finish_line(f: &Finished) -> String {
         (FinishStep::Merge, false, None) => format!("closed without a merge into {target} found"),
         (FinishStep::Pr, false, None) => "closed without a pull request named".to_string(),
         (FinishStep::Keep, false, None) => format!("its work stays on the team's branch{at}"),
+        (FinishStep::HandOver, false, None) => {
+            format!("its work{at} goes to the team it is for, which reviews it")
+        }
     }
 }
 
@@ -516,6 +524,9 @@ pub enum GoalChangeKind {
     /// The leading lead passed what it waits for on to the user
     /// ([`Goal::for_user`]).
     PassedOn,
+    /// The team it is for asked for changes, or wants it after all: it is
+    /// open again ([`GoalFrom::asked`]).
+    HandedBack,
     /// What it comes after changed ([`Goal::after`]).
     Ordered,
     /// The checks on its whole change passed: its final review goes on.
@@ -694,7 +705,7 @@ impl Board {
     /// or none of them is done.
     pub(super) fn final_step(&self, g: u64, rule: &ReviewRule) -> Option<FinalStep> {
         let goal = self.goal(g).filter(|x| x.status == GoalStatus::Active)?;
-        let stages = rule.final_stages();
+        let stages = rule.final_stages_for(goal);
         if stages.is_empty() {
             return None;
         }
@@ -801,8 +812,8 @@ impl Board {
         now: i64,
     ) -> Option<GoalChange> {
         let step = self.final_step(g, rule)?;
-        let stages = rule.final_stages();
         let goal = self.goal(g)?.clone();
+        let stages = rule.final_stages_for(&goal);
         let mut review = goal.review.clone().unwrap_or_default();
         let mut kinds = Vec::new();
         if let FinalStep::Round { at, round } = step {
@@ -986,7 +997,11 @@ impl Board {
         }
         let lead = matches!(actor, Actor::Session { lead: true, .. });
         let user = matches!(actor, Actor::User(_));
+        let leading = matches!(actor, Actor::Leading(_));
         let st = review.at.clone();
+        // Who asked for changes may accept the change as it is after all;
+        // the user always may.
+        let may_accept = user || leading && st.reviewer == Reviewer::Leading;
         let child = st
             .child
             .and_then(|c| self.get(c))
@@ -1001,23 +1016,30 @@ impl Board {
                      lead's, then team_goal {{\"id\": {g}, \"status\": \"done\", \"report\": …}}."
                 )))
             }
-            FinalState::Changes if !lead && !user => {
+            FinalState::Changes if !lead && !may_accept => {
                 return Err(BoardError::Denied(format!(
                     "Goal {g}'s final review asked for changes: the lead writes the fix tasks, and \
                      the review opens again at stage {} once they have ended.",
                     st.stage
                 )))
             }
-            // What the user asked for is not the lead's to overrule.
-            FinalState::Changes if lead && st.reviewer == Reviewer::User => {
+            // What the user, or the team it is for, asked for is not the
+            // lead's to overrule.
+            FinalState::Changes
+                if lead && matches!(st.reviewer, Reviewer::User | Reviewer::Leading) =>
+            {
+                let who = match st.reviewer {
+                    Reviewer::Leading => "The lead of the team it is for",
+                    _ => "Your user",
+                };
                 return Err(BoardError::Denied(format!(
-                    "Your user asked for changes in goal {g}'s final review: write the fix tasks \
+                    "{who} asked for changes in goal {g}'s final review: write the fix tasks \
                      it needs (task_create with goalId {g}); its review reads the change again at \
                      stage {} once they have ended.",
                     st.stage
-                )))
+                )));
             }
-            FinalState::Changes if user => {
+            FinalState::Changes if may_accept => {
                 if draft.verdict.trim() != "approve" {
                     return Err(BoardError::Invalid(format!(
                         "Goal {g}'s final review asked for changes: the lead writes the fix tasks, \
@@ -1092,6 +1114,13 @@ impl Board {
                         ),
                     }))
                 }
+                Reviewer::Leading if !leading && !user => {
+                    return Err(BoardError::Denied(format!(
+                        "Goal {g}'s final review waits for the verdict of the lead of the team it \
+                         is for (stage {}): Mother Claude asked them.",
+                        st.stage
+                    )))
+                }
                 Reviewer::User if !user => {
                     return Err(BoardError::Denied(format!(
                         "Goal {g}'s final review waits for your user's verdict at stage {}: they \
@@ -1109,9 +1138,13 @@ impl Board {
             .filter(|h| is_oid(h))
             .or(review.head.as_deref());
         if let Some((read, now_at)) = moved_from(draft.head.as_deref(), now_at)? {
-            let again = match user {
-                true => "Look at it again, then give your verdict.".to_string(),
-                false => format!(
+            let again = match (user, leading) {
+                (true, _) => "Look at it again, then give your verdict.".to_string(),
+                (_, true) => format!(
+                    "Read it again (task_diff with its team and \"goal\": {g}) and give your \
+                     verdict on it as it is, with that head."
+                ),
+                _ => format!(
                     "Read it again (task_diff {{\"goal\": {g}}}) and give your verdict on it as it \
                      is, with that head."
                 ),
@@ -1147,7 +1180,7 @@ impl Board {
         let by_reviewer = closes.is_some();
         // Nothing is refused from here on.
         let by = actor.label();
-        let stages = rule.final_stages();
+        let stages = rule.final_stages_for(goal);
         let next = {
             let did = did_work(&self.tasks, g);
             stages
@@ -1387,7 +1420,7 @@ impl Board {
         let branch = rule.branch.as_deref().unwrap_or("the team's branch");
         let target = rule.target.as_deref().unwrap_or("its target");
         match rule.finish {
-            FinishStep::Keep => Ok(()),
+            FinishStep::Keep | FinishStep::HandOver => Ok(()),
             FinishStep::Pr if pull_request => Ok(()),
             FinishStep::Pr => Err(BoardError::Invalid(format!(
                 "This team's work goes to a pull request: push {branch} and open one against \
@@ -1774,6 +1807,20 @@ impl Board {
                 if lead && worked {
                     self.may_close(goal, rule, pull_request.is_some())?;
                 }
+                // What the team it is for asked for last is done, or ruled
+                // not to be.
+                if let Some(asked) = goal.asked_changes().filter(|_| lead && ruling.is_none()) {
+                    let fixed = self
+                        .work_of(id)
+                        .any(|t| t.ended_at.is_some_and(|e| e > asked.at));
+                    if !fixed {
+                        return Err(BoardError::Conflict(format!(
+                            "The team goal {id} is for asked for changes, and no work of it ended \
+                             since: write the fix tasks it needs (task_create with goalId {id}) — \
+                             or, when none is needed, close it with a ruling that says why."
+                        )));
+                    }
+                }
             }
         }
         // The goals whose work starts once this one is closed.
@@ -1854,6 +1901,9 @@ impl Board {
                 // Approved, or it ended: nothing waits for an answer.
                 goal.asked_at = None;
                 goal.for_user = false;
+            }
+            if let Some(f) = goal.from.as_mut().filter(|_| to.ended()) {
+                f.asked = None;
             }
             if to == GoalStatus::Active && goal.base.is_none() && free {
                 goal.base = rule.base.clone();

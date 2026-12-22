@@ -194,7 +194,7 @@ impl Board {
                 _ => GoalChangeKind::ChecksSkipped,
             });
             if matches!(review.at.reviewer, Reviewer::Role | Reviewer::Kind) {
-                let stages = rule.final_stages();
+                let stages = rule.final_stages_for(&goal);
                 let stage = stages.iter().find(|s| s.id == review.at.stage);
                 let child = self.final_child(&goal, &review.at, stage, Some(&ran), now);
                 review.at.child = Some(child.id);

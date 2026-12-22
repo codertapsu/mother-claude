@@ -103,7 +103,7 @@ impl Team {
 /// board follows merges while the team has any to make, and the work that
 /// waits is looked for in its code when that is due.
 pub async fn follow(state: &AppState, team: &Team, now: i64) {
-    let merges = team.merges();
+    let merges = super::links::merges(state, team);
     let (follows, unmerged) = state
         .teams
         .boards

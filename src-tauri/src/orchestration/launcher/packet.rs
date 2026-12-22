@@ -433,6 +433,11 @@ pub(super) fn gate_failed(g: &GateRun, elsewhere: bool) -> String {
 /// A verdict's findings, one a line, and what it could not check; past
 /// [`PACKET_FINDINGS_MAX`] the rest are counted (task_get has them all).
 pub(crate) fn verdict_body(v: &Verdict) -> String {
+    findings_text(v, " (task_get has every finding)")
+}
+
+/// [`verdict_body`], saying where the rest are (`rest`).
+pub(crate) fn findings_text(v: &Verdict, rest: &str) -> String {
     let mut out = String::new();
     let mut left = v.findings.len();
     for (i, f) in v.findings.iter().enumerate() {
@@ -454,9 +459,7 @@ pub(crate) fn verdict_body(v: &Verdict) -> String {
         left -= 1;
     }
     if left > 0 {
-        out.push_str(&format!(
-            "… and {left} more (task_get has every finding).\n"
-        ));
+        out.push_str(&format!("… and {left} more{rest}.\n"));
     }
     if !v.cannot_verify.is_empty() {
         out.push_str(&format!(
@@ -687,6 +690,14 @@ pub fn goals_text(
         // What it starts from, when it is the task of the team that leads.
         let block = match super::super::links::first_words(team, g) {
             Some(line) => format!("{block}\n\n{line}"),
+            None => block,
+        };
+        // What the team it is for asked for last.
+        let block = match g.asked_changes() {
+            Some(a) => format!(
+                "{block}\n\n{}",
+                super::super::links::asked_words(g, &a.text)
+            ),
             None => block,
         };
         // Where its final review stands, when it is in one.

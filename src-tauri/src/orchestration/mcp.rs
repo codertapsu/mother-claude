@@ -25,9 +25,9 @@ use serde_json::{json, Value};
 
 use super::board::{
     goals_named, it_them, questions_named, suggestions_of, tasks_named, AcceptanceResult,
-    AcceptanceStatus, Actor, BoardError, Evidence, GoalChangeKind, GoalDraft, GoalPatch,
-    GoalStatus, Outcome, QuestionDraft, RemoteWork, Ruling, SuggestionDraft, Task, TaskDraft,
-    TaskPatch, TaskReport, TaskStatus, Wait, WaitKind, MAX_CANNOT_VERIFY, MAX_CONCERNS,
+    AcceptanceStatus, Actor, BoardError, Evidence, FinalState, GoalChangeKind, GoalDraft,
+    GoalPatch, GoalStatus, Outcome, QuestionDraft, RemoteWork, Ruling, SuggestionDraft, Task,
+    TaskDraft, TaskPatch, TaskReport, TaskStatus, Wait, WaitKind, MAX_CANNOT_VERIFY, MAX_CONCERNS,
     MAX_CRITERIA, MAX_DELIVERABLES, MAX_EVIDENCE, MAX_FINDINGS, NEEDS,
 };
 use super::teams::{Binding, Team};
@@ -348,7 +348,8 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
             Some(g) => approver_of(state, &m.team, g),
             None => by_user.then(|| "your user".to_string()),
         };
-        out["waits"] = json!(waits_note(&task, w, who.as_deref(), m.team.merges()));
+        let merges = super::links::merges(state, &m.team);
+        out["waits"] = json!(waits_note(&task, w, who.as_deref(), merges));
     }
     Ok(ToolOutput::json(out))
 }
@@ -865,8 +866,14 @@ async fn task_diff(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         max: Option<usize>,
         #[serde(default)]
         from: Option<String>,
+        #[serde(default)]
+        team: Option<String>,
     }
     let a: Args = parse(args.clone())?;
+    let team = match &a.team {
+        Some(name) => led_team(state, &m, name)?,
+        None => m.team.clone(),
+    };
     let since_review = match a.from.as_deref() {
         None | Some("base") => false,
         Some("lastReview") => true,
@@ -888,10 +895,10 @@ async fn task_diff(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         since_review,
     };
     let out = match (&a.id, &a.goal) {
-        (Some(_), None) => super::work::task_diff(state, &m.team, task_id(&args)?, &asked).await,
+        (Some(_), None) => super::work::task_diff(state, &team, task_id(&args)?, &asked).await,
         (None, Some(g)) => {
             let g = goal_id(&json!({ "id": g }))?;
-            super::work::goal_diff(state, &m.team, g, &asked).await
+            super::work::goal_diff(state, &team, g, &asked).await
         }
         _ => {
             return Err(ToolError::invalid(
@@ -920,18 +927,44 @@ async fn task_review(state: &AppState, m: Member, args: Value) -> Result<ToolOut
              one of them.",
         ));
     }
-    let id = match goal {
-        Some(_) => 0,
-        None => task_id(&args)?,
+    let of_team = args.get("team").and_then(Value::as_str);
+    let id = match (goal, of_team) {
+        (Some(_), _) => 0,
+        (None, None) => task_id(&args)?,
+        (None, Some(_)) => {
+            return Err(ToolError::invalid(
+                "Of another team's work you review a goal's whole change: name it (goal).",
+            ))
+        }
     };
     let draft: super::board::VerdictDraft = parse({
         let mut a = args.clone();
         if let Some(o) = a.as_object_mut() {
             o.remove("id");
             o.remove("goal");
+            o.remove("team");
         }
         a
     })?;
+    if let (Some(name), Some(g)) = (of_team, goal) {
+        let team = led_team(state, &m, name)?;
+        let goal = super::links::review(state, &m.team, &team, g, draft)
+            .await
+            .map_err(ToolError::invalid)?;
+        audit_goal(state, &m, "team_review", g);
+        let approved = goal.review.as_ref().map(|r| r.state) == Some(FinalState::Approved);
+        let next = match (approved, goal.from.as_ref().map(|f| f.task)) {
+            (true, Some(task)) => {
+                format!("Its lead finishes it there and closes it; then your task {task} is done.")
+            }
+            _ => "Its lead writes the fix tasks it needs, and Mother Claude asks you again once \
+                  they have ended."
+                .to_string(),
+        };
+        return Ok(ToolOutput::json(
+            json!({ "team": team.label, "goal": goal, "next": next }),
+        ));
+    }
     // A goal's final review task stands for its goal.
     let goal = goal.or_else(|| {
         state
@@ -969,6 +1002,12 @@ async fn task_review(state: &AppState, m: Member, args: Value) -> Result<ToolOut
             task.id,
             super::board::times(task.review.as_ref().map_or(0, |r| r.round))
         ),
+        (TaskStatus::Todo, _) if task.team.is_some() => format!(
+            "Task {} goes back to {} with your findings: its goal is open again there, and the \
+             review resumes at this stage once that team hands its work over again.",
+            task.id,
+            task.for_whom().unwrap_or_default()
+        ),
         (TaskStatus::Todo, _) if task.review.is_some() => format!(
             "Task {} goes back to its role with your findings; its review resumes at this stage \
              when it is done again.",
@@ -978,9 +1017,13 @@ async fn task_review(state: &AppState, m: Member, args: Value) -> Result<ToolOut
             format!("Task {} goes back to its role with your findings.", task.id)
         }
         (_, Some(st)) if st.needs_ruling => format!(
-            "Task {} waits for the lead's ruling: its role's session and new sessions on a \
-             stronger model did not get it through review in {} rounds.",
-            task.id, st.round
+            "Task {} waits for the lead's ruling: {} did not get it through review in {} rounds.",
+            task.id,
+            match &task.team {
+                Some(t) => t.named(),
+                None => "its role's session and new sessions on a stronger model".into(),
+            },
+            st.round
         ),
         (_, Some(st)) => format!(
             "Task {} goes on to stage {}, by {}.",

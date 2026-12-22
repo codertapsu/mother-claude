@@ -1217,7 +1217,7 @@ impl Charter<'_> {
         let branch = t.team_branch().unwrap_or("the team's branch");
         let target = t.finish_target().unwrap_or("its target");
         let (step, pr) = match t.finish_step() {
-            FinishStep::Keep => (String::new(), ""),
+            FinishStep::Keep | FinishStep::HandOver => (String::new(), ""),
             FinishStep::Merge => (format!("merge {branch} into {target}, then "), ""),
             FinishStep::Pr => (
                 format!("push {branch} and open a pull request against {target}, then "),

@@ -544,6 +544,16 @@ pub async fn task_diff(
         if !is_repository(state, &repo).await {
             return Ok(no_git_task(&task));
         }
+        if let Some(t) = &task.team {
+            return Err(DiffError::NotRecorded(format!(
+                "Task {id} is with {}, and none of its work is here: work in a copy of this \
+                 project comes once that team hands it over; one in a repository of its own is \
+                 read there (task_diff {{\"team\": \"{}\", \"goal\": {}}}).",
+                t.named(),
+                t.label,
+                t.goal.map_or("…".to_string(), |g| g.to_string())
+            )));
+        }
         return Err(DiffError::NotRecorded(match (task.started_at, elsewhere) {
             (None, _) => format!("Task {id} has not been handed out yet: it has no work to read."),
             (Some(_), true) => format!(

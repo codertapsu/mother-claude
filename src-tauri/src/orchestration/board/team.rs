@@ -16,6 +16,10 @@ pub struct ForTeam {
     /// The goal it became on that team's board.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub goal: Option<u64>,
+    /// When that goal ended as this task last took what came of it: what
+    /// it ended with is taken once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub taken_at: Option<i64>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -44,8 +48,38 @@ pub struct GoalFrom {
     /// leading team's branch that Mother Claude put into this repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// What that team asked for as it sent the work back, while it stands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked: Option<Asked>,
+    /// That team cancelled its task, and the goal with it: should the task
+    /// be opened again, so is the goal.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub dropped: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// What the leading team asked for of work handed over to it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Asked {
+    pub at: i64,
+    pub text: String,
+}
+
+/// What a team hands over ([`Board::handed_over`]).
+#[derive(Debug, Clone, Default)]
+pub struct HandOver {
+    /// When its goal ended.
+    pub ended_at: i64,
+    pub report: TaskReport,
+    /// Its work here: where it starts and ends, `None` when none came (it
+    /// is in a repository of its own).
+    pub work: Option<(String, String)>,
+    /// The leading team's lead reviewed it there already.
+    pub reviewed: bool,
+    /// It was given up.
+    pub failed: bool,
 }
 
 /// What of a goal's title and brief a packet is known by.
@@ -85,6 +119,13 @@ pub(super) fn check_team_draft(draft: &TaskDraft, proposed: bool) -> Result<(), 
         ));
     }
     Ok(())
+}
+
+impl Goal {
+    /// What the team it is for asked for last, while it stands.
+    pub fn asked_changes(&self) -> Option<&Asked> {
+        self.from.as_ref().and_then(|f| f.asked.as_ref())
+    }
 }
 
 impl Board {
@@ -135,6 +176,110 @@ impl Board {
             before,
             held_by: None,
         })
+    }
+
+    /// The team task `id` is for ended its goal: its work comes into this
+    /// team's review — its gate and its stages, as a worker's finished task
+    /// does — or the task failed with it. Work that is not here is done
+    /// when the lead reviewed it where it is, and else waits for the lead.
+    /// Once for each time that goal ends.
+    pub fn handed_over(
+        &mut self,
+        id: u64,
+        hand: HandOver,
+        rule: &ReviewRule,
+        now: i64,
+    ) -> Result<Change, BoardError> {
+        let task = self.get_mut(id)?;
+        let team = task
+            .team
+            .as_mut()
+            .filter(|_| task.status == TaskStatus::Todo);
+        let Some(team) = team.filter(|t| t.taken_at != Some(hand.ended_at)) else {
+            return Err(BoardError::Conflict(format!(
+                "Task {id} waits for no other team's work now."
+            )));
+        };
+        team.taken_at = Some(hand.ended_at);
+        let by = Actor::Led(team.label.clone());
+        task.merge = None;
+        task.work = hand.work.map(|(base, head)| Work {
+            base: Some(base),
+            head: Some(head),
+            ..Default::default()
+        });
+        let outcome = match (hand.failed, hand.report.concerns.is_empty()) {
+            (true, _) => Outcome::Failed,
+            (false, true) => Outcome::Done,
+            (false, false) => Outcome::DoneWithConcerns,
+        };
+        let elsewhere = ReviewRule::plain(!hand.reviewed);
+        let rule = match hand.reviewed || self.get(id).is_some_and(|t| t.work.is_none()) {
+            true => &elsewhere,
+            false => rule,
+        };
+        self.finish_as(id, hand.report, outcome, false, rule, &by, now)
+    }
+
+    /// The leading team sends goal `id`'s work back, or opens its task
+    /// again: the goal is open once more, with what is asked (`text`).
+    pub fn handed_back(
+        &mut self,
+        id: u64,
+        text: &str,
+        actor: &Actor,
+        now: i64,
+    ) -> Result<GoalChange, BoardError> {
+        let goal = self.goal(id).ok_or(BoardError::NoGoal(id))?;
+        if !goal.status.ended() || goal.from.is_none() {
+            return Err(BoardError::Conflict(format!(
+                "Goal {id} is {}: its team has not handed it over.",
+                goal.status.as_str()
+            )));
+        }
+        // It goes on where it stopped: in planning until its plan was
+        // approved once.
+        let to = match goal.base.is_some() || goal.status == GoalStatus::Done {
+            true => GoalStatus::Active,
+            false => GoalStatus::Planning,
+        };
+        let patch = GoalPatch {
+            status: Some(to),
+            ..Default::default()
+        };
+        let mut change = self.update_goal(id, patch, actor, &GoalRule::default(), now)?;
+        let goal = self.goal_mut(id)?;
+        if let Some(f) = goal.from.as_mut() {
+            f.dropped = false;
+            f.asked = Some(Asked {
+                at: now,
+                text: clean(text, BRIEF_MAX),
+            });
+        }
+        change.goal = goal.clone();
+        change.kinds.push(GoalChangeKind::HandedBack);
+        Ok(change)
+    }
+
+    /// The leading team cancelled its task: goal `id` goes with it
+    /// ([`GoalFrom::dropped`]).
+    pub fn drop_goal(
+        &mut self,
+        id: u64,
+        actor: &Actor,
+        now: i64,
+    ) -> Result<GoalChange, BoardError> {
+        let patch = GoalPatch {
+            status: Some(GoalStatus::Cancelled),
+            ..Default::default()
+        };
+        let mut change = self.update_goal(id, patch, actor, &GoalRule::default(), now)?;
+        let goal = self.goal_mut(id)?;
+        if let Some(f) = goal.from.as_mut() {
+            f.dropped = true;
+        }
+        change.goal = goal.clone();
+        Ok(change)
     }
 
     /// The leading lead passes what goal `id` waits for — its plan's

@@ -22,16 +22,17 @@ pub async fn goal_rule(
 ) -> GoalRule {
     use super::super::templates::FinishStep;
     let t = &team.template;
-    // (A goal the leading team gave is never its lead's own to approve.)
-    let given = goal.is_some_and(|g| {
-        let goal = |b: &super::super::board::Board| b.goal(g).is_some_and(|g| g.from.is_some());
-        state.teams.boards.read(&team.project, goal)
+    let about = goal.and_then(|g| {
+        let boards = &state.teams.boards;
+        boards.read(&team.project, |b| b.goal(g).cloned())
     });
+    let about = about.unwrap_or_default();
     let mut rule = GoalRule {
-        by_user: t.plans_by_user() || given,
+        // (A goal the leading team gave is never its lead's own to approve.)
+        by_user: t.plans_by_user() || about.from.is_some(),
         base: None,
-        final_review: !team.review_rule().final_stages().is_empty(),
-        finish: t.finish_step(),
+        final_review: !team.review_rule().final_stages_for(&about).is_empty(),
+        finish: super::super::links::finish_of(team, &about),
         branch: t.team_branch().map(str::to_string),
         target: t.finish_target().map(str::to_string),
         merged: None,
@@ -44,7 +45,7 @@ pub async fn goal_rule(
         match rule.finish {
             FinishStep::Merge => rule.merged = merge_check(state, team, g).await,
             FinishStep::Pr => rule.pushed = push_check(state, team, g).await,
-            FinishStep::Keep => {}
+            FinishStep::Keep | FinishStep::HandOver => {}
         }
     }
     rule
@@ -67,7 +68,13 @@ pub fn finish_words(team: &Team, g: &Goal) -> String {
         .and_then(|r| r.head.as_deref())
         .map(|h| format!(" (at {}, the commit its review approved)", short_commit(h)))
         .unwrap_or_default();
-    match t.finish_step() {
+    match super::super::links::finish_of(team, g) {
+        FinishStep::HandOver => format!(
+            "Close it with its report — what came of it, for the {} team: {close}}}. Mother \
+             Claude hands its work{commit} over to that team, which reviews it and merges it; \
+             should it ask for changes, the goal opens again.",
+            g.from.as_ref().map_or("leading", |f| f.label.as_str())
+        ),
         FinishStep::Keep => format!(
             "Close it with its report — what came of it: {close}}}. Its work stays where it is."
         ),
@@ -241,10 +248,11 @@ pub fn final_notice(team: &Team, change: &GoalChange) -> Option<(String, bool)> 
             // On to its next stage.
             match st.reviewer {
                 Reviewer::Lead => (format!("{gave} {yours}"), true),
-                Reviewer::User => (
+                Reviewer::User | Reviewer::Leading => (
                     format!(
-                        "{gave} It waits for your user's verdict now (stage {}); you hear when \
-                         they give it.",
+                        "{gave} It waits for {}'s verdict now (stage {}); you hear when they \
+                         give it.",
+                        verdict_of(st.reviewer),
                         st.stage
                     ),
                     false,
@@ -300,11 +308,12 @@ pub fn final_notice(team: &Team, change: &GoalChange) -> Option<(String, bool)> 
         };
         match st.reviewer {
             Reviewer::Lead => (format!("{head}: {opened}. {yours}"), true),
-            Reviewer::User => (
+            Reviewer::User | Reviewer::Leading => (
                 format!(
-                    "{head}: {opened}, at stage {}: it waits for your user's verdict; you hear \
-                     when they give it.",
-                    st.stage
+                    "{head}: {opened}, at stage {}: it waits for {}'s verdict; you hear when \
+                     they give it.",
+                    st.stage,
+                    verdict_of(st.reviewer)
                 ),
                 false,
             ),
@@ -331,6 +340,14 @@ pub fn final_notice(team: &Team, change: &GoalChange) -> Option<(String, bool)> 
         None => text,
     };
     Some((text, wakes))
+}
+
+/// Whose verdict a final review waits for outside this team.
+fn verdict_of(who: Reviewer) -> &'static str {
+    match who {
+        Reviewer::Leading => "the lead of the team it is for",
+        _ => "your user",
+    }
 }
 
 /// What the lead hears when the checks on a goal's whole change failed
@@ -480,6 +497,15 @@ pub fn goal_notice(change: &GoalChange, order: Option<&str>) -> Option<String> {
     let head = format!("[Mother Claude · board] Goal {} ({})", g.id, g.title);
     if change.is(GoalChangeKind::Answered) {
         return Some(answered_notice(&head, &who, change));
+    }
+    if let Some(asked) = g
+        .asked_changes()
+        .filter(|_| change.is(GoalChangeKind::HandedBack))
+    {
+        return Some(format!(
+            "{head} is open again. {}",
+            super::super::links::asked_words(g, &asked.text)
+        ));
     }
     if change.is(GoalChangeKind::SentBack) {
         let note = g
@@ -699,9 +725,7 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
     let for_user = (change.is(GoalChangeKind::FinalReview)
         || change.is(GoalChangeKind::ChecksPassed)
         || change.is(GoalChangeKind::ChecksSkipped))
-        && change.goal.review.as_ref().is_some_and(|r| {
-            r.state == FinalState::Open && r.at.reviewer == Reviewer::User && !r.checks_pending()
-        });
+        && super::super::links::verdict_from(&team, &change.goal) == Some(Reviewer::User);
     if for_user {
         let g = &change.goal;
         crate::server::push::on_team_event(

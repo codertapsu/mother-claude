@@ -10,7 +10,13 @@
 //! ([`super::copies`]), or in a repository of its own.
 //!
 //! A task the leading team writes for it ([`super::board::ForTeam`]) becomes
-//! a goal on its board ([`super::board::GoalFrom`]). Mother Claude moves
+//! a goal on its board ([`super::board::GoalFrom`]). Its plan and its
+//! questions are the leading lead's to answer ([`answer`]). Once it is done
+//! there its work is handed over: from a copy, the approved commit comes
+//! into the application's repository as a branch and goes through the
+//! leading team's own review; from a repository of its own nothing comes, as
+//! the leading lead reviewed the goal there last ([`review`]). What a review
+//! asks for opens the goal again. Mother Claude moves
 //! them, in the launcher's loop ([`tick`]): each step reads one board, then
 //! writes the other, and says what the two should be rather than what
 //! happened, so a restart anywhere in between only takes it again.
@@ -21,13 +27,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::board::{
-    packet_sha, Actor, AnswerDraft, BoardError, ForTeam, Goal, GoalChange, GoalChangeKind,
-    GoalDraft, GoalFrom, GoalPatch, GoalRule, GoalStatus, Task, TaskDraft, TaskStatus, WaitKind,
+    packet_sha, short_commit, Actor, AnswerDraft, BoardError, FinalState, ForTeam, GateRun, Goal,
+    GoalChange, GoalChangeKind, GoalDraft, GoalFrom, GoalPatch, GoalRule, GoalStatus, HandOver,
+    Reviewer, Task, TaskDraft, TaskReport, TaskStatus, VerdictDraft, VerdictKind, WaitKind,
 };
 use super::moves::Move;
 use super::routes::{audit, team_of};
 use super::teams::{self, Team, TeamView};
-use super::templates::is_inside_relative;
+use super::templates::{is_inside_relative, FinishStep};
 use crate::claude::paths;
 use crate::claude::registry::now_ms;
 use crate::machines::code;
@@ -355,16 +362,19 @@ pub fn first_words(team: &Team, goal: &Goal) -> Option<String> {
 
 // ─────────────────────── its plan and its questions ───────────────────────
 
+/// The team goal `g` of `team` is a task of, when it leads `team` still.
+pub fn leader_of<'a>(team: &'a Team, g: &Goal) -> Option<&'a LedBy> {
+    let link = team.led_by.as_ref()?;
+    g.from.as_ref().filter(|f| f.team == link.team)?;
+    Some(link)
+}
+
 /// Whether what goal `g` of `team` waits for — its plan's approval, the
 /// answers to its questions — is the leading lead's to give: it is one of
 /// that team's tasks, and neither the link nor that lead leaves it to the
 /// user.
 pub fn asks_leader(team: &Team, g: &Goal) -> bool {
-    let theirs = |l: &LedBy| {
-        let from = g.from.as_ref();
-        l.plans == Plans::Lead && from.is_some_and(|f| f.team == l.team)
-    };
-    team.led_by.as_ref().is_some_and(theirs) && !g.for_user
+    leader_of(team, g).is_some_and(|l| l.plans == Plans::Lead) && !g.for_user
 }
 
 /// Who approves goal `g`'s plan, as `team`'s lead reads it: the leading
@@ -380,6 +390,40 @@ pub fn approver(team: &Team, g: &Goal) -> Option<String> {
     }
 }
 
+/// What `team`'s lead does with goal `g`'s approved work: a copy hands it
+/// over, whatever its template says (it has no remote, and nobody reads its
+/// branches); a repository of its own, and a goal that is nobody's task,
+/// finish the template's way.
+pub fn finish_of(team: &Team, g: &Goal) -> FinishStep {
+    match g.from.as_ref().is_some_and(|f| f.code.is_some()) {
+        true => FinishStep::HandOver,
+        false => team.template.finish_step(),
+    }
+}
+
+/// Whether `team`'s lead merges work into its code: its own workers' (as
+/// [`Team::merges`] says), or what teams that work in copies hand over.
+pub fn merges(state: &AppState, team: &Team) -> bool {
+    let writes = team.lead().is_some_and(|l| !l.read_only);
+    team.merges()
+        || writes
+            && led_teams(state, &team.id)
+                .iter()
+                .any(|t| in_a_copy(state, team, t))
+}
+
+/// What the lead of a team reads with a goal that came back.
+pub fn asked_words(g: &Goal, asked: &str) -> String {
+    let id = g.id;
+    let from = g.from.as_ref().map_or("leading", |f| f.label.as_str());
+    format!(
+        "{asked}\nWrite the fix tasks it needs (task_create with goalId {id}). Once they have \
+         ended it goes through your final review again; then close it again with its report, and \
+         the {from} team reads it once more. When something it asks for is not needed, close the \
+         goal with a ruling that says why."
+    )
+}
+
 /// What the lead of `leader` does for the teams it leads: the plans that
 /// wait for its approval, the questions it answers.
 pub fn moves_of(state: &AppState, leader: &Team) -> Vec<Move> {
@@ -390,9 +434,6 @@ pub fn moves_of(state: &AppState, leader: &Team) -> Vec<Move> {
     for team in led_teams(state, &leader.id) {
         let boards = &state.teams.boards;
         for g in boards.read(&team.project, |b| b.goals_from(&leader.id)) {
-            if !asks_leader(&team, &g) {
-                continue;
-            }
             let named = named_goal(&team, &g);
             let mut say = |what: String, since: i64| {
                 let task = g.from.as_ref().map(|f| f.task);
@@ -401,6 +442,19 @@ pub fn moves_of(state: &AppState, leader: &Team) -> Vec<Move> {
                     ..Move::to_lead(what, since)
                 });
             };
+            let read_it = verdict_from(&team, &g) == Some(Reviewer::Leading);
+            if let Some(r) = g.review.as_ref().filter(|_| read_it) {
+                say(
+                    format!(
+                        "Give your verdict on {named}, in its own repository: {}.",
+                        review_calls(&team, &g)
+                    ),
+                    r.opened_at,
+                );
+            }
+            if !asks_leader(&team, &g) {
+                continue;
+            }
             if let Some(at) = g.asked_at {
                 say(
                     format!(
@@ -435,6 +489,27 @@ fn named_goal(team: &Team, g: &Goal) -> String {
     )
 }
 
+/// Who gives the verdict goal `g`'s final review waits for now, when it is
+/// nobody's of `team`: the leading lead ([`Reviewer::Leading`]), or the user
+/// — in that lead's place too, once nobody leads `team` any more.
+pub fn verdict_from(team: &Team, g: &Goal) -> Option<Reviewer> {
+    let review = g.review.as_ref().filter(|_| !g.status.ended())?;
+    if review.state != FinalState::Open || review.checks_pending() {
+        return None;
+    }
+    match review.at.reviewer {
+        Reviewer::Leading if leader_of(team, g).is_some() => Some(Reviewer::Leading),
+        Reviewer::Leading | Reviewer::User => Some(Reviewer::User),
+        _ => None,
+    }
+}
+
+/// The calls that read its change, and give the verdict.
+fn review_calls(team: &Team, g: &Goal) -> String {
+    let at = format!("\"team\": \"{}\", \"goal\": {}", team.label, g.id);
+    format!("task_diff {{{at}}}, then task_review {{{at}, \"verdict\": …}}")
+}
+
 /// The call that reads it.
 fn read_call(team: &Team, g: &Goal) -> String {
     format!(
@@ -448,10 +523,28 @@ fn read_call(team: &Team, g: &Goal) -> String {
 /// it.
 pub fn asked_notice(team: &Team, change: &GoalChange) -> Option<String> {
     let g = &change.goal;
+    let (head, named) = ("[Mother Claude · team]", named_goal(team, g));
+    let read_on = [
+        GoalChangeKind::FinalReview,
+        GoalChangeKind::Verdict,
+        GoalChangeKind::ChecksPassed,
+        GoalChangeKind::ChecksSkipped,
+    ];
+    let read_it = verdict_from(team, g) == Some(Reviewer::Leading);
+    if read_it && read_on.iter().any(|k| change.is(*k)) {
+        return Some(format!(
+            "{head} The {} team has finished {named}, and its own review approved it. It works in \
+             a repository of its own ({}): review the whole change there — {} — against your \
+             task. approve: its lead finishes it there, and your task is done. changes, with \
+             your findings: it goes back to that team.",
+            team.label,
+            team.project,
+            review_calls(team, g)
+        ));
+    }
     if !asks_leader(team, g) {
         return None;
     }
-    let (head, named) = ("[Mother Claude · team]", named_goal(team, g));
     let at = format!("\"team\": \"{}\", \"id\": {}", team.label, g.id);
     let pass = format!(
         "When it is your user's to decide, pass it on: team_goal {{{at}, \"askUser\": true}}."
@@ -558,6 +651,47 @@ pub async fn answer(
         .ok_or_else(|| format!("Goal {id} is gone."))
 }
 
+/// The leading lead's verdict on goal `id` of `team`, which works in a
+/// repository of its own: the last stage of its final review.
+pub async fn review(
+    state: &AppState,
+    leader: &Team,
+    team: &Team,
+    id: u64,
+    verdict: VerdictDraft,
+) -> Result<Goal, String> {
+    let boards = &state.teams.boards;
+    let goal = boards.read(&team.project, |b| b.goal(id).cloned());
+    let theirs = |g: &Goal| g.from.as_ref().is_some_and(|f| f.team == leader.id);
+    let Some(goal) = goal.filter(theirs) else {
+        return Err(format!(
+            "Goal {id} of the {} team is none of your tasks.",
+            team.label
+        ));
+    };
+    if goal.from.as_ref().is_some_and(|f| f.code.is_some()) {
+        return Err(format!(
+            "The {} team works in a copy of this project: its work comes to your board with your \
+             task, and is reviewed there (task_review with the task's id).",
+            team.label
+        ));
+    }
+    let by = Actor::Leading(leader.label.clone());
+    let (rule, head) = (
+        team.review_rule(),
+        super::delegation::branch_tip(state, team).await,
+    );
+    let (change, settled) = boards
+        .mutate_settled(&team.project, |b| {
+            b.review_goal(id, verdict, &by, &rule, head, now_ms())
+        })
+        .map_err(|e| e.to_string())?;
+    let goal = change.goal.clone();
+    super::delegation::on_goal_change(state, &team.id, change).await;
+    super::delegation::on_changes(state, &team.id, settled).await;
+    Ok(goal)
+}
+
 /// What the leading lead answers ([`answer`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Answer {
@@ -616,9 +750,13 @@ async fn give(state: &AppState, leader: &Team, team: &Team) {
         if let Ok(change) = taken {
             super::delegation::on_change(state, &leader.id, change).await;
         }
+        if goal.status.ended() {
+            came_of_it(state, leader, team, &task, &goal).await;
+            continue;
+        }
         let (title, brief) = packet_of(leader, &task);
         let said = goal.from.as_ref().map(|f| f.packet.as_str());
-        if !goal.status.ended() && said != Some(packet_sha(&title, &brief).as_str()) {
+        if said != Some(packet_sha(&title, &brief).as_str()) {
             let by = Actor::Leading(leader.label.clone());
             let changed = boards.mutate(&team.project, |b| {
                 b.from_changed(goal.id, &title, &brief, &by, now_ms())
@@ -685,6 +823,194 @@ async fn bring_code(
     Ok(Some(tip))
 }
 
+/// `goal` has ended and its `task` is open: what came of it is handed over,
+/// once for each time it ends — or, when the task was sent back or opened
+/// again since, the goal goes on.
+async fn came_of_it(state: &AppState, leader: &Team, team: &Team, task: &Task, goal: &Goal) {
+    let ended_at = goal.ended_at.unwrap_or(goal.updated_at);
+    let taken = task.team.as_ref().and_then(|t| t.taken_at) == Some(ended_at);
+    let dropped = goal.from.as_ref().is_some_and(|f| f.dropped);
+    if task.status != TaskStatus::Todo {
+        return;
+    }
+    let boards = &state.teams.boards;
+    if taken || dropped {
+        let by = Actor::Leading(leader.label.clone());
+        let text = asked_of(leader, task);
+        let back = boards.mutate_settled(&team.project, |b| {
+            b.handed_back(goal.id, &text, &by, now_ms())
+        });
+        match back {
+            Ok((change, settled)) => {
+                super::delegation::on_goal_change(state, &team.id, change).await;
+                super::delegation::on_changes(state, &team.id, settled).await;
+            }
+            Err(e) => trouble(state, leader, team, task, &e.to_string()).await,
+        }
+        return;
+    }
+    let hand = match hand_over(state, leader, team, task, goal).await {
+        Ok(h) => h,
+        Err(why) => return trouble(state, leader, team, task, &why).await,
+    };
+    let rule = leader.review_rule();
+    let taken = boards.mutate_settled(&leader.project, |b| {
+        b.handed_over(task.id, hand, &rule, now_ms())
+    });
+    match taken {
+        Ok((change, settled)) => {
+            super::delegation::on_change(state, &leader.id, change).await;
+            super::delegation::on_changes(state, &leader.id, settled).await;
+        }
+        Err(e) => trouble(state, leader, team, task, &e.to_string()).await,
+    }
+}
+
+/// What came of `goal`, as `task` takes it: its report, and from a copy its
+/// approved commit, brought here as a branch of the task's own.
+async fn hand_over(
+    state: &AppState,
+    leader: &Team,
+    team: &Team,
+    task: &Task,
+    goal: &Goal,
+) -> Result<HandOver, String> {
+    let report = goal.report.clone().unwrap_or_default();
+    let mut hand = HandOver {
+        ended_at: goal.ended_at.unwrap_or(goal.updated_at),
+        ..Default::default()
+    };
+    if goal.status == GoalStatus::Cancelled {
+        hand.failed = true;
+        hand.report.summary = match report.is_empty() {
+            true => format!(
+                "The {} team cancelled it (its goal {}).",
+                team.label, goal.id
+            ),
+            false => format!("The {} team cancelled it: {report}", team.label),
+        };
+        return Ok(hand);
+    }
+    let from_copy = goal.from.as_ref().is_some_and(|f| f.code.is_some());
+    // In a repository of its own the leading lead read it there, last.
+    let approved = goal.review.as_ref().map(|r| r.state) == Some(FinalState::Approved);
+    hand.reviewed = !from_copy && approved;
+    // What its own checks went without is said to whoever reads this.
+    let without = goal.review.iter().filter_map(|r| r.gate.as_ref());
+    let without = without
+        .filter(|g| g.went_without())
+        .map(|g| format!("Its checks: {}", g.told_without()));
+    hand.report = match hand.reviewed {
+        // (Its lead has seen that already.)
+        true => TaskReport {
+            summary: std::iter::once(report)
+                .chain(without)
+                .collect::<Vec<_>>()
+                .join(" "),
+            ..Default::default()
+        },
+        false => TaskReport {
+            summary: report,
+            concerns: without.collect(),
+            ..Default::default()
+        },
+    };
+    let commit = goal.finish.as_ref().and_then(|f| f.commit.clone());
+    if let Some(commit) = commit.filter(|_| from_copy) {
+        let (branch, base) = land(state, leader, team, task, &commit).await?;
+        let changed = super::work::goal_changed(state, leader, Some(&base), Some(&commit)).await;
+        hand.report.branch = Some(branch);
+        hand.report.changed = changed;
+        hand.work = Some((base, commit));
+    }
+    Ok(hand)
+}
+
+/// `commit` of `team`'s copy in the application's repository, as a branch
+/// for `task` (`mother-claude/<team>-<task>`): its name, and where what it
+/// brings starts.
+async fn land(
+    state: &AppState,
+    leader: &Team,
+    team: &Team,
+    task: &Task,
+    commit: &str,
+) -> Result<(String, String), String> {
+    let Some(tip) = super::delegation::branch_tip(state, leader).await else {
+        return Err(format!(
+            "{} has no commit to compare it with",
+            leader.project
+        ));
+    };
+    let git = state.machines.moves.git();
+    let (from, to) = (team.project.clone(), leader.project.clone());
+    let name = format!("mother-claude/{}-{}", team.label, task.id);
+    let commit = commit.to_string();
+    let landed = tokio::task::spawn_blocking(move || {
+        // A branch somebody has checked out is left alone: the next name.
+        let mut last = None;
+        for n in 1..=9 {
+            let name = match n {
+                1 => name.clone(),
+                n => format!("{name}-{n}"),
+            };
+            let full = format!("refs/heads/{name}");
+            match code::share_commit(&git, from.as_ref(), &commit, to.as_ref(), &full) {
+                Ok(()) => {
+                    let base = code::merge_base(&git, to.as_ref(), &tip, &commit)?;
+                    return Ok((name, base.unwrap_or(tip)));
+                }
+                Err(e @ code::CodeError::Invalid { .. }) => last = Some(e),
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last.unwrap_or(code::CodeError::FetchMismatch))
+    });
+    landed
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("its work could not be brought here: {e}"))
+}
+
+/// What the leading team asks for as its task goes back: its last verdict,
+/// or what its checks found since, or that it wants it after all.
+fn asked_of(leader: &Team, task: &Task) -> String {
+    let who = format!("The {} team", leader.label);
+    if let Some(g) = task.gate_sent_back() {
+        return format!(
+            "{who}'s checks failed on the work you handed over. {}",
+            gate_words(g)
+        );
+    }
+    let verdict = task.verdicts.last();
+    let since = verdict.filter(|v| v.verdict == VerdictKind::Changes);
+    match since {
+        Some(v) => format!(
+            "{who} reviewed the work you handed over ({}) and asks for changes: {}{}",
+            v.head.as_deref().map(short_commit).unwrap_or_default(),
+            match v.summary.trim() {
+                "" => String::new(),
+                s => format!("«{s}»\n"),
+            },
+            super::launcher::findings_text(v, "").trim_end()
+        ),
+        None => match task.progress.last() {
+            Some(n) => format!("{who} opened its task {} again: «{}»", task.id, n.text),
+            None => format!("{who} opened its task {} again.", task.id),
+        },
+    }
+}
+
+/// How a failed run of the leading team's checks ended, and what it printed
+/// last.
+fn gate_words(g: &GateRun) -> String {
+    let tail = match g.tail.trim() {
+        "" => "It printed nothing.".to_string(),
+        t => format!("Its output ends:\n```\n{t}\n```"),
+    };
+    format!("{} {}. {tail}", g.shown(), g.line())
+}
+
 /// Why `task` is not with `team` yet: in its history, once, and tried again
 /// at every pass.
 async fn trouble(state: &AppState, leader: &Team, team: &Team, task: &Task, why: &str) {
@@ -710,14 +1036,8 @@ async fn take_back(state: &AppState, leader: &Team, team: &Team) {
         if !matches!(task, None | Some(TaskStatus::Cancelled)) {
             continue;
         }
-        let patch = GoalPatch {
-            status: Some(GoalStatus::Cancelled),
-            ..Default::default()
-        };
         let by = Actor::Leading(leader.label.clone());
-        let ended = boards.mutate_settled(&team.project, |b| {
-            b.update_goal(goal.id, patch, &by, &GoalRule::default(), now_ms())
-        });
+        let ended = boards.mutate_settled(&team.project, |b| b.drop_goal(goal.id, &by, now_ms()));
         if let Ok((change, settled)) = ended {
             super::delegation::on_goal_change(state, &team.id, change).await;
             super::delegation::on_changes(state, &team.id, settled).await;

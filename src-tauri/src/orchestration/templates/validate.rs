@@ -483,7 +483,7 @@ pub(super) fn validate_finish(t: &Template, r: &mut Report) {
         return;
     }
     let step = t.finish_step();
-    if step == FinishStep::Keep {
+    if matches!(step, FinishStep::Keep | FinishStep::HandOver) {
         if t.finish_target().is_some() {
             r.warn(
                 "integration.target",

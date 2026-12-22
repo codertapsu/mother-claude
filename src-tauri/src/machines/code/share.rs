@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use super::apply::other_worktree_on;
 use super::check::{is_oid, valid_branch};
 use super::copy::share_objects;
 use super::git::{GitOp, GitRunner};
@@ -20,7 +21,8 @@ const SHARE_REFS: &str = "refs/mother-claude/share";
 /// `to` as `name` ([`APPLICATION_REF`], or a branch): fetched there, its Git
 /// LFS files with it. Neither one's checkout, index or other refs change,
 /// and what `name` was before is replaced: whether it may be is the
-/// caller's to know.
+/// caller's to know. A branch somebody has checked out there is left as it
+/// is ([`CodeError::Invalid`]).
 pub fn share_commit(
     git: &GitRunner,
     from: &Path,
@@ -40,6 +42,10 @@ pub fn share_commit(
     }
     let op = git.begin()?;
     let (from, to) = (repo_info(&op, from)?, repo_info(&op, to)?);
+    let taken = to.sym.as_deref() == Some(name) || other_worktree_on(&op, &to.top, name)?.is_some();
+    if taken {
+        return Err(bad("branch (checked out there)", name));
+    }
     let whole = format!("{commit}^{{commit}}");
     if op.rev(&from.top, &whole)?.as_deref() != Some(commit) {
         return Err(bad("commit (not in this repository)", commit));
@@ -53,6 +59,24 @@ pub fn share_commit(
         return Err(CodeError::FetchMismatch);
     }
     share_objects(&op, &from, commit, &to)
+}
+
+/// Where the histories of two commits part, in the repository at `repo`:
+/// what `b` brings that `a` lacks starts there. `None`: they share none, or
+/// one of them is not there.
+pub fn merge_base(
+    git: &GitRunner,
+    repo: &Path,
+    a: &str,
+    b: &str,
+) -> Result<Option<String>, CodeError> {
+    if !is_oid(a) || !is_oid(b) {
+        return Ok(None);
+    }
+    let op = git.begin()?;
+    let out = op.cmd(repo).args(["merge-base", a, b]).output()?;
+    let base = super::git::trim_text(&out.stdout);
+    Ok((out.success && is_oid(&base)).then_some(base))
 }
 
 /// The commit is named there for the fetch: an older git gives no other.
@@ -121,8 +145,9 @@ mod tests {
         assert_eq!(at(&pay, APPLICATION_REF), new);
         assert_eq!(seen(&shop), before.0, "nothing of it stays there");
         let (status, head, refs) = seen(&pay);
-        assert_eq!((status, head), (before.1 .0, before.1 .1));
-        assert_eq!(refs, format!("{}\n{APPLICATION_REF}", before.1 .2));
+        let (was, start, refs_before) = before.1;
+        assert_eq!((&status, &head), (&was, &start));
+        assert_eq!(refs, format!("{refs_before}\n{APPLICATION_REF}"));
         // Again, and once it moved: the same call.
         share_commit(&git, &shop, &new, &pay, APPLICATION_REF).unwrap();
         let newer = commit(&op, &shop, "more.md");
@@ -134,6 +159,25 @@ mod tests {
         share_commit(&git, &pay, &work, &shop, branch).unwrap();
         assert_eq!(at(&shop, branch), work);
         assert_eq!(at(&shop, "HEAD"), newer);
+        // Where the two part: the copy never took the newer commits in.
+        assert_eq!(merge_base(&git, &shop, &newer, &work).unwrap(), Some(start));
+        assert_eq!(merge_base(&git, &shop, &newer, "HEAD").unwrap(), None);
+        // Never under somebody who has it checked out.
+        op.git(
+            &shop,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "../read",
+                "mother-claude/shop-pay-7",
+            ],
+        )
+        .unwrap();
+        assert!(share_commit(&git, &pay, &new, &shop, branch).is_err());
+        let own = op.git(&shop, &["symbolic-ref", "HEAD"]).unwrap();
+        assert!(share_commit(&git, &pay, &new, &shop, &own).is_err());
+        assert_eq!(at(&shop, branch), work);
         // Only a commit it has, to a name that is one.
         let gone = "0".repeat(40);
         assert!(share_commit(&git, &shop, &gone, &pay, APPLICATION_REF).is_err());

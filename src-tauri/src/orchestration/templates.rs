@@ -326,6 +326,11 @@ pub enum FinishStep {
     /// Push the team's branch and open a pull request against `target`:
     /// kept as the lead gives it, which Mother Claude does not check.
     Pr,
+    /// Nothing of its own: the team works for another one, in a copy of its
+    /// project, and Mother Claude hands the approved commit over to it
+    /// (`orchestration::links`). For a goal that is nobody's task, as
+    /// `Keep`.
+    HandOver,
     /// Leave it on the team's branch. (A step a newer version writes reads
     /// as this: Mother Claude never asks for a step it does not know.)
     #[default]
@@ -339,6 +344,7 @@ impl FinishStep {
             Self::Keep => "keep",
             Self::Merge => "merge",
             Self::Pr => "pr",
+            Self::HandOver => "handOver",
         }
     }
 }

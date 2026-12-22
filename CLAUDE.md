@@ -266,7 +266,18 @@ moves them, one board at a time and by what both say now, never by what
 happened: every step may be taken again. That goal's plan and questions are
 the leading lead's to answer (`links::answer`, `Actor::Leading`, `team_goal
 {team, id}`), or the user's once that lead passes them on (`Goal.for_user`)
-or the link says so (`plans: user`); never its own lead's.
+or the link says so (`plans: user`); never its own lead's. **Its work is
+handed over** once that goal is done there, once for each time it ends
+(`ForTeam.taken_at`): from a copy the approved commit comes here as a branch
+(`mother-claude/<team>-<task>`, `links::land`; never one somebody has
+checked out) and goes through the leading team's own checks, stages and
+merge as a worker's finished task (`Board::handed_over`); from a repository
+of its own nothing comes: the leading lead's verdict is the last stage of
+that goal's final review there (`Reviewer::Leading`, `task_review {team,
+goal}`). What is asked for opens the goal again (`Board::handed_back`), and
+its lead closes it again only after new work or with a ruling. Mother Claude
+only moves refs of its own between the two repositories: the leading lead
+merges.
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

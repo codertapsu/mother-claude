@@ -130,10 +130,10 @@ pub fn of(team: &Team, board: &Board) -> Vec<Move> {
         .find(|r| r.lead)
         .map(|r| r.id.as_str());
     let rule = team.review_rule();
-    let final_review = !rule.final_stages().is_empty();
     let due = board.final_reviews_due(&rule);
     let mut out = Vec::new();
     for g in board.goals.iter().filter(|g| !g.status.ended()) {
+        let final_review = !rule.final_stages_for(g).is_empty();
         out.extend(goal_move(team, board, g, final_review, due.contains(&g.id)));
         // It comes after a goal that was cancelled: its work cannot start
         // until the lead decides.
@@ -287,6 +287,22 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
             .goal(id),
         );
     }
+    // The team it is for asked for changes, and nothing was done since.
+    if let Some(asked) = g.asked_changes().filter(|a| ended <= a.at) {
+        let from = g.from.as_ref().map_or("leading", |f| f.label.as_str());
+        return Some(
+            Move::new(
+                Who::Lead,
+                format!(
+                    "The {from} team asked for changes on goal {id} {title}: write the fix tasks \
+                     it needs (task_create with goalId {id}), or close it again with a ruling \
+                     that says why none is needed."
+                ),
+                asked.at,
+            )
+            .goal(id),
+        );
+    }
     if due {
         return Some(
             Move::new(
@@ -359,6 +375,18 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
                 ),
                 r.opened_at,
             ),
+            // The lead's of the team it is for.
+            Reviewer::Leading => {
+                let what = format!("Give the verdict on goal {id} {title}'s whole change.");
+                match super::links::leader_of(team, g) {
+                    Some(l) => Move {
+                        team: Some(l.team.clone()),
+                        ..Move::new(Who::Team, what, r.opened_at)
+                    },
+                    // (Nobody leads this team any more.)
+                    None => Move::new(Who::User, what, r.opened_at),
+                }
+            }
             // A role's or a kind's: its review task's move.
             Reviewer::Role | Reviewer::Kind => return None,
         },
@@ -526,7 +554,7 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
                     format!("Open task {id} {title}'s review at the {} stage.", s.stage),
                     t.updated_at,
                 ),
-                Reviewer::Role | Reviewer::Kind => return None,
+                Reviewer::Role | Reviewer::Kind | Reviewer::Leading => return None,
             };
             Some(m.task(t))
         }
@@ -552,7 +580,8 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orchestration::board::{GoalReview, Verdict, VerdictKind, Wait};
+    use crate::orchestration::board::{Asked, GoalFrom, GoalReview, Verdict, VerdictKind, Wait};
+    use crate::orchestration::links::LedBy;
     use crate::orchestration::teams::{self, Team};
     use crate::orchestration::templates::Approver;
     use crate::orchestration::templates::{self, Stage};
@@ -1068,6 +1097,40 @@ mod tests {
         assert!(moves[0].what.contains("task_review {\"goal\": 1}"));
         b.goals[0].review.as_mut().unwrap().at = at(Reviewer::User);
         assert_eq!(who(&of(&t, &b)), vec![(Who::User, Some(1), None)]);
+        // At the leading team's: that team's, while it leads this one.
+        b.goals[0].review.as_mut().unwrap().at = at(Reviewer::Leading);
+        b.goals[0].from = Some(GoalFrom {
+            team: "tm_shop".into(),
+            label: "shop".into(),
+            ..Default::default()
+        });
+        assert_eq!(who(&of(&t, &b)), vec![(Who::User, Some(1), None)]);
+        let mut led = reviewed();
+        led.led_by = Some(LedBy {
+            team: "tm_shop".into(),
+            ..Default::default()
+        });
+        let moves = of(&led, &b);
+        assert_eq!(who(&moves), vec![(Who::Team, Some(1), None)]);
+        assert_eq!(moves[0].team.as_deref(), Some("tm_shop"));
+        // It sent the work back after all of it was done: the lead's.
+        let mut back = b.clone();
+        back.goals[0].review = None;
+        back.goals[0].from.as_mut().unwrap().asked = Some(Asked {
+            at: 450,
+            text: "No refund".into(),
+        });
+        let moves = of(&led, &back);
+        assert_eq!(who(&moves), vec![(Who::Lead, Some(1), None)]);
+        assert!(moves[0].what.starts_with("The shop team asked for changes"));
+        // Its fixes ended: the review is Mother Claude's to open.
+        back.tasks[0].ended_at = Some(460);
+        assert_eq!(
+            who(&of(&led, &back)),
+            vec![(Who::MotherClaude, Some(1), None)]
+        );
+        b.goals[0].from = None;
+        b.goals[0].review.as_mut().unwrap().at = at(Reviewer::User);
         // Changes asked: the lead writes the fixes.
         let r = b.goals[0].review.as_mut().unwrap();
         r.state = FinalState::Changes;

@@ -273,7 +273,8 @@ pub fn definitions() -> Vec<ToolDef> {
                 with files (paths as the list gives them, at most 20). goal instead of id: the \
                 goal's whole change, from where the team's branch was when its plan was \
                 approved to where it is now (once the goal is done, to where its work ended \
-                when it closed). A folder that is not a git repository has no \
+                when it closed). With team, the lead's: of a team that works for this one. A \
+                folder that is not a git repository has no \
                 diff: you get the files its role said it changed. Read-only."
                 .into(),
             input_schema: json!({
@@ -281,6 +282,7 @@ pub fn definitions() -> Vec<ToolDef> {
                 "properties": {
                     "id": id_property(),
                     "goal": { "type": ["integer", "string"], "description": "A goal's number instead of a task's (team_status lists them)." },
+                    "team": { "type": "string", "description": "The task's or the goal's team, when it is one that works for yours (its label)." },
                     "files": { "type": "array", "items": { "type": "string" }, "maxItems": code::MAX_ASKED, "description": "Only these files' patches." },
                     "max": { "type": "integer", "minimum": 0, "maximum": code::MAX_BUDGET, "description": "The patches' byte budget." },
                     "from": { "type": "string", "enum": ["base", "lastReview"], "description": "Where a task's diff starts: base (where its work started, the default) or lastReview (where its work was at its last verdict: what changed since)." }
@@ -319,13 +321,16 @@ pub fn definitions() -> Vec<ToolDef> {
                 asked a second time, it waits for the lead's ruling. Once changes were asked \
                 for, the lead may rule that none is needed: approve, with a ruling. head: the \
                 commit you read, as task_diff gave it (its head); when the work moved on since, \
-                your verdict is refused (work_moved): read it again."
+                your verdict is refused (work_moved): read it again. With team and goal, the \
+                lead's: the last stage of the final review of a goal your team gave a team that \
+                works in a repository of its own."
                 .into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": ["integer", "string"], "description": "The task under review (or the review task you hold)." },
                     "goal": { "type": ["integer", "string"], "description": "A goal's number instead: your verdict in its final review." },
+                    "team": { "type": "string", "description": "With goal: the team whose goal it is, one that works for yours (its label)." },
                     "verdict": { "type": "string", "enum": ["approve", "changes"] },
                     "spec": { "type": "string", "enum": ["ok", "missing", "extra"], "description": "Does it do what its packet asks (ok when left out)." },
                     "summary": { "type": "string", "description": "Your verdict in a few sentences." },

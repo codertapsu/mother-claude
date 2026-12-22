@@ -191,3 +191,377 @@ fn a_task_of_the_leading_team_is_one_goal_here() {
     let text = serde_json::to_string(&b).unwrap();
     assert_eq!(serde_json::from_str::<Board>(&text).unwrap(), b);
 }
+
+/// A board whose task 1 is for the shop-pay team, on that team's board as
+/// its goal 3.
+fn with_pay() -> Board {
+    let mut b = Board::new("/p");
+    b.create(for_pay("Pay", vec![]), &lead(), &crew(), 1)
+        .unwrap();
+    b.settle(2);
+    b.taken_by_team(1, 3, 3).unwrap();
+    b
+}
+
+/// What that team hands over as its goal ended at `at`.
+fn hand(at: i64) -> HandOver {
+    HandOver {
+        ended_at: at,
+        report: TaskReport {
+            summary: "Cards pay".into(),
+            branch: Some("mother-claude/shop-pay-1".into()),
+            ..Default::default()
+        },
+        work: Some(("a".repeat(40), "b".repeat(40))),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn what_a_team_hands_over_goes_through_this_teams_review() {
+    let rule = staged(&[("check", "checker"), ("final", "lead")]);
+    let mut b = with_pay();
+    b.keep_merges(true, 4);
+    assert_eq!(b.get(1).unwrap().to_merge(), None);
+    let c = b.handed_over(1, hand(10), &rule, 11).unwrap();
+    assert_eq!(c.kinds, [ChangeKind::Review]);
+    let t = &c.task;
+    assert_eq!((t.status, t.blocked.as_deref()), (TaskStatus::Review, None));
+    assert_eq!((t.wait.as_ref(), t.gate.as_ref()), (None, None));
+    assert!(logged(t, "status", "todo → review"));
+    assert_eq!(
+        t.history.iter().rev().nth(1).unwrap().by,
+        "the shop-pay team"
+    );
+    let st = t.stage().unwrap();
+    assert_eq!((st.stage.as_str(), st.round), ("check", 1));
+    assert_eq!(t.team.as_ref().unwrap().taken_at, Some(10));
+    // Once for each time its goal ends.
+    let e = b.handed_over(1, hand(10), &rule, 12).unwrap_err();
+    assert_eq!(e.code(), "conflict");
+    // Its review is a role's, as of any task.
+    let opened = b.open_review(1, &rule, 13);
+    assert_eq!(opened.len(), 2);
+    assert!(opened[0].task.title.contains("Pay"));
+    let me = worker("s-c", "checker");
+    b.claim(2, &me, &crew(), 14).unwrap();
+    let c = b
+        .review(1, changes("important", "No refund"), &me, &rule, 15)
+        .unwrap();
+    assert!(c.iter().any(|c| c.is(ChangeKind::Reopened)));
+    // Sent back: it waits for that team again, and what it ended with is
+    // not taken twice.
+    b.settle(16);
+    let t = b.get(1).unwrap().clone();
+    assert_eq!(t.status, TaskStatus::Todo);
+    assert_eq!(t.wait.as_ref().unwrap().kind, WaitKind::Team);
+    assert_eq!(
+        t.blocked.as_deref(),
+        Some("With the shop-pay team: its goal 3.")
+    );
+    assert!(b.handed_over(1, hand(10), &rule, 17).is_err());
+    // Its fixes go on at that stage, a round later; accepted at last, its
+    // work waits for the lead's merge.
+    let t = b.handed_over(1, hand(20), &rule, 21).unwrap().task;
+    let st = t.stage().unwrap();
+    assert_eq!((st.stage.as_str(), st.round), ("check", 2));
+    b.open_review(1, &rule, 21);
+    b.claim(3, &me, &crew(), 22).unwrap();
+    b.review(1, verdict("approve"), &me, &rule, 22).unwrap();
+    b.review(1, verdict("approve"), &lead(), &rule, 23).unwrap();
+    b.settle(24);
+    let t = b.get(1).unwrap();
+    assert_eq!(t.status, TaskStatus::Done);
+    assert_eq!(t.unmerged(), Some("b".repeat(40).as_str()));
+}
+
+#[test]
+fn a_team_that_did_not_get_it_through_is_ruled_on_and_no_new_session_starts() {
+    let mut rule = staged(&[("check", "checker")]);
+    rule.max_rounds = 1;
+    let mut b = with_pay();
+    let me = worker("s-c", "checker");
+    let ask = |b: &mut Board, at: i64| {
+        b.handed_over(1, hand(at), &rule, at).unwrap();
+        let review = b.open_review(1, &rule, at)[0].task.id;
+        b.claim(review, &me, &crew(), at).unwrap();
+        let all = b.review(1, changes("important", "Again"), &me, &rule, at + 1);
+        let of_work = |c: &Change| c.task.id == 1;
+        all.unwrap().into_iter().find(of_work).unwrap()
+    };
+    // Its rounds count as a role's do, without a new session of a role.
+    for at in [10, 20] {
+        let c = ask(&mut b, at);
+        assert!(
+            c.is(ChangeKind::Reopened) && !c.is(ChangeKind::Fresh),
+            "{at}"
+        );
+        assert!(!c.task.review.as_ref().unwrap().fresh);
+        b.settle(at + 2);
+    }
+    let c = ask(&mut b, 30);
+    assert!(c.is(ChangeKind::RulingDue));
+    assert_eq!(c.task.status, TaskStatus::Review);
+    assert!(c.task.stage().unwrap().needs_ruling);
+}
+
+#[test]
+fn work_that_is_not_here_is_the_leads_to_accept_unless_it_read_it_there() {
+    let rule = staged(&[("check", "checker")]);
+    let elsewhere = |reviewed: bool| HandOver {
+        work: None,
+        reviewed,
+        ..hand(10)
+    };
+    // Reviewed where it is: done, and nothing to merge.
+    let mut b = with_pay();
+    b.keep_merges(true, 4);
+    let c = b.handed_over(1, elsewhere(true), &rule, 11).unwrap();
+    assert_eq!(c.kinds, [ChangeKind::Done]);
+    b.settle(12);
+    assert!(b.get(1).unwrap().merge.is_none());
+    // Closed there without that: nobody here can read it but by its report.
+    let mut b = with_pay();
+    let c = b.handed_over(1, elsewhere(false), &rule, 11).unwrap();
+    assert_eq!(c.kinds, [ChangeKind::Review]);
+    assert!(c.task.stage().is_none());
+    b.update(1, status(TaskStatus::Done), &lead(), &crew(), 12)
+        .unwrap();
+    assert_eq!(b.get(1).unwrap().status, TaskStatus::Done);
+    // Given up there: failed here, until the lead wants it after all.
+    let mut b = with_pay();
+    let gave_up = HandOver {
+        failed: true,
+        ..elsewhere(false)
+    };
+    let c = b.handed_over(1, gave_up, &rule, 11).unwrap();
+    assert_eq!(c.kinds, [ChangeKind::Failed]);
+    b.update(1, status(TaskStatus::Todo), &lead(), &crew(), 12)
+        .unwrap();
+    b.settle(13);
+    let t = b.get(1).unwrap();
+    assert_eq!(t.wait.as_ref().unwrap().kind, WaitKind::Team);
+    assert_eq!(t.team.as_ref().unwrap().taken_at, Some(10));
+}
+
+/// A board with goal 1, the shop team's task 7 (`code`: the application's
+/// commit in this team's copy), its plan approved and its one task done.
+fn worked_on(code: Option<&str>) -> Board {
+    let mut b = Board::new("/p");
+    let shop = Actor::Leading("shop".into());
+    let from = GoalFrom {
+        team: "tm_shop".into(),
+        label: "shop".into(),
+        task: 7,
+        packet: packet_sha("Pay", ""),
+        code: code.map(str::to_string),
+        ..Default::default()
+    };
+    let goal = GoalDraft {
+        from: Some(from),
+        ..set("Pay")
+    };
+    b.create_goal(goal, &shop, &GoalRule::default(), 1).unwrap();
+    let rule = GoalRule {
+        base: Some("base0".into()),
+        ..Default::default()
+    };
+    b.update_goal(1, to(GoalStatus::Active), &shop, &rule, 2)
+        .unwrap();
+    work_on(&mut b, 1, 3);
+    b
+}
+
+/// Task `id` of goal 1, written and done by `impl-a`.
+fn work_on(b: &mut Board, id: u64, at: i64) {
+    let d = TaskDraft {
+        goal_id: Some(1),
+        ..draft("Cards", "impl-a")
+    };
+    assert_eq!(b.create(d, &lead(), &crew(), at).unwrap().task.id, id);
+    let w = worker("s-a", "impl-a");
+    b.claim(id, &w, &crew(), at).unwrap();
+    let plain = ReviewRule::plain(false);
+    b.finish_with(id, report(&[]), Outcome::Done, &plain, &w, at)
+        .unwrap();
+}
+
+fn closing() -> GoalPatch {
+    GoalPatch {
+        status: Some(GoalStatus::Done),
+        report: Some("Cards pay".into()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_goal_handed_back_is_open_until_what_was_asked_is_done_or_ruled_on() {
+    let rule = unstaged(true);
+    let commit = "c".repeat(40);
+    let mut b = worked_on(Some(&"a".repeat(40)));
+    // A copy's goal ends with its own team's review.
+    assert_eq!(rule.final_stages_for(b.goal(1).unwrap()).len(), 1);
+    let over = GoalRule {
+        final_review: true,
+        finish: FinishStep::HandOver,
+        ..Default::default()
+    };
+    let shop = Actor::Leading("shop".into());
+    assert!(b.handed_back(1, "Again", &shop, 4).is_err(), "it is open");
+    let approve = |b: &mut Board, at: i64| {
+        b.open_final_review(1, &rule, Some(commit.clone()), at)
+            .unwrap();
+        b.review_goal(1, verdict("approve"), &lead(), &rule, None, at + 1)
+            .unwrap();
+    };
+    approve(&mut b, 4);
+    let c = b.update_goal(1, closing(), &lead(), &over, 6).unwrap();
+    let f = c.goal.finish.as_ref().unwrap();
+    assert_eq!(
+        (f.step, f.commit.as_deref(), f.target.as_deref()),
+        (FinishStep::HandOver, Some(commit.as_str()), None)
+    );
+    assert_eq!(
+        c.goal.history.last().unwrap().detail.as_deref(),
+        Some("its work at cccccccccccc goes to the team it is for, which reviews it")
+    );
+    // Back, with what is asked.
+    let c = b.handed_back(1, "No refund yet.", &shop, 10).unwrap();
+    assert!(c.is(GoalChangeKind::HandedBack) && c.is(GoalChangeKind::Status));
+    let g = b.goal(1).unwrap();
+    assert_eq!((g.status, g.ended_at), (GoalStatus::Active, None));
+    assert!(g.finish.is_none());
+    assert_eq!(g.asked_changes().unwrap().text, "No refund yet.");
+    let e = b.update_goal(1, closing(), &lead(), &over, 11).unwrap_err();
+    assert!(e.to_string().contains("asked for changes"), "{e}");
+    // Nothing to change after all: the lead says why.
+    let mut ruled = b.clone();
+    let because = GoalPatch {
+        ruling: Some(ruling("Refunds are another task")),
+        ..closing()
+    };
+    let c = ruled.update_goal(1, because, &lead(), &over, 12).unwrap();
+    assert!(c.goal.asked_changes().is_none());
+    // Or it is done, and its own review reads it again.
+    work_on(&mut b, 2, 12);
+    let e = b.update_goal(1, closing(), &lead(), &over, 13).unwrap_err();
+    assert!(e.to_string().contains("final review"), "{e}");
+    approve(&mut b, 14);
+    let g = b
+        .update_goal(1, closing(), &lead(), &over, 16)
+        .unwrap()
+        .goal;
+    assert!(g.asked_changes().is_none() && g.ended_at == Some(16));
+    // As a board keeps it.
+    b.handed_back(1, "Once more.", &shop, 20).unwrap();
+    let text = serde_json::to_string(&b).unwrap();
+    assert_eq!(serde_json::from_str::<Board>(&text).unwrap(), b);
+}
+
+#[test]
+fn a_dropped_goal_comes_back_where_it_was() {
+    let shop = Actor::Leading("shop".into());
+    // Its plan was approved: its work goes on.
+    let mut b = worked_on(None);
+    let g = b.drop_goal(1, &shop, 5).unwrap().goal;
+    assert_eq!(g.status, GoalStatus::Cancelled);
+    assert!(g.from.as_ref().unwrap().dropped);
+    let g = b
+        .handed_back(1, "Wanted after all.", &shop, 6)
+        .unwrap()
+        .goal;
+    assert_eq!(g.status, GoalStatus::Active);
+    assert!(!g.from.as_ref().unwrap().dropped);
+    // It was not: it is planned again.
+    let mut b = Board::default();
+    let from = GoalFrom {
+        team: "tm_shop".into(),
+        task: 7,
+        ..Default::default()
+    };
+    let goal = GoalDraft {
+        from: Some(from),
+        ..set("Pay")
+    };
+    b.create_goal(goal, &shop, &GoalRule::default(), 1).unwrap();
+    b.drop_goal(1, &shop, 2).unwrap();
+    let g = b
+        .handed_back(1, "Wanted after all.", &shop, 3)
+        .unwrap()
+        .goal;
+    assert_eq!(g.status, GoalStatus::Planning);
+    // A goal that is nobody's task is never handed back.
+    b.create_goal(set("Mine"), &lead(), &GoalRule::default(), 4)
+        .unwrap();
+    b.drop_goal(2, &user(), 5).unwrap();
+    assert!(b.handed_back(2, "No", &shop, 6).is_err());
+}
+
+#[test]
+fn in_a_repository_of_its_own_the_leading_lead_reads_the_goal_last() {
+    let rule = unstaged(true);
+    let mut b = worked_on(None);
+    let ids = |b: &Board| -> Vec<String> {
+        let stages = rule.final_stages_for(b.goal(1).unwrap());
+        stages.into_iter().map(|s| s.id).collect()
+    };
+    assert_eq!(ids(&b), ["lead", "leading team"]);
+    // Also when the team itself reviews nothing.
+    let none = unstaged(false).final_stages_for(b.goal(1).unwrap());
+    assert_eq!(none.len(), 1);
+    let shop = Actor::Leading("shop".into());
+    let head = "c".repeat(40);
+    b.open_final_review(1, &rule, Some(head.clone()), 4)
+        .unwrap();
+    // Its own lead first; then only the leading one, or the user.
+    let e = b
+        .review_goal(1, verdict("approve"), &shop, &rule, None, 5)
+        .unwrap_err();
+    assert_eq!(e.code(), "denied");
+    let c = b
+        .review_goal(1, verdict("approve"), &lead(), &rule, None, 5)
+        .unwrap();
+    let r = c.goal.review.as_ref().unwrap();
+    assert_eq!(
+        (r.state, r.at.reviewer),
+        (FinalState::Open, Reviewer::Leading)
+    );
+    assert_eq!(r.at.who(), "the lead of the team it is for");
+    let e = b
+        .review_goal(1, verdict("approve"), &lead(), &rule, None, 6)
+        .unwrap_err();
+    assert!(e.to_string().contains("Mother Claude asked them"), "{e}");
+    let read = VerdictDraft {
+        head: Some("d".repeat(40)),
+        ..verdict("approve")
+    };
+    let e = b.review_goal(1, read, &shop, &rule, None, 6).unwrap_err();
+    assert!(e.to_string().contains("task_diff with its team"), "{e}");
+    // What it asks for is not the lead's to overrule; its own to take back.
+    let ask = changes("important", "No refund");
+    b.review_goal(1, ask, &shop, &rule, None, 7).unwrap();
+    let over = VerdictDraft {
+        ruling: Some(ruling("It is fine")),
+        ..verdict("approve")
+    };
+    let e = b.review_goal(1, over, &lead(), &rule, None, 8).unwrap_err();
+    assert!(
+        e.to_string()
+            .starts_with("The lead of the team it is for asked for changes"),
+        "{e}"
+    );
+    let mut taken_back = b.clone();
+    let c = taken_back
+        .review_goal(1, verdict("approve"), &shop, &rule, None, 8)
+        .unwrap();
+    assert!(c.is(GoalChangeKind::Approved));
+    // Its fixes are read by the one that asked.
+    work_on(&mut b, 2, 9);
+    let c = b.open_final_review(1, &rule, Some(head), 10).unwrap();
+    let at = &c.goal.review.as_ref().unwrap().at;
+    assert_eq!((at.reviewer, at.round), (Reviewer::Leading, 2));
+    let c = b
+        .review_goal(1, verdict("approve"), &shop, &rule, None, 11)
+        .unwrap();
+    assert!(c.is(GoalChangeKind::Approved));
+}

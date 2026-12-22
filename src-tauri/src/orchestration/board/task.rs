@@ -2418,12 +2418,20 @@ impl Board {
         let held_by = task.claimed_by.clone();
         let holder = actor.session().is_some() && actor.session() == task.claimed_by.as_deref();
         let lead = matches!(actor, Actor::Session { lead: true, .. });
-        if !holder && !lead {
+        // Another team's work, handed over ([`Self::handed_over`]).
+        let team = matches!(actor, Actor::Led(_)) && task.team.is_some();
+        if let Some(t) = task.team.as_ref().filter(|_| !team) {
+            return Err(BoardError::Denied(format!(
+                "Task {id} is with {}: it ends once that team hands its work over.",
+                t.named()
+            )));
+        }
+        if !holder && !lead && !team {
             return Err(BoardError::Denied(format!(
                 "Task {id} is held by another session (or nobody): claim it first."
             )));
         }
-        if !(task.status.held() || (lead && task.status == TaskStatus::Todo)) {
+        if !(task.status.held() || ((lead || team) && task.status == TaskStatus::Todo)) {
             return Err(BoardError::Conflict(format!(
                 "Task {id} is {}: there is nothing to finish.",
                 task.status.as_str()

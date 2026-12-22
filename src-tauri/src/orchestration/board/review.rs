@@ -13,12 +13,21 @@ pub enum Reviewer {
     Kind,
     /// The lead gives the verdict itself.
     Lead,
+    /// The lead of the team this one works for, last in the final review of
+    /// a goal that team gave, when its code is a repository of its own
+    /// ([`ReviewRule::final_stages_for`]).
+    Leading,
     /// The user does. (A reviewer a newer version writes reads as this: it
     /// asks rather than goes ahead.)
     #[default]
     #[serde(other)]
     User,
 }
+
+/// Who gives that verdict, as a stage's `by` says it: no template can.
+const BY_LEADING: &str = "@leading";
+/// That stage's id.
+const LEADING_STAGE: &str = "leading team";
 
 /// Where a worker's finished task stands in its team's review stages
 /// (docs/TEAMS.md "Review stages"). Kept for the task's life: sent back, it
@@ -61,6 +70,7 @@ impl ReviewState {
             Reviewer::Role => format!("the {by} role"),
             Reviewer::Kind => format!("any {by}"),
             Reviewer::Lead => "the lead".into(),
+            Reviewer::Leading => "the lead of the team it is for".into(),
             Reviewer::User => "the user".into(),
         }
     }
@@ -355,6 +365,10 @@ impl ReviewRule {
     /// the lead's own.
     pub fn gates(&self, task: &Task) -> Option<&GateRule> {
         let gate = self.gate.as_ref()?;
+        if task.team.is_some() {
+            // What another team hands over: checked here as it is.
+            return Some(gate);
+        }
         let role = task.role.as_deref()?;
         let ok = !task.is_review()
             && Some(role) != self.lead.as_deref()
@@ -465,6 +479,22 @@ impl ReviewRule {
         out
     }
 
+    /// [`Self::final_stages`] for `goal`: one that is the task of the team
+    /// this one works for, in a repository of its own, ends with that
+    /// team's lead ([`Reviewer::Leading`]). (In a copy of the leading
+    /// team's project the work is handed over, and reviewed there.)
+    pub fn final_stages_for(&self, goal: &Goal) -> Vec<super::super::templates::Stage> {
+        let mut out = self.final_stages();
+        if goal.from.as_ref().is_some_and(|f| f.code.is_none()) {
+            out.push(super::super::templates::Stage {
+                id: LEADING_STAGE.to_string(),
+                by: BY_LEADING.to_string(),
+                ..Default::default()
+            });
+        }
+        out
+    }
+
     /// Whether a goal's final review asking for changes in `round` is the
     /// second time or later: the lead rules.
     pub(super) fn final_ruling_after(&self, round: u8) -> bool {
@@ -483,6 +513,7 @@ impl ReviewRule {
         use super::super::templates::{BY_LEAD, BY_USER};
         let by = stage.by.trim();
         match by {
+            BY_LEADING => (Reviewer::Leading, None),
             BY_USER => (Reviewer::User, None),
             BY_LEAD => (Reviewer::Lead, None),
             _ if Some(by) == self.lead.as_deref() => (Reviewer::Lead, None),
@@ -626,7 +657,8 @@ pub(super) fn send_back(
     task.ended_at = None;
     // Sent back in its role's last round (or a new session's but the
     // last): a new session of the role takes it.
-    let fresh = task.review.is_some() && rule.fresh_after(round);
+    // (Another team goes on as it does its own work.)
+    let fresh = task.review.is_some() && task.team.is_none() && rule.fresh_after(round);
     if let Some(s) = task.review.as_mut() {
         s.child = None;
         s.needs_ruling = false;

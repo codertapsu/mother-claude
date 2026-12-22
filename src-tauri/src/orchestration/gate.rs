@@ -785,6 +785,21 @@ async fn place_of(
                 .boards
                 .read(&team.project, |b| b.get(id).cloned())
                 .ok_or("its task is gone")?;
+            if task.team.is_some() {
+                // What another team handed over is here: checked at its
+                // commit, in a folder of Mother Claude's own.
+                let handed = task.work.as_ref().and_then(|w| w.head.clone());
+                let Some(commit) = g.commit.clone().or(handed) else {
+                    return Err("that team handed no commit over".into());
+                };
+                return in_own(
+                    state,
+                    PathBuf::from(&team.project),
+                    commit,
+                    own_folder(TASKS.into())?,
+                )
+                .await;
+            }
             let role = task
                 .role
                 .as_deref()
@@ -856,6 +871,16 @@ async fn place_of(
             (PathBuf::from(team.project_of(&role.id)), commit, own)
         }
     };
+    in_own(state, repo, commit, own).await
+}
+
+/// The folder `own` of Mother Claude's, at `commit` of `repo`.
+async fn in_own(
+    state: &AppState,
+    repo: PathBuf,
+    commit: String,
+    own: PathBuf,
+) -> Result<Option<Place>, String> {
     let rel = super::work::prefix_in(state, &repo)
         .await
         .unwrap_or_default();

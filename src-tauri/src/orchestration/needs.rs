@@ -20,9 +20,7 @@ use axum::extract::State;
 use axum::Json;
 use serde::Serialize;
 
-use super::board::{
-    FinalState, GateRun, GateState, Goal, GoalStatus, Question, Reviewer, Task, WaitKind,
-};
+use super::board::{GateRun, GateState, Goal, GoalStatus, Question, Reviewer, Task, WaitKind};
 use super::budget::BudgetState;
 use super::capacity::span_label;
 use super::moves::Move;
@@ -314,10 +312,8 @@ pub fn of(
             n.goal = Some(g.id);
             out.push(n);
         }
-        let review = g.review.as_ref().filter(|r| {
-            r.state == FinalState::Open && r.at.reviewer == Reviewer::User && !r.checks_pending()
-        });
-        if let Some(r) = review {
+        let mine = super::links::verdict_from(team, g) == Some(Reviewer::User);
+        if let Some(r) = g.review.as_ref().filter(|_| mine) {
             let mut n = Need::new(
                 NeedKind::FinalReview,
                 Some(r.opened_at),
@@ -684,7 +680,10 @@ pub async fn list(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orchestration::board::{GateRun, GoalReview, ReviewState, TaskStatus, Wait};
+    use crate::orchestration::board::{
+        FinalState, GateRun, GoalFrom, GoalReview, ReviewState, TaskStatus, Wait,
+    };
+    use crate::orchestration::links::LedBy;
     use crate::orchestration::moves::Who;
     use crate::orchestration::teams::{Decided, RoleRequest, RoleSlot};
     use crate::orchestration::templates::{self, RoleDef};
@@ -847,6 +846,24 @@ mod tests {
         );
         assert_eq!(needs[1].goal, Some(3));
         assert_eq!(needs[1].title, "Login");
+        // One for the lead of the team this one works for is theirs, and the
+        // user's once that team is gone.
+        let mut leading = yours.clone();
+        leading.from = Some(GoalFrom {
+            team: "tm_shop".into(),
+            ..Default::default()
+        });
+        leading.review.as_mut().unwrap().at = stage(Reviewer::Leading);
+        let mut led = team();
+        led.led_by = Some(LedBy {
+            team: "tm_shop".into(),
+            ..Default::default()
+        });
+        assert!(of(&led, std::slice::from_ref(&leading), &[], &[], &[], NOW).is_empty());
+        assert_eq!(
+            kinds(&of(&t, &[leading], &[], &[], &[], NOW)),
+            [NeedKind::FinalReview]
+        );
         // An answered one is gone.
         yours.review.as_mut().unwrap().state = FinalState::Approved;
         assert!(of(&t, &[yours], &[], &[], &[], NOW).is_empty());

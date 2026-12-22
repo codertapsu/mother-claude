@@ -1,6 +1,7 @@
 //! What a change on the board tells the lead, the session that holds the task
 //! and a proposal's author.
 
+use super::super::board::Task;
 use super::*;
 
 /// What the lead (and the session that holds the task) is told about a
@@ -13,9 +14,11 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         super::super::board::Actor::Session { lead: true, .. }
     );
     let by_user = matches!(change.actor, super::super::board::Actor::User(_));
+    // (Another team's work, handed over, is a worker's to this lead.)
     let by_worker = matches!(
         change.actor,
         super::super::board::Actor::Session { lead: false, .. }
+            | super::super::board::Actor::Led(_)
     );
     let who = change.actor.label();
     let head = format!("[Mother Claude · board] Task {} ({role})", t.id);
@@ -24,6 +27,14 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         .as_ref()
         .map(|r| quote(&r.summary))
         .unwrap_or_default();
+    // Who did not get it through its review, and what else the lead may do.
+    let (tried, instead) = match &t.team {
+        Some(team) => (team.named(), "cancel it"),
+        None => (
+            "its role's session and new sessions on a stronger model".to_string(),
+            "cancel it, split it or give it to another role",
+        ),
+    };
     let mut to_lead = None;
     let mut to_holder = None;
     if change.is(ChangeKind::Created) && by_user {
@@ -156,7 +167,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             ),
             Some(st) if st.reviewer == Reviewer::Lead => format!(
                 "{head} is ready for your review{extra}: «{summary}».{concerns} {}",
-                your_review(id, st)
+                your_review(t, st)
             ),
             Some(st) if st.reviewer == Reviewer::User => format!(
                 "{head} is finished{extra}: «{summary}».{concerns} It waits for your user's \
@@ -195,12 +206,11 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
         let round = t.review.as_ref().map_or(0, |r| r.round);
         to_lead = Some(if change.is(ChangeKind::RulingDue) {
             format!(
-                "{failed} Its review is in round {round}: its role's session and new sessions on \
-                 a stronger model did not get it through, so it waits for your ruling. Give your \
-                 verdict with one — task_review {{\"id\": {id}, \"verdict\": \"approve\" or \
-                 \"changes\", \"ruling\": {{\"decided\": …, \"why\": …, \"costIfWrong\": …}}}} \
-                 — to accept it as it is or send it back with what to do; or cancel it, split it \
-                 or give it to another role (task_update).",
+                "{failed} Its review is in round {round}: {tried} did not get it through, so it \
+                 waits for your ruling. Give your verdict with one — task_review {{\"id\": {id}, \
+                 \"verdict\": \"approve\" or \"changes\", \"ruling\": {{\"decided\": …, \"why\": …, \
+                 \"costIfWrong\": …}}}} — to accept it as it is or send it back with what to do; \
+                 or {instead} (task_update).",
                 id = t.id
             )
         } else if change.is(ChangeKind::Fresh) {
@@ -245,12 +255,11 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             format!("{head} was approved{at} by {who}{said}. It is done: «{summary}».")
         } else if change.is(ChangeKind::RulingDue) {
             format!(
-                "{head}: {who} gave {}{said}. Its review is in round {}: its role's session and \
-                 new sessions on a stronger model did not get it through, so it waits for your \
-                 ruling. Give your verdict with one — task_review {{\"id\": {id}, \"verdict\": \
-                 \"approve\" or \"changes\", \"ruling\": {{\"decided\": …, \"why\": …, \
-                 \"costIfWrong\": …}}}} — to accept it as it is or send it back with what to do; \
-                 or cancel it, split it or give it to another role (task_update).",
+                "{head}: {who} gave {}{said}. Its review is in round {}: {tried} did not get it \
+                 through, so it waits for your ruling. Give your verdict with one — task_review \
+                 {{\"id\": {id}, \"verdict\": \"approve\" or \"changes\", \"ruling\": \
+                 {{\"decided\": …, \"why\": …, \"costIfWrong\": …}}}} — to accept it as it is or \
+                 send it back with what to do; or {instead} (task_update).",
                 verdict_line(v),
                 v.round,
                 id = t.id
@@ -272,7 +281,7 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
             let passed = format!("{head} passed stage {} ({who}){said}.", v.stage);
             match t.stage() {
                 Some(st) if st.reviewer == Reviewer::Lead => {
-                    format!("{passed} {}", your_review(t.id, st))
+                    format!("{passed} {}", your_review(t, st))
                 }
                 Some(st) if st.reviewer == Reviewer::User => format!(
                     "{passed} It waits for your user's review now (stage {}); you hear when it \
@@ -432,16 +441,21 @@ pub fn notices(change: &Change) -> (Option<String>, Option<String>) {
 }
 
 /// The lead's part at a stage it reviews: what to read, how to answer.
-pub(super) fn your_review(id: u64, st: &ReviewState) -> String {
+fn your_review(t: &Task, st: &ReviewState) -> String {
     let round = match st.round {
         0 | 1 => String::new(),
         r => format!(" (round {r})"),
     };
+    let back = match &t.team {
+        Some(team) => team.named(),
+        None => "its role".into(),
+    };
     format!(
         "It is at stage {}{round}, yours: read what changed (task_diff {{\"id\": {id}}}), then \
          give your verdict with task_review {{\"id\": {id}, \"verdict\": \"approve\"}} — or \
-         \"changes\", with findings, and it goes back to its role.",
-        st.stage
+         \"changes\", with findings, and it goes back to {back}.",
+        st.stage,
+        id = t.id
     )
 }
 

@@ -213,6 +213,9 @@ pub enum Actor {
     /// asks of this one, moved here by Mother Claude
     /// (`orchestration::links`).
     Leading(String),
+    /// A team that works for this board's, by its label: the work it hands
+    /// over, brought here by Mother Claude.
+    Led(String),
     /// Mother Claude itself (handing a task to a session it starts).
     System,
 }
@@ -224,7 +227,7 @@ impl Actor {
             Self::User(who) => format!("user ({who})"),
             Self::Session { role, lead, .. } if *lead => format!("{role} (lead)"),
             Self::Session { role, .. } => role.clone(),
-            Self::Leading(team) => format!("the {team} team"),
+            Self::Leading(team) | Self::Led(team) => format!("the {team} team"),
             Self::System => "Mother Claude".to_string(),
         }
     }

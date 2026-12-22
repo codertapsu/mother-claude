@@ -487,7 +487,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 5. `feat(teams): a team that works for another`
 - [x] 6. `feat(teams): a task for a team becomes its goal`
 - [x] 7. `feat(teams): the leading lead answers a team's plan and questions`
-- [ ] 8. `feat(teams): hand over, review, merge`
+- [x] 8. `feat(teams): hand over, review, merge`
 - [ ] 9. `feat(teams): stop, remove or cancel across linked teams`
 - [ ] 10. `feat(teams): a template names its teams, and a lead may ask for one`
 - [ ] 11. `feat(teams): charters and playbooks for leading and handing over`
@@ -534,3 +534,5 @@ that turned into several commits, or was done differently, says so here and unde
 | M3.2 | (new) | A lead whose session ended by itself starts again at its next move too: until now every update or restart of Mother Claude left a lead down that was planning or reviewing, and its team stood still until somebody started it |
 | M3.3 | `Team.copy_of` | `<app data dir>/copies.json`, written by the route that makes a copy and by nothing else: a copy counts as its project, so whoever starts a team must not be able to say that a folder is one. The team's view reads it (`copyOf`) |
 | M3.5 | `Team.owns` | `Team.led_by.owns`: what a team owns has a meaning only while it works for another. It is changed later with `PATCH …/link`, and a paired computer must know of it (`teamOwns`) before it runs a role that has paths of its own as well |
+| M3.8 | One branch `mother-claude/<team>`; once the leading lead has merged it, both close | A branch for each task, `mother-claude/<team>-<task>`: a team may work on two at a time, and a branch somebody has checked out is left alone. The team's own goal closes when it is handed over and opens again when changes are asked for, so its lead always sees what is its move |
+| M3.8 | A mini-app with its own repository is reviewed there | …by the leading lead, as the last stage of that goal's final review: nobody of the leading team works in that repository, and the stages of its template read tasks of its own |
