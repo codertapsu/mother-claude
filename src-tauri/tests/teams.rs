@@ -12,6 +12,9 @@
 //!
 //! Nothing here touches `~/.claude` or runs the real CLI.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
@@ -54,9 +57,9 @@ struct Fixture {
 
 async fn boot() -> Fixture {
     setup();
-    let home = tempfile::tempdir().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let scratch = kept::tempdir().unwrap();
+    let work = kept::tempdir().unwrap();
     let project = mother_claude_lib::claude::paths::canonical_or_given(work.path()).join("shop");
     std::fs::create_dir_all(project.join(".git")).unwrap();
     let data = scratch.path().join("app-data");
@@ -4522,7 +4525,7 @@ async fn a_role_runs_under_the_account_chosen_for_it() {
     let f = boot().await;
     let desk = f.desktop();
     let project = f.project();
-    let dirs = tempfile::tempdir().unwrap();
+    let dirs = kept::tempdir().unwrap();
     let work =
         f.st.accounts
             .add_directory("Work", &dirs.path().join("work-claude"), None)
@@ -4695,7 +4698,7 @@ async fn the_desktop_makes_a_new_project_for_a_team() {
 
     let f = boot().await;
     let desk = f.desktop();
-    let work = tempfile::tempdir().unwrap();
+    let work = kept::tempdir().unwrap();
     let parent = mother_claude_lib::claude::paths::canonical_or_given(work.path());
     let parent_s = parent.to_string_lossy().into_owned();
     let new = |parent: &str, name: &str| json!({ "parent": parent, "name": name });
@@ -7796,7 +7799,7 @@ async fn mother_claude_runs_the_gate_in_the_workers_worktree_before_its_review()
 async fn checks_run_each_in_its_folders_worktree_confirmed_as_one() {
     let f = boot().await;
     repository(&f.project);
-    let work = tempfile::tempdir().unwrap();
+    let work = kept::tempdir().unwrap();
     let api = work.path().join("shop-api");
     std::fs::create_dir_all(api.join(".git")).unwrap();
     repository(&api);

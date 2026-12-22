@@ -879,7 +879,7 @@ struct Plugin {
 /// Generate the plugin into a temp data dir whose name has a space (like
 /// "Application Support"), pointed at `port`.
 fn plugin(port: u16, token: &str) -> Plugin {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let data = dir.path().join("Application Support");
     let paths = PluginPaths::new(&data);
     write_plugin_files(&paths).unwrap();
@@ -1189,7 +1189,7 @@ async fn e2e_the_cli_honours_the_hook_decision() {
         while socket.next().await.is_some() {}
     });
     let p = plugin(port_of(&base), &st.auth.hook_token);
-    let work = tempfile::tempdir().unwrap();
+    let work = kept::tempdir().unwrap();
     let marker_file = work.path().join("e2e-ok.txt");
     let prompt = format!(
         "Run exactly this Bash command and nothing else: touch {}",

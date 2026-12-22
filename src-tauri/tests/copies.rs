@@ -42,7 +42,7 @@ struct Machine {
 
 async fn machine(lookup: &MemoryLookup) -> Machine {
     isolate();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(dir.path().join("data"));
     std::fs::create_dir_all(dir.path().join("data")).unwrap();
@@ -437,7 +437,7 @@ async fn world_with(s_gives: Value, t_gives: Value) -> World {
     let s = machine(&lookup).await;
     let t = machine(&lookup).await;
     pair(&s, &t, s_gives, t_gives).await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = kept::tempdir().unwrap();
     std::fs::create_dir_all(folders.path().join("s-app")).unwrap();
     std::fs::create_dir_all(folders.path().join("t-app")).unwrap();
     let s_cwd = canon(&folders.path().join("s-app"));

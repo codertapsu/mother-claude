@@ -69,8 +69,8 @@ struct Fixture {
 
 async fn boot() -> Fixture {
     host_log();
-    let home = tempfile::tempdir().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let scratch = kept::tempdir().unwrap();
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(scratch.path().join("app-data"));
     let st = Inner::with_bridge_config(

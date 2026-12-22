@@ -18,6 +18,9 @@
 // `proc`, which keeps console windows from flashing up on Windows.
 #![allow(clippy::disallowed_methods)]
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -98,7 +101,7 @@ fn cache_dir() -> (PathBuf, Option<tempfile::TempDir>) {
             (PathBuf::from(d), None)
         }
         _ => {
-            let t = tempfile::tempdir().unwrap();
+            let t = kept::tempdir().unwrap();
             (t.path().to_path_buf(), Some(t))
         }
     }
@@ -549,7 +552,7 @@ async fn measure_startup_settings() {
     use tokio_tungstenite::tungstenite::Message;
 
     let home = ClaudeHome::resolve().unwrap();
-    let data = tempfile::tempdir().unwrap();
+    let data = kept::tempdir().unwrap();
     let mode = match std::env::var("MC_TRACE_CACHE") {
         Ok(src) if !src.is_empty() => {
             std::fs::copy(&src, data.path().join("index-cache.json")).unwrap();
@@ -861,7 +864,7 @@ async fn measure_three_homes_tick() {
         ticks[ticks.len() / 2]
     }
     let one = median_tick(&st).await;
-    let extra = tempfile::tempdir().unwrap();
+    let extra = kept::tempdir().unwrap();
     for name in ["work", "personal"] {
         let dir = extra.path().join(name);
         for i in 0..20 {

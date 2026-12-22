@@ -5,6 +5,9 @@
 //! undo; and goal 7. Every directory is a test's temp directory; the fake
 //! `claude` (tests/fixtures/fake-claude.py) stands in for the CLI.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
@@ -44,8 +47,8 @@ struct Fixture {
 /// real `~/.claude.json`).
 async fn boot() -> Fixture {
     setup();
-    let home = tempfile::tempdir().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let scratch = kept::tempdir().unwrap();
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(scratch.path().join("app-data"));
     let st = Inner::with_bridge_config(

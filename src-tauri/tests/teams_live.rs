@@ -14,6 +14,9 @@
 // `proc`, which keeps console windows from flashing up on Windows.
 #![allow(clippy::disallowed_methods)]
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,9 +49,9 @@ fn git(dir: &std::path::Path, args: &[&str]) {
 #[ignore = "spends tokens: needs the real claude CLI, signed in"]
 async fn a_real_role_session_is_guarded_and_takes_a_leads_message() {
     std::env::remove_var("MOTHER_CLAUDE_CLI");
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let data = kept::tempdir().unwrap();
+    let work = kept::tempdir().unwrap();
     let repo = mother_claude_lib::claude::paths::canonical_or_given(work.path()).join("live");
     std::fs::create_dir_all(repo.join("src")).unwrap();
     std::fs::write(repo.join("README.md"), "# live\n").unwrap();

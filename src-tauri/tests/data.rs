@@ -5,6 +5,9 @@
 //! output, id validation (`..%2F` traversal), the hook body limit, and the WS
 //! hub (agent subscriptions, appends, bounded replay).
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -215,7 +218,7 @@ async fn get_json(c: &reqwest::Client, url: String, token: &str) -> Value {
 
 #[tokio::test]
 async fn data_routes_over_a_synthetic_home() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let _cleanup = fixture(dir.path());
     let st = state(dir.path());
     monitor::refresh_once(&st).await;
@@ -474,7 +477,7 @@ async fn data_routes_over_a_synthetic_home() {
 
 #[tokio::test]
 async fn hooks_accept_large_post_tool_use_payloads() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let st = state(dir.path());
     let base = serve(server::router(st.clone())).await;
     let big = "x".repeat(5 * 1024 * 1024);
@@ -531,7 +534,7 @@ where
 
 #[tokio::test]
 async fn websocket_subscriptions_get_appends_and_bounded_replays() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let _cleanup = fixture(dir.path());
     let st = state(dir.path());
     monitor::refresh_once(&st).await;
@@ -657,8 +660,8 @@ async fn websocket_subscriptions_get_appends_and_bounded_replays() {
 /// instead of rescanning: a marker planted in the checkpoint shows up.
 #[tokio::test]
 async fn monitor_run_writes_and_resumes_from_checkpoints() {
-    let home_dir = tempfile::tempdir().unwrap();
-    let data_dir = tempfile::tempdir().unwrap();
+    let home_dir = kept::tempdir().unwrap();
+    let data_dir = kept::tempdir().unwrap();
     let proj = home_dir.path().join("projects/-tmp-cp");
     std::fs::create_dir_all(&proj).unwrap();
     std::fs::create_dir_all(home_dir.path().join("sessions")).unwrap();
@@ -725,7 +728,7 @@ async fn monitor_run_writes_and_resumes_from_checkpoints() {
 /// matches, not only the pages the client has read (*Select all*).
 #[tokio::test]
 async fn the_session_list_searches_and_filters_on_the_server() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let _cleanup = fixture(dir.path());
     let st = state(dir.path());
     monitor::refresh_once(&st).await;

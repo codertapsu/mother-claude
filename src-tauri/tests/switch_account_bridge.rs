@@ -8,6 +8,9 @@
 //!
 //! One test: the host is chosen through process-wide variables.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -66,7 +69,7 @@ fn body(to: &str) -> SwitchBody {
 
 #[tokio::test]
 async fn an_api_conversation_switches_between_turns() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kept::tempdir().unwrap();
     let log = tmp.path().join("host.log");
     let fake = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-bridge-host.js");
     std::env::set_var("MOTHER_CLAUDE_BRIDGE_HOST_PATH", &fake);
@@ -124,7 +127,7 @@ async fn an_api_conversation_switches_between_turns() {
     mother_claude_lib::bridge::control::start(&st, BridgeDefaults::default())
         .await
         .unwrap();
-    let cwd_dir = tempfile::tempdir().unwrap();
+    let cwd_dir = kept::tempdir().unwrap();
     let cwd = cwd_dir.path().to_string_lossy().into_owned();
     let transcript = |dir: &std::path::Path, id: &str| {
         dir.join("projects")

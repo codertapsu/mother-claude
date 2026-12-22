@@ -2,6 +2,9 @@
 //! a fake Node host (`tests/fixtures/fake-bridge-host.js`) records what each
 //! conversation was started with. Nothing here runs Claude.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
@@ -16,7 +19,7 @@ use serde_json::{json, Value};
 const TOKEN: &str = "sk-ant-oat01-BridgeAccountToken0123456789abcdefghij";
 
 async fn boot(log: &std::path::Path) -> (String, AppState, tempfile::TempDir) {
-    let home = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
     let (base, state) = boot_at(log, home.path()).await;
     (base, state, home)
 }
@@ -96,7 +99,7 @@ async fn post(base: &str, body: Value) -> (reqwest::StatusCode, Value) {
 
 #[tokio::test]
 async fn conversations_run_under_their_account() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kept::tempdir().unwrap();
     let log = tmp.path().join("host.log");
     let (base, st, _home) = boot(&log).await;
     let pro = st
@@ -292,7 +295,7 @@ async fn conversations_run_under_their_account() {
 /// other test reads).
 #[tokio::test]
 async fn a_folder_is_trusted_per_account() {
-    let home = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
     let state = Inner::with_bridge_config(
         ClaudeHome::with_base(home.path()),
         ServerConfig {
@@ -333,7 +336,7 @@ async fn a_folder_is_trusted_per_account() {
     });
 
     // The Default opened the folder before (its transcript recorded it).
-    let folder = tempfile::tempdir().unwrap();
+    let folder = kept::tempdir().unwrap();
     let cwd = folder.path().to_string_lossy().into_owned();
     let proj = home
         .path()
@@ -349,7 +352,7 @@ async fn a_folder_is_trusted_per_account() {
     .unwrap();
     use mother_claude_lib::bridge::routes::threads::cwd_is_trusted;
     assert!(cwd_is_trusted(&state.home, &cwd), "the Default trusts it");
-    let dirs = tempfile::tempdir().unwrap();
+    let dirs = kept::tempdir().unwrap();
     let work = state
         .accounts
         .add_directory("Work", &dirs.path().join("claude-work"), None)

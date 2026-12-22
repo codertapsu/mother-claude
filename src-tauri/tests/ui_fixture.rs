@@ -35,6 +35,9 @@
 // `proc`, which keeps console windows from flashing up on Windows.
 #![allow(clippy::disallowed_methods)]
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -169,9 +172,9 @@ async fn serve_a_synthetic_home_for_ui_checks() {
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(120);
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let data = kept::tempdir().unwrap();
+    let work = kept::tempdir().unwrap();
     fixture(home.path());
     // The processes of the sessions between turns (alive while we serve).
     let sleeper = || {

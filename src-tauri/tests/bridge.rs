@@ -1728,7 +1728,7 @@ fn solid_blue_png(width: u32, height: u32) -> Vec<u8> {
 #[ignore = "starts real Claude conversations and spends tokens"]
 async fn live_claude_api_messages() {
     let (base, token, state) = boot_live().await;
-    let data = tempfile::tempdir().unwrap();
+    let data = kept::tempdir().unwrap();
     mother_claude_lib::bridge::control::start(
         &state,
         BridgeDefaults {
@@ -1906,7 +1906,7 @@ async fn live_claude_api_messages() {
 #[ignore = "starts real Claude conversations and spends tokens"]
 async fn live_claude_api_sdk_shapes() {
     let (base, token, state) = boot_live().await;
-    let data = tempfile::tempdir().unwrap();
+    let data = kept::tempdir().unwrap();
     mother_claude_lib::bridge::control::start(
         &state,
         BridgeDefaults {

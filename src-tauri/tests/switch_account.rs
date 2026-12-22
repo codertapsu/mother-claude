@@ -10,6 +10,9 @@
 //! Every directory is a test's temp dir (the Default's `.claude.json` inside
 //! it); no listener binds a fixed port.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
@@ -61,10 +64,10 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         setup();
-        let home = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
-        let dirs = tempfile::tempdir().unwrap();
-        let data = tempfile::tempdir().unwrap();
+        let home = kept::tempdir().unwrap();
+        let cwd = kept::tempdir().unwrap();
+        let dirs = kept::tempdir().unwrap();
+        let data = kept::tempdir().unwrap();
         // A CLI with pidfiles: a fresh transcript alone is not a running
         // session.
         std::fs::create_dir_all(home.path().join("sessions")).unwrap();

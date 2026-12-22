@@ -8,6 +8,9 @@
 // `proc`, which keeps console windows from flashing up on Windows.
 #![allow(clippy::disallowed_methods)]
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
@@ -55,7 +58,7 @@ struct Fixture {
 }
 
 async fn boot() -> Fixture {
-    let home = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
     let st = state_in(home.path());
     let base = serve(server::router(st.clone())).await;
     Fixture { base, st, home }
@@ -198,7 +201,7 @@ async fn only_the_mcp_token_from_this_machine_gets_in() {
 
 #[tokio::test]
 async fn other_listeners_never_serve_mcp() {
-    let home = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
     let st = state_in(home.path());
     let ping = rpc(json!(1), "ping", json!({}));
     for ingress in [Ingress::Lan, Ingress::Tunnel] {
@@ -844,12 +847,12 @@ async fn live_claude_code_calls_mc_ping_through_the_plugin() {
     use mother_claude_lib::claude::hooks::PluginPaths;
     use mother_claude_lib::mcp::plugin;
 
-    let home = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
     let data = tempfile::Builder::new()
         .prefix("mc mcp spike ")
         .tempdir()
         .unwrap();
-    let cwd = tempfile::tempdir().unwrap();
+    let cwd = kept::tempdir().unwrap();
     let st = state_in(home.path());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -993,12 +996,12 @@ async fn live_owned_session_gets_the_tools_inline() {
     use mother_claude_lib::claude::SpawnOptions;
     use mother_claude_lib::mcp::plugin;
 
-    let home = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
     let data = tempfile::Builder::new()
         .prefix("mc mcp owned ")
         .tempdir()
         .unwrap();
-    let cwd = tempfile::tempdir().unwrap();
+    let cwd = kept::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let mut auth = Auth::ephemeral();
@@ -1090,12 +1093,12 @@ async fn live_a_playbook_skill_loads_without_a_prompt() {
     use mother_claude_lib::mcp::plugin;
     use mother_claude_lib::orchestration::playbook::Step;
 
-    let home = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
     let data = tempfile::Builder::new()
         .prefix("mc skill spike ")
         .tempdir()
         .unwrap();
-    let cwd = tempfile::tempdir().unwrap();
+    let cwd = kept::tempdir().unwrap();
     let st = state_in(home.path());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1239,7 +1242,7 @@ async fn a_session_that_lists_the_tools_is_remembered_across_restarts() {
         "listing the tools is having them"
     );
     // Kept in the data dir (0600), so a restart still knows.
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let before = mother_claude_lib::mcp::server::McpState::load(Some(dir.path()));
     before.note_session(SID);
     before.note_session("not-a-session");

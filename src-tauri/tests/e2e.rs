@@ -12,6 +12,9 @@
 //! Nothing here touches the real `~/.claude`, runs `claude`, or opens a
 //! public tunnel.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -173,8 +176,8 @@ async fn send(ws: &mut Ws, v: Value) {
 
 #[tokio::test]
 async fn a_phone_pairs_watches_answers_and_is_locked_out_after_revocation() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let data = kept::tempdir().unwrap();
     fixture(home.path());
     let st = state(home.path(), data.path());
     monitor::refresh_once(&st).await;
@@ -549,8 +552,8 @@ async fn a_phone_pairs_watches_answers_and_is_locked_out_after_revocation() {
 
 #[tokio::test]
 async fn api_bodies_are_capped_except_where_a_route_needs_more() {
-    let home = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let data = kept::tempdir().unwrap();
     fixture(home.path());
     let st = state(home.path(), data.path());
     monitor::refresh_once(&st).await;

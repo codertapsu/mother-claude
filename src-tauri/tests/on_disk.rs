@@ -5,6 +5,9 @@
 //! its jobs, skips, undo and guards. Every directory is a test's temp
 //! directory; the Default's `.claude.json` is inside it too.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -30,8 +33,8 @@ struct Fixture {
 /// real `~/.claude.json`), a data dir of its own, a bridge that binds no port
 /// of its own, and a file manager that is only recorded.
 async fn boot() -> Fixture {
-    let home = tempfile::tempdir().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let scratch = kept::tempdir().unwrap();
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(scratch.path().join("app-data"));
     let st = Inner::with_bridge_config(

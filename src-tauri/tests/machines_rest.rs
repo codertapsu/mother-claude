@@ -70,7 +70,7 @@ struct Machine {
 
 async fn machine(lookup: &MemoryLookup) -> Machine {
     isolate();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(dir.path().join("data"));
     std::fs::create_dir_all(dir.path().join("data")).unwrap();

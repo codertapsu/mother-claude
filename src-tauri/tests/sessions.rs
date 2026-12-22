@@ -201,7 +201,7 @@ struct Here {
 impl Here {
     async fn new() -> Self {
         setup();
-        let home = tempfile::tempdir().unwrap();
+        let home = kept::tempdir().unwrap();
         // A home with a roster (`sessions/`): a fresh transcript alone is
         // not a running session.
         std::fs::create_dir_all(home.path().join("sessions")).unwrap();
@@ -213,8 +213,8 @@ impl Here {
             },
             Auth::ephemeral(),
         );
-        let a = tempfile::tempdir().unwrap();
-        let b = tempfile::tempdir().unwrap();
+        let a = kept::tempdir().unwrap();
+        let b = kept::tempdir().unwrap();
         st.mark_owned(SID, &a.path().to_string_lossy(), 1).await;
         Self { st, home, a, b }
     }
@@ -451,7 +451,7 @@ async fn a_session_starts_another_in_a_project_and_waits_for_its_answer() {
     owned::kill(&h.st, &id).await.unwrap();
 
     // A folder Claude Code was never used in is refused (after the card).
-    let fresh = tempfile::tempdir().unwrap();
+    let fresh = kept::tempdir().unwrap();
     let call = h.tool(
         "session_start",
         json!({ "folder": fresh.path().to_string_lossy(), "prompt": "hi" }),
@@ -473,7 +473,7 @@ struct Machine {
 
 async fn machine(lookup: &MemoryLookup) -> Machine {
     setup();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(dir.path().join("data"));
     std::fs::create_dir_all(dir.path().join("data")).unwrap();
@@ -613,7 +613,7 @@ async fn a_session_reads_and_messages_one_on_another_computer() {
     a.st.mark_owned(SID, &a_folder, 1).await;
 
     // On B: a session Mother Claude runs there, with what it said so far.
-    let b_folder = tempfile::tempdir().unwrap();
+    let b_folder = kept::tempdir().unwrap();
     let b_cwd = b_folder.path().to_string_lossy().into_owned();
     let t = owned::spawn_as(
         &b.st,

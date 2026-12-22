@@ -1,5 +1,8 @@
 //! End-to-end integration tests for the adapters and the embedded server.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::path::PathBuf;
 
 use futures_util::StreamExt;
@@ -83,7 +86,7 @@ async fn server_broadcasts_session_from_temp_home() {
     use futures_util::SinkExt;
     use tokio_tungstenite::tungstenite::Message;
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let home = ClaudeHome::with_base(dir.path());
 
     let state = Inner::new(

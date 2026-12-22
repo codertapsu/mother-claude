@@ -6,6 +6,9 @@
 //! ever writes into a test's temp directory. No browser ever opens: the
 //! opener only records.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -56,8 +59,8 @@ async fn boot_inside() -> Fixture {
 
 async fn boot_with(make_home: impl FnOnce(&std::path::Path) -> ClaudeHome) -> Fixture {
     setup();
-    let home = tempfile::tempdir().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let scratch = kept::tempdir().unwrap();
     // A data dir of its own (secrets in 0600 files there, undo for moves).
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(scratch.path().join("app-data"));

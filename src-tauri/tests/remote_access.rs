@@ -1206,7 +1206,7 @@ async fn the_bridge_port_keeps_local_tokenless_access_but_not_dangerous_work() {
     .await;
     let c = reqwest::Client::new();
     let page = "https://example.com";
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let cwd = dir.path().to_string_lossy().to_string();
 
     // Another website on this machine: tokenless for ordinary routes…
@@ -1331,7 +1331,7 @@ async fn the_bridge_port_keeps_local_tokenless_access_but_not_dangerous_work() {
 /// allowlist): an allowlisted page on this machine uses the script token.
 #[tokio::test]
 async fn a_locked_down_bridge_accepts_the_script_token_from_allowlisted_pages() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let st = Inner::with_bridge_config(
         ClaudeHome::with_base(dir.path()),
         ServerConfig {
@@ -1409,7 +1409,7 @@ async fn a_locked_down_bridge_accepts_the_script_token_from_allowlisted_pages() 
 #[tokio::test]
 async fn trusted_folders_are_the_ones_claude_already_knows() {
     let st = state();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let cwd = dir.path().to_string_lossy().to_string();
     use mother_claude_lib::bridge::routes::threads::cwd_is_trusted;
     assert!(!cwd_is_trusted(&st.home, &cwd));

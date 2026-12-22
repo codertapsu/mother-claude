@@ -50,7 +50,7 @@ struct App {
 
 async fn app() -> App {
     setup();
-    let home = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
     let st = Inner::new(
         ClaudeHome::with_base(home.path()),
         ServerConfig {
@@ -207,7 +207,7 @@ async fn plugins_are_managed_through_claude_code_from_the_desktop_only() {
     assert_eq!(s, StatusCode::OK, "{v}");
 
     // For one project, only for me: run in that project's folder.
-    let project = tempfile::tempdir().unwrap();
+    let project = kept::tempdir().unwrap();
     let dir = dunce::canonicalize(project.path()).unwrap();
     let dir_s = dir.to_string_lossy().into_owned();
     let (s, v) = a

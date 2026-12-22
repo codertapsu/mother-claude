@@ -98,8 +98,8 @@ async fn boot_in(home: &Path, data: &Path) -> (AppState, String) {
 }
 
 async fn boot() -> Fixture {
-    let home = tempfile::tempdir().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let scratch = kept::tempdir().unwrap();
     let (st, app) = boot_in(home.path(), &scratch.path().join("app-data")).await;
     Fixture {
         st,
@@ -612,8 +612,8 @@ async fn an_account_only_server_shows_nothing_of_another_account() {
 /// tunnels" never does.
 #[tokio::test]
 async fn api_servers_are_saved_and_come_back() {
-    let home = tempfile::tempdir().unwrap();
-    let scratch = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let scratch = kept::tempdir().unwrap();
     let data = scratch.path().join("app-data");
     let (st, _) = boot_in(home.path(), &data).await;
     let work = st

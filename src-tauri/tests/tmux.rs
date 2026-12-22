@@ -10,6 +10,9 @@
 #![allow(clippy::disallowed_methods)]
 #![cfg(unix)]
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -116,7 +119,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        let fake = tempfile::tempdir().unwrap();
+        let fake = kept::tempdir().unwrap();
         let bin = fake.path().join("tmux");
         std::fs::write(
             &bin,
@@ -130,7 +133,7 @@ impl Fixture {
         // Read once, when the state first looks for tmux (one test per
         // process uses it).
         std::env::set_var("MOTHER_CLAUDE_TMUX", &bin);
-        let home = tempfile::tempdir().unwrap();
+        let home = kept::tempdir().unwrap();
         let st = Inner::new(
             ClaudeHome::with_base(home.path()),
             ServerConfig {

@@ -47,7 +47,7 @@ struct Machine {
 
 async fn machine(lookup: &MemoryLookup) -> Machine {
     isolate();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(dir.path().join("data"));
     std::fs::create_dir_all(dir.path().join("data")).unwrap();
@@ -340,7 +340,7 @@ struct Repos {
 }
 
 fn repos() -> Repos {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kept::tempdir().unwrap();
     let root = dunce::canonicalize(tmp.path()).unwrap();
     let origin = root.join("origin.git");
     git(&root, &["init", "--bare", "-q", origin.to_str().unwrap()]);
@@ -916,7 +916,7 @@ async fn a_blocker_stops_a_move_before_anything_is_frozen() {
     let t = machine(&lookup).await;
     pair(&s, &t, grants(), grants()).await;
     // A folder the target does not have, and an account it does not have.
-    let scratch = tempfile::tempdir().unwrap();
+    let scratch = kept::tempdir().unwrap();
     let gone = canon(scratch.path()).to_string() + "-gone";
     let work_dir = scratch.path().join("claude-work");
     s.st.accounts
@@ -1508,7 +1508,7 @@ fn link_dir(link: &Path, target: &Path) {
 async fn a_listed_path_outside_the_project_or_through_a_link_is_refused_at_preflight() {
     let w = world().await;
     t_trusts_s_with_danger(&w).await;
-    let outside = tempfile::tempdir().unwrap();
+    let outside = kept::tempdir().unwrap();
     put(outside.path(), "secret.env", "TOKEN=outside\n");
     link_dir(&w.repos.s.join("linked"), outside.path());
     carry(&w, &["linked/secret.env"]).await;

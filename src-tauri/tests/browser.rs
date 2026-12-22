@@ -1681,7 +1681,7 @@ async fn a_session_without_permission_prompts_is_told_what_to_do_on_the_desktop_
 #[tokio::test]
 async fn cookies_export_to_a_file_the_model_never_reads() {
     let (base, st) = boot().await;
-    let exports = tempfile::tempdir().unwrap();
+    let exports = kept::tempdir().unwrap();
     st.extension
         .exports
         .set_dir(Some(exports.path().join("exports")));
@@ -1790,7 +1790,7 @@ async fn a_large_upload_goes_by_path_only_to_an_extension_that_can() {
     let (base, st) = boot().await;
     let (mut ws, _, browser) = paired(&base, &st).await;
     set_mode(&st, "https://example.test", "act").await;
-    let project = tempfile::tempdir().unwrap();
+    let project = kept::tempdir().unwrap();
     // Sparse: 6 MiB on paper.
     std::fs::File::create(project.path().join("part-1.mp4"))
         .unwrap()

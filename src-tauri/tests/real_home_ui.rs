@@ -30,6 +30,9 @@
 //! * `MC_REAL_OUT` / `MC_COPY_OUT` receive `{base, token, dataDir}` (0600): a
 //!   throwaway desktop token of this run, dead when the process exits.
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::collections::HashMap;
 use std::io::Write;
 use std::net::SocketAddr;
@@ -117,7 +120,7 @@ async fn launch(
     cache: Option<PathBuf>,
     out: Option<String>,
 ) -> Harness {
-    let data = tempfile::tempdir().unwrap();
+    let data = kept::tempdir().unwrap();
     let stub = data.path().join("claude-stub.sh");
     std::fs::write(&stub, STUB_CLI).unwrap();
     #[cfg(unix)]
@@ -388,7 +391,7 @@ async fn restart_then_messages_on_a_copied_transcript() {
 
     // A home with only this conversation, run by this process as a VS Code
     // session that (re)started now: after the conversation's last message.
-    let home = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
     let proj = home
         .path()
         .join("projects")

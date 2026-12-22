@@ -56,7 +56,7 @@ struct Machine {
 
 async fn machine(lookup: &MemoryLookup) -> Machine {
     isolate();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(dir.path().join("data"));
     std::fs::create_dir_all(dir.path().join("data")).unwrap();
@@ -334,7 +334,7 @@ async fn a_session_brought_back_takes_setting_changes_at_once() {
     let s = machine(&lookup).await;
     let t = machine(&lookup).await;
     pair(&s, &t).await;
-    let folders = tempfile::tempdir().unwrap();
+    let folders = kept::tempdir().unwrap();
     let s_dir = folders.path().join("s-app");
     let t_dir = folders.path().join("t-app");
     std::fs::create_dir_all(&s_dir).unwrap();

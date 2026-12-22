@@ -166,7 +166,7 @@ async fn plan_usage_routes_and_their_guards() {
 #[tokio::test]
 #[ignore]
 async fn live_helper_reads_the_plan_usage() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let helper = usage::helper_dir(dir.path());
     let started = std::time::Instant::now();
     let resp = usage::helper_read(&mother_claude_lib::claude::claude_bin(), &helper)

@@ -50,7 +50,7 @@ struct Machine {
 
 async fn machine(lookup: &MemoryLookup) -> Machine {
     isolate();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = kept::tempdir().unwrap();
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(dir.path().join("data"));
     std::fs::create_dir_all(dir.path().join("data")).unwrap();
@@ -325,7 +325,7 @@ struct Repos {
 }
 
 fn repos() -> Repos {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = kept::tempdir().unwrap();
     let root = dunce::canonicalize(tmp.path()).unwrap();
     let origin = root.join("origin.git");
     git(&root, &["init", "--bare", "-q", origin.to_str().unwrap()]);
@@ -960,7 +960,7 @@ async fn files_a_run_makes_are_listed_and_brought_into_the_project_where_git_ign
     assert!(is_error(&f));
     // Another session's project can't reach the run.
     let w2_sid = "b0ee0000-1111-4222-8333-444455556666";
-    let other = tempfile::tempdir().unwrap();
+    let other = kept::tempdir().unwrap();
     git(other.path(), &["init", "-q"]);
     w.a.st
         .mark_owned(w2_sid, &other.path().to_string_lossy(), 1)

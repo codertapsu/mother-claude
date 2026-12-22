@@ -8,6 +8,9 @@
 //! Nothing here touches `~/.claude` or runs the real CLI. The one live check
 //! against the installed CLI is `#[ignore]`d (it spends a few cents).
 
+#[path = "support/kept.rs"]
+mod kept;
+
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Once};
@@ -63,8 +66,8 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         setup();
-        let home = tempfile::tempdir().unwrap();
-        let cwd = tempfile::tempdir().unwrap();
+        let home = kept::tempdir().unwrap();
+        let cwd = kept::tempdir().unwrap();
         let st = Inner::new(
             ClaudeHome::with_base(home.path()),
             ServerConfig {
@@ -1560,8 +1563,8 @@ async fn live_haiku_approval_and_mode_switch() {
     ] {
         std::env::remove_var(key);
     }
-    let home = tempfile::tempdir().unwrap();
-    let cwd = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let cwd = kept::tempdir().unwrap();
     let st = Inner::new(
         ClaudeHome::resolve().unwrap_or_else(|_| ClaudeHome::with_base(home.path())),
         ServerConfig {
@@ -1675,8 +1678,8 @@ async fn live_settings_are_read_back_without_a_turn() {
     ] {
         std::env::remove_var(key);
     }
-    let home = tempfile::tempdir().unwrap();
-    let cwd = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let cwd = kept::tempdir().unwrap();
     let st = Inner::new(
         ClaudeHome::with_base(home.path()),
         ServerConfig {
@@ -1782,7 +1785,7 @@ async fn sessions_run_under_the_account_they_are_given() {
     let f = Fixture::new();
     let token = Secret::new("sk-ant-oat01-AccountBTokenValue0123456789abcdefghij");
     let pro = f.st.accounts.add_token("Pro", Some(&token), None).unwrap();
-    let dirs = tempfile::tempdir().unwrap();
+    let dirs = kept::tempdir().unwrap();
     let work =
         f.st.accounts
             .add_directory("Work", &dirs.path().join("claude-work"), None)
@@ -1969,9 +1972,9 @@ async fn continuing_on_another_account_forks_it() {
 #[tokio::test]
 async fn continuing_on_a_directory_account_copies_then_forks() {
     setup();
-    let home = tempfile::tempdir().unwrap();
-    let cwd = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let cwd = kept::tempdir().unwrap();
+    let data = kept::tempdir().unwrap();
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(data.path().to_path_buf());
     let st = Inner::new(
@@ -1995,7 +1998,7 @@ async fn continuing_on_a_directory_account_copies_then_forks() {
         format!("{{\"type\":\"user\",\"cwd\":\"{cwd_s}\",\"sessionId\":\"{id}\"}}\n"),
     )
     .unwrap();
-    let dirs = tempfile::tempdir().unwrap();
+    let dirs = kept::tempdir().unwrap();
     let work = st
         .accounts
         .add_directory("Work", &dirs.path().join("claude-work"), None)
@@ -2117,9 +2120,9 @@ async fn a_session_with_a_token_of_its_own_is_the_defaults_for_decisions() {
     use mother_claude_lib::claude::secrets::Secret;
     use mother_claude_lib::claude::summaries::{acting_account, session_account};
     setup();
-    let home = tempfile::tempdir().unwrap();
-    let cwd = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let cwd = kept::tempdir().unwrap();
+    let data = kept::tempdir().unwrap();
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(data.path().to_path_buf());
     let st = Inner::new(
@@ -2196,7 +2199,7 @@ async fn a_session_with_a_token_of_its_own_is_the_defaults_for_decisions() {
     assert_eq!(st.control.account_of(&resumed).as_deref(), Some("default"));
     finish(resumed).await;
 
-    let dirs = tempfile::tempdir().unwrap();
+    let dirs = kept::tempdir().unwrap();
     let work = st
         .accounts
         .add_directory("Work", &dirs.path().join("claude-work"), None)
@@ -2229,9 +2232,9 @@ async fn a_token_accounts_session_keeps_its_account_after_a_restart() {
     use mother_claude_lib::claude::secrets::Secret;
     use mother_claude_lib::claude::summaries::session_account;
     setup();
-    let home = tempfile::tempdir().unwrap();
-    let cwd = tempfile::tempdir().unwrap();
-    let data = tempfile::tempdir().unwrap();
+    let home = kept::tempdir().unwrap();
+    let cwd = kept::tempdir().unwrap();
+    let data = kept::tempdir().unwrap();
     let boot = || {
         let mut auth = Auth::ephemeral();
         auth.config_dir = Some(data.path().to_path_buf());
@@ -2425,7 +2428,7 @@ async fn an_owned_sessions_mcp_servers_reconnect_and_its_plugins_reload() {
 
     // A careful reload whose next message would re-read the conversation
     // is held, and says what would change; the session keeps its plugins.
-    let folders = tempfile::tempdir().unwrap();
+    let folders = kept::tempdir().unwrap();
     let adds = plugin_folder(folders.path(), "adds-server");
     let held = owned::reload_plugins(&f.st, &id, false, Some(&adds))
         .await
