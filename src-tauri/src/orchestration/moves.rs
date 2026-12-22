@@ -15,7 +15,6 @@ use super::board::{
     WaitKind,
 };
 use super::teams::Team;
-use super::templates::Approver;
 
 /// Who makes a move.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -62,6 +61,20 @@ impl Move {
             task: None,
             since,
         }
+    }
+
+    /// The lead's.
+    pub fn to_lead(what: String, since: i64) -> Self {
+        Self::new(Who::Lead, what, since)
+    }
+
+    /// Whoever answers for goal `g`: the lead of the team that leads
+    /// ([`super::links::asks_leader`]), or the user.
+    fn to_approver(team: &Team, g: &Goal, what: String, since: i64) -> Self {
+        let leading = super::links::asks_leader(team, g);
+        let mut m = Self::new(if leading { Who::Team } else { Who::User }, what, since);
+        m.team = g.from.as_ref().filter(|_| leading).map(|f| f.team.clone());
+        m
     }
 
     fn goal(mut self, g: u64) -> Self {
@@ -158,14 +171,8 @@ pub fn of(team: &Team, board: &Board) -> Vec<Move> {
                 1 => "the lead's question".to_string(),
                 n => format!("the lead's {n} questions"),
             };
-            out.push(
-                Move::new(
-                    Who::User,
-                    format!("Answer {what} on goal {} {}.", g.id, titled(&g.title)),
-                    since,
-                )
-                .goal(g.id),
-            );
+            let what = format!("Answer {what} on goal {} {}.", g.id, titled(&g.title));
+            out.push(Move::to_approver(team, g, what, since).goal(g.id));
         }
     }
     for t in &board.tasks {
@@ -174,6 +181,15 @@ pub fn of(team: &Team, board: &Board) -> Vec<Move> {
             true => out.extend(merge_move(team, board, t)),
         }
     }
+    out.sort_by_key(|m| m.since);
+    out
+}
+
+/// [`of`], and what the lead does for the teams that work for its own
+/// ([`super::links::moves_of`]): oldest first.
+pub fn all(state: &crate::state::AppState, team: &Team) -> Vec<Move> {
+    let mut out = state.teams.boards.read(&team.project, |b| of(team, b));
+    out.extend(super::links::moves_of(state, team));
     out.sort_by_key(|m| m.since);
     out
 }
@@ -203,8 +219,9 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
     if g.status == GoalStatus::Planning {
         return Some(
             match g.asked_at {
-                Some(at) => Move::new(
-                    Who::User,
+                Some(at) => Move::to_approver(
+                    team,
+                    g,
                     format!("Approve the plan of goal {id} {title}, or send it back."),
                     at,
                 ),
@@ -212,9 +229,9 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
                 // theirs is the move ([`of`]).
                 None if g.asking_since().is_some() => return None,
                 None => {
-                    let approval = match team.template.approvals.plan {
-                        Approver::User => " to ask your user to approve its plan",
-                        Approver::Lead => "",
+                    let approval = match super::links::approver(team, g) {
+                        Some(who) => format!(" to ask {who} to approve its plan"),
+                        None => String::new(),
                     };
                     Move::new(
                         Who::Lead,
@@ -537,6 +554,7 @@ mod tests {
     use super::*;
     use crate::orchestration::board::{GoalReview, Verdict, VerdictKind, Wait};
     use crate::orchestration::teams::{self, Team};
+    use crate::orchestration::templates::Approver;
     use crate::orchestration::templates::{self, Stage};
 
     /// A team of the first built-in template (a lead, `lead`, and workers)

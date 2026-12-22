@@ -711,13 +711,22 @@ pub fn goals_text(
             named.join("; ")
         ));
     }
-    blocks.push(goals_how(goals, team.template.plans_by_user()));
+    // Who approves the plans still to be made.
+    let mut who: Vec<String> = goals
+        .iter()
+        .filter(|g| g.status == GoalStatus::Planning)
+        .filter_map(|g| super::super::links::approver(team, g))
+        .collect();
+    who.sort();
+    who.dedup();
+    let who = (!who.is_empty()).then(|| who.join(" or "));
+    blocks.push(goals_how(goals, who.as_deref()));
     Some(blocks.join("\n\n"))
 }
 
-/// What the lead does with the goals it is told of (`by_user`: the user
-/// approves the team's plans).
-pub(super) fn goals_how(goals: &[Goal], by_user: bool) -> String {
+/// What the lead does with the goals it is told of (`who`: who approves
+/// their plans; none: the lead itself).
+pub(super) fn goals_how(goals: &[Goal], who: Option<&str>) -> String {
     let planning: Vec<u64> = goals
         .iter()
         .filter(|g| g.status == GoalStatus::Planning)
@@ -730,13 +739,13 @@ pub(super) fn goals_how(goals: &[Goal], by_user: bool) -> String {
         )
     };
     // Who lets a planning goal's tasks start.
-    let approve = |id: &str| match by_user {
-        true => format!(
-            "Its tasks wait until your user approves its plan: ask for that once the packets are \
-             written (team_goal {{\"id\": {id}, \"status\": \"active\"}}), and your user \
+    let approve = |id: &str| match who {
+        Some(who) => format!(
+            "Its tasks wait until {who} approves its plan: ask for that once the packets are \
+             written (team_goal {{\"id\": {id}, \"status\": \"active\"}}), and {who} \
              approves it or sends it back with a note"
         ),
-        false => format!(
+        None => format!(
             "Its tasks wait until the goal is active: set it active once the packets are written \
              (team_goal {{\"id\": {id}, \"status\": \"active\"}})"
         ),
@@ -763,14 +772,15 @@ pub(super) fn goals_how(goals: &[Goal], by_user: bool) -> String {
             "Plan the work of each goal that is planning, write its task packets with \
              task_create (each with its goal's goalId), and follow them on the board. A goal's \
              tasks wait for its plan: {}; for each goal, {}.",
-            match by_user {
-                true =>
-                    "once its packets are written, ask your user to approve it (team_goal \
-                         {\"id\": …, \"status\": \"active\"}), who approves it or sends it \
-                         back with a note",
-                false =>
-                    "once its packets are written, set the goal active (team_goal {\"id\": \
-                          …, \"status\": \"active\"})",
+            match who {
+                Some(who) => format!(
+                    "once its packets are written, ask {who} to approve it (team_goal \
+                         {{\"id\": …, \"status\": \"active\"}}), who approves it or sends it \
+                         back with a note"
+                ),
+                None => "once its packets are written, set the goal active (team_goal {\"id\": \
+                          …, \"status\": \"active\"})"
+                    .to_string(),
             },
             done("…")
         ),

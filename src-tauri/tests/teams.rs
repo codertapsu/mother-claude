@@ -5417,6 +5417,245 @@ async fn a_task_for_a_team_becomes_one_goal_there() {
     assert_eq!(goals(&last).len(), 2);
 }
 
+/// The plan and the questions of a goal the leading team gave are its lead's
+/// to answer, nobody else's of that team — or the user's, once that lead
+/// passes them on or the link says so (docs/TEAMS.md "Teams that work for a
+/// team").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_leading_lead_answers_a_teams_plan_and_questions() {
+    let f = boot().await;
+    let (shop, pay, copy) = two_teams(&f).await;
+    f.st.mcp.set_enabled(true).unwrap();
+    let desk = f.desktop();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&shop, "lead").expect("the leading lead");
+    let theirs = f.role_session(&pay, "lead").expect("the other lead");
+    let log = copy.join("fake-claude.log");
+    let heard = |text: &str| -> bool {
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        log.lines()
+            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+            .filter(|l| l["session"] == theirs)
+            .any(|l| {
+                l.pointer("/in/message/content/0/text")
+                    .is_some_and(|t| t.as_str().is_some_and(|t| t.contains(text)))
+            })
+    };
+    let lead_heard = |text: &str| f.messages(&lead).iter().any(|m| m.contains(text));
+    // A tool as the other team's session, in its own folder.
+    let there = |session: &str, name: &'static str, args: Value| {
+        let ctx = ToolCtx {
+            state: f.st.clone(),
+            caller: Caller {
+                session_id: Some(session.to_string()),
+                pid: None,
+                cwd: Some(copy.to_string_lossy().into_owned()),
+                owned: true,
+            },
+        };
+        async move { mcp::registry().call(name, ctx, args).await.unwrap() }
+    };
+    let here = |name: &'static str, args: Value| f.tool(Some(&lead), name, args);
+    let needs = || async {
+        let (_, v) = f.call("GET", "/teams/needs", &desk, None).await;
+        v.to_string()
+    };
+    let roles = json_of(&here("team_roles", json!({})).await);
+    assert_eq!(roles["teams"][0]["team"], "shop-pay", "{roles}");
+    assert_eq!(roles["teams"][0]["owns"], json!(["src/pay/**"]));
+    let out = json_of(
+        &here(
+            "task_create",
+            json!({ "title": "Pay", "goal": "Pay by card.", "team": "shop-pay" }),
+        )
+        .await,
+    );
+    assert!(
+        out["waits"]
+            .as_str()
+            .unwrap()
+            .starts_with("The shop-pay team takes it next"),
+        "{out}"
+    );
+    launcher::tick(&f.st).await;
+    wait_for("its lead hears of the goal", || {
+        heard("Goal 1 is on the board (planning): Pay")
+            && heard("bring the application's newest code into")
+            && heard("Its tasks wait until the lead of the shop team approves its plan")
+    })
+    .await;
+    // Nobody else gives it work, or looks into it.
+    let out = there(&theirs, "team_goal", json!({ "team": "shop", "id": 1 })).await;
+    assert!(
+        error_of(&out).contains("No team works for this one"),
+        "{out:?}"
+    );
+
+    // ── its plan ──
+    let task = json!({ "title": "The form", "goal": "A card form.", "role": "dev", "goalId": 1 });
+    let out = json_of(&there(&theirs, "task_create", task).await);
+    assert!(
+        out["waits"]
+            .as_str()
+            .unwrap()
+            .starts_with("It starts once the lead of the shop team approves the plan of goal 1"),
+        "{out}"
+    );
+    let ask = || there(&theirs, "team_goal", json!({ "id": 1, "status": "active" }));
+    let out = json_of(&ask().await);
+    assert!(
+        out["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("The lead of the shop team approves this goal's plan"),
+        "{out}"
+    );
+    wait_for("the leading lead is asked", || {
+        lead_heard(
+            "[Mother Claude · team] The lead of the shop-pay team asks you to approve the plan of \
+             the shop-pay team's goal 1 «Pay» (your task 1).",
+        )
+    })
+    .await;
+    assert!(
+        !needs().await.contains("approve the plan"),
+        "not the user's"
+    );
+    let mine = json_of(&here("team_status", json!({})).await);
+    assert!(
+        mine["yourMoves"]
+            .to_string()
+            .contains("Approve the plan of the shop-pay team's goal 1"),
+        "{mine}"
+    );
+    let read = json!({ "team": "shop-pay", "id": 1 });
+    let plan = json_of(&here("team_goal", read.clone()).await);
+    assert_eq!(plan["yoursToAnswer"], true);
+    assert_eq!(plan["tasks"][0]["goal"], "A card form.");
+    let state = json_of(&here("team_status", json!({ "team": "shop-pay" })).await);
+    assert_eq!(state["goals"][0]["title"], "Pay", "{state}");
+    assert_eq!(state["moves"][0]["who"], "team", "{state}");
+    let with = |more: Value| {
+        let mut a = read.clone();
+        a.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        here("team_goal", a)
+    };
+    for (bad, why) in [
+        (
+            json!({ "status": "active", "planRev": "0" }),
+            "plan changed since it was read",
+        ),
+        (json!({ "status": "cancelled" }), "cancel your task for it"),
+        (
+            json!({ "status": "active", "note": "x" }),
+            "One answer at a time",
+        ),
+        (
+            json!({ "title": "Mine now" }),
+            "Change what it is to do on your own task",
+        ),
+    ] {
+        let out = with(bad).await;
+        assert!(error_of(&out).contains(why), "{out:?}");
+    }
+    json_of(&with(json!({ "note": "Split the form from the call." })).await);
+    wait_for("its lead hears what to change", || {
+        heard("the shop team sent its plan back: «Split the form from the call.»")
+    })
+    .await;
+
+    // ── its questions ──
+    let question = json!({ "id": 1, "ask": [{ "text": "Which cards?", "why": "The test cards",
+                           "options": ["Visa", "All"] }] });
+    json_of(&there(&theirs, "team_goal", question.clone()).await);
+    wait_for("the leading lead reads the question", || {
+        lead_heard("question 1: «Which cards?» (1: Visa; 2: All) — The test cards")
+    })
+    .await;
+    assert!(!needs().await.contains("Which cards?"));
+    json_of(&with(json!({ "answers": [{ "question": 1, "picked": [2] }] })).await);
+    wait_for("its lead hears the answer", || {
+        heard("the shop team answered question 1 («Which cards?»): «All»")
+    })
+    .await;
+
+    // ── passed on: the user's, and no longer the leading lead's ──
+    json_of(&there(&theirs, "team_goal", question).await);
+    json_of(&with(json!({ "askUser": true })).await);
+    assert!(needs().await.contains("Which cards?"));
+    let mine = json_of(&here("team_status", json!({})).await);
+    assert!(
+        !mine["yourMoves"].to_string().contains("shop-pay"),
+        "{mine}"
+    );
+    let out = with(json!({ "answers": [{ "question": 2, "picked": [1] }] })).await;
+    assert!(
+        error_of(&out).contains("is your user's to answer, not yours"),
+        "{out:?}"
+    );
+    let (s, v) = f
+        .call(
+            "POST",
+            &format!("/teams/{pay}/goals/1/questions/2"),
+            &desk,
+            Some(json!({ "picked": [1] })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    // Answered, the next thing it waits for is the leading lead's again.
+    json_of(&ask().await);
+    let rev = json_of(&with(json!({})).await)["goal"]["planRev"].clone();
+    json_of(&with(json!({ "status": "active", "planRev": rev })).await);
+    let goal = |id: u64| {
+        let project = f.st.teams.get(&pay).unwrap().project;
+        f.st.teams
+            .boards
+            .read(&project, |b| b.goal(id).cloned())
+            .unwrap()
+    };
+    assert_eq!(goal(1).status.as_str(), "active");
+    assert_eq!(goal(1).history.last().unwrap().by, "the shop team");
+    wait_for("its lead hears it was approved", || {
+        heard("had its plan approved by the shop team")
+    })
+    .await;
+
+    // ── a link that leaves the plans to the user ──
+    let (s, v) = f
+        .call(
+            "PATCH",
+            &format!("/teams/{pay}/link"),
+            &desk,
+            Some(json!({ "plans": "user" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    json_of(
+        &here(
+            "task_create",
+            json!({ "title": "Refunds", "goal": "Give it back.", "team": "shop-pay" }),
+        )
+        .await,
+    );
+    launcher::tick(&f.st).await;
+    let task = json!({ "title": "The call", "goal": "Call it.", "role": "dev", "goalId": 2 });
+    json_of(&there(&theirs, "task_create", task).await);
+    let out = json_of(&there(&theirs, "team_goal", json!({ "id": 2, "status": "active" })).await);
+    assert!(
+        out["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("Your user approves this goal's plan"),
+        "{out}"
+    );
+    assert!(needs().await.contains("approve the plan of goal 2"));
+    let approve = json!({ "team": "shop-pay", "id": 2, "status": "active" });
+    let out = here("team_goal", approve).await;
+    assert!(error_of(&out).contains("your user's to answer"), "{out:?}");
+}
+
 /// Goals: the brief is goal 1, the lead hears of each open goal once — in
 /// its first message, or while it runs — and the board's work is for them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

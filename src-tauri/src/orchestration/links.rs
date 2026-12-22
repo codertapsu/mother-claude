@@ -21,9 +21,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::board::{
-    packet_sha, Actor, ForTeam, Goal, GoalDraft, GoalFrom, GoalPatch, GoalRule, GoalStatus, Task,
-    TaskDraft, TaskStatus, WaitKind,
+    packet_sha, Actor, AnswerDraft, BoardError, ForTeam, Goal, GoalChange, GoalChangeKind,
+    GoalDraft, GoalFrom, GoalPatch, GoalRule, GoalStatus, Task, TaskDraft, TaskStatus, WaitKind,
 };
+use super::moves::Move;
 use super::routes::{audit, team_of};
 use super::teams::{self, Team, TeamView};
 use super::templates::is_inside_relative;
@@ -351,6 +352,226 @@ pub fn first_words(team: &Team, goal: &Goal) -> Option<String> {
         )
     })
 }
+
+// ─────────────────────── its plan and its questions ───────────────────────
+
+/// Whether what goal `g` of `team` waits for — its plan's approval, the
+/// answers to its questions — is the leading lead's to give: it is one of
+/// that team's tasks, and neither the link nor that lead leaves it to the
+/// user.
+pub fn asks_leader(team: &Team, g: &Goal) -> bool {
+    let theirs = |l: &LedBy| {
+        let from = g.from.as_ref();
+        l.plans == Plans::Lead && from.is_some_and(|f| f.team == l.team)
+    };
+    team.led_by.as_ref().is_some_and(theirs) && !g.for_user
+}
+
+/// Who approves goal `g`'s plan, as `team`'s lead reads it: the leading
+/// lead, or its user; `None`: itself.
+pub fn approver(team: &Team, g: &Goal) -> Option<String> {
+    match &g.from {
+        Some(f) if asks_leader(team, g) => Some(format!("the lead of the {} team", f.label)),
+        Some(_) => Some("your user".into()),
+        None => team
+            .template
+            .plans_by_user()
+            .then(|| "your user".to_string()),
+    }
+}
+
+/// What the lead of `leader` does for the teams it leads: the plans that
+/// wait for its approval, the questions it answers.
+pub fn moves_of(state: &AppState, leader: &Team) -> Vec<Move> {
+    let mut out = Vec::new();
+    if leader.stopped {
+        return out;
+    }
+    for team in led_teams(state, &leader.id) {
+        let boards = &state.teams.boards;
+        for g in boards.read(&team.project, |b| b.goals_from(&leader.id)) {
+            if !asks_leader(&team, &g) {
+                continue;
+            }
+            let named = named_goal(&team, &g);
+            let mut say = |what: String, since: i64| {
+                let task = g.from.as_ref().map(|f| f.task);
+                out.push(Move {
+                    task,
+                    ..Move::to_lead(what, since)
+                });
+            };
+            if let Some(at) = g.asked_at {
+                say(
+                    format!(
+                        "Approve the plan of {named}, or send it back: read it with {}.",
+                        read_call(&team, &g)
+                    ),
+                    at,
+                );
+            }
+            if let Some(at) = g.asking_since() {
+                let n = g.open_questions().count();
+                let what = if n == 1 { "question" } else { "questions" };
+                say(
+                    format!(
+                        "Answer the {n} {what} on {named}, or pass them on to your user: {}.",
+                        read_call(&team, &g)
+                    ),
+                    at,
+                );
+            }
+        }
+    }
+    out
+}
+
+/// "the shop-pay team's goal 3 «Pay» (your task 7)".
+fn named_goal(team: &Team, g: &Goal) -> String {
+    let task = g.from.as_ref().map_or(0, |f| f.task);
+    format!(
+        "the {} team's goal {} «{}» (your task {task})",
+        team.label, g.id, g.title
+    )
+}
+
+/// The call that reads it.
+fn read_call(team: &Team, g: &Goal) -> String {
+    format!(
+        "team_goal {{\"team\": \"{}\", \"id\": {}}}",
+        team.label, g.id
+    )
+}
+
+/// What the leading lead is told of a change to goal `g` of `team`: its
+/// plan waits for its approval, or it asks questions. `None`: nothing for
+/// it.
+pub fn asked_notice(team: &Team, change: &GoalChange) -> Option<String> {
+    let g = &change.goal;
+    if !asks_leader(team, g) {
+        return None;
+    }
+    let (head, named) = ("[Mother Claude · team]", named_goal(team, g));
+    let at = format!("\"team\": \"{}\", \"id\": {}", team.label, g.id);
+    let pass = format!(
+        "When it is your user's to decide, pass it on: team_goal {{{at}, \"askUser\": true}}."
+    );
+    if change.is(GoalChangeKind::Asked) {
+        return Some(format!(
+            "{head} The lead of the {} team asks you to approve the plan of {named}. Read it \
+             first ({}: its brief, its tasks, planRev), then approve it (team_goal {{{at}, \
+             \"status\": \"active\", \"planRev\": …}}) or send it back with what to change \
+             (team_goal {{{at}, \"note\": …}}). {pass}",
+            team.label,
+            read_call(team, g)
+        ));
+    }
+    if change.is(GoalChangeKind::Questions) {
+        let asked: Vec<String> = change
+            .questions
+            .iter()
+            .filter_map(|id| g.questions.iter().find(|q| q.id == *id && q.is_open()))
+            .map(|q| {
+                let options: Vec<String> = (1..)
+                    .zip(&q.options)
+                    .map(|(n, o)| format!("{n}: {o}"))
+                    .collect();
+                let options = match options.is_empty() {
+                    true => String::new(),
+                    false => format!(" ({})", options.join("; ")),
+                };
+                format!("question {}: «{}»{options} — {}", q.id, q.text, q.why)
+            })
+            .collect();
+        if asked.is_empty() {
+            return None;
+        }
+        return Some(format!(
+            "{head} The lead of the {} team asks you about {named}. {}. Answer with team_goal \
+             {{{at}, \"answers\": [{{\"question\": {}, \"picked\": [1], \"text\": …}}]}}. {pass}",
+            team.label,
+            asked.join(". "),
+            change.questions.first().copied().unwrap_or(1)
+        ));
+    }
+    None
+}
+
+/// The leading lead's answer to what goal `id` of `team` waits for: `answer`
+/// changes that team's board as [`Actor::Leading`], once it is that lead's
+/// to give. In words, why not.
+pub async fn answer(
+    state: &AppState,
+    leader: &Team,
+    team: &Team,
+    id: u64,
+    answer: Answer,
+) -> Result<Goal, String> {
+    let boards = &state.teams.boards;
+    let goal = boards.read(&team.project, |b| b.goal(id).cloned());
+    let Some(goal) = goal.filter(|g| g.from.as_ref().is_some_and(|f| f.team == leader.id)) else {
+        return Err(format!(
+            "Goal {id} of the {} team is none of your tasks.",
+            team.label
+        ));
+    };
+    if !asks_leader(team, &goal) {
+        return Err(format!(
+            "What goal {id} of the {} team waits for is your user's to answer, not yours.",
+            team.label
+        ));
+    }
+    let by = Actor::Leading(leader.label.clone());
+    let to = matches!(answer, Answer::Approve { .. }).then_some(GoalStatus::Active);
+    let rule = super::delegation::goal_rule(state, team, Some(id), to, false).await;
+    let now = now_ms();
+    let made = boards.mutate_settled(&team.project, |b| match answer {
+        Answer::Approve { plan_rev } => {
+            let waits = b.goal(id).is_some_and(|g| g.asked_at.is_some());
+            if !waits {
+                return Err(BoardError::Conflict(format!(
+                    "The plan of goal {id} does not wait for approval: its lead has not asked \
+                     for it yet."
+                )));
+            }
+            let patch = GoalPatch {
+                status: to,
+                plan_rev,
+                ..Default::default()
+            };
+            Ok(vec![b.update_goal(id, patch, &by, &rule, now)?])
+        }
+        Answer::SendBack { note } => Ok(vec![b.send_back(id, &note, &by, now)?]),
+        Answer::Questions(all) => all
+            .into_iter()
+            .map(|(q, a)| b.answer_question(id, q, a, &by, now))
+            .collect(),
+        Answer::PassOn => Ok(vec![b.pass_on(id, &by, now)?]),
+    });
+    let (changes, settled) = made.map_err(|e| e.to_string())?;
+    for change in changes {
+        super::delegation::on_goal_change(state, &team.id, change).await;
+    }
+    super::delegation::on_changes(state, &team.id, settled).await;
+    boards
+        .read(&team.project, |b| b.goal(id).map(|g| b.shown_goal(g)))
+        .ok_or_else(|| format!("Goal {id} is gone."))
+}
+
+/// What the leading lead answers ([`answer`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Answer {
+    /// Its plan, as it was read (`planRev`).
+    Approve { plan_rev: Option<String> },
+    /// Its plan, with what to change.
+    SendBack { note: String },
+    /// Its questions, by their numbers.
+    Questions(Vec<(u64, AnswerDraft)>),
+    /// Whatever it waits for is the user's.
+    PassOn,
+}
+
+// ─────────────────────────────── the loop ───────────────────────────────
 
 /// One pass over the teams that work for another: what each side has for
 /// the other moves on. Never while either is stopped or paused.

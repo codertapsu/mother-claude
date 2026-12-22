@@ -54,10 +54,7 @@ pub fn result_asked(t: &Task) -> String {
 
 /// `role`'s own moves on its team's board, oldest first.
 pub(super) fn own_moves(state: &AppState, team: &Team, role: &RoleDef) -> Vec<Move> {
-    let mut mine = state
-        .teams
-        .boards
-        .read(&team.project, |b| moves::of(team, b));
+    let mut mine = moves::all(state, team);
     mine.retain(|m| m.is_for(&role.id, role.lead));
     mine
 }

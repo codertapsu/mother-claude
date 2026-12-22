@@ -207,7 +207,14 @@ pub fn idle_stop_due(since: i64, now: i64, minutes: u32) -> bool {
 /// One pass of the loop over every team, then the sessions this computer
 /// runs for others: tasks they handed it, and team roles whose lead went
 /// quiet (the same idle-stop rule).
+///
+/// A pass awaits much of the app, one thing inside the other: its parts are
+/// kept on the heap, or a debug build runs out of stack.
 pub async fn tick(state: &AppState) {
+    Box::pin(pass(state)).await;
+}
+
+async fn pass(state: &AppState) {
     let now = now_ms();
     // What the roles on other computers are doing (in the background: the
     // loop reads what was last heard).
@@ -215,7 +222,7 @@ pub async fn tick(state: &AppState) {
     // The routines due now file their tasks, which this pass hands out.
     super::super::routines::tick(state, now).await;
     // What the teams that work for another have for each other.
-    super::super::links::tick(state).await;
+    Box::pin(super::super::links::tick(state)).await;
     let mut running = running_workers(state).await;
     let mut wants = Vec::new();
     let teams = state.teams.all();
@@ -233,13 +240,13 @@ pub async fn tick(state: &AppState) {
         if team.stopped {
             continue;
         }
-        wants.extend(tick_team(state, &team, now, &mut running).await);
+        wants.extend(Box::pin(tick_team(state, &team, now, &mut running)).await);
     }
     // Every team's roles that are to start, in the order this computer's
     // places are shared.
     let asks: Vec<StartRequest> = wants.iter().map(|w| w.ask.clone()).collect();
     capacity::only_wait(state, &ids, &asks);
-    start_wanted(state, wants, now, &mut running).await;
+    Box::pin(start_wanted(state, wants, now, &mut running)).await;
     // What still needs the user, once it has waited the time they chose.
     remind_needs(state, now).await;
     crate::machines::work::tasks::stop_idle(state, now).await;

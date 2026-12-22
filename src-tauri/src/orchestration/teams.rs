@@ -1731,14 +1731,10 @@ pub(crate) async fn role_silent_since(state: &AppState, slot: &RoleSlot) -> Opti
 
 /// A team's view (its roles' states, the board's counts).
 pub async fn view(state: &AppState, team: &Team) -> TeamView {
-    let (counts, tasks, goals, moves) = state.teams.boards.read(&team.project, |b| {
-        (
-            b.counts(),
-            b.tasks.clone(),
-            b.goals.clone(),
-            super::moves::of(team, b),
-        )
+    let (counts, tasks, goals) = state.teams.boards.read(&team.project, |b| {
+        (b.counts(), b.tasks.clone(), b.goals.clone())
     });
+    let moves = super::moves::all(state, team);
     let mut roles = Vec::new();
     for role in &team.template.roles {
         let slot = team.slot(&role.id);

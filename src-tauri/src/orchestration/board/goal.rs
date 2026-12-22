@@ -123,6 +123,11 @@ pub struct Goal {
     /// The task of the leading team it is ([`GoalFrom`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<GoalFrom>,
+    /// The leading lead passed what it waits for — its plan's approval, its
+    /// questions — on to the user: theirs to answer until nothing of it
+    /// waits.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub for_user: bool,
     pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -478,7 +483,8 @@ pub enum GoalChangeKind {
     /// Its status changed ([`GoalChange::before`] → its status now):
     /// planning → active is its plan approved.
     Status,
-    /// The lead asked the user to approve its plan.
+    /// The lead asked for its plan's approval: from the user, or from the
+    /// lead of the team that leads.
     Asked,
     /// The user sent its plan back, with what to change (its history's
     /// last line).
@@ -507,6 +513,9 @@ pub enum GoalChangeKind {
     /// The lead's questions took back the approval its plan waited for: it
     /// is asked again once they are answered.
     Unasked,
+    /// The leading lead passed what it waits for on to the user
+    /// ([`Goal::for_user`]).
+    PassedOn,
     /// What it comes after changed ([`Goal::after`]).
     Ordered,
     /// The checks on its whole change passed: its final review goes on.
@@ -1844,6 +1853,7 @@ impl Board {
             if to != GoalStatus::Planning {
                 // Approved, or it ended: nothing waits for an answer.
                 goal.asked_at = None;
+                goal.for_user = false;
             }
             if to == GoalStatus::Active && goal.base.is_none() && free {
                 goal.base = rule.base.clone();
@@ -1921,9 +1931,9 @@ impl Board {
         actor: &Actor,
         now: i64,
     ) -> Result<GoalChange, BoardError> {
-        if !matches!(actor, Actor::User(_)) {
+        if !matches!(actor, Actor::User(_) | Actor::Leading(_)) {
             return Err(BoardError::Denied(
-                "Only the user sends a plan back.".into(),
+                "Only the one who approves a plan sends it back.".into(),
             ));
         }
         let note = clean(note, NOTE_MAX);
@@ -1939,6 +1949,7 @@ impl Board {
             ));
         }
         goal.asked_at = None;
+        goal.for_user = false;
         goal.log(now, &actor.label(), "sent back", Some(note));
         Ok(GoalChange {
             goal: goal.clone(),

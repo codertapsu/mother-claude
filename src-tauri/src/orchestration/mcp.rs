@@ -344,7 +344,11 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     super::delegation::on_change(state, &m.team.id, change).await;
     let mut out = json!({ "task": task });
     if let Some(w) = &task.wait {
-        out["waits"] = json!(waits_note(&task, w, by_user, m.team.merges()));
+        let who = match task.goal_id {
+            Some(g) => approver_of(state, &m.team, g),
+            None => by_user.then(|| "your user".to_string()),
+        };
+        out["waits"] = json!(waits_note(&task, w, who.as_deref(), m.team.merges()));
     }
     Ok(ToolOutput::json(out))
 }
@@ -352,14 +356,14 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
 /// What the writer of a task that waits is told: the lead, of its goal's
 /// plan or the tasks it depends on (`merges`: whose work it merges too); a
 /// worker, that it proposed it.
-fn waits_note(t: &Task, w: &Wait, by_user: bool, merges: bool) -> String {
+fn waits_note(t: &Task, w: &Wait, approver: Option<&str>, merges: bool) -> String {
     match (&w.kind, w.on.first()) {
         (WaitKind::Proposal, _) => format!(
             "It is a proposal: it waits until the lead or your user accepts it, and starts only \
              then. Go on with task {}.",
             t.parent.unwrap_or_default()
         ),
-        (WaitKind::Goal, Some(g)) => waits_for_plan(*g, by_user),
+        (WaitKind::Goal, Some(g)) => waits_for_plan(*g, approver),
         (WaitKind::After, _) if w.ended.is_empty() => format!(
             "It starts by itself once {} {} done, as its goal comes after {}: Mother Claude \
              hands it out then.",
@@ -388,15 +392,23 @@ fn waits_note(t: &Task, w: &Wait, by_user: bool, merges: bool) -> String {
     }
 }
 
-/// What the lead is told of a task that waits for its goal's plan.
-fn waits_for_plan(goal: u64, by_user: bool) -> String {
+/// Who approves the plan of goal `g` of `team`, when that is not its lead.
+fn approver_of(state: &AppState, team: &Team, g: u64) -> Option<String> {
+    let goal = |b: &super::board::Board| b.goal(g).cloned();
+    let goal = state.teams.boards.read(&team.project, goal)?;
+    super::links::approver(team, &goal)
+}
+
+/// What the lead is told of a task that waits for its goal's plan
+/// (`approver`: who approves it, when that is not the lead).
+fn waits_for_plan(goal: u64, approver: Option<&str>) -> String {
     let ask = format!("team_goal {{\"id\": {goal}, \"status\": \"active\"}}");
-    match by_user {
-        true => format!(
-            "It starts once your user approves the plan of goal {goal}: ask for that once the \
+    match approver {
+        Some(who) => format!(
+            "It starts once {who} approves the plan of goal {goal}: ask for that once the \
              goal's task packets are written ({ask})."
         ),
-        false => format!(
+        None => format!(
             "It starts once goal {goal} is active: set it active once the goal's task packets \
              are written ({ask})."
         ),
@@ -1089,7 +1101,17 @@ async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOut
     Ok(ToolOutput::json(out))
 }
 
-async fn team_status(state: &AppState, m: Member, _args: Value) -> Result<ToolOutput, ToolError> {
+async fn team_status(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Args {
+        team: Option<String>,
+    }
+    let a: Args = parse(if args.is_null() { json!({}) } else { args })?;
+    if let Some(name) = a.team.filter(|t| !t.trim().is_empty()) {
+        let team = led_team(state, &m, &name)?;
+        return Ok(ToolOutput::json(led_status(state, &team).await));
+    }
     let view = super::teams::view(state, &m.team).await;
     let roles: Vec<Value> = view
         .roles
@@ -1109,10 +1131,7 @@ async fn team_status(state: &AppState, m: Member, _args: Value) -> Result<ToolOu
         })
         .collect();
     // What is the caller's to do next (docs/TEAMS.md "Whose move it is").
-    let yours: Vec<Value> = state
-        .teams
-        .boards
-        .read(&m.team.project, |b| super::moves::of(&m.team, b))
+    let yours: Vec<Value> = super::moves::all(state, &m.team)
         .into_iter()
         .filter(|mv| mv.is_for(&m.binding.role, m.binding.lead))
         .map(|mv| {
@@ -1157,6 +1176,43 @@ async fn team_status(state: &AppState, m: Member, _args: Value) -> Result<ToolOu
     Ok(ToolOutput::json(out))
 }
 
+/// A team that works for the caller's, by its label (or id): its lead's
+/// alone to look into.
+fn led_team(state: &AppState, m: &Member, name: &str) -> Result<Team, ToolError> {
+    lead_only(&m.binding, "Looking into a team that works for this one")?;
+    let mut draft = TaskDraft {
+        team: Some(name.trim().to_string()),
+        ..Default::default()
+    };
+    super::links::resolve(state, &m.team, &mut draft).map_err(ToolError::invalid)?;
+    draft
+        .for_team
+        .and_then(|t| state.teams.get(&t.id))
+        .ok_or_else(|| ToolError::invalid(format!("No team {name:?} works for this one.")))
+}
+
+/// A team that works for the caller's, as it stands: what its goals and its
+/// roles are at, and whose move each is.
+async fn led_status(state: &AppState, team: &Team) -> Value {
+    let view = super::teams::view(state, team).await;
+    let goals: Vec<_> = state.teams.boards.read(&team.project, |b| b.goal_rows());
+    let (mut shown, ended): (Vec<_>, Vec<_>) = goals.into_iter().partition(|g| !g.status.ended());
+    shown.extend(ended.into_iter().take(ENDED_GOALS_SHOWN));
+    let roles = view.roles.iter().map(|r| {
+        json!({ "role": r.id, "state": r.state, "currentTask": r.current_task,
+                "waitReasons": r.wait_reasons })
+    });
+    json!({
+        "team": team.label,
+        "stopped": team.stopped,
+        "paused": team.paused.is_some(),
+        "goals": shown,
+        "board": view.counts,
+        "roles": roles.collect::<Vec<_>>(),
+        "moves": super::moves::all(state, team),
+    })
+}
+
 /// How many ended goals `team_status` lists (newest first).
 const ENDED_GOALS_SHOWN: usize = 5;
 
@@ -1186,6 +1242,10 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         None | Some(Value::Null) => None,
         Some(_) => Some(goal_id(&args)?),
     };
+    if let Some(name) = args.get("team").and_then(Value::as_str) {
+        let team = led_team(state, &m, name)?;
+        return led_goal(state, &m, &team, id, args).await;
+    }
     let a: Args = parse(if args.is_null() { json!({}) } else { args })?;
     let project = m.team.project.clone();
     let who = actor(&m);
@@ -1448,16 +1508,21 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         );
     }
     if asked_active && goal.status == GoalStatus::Planning {
+        let who = super::links::approver(&m.team, &goal).unwrap_or_else(|| "your user".into());
+        let whose = match goal.from {
+            Some(_) => "this goal's plan",
+            None => "this team's plans",
+        };
+        let who_does = format!("{}{} approves {whose}", who[..1].to_uppercase(), &who[1..]);
         said.push(match goal.asked_at {
             Some(_) => format!(
-                "Your user approves this team's plans: the plan of goal {id} waits for their \
-                 approval, and its tasks start once they give it. You hear of their answer: \
-                 nothing to do meanwhile."
+                "{who_does}: the plan of goal {id} waits for their approval, and its tasks start \
+                 once they give it. You hear of their answer: nothing to do meanwhile."
             ),
             None => format!(
-                "Your user approves this team's plans, so goal {id} is open again in planning: \
-                 write the task packets it needs, then ask for the plan's approval (team_goal \
-                 {{\"id\": {id}, \"status\": \"active\"}})."
+                "{who_does}, so goal {id} is open again in planning: write the task packets it \
+                 needs, then ask for the plan's approval (team_goal {{\"id\": {id}, \"status\": \
+                 \"active\"}})."
             ),
         });
     }
@@ -1466,6 +1531,132 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         out["note"] = json!(said.join(" "));
     }
     Ok(ToolOutput::json(out))
+}
+
+/// What of a task's text the leading lead reads with another team's plan.
+const PLAN_TASK_TEXT: usize = 2_000;
+
+/// `team_goal {team, id}`: the leading lead reads a goal of a team that
+/// works for its own, or answers what it waits for — its plan's approval,
+/// its questions — or passes that on to the user (`links::answer`).
+async fn led_goal(
+    state: &AppState,
+    m: &Member,
+    team: &Team,
+    id: Option<u64>,
+    args: Value,
+) -> Result<ToolOutput, ToolError> {
+    #[derive(Deserialize)]
+    struct AnswerArg {
+        question: u64,
+        #[serde(default)]
+        picked: Vec<u8>,
+        #[serde(default)]
+        text: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Args {
+        #[serde(rename = "team")]
+        _team: String,
+        #[serde(rename = "id")]
+        _id: Option<Value>,
+        status: Option<GoalStatus>,
+        plan_rev: Option<String>,
+        note: Option<String>,
+        answers: Option<Vec<AnswerArg>>,
+        #[serde(default)]
+        ask_user: bool,
+    }
+    use super::links::Answer;
+    let Some(id) = id else {
+        return Err(ToolError::invalid(format!(
+            "Name the goal (id): team_status {{\"team\": \"{}\"}} lists them. That team's work \
+             is given as a task (task_create with team), never as a goal set here.",
+            team.label
+        )));
+    };
+    let a: Args = parse(args).map_err(|e| {
+        ToolError::invalid(format!(
+            "{} Of another team's goal you only read it, approve its plan (status active, \
+             planRev), send it back (note), answer its questions (answers) or pass what it waits \
+             for on to your user (askUser). Change what it is to do on your own task for it.",
+            e.message
+        ))
+    })?;
+    let note = a.note.filter(|n| !n.trim().is_empty());
+    let picked: Vec<Option<Answer>> = vec![
+        a.status.map(|_| Answer::Approve {
+            plan_rev: a.plan_rev,
+        }),
+        note.map(|note| Answer::SendBack { note }),
+        a.answers.map(|all| {
+            let one = |x: AnswerArg| {
+                let draft = super::board::AnswerDraft {
+                    picked: x.picked,
+                    text: x.text,
+                };
+                (x.question, draft)
+            };
+            Answer::Questions(all.into_iter().map(one).collect())
+        }),
+        a.ask_user.then_some(Answer::PassOn),
+    ];
+    if a.status.is_some_and(|s| s != GoalStatus::Active) {
+        return Err(ToolError::invalid(
+            "status active approves its plan; note sends it back. To drop the work, cancel your \
+             task for it.",
+        ));
+    }
+    let mut given = picked.into_iter().flatten();
+    let (answer, more) = (given.next(), given.next());
+    if more.is_some() {
+        return Err(ToolError::invalid(
+            "One answer at a time: approve it (status), send it back (note), answer its \
+             questions (answers) or pass it on (askUser).",
+        ));
+    }
+    let Some(answer) = answer else {
+        // Only read: its brief, its plan's revision, its tasks' packets.
+        let goal = state.teams.boards.read(&team.project, |b| {
+            let tasks = b.tasks.iter().filter(|t| t.goal_id == Some(id));
+            let packets = tasks.map(|t| {
+                json!({ "id": t.id, "title": t.title, "status": t.status, "for": t.for_whom(),
+                        "class": t.class, "priority": t.priority,
+                        "goal": clipped(&t.goal, PLAN_TASK_TEXT), "acceptance": t.acceptance,
+                        "files": t.files, "constraints": t.constraints,
+                        "dependsOn": t.depends_on })
+            });
+            let packets: Vec<Value> = packets.collect();
+            b.goal(id).map(|g| (b.shown_goal(g), packets))
+        });
+        let (goal, tasks) = goal.ok_or_else(|| board_error(BoardError::NoGoal(id)))?;
+        let yours = super::links::asks_leader(team, &goal);
+        return Ok(ToolOutput::json(json!({
+            "team": team.label, "goal": goal, "tasks": tasks, "yoursToAnswer": yours,
+        })));
+    };
+    let what = match &answer {
+        Answer::Approve { .. } => "approve",
+        Answer::SendBack { .. } => "send_back",
+        Answer::Questions(_) => "answer",
+        Answer::PassOn => "pass_on",
+    };
+    let goal = super::links::answer(state, &m.team, team, id, answer)
+        .await
+        .map_err(ToolError::invalid)?;
+    audit_goal(state, m, &format!("team_{what}"), id);
+    Ok(ToolOutput::json(
+        json!({ "team": team.label, "goal": goal }),
+    ))
+}
+
+/// `text`, cut to `max` characters.
+fn clipped(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", &text[..at]),
+        None => text.to_string(),
+    }
 }
 
 async fn team_request_role(

@@ -375,9 +375,16 @@ pub fn definitions() -> Vec<ToolDef> {
                 status; per role: its state, model, the task it holds, how many wait for it, \
                 and why it waits when capacity holds it back; and the board's goals (the open \
                 ones, then the last that ended), each with its status and how many of its \
-                tasks are open and done."
+                tasks are open and done. With team, a team that works for this one as it \
+                stands: its goals, its roles, and whose move each thing is."
                 .into(),
-            input_schema: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "team": { "type": "string", "description": "The lead's: a team that works for this one (its label, from team_roles)." }
+                },
+                "additionalProperties": false
+            }),
             annotations: read_only(),
         },
         ToolDef {
@@ -420,12 +427,21 @@ pub fn definitions() -> Vec<ToolDef> {
                 plan may be approved meanwhile, and its tasks start once they are done. With id \
                 and ask, ask your user what only they can decide about it (see ask): they answer \
                 on their phone or desktop, you hear each answer, and the plan's approval waits \
-                for their answers; withdraw takes yours back. team_status lists the goals."
+                for their answers; withdraw takes yours back. team_status lists the goals. \
+                With team, a team that works for this one: its goal {team, id} read with its \
+                plan, and answered when that is yours — its plan approved (status active, \
+                planRev as you read it) or sent back (note), its questions answered (answers), \
+                or passed on to your user (askUser)."
                 .into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": ["integer", "string"], "description": "The goal's number; leave it out to set a new goal." },
+                    "team": { "type": "string", "description": "With id: a goal of this team, one that works for yours (its label). Only status active, planRev, note, answers and askUser go with it." },
+                    "planRev": { "type": "string", "description": "With team and status active: the plan's revision as you read it (planRev): the approval is refused once the plan has changed since." },
+                    "note": { "type": "string", "description": "With team: its plan goes back with what to change." },
+                    "answers": { "type": "array", "maxItems": 12, "description": "With team: your answers to its questions, each by its number: the options picked (from 1), and your words.", "items": { "type": "object", "properties": { "question": { "type": "integer", "minimum": 1 }, "picked": { "type": "array", "items": { "type": "integer", "minimum": 1 } }, "text": { "type": "string" } }, "required": ["question"], "additionalProperties": false } },
+                    "askUser": { "type": "boolean", "description": "With team: true passes what the goal waits for on to your user." },
                     "title": { "type": "string", "description": "One line: what the goal is." },
                     "brief": { "type": "string", "description": "What it is for, and what done looks like." },
                     "status": { "type": "string", "enum": ["planning", "active", "done", "cancelled"] },

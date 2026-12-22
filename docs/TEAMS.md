@@ -645,6 +645,20 @@ again, and there is one goal for a task however often it is tried. Nothing
 moves while one of the two teams is stopped or paused. What went wrong is in
 the task's history (*not handed over*), and is tried again.
 
+**Its plan and its questions.** A goal the leading team gave is never its
+own lead's to approve: *active* asks, and the lead of the leading team
+answers (`links::asks_leader`) — it hears of the ask, it is one of its moves
+(*Whose move it is*), and `team_goal {team, id}` reads the goal with its
+plan and tasks. It approves it (`status: active`, with the `planRev` it
+read, refused once the plan has changed), sends it back (`note`), answers
+the questions its lead asked (`answers`), or **passes what the goal waits
+for on to you** (`askUser`, `Goal.for_user`): then it is yours, on *What
+needs you* and on the phone, until nothing of it waits. You may answer any
+of it yourself at any time. With `plans: user` the link leaves all of it to
+you. The history names the leading team (*the shop team*). Nothing else of
+that team is the leading lead's to change: what the work is to do, it
+changes on its own task. `team_status {team}` shows it how the team stands.
+
 The link is kept by the team that works for another (`Team.led_by`), and
 nowhere else; both teams' views name it (`ledBy`, `leads`). `PATCH
 /api/teams/{id}/link {plans?, owns?}` (`ManageData`) changes it: the guard

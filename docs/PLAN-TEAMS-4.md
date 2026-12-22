@@ -486,7 +486,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 4. `feat(teams): a copy counts as its project`
 - [x] 5. `feat(teams): a team that works for another`
 - [x] 6. `feat(teams): a task for a team becomes its goal`
-- [ ] 7. `feat(teams): the leading lead answers a team's plan and questions`
+- [x] 7. `feat(teams): the leading lead answers a team's plan and questions`
 - [ ] 8. `feat(teams): hand over, review, merge`
 - [ ] 9. `feat(teams): stop, remove or cancel across linked teams`
 - [ ] 10. `feat(teams): a template names its teams, and a lead may ask for one`

@@ -263,7 +263,10 @@ all the time: no role of the leading team takes it): it becomes one goal on
 that team's board (`Goal.from`), the application's newest code put into its
 copy first (`code::share_commit`, `refs/mother-claude/app`). `links::tick`
 moves them, one board at a time and by what both say now, never by what
-happened: every step may be taken again.
+happened: every step may be taken again. That goal's plan and questions are
+the leading lead's to answer (`links::answer`, `Actor::Leading`, `team_goal
+{team, id}`), or the user's once that lead passes them on (`Goal.for_user`)
+or the link says so (`plans: user`); never its own lead's.
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

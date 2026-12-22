@@ -1760,6 +1760,7 @@ mod tests {
             after: Vec::new(),
             plan_rev: None,
             from: None,
+            for_user: false,
             extra: BTreeMap::new(),
         }
     }

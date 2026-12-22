@@ -328,9 +328,9 @@ impl Board {
         actor: &Actor,
         now: i64,
     ) -> Result<GoalChange, BoardError> {
-        if !matches!(actor, Actor::User(_)) {
+        if !matches!(actor, Actor::User(_) | Actor::Leading(_)) {
             return Err(BoardError::Denied(
-                "Only the user answers the lead's questions.".into(),
+                "Only the one it asks answers the lead's questions.".into(),
             ));
         }
         let goal = self.goal(id).ok_or(BoardError::NoGoal(id))?;
@@ -397,6 +397,9 @@ impl Board {
             });
         }
         goal.log(now, &by, "answered", Some(questions_named(&[q])));
+        if goal.asked_at.is_none() && goal.asking_since().is_none() {
+            goal.for_user = false;
+        }
         Ok(GoalChange {
             goal: goal.clone(),
             kinds: vec![GoalChangeKind::Answered],

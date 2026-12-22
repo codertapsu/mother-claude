@@ -137,6 +137,32 @@ impl Board {
         })
     }
 
+    /// The leading lead passes what goal `id` waits for — its plan's
+    /// approval, its questions — on to the user ([`Goal::for_user`]).
+    pub fn pass_on(&mut self, id: u64, actor: &Actor, now: i64) -> Result<GoalChange, BoardError> {
+        let goal = self.goal_mut(id)?;
+        if goal.asked_at.is_none() && goal.asking_since().is_none() {
+            return Err(BoardError::Conflict(format!(
+                "Goal {id} waits for no answer now: there is nothing to pass on."
+            )));
+        }
+        if goal.for_user {
+            return Err(BoardError::Conflict(format!(
+                "Goal {id} waits for the user already."
+            )));
+        }
+        goal.for_user = true;
+        goal.log(now, &actor.label(), "passed on", Some("to the user".into()));
+        Ok(GoalChange {
+            goal: goal.clone(),
+            kinds: vec![GoalChangeKind::PassedOn],
+            actor: actor.clone(),
+            before: goal.status,
+            tasks: Vec::new(),
+            questions: Vec::new(),
+        })
+    }
+
     /// Why task `id` is not with its team yet, told once in its history.
     pub fn note_trouble(&mut self, id: u64, why: &str, now: i64) -> Option<()> {
         let task = self.get_mut(id).ok()?;

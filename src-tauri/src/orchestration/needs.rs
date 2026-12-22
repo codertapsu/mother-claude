@@ -282,7 +282,10 @@ pub fn of(
 
     // A goal's plan, and a goal's final review.
     for g in goals.iter().filter(|g| !g.status.ended()) {
-        if let Some(at) = g.asked_at.filter(|_| g.status == GoalStatus::Planning) {
+        // (What the leading team's lead answers is no need of theirs.)
+        let theirs = !super::links::asks_leader(team, g);
+        let asked = g.asked_at.filter(|_| g.status == GoalStatus::Planning);
+        if let Some(at) = asked.filter(|_| theirs) {
             let mut n = Need::new(
                 NeedKind::Plan,
                 Some(at),
@@ -292,7 +295,7 @@ pub fn of(
             n.goal = Some(g.id);
             out.push(n);
         }
-        let open: Vec<&Question> = g.open_questions().collect();
+        let open: Vec<&Question> = g.open_questions().filter(|_| theirs).collect();
         if let Some(first) = open.first() {
             let more = match open.len() - 1 {
                 0 => String::new(),

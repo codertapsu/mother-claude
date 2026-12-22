@@ -22,8 +22,13 @@ pub async fn goal_rule(
 ) -> GoalRule {
     use super::super::templates::FinishStep;
     let t = &team.template;
+    // (A goal the leading team gave is never its lead's own to approve.)
+    let given = goal.is_some_and(|g| {
+        let goal = |b: &super::super::board::Board| b.goal(g).is_some_and(|g| g.from.is_some());
+        state.teams.boards.read(&team.project, goal)
+    });
     let mut rule = GoalRule {
-        by_user: t.plans_by_user(),
+        by_user: t.plans_by_user() || given,
         base: None,
         final_review: !team.review_rule().final_stages().is_empty(),
         finish: t.finish_step(),
@@ -603,9 +608,20 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
         publish_goal(state, team_id, g);
     }
     state.teams.view_changed(team_id);
-    if change.is(GoalChangeKind::Asked) {
-        // The user approves this team's plans: the phone and the desktop
-        // hear that one waits.
+    // What it waits for: the leading lead's to answer, or the user's.
+    let leader = team.led_by.as_ref().and_then(|l| state.teams.get(&l.team));
+    let asked = super::super::links::asked_notice(&team, &change);
+    if let (Some(text), Some(leader)) = (&asked, &leader) {
+        if let Some(lead) = leader.lead() {
+            Box::pin(deliver(state, leader, &lead.id, text)).await;
+        }
+        state.teams.view_changed(&leader.id);
+    }
+    let passed = change.is(GoalChangeKind::PassedOn);
+    let to_user = asked.is_none();
+    if to_user && (change.is(GoalChangeKind::Asked) || passed && change.goal.asked_at.is_some()) {
+        // The user approves this plan: the phone and the desktop hear that
+        // it waits.
         let g = &change.goal;
         crate::server::push::on_team_event(
             state,
@@ -625,13 +641,16 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
         );
     }
     // The lead asks the user about it: the phone and the desktop hear.
-    if change.is(GoalChangeKind::Questions) {
+    if to_user && (change.is(GoalChangeKind::Questions) || passed) {
         let g = &change.goal;
-        let asked: Vec<&Question> = change
-            .questions
-            .iter()
-            .filter_map(|id| g.questions.iter().find(|q| q.id == *id && q.is_open()))
-            .collect();
+        let asked: Vec<&Question> = match passed {
+            true => g.open_questions().collect(),
+            false => change
+                .questions
+                .iter()
+                .filter_map(|id| g.questions.iter().find(|q| q.id == *id && q.is_open()))
+                .collect(),
+        };
         if let Some(first) = asked.first() {
             let more = match asked.len() - 1 {
                 0 => String::new(),
