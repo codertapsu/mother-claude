@@ -248,9 +248,9 @@ pub struct Ask {
     pub artifacts: Option<String>,
 }
 
-/// The other computer's answer to *where would it run*.
+/// The other computer's answer to *where would it run* ([`ask_where`]).
 #[derive(Clone, Debug)]
-struct There {
+pub(crate) struct There {
     work: String,
     checkout: String,
     folder: String,
@@ -259,7 +259,7 @@ struct There {
     shell_label: String,
     haves: Vec<String>,
     /// Why the other computer calls the command dangerous, when it does.
-    dangerous: Option<String>,
+    pub dangerous: Option<String>,
 }
 
 fn there_of(v: &Value) -> Option<There> {
@@ -442,6 +442,126 @@ pub(crate) fn files_of(dir: &Path, meta: &code::SnapshotMeta) -> Result<Vec<Valu
     Ok(files)
 }
 
+/// Where `peer` would run `command` for the project at `project` (its top,
+/// as this computer writes it): nothing is written there yet.
+pub(crate) async fn ask_where(
+    state: &AppState,
+    peer: &PeerRecord,
+    project: &str,
+    command: &str,
+) -> Result<There, ToolError> {
+    let v = call(
+        state,
+        &peer.id,
+        "POST",
+        "/peer/work/prepare",
+        Some(&json!({ "project": project, "command": command })),
+        false,
+        CALL,
+    )
+    .await?;
+    there_of(&v).ok_or_else(|| {
+        ToolError::new(
+            "machine_refused",
+            format!("{} answered oddly.", peer.display_name()),
+        )
+    })
+}
+
+/// A run to start on a paired computer ([`begin`]), once somebody allowed
+/// it: whose code, what runs, where in it, and for whom.
+#[derive(Clone, Debug)]
+pub(crate) struct Order {
+    /// The top of the working tree whose code is sent.
+    pub top: PathBuf,
+    /// The project that is, as this computer writes it ([`Asker::project`]).
+    pub project: String,
+    /// Where it runs, relative to the project's top (`""`: the top).
+    pub cwd: String,
+    pub command: String,
+    pub timeout_secs: u64,
+    pub artifacts: Option<String>,
+    pub dangerous: bool,
+    /// The session that asked.
+    pub session: Option<String>,
+    pub session_title: Option<String>,
+    pub approved_by: Option<String>,
+    pub grant: Option<String>,
+}
+
+/// Starts `order` on `peer`, whose answer to where was `there`: the run's
+/// record here, the code snapshotted, sent and started there, then
+/// followed. An error ends its record, saying why.
+pub(crate) async fn begin(
+    state: &AppState,
+    peer: &PeerRecord,
+    there: &There,
+    order: Order,
+) -> Result<Arc<Run>, ToolError> {
+    state.machines.work.prune();
+    let record = RunRecord {
+        id: super::new_run_id(),
+        direction: Direction::Out,
+        machine: peer.id.clone(),
+        machine_name: peer.display_name().to_string(),
+        os: there.os.clone(),
+        shell: there.shell.clone(),
+        session: order.session,
+        session_title: order.session_title,
+        project_name: crate::machines::setup::folders::name_of(&order.project),
+        project: order.project,
+        work: there.work.clone(),
+        folder: there.folder.clone(),
+        checkout: there.checkout.clone(),
+        cwd: order.cwd,
+        program: super::program_of(&order.command),
+        command_sha256: super::command_sha256(&order.command),
+        command: order.command,
+        dangerous: order.dangerous,
+        timeout_secs: order.timeout_secs,
+        artifacts_glob: order.artifacts,
+        state: RunState::Sending,
+        error: None,
+        exit_code: None,
+        created_at: m::now(),
+        started_at: None,
+        ended_at: None,
+        duration_ms: None,
+        output_size: 0,
+        truncated: false,
+        tail: String::new(),
+        artifacts: Vec::new(),
+        fetched: Vec::new(),
+        approved_by: order.approved_by,
+        grant: order.grant,
+        unreachable: false,
+        via_lan: None,
+        updated_at: m::now(),
+    };
+    let run = state
+        .machines
+        .work
+        .insert(record)
+        .ok_or_else(|| ToolError::new("internal", "A run with that id exists."))?;
+    state.machines.work.save(&run);
+    audit(state, "machine.run.asked", &run.record());
+    publish(state);
+    if let Err(e) = send(state, &run, &order.top, there).await {
+        let now = m::now();
+        run.update(|r| {
+            r.state = RunState::Error;
+            r.error = Some(e.message.clone());
+            r.ended_at = Some(now);
+        });
+        state.machines.work.save(&run);
+        audit(state, "machine.run", &run.record());
+        publish(state);
+        return Err(e);
+    }
+    follow(state, run.clone());
+    Ok(run)
+}
+
 /// `machine_run`: asks `ask.machine` to run `ask.command` at the calling
 /// session's code, waits up to [`WAIT_SECS`], and answers what came back
 /// (or *still running*).
@@ -484,24 +604,7 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
         None => asker.rel.clone(),
     };
     let project = asker.project.display().to_string();
-    let project_name = crate::machines::setup::folders::name_of(&project);
-    // Where it would run there (nothing is written there yet).
-    let v = call(
-        state,
-        &peer.id,
-        "POST",
-        "/peer/work/prepare",
-        Some(&json!({ "project": project, "command": command })),
-        false,
-        CALL,
-    )
-    .await?;
-    let there = there_of(&v).ok_or_else(|| {
-        ToolError::new(
-            "machine_refused",
-            format!("{} answered oddly.", peer.display_name()),
-        )
-    })?;
+    let there = ask_where(state, &peer, &project, &command).await?;
     // Who agrees: a standing grant, or a person here. Dangerous when this
     // computer's classifier or the other's says so (each reads paths its
     // own way).
@@ -549,79 +652,29 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
             .await?
         }
     };
-    let right = dangerous.is_some();
-    // The run, here.
-    let id = super::new_run_id();
-    state.machines.work.prune();
-    let record = RunRecord {
-        id: id.clone(),
-        direction: Direction::Out,
-        machine: peer.id.clone(),
-        machine_name: peer.display_name().to_string(),
-        os: there.os.clone(),
-        shell: there.shell.clone(),
-        session: Some(asker.session.clone()),
-        session_title: asker.title.clone(),
-        project: project.clone(),
-        project_name: project_name.clone(),
-        work: there.work.clone(),
-        folder: there.folder.clone(),
-        checkout: there.checkout.clone(),
-        cwd: cwd.clone(),
-        command: command.clone(),
-        program: super::program_of(&command),
-        command_sha256: super::command_sha256(&command),
-        dangerous: right,
+    let order = Order {
+        top: asker.top,
+        project,
+        cwd,
+        command,
         timeout_secs: timeout,
-        artifacts_glob: artifacts.clone(),
-        state: RunState::Sending,
-        error: None,
-        exit_code: None,
-        created_at: m::now(),
-        started_at: None,
-        ended_at: None,
-        duration_ms: None,
-        output_size: 0,
-        truncated: false,
-        tail: String::new(),
-        artifacts: Vec::new(),
-        fetched: Vec::new(),
-        approved_by: allowed.by.clone(),
-        grant: allowed.grant.clone(),
-        unreachable: false,
-        via_lan: None,
-        updated_at: m::now(),
+        artifacts,
+        dangerous: dangerous.is_some(),
+        session: Some(asker.session),
+        session_title: asker.title,
+        approved_by: allowed.by,
+        grant: allowed.grant,
     };
-    let run = state
-        .machines
-        .work
-        .insert(record)
-        .ok_or_else(|| ToolError::new("internal", "A run with that id exists."))?;
-    state.machines.work.save(&run);
-    audit(state, "machine.run.asked", &run.record());
-    publish(state);
-    if let Err(e) = send(state, &run, &asker, &there).await {
-        let now = m::now();
-        run.update(|r| {
-            r.state = RunState::Error;
-            r.error = Some(e.message.clone());
-            r.ended_at = Some(now);
-        });
-        state.machines.work.save(&run);
-        audit(state, "machine.run", &run.record());
-        publish(state);
-        return Err(e);
-    }
-    follow(state, run.clone());
+    let run = begin(state, &peer, &there, order).await?;
     let r = run.wait_end(WAIT_SECS).await;
     Ok(describe(&r, WAIT_SECS))
 }
 
-/// The snapshot taken, sent and started there.
+/// The snapshot of the working tree at `top` taken, sent and started there.
 async fn send(
     state: &AppState,
     run: &Arc<Run>,
-    asker: &Asker,
+    top: &Path,
     there: &There,
 ) -> Result<(), ToolError> {
     let r = run.record();
@@ -641,8 +694,8 @@ async fn send(
     // Every 32nd goes unchained, so old snapshots' commits can go.
     req.chain = !epoch.is_multiple_of(32);
     let git = state.machines.moves.git();
-    let (g, top) = (git.clone(), asker.top.clone());
-    let meta = tokio::task::spawn_blocking(move || code::snapshot(&g, &top, &req))
+    let (g, tree) = (git.clone(), top.to_path_buf());
+    let meta = tokio::task::spawn_blocking(move || code::snapshot(&g, &tree, &req))
         .await
         .map_err(|e| ToolError::new("internal", e.to_string()))?
         .map_err(|e| {
@@ -651,9 +704,9 @@ async fn send(
                 format!("The code could not be snapshotted: {e}"),
             )
         })?;
-    let (g, top, work) = (git.clone(), asker.top.clone(), there.work.clone());
+    let (g, tree, work) = (git.clone(), top.to_path_buf(), there.work.clone());
     let _ = tokio::task::spawn_blocking(move || {
-        code::prune_snapshots(&g, &top, &work, super::KEEP_SNAPSHOTS)
+        code::prune_snapshots(&g, &tree, &work, super::KEEP_SNAPSHOTS)
     })
     .await;
     let d = dir.clone();
