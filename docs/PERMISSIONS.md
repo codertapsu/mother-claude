@@ -146,7 +146,12 @@ A team's own steps are not permissions (docs/TEAMS.md):
   resuming or changing such a team needs the dangerous right and those
   very commands confirmed, all of them at once (`409 confirm_command`,
   the SHA-256 of their list), and no permission covers them. A command
-  the classifier flags never runs (`422 gate_dangerous`).
+  the classifier flags never runs (`422 gate_dangerous`). One that names
+  another computer is confirmed *with* that computer and the files it
+  brings back: it then runs there without a card on either side, only
+  under that computer's *Run* permission for this one, and never when that
+  computer's own classifier flags it (docs/TEAMS.md "Checks on other
+  computers"). The files are kept, never opened or run.
 - **The finish step** is the lead's own Bash calls (`git merge`, `git
   push`, `gh pr create`), each through the one door like any command: in
   a mode that asks, a card, which **Allow for…** can remember — commands

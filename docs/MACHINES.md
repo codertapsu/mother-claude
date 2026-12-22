@@ -166,7 +166,7 @@ that computer again.
 | **See** | list sessions, read transcripts, see approvals and questions | on |
 | **Drive** | send messages, answer ordinary approvals, interrupt, stop, set model, effort and mode | on |
 | **Move** | move sessions here and away ([below](#moving-a-session-to-another-computer)) | on |
-| **Run** | run commands here for its sessions, in a work folder of its own ([below](#running-commands-on-another-computer)) | off |
+| **Run** | run commands here for its sessions and its teams' checks, in a work folder of its own ([below](#running-commands-on-another-computer)) | off |
 | **Dangerous** | bypass permissions, approve dangerous tool calls, send raw keys, carry a folder's trust and files git ignores with a move, run commands flagged dangerous | off |
 
 Each is set separately for the **same network** (a direct path on your
@@ -858,6 +858,28 @@ The permissions that let runs go ahead without asking are on the
 **Permissions** page: each one's computer, project and command patterns,
 who saved it and how often it was used. Remove one and the next such run
 asks again.
+
+### A team's checks
+
+A team can have Mother Claude run a check on another computer, such as the
+tests on Windows (docs/TEAMS.md "Checks on other computers"). It goes the
+way a run goes — the same **Run** permission, the code sent and set in a
+work folder, that computer's shell — with these differences:
+
+- **Nobody is asked at each run**: the person who started the team
+  confirmed the command for that computer. A command either computer finds
+  dangerous never runs this way.
+- **The work folder is the team's own**, set to the commit under test, not
+  to anybody's open files. Removing the team removes it; one that cannot be
+  told goes once nobody used it for 30 days.
+- **It is no session's**: the tools of a session do not reach it. The Runs
+  card names the team, the check and the task or goal it is for, on both
+  computers. Cancelling one there lets the task's review go on without it.
+- **It brings the files the check names** (up to 10, 1 GB together), such
+  as an installer, to the team's computer by itself. A Mother Claude from
+  before v0.22.0 there runs checks and cannot send such files yet.
+- It does not start while that computer's disk has less than 2 GB free: the
+  check waits and says so.
 
 ### From a phone
 

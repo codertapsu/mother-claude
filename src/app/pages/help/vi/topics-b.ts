@@ -866,7 +866,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         intro:
           'Những gì các nhóm đang chạy của bạn chờ ở bạn nằm trong một danh sách, **Cần bạn**: đứng đầu thẻ **Nhóm** (của mọi nhóm, mỗi mục kèm nhóm của nó) và trên trang của một nhóm (của riêng nhóm đó, phía trên các vai trò). Mục **Nhóm** trên menu và thẻ **Nhóm** trên điện thoại cho biết có bao nhiêu.',
         points: [
-          'Mỗi dòng cho biết đó là gì, đã chờ bao lâu và nói về điều gì, kèm một nút: **Kế hoạch chờ duyệt** (**Đọc kế hoạch**), **Xem xét** (**Xem xét công việc**), **Xem xét cuối** (**Xem xét thay đổi**), **Vai trò được đề nghị** (**Chấp thuận hoặc từ chối**), **Câu hỏi** (**Trả lời**), **Vai trò đang chờ** và **Ngân sách** (**Công suất**), **Vai trò không khởi động được** (**Khởi động lại**), **Bị đình trệ** (**Xem vai trò**) và **Cổng kiểm tra** (**Xác nhận lệnh**, hoặc **Giao cổng kiểm tra cho trưởng nhóm**).',
+          'Mỗi dòng cho biết đó là gì, đã chờ bao lâu và nói về điều gì, kèm một nút: **Kế hoạch chờ duyệt** (**Đọc kế hoạch**), **Xem xét** (**Xem xét công việc**), **Xem xét cuối** (**Xem xét thay đổi**), **Vai trò được đề nghị** (**Chấp thuận hoặc từ chối**), **Câu hỏi** (**Trả lời**), **Vai trò đang chờ** và **Ngân sách** (**Công suất**), **Vai trò không khởi động được** (**Khởi động lại**), **Bị đình trệ** (**Xem vai trò**), **Chờ một máy tính** (**Xem các lệnh kiểm tra**) và **Cổng kiểm tra** (**Xác nhận lệnh**, hoặc **Giao cổng kiểm tra cho trưởng nhóm**).',
           'Trên trang của một nhóm, nút trả lời ngay tại đó; trên thẻ **Nhóm**, nút mở trang của nhóm tại mục tiêu, tác vụ hoặc đề nghị đó. Thẻ của mỗi nhóm cho biết có bao nhiêu mục là của nó, chẳng hạn **2 cần bạn**.',
           'Điện thoại của bạn nhận một thông báo khi từng mục bắt đầu, và một lời nhắc nếu nó vẫn còn chờ sau khoảng thời gian bạn chọn ở **Những gì vẫn cần bạn** trong **Nhóm › Công suất › Cài đặt** (một giờ, trừ khi bạn đổi).',
           'Danh sách được tính từ bảng tác vụ và nhóm mỗi lần được đọc: nó vẫn còn sau khi khởi động lại và giống nhau trên mọi thiết bị. Một nhóm đã dừng không cần gì.',
@@ -1001,6 +1001,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Tác vụ đã xong chuyển sang **Xem xét**, ở bước đầu tiên. Ở bước của một vai trò, Mother Claude mở một tác vụ xem xét cho vai trò đó, nằm dưới tác vụ trên bảng (**việc xem xét**): vai trò đọc thay đổi rồi duyệt, hoặc yêu cầu thay đổi kèm những gì nó phát hiện.',
           'Được duyệt ở bước cuối, tác vụ xong. Yêu cầu thay đổi trả tác vụ về vai trò của nó kèm các phát hiện; khi xong lại, nó quay về đúng bước đã trả nó lại.',
           'Một bước có **Chỉ khi các tệp này thay đổi** chỉ nhận tác vụ mà thay đổi của nó chạm tới một trong các tệp đó, chẳng hạn `server/auth/`, và để các tác vụ khác đi tiếp sang bước sau; tác vụ mà Mother Claude không đọc được thay đổi thì vẫn đi qua bước đó, cho chắc chắn. Lần xem xét cuối của một mục tiêu đi qua mọi bước.',
+          'Một bước được đánh dấu **Chỉ bước xem xét cuối của một mục tiêu** không nhận tác vụ nào: chẳng hạn, người kiểm thử trên Windows thử mục tiêu đã xong một lần thay vì thử từng tác vụ.',
           'Sau số vòng của mẫu (ba vòng nếu mẫu không nói khác), một phiên mới của vai trò tiếp nhận tác vụ, với mô hình mạnh hơn, thêm hai vòng nữa. Nếu vẫn bị trả lại sau đó, tác vụ chờ phán quyết của trưởng nhóm.',
           'Trang của tác vụ cho biết nó đang ở bước và vòng nào, ai xem xét nó ở đó, và liệt kê **Các kết luận** cùng các phát hiện của chúng.',
           'Ở **Những gì nó đã thay đổi**, nhấn **Xem những gì nó đã thay đổi** để thấy các tệp mà tác vụ đã thay đổi, số dòng thêm và bớt và các commit của nó, rồi nhấn vào một tệp để đọc thay đổi. Khi đã có kết luận, **Từ kết luận gần nhất** chỉ hiện những gì thay đổi sau đó.',
@@ -1036,6 +1037,37 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Một lệnh kiểm tra được đánh dấu **Trên toàn bộ thay đổi của một mục tiêu, trước bước xem xét cuối** chạy khi mọi tác vụ của mục tiêu đã xong và được gộp, trên nhánh của nhóm, trong một thư mục riêng của Mother Claude: bản checkout của bạn không bao giờ bị động đến, và các tệp git bỏ qua được giữ lại giữa các lần chạy, nên các thư viện phụ thuộc chỉ cài một lần. Mục tiêu ghi **Mother Claude đang chạy các lệnh kiểm tra**, và trang của nó hiện **Các lệnh kiểm tra trên toàn bộ thay đổi, do Mother Claude chạy**.',
           'Lần chạy đạt mở lần xem xét cuối của mục tiêu. Lần chạy trượt đến với trưởng nhóm kèm phần cuối của kết quả, để viết các tác vụ sửa, và các lệnh kiểm tra chạy lại khi chúng xong. **Dừng các lệnh kiểm tra** để lần xem xét cuối tiếp tục mà không có chúng.',
           'Đó là mã mà một vai trò vừa viết, chạy mà không ai duyệt từng lần: khi bắt đầu hoặc tiếp tục một nhóm như vậy, các lệnh của nó được hiện trước, của cổng kiểm tra và của từng lệnh kiểm tra, và bạn chỉ xác nhận nếu tin chúng.',
+        ],
+      },
+      {
+        heading: 'Kiểm tra trên các máy tính khác của bạn',
+        intro:
+          'Một lệnh kiểm tra có thể chạy trên một máy tính khác của bạn, nên một nhóm làm việc trên máy Mac cũng chứng minh được kết quả trên Windows. Mọi máy kiểm tra cùng một mã nguồn cùng lúc, và một tác vụ hay một mục tiêu chỉ đạt khi tất cả đều đạt.',
+        steps: [
+          'Ghép nối các máy tính và, trên máy kia, cấp cho máy này quyền **Chạy** (**Máy tính**, **Thay đổi**, đánh dấu **Chạy**). Máy đó cần có một bản sao của dự án.',
+          'Trong mẫu, ở **Gộp**, chọn **Mother Claude, sau mỗi tác vụ đã xong** và **Thêm một lệnh kiểm tra**. Ở **Máy tính**, chọn một máy của bạn, hoặc **một máy Windows bất kỳ**.',
+          'Bắt đầu nhóm. **Nơi các lệnh kiểm tra chạy** cho biết máy nào; nếu có nhiều máy phù hợp, bạn chọn một máy.',
+          'Xác nhận các lệnh. Mỗi lệnh được hiện cạnh máy tính mà nó chạy trên đó, và không ai bị hỏi lại, ở đây hay ở đó.',
+        ],
+        points: [
+          'Lệnh chạy ở đó trong một thư mục riêng của Mother Claude, với đúng mã nguồn cần kiểm tra: thư mục dự án trên máy đó không bao giờ bị động đến.',
+          'Một lần trượt trả tác vụ về cho vai trò của nó kèm kết quả in ra trên máy đó. Trang của tác vụ và của mục tiêu hiện từng máy cùng các lệnh kiểm tra của nó, và **Nhật ký**.',
+          'Một máy tính đang tắt không bao giờ làm một lệnh kiểm tra bị trượt. Các lệnh của nó chờ, nói rõ vì sao, và tự chạy tiếp khi máy trở lại. Sau mười phút, chúng nằm trong **Cần bạn**, và điện thoại của bạn nhận một thông báo (**Lỗi**).',
+          '**Tiếp tục mà không có** máy đó khi bạn không muốn chờ. Đó không phải là đạt: mục tiêu ghi lại vĩnh viễn rằng nó chưa được kiểm tra ở đó và ai đã quyết định, và lần xem xét cuối đọc được điều đó. Không phiên nào quyết định được việc này.',
+          'Máy đó liệt kê chúng trong **Máy tính › Hoạt động › Các lần chạy**, kèm nhóm mà chúng thuộc về.',
+        ],
+      },
+      {
+        heading: 'Gói cài đặt: những gì một mục tiêu tạo ra',
+        intro:
+          'Một lệnh kiểm tra trên toàn bộ thay đổi của một mục tiêu có thể mang về những gì nó tạo ra, chẳng hạn bộ cài đặt cho Windows và cho Mac, để bạn dùng thử ứng dụng trước khi đưa ra kết luận.',
+        points: [
+          'Trên một lệnh như vậy, ghi tên chúng ở **Tệp cần mang về**, mỗi dòng một mẫu glob, chẳng hạn `dist/*.msi`.',
+          'Khi lệnh kiểm tra đạt, trang của mục tiêu có chúng ở **Gói cài đặt**, phía trên kết luận của bạn: mỗi tệp với dung lượng, máy tính và phiên bản mà nó được tạo từ đó, và mã SHA-256 để so sánh khi bạn chuyển tệp cho người khác.',
+          '**Hiện trong Finder** (hoặc **Hiện trong File Explorer**) mở thư mục của chúng trên ứng dụng máy tính; điện thoại hoặc trình duyệt có **Lưu**.',
+          'Chỉ những gì chính lần chạy đó tạo ra được lấy, tối đa 10 tệp và 1 GB, và không bao giờ lấy tệp có tên thường chứa bí mật. Những gì không được mang về đều được ghi ở đó.',
+          '**Được tạo từ một phiên bản trước** nghĩa là thay đổi đã được sửa từ lúc đó: tệp mới sẽ thay thế khi các lệnh kiểm tra đạt trở lại. Chúng được giữ đến 30 ngày sau khi mục tiêu kết thúc.',
+          'Mother Claude không bao giờ mở hay chạy tệp nào.',
         ],
       },
       {
@@ -1204,7 +1236,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Khi không chọn gì, mục **Thư mục** của bảng bên cạnh nêu các thư mục ngoài dự án (**Thêm thư mục**); **Làm việc trong** và **Còn dùng** của một vai trò chọn thư mục của riêng nó. **Dùng để làm gì** chọn mục mà mẫu được liệt kê dưới đó.',
           '**Loại** của một vai trò (không phải trưởng nhóm) cho các vai trò dùng chung tác vụ: vai trò rảnh đầu tiên của loại đó nhận từng tác vụ viết cho loại, và giữ nó. Khi không chọn gì, **Ai duyệt kế hoạch của mục tiêu** và **Ai đưa ra kết luận cuối cùng cho mục tiêu** cho biết nhóm tự quyết hay sẽ hỏi bạn.',
           '**Gộp** còn cho biết **Ai chạy cổng kiểm tra** (kèm **Giới hạn thời gian (phút)** khi Mother Claude chạy nó), liệt kê các **Kiểm tra** ngoài nó và, ở **Khi một mục tiêu được duyệt**, kết quả ở lại trên nhánh của nhóm, trưởng nhóm gộp nó, hay trưởng nhóm mở một pull request (**Nhánh đích**).',
-          '**Xem xét theo từng bước**, trên **Gộp**, thêm các bước xem xét: một nút **Xem xét** giữa các vai trò và **Gộp**, với bảng liệt kê các bước theo thứ tự (**Thêm một bước**), mỗi bước có người xem xét (**Người xem xét**), **Điều cần xem xét**, **Tác vụ được xem xét** và **Chỉ khi các tệp này thay đổi**, cùng **Số vòng trước khi sang phiên mới**.',
+          '**Xem xét theo từng bước**, trên **Gộp**, thêm các bước xem xét: một nút **Xem xét** giữa các vai trò và **Gộp**, với bảng liệt kê các bước theo thứ tự (**Thêm một bước**), mỗi bước có người xem xét (**Người xem xét**), **Điều cần xem xét**, có phải là **Chỉ bước xem xét cuối của một mục tiêu** hay không, **Tác vụ được xem xét** và **Chỉ khi các tệp này thay đổi**, cùng **Số vòng trước khi sang phiên mới**.',
           '**Xuất** lưu một mẫu, kể cả mẫu có sẵn, ra tệp: ứng dụng máy tính hỏi bạn lưu ở đâu, trình duyệt thì tải nó xuống.',
           '**Nhập…** đọc một tệp như thế và hiện toàn bộ mẫu trước khi lưu bất cứ gì: chỉ dẫn của từng vai trò, những gì nó được sửa, cách nó chạy, vai trò nào bắt đầu cùng nhóm, cổng kiểm tra, các lệnh kiểm tra và ai chạy chúng, cùng mọi vấn đề. Máy tính và tài khoản trong tệp được bỏ ra và liệt kê. Nhấn **Nhập**: mẫu trở thành một mẫu của bạn và mở ra để sửa. Không có gì bắt đầu cho đến khi bạn bắt đầu một nhóm từ nó.',
           '**Phiên bản cũ**, trên một mẫu của bạn, liệt kê các phiên bản mà những lần lưu đã thay thế, 20 bản gần nhất; mở một bản để đọc toàn bộ, và **Khôi phục…** lưu nó thành bản mới nhất.',

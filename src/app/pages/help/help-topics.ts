@@ -2503,6 +2503,7 @@ const TOPICS: HelpTopicSource[] = [
         ],
         tips: [
           '**Run** needs **Drive** and **See**: ticking it ticks them. It stays off for every computer until you tick it.',
+          "A team's checks on another computer use the same permission: see **Checks on your other computers** under Teams.",
           'The setup checks **Claude Code tools**, and **Turn on** switches them on. Its test then runs a fixed `echo` each way the permission is given: **Run there** and **Run here**.',
         ],
         links: [
@@ -3637,7 +3638,7 @@ const TOPICS: HelpTopicSource[] = [
         intro:
           "What your running teams wait for from you is one list, **Needs you**: first on the **Teams** tab (every team's, each with its team) and on a team's page (its own, above the roles). The menu's **Teams** item and the phone's **Teams** tab show how many.",
         points: [
-          'Each line says what it is, how long it has waited and what it is about, with one button: **Plan to approve** (**Read the plan**), **Review** (**Review it**), **Final review** (**Review the change**), **Role asked for** (**Grant or decline**), **Question** (**Answer it**), **Role waits** and **Budget** (**Capacity**), **Role could not start** (**Start it again**), **Stalled** (**See the role**) and **Gate** (**Confirm the command**, or **Give the gate to the lead**).',
+          'Each line says what it is, how long it has waited and what it is about, with one button: **Plan to approve** (**Read the plan**), **Review** (**Review it**), **Final review** (**Review the change**), **Role asked for** (**Grant or decline**), **Question** (**Answer it**), **Role waits** and **Budget** (**Capacity**), **Role could not start** (**Start it again**), **Stalled** (**See the role**), **Waits for a computer** (**See the checks**) and **Gate** (**Confirm the command**, or **Give the gate to the lead**).',
           "On a team's page the button answers it there; on the **Teams** tab it opens the team's page at that goal, task or request. Each team's card says how many of them are its own, such as **2 need you**.",
           'Your phone gets a notification when each one begins, and one reminder if it still waits after the time you chose under **What still needs you** in **Teams › Capacity › Settings** (an hour unless you change it).',
           'The list is worked out from the board and the team each time it is read: it survives a restart and is the same on every device. A stopped team needs nothing.',
@@ -3772,6 +3773,7 @@ const TOPICS: HelpTopicSource[] = [
           "A finished task goes to **Review**, at its first stage. At a role's stage Mother Claude opens a review task for that role, under the task on the board (**its review**): the role reads the change and approves it, or asks for changes with what it found.",
           'Approved at the last stage, the task is done. Changes send it back to its role with the findings; done again, it comes back to the stage that sent it.',
           "A stage with **Only when these files change** takes only a task whose change touches one of those files, such as `server/auth/`, and lets the others go on to the next stage; a task whose change Mother Claude could not read goes through it, to be safe. A goal's final review goes through every stage.",
+          'A stage marked **Only a goal’s final review** takes no task: a tester on Windows, for instance, tries the finished goal once instead of every task.',
           "After the template's rounds (three unless it says otherwise), a new session of its role takes the task over, on a stronger model, for two more rounds. Sent back after those, it waits for the lead's ruling.",
           "A task's sheet says the stage and round it is at and who reviews it there, and lists the **Verdicts** with their findings.",
           "Under **What it changed**, press **Show what it changed** for the files the task's work changed, the lines added and removed and its commits, then a file to read its changes. Once a verdict was given, **Since the last verdict** shows only what changed after it.",
@@ -3807,6 +3809,37 @@ const TOPICS: HelpTopicSource[] = [
           "A check marked **On a goal’s whole change, before its final review** runs once all of a goal's tasks are done and merged, on the team's branch, in a folder of Mother Claude's own: your checkout is never touched, and the files git ignores stay there between runs, so dependencies install once. The goal says **Mother Claude runs its checks**, and its sheet shows **The checks on its whole change, run by Mother Claude**.",
           "A pass opens the goal's final review. A failure goes to the lead with the end of the output, to write the fix tasks, and the checks run again once those are done. **Stop the checks** lets the final review go on without them.",
           "It is code a role just wrote, run with nobody's approval each time: starting or resuming such a team shows its commands first, the gate's and every check's, and you confirm them only if you trust them.",
+        ],
+      },
+      {
+        heading: 'Checks on your other computers',
+        intro:
+          'A check can run on another of your computers, so a team built on a Mac also proves its work on Windows. Every computer checks the same code at the same time, and a task or a goal passes only when all of them do.',
+        steps: [
+          'Pair the computers and give this one the **Run** permission on the other (**Computers**, **Change**, tick **Run**). The project needs a copy there.',
+          'In the template, on **Merge**, choose **Mother Claude, after each finished task** and **Add a check**. Under **Computer**, pick one of your computers, or **any Windows computer**.',
+          'Start the team. **Where its checks run** names the computer; where several fit, you choose one.',
+          'Confirm the commands. Each is shown beside the computer it runs on, and nobody is asked again, here or there.',
+        ],
+        points: [
+          "It runs in a folder of Mother Claude's own there, at the code under test: the project's folder on that computer is never touched.",
+          "A failure sends the task back to its role with that computer's output. The task's sheet, and the goal's, shows each computer with its checks, and **Its log**.",
+          'A computer that is off never fails a check. Its checks wait, say why, and go on by themselves once it is back. After ten minutes they are under **Needs you**, and your phone gets a notification (**Failures**).',
+          '**Go on without** that computer when you do not want to wait. That is no pass: the goal keeps for good that it was not checked there and who decided so, and its final review reads it. No session can decide it.',
+          'That computer lists them under **Computers › Activity › Runs**, with the team they are for.',
+        ],
+      },
+      {
+        heading: 'Packages: what a goal makes',
+        intro:
+          'A check on a goal’s whole change can bring back what it makes, such as the Windows installer and the Mac one, so you can try the app before you give your verdict.',
+        points: [
+          'On such a check, name them under **Files to bring back**, one glob per line, such as `dist/*.msi`.',
+          "Once the check passes, the goal's sheet has them under **Packages**, above your verdict: each file with its size, the computer and the version it was made of, and its SHA-256, to compare when you pass it on.",
+          '**Show in Finder** (or **Show in File Explorer**) opens their folder on the desktop; a phone or a browser has **Save**.',
+          'Only what that run made is taken, up to 10 files and 1 GB, and never a file whose name usually holds a secret. What did not come is said there.',
+          '**Made of an earlier version** means the change was fixed since: new ones take their place once the checks pass again. They are kept until 30 days after the goal has ended.',
+          'Mother Claude never opens or runs one.',
         ],
       },
       {
@@ -3975,7 +4008,7 @@ const TOPICS: HelpTopicSource[] = [
           "With nothing selected, the panel's **Folders** names the folders besides the project (**Add a folder**); a role's **Works in** and **It also uses** choose its own. **What it is for** chooses the heading it is listed under.",
           "A worker's **Kind** lets roles share tasks: the first free role of the kind takes each task written for it, and keeps it. With nothing selected, **Who approves a goal’s plan** and **Who gives a goal’s final verdict** say whether the team decides or asks you.",
           "**Merge** also says **Who runs the gate** (with a **Time limit (minutes)** when Mother Claude does), lists the **Checks** besides it and, under **Once a goal is approved**, whether the work stays on the team's branch, the lead merges it, or the lead opens a pull request (**Target branch**).",
-          '**Review in stages**, on **Merge**, adds review stages: a **Review** node between the roles and **Merge**, whose panel lists the stages in order (**Add a stage**), each with who reviews it (**Reviewed by**), **What it looks at**, **Tasks it reviews** and **Only when these files change**, and the **Rounds before a new session**.',
+          '**Review in stages**, on **Merge**, adds review stages: a **Review** node between the roles and **Merge**, whose panel lists the stages in order (**Add a stage**), each with who reviews it (**Reviewed by**), **What it looks at**, whether it is for **Only a goal’s final review**, **Tasks it reviews** and **Only when these files change**, and the **Rounds before a new session**.',
           '**Export** saves a template, built-in ones too, to a file: the desktop asks where, a browser downloads it.',
           "**Import…** reads such a file and shows it whole before anything is saved: each role's instructions, what it may change, how it runs, which roles start with the team, the gate, its checks and who runs them, and any problem. The computers and accounts in it are left out and listed. Press **Import**: it becomes one of your templates and opens to edit. Nothing starts until you start a team from it.",
           '**Earlier versions**, on a template of yours, lists the versions its saves replaced, the last 20; open one to read it whole, and **Bring back** saves it as the newest.',

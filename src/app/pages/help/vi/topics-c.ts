@@ -920,6 +920,7 @@ const TOPICS: HelpTopicSource[] = [
         ],
         tips: [
           '**Chạy** cần **Điều khiển** và **Xem**: đánh dấu quyền này sẽ đánh dấu cả hai. Quyền này tắt với mọi máy cho đến khi bạn đánh dấu.',
+          'Các lệnh kiểm tra của một nhóm trên máy tính khác cũng dùng quyền này: xem **Kiểm tra trên các máy tính khác của bạn** trong phần Nhóm.',
           'Phần thiết lập kiểm tra **Công cụ cho Claude Code**, và **Bật** sẽ bật chúng. Sau đó bài kiểm tra chạy một lệnh `echo` cố định theo mỗi chiều đã được cấp quyền: **Chạy ở đó** và **Chạy ở đây**.',
         ],
         links: [

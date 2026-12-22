@@ -1352,7 +1352,11 @@ open:
    64 KiB at once; the whole output kept there for a day
    (`machine_output {id, from}` pages it); files named by a glob listed
    with sizes and fetched on request (≤ 64 MiB each, into the session's
-   project under `.mother-claude/artifacts/<run>/`, git-ignored).
+   project under `.mother-claude/artifacts/<run>/`, git-ignored). A team's
+   check (`RunRecord.check`, docs/TEAMS.md "Packages") names the files it
+   brings back itself (`wanted`, the capability `runFiles`): found there as
+   its command passed, at most 10 and 1 GiB together, fetched in chunks at
+   once and never through a link.
 5. **Long runs**: `machine_run` waits up to 10 minutes, then answers *still
    running* with the run's id; `machine_wait {id, timeout}` waits again,
    `machine_cancel {id}` stops it. A run's lines also stream to the
