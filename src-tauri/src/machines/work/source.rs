@@ -556,10 +556,58 @@ pub(crate) async fn begin(
         state.machines.work.save(&run);
         audit(state, "machine.run", &run.record());
         publish(state);
+        drop_there(state, &run);
         return Err(e);
     }
     follow(state, run.clone());
     Ok(run)
+}
+
+/// Tells the other computer that no more of a run's code comes, when it can
+/// be reached (else it sees so by itself: `target::end_unsent`).
+fn drop_there(state: &AppState, run: &Run) {
+    let (id, machine) = run.peek(|r| (r.id.clone(), r.machine.clone()));
+    let st = state.clone();
+    tokio::spawn(async move {
+        let path = format!("/peer/work/runs/{id}/cancel");
+        let _ = moves::call(
+            &st,
+            &machine,
+            "POST",
+            &path,
+            None,
+            &acting(&st, false),
+            CALL,
+        )
+        .await;
+    });
+}
+
+/// Ends a run whose code was on its way as Mother Claude stopped here: what
+/// asked for it went with it, and nobody sends the rest.
+fn end_cut(state: &AppState, run: &Run) {
+    let now = m::now();
+    run.update(|r| {
+        r.state = RunState::Error;
+        r.error = Some(cut_words(&r.machine_name, "run it"));
+        r.ended_at = Some(now);
+        r.unreachable = false;
+    });
+    if let Some(dir) = state.machines.work.run_dir(&run.id) {
+        let _ = std::fs::remove_dir_all(dir.join("out"));
+    }
+    state.machines.work.save(run);
+    audit(state, "machine.run", &run.record());
+    publish(state);
+}
+
+/// Why a run or a task that Mother Claude's stop cut off is over, and what
+/// to do (`run it`, `hand it over`) again.
+pub(crate) fn cut_words(name: &str, again: &str) -> String {
+    format!(
+        "Mother Claude stopped on this computer while its code was on its way to {name}: {again} \
+         again."
+    )
 }
 
 /// `machine_run`: asks `ask.machine` to run `ask.command` at the calling
@@ -876,7 +924,9 @@ fn give_up(state: &AppState, run: &Run, why: String) {
 }
 
 /// Follows a run there until it ends (or stays out of reach well past its
-/// deadline): its state and output's tail into this computer's record.
+/// deadline): its state and output's tail into this computer's record. One
+/// whose code was still on its way as Mother Claude stopped here goes on
+/// only when that computer has all of it.
 pub fn follow(state: &AppState, run: Arc<Run>) {
     let st = state.clone();
     tokio::spawn(async move { follower(st, run).await });
@@ -899,12 +949,24 @@ async fn follower(state: AppState, run: Arc<Run>) {
         if s.ended() {
             break;
         }
+        let cut = s == RunState::Sending;
         let path = format!(
-            "/peer/work/runs/{id}?wait={POLL_WAIT}&size={size}&state={}",
+            "/peer/work/runs/{id}?wait={}&size={size}&state={}",
+            if cut { 0 } else { POLL_WAIT },
             s.as_str()
         );
         let acting = acting(&state, false);
         match moves::call(&state, &machine, "GET", &path, None, &acting, POLL).await {
+            Ok((200, v)) if cut && v.pointer("/run/state") == Some(&json!("sending")) => {
+                drop_there(&state, &run);
+                end_cut(&state, &run);
+                break;
+            }
+            Ok((404, _)) if cut => {
+                // Nothing of it ever got there.
+                end_cut(&state, &run);
+                break;
+            }
             Ok((200, v)) => {
                 take_status(&state, &run, &v);
                 backoff = Duration::from_secs(1);

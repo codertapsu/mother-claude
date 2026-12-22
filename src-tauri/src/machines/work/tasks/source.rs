@@ -31,7 +31,8 @@ use crate::machines::code::{self, TaskBranchError, TaskTip};
 use crate::machines::grants::Grant;
 use crate::machines::store::PeerRecord;
 use crate::machines::work::source::{
-    acting, asker, duration_text, files_of, find_machine, tool_err, Asker, APPROVAL_TIMEOUT,
+    acting, asker, cut_words, duration_text, files_of, find_machine, tool_err, Asker,
+    APPROVAL_TIMEOUT,
 };
 use crate::machines::work::target::FileSpec;
 use crate::machines::work::{Direction, WAIT_SECS};
@@ -450,6 +451,7 @@ pub async fn hand_over(state: &AppState, caller: &Caller, ask: Ask) -> Result<St
         state.machines.work.tasks.save(&task);
         audit(state, "machine.task", &task.record());
         publish(state);
+        drop_there(state, &task);
         return Err(e);
     }
     follow(state, task.clone());
@@ -683,10 +685,49 @@ fn take_status(state: &AppState, t: &Task, v: &Value) {
     }
 }
 
+/// Tells the other computer that no more of a task's code comes, when it
+/// can be reached (else it sees so by itself: `target::end_unsent`).
+fn drop_there(state: &AppState, t: &Task) {
+    let (id, machine) = t.peek(|r| (r.id.clone(), r.machine.clone()));
+    let st = state.clone();
+    tokio::spawn(async move {
+        let path = format!("/peer/work/tasks/{id}/cancel");
+        let _ = moves::call(
+            &st,
+            &machine,
+            "POST",
+            &path,
+            None,
+            &acting(&st, false),
+            CALL,
+        )
+        .await;
+    });
+}
+
+/// Ends a task whose code was on its way as Mother Claude stopped here, as
+/// a run's (`work::source`): nobody sends the rest.
+fn end_cut(state: &AppState, t: &Task) {
+    let now = m::now();
+    t.update(|r| {
+        r.state = TaskState::Error;
+        r.error = Some(cut_words(&r.machine_name, "hand it over"));
+        r.ended_at = Some(now);
+        r.unreachable = false;
+    });
+    if let Some(dir) = state.machines.work.tasks.task_dir(&t.id) {
+        let _ = std::fs::remove_dir_all(dir.join(OUT_DIR));
+    }
+    state.machines.work.tasks.save(t);
+    audit(state, "machine.task", &t.record());
+    publish(state);
+}
+
 /// Follows a task there (in the background): its state into this
 /// computer's record, and each new result made the branch here. A task
 /// that ended is still looked at now and then: a message to its session
-/// makes it run again.
+/// makes it run again. One whose code was still on its way as Mother
+/// Claude stopped here goes on only when that computer has all of it.
 pub fn follow(state: &AppState, t: Arc<Task>) {
     let st = state.clone();
     tokio::spawn(async move { follower(st, t).await });
@@ -729,9 +770,11 @@ async fn follower(state: AppState, t: Arc<Task>) {
         }
         let r = t.record();
         let theirs = r.their_state.unwrap_or(r.state);
+        let cut = r.state == TaskState::Sending;
         let path = format!(
-            "/peer/work/tasks/{}?wait={POLL_WAIT}&state={}&results={}&landed={}&idle={}",
+            "/peer/work/tasks/{}?wait={}&state={}&results={}&landed={}&idle={}",
             r.id,
+            if cut { 0 } else { POLL_WAIT },
             theirs.as_str(),
             r.results,
             r.landed,
@@ -739,6 +782,16 @@ async fn follower(state: AppState, t: Arc<Task>) {
         );
         let acting = acting(&state, false);
         match moves::call(&state, &r.machine, "GET", &path, None, &acting, POLL).await {
+            Ok((200, v)) if cut && v.pointer("/task/state") == Some(&json!("sending")) => {
+                drop_there(&state, &t);
+                end_cut(&state, &t);
+                break;
+            }
+            Ok((404, _)) if cut => {
+                // Nothing of it ever got there.
+                end_cut(&state, &t);
+                break;
+            }
             Ok((200, v)) => {
                 take_status(&state, &t, &v);
                 backoff = Duration::from_secs(1);

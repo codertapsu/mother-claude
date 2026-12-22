@@ -52,7 +52,12 @@ struct Machine {
 
 async fn machine(lookup: &MemoryLookup) -> Machine {
     isolate();
-    let dir = kept::tempdir().unwrap();
+    machine_in(lookup, kept::tempdir().unwrap()).await
+}
+
+/// A computer whose data and Claude home are in `dir`: a new one, or one
+/// that starts again.
+async fn machine_in(lookup: &MemoryLookup, dir: TempDir) -> Machine {
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(dir.path().join("data"));
     std::fs::create_dir_all(dir.path().join("data")).unwrap();
@@ -416,6 +421,7 @@ struct World {
     a: Machine,
     b: Machine,
     r: Repos,
+    lookup: MemoryLookup,
 }
 
 async fn world_with(a_gives: Value, b_gives: Value) -> World {
@@ -442,7 +448,7 @@ async fn world_with(a_gives: Value, b_gives: Value) -> World {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     a.st.mark_owned(SID, &a_folder, 1).await;
-    World { a, b, r }
+    World { a, b, r, lookup }
 }
 
 /// B lets A run commands (and so hand it tasks); nothing dangerous.
@@ -878,6 +884,66 @@ async fn a_cancel_stops_the_task_session() {
         w.a.tool("machine_wait", json!({ "id": "task_ffffffffffffffff" }))
             .await;
     assert!(is_error(&r));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_task_cut_while_its_code_was_sent_ends_and_says_so() {
+    let w = world().await;
+    let (call, _, spawn) = w
+        .allowed(json!({ "machine": w.b_name(), "task": "Read the code." }))
+        .await;
+    let task = s(&spawn, "task");
+    w.a.tool("machine_cancel", json!({ "id": task })).await;
+    call.await.unwrap();
+    let kept = w.a._dir.path().join("data/machines/work/tasks");
+    let was: Value = serde_json::from_str(&read(&kept.join(&task), tasks::RECORD)).unwrap();
+    let begin = |a: AppState, to: String, id: &str| {
+        let body = json!({
+            "task": id, "project": was["project"], "prompt": "Read the code.",
+            "files": [{ "name": machines::code::META, "size": 9, "sha256": "0".repeat(64) }],
+        });
+        async move {
+            let path = "/peer/work/tasks";
+            transport::request(&a, &to, "POST", path, Some(body), Duration::from_secs(20)).await
+        }
+    };
+    // Mother Claude stops on A while its code is on the way.
+    let cut = "task_00000000000000b1";
+    let (st, v) = begin(w.a.st.clone(), w.b.id(), cut).await.unwrap();
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(w.b.task(cut).await["state"], "sending");
+    let mut r = was.clone();
+    r["id"] = json!(cut);
+    r["state"] = json!("sending");
+    for k in ["startedAt", "endedAt", "taskSession", "error"] {
+        r[k] = Value::Null;
+    }
+    put(&kept.join(cut), tasks::RECORD, &r.to_string());
+    let World { a, b, lookup, .. } = w;
+    transport::stop(&a.st).await;
+    let a = machine_in(&lookup, a._dir).await;
+    machines::start(&a.st);
+    let ended = a
+        .task_until(cut, "over here", |v| v["state"] != "sending")
+        .await;
+    assert_eq!(ended["state"], "error", "{ended:#}");
+    let why = ended["error"].as_str().unwrap();
+    assert!(why.ends_with("hand it over again."), "{why}");
+    b.task_until(cut, "over there", |v| v["state"] == "cancelled")
+        .await;
+
+    // One nobody could tell B about is over there once nothing of it came
+    // for a while.
+    let quiet = "task_00000000000000b2";
+    let (st, v) = begin(a.st.clone(), b.id(), quiet).await.unwrap();
+    assert_eq!(st, 200, "{v}");
+    let now = mother_claude_lib::claude::registry::now_ms();
+    let idle = machines::work::target::CODE_IDLE_MS;
+    tasks::target::end_unsent(&b.st, now + idle - 5_000);
+    assert_eq!(b.task(quiet).await["state"], "sending");
+    tasks::target::end_unsent(&b.st, now + idle + 5_000);
+    let r = b.task(quiet).await;
+    assert_eq!(r["state"], "error", "{r:#}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -51,7 +51,12 @@ struct Machine {
 
 async fn machine(lookup: &MemoryLookup) -> Machine {
     isolate();
-    let dir = kept::tempdir().unwrap();
+    machine_in(lookup, kept::tempdir().unwrap()).await
+}
+
+/// A computer whose data and Claude home are in `dir`: a new one, or one
+/// that starts again.
+async fn machine_in(lookup: &MemoryLookup, dir: TempDir) -> Machine {
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(dir.path().join("data"));
     std::fs::create_dir_all(dir.path().join("data")).unwrap();
@@ -315,6 +320,10 @@ fn read(dir: &Path, rel: &str) -> String {
     std::fs::read_to_string(dir.join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
 }
 
+fn now() -> i64 {
+    mother_claude_lib::claude::registry::now_ms()
+}
+
 /// An origin with one commit, and a clone of it in each computer's projects
 /// folder (`<tmp>/a/app`, `<tmp>/b/app`).
 struct Repos {
@@ -376,6 +385,7 @@ struct World {
     a: Machine,
     b: Machine,
     r: Repos,
+    lookup: MemoryLookup,
 }
 
 async fn world_with(a_gives: Value, b_gives: Value) -> World {
@@ -402,7 +412,7 @@ async fn world_with(a_gives: Value, b_gives: Value) -> World {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     a.st.mark_owned(SID, &a_folder, 1).await;
-    World { a, b, r }
+    World { a, b, r, lookup }
 }
 
 /// B lets A run commands; nothing dangerous.
@@ -1001,6 +1011,124 @@ async fn a_cancel_or_a_timeout_stops_the_run_there() {
     let r = call.await.unwrap();
     assert!(text(&r).contains("cancelled"), "{}", text(&r));
     assert_eq!(w.b.run(&id).await["state"], "cancelled");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_cut_while_its_code_was_sent_ends_and_says_so() {
+    let w = world().await;
+    let r = w
+        .run(
+            json!({ "machine": w.b_name(), "command": "echo hi" }),
+            "allow",
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let runs = w.a._dir.path().join("data/machines/work/runs");
+    let ran: Value = serde_json::from_str(&read(&runs.join(World::id_of(&r)), "run.json")).unwrap();
+    let begin = |id: &str| {
+        let body = json!({
+            "run": id, "work": ran["work"], "project": ran["project"], "cwd": "",
+            "command": "echo hi", "timeoutSecs": 1800,
+            "files": [{ "name": machines::code::META, "size": 9, "sha256": "0".repeat(64) }],
+        });
+        let (a, to) = (w.a.st.clone(), w.b.id());
+        async move {
+            let path = "/peer/work/runs";
+            transport::request(&a, &to, "POST", path, Some(body), Duration::from_secs(20)).await
+        }
+    };
+    // Mother Claude stops on A with two on their way: one B has the start
+    // of, one that never got there.
+    let (known, lost) = ("run_00000000000000a1", "run_00000000000000a2");
+    let (s, v) = begin(known).await.unwrap();
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(w.b.run(known).await["state"], "sending");
+    for id in [known, lost] {
+        let mut r = ran.clone();
+        r["id"] = json!(id);
+        r["state"] = json!("sending");
+        for k in ["startedAt", "endedAt", "exitCode", "durationMs"] {
+            r[k] = Value::Null;
+        }
+        r["createdAt"] = json!(now());
+        put(&runs.join(id), "run.json", &r.to_string());
+        put(&runs.join(id), "out/code/move.bundle", "the first part");
+    }
+    let World { a, b, lookup, .. } = w;
+    transport::stop(&a.st).await;
+    let a = machine_in(&lookup, a._dir).await;
+    machines::start(&a.st);
+    for id in [known, lost] {
+        let deadline = Instant::now() + Duration::from_secs(45);
+        let r = loop {
+            let r = a.run(id).await;
+            if r["state"] != "sending" {
+                break r;
+            }
+            assert!(Instant::now() < deadline, "still sending: {r:#}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert_eq!(r["state"], "error", "{r:#}");
+        assert_eq!(
+            r["error"],
+            format!(
+                "Mother Claude stopped on this computer while its code was on its way to {}: run \
+                 it again.",
+                b.name()
+            )
+        );
+        assert!(r["endedAt"].is_i64(), "{r:#}");
+        assert!(!runs.join(id).join("out").exists());
+    }
+    // It is over there too.
+    let deadline = Instant::now() + Duration::from_secs(45);
+    while b.run(known).await["state"] != "cancelled" {
+        assert!(Instant::now() < deadline, "it waits there for ever");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    // One nobody could tell B about: over there once nothing of it came
+    // for a while, never before.
+    let quiet = "run_00000000000000a3";
+    let body = json!({
+        "run": quiet, "work": ran["work"], "project": ran["project"], "cwd": "",
+        "command": "echo hi", "timeoutSecs": 1800,
+        "files": [{ "name": machines::code::META, "size": 9, "sha256": "0".repeat(64) }],
+    });
+    let path = "/peer/work/runs";
+    let (s, v) = transport::request(
+        &a.st,
+        &b.id(),
+        "POST",
+        path,
+        Some(body),
+        Duration::from_secs(20),
+    )
+    .await
+    .unwrap();
+    assert_eq!(s, 200, "{v}");
+    let idle = machines::work::target::CODE_IDLE_MS;
+    machines::work::target::end_unsent(&b.st, now() + idle - 5_000);
+    assert_eq!(b.run(quiet).await["state"], "sending");
+    machines::work::target::end_unsent(&b.st, now() + idle + 5_000);
+    let r = b.run(quiet).await;
+    assert_eq!(r["state"], "error", "{r:#}");
+    assert!(
+        r["error"].as_str().unwrap().contains("stopped coming"),
+        "{r:#}"
+    );
+    // And whoever still sends it hears why.
+    let (s, v) = transport::request(
+        &a.st,
+        &b.id(),
+        "PUT",
+        &format!("{path}/{quiet}/files/{}?offset=0", machines::code::META),
+        Some(json!("x")),
+        Duration::from_secs(20),
+    )
+    .await
+    .unwrap();
+    assert_eq!((s, &v["error"]["code"]), (409, &json!("run_ended")), "{v}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

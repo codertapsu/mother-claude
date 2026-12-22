@@ -809,6 +809,13 @@ add the shared folder it is under.
   (asked to stop, killed 3 seconds later), on Windows its job object. When a
   command ends by itself, whatever it left running in the background is
   stopped too, so nothing keeps the work folder's files open.
+- **A run cut while its code was on its way** — Mother Claude stopped, or
+  the computer slept, in the middle — ends on both computers and says so
+  (*Mother Claude stopped on this computer while its code was on its way to
+  DESKTOP-PC: run it again*): once the asking computer is back and can ask
+  the other one, else on the other one after ten minutes without news of
+  it. One whose code was there whole goes on. A task handed over is the
+  same.
 
 ### What comes back
 

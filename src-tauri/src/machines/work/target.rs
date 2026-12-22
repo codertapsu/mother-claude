@@ -47,6 +47,14 @@ const MAX_WAIT_SECS: u64 = 25;
 const MAX_GLOB: usize = 512;
 /// Entries a glob's walk looks at, at most.
 const MAX_WALK: usize = 200_000;
+/// A run (or a task) whose code stopped coming is over once nothing of it
+/// arrived for this long: the computer that sends it went away in the
+/// middle.
+pub const CODE_IDLE_MS: i64 = 10 * 60_000;
+/// How often that is looked at while code comes.
+pub(crate) const CODE_LOOK: Duration = Duration::from_secs(60);
+/// What such a run or task says.
+pub(crate) const CODE_STOPPED: &str = "Its code stopped coming before it was whole: run it again.";
 
 // ─── who asks ──────────────────────────────────────────────────────────────────
 
@@ -477,6 +485,13 @@ pub async fn begin(
         state.machines.work.save(&run);
         audit(state, "machine.run.asked", &run.record());
         publish(state);
+        let st = state.clone();
+        tokio::spawn(async move {
+            while run.state() == RunState::Sending {
+                tokio::time::sleep(CODE_LOOK).await;
+                end_unsent(&st, m::now());
+            }
+        });
     }
     let files: Vec<Value> = b
         .files
@@ -496,7 +511,15 @@ pub async fn put_chunk(
     bytes: axum::body::Bytes,
 ) -> ApiResult<Value> {
     let run = run_of(state, id, from)?;
-    if run.state() != RunState::Sending {
+    let (s, why) = run.peek(|r| (r.state, r.error.clone()));
+    if s.ended() {
+        let why = why.unwrap_or_else(|| "it was stopped there.".into());
+        return Err(ApiError::conflict(
+            "run_ended",
+            format!("That run is over on {}: {why}", m::this_name(state)),
+        ));
+    }
+    if s != RunState::Sending {
         return Err(ApiError::conflict(
             "run_started",
             "That run has its code already.",
@@ -530,7 +553,27 @@ pub async fn put_chunk(
                     ApiError::internal(format!("The file could not be written here: {e}"))
                 }
             })?;
+    // It comes: the run is as of now.
+    run.update(|_| ());
     Ok(json!({ "name": name, "size": written }))
+}
+
+/// Ends the runs whose code stopped coming ([`CODE_IDLE_MS`], as of `now`):
+/// nobody sends the rest, and nobody may be there to say so.
+pub fn end_unsent(state: &AppState, now: i64) {
+    for run in state.machines.work.all() {
+        let stopped = run.peek(|r| {
+            r.direction == Direction::In
+                && r.state == RunState::Sending
+                && now - r.updated_at > CODE_IDLE_MS
+        });
+        if stopped {
+            if let Ok(dir) = in_dir(state, &run.id) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            finish_early(state, &run, RunState::Error, Some(CODE_STOPPED.into()));
+        }
+    }
 }
 
 /// Ends a run that never got to run (the code did not land, a cancel or
@@ -564,6 +607,7 @@ pub async fn start(
         return Ok(status_view(&run, true));
     }
     check_dangerous(state, ctx, r.dangerous)?;
+    run.update(|_| ());
     let dir = in_dir(state, id)?;
     let files = manifest(&dir).ok_or_else(|| {
         ApiError::conflict(
@@ -612,7 +656,17 @@ pub async fn start(
         }
     };
     let _ = std::fs::remove_dir_all(&dir);
-    run.update(|r| r.state = RunState::Queued);
+    let goes_on = run.update(|r| {
+        // Not one cancelled while its code was taken in.
+        let sent = r.state == RunState::Sending;
+        if sent {
+            r.state = RunState::Queued;
+        }
+        sent
+    });
+    if !goes_on {
+        return Ok(status_view(&run, true));
+    }
     state.machines.work.save(&run);
     audit(state, "machine.run.start", &run.record());
     publish(state);

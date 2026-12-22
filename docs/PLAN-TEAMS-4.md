@@ -468,7 +468,7 @@ that turned into several commits, or was done differently, says so here and unde
 ### M2 — Checks on every system, and the packages they make
 
 - [x] 1. `refactor(machines): start a run without a session that asks`
-- [ ] 2. `fix(machines): a run cut while its code was sent ends, and says so`
+- [x] 2. `fix(machines): a run cut while its code was sent ends, and says so`
 - [ ] 3. `feat(teams): a check names its computer`
 - [ ] 4. `feat(teams): run a task's check on another computer`
 - [ ] 5. `feat(teams): run the whole-change check on every computer it names`

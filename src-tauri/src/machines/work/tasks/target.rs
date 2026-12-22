@@ -28,7 +28,7 @@ use crate::claude::control::SpawnOptions;
 use crate::claude::owned::{self, Caller};
 use crate::machines::chunks::{self, AppendError, Refusal};
 use crate::machines::code::{self, TaskResult, TaskResultRequest};
-use crate::machines::work::target::{check_dangerous, locate, FileSpec};
+use crate::machines::work::target::{check_dangerous, locate, FileSpec, CODE_IDLE_MS, CODE_LOOK};
 use crate::machines::work::Direction;
 use crate::machines::{self as m, moves};
 use crate::server::context::{ClientContext, Principal};
@@ -382,6 +382,13 @@ pub async fn begin(
         state.machines.work.tasks.save(&t);
         audit(state, "machine.task.asked", &t.record());
         publish(state);
+        let st = state.clone();
+        tokio::spawn(async move {
+            while t.state() == TaskState::Sending {
+                tokio::time::sleep(CODE_LOOK).await;
+                end_unsent(&st, m::now());
+            }
+        });
     }
     let files: Vec<Value> = b
         .files
@@ -401,7 +408,15 @@ pub async fn put_chunk(
     bytes: axum::body::Bytes,
 ) -> ApiResult<Value> {
     let t = task_of(state, id, from)?;
-    if t.state() != TaskState::Sending {
+    let (s, why) = t.peek(|r| (r.state, r.error.clone()));
+    if s.is_final() {
+        let why = why.unwrap_or_else(|| "it was cancelled there.".into());
+        return Err(ApiError::conflict(
+            "task_ended",
+            format!("That task is over on {}: {why}", m::this_name(state)),
+        ));
+    }
+    if s != TaskState::Sending {
         return Err(ApiError::conflict(
             "task_started",
             "That task has its code already.",
@@ -436,7 +451,28 @@ pub async fn put_chunk(
                     ApiError::internal(format!("The file could not be written here: {e}"))
                 }
             })?;
+    // It comes: the task is as of now.
+    t.update(|_| ());
     Ok(json!({ "name": name, "size": written }))
+}
+
+/// Ends the tasks whose code stopped coming, as of `now` (a run's:
+/// `work::target::end_unsent`).
+pub fn end_unsent(state: &AppState, now: i64) {
+    for t in state.machines.work.tasks.all() {
+        let stopped = t.peek(|r| {
+            r.direction == Direction::In
+                && r.state == TaskState::Sending
+                && now - r.updated_at > CODE_IDLE_MS
+        });
+        if stopped {
+            if let Ok(dir) = in_dir(state, &t.id) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+            let why = "Its code stopped coming before it was whole: hand it over again.";
+            fail_early(state, &t, why.into());
+        }
+    }
 }
 
 /// Ends a task that never got to work (its code did not land, its
@@ -491,7 +527,17 @@ pub async fn start(
             format!("The task's code did not arrive whole: {why}."),
         )
     })?;
-    t.update(|r| r.state = TaskState::Starting);
+    let goes_on = t.update(|r| {
+        // Not one cancelled while its files were looked at.
+        let sent = r.state == TaskState::Sending;
+        if sent {
+            r.state = TaskState::Starting;
+        }
+        sent
+    });
+    if !goes_on {
+        return Ok(status_view(state, &t));
+    }
     publish(state);
     // The code, into this computer's checkout (its objects and refs only),
     // then the task's own worktree at it.
