@@ -5,6 +5,11 @@
 //! those are enumerated too. The diff is HEAD → working tree (staged + unstaged +
 //! untracked), which is the practical "what has this session changed" view.
 //!
+//! Every read leaves the repository as it was: a status or a diff never
+//! refreshes the index's stat cache (`update_index(false)`; git2 0.22 does
+//! by default), which would write `.git/index` behind the user's back and
+//! could hold `index.lock` while their own git command needs it.
+//!
 //! NOTE: the brief suggests correlating with `file-history-snapshot` transcript
 //! records for a precise per-session change set; the working-tree diff is the
 //! pragmatic baseline and is what the dashboard shows today.
@@ -119,7 +124,9 @@ fn collect_changes_from(
     base: Option<&git2::Tree>,
 ) -> (Vec<FileChange>, usize, usize) {
     let mut opts = DiffOptions::new();
-    opts.include_untracked(true).recurse_untracked_dirs(true);
+    opts.include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .update_index(false);
     let diff = repo.diff_tree_to_workdir_with_index(base, Some(&mut opts));
     let Ok(diff) = diff else {
         return (Vec::new(), 0, 0);
@@ -181,7 +188,7 @@ fn list_worktrees(repo: &Repository) -> Vec<WorktreeInfo> {
     let Ok(names) = repo.worktrees() else {
         return out;
     };
-    for name in names.iter().filter_map(|r| r.ok().flatten()) {
+    for name in names.iter().filter_map(|r| r.ok()) {
         if let Ok(wt) = repo.find_worktree(name) {
             out.push(WorktreeInfo {
                 name: name.to_string(),
@@ -233,10 +240,13 @@ pub fn file_patch_against(
 ) -> Option<String> {
     let repo = open(cwd)?;
     let mut opts = DiffOptions::new();
+    // A path with a NUL byte names no file (git2 refuses it).
     opts.include_untracked(true)
         .recurse_untracked_dirs(true)
         .disable_pathspec_match(true)
-        .pathspec(rel_path);
+        .update_index(false)
+        .pathspec(rel_path)
+        .ok()?;
     let head_tree = || repo.head().ok().and_then(|h| h.peel_to_tree().ok());
     let base_tree = match branch.then(|| merge_base_with_default(&repo)).flatten() {
         Some((_, oid)) => repo.find_commit(oid).ok().and_then(|c| c.tree().ok()),
@@ -457,7 +467,7 @@ pub fn is_dirty(cwd: &Path) -> bool {
         return false;
     };
     let mut opts = StatusOptions::new();
-    opts.include_untracked(true);
+    opts.include_untracked(true).update_index(false);
     repo.statuses(Some(&mut opts))
         .map(|s| !s.is_empty())
         .unwrap_or(false)
@@ -501,6 +511,31 @@ mod tests {
             cfg.set_str("user.email", "test@example.com").unwrap();
         }
         repo
+    }
+
+    #[test]
+    fn reads_never_write_the_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = init_repo(dir.path());
+        fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        commit_all(&repo, "init");
+        // The same content, a later modification time: the index's stat
+        // cache is stale, which a refreshing status or diff would rewrite.
+        let file = fs::File::options()
+            .write(true)
+            .open(dir.path().join("a.txt"))
+            .unwrap();
+        file.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(120))
+            .unwrap();
+        drop(file);
+        let index = dir.path().join(".git").join("index");
+        let before = fs::read(&index).unwrap();
+        assert!(!is_dirty(dir.path()));
+        let _ = overview(dir.path(), 5);
+        let _ = branch_overview(dir.path(), 5);
+        let _ = file_patch(dir.path(), "a.txt", 10_000);
+        assert_eq!(fs::read(&index).unwrap(), before);
+        assert!(!dir.path().join(".git").join("index.lock").exists());
     }
 
     #[test]

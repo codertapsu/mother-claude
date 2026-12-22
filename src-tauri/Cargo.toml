@@ -53,15 +53,15 @@ tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-dialog = "=2.9.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
 anyhow = "1.0.105"
 thiserror = "2.0.21"
-tokio = { version = "1.54.2", features = ["full"] }
-notify = "9.0.0"
+tokio = { version = "1.55.0", features = ["full"] }
+notify = "9.0.1"
 notify-debouncer-full = "0.8.0"
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
-git2 = { version = "0.21.0", default-features = false }
+git2 = { version = "0.22.0", default-features = false }
 axum = { version = "0.8.9", features = ["ws", "multipart"] }
 axum-server = { version = "0.9.2", default-features = false, features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
@@ -86,7 +86,7 @@ hmac = "0.13.0"
 getrandom = "0.4.4"
 base64 = "0.23.1"
 # Process liveness checks for the live session roster (`kill(pid, 0)`).
-libc = "0.2.191"
+libc = "0.2.192"
 # Web Push (VAPID + RFC 8291 payload encryption), pure Rust; delivery goes
 # through our own reqwest client.
 web-push-native = "0.6.0"
@@ -94,7 +94,7 @@ portable-pty = { version = "0.9.0", optional = true }
 # Backups of each account's data (docs/ACCOUNTS.md D6): tar + gzip archives
 # encrypted with age, so every archive opens with standard tools.
 age = { version = "0.13.0", default-features = false, features = ["legacy"] }
-tar = { version = "0.4.46", default-features = false }
+tar = { version = "0.4.47", default-features = false }
 flate2 = "1.1.11"
 # `canonicalize` without Windows' `\\?\` verbatim prefix wherever a plain
 # path names the same folder (`claude::paths`). Already in the dependency
