@@ -8,13 +8,15 @@
 //!
 //! Which folder is a copy of which project is kept in `<app data
 //! dir>/copies.json` (0600, atomic), and only this route writes it: a copy
-//! counts as its project ([`Copies::of`]), so nobody but the desktop may
-//! say that a folder is one. A copy is made under a name of its own and put
+//! counts as its project ([`counts_as`]) — the permissions saved for it,
+//! its daily budget, its default account, the trust you gave its folder and
+//! its checkout on another computer —, so nobody but the desktop may say
+//! that a folder is one. A copy is made under a name of its own and put
 //! in place whole; what a Mother Claude that closed in the middle left is
 //! taken away at the next start. A team's end leaves its copy where it is.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -67,6 +69,39 @@ struct CopiesFile {
     copies: Vec<CopyRecord>,
 }
 
+/// The copies the app knows, for what asks where no state is at hand
+/// ([`counts_as`]).
+static KNOWN: RwLock<Vec<CopyRecord>> = RwLock::new(Vec::new());
+
+fn known(change: impl FnOnce(&mut Vec<CopyRecord>)) {
+    change(&mut KNOWN.write().unwrap_or_else(|p| p.into_inner()));
+}
+
+impl CopyRecord {
+    /// Whether `path` is in it, as long as its folder is the one that was
+    /// made.
+    fn holds(&self, path: &Path) -> bool {
+        self.making.is_none()
+            && paths::is_within(path, Path::new(&self.path))
+            && (self.mark.is_none() || self.mark == folder_mark(Path::new(&self.path)))
+    }
+}
+
+/// What the folder `path` counts as: in a copy of a project, the same folder
+/// of that project; any other, itself.
+pub fn counts_as(path: &str) -> String {
+    let here = Path::new(path);
+    let known = KNOWN.read().unwrap_or_else(|p| p.into_inner());
+    let Some(copy) = known.iter().find(|c| c.holds(here)) else {
+        return path.to_string();
+    };
+    let below = here
+        .components()
+        .skip(Path::new(&copy.path).components().count());
+    let there: PathBuf = Path::new(&copy.of).components().chain(below).collect();
+    there.to_string_lossy().into_owned()
+}
+
 /// The copies this computer made (`state.teams.copies`).
 #[derive(Debug, Default, Clone)]
 pub struct Copies {
@@ -82,6 +117,10 @@ impl Copies {
         let file = path.as_deref().and_then(crate::persist::read_json);
         let CopiesFile { copies } = file.unwrap_or_default();
         let (left, whole): (Vec<_>, Vec<_>) = copies.into_iter().partition(|c| c.making.is_some());
+        known(|k| {
+            k.retain(|c| !whole.iter().any(|w| paths::same_path(&w.path, &c.path)));
+            k.extend(whole.iter().cloned());
+        });
         let copies = Self {
             path,
             list: Arc::new(Mutex::new(whole)),
@@ -112,6 +151,10 @@ impl Copies {
 
     /// `record`, in place of what was kept of its folder.
     fn put(&self, record: CopyRecord) {
+        known(|k| {
+            k.retain(|c| !paths::same_path(&c.path, &record.path));
+            k.push(record.clone());
+        });
         let mut list = self.lock();
         list.retain(|c| !paths::same_path(&c.path, &record.path));
         list.push(record);
@@ -121,28 +164,30 @@ impl Copies {
     }
 
     fn forget(&self, path: &str) {
+        known(|k| k.retain(|c| !paths::same_path(&c.path, path)));
         let mut list = self.lock();
         list.retain(|c| !paths::same_path(&c.path, path));
         self.save(&list);
     }
 
-    /// The copy `path` is, or is in, as long as its folder is the one that
-    /// was made.
-    pub fn holding(&self, path: &str) -> Option<CopyRecord> {
-        let list = self.lock();
-        let here = Path::new(path);
-        list.iter()
-            .filter(|c| c.making.is_none() && paths::is_within(here, Path::new(&c.path)))
-            .find(|c| c.mark.is_none() || c.mark == folder_mark(Path::new(&c.path)))
-            .cloned()
-    }
-
     /// The project `path` is a copy of: `None` when it is none.
     pub fn of(&self, path: &str) -> Option<String> {
-        self.holding(path)
-            .filter(|c| paths::same_path(&c.path, path))
-            .map(|c| c.of)
+        let list = self.lock();
+        let copy = list
+            .iter()
+            .find(|c| paths::same_path(&c.path, path) && c.holds(Path::new(path)));
+        copy.map(|c| c.of.clone())
     }
+}
+
+/// `path` is a copy of `of` (tests of what asks [`counts_as`]).
+#[cfg(test)]
+pub(crate) fn remember_for_test(path: &str, of: &str) {
+    Copies::default().put(CopyRecord {
+        path: path.into(),
+        of: of.into(),
+        ..Default::default()
+    });
 }
 
 /// Take away a copy that was never finished: only one by the name such a
@@ -476,9 +521,15 @@ mod tests {
             None,
             "a folder in it is none"
         );
-        let inside = copies.holding(&pay.join("src").to_string_lossy());
-        assert_eq!(inside.unwrap().of, "/p/shop");
         assert_eq!(of(&copies, &tmp.path().join("shop-pay-2")), None);
+        // It counts as its project, and a folder in it as that one's.
+        let counts = |p: &Path| counts_as(&p.to_string_lossy());
+        let native = |p: &str| p.replace('/', std::path::MAIN_SEPARATOR_STR);
+        assert_eq!(counts(&pay), native("/p/shop"));
+        let app = pay.join("src").join("app");
+        assert_eq!(counts(&app), native("/p/shop/src/app"));
+        let other = tmp.path().join("shop-pay-2");
+        assert_eq!(counts(&other), other.to_string_lossy());
         // Kept over a restart.
         let again = Copies::load(Some(&data));
         assert_eq!(of(&again, &pay).as_deref(), Some("/p/shop"));
@@ -488,6 +539,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(20));
         std::fs::create_dir(&pay).unwrap();
         assert_eq!(of(&again, &pay), None);
+        assert_eq!(counts(&pay), pay.to_string_lossy());
     }
 
     #[test]

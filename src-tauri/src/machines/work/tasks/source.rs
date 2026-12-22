@@ -38,6 +38,7 @@ use crate::machines::work::target::FileSpec;
 use crate::machines::work::{Direction, WAIT_SECS};
 use crate::machines::{self as m, moves};
 use crate::mcp::{Caller, ToolError};
+use crate::orchestration::copies::counts_as;
 use crate::pending::{self, WaitEnd};
 use crate::server::error::{ApiError, ApiResult};
 use crate::state::AppState;
@@ -157,7 +158,7 @@ async fn approve(
     dangerous: bool,
 ) -> Result<Option<String>, ToolError> {
     let name = peer.display_name().to_string();
-    let project = asker.project.display().to_string();
+    let project = counts_as(&asker.project.display().to_string());
     let first = first_line(&ask.task);
     let item = PendingItem {
         session_id: asker.session.clone(),
@@ -339,7 +340,7 @@ pub async fn hand_over(state: &AppState, caller: &Caller, ask: Ask) -> Result<St
         &peer.id,
         "POST",
         "/peer/work/tasks/prepare",
-        Some(&json!({ "project": project, "account": account })),
+        Some(&json!({ "project": counts_as(&project), "account": account })),
         false,
         CALL,
     )
@@ -522,7 +523,7 @@ async fn send(
         "/peer/work/tasks",
         Some(&json!({
             "task": r.id,
-            "project": r.project,
+            "project": counts_as(&r.project),
             "projectName": r.project_name,
             "cwd": r.cwd,
             "prompt": r.task,

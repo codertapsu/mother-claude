@@ -720,11 +720,13 @@ pub(crate) fn launch_cwd(
 }
 
 /// Whether the user already trusted `path` (as given, or canonical) in the
-/// config directory of `home`.
+/// config directory of `home`: the folder, or the project it is a copy of
+/// (the desktop made it from what they trust there).
 fn is_trusted_cwd(home: &crate::claude::ClaudeHome, path: &Path, canonical: &Path) -> bool {
     let claude_json = home.claude_json();
     let projects = home.projects_dir();
-    [path, canonical]
+    let project = crate::orchestration::copies::counts_as(&canonical.to_string_lossy());
+    [path, canonical, Path::new(&project)]
         .iter()
         .any(|p| trusted_in(&claude_json, &projects, p))
 }

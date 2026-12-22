@@ -288,7 +288,9 @@ git repository with one empty commit (`machines::code::init_repository`);
 `POST /api/teams/copies` (`orchestration::copies`), a local clone of one
 branch without a remote (`machines::code::make_copy`), refused rather than
 made in part (submodules, missing Git LFS files) and remembered in `<app
-data dir>/copies.json`, which nothing else writes. The
+data dir>/copies.json`, which nothing else writes: a copy counts as its
+project (`copies::counts_as`: permissions, the daily budget, the default
+account, trust, its checkout on another computer). The
 **ownership guard** denies a role session's write outside its path globs
 (Mac and Windows paths alike) with the reason, and audits it: for owned
 sessions through the `PreToolUse` callback registered in `initialize`

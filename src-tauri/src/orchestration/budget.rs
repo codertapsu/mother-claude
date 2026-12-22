@@ -23,6 +23,7 @@ use std::collections::{HashMap, VecDeque};
 use serde::Serialize;
 
 use super::capacity::project_name;
+use super::copies::counts_as;
 use super::limits::Billing;
 use super::outcomes::OutcomeRecord;
 use super::scheduler::lock;
@@ -91,11 +92,15 @@ impl Spend {
         self.sessions.insert(id.to_string(), spend);
     }
 
-    /// What sessions in `project` (or under it) spent today.
+    /// What sessions in `project` (or under it) spent today, the ones in
+    /// its copies included.
     pub fn project_today(&self, project: &str) -> f64 {
+        let project = counts_as(project);
         self.sessions
             .values()
-            .filter(|s| !s.cwd.is_empty() && paths::is_within_recorded(&s.cwd, project))
+            .filter(|s| {
+                !s.cwd.is_empty() && paths::is_within_recorded(&counts_as(&s.cwd), &project)
+            })
             .map(|s| s.cost_today)
             .sum()
     }
@@ -397,8 +402,9 @@ pub fn states(state: &AppState) -> Vec<BudgetState> {
             .map(|r| &r.project)
             .chain(queued.iter().map(|e| &e.project))
         {
-            if !projects.iter().any(|q| paths::same_path(q, p)) {
-                projects.push(p.clone());
+            let p = counts_as(p);
+            if !projects.iter().any(|q| paths::same_path(q, &p)) {
+                projects.push(p);
             }
         }
     }
@@ -692,6 +698,19 @@ mod tests {
         assert_eq!(s.project_today("c:/dev/app"), 1.0);
         assert_eq!(s.account_today("default"), 4.5);
         assert_eq!(s.session_cost("c"), Some(8.0));
+        // The copies of a project spend its budget, and are held to it.
+        crate::orchestration::copies::remember_for_test("/Users/me/app-pay", "/Users/me/app");
+        s.insert(
+            "e",
+            ss("/Users/me/app-pay/.claude/worktrees/dev", "default", 0.5),
+        );
+        assert_eq!(s.project_today("/Users/me/app"), 4.0);
+        assert_eq!(s.project_today("/Users/me/app-pay"), 4.0);
+        let mut limits = crate::orchestration::limits::Limits::default();
+        limits.budgets.project_daily_usd = Some(9.0);
+        limits.budgets.projects.insert("/Users/me/app".into(), 5.0);
+        assert_eq!(limits.project_budget("/Users/me/app-pay"), Some(5.0));
+        assert_eq!(limits.project_budget("/Users/me/app2"), Some(9.0));
         assert_eq!(s.is_live("zzz"), None);
     }
 

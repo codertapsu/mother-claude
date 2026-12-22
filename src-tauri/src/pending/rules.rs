@@ -49,6 +49,7 @@ use crate::claude::model::{
     GrantOffer, PatternKind, PendingItem, PendingKind, PendingSource, RuleKind, RuleScope,
 };
 use crate::machines::work::grants as cmd;
+use crate::orchestration::copies::counts_as;
 
 /// The file, in the app data dir.
 pub const FILE: &str = "permissions.json";
@@ -441,7 +442,10 @@ pub fn applies(r: &Rule, a: &Ask) -> bool {
     let here = match r.scope {
         RuleScope::Session => r.session.as_deref() == Some(a.session),
         RuleScope::Project => match (r.project.as_deref(), a.project) {
-            (Some(p), Some(q)) => crate::claude::paths::same_path(p, q),
+            (Some(p), Some(q)) => {
+                crate::claude::paths::same_path(p, q)
+                    || crate::claude::paths::same_path(p, &counts_as(q))
+            }
             _ => false,
         },
         RuleScope::Computer => true,
@@ -539,8 +543,13 @@ pub fn describe(r: &Rule) -> String {
 
 /// The project folder a session's folder belongs to: the repository's top
 /// above it (a worktree under `.claude/worktrees/` belongs to the project
-/// it is in), else the folder itself.
+/// it is in), else the folder itself. A copy of a project counts as that
+/// project ([`counts_as`]).
 pub fn project_of(folder: &str) -> String {
+    counts_as(&top_of(folder))
+}
+
+fn top_of(folder: &str) -> String {
     let p = Path::new(folder);
     // `<project>/.claude/worktrees/<name>`: the project.
     let comps: Vec<_> = p.components().collect();

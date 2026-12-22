@@ -424,6 +424,34 @@ fn a_project_is_its_repository_and_a_worktree_belongs_to_its_project() {
         plain.display().to_string(),
         "no repository: the folder itself"
     );
+    // A copy of it, made for a team, counts as it: what was allowed in the
+    // project holds there, in its roles' worktrees too.
+    let pay = dir.path().join("shop-pay");
+    let docs = pay.join(".claude").join("worktrees").join("docs");
+    std::fs::create_dir_all(pay.join(".git")).unwrap();
+    std::fs::create_dir_all(&docs).unwrap();
+    let copy = pay.display().to_string();
+    assert_eq!(project_of(&copy), copy);
+    crate::orchestration::copies::remember_for_test(&copy, &top);
+    assert_eq!(project_of(&copy), top);
+    assert_eq!(project_of(&docs.display().to_string()), top);
+    let rule = Rule {
+        project: Some(top.clone()),
+        ..rule(RuleKind::Run, None, &[], RuleScope::Project)
+    };
+    let covers = |project: &str| {
+        applies(
+            &rule,
+            &Ask {
+                kind: RuleKind::Run,
+                project: Some(project),
+                machine: Some(MAC),
+                ..Default::default()
+            },
+        )
+    };
+    assert!(covers(&top) && covers(&copy));
+    assert!(!covers(&plain.display().to_string()));
 }
 
 #[test]

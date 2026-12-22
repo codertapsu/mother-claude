@@ -497,9 +497,10 @@ impl Limits {
             .unwrap_or(self.project_cap)
     }
 
-    /// The daily budget of `project` (its own, else every project's).
+    /// The daily budget of `project` (its own, else every project's); a
+    /// copy of a project shares that project's.
     pub fn project_budget(&self, project: &str) -> Option<f64> {
-        find(&self.budgets.projects, project)
+        find(&self.budgets.projects, &super::copies::counts_as(project))
             .copied()
             .or(self.budgets.project_daily_usd)
     }

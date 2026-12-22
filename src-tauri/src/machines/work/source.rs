@@ -33,6 +33,7 @@ use crate::machines::grants::Grant;
 use crate::machines::store::PeerRecord;
 use crate::machines::{self as m, code, moves};
 use crate::mcp::{Caller, ToolError};
+use crate::orchestration::copies::counts_as;
 use crate::pending::{self, WaitEnd};
 use crate::server::error::ApiError;
 use crate::state::AppState;
@@ -101,7 +102,8 @@ pub struct Asker {
     pub top: PathBuf,
     /// The project that is: the repository's main checkout when the session
     /// works in a linked worktree of it (a team role's, `claude -w`), which
-    /// no other computer has; else the top.
+    /// no other computer has; else the top. (Nor has another computer a copy
+    /// of a project: that one is named to it, [`counts_as`].)
     pub project: PathBuf,
     /// The session's folder inside it (`""`: the top).
     pub rel: String,
@@ -325,7 +327,7 @@ async fn approve(
     dangerous: Option<String>,
 ) -> Result<Allowed, ToolError> {
     let name = peer.display_name().to_string();
-    let project = asker.project.display().to_string();
+    let project = counts_as(&asker.project.display().to_string());
     let project_name = crate::machines::setup::folders::name_of(&project);
     let grant = GrantOffer {
         kind: RuleKind::Run,
@@ -460,7 +462,7 @@ pub(crate) async fn ask_where(
         &peer.id,
         "POST",
         "/peer/work/prepare",
-        Some(&json!({ "project": project, "command": command, "team": team })),
+        Some(&json!({ "project": counts_as(project), "command": command, "team": team })),
         false,
         CALL,
     )
@@ -837,7 +839,7 @@ async fn send(
         Some(&json!({
             "run": r.id,
             "work": r.work,
-            "project": r.project,
+            "project": counts_as(&r.project),
             "projectName": r.project_name,
             "cwd": r.cwd,
             "command": r.command,
@@ -1300,7 +1302,7 @@ pub(crate) async fn output_there(
 /// none of its own; one that cannot be told lets it go once it was not used
 /// for long: `target::drop_unused`).
 pub(crate) async fn forget_work(state: &AppState, machine: &str, project: &str, team: &str) {
-    let body = json!({ "project": project, "team": team });
+    let body = json!({ "project": counts_as(project), "team": team });
     let path = "/peer/work/forget";
     if let Err(e) = call(state, machine, "POST", path, Some(&body), false, CALL).await {
         tracing::info!(error = %e.message, "a team's work folder stays on another computer");

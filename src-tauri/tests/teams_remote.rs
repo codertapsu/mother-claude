@@ -1872,6 +1872,58 @@ async fn the_lead_s_capacity_page_lists_its_roles_elsewhere_never_counted_here()
     launcher::stop_role(&w.a.st, &team, "windows", "done").await;
 }
 
+/// A team in a copy of a project (docs/TEAMS.md "A copy of a project"): its
+/// role on another computer works at that project's checkout there, which
+/// knows nothing of copies, at the copy's code — and what it makes comes
+/// back to the copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_elsewhere_of_a_team_in_a_copy_uses_the_projects_checkout_there() {
+    let w = world_with(true).await;
+    let ask = json!({ "project": w.r.a, "name": "app-pay" });
+    let (s, made) = w.a.call("POST", "/teams/copies", Some(ask)).await;
+    assert_eq!(s, StatusCode::CREATED, "{made}");
+    let pay = PathBuf::from(made["path"].as_str().unwrap());
+    put(&pay, "src/pay.rs", "pub fn pay() {}\n");
+    git(&pay, &["add", "-A"]);
+    git(&pay, &["commit", "-q", "-m", "pay"]);
+    w.save_template(template("WIN-BOX")).await;
+    let body = json!({ "project": pay, "template": "cross-platform" });
+    let (s, v) = w.a.call("POST", "/teams", Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let team = v["id"].as_str().unwrap().to_string();
+    let task = w.task_for_windows(&team, "Windows build").await;
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    let folder = PathBuf::from(spawn["cwd"].as_str().unwrap());
+    assert_eq!(read(&folder, "src/pay.rs"), "pub fn pay() {}\n");
+    assert_eq!(
+        git(&folder, &["rev-parse", "HEAD"]),
+        git(&pay, &["rev-parse", "HEAD"])
+    );
+    let role = w.a.st.teams.get(&team).unwrap().slot("windows");
+    let there = w.a.st.teams.remote_status(&role.remote.unwrap().binding);
+    assert!(there.is_some_and(|s| s.alive));
+
+    w.b.st
+        .mark_owned(&session, &folder.to_string_lossy(), 1)
+        .await;
+    put(&folder, "build.ps1", "cargo build\n");
+    git(&folder, &["add", "-A"]);
+    git(&folder, &["commit", "-q", "-m", "build"]);
+    let args = json!({ "id": task, "summary": "Done." });
+    let r = w.b.tool(&session, "task_done", args).await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let branches = |top: &Path| git(top, &["branch", "--list", "mother-claude/*"]);
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while branches(&pay).is_empty() {
+        assert!(Instant::now() < deadline, "its work did not come back");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(branches(&w.r.a), "", "nothing lands in the project itself");
+}
+
 /// The places of a computer are shared by the teams that run roles on it,
 /// whichever computer leads them: that computer says when another team waits
 /// for a role's place, and the lead's gives it back.

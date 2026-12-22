@@ -4960,7 +4960,24 @@ async fn the_desktop_makes_a_copy_of_a_project_for_a_team() {
     };
     let shop = start(f.project.clone()).await;
     assert!(shop.get("copyOf").is_none(), "{shop}");
-    let team = start(pay.clone()).await;
+    // A phone too, once the project is trusted: its copy counts as it.
+    let by_phone = json!({ "project": pay, "template": "nope" });
+    let start_by_phone = json!({
+        "project": pay, "template": "software-delivery",
+        "overrides": { "lead": { "autostart": false } }
+    });
+    let phone = f.phone();
+    let (s, e) = f
+        .call("POST", "/teams", &phone, Some(start_by_phone.clone()))
+        .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "{e}");
+    assert_eq!(e["error"]["code"], "untrusted_cwd", "{e}");
+    let trust = json!({ "projects": { f.project(): { "hasTrustDialogAccepted": true } } });
+    std::fs::write(f.st.home.claude_json(), trust.to_string()).unwrap();
+    let (s, e) = f.call("POST", "/teams", &phone, Some(by_phone)).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{e}");
+    let (s, team) = f.call("POST", "/teams", &phone, Some(start_by_phone)).await;
+    assert_eq!(s, StatusCode::CREATED, "{team}");
     assert_eq!(team["copyOf"], f.project());
     let id = team["id"].as_str().unwrap();
     for (method, path) in [

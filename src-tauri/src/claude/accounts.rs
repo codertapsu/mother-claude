@@ -35,6 +35,7 @@ use serde_json::Value;
 use super::home::{user_home_dir, ClaudeHome};
 use super::paths;
 use super::secrets::{Secret, SecretError, SecretName, SecretStore};
+use crate::orchestration::copies::counts_as;
 
 pub mod capture;
 pub mod headless;
@@ -1151,14 +1152,14 @@ impl AccountRegistry {
 
     /// The account new work in `cwd` runs under.
     pub fn account_for_cwd(&self, cwd: &str) -> String {
-        self.read().account_for_cwd(cwd)
+        self.read().account_for_cwd(&counts_as(cwd))
     }
 
     /// The account a bridge conversation in `cwd` runs under when nothing
     /// names one: the project's, else the bridge default.
     pub fn account_for_bridge(&self, cwd: &str) -> String {
         let reg = self.read();
-        reg.project_account(cwd)
+        reg.project_account(&counts_as(cwd))
             .unwrap_or_else(|| reg.defaults.bridge.clone())
     }
 

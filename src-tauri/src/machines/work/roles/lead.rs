@@ -435,7 +435,9 @@ pub async fn start(
             "binding": binding,
             "team": team.id,
             "role": role.id,
-            "project": source,
+            // (A copy of a project is this computer's alone: there it is
+            // that project's checkout.)
+            "project": crate::orchestration::copies::counts_as(&source),
             "projectName": crate::machines::setup::folders::name_of(&source),
             "account": account_ask(state, team, &role.id),
             "model": decision.choice.model,

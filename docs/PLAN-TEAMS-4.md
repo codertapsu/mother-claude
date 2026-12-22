@@ -483,7 +483,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 1. `feat(teams): share this computer's places between teams`
 - [x] 2. `feat(teams): a lead with nothing to do gives its place back`
 - [x] 3. `feat(teams): a copy of a project for a team`
-- [ ] 4. `feat(teams): a copy counts as its project`
+- [x] 4. `feat(teams): a copy counts as its project`
 - [ ] 5. `feat(teams): a team that works for another`
 - [ ] 6. `feat(teams): a task for a team becomes its goal`
 - [ ] 7. `feat(teams): the leading lead answers a team's plan and questions`

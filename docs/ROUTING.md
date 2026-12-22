@@ -357,8 +357,8 @@ alerts once per threshold (a project's once per threshold per day).
 
 * **A project per day** (`budgets.projects[folder]`, else
   `budgets.projectDailyUsd`; none by default): what every session in the
-  project's folder (worktrees under it included) spent since local midnight —
-  the sessions' `costToday`. At 100 % no more workers start there (the lead
+  project's folder (worktrees under it included, and the project's copies)
+  spent since local midnight — the sessions' `costToday`. At 100 % no more workers start there (the lead
   still does); from the near threshold Opus work there runs on Sonnet.
 * **A role session** (`budgets.roles[role]`, else `budgets.sessionUsd`, $5):
   `session_cap_usd` is the `--max-budget-usd` the launcher passes on accounts

@@ -584,6 +584,15 @@ otherwise, from the branch checked out there unless `branch` names one.
   same path later is none. Only this request writes it. The team's view says
   what its folder is a copy of (`copyOf`). Removing a team leaves its copy
   where it is.
+* **It counts as its project** (`copies::counts_as`): the permissions you
+  saved for the project hold in its copies, and one saved from a copy is the
+  project's ([PERMISSIONS.md](PERMISSIONS.md)); the project and its copies
+  spend one daily budget; a session there runs under the project's default
+  account; a folder you trusted Claude Code in is trusted in its copy too,
+  which matters to a team started from a phone; and a role, a check or a run
+  on another computer uses the project's checkout there, at the copy's code,
+  what it makes coming back to the copy. A folder is still in one team at a
+  time, and the project's cap of role sessions counts each folder alone.
 
 ## How a team runs
 

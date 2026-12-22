@@ -23,7 +23,7 @@ Settings section `pages/settings/session-talk-setting.component`.
 | Part | Choices |
 |---|---|
 | **Kind** | a session's tool call — by family: `Bash`, `PowerShell`, `Edit` (Edit, Write, MultiEdit, NotebookEdit), `Read` (Read, Glob, Grep, LS), `WebFetch`, `WebSearch`, or one exact tool such as `mcp__github__create_issue` · a **run**: a command a session runs on another computer (`machine_run`) · a **task** handed to another computer (`machine_task`) · **sessions**: talking to other sessions — reading, messaging, asking or starting one, here or on another computer (`session_read`, `session_send`, `session_ask`, `session_start`; docs/MCP.md "Sessions working together") |
-| **Where** | **this session** · **this project** (every session whose project folder is this one: the repository's top, a worktree under `.claude/worktrees/` counting as its project, else the folder itself) · **this computer** (every project; for runs and tasks: every project, on the computer they run on; for sessions: every session here, whichever session it talks to) |
+| **Where** | **this session** · **this project** (every session whose project folder is this one: the repository's top, a worktree under `.claude/worktrees/` counting as its project and a copy the desktop made for a team as the project it is a copy of, else the folder itself) · **this computer** (every project; for runs and tasks: every project, on the computer they run on; for sessions: every session here, whichever session it talks to) |
 | **Patterns** (optional) | commands: their first words at a word boundary (`cargo test` covers `cargo test --lib`, never `cargo test-foo`; a trailing `*` means the same) · files: globs relative to the session's folder (`src/**`, `*.md`; never a path outside it) · sites: a host (`docs.rs`) or its subdomains (`*.github.com`) · tasks take none · sessions: only the other session of a permission *between two sessions* (its id; for one session only, both ways) |
 
 No patterns means *any* of that kind there. A command pattern never covers a
@@ -104,7 +104,9 @@ permission covers them.
 **Which project.** A session in a linked worktree (a team's role, `claude
 -w`) runs its commands at the worktree's own code, and its project is the
 repository's main checkout: what you allowed for the project holds there
-too, and a run's card names that project.
+too, and a run's card names that project. A copy of a project
+([TEAMS.md](TEAMS.md) "A copy of a project") counts as that project the
+same way.
 
 **One card, not two.** A session in a mode that asks first gets Claude
 Code's own prompt to use the tool. The same permissions answer it
