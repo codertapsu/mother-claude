@@ -3072,7 +3072,7 @@ export class MockTeams {
         : failWith(
             409,
             'confirm_command',
-            "Mother Claude runs this team's checks itself, in each worker's worktree after every task it finishes: code nobody approves at each run. Read every command, and confirm them only if you trust them all.",
+            `Mother Claude runs this team's checks itself, ${whereChecksRun(t.integration)}: code nobody approves at each run. Read every command, and confirm them only if you trust them all.`,
             {
               command,
               sha256,
@@ -5048,6 +5048,21 @@ function nextTimes(r: Repeat, now: number, n: number): number[] {
     d.setDate(d.getDate() + 1);
   }
   return out;
+}
+
+/** Where a team's checks run, as the server's confirmation says it
+ * (`routes::where_checks_run`): the gate and a check on each finished
+ * task, a `whole` one on a goal's whole change. */
+function whereChecksRun(i: TeamTemplate['integration']): string {
+  const gate = typeof i?.gate === 'string' && i.gate.trim() !== '';
+  const listed = checksOf(i).filter((c) => typeof c.cmd === 'string' && c.cmd.trim() !== '');
+  const perTask = gate || listed.some((c) => !c.whole);
+  const whole = listed.some((c) => c.whole);
+  if (perTask && whole) {
+    return "in each worker's worktree after the tasks they check, and on each goal's whole change before its final review";
+  }
+  if (whole) return "on each goal's whole change before its final review, in a folder of its own";
+  return "in each worker's worktree after the tasks they check";
 }
 
 /** The SHA-256 a team keeps of the commands Mother Claude runs for it

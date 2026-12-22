@@ -30,7 +30,7 @@ use super::board::{
     GoalStatus, TaskDraft, TaskPatch,
 };
 use super::teams::{self, RoleOverride, Starter, Team, TeamFolder};
-use super::templates::{self, Template, TemplateError, GATE_CHECK};
+use super::templates::{self, Check, Template, TemplateError, GATE_CHECK};
 use crate::claude::owned::{self, Caller, EFFORT_LEVELS, PERMISSION_MODES};
 use crate::server::auth::{note_device_action, require_dangerous, Authed, ManageData};
 use crate::server::context::ClientContext;
@@ -603,6 +603,25 @@ pub struct ResumeBody {
     pub accept_command: Option<String>,
 }
 
+/// Where a team's checks run, in the words of its confirmation: on each
+/// worker's finished task, and — for one marked `whole` — on a goal's whole
+/// change before its final review, in a folder of Mother Claude's own.
+fn where_checks_run(checks: &[Check]) -> &'static str {
+    match (
+        checks.iter().any(|c| !c.whole),
+        checks.iter().any(|c| c.whole),
+    ) {
+        (true, true) => {
+            "in each worker's worktree after the tasks they check, and on each goal's whole \
+             change before its final review"
+        }
+        (false, true) => {
+            "on each goal's whole change before its final review, in a folder of its own"
+        }
+        _ => "in each worker's worktree after the tasks they check",
+    }
+}
+
 /// A team whose gate Mother Claude runs (`Template::runs_unasked`, docs/
 /// TEAMS.md "The gate"): run on every worker's finished task with nobody's
 /// approval, so it starts (`what`) only for a caller with the dangerous
@@ -655,9 +674,11 @@ pub(super) fn confirm_gate(
             ),
             false => ApiError::conflict(
                 "confirm_command",
-                "Mother Claude runs this team's checks itself, in each worker's worktree after \
-                 every task it finishes: code nobody approves at each run. Read every command, \
-                 and confirm them only if you trust them all.",
+                format!(
+                    "Mother Claude runs this team's checks itself, {}: code nobody approves at \
+                     each run. Read every command, and confirm them only if you trust them all.",
+                    where_checks_run(&checks)
+                ),
             )
             .with(
                 "commands",
