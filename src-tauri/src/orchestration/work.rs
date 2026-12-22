@@ -7,7 +7,10 @@
 //!
 //! A role on this computer is read in its checkout here: its worktree when
 //! it has one (before Claude Code made it, the folder's HEAD, which Claude
-//! Code makes it from), else its folder, which other roles may share. A role
+//! Code makes it from), else its folder, which other roles may share. One in
+//! a worktree starts each task from the team's newest code (*Where a task's
+//! code comes from*): the commands that bring its worktree there are read
+//! here ([`begin_of`]) and run by the role. A role
 //! on another computer at the lead's code is read in the project here,
 //! between the commits its results brought back (`Board::set_remote`). A
 //! role that works in place in a folder of another computer is read there,
@@ -20,13 +23,15 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::board::{
-    names_it, BoardError, Changed, Delivered, Task, TaskStatus, Work, CHANGED_NAMES,
+    names_it, Begin, BoardError, Changed, Delivered, Start, Task, TaskStatus, Work, CHANGED_NAMES,
     CHANGED_OUTSIDE,
 };
 use super::guard::Parts;
 use super::teams::Team;
 use super::templates::RoleDef;
-use crate::machines::code::{self, CodeError, DiffRequest, HeadState, MAX_ASKED, MAX_BUDGET};
+use crate::machines::code::{
+    self, Bring, BringUp, CodeError, DiffRequest, HeadState, MAX_ASKED, MAX_BUDGET,
+};
 use crate::state::AppState;
 
 /// A role's checkout on this computer.
@@ -89,6 +94,188 @@ pub async fn start_of(state: &AppState, team: &Team, role: &RoleDef) -> Option<(
             None
         }
     }
+}
+
+/// Where `task`'s work starts as it is handed to `role`, and the code its
+/// role brings its worktree to first (docs/TEAMS.md "Where a task's code
+/// comes from"), read before anybody is told of it:
+///
+/// * a role in a worktree of its own here: the team's newest code, under
+///   its own finished work that is not merged yet; a task that goes on —
+///   sent back, or given back and taken again — its own work so far; a
+///   review, the commit it is of;
+/// * every other role: where its checkout is ([`start_of`]), and nothing to
+///   bring. So is a worktree in a team that merges nothing, and one of a
+///   session started elsewhere, which may work anywhere.
+///
+/// `None`: nothing to read (a review that brings nothing, no repository).
+pub async fn begin_of(state: &AppState, team: &Team, role: &RoleDef, task: &Task) -> Option<Begin> {
+    let own = checkout_of(team, role).filter(|c| c.worktree);
+    if let Some(c) = own.filter(|_| team.merges() && !team.slot(&role.id).foreign) {
+        if let Some(begin) = bring(state, team, role, task, &c).await {
+            return Some(begin);
+        }
+    }
+    if task.is_review() {
+        return None;
+    }
+    let (base, shared) = start_of(state, team, role).await?;
+    Some(Begin {
+        base: Some(base),
+        shared,
+        start: None,
+    })
+}
+
+/// [`begin_of`] for a role in the worktree `c`.
+async fn bring(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    task: &Task,
+    c: &Checkout,
+) -> Option<Begin> {
+    let (reviewed, so_far, standing) = state.teams.boards.read(&team.project, |b| {
+        let ended = |t: &Task| t.work.as_ref().and_then(|w| w.head.clone());
+        let reviewed = match (task.review_of, task.review_of_goal) {
+            (Some(w), _) => b.get(w).and_then(ended),
+            (None, Some(g)) => b
+                .goal(g)
+                .and_then(|g| g.review.as_ref())
+                .and_then(|r| r.head.clone()),
+            (None, None) => None,
+        };
+        // Given back with nothing finished, and its worktree is as it left
+        // it: what it began goes on.
+        let begun = task
+            .start
+            .as_ref()
+            .filter(|_| b.last_of_role(task.id, &role.id))
+            .map(|s| s.tip.clone());
+        (reviewed, ended(task).or(begun), b.standing(&role.id))
+    });
+    let folder = team.project_of(&role.id);
+    let mut wanted = Vec::new();
+    if task.is_review() {
+        wanted.extend(reviewed.map(|c| (Bring::Exact, c)));
+    } else {
+        wanted.extend(so_far.map(|c| (Bring::Held, c)));
+        let newest = super::delegation::newest_in(state, team, &folder).await;
+        wanted.extend(newest.map(|c| (Bring::Clean, c)));
+    }
+    let keep_as = format!(
+        "mother-claude/kept/{}-{}",
+        code::safe_name(&role.id),
+        task.id
+    );
+    let (git, path, unmade) = (state.machines.moves.git(), c.path.clone(), !c.own);
+    let read = tokio::task::spawn_blocking(move || {
+        for (how, target) in wanted {
+            let ask = BringUp {
+                target: &target,
+                how,
+                standing: &standing,
+                keep_as: &keep_as,
+                unmade,
+            };
+            // Its work so far may be in another repository (its role was
+            // changed): the newest code then.
+            if let Some(steps) = code::bring_up(&git, &path, &ask)? {
+                return Ok(Some((target, steps)));
+            }
+        }
+        Ok::<_, CodeError>(None)
+    })
+    .await
+    .ok()?;
+    match read {
+        Ok(found) => found.map(|(tip, steps)| Begin {
+            base: steps.base.filter(|_| !task.is_review()),
+            shared: false,
+            start: Some(Start {
+                tip,
+                from: steps.from,
+                busy: steps.busy.is_some(),
+                commands: steps.commands,
+                ..Default::default()
+            }),
+        }),
+        Err(CodeError::NotARepository(_)) => None,
+        Err(e) => {
+            tracing::warn!(role = %role.id, task = task.id, error = %e, "what brings a role's worktree to its task's code could not be read");
+            None
+        }
+    }
+}
+
+/// What is left of a task's start for the role that holds it, as its
+/// session starts again: nothing once its worktree holds the code, the
+/// same while it is as it was, and a merge when it went on without it.
+/// `None`: as the board says.
+pub async fn still_to_run(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    task: &Task,
+) -> Option<Vec<String>> {
+    let start = task.start.as_ref().filter(|s| !s.commands.is_empty())?;
+    let c = checkout_of(team, role).filter(|c| c.own)?;
+    let head = head_now(state, &c.path).await?;
+    if task.is_review() {
+        return (head == start.tip).then(Vec::new);
+    }
+    match came_in(state, &c.path, start, &head).await? {
+        CameIn::At(_) => Some(Vec::new()),
+        CameIn::Missing if head == start.from => None,
+        CameIn::Missing => Some(vec![merge_in(&start.tip)]),
+    }
+}
+
+/// Whether a task's work, at one commit, holds the code it was to start
+/// from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CameIn {
+    /// It does: its own changes start at this commit.
+    At(String),
+    Missing,
+}
+
+/// Whether the work at `head`, in the repository at `path`, holds the code
+/// of `start` ([`code::came_in`]). `None`: git could not tell (logged).
+pub async fn came_in(state: &AppState, path: &Path, start: &Start, head: &str) -> Option<CameIn> {
+    let git = state.machines.moves.git();
+    let (path, start, head) = (path.to_path_buf(), start.clone(), head.to_string());
+    let read = tokio::task::spawn_blocking(move || {
+        code::came_in(&git, &path, &start.from, &start.tip, &head)
+    })
+    .await
+    .ok()?;
+    match read {
+        Ok(Some(base)) => Some(CameIn::At(base)),
+        Ok(None) => Some(CameIn::Missing),
+        Err(e) => {
+            tracing::warn!(error = %e, "where a task's code came in could not be read");
+            None
+        }
+    }
+}
+
+/// The command that brings `tip` into work that went on without it.
+pub fn merge_in(tip: &str) -> String {
+    format!("git merge --no-edit {tip}")
+}
+
+/// What a worker whose work lacks the code it was to start from is told
+/// when it says its task is done.
+pub fn bring_in_first(start: &Start) -> String {
+    format!(
+        "Your work does not hold the code this task starts from ({}): what you wrote and checked \
+         was without it. Bring it in: {}, as its own Bash call (a conflict is yours to resolve: \
+         keep what both sides mean, and commit the merge). Then check your work again and call \
+         task_done again (outcome \"failed\" is never refused).",
+        super::board::short_commit(&start.tip),
+        merge_in(&start.tip)
+    )
 }
 
 /// Where a task's work ended, read as it is finished.
@@ -291,7 +478,13 @@ pub async fn task_diff(
     let elsewhere = task.remote.is_some() || role.is_some_and(|r| team.runs_elsewhere(r));
     let work = task.work.clone().unwrap_or_default();
     let reviewed = since.is_some();
-    let Some(base) = since.or_else(|| work.base.clone()) else {
+    let base = match since {
+        Some(c) => Some(c),
+        None => open_base(state, team, role, &task)
+            .await
+            .or_else(|| work.base.clone()),
+    };
+    let Some(base) = base else {
         if !is_repository(state, &repo).await {
             return Ok(no_git_task(&task));
         }
@@ -345,6 +538,28 @@ pub async fn task_diff(
         notes.insert(0, from_review(&mut out, &task));
     }
     Ok(merge(out, diff, &files, notes))
+}
+
+/// Where the diff of a task that its role works on now, in a worktree of
+/// its own, starts: where the code it starts from came in, or where the
+/// worktree was while it has not ([`came_in`]). `None`: as the board says.
+async fn open_base(
+    state: &AppState,
+    team: &Team,
+    role: Option<&RoleDef>,
+    task: &Task,
+) -> Option<String> {
+    let start = task.start.as_ref().filter(|_| !task.is_review())?;
+    let known = task.work.as_ref();
+    if known.is_some_and(|w| w.head.is_some()) {
+        return None;
+    }
+    let c = checkout_of(team, role?).filter(|c| c.own)?;
+    let head = head_now(state, &c.path).await?;
+    match came_in(state, &c.path, start, &head).await? {
+        CameIn::At(base) => known.and_then(|w| w.base.clone()).or(Some(base)),
+        CameIn::Missing => Some(start.from.clone()),
+    }
 }
 
 /// Where task `id`'s work was at its last verdict: where its diff starts

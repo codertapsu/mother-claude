@@ -209,7 +209,7 @@ pub enum TaskResult {
 }
 
 /// `git merge-base --is-ancestor a b`.
-fn is_ancestor(op: &GitOp, top: &Path, a: &str, b: &str) -> Result<bool, CodeError> {
+pub(super) fn is_ancestor(op: &GitOp, top: &Path, a: &str, b: &str) -> Result<bool, CodeError> {
     if !is_oid(a) || !is_oid(b) {
         return Ok(false);
     }

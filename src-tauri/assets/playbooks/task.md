@@ -5,6 +5,9 @@ do what it says, show that it works, and report what you did.
 
 ## Before you start
 
+- The packet opens with git commands? Run them first, in your worktree,
+  each by itself and exactly as written: they bring in the team's newest
+  code, which the task starts from. `task_done` is refused without it.
 - Read the packet whole: the assignment message, and `task_get {"id": N}`
   for the rest — its acceptance criteria, files and constraints, and the
   results of the tasks it builds on. Read the goal's plan file when the
@@ -79,5 +82,5 @@ verdict).
   result you did not read.
 - Change tests, settings, hooks or the build to make a check pass, unless
   the packet asks for it.
-- Push or merge, or ask another session to review your work: your review
-  is arranged for you.
+- Push, or merge into the team's branch, or ask another session to review
+  your work: your review is arranged for you.

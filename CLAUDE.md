@@ -294,9 +294,16 @@ the remote's default branch, without the team's work) and nothing
 else, and their `--allowedTools` names the team tools exactly
 (`mcp__plugin_mother-claude_mc__task_create,…`), never the server (that
 would allow the browser tools too). Every end of a task goes to
-`metrics::record_outcome`. **A task's diff** (`task_diff`,
+`metrics::record_outcome`. **A task starts from the team's newest code**:
+for a role in a worktree of its own here its packet opens with the git
+commands that bring the worktree there (`work::begin_of`,
+`code::bring_up`, `Task.start`: a fast-forward, a merge under its own
+unmerged work, or a reset with what was not taken kept on
+`mother-claude/kept/<role>-<task>`; a review at the commit it is of) — run
+by the role, never by us, and its `task_done` is refused without that code
+(`behind`). **A task's diff** (`task_diff`,
 `orchestration::work`) runs between commits Mother Claude read itself —
-its role's checkout when the task is first handed out and at its
+the code the task starts from and its role's checkout at its
 `task_done` (a worker commits its own worktree first), or what a role
 elsewhere brought back (`Task.work`); a role in place on a paired
 computer is read there and its diff too (`host::diff`, `POST

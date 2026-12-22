@@ -21,6 +21,9 @@ pub fn packet(task: &Task, board: &Board) -> String {
         "[Mother Claude · assignment] Task {}: {}\n",
         task.id, task.title
     );
+    if let Some(first) = first_words(task) {
+        out.push_str(&format!("\n{first}\n"));
+    }
     if !task.goal.is_empty() {
         out.push_str(&format!("\nGoal: {}\n", task.goal));
     }
@@ -127,6 +130,65 @@ pub fn packet(task: &Task, board: &Board) -> String {
     out
 }
 
+/// How the packet of a task opens when its role's worktree is not at the
+/// code the task starts from ([`board::Start`]): the commands that bring it
+/// there, each to be run by itself, and what becomes of what it holds.
+/// `None`: it holds that code.
+pub fn first_words(task: &Task) -> Option<String> {
+    let start = task.start.as_ref()?;
+    let commit = board::short_commit(&start.tip);
+    let so_far = task.work.as_ref().and_then(|w| w.head.as_deref()) == Some(start.tip.as_str());
+    let (verb, what) = match (task.is_review(), so_far) {
+        (true, _) => ("set", format!("to the commit you review ({commit})")),
+        (false, true) => ("bring", format!("to this task's work so far ({commit})")),
+        (false, false) => ("bring", format!("to the team's newest code ({commit})")),
+    };
+    if start.busy {
+        return Some(format!(
+            "First, end the merge or rebase that is under way in your worktree (finish it, or \
+             abort it), then {verb} the worktree {what}: git merge --no-edit {}, each git \
+             command its own Bash call.",
+            start.tip
+        ));
+    }
+    let run = match start.commands.as_slice() {
+        [] => return None,
+        [_] => "run this, by itself, as its own Bash call",
+        _ => "run these in order, each by itself, as its own Bash call",
+    };
+    let mut out = format!(
+        "First, {verb} your worktree {what}. Before you read or change anything, {run} — exactly \
+         as written:\n"
+    );
+    for c in &start.commands {
+        out.push_str(&format!("    {c}\n"));
+    }
+    let has = |what: &str| start.commands.iter().any(|c| c.starts_with(what));
+    let mut notes = Vec::new();
+    if has("git stash") || has("git branch") {
+        let kept = match (has("git stash"), has("git branch")) {
+            (true, true) => "in the stash and on that branch",
+            (true, false) => "in the stash",
+            _ => "on that branch",
+        };
+        notes.push(format!(
+            "What it holds of other work is kept {kept}: it is not part of this task."
+        ));
+    }
+    if has("git merge --no-edit") {
+        notes.push(
+            "Your finished work that is not merged yet stays in it. A conflict is yours to \
+             resolve: keep what both sides mean, and commit the merge."
+                .to_string(),
+        );
+    }
+    match notes.is_empty() {
+        true => out.truncate(out.trim_end().len()),
+        false => out.push_str(&notes.join(" ")),
+    }
+    Some(out)
+}
+
 /// The first message of a session started (or woken) for a review task:
 /// the work it reviews, the verdicts given on it before, and how to answer
 /// (docs/TEAMS.md "Review stages").
@@ -136,6 +198,9 @@ pub(super) fn review_packet(task: &Task, work: &Task) -> String {
         "[Mother Claude · review] Task {}: {}\n",
         task.id, task.title
     );
+    if let Some(first) = first_words(task) {
+        out.push_str(&format!("\n{first}\n"));
+    }
     if !task.goal.is_empty() {
         out.push_str(&format!("\n{}\n", task.goal));
     }
@@ -215,6 +280,9 @@ pub(super) fn final_review_packet(task: &Task, goal: &Goal, board: &Board) -> St
         "[Mother Claude · final review] Task {}: {}\n",
         task.id, task.title
     );
+    if let Some(first) = first_words(task) {
+        out.push_str(&format!("\n{first}\n"));
+    }
     if !task.goal.is_empty() {
         out.push_str(&format!("\n{}\n", task.goal));
     }
@@ -822,4 +890,69 @@ pub(super) fn opening_body(
         .chain(Some(body).filter(|b| !b.is_empty()))
         .collect::<Vec<_>>()
         .join("\n\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orchestration::board::{Start, Work};
+
+    const TIP: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    fn starting(commands: &[&str]) -> Task {
+        Task {
+            id: 8,
+            start: Some(Start {
+                tip: TIP.into(),
+                commands: commands.iter().map(|c| c.to_string()).collect(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_packet_opens_with_what_brings_its_worktree_to_its_code() {
+        // At it already, or nothing to bring: nothing to say.
+        assert_eq!(first_words(&starting(&[])), None);
+        assert_eq!(first_words(&Task::default()), None);
+        let merge = format!("git merge --no-edit {TIP}");
+        let on_top = starting(&[&merge]);
+        assert_eq!(
+            first_words(&on_top).unwrap(),
+            format!(
+                "First, bring your worktree to the team's newest code (0123456789ab). Before you \
+                 read or change anything, run this, by itself, as its own Bash call — exactly as \
+                 written:\n    {merge}\nYour finished work that is not merged yet stays in it. A \
+                 conflict is yours to resolve: keep what both sides mean, and commit the merge."
+            )
+        );
+        // A task that goes on, in a worktree that left its work.
+        let mut back = starting(&["git merge --ff-only 01"]);
+        back.work = Some(Work {
+            head: Some(TIP.into()),
+            ..Default::default()
+        });
+        assert!(first_words(&back)
+            .unwrap()
+            .starts_with("First, bring your worktree to this task's work so far (0123456789ab)."));
+        // Uncommitted changes of other work alone.
+        assert!(first_words(&starting(&["git stash push"]))
+            .unwrap()
+            .ends_with(
+                "\n    git stash push\nWhat it holds of other work is kept in the stash: it is \
+                 not part of this task."
+            ));
+        // A merge under way there comes first, and no command is exact.
+        let mut busy = starting(&[]);
+        busy.start.as_mut().unwrap().busy = true;
+        assert_eq!(
+            first_words(&busy).unwrap(),
+            format!(
+                "First, end the merge or rebase that is under way in your worktree (finish it, or \
+                 abort it), then bring the worktree to the team's newest code (0123456789ab): git \
+                 merge --no-edit {TIP}, each git command its own Bash call."
+            )
+        );
+    }
 }

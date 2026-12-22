@@ -134,8 +134,20 @@ fn no_filters(op: &GitOp, top: &Path) -> Result<Vec<String>, CodeError> {
 pub fn head_state(git: &GitRunner, path: &Path) -> Result<HeadState, CodeError> {
     let op = git.begin()?;
     let info = repo_info(&op, path)?;
-    let mut cmd = op.cmd(&info.top);
-    for setting in no_filters(&op, &info.top)? {
+    let changed = tracked_changes(&op, &info.top)?;
+    Ok(HeadState {
+        head: info.head,
+        branch: info.sym,
+        dirty: changed.iter().take(DIRTY_LISTED).cloned().collect(),
+        dirty_count: changed.len(),
+    })
+}
+
+/// The tracked files changed in the working tree at `top` and not
+/// committed, read as [`head_state`] reads them.
+pub(super) fn tracked_changes(op: &GitOp, top: &Path) -> Result<Vec<String>, CodeError> {
+    let mut cmd = op.cmd(top);
+    for setting in no_filters(op, top)? {
         cmd = cmd.arg("-c").arg(setting);
     }
     let out = cmd
@@ -147,13 +159,7 @@ pub fn head_state(git: &GitRunner, path: &Path) -> Result<HeadState, CodeError> 
             "--ignore-submodules=dirty",
         ])
         .raw()?;
-    let changed = parse_status(&lossy(&out));
-    Ok(HeadState {
-        head: info.head,
-        branch: info.sym,
-        dirty: changed.keys().take(DIRTY_LISTED).cloned().collect(),
-        dirty_count: changed.len(),
-    })
+    Ok(parse_status(&lossy(&out)).into_keys().collect())
 }
 
 /// How a file changed between the two commits.

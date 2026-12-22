@@ -23,19 +23,14 @@ pub(super) async fn dispatch(
     let me = role.role_ref();
     let choice = decision.choice.clone();
     let reason = decision.reason.clone();
-    // Where its work starts, read before the packet reaches the session (a
-    // review makes none).
-    let start = match task.is_review() {
-        false => super::super::work::start_of(state, team, role).await,
-        true => None,
-    };
+    // Where its work starts, and what brings its worktree there, read
+    // before the packet that says so reaches the session.
+    let begin = super::super::work::begin_of(state, team, role, task).await;
     let Ok((change, text)) = state.teams.boards.mutate(&team.project, |b| {
         let mut c = b.assign(tid, &sid, &me, now)?;
         b.set_model(tid, choice, &reason, now);
-        if let Some((base, shared)) = start {
-            if let Some(t) = b.start_work(tid, &sid, Some(base), shared) {
-                c.task = t;
-            }
+        if let Some(t) = begin.and_then(|x| b.begin(tid, &sid, x, now)) {
+            c.task = t;
         }
         // Sent back past its rounds to a role whose session Mother Claude
         // does not start (the loop stops any other first): it goes on.

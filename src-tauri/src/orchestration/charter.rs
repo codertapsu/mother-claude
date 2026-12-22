@@ -33,7 +33,8 @@ use crate::machines::work::roles::lead::Place;
 /// answers each of its acceptance criteria ([`ACCEPTANCE_REV`]); 8: the
 /// lead asks its user questions on a goal, and writes what a plan agrees
 /// to into its brief. 9 (v0.22.0): what builds on a task waits until its
-/// work is merged.
+/// work is merged, and a worker's worktree starts each task at the team's
+/// newest code.
 pub const CHARTER_REV: u32 = 9;
 
 /// The revision from which a role's conversation knows that `task_done`
@@ -216,21 +217,36 @@ const UPDATES: &[Update] = &[
     },
     Update {
         rev: 9,
-        note: merges_note,
+        note: code_note,
     },
 ];
 
 /// Revision 9: what builds on a task waits until the lead merged its work,
-/// by the commit Mother Claude names. The lead's alone, and only where it
-/// has work to merge.
-fn merges_note(team: &Team, role: &RoleDef, _place: Option<&Place>) -> Option<String> {
-    (role.lead && team.merges()).then(|| {
+/// by the commit Mother Claude names — told a lead that has work to merge —
+/// and a worker in a worktree of its own here starts each task from the
+/// team's newest code, which it brings there itself.
+fn code_note(team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<String> {
+    if role.lead {
+        return team.merges().then(|| {
+            format!(
+                "{MERGES} You hear a task's commit once it is done, and team_status lists the \
+                 work that waits for you."
+            )
+        });
+    }
+    (role.worktree && place.is_none() && team.merges()).then(|| {
         format!(
-            "{MERGES} You hear a task's commit once it is done, and team_status lists the work \
-             that waits for you."
+            "{FIRST_COMMANDS} task_done is refused while your work lacks that code, and says what \
+             to run."
         )
     })
 }
+
+/// What a worker in a worktree of its own does with the commands its packet
+/// opens with (`launcher::first_words`).
+const FIRST_COMMANDS: &str = "A task may open with git commands: run them first, each by itself \
+                              and exactly as written. They bring your worktree to the team's \
+                              newest code, which the task starts from.";
 
 /// How the lead's merges move the work on.
 const MERGES: &str = "What builds on a task — other tasks, a goal's checks and its final review \
@@ -974,9 +990,14 @@ impl Charter<'_> {
             true => " before task_done, which is refused while a tracked file is not committed",
             false => "",
         };
+        // (A reviewer's packets open with them too.)
+        let first = match team.merges() {
+            true => format!(" {FIRST_COMMANDS}"),
+            false => String::new(),
+        };
         format!(
             "- You work in a git worktree of your own (branch worktree-{}). Commit your work \
-             there{before}; never push, and never merge into {branch}: the lead integrates.\n",
+             there{before}; never push, and never merge into {branch}: the lead integrates.{first}\n",
             role.id
         )
     }
@@ -2126,7 +2147,10 @@ mod tests {
             told.contains("what is in scope, what is out, what done means and what you assumed"),
             "{told}"
         );
-        assert_eq!(update_for(&team, worker, 7, None), None);
+        assert_eq!(
+            update_for(&team, worker, 7, None),
+            update_for(&team, worker, 8, None)
+        );
         // Revision 9: a lead whose workers' work it merges hears that what
         // builds on it waits for that; one with nothing to merge does not.
         let told = update_for(&team, lead, 8, None).unwrap();
@@ -2135,16 +2159,32 @@ mod tests {
                 && told.contains("task_update {\"id\": N, \"merged\": true}"),
             "{told}"
         );
-        assert_eq!(update_for(&team, worker, 8, None), None);
+        // A worker in a worktree of its own hears of the commands its
+        // packets open with; one that shares a folder, or works elsewhere,
+        // has none.
+        let told = update_for(&team, worker, 8, None).unwrap();
+        assert!(
+            told.contains("A task may open with git commands: run them first")
+                && told.contains("task_done is refused while your work lacks that code"),
+            "{told}"
+        );
+        assert_eq!(
+            update_for(&team, team.role("reviewer").unwrap(), 8, None),
+            None
+        );
+        assert_eq!(update_for(&cross, backend, 8, Some(&there)), None);
         let mut shared = team.clone();
         for r in &mut shared.template.roles {
             r.worktree = false;
         }
         assert!(!shared.merges());
-        assert_eq!(
-            update_for(&shared, shared.role("lead").unwrap(), 8, None),
-            None
-        );
+        for role in ["lead", "frontend"] {
+            assert_eq!(
+                update_for(&shared, shared.role(role).unwrap(), 8, None),
+                None,
+                "{role}"
+            );
+        }
         // Two changes: one for everybody, one only the lead hears.
         let updates = [
             Update {

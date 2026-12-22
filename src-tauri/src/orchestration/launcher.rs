@@ -765,15 +765,25 @@ pub(super) async fn launch(
         .or_else(|| resume.as_ref().map(|(id, _)| id.clone()))
         .unwrap_or_default();
     let now = now_ms();
-    // Where its work starts, read before its session can change anything.
-    let start = match task {
-        Some(t) if t.status == TaskStatus::Todo && !t.is_review() => {
-            super::work::start_of(state, team, role).await
+    // Where its work starts, and what brings its worktree there, read
+    // before its session can change anything — of a task it holds already,
+    // what is left of that.
+    let mut begin = None;
+    match task {
+        Some(t) if t.status == TaskStatus::Todo => {
+            begin = super::work::begin_of(state, team, role, t).await;
         }
-        _ => None,
-    };
+        Some(t) => {
+            if let Some(left) = super::work::still_to_run(state, team, role, t).await {
+                let _ = state.teams.boards.mutate(&team.project, |b| {
+                    Ok::<_, super::board::BoardError>(b.still_to_run(t.id, left))
+                });
+            }
+        }
+        None => {}
+    }
     // The task is its before it starts, so its first task_get sees it.
-    let assigned = claim_for(state, team, role, task, &id, decision, start);
+    let assigned = claim_for(state, team, role, task, &id, decision, begin);
     let Opening {
         text: prompt,
         carried,
@@ -885,8 +895,8 @@ pub(super) async fn launch(
 /// one still holds it. `task` is a copy read before the start: what changed
 /// since (the task given to another role or session, back on the board or
 /// ended) leaves it where it is, and the session starts without it.
-/// `start`: where the task's work starts, read before
-/// ([`super::work::start_of`]; kept in its first round only).
+/// `begin`: where the task's work starts and the code it starts from, read
+/// before ([`super::work::begin_of`]).
 pub(crate) fn claim_for(
     state: &AppState,
     team: &Team,
@@ -894,7 +904,7 @@ pub(crate) fn claim_for(
     task: Option<&Task>,
     id: &str,
     decision: &router::Decision,
-    start: Option<(String, bool)>,
+    begin: Option<super::board::Begin>,
 ) -> Option<super::board::Change> {
     let now = now_ms();
     match task {
@@ -909,10 +919,8 @@ pub(crate) fn claim_for(
                 .mutate(&team.project, |b| {
                     let mut c = b.assign(tid, id, &me, now)?;
                     b.set_model(tid, choice, &reason, now);
-                    if let Some((base, shared)) = start {
-                        if let Some(t) = b.start_work(tid, id, Some(base), shared) {
-                            c.task = t;
-                        }
+                    if let Some(t) = begin.and_then(|x| b.begin(tid, id, x, now)) {
+                        c.task = t;
                     }
                     Ok::<_, super::board::BoardError>(c)
                 })

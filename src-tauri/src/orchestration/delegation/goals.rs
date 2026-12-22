@@ -430,6 +430,21 @@ pub async fn branch_tip(state: &AppState, team: &Team) -> Option<String> {
     .flatten()
 }
 
+/// The team's newest code in one of its folders here: in the home folder
+/// the tip of its branch ([`branch_tip`]), in another repository the commit
+/// that folder is at, which the lead merges into there.
+pub async fn newest_in(state: &AppState, team: &Team, folder: &str) -> Option<String> {
+    if crate::claude::paths::same_path(folder, &team.project) {
+        return branch_tip(state, team).await;
+    }
+    let git = state.machines.moves.git();
+    let repo = std::path::PathBuf::from(folder);
+    tokio::task::spawn_blocking(move || crate::machines::code::head_of(&git, &repo))
+        .await
+        .ok()?
+        .ok()?
+}
+
 /// What the lead is told when someone else changed a goal; `None` for its
 /// own changes and for a new goal (the goal itself reaches it whole,
 /// [`tell_goals`]). `order`: what the change says of the order of goals

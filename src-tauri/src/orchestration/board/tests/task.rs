@@ -1406,3 +1406,129 @@ fn a_task_keeps_where_its_work_started_and_ended() {
     assert!(!plain.contains("\"work\""), "{plain}");
     assert!(plain.contains(r#""noGit":true"#), "{plain}");
 }
+
+#[test]
+fn a_task_keeps_the_code_it_starts_from_through_its_hand_outs() {
+    let (old, new, head, merged) = (
+        "a".repeat(40),
+        "b".repeat(40),
+        "c".repeat(40),
+        "d".repeat(40),
+    );
+    let start = |tip: &str, commands: &[&str]| Start {
+        tip: tip.into(),
+        from: old.clone(),
+        commands: commands.iter().map(|c| c.to_string()).collect(),
+        ..Default::default()
+    };
+    let mut b = Board::new("/p");
+    b.create(draft("Form", "frontend"), &lead(), &roles(), 1)
+        .unwrap();
+    let merge = format!("git merge --no-edit {new}");
+    let begin = Begin {
+        base: None,
+        shared: false,
+        start: Some(start(&new, &[&merge])),
+    };
+    assert!(b.begin(1, "s-fe", begin.clone(), 2).is_none(), "not held");
+    b.assign(1, "s-fe", &role_ref("frontend"), 2).unwrap();
+    let t = b.begin(1, "s-fe", begin.clone(), 2).unwrap();
+    assert_eq!(t.start.as_ref().unwrap().commands, [merge.as_str()]);
+    assert_eq!(t.work, None, "the merge says where its work starts");
+    assert!(logged(&t, "start", "from bbbbbbbbbbbb"));
+    // It ran them; its session starts again and is told no more of them.
+    assert!(b
+        .still_to_run(1, Vec::new())
+        .unwrap()
+        .start
+        .unwrap()
+        .commands
+        .is_empty());
+    // Given back and taken again: it began where it first did.
+    b.release("s-fe", "test", 3);
+    b.assign(1, "s-fe2", &role_ref("frontend"), 4).unwrap();
+    let again = Begin {
+        start: Some(Start {
+            from: head.clone(),
+            ..start(&new, &[])
+        }),
+        ..begin
+    };
+    let t = b.begin(1, "s-fe2", again, 4).unwrap();
+    assert_eq!(t.start.as_ref().unwrap().from, old);
+    // Finished: the merge said where it began, once.
+    b.end_work(1, Some(head.clone()), false, false);
+    let t = b.began_at(1, &merged, false).unwrap();
+    assert_eq!(t.work.as_ref().unwrap().base.as_deref(), Some(&*merged));
+    let t = b.began_at(1, &old, false).unwrap();
+    assert_eq!(t.work.as_ref().unwrap().base.as_deref(), Some(&*merged));
+    let t = b.began_at(1, &old, true).unwrap();
+    assert_eq!(t.work.as_ref().unwrap().base.as_deref(), Some(&*old));
+    // What is kept apart is in its history; it reads as written.
+    let set_aside = [
+        "git stash push",
+        "git branch mother-claude/kept/frontend-1",
+        "git reset --hard bbbb",
+    ];
+    let t = b
+        .begin(
+            1,
+            "s-fe2",
+            Begin {
+                start: Some(start(&new, &set_aside)),
+                ..Default::default()
+            },
+            5,
+        )
+        .unwrap();
+    assert!(logged(
+        &t,
+        "start",
+        "from bbbbbbbbbbbb; its role's worktree held other work, which is kept on \
+         mother-claude/kept/frontend-1"
+    ));
+    let text = serde_json::to_string(&b).unwrap();
+    assert_eq!(serde_json::from_str::<Board>(&text).unwrap(), b);
+}
+
+#[test]
+fn a_roles_finished_work_stands_until_it_is_merged() {
+    let mut b = Board::new("/p");
+    let at = |n: u64| format!("{n:040}");
+    let states = [
+        (TaskStatus::Review, None),
+        (TaskStatus::Done, None),
+        (TaskStatus::Done, Some(MergeState::Waiting)),
+        (TaskStatus::Done, Some(MergeState::Found)),
+        (TaskStatus::Done, Some(MergeState::Said)),
+        (TaskStatus::Failed, None),
+        (TaskStatus::Cancelled, None),
+        (TaskStatus::Todo, None),
+    ];
+    for (n, (status, merge)) in states.into_iter().enumerate() {
+        let id = n as u64 + 1;
+        b.create(draft("Part", "frontend"), &lead(), &roles(), 1)
+            .unwrap();
+        let t = b.get_mut(id).unwrap();
+        t.status = status;
+        t.round_started_at = Some(id as i64);
+        t.work = Some(Work {
+            head: Some(at(id)),
+            ..Default::default()
+        });
+        t.merge = merge.map(|state| Merge {
+            state,
+            commit: at(id),
+            ..Default::default()
+        });
+    }
+    // In review, done and not merged — or done before anybody followed
+    // that: never work that was turned down, or that is merged.
+    assert_eq!(b.standing("frontend"), [at(1), at(2), at(3)]);
+    assert!(b.standing("backend").is_empty());
+    // Its worktree is as the last task it was handed left it.
+    assert!(b.last_of_role(8, "frontend") && !b.last_of_role(7, "frontend"));
+    b.create(draft("New", "frontend"), &lead(), &roles(), 9)
+        .unwrap();
+    assert!(!b.last_of_role(9, "frontend"), "never handed out");
+}

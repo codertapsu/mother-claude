@@ -1201,6 +1201,45 @@ records what was decided, why, and what it costs if it is wrong.
   with its report: `team_goal {"id": 1}` gives the lead its goal's with
   it. What the lead wrote in the report stays as it wrote it.
 
+### Where a task's code comes from
+
+A role in a worktree of its own starts every task from **the team's newest
+code**: the tip of `integration.branch` in the home folder, else the commit
+the folder is at (a role whose folder is another repository: the commit
+that one is at). Mother Claude reads where its worktree is as it hands the
+task out (`code::bring_up`), and the packet opens with the git commands
+that bring it there, which the role runs itself, each by itself:
+
+| Its worktree holds | It runs |
+|---|---|
+| that code | nothing |
+| nothing of its own besides | `git merge --ff-only <commit>` |
+| finished work of its own that is not merged yet (in review, or done) | `git merge --no-edit <commit>`: that work stays under it |
+| work that was not taken (a cancelled or failed task, commits outside any) | `git branch mother-claude/kept/<role>-<task>`, unless another branch holds it, then `git reset --hard` to the code, or to its finished work and the merge above |
+| tracked files changed and not committed | `git stash push` first |
+| for a **review** or a test of somebody's task: anything but the commit under review | `git reset --hard` to that commit (its own commits kept as above); a goal's final review: where that round's change ends |
+
+So nothing of the role's is lost, and nothing that was turned down slips
+into its next change. The task keeps the commit, where the worktree was and
+the commands (`start`: `tip`, `from`, `commands`), and its history says
+what was kept apart and where. A worktree in the middle of a merge or a
+rebase gets no command: its role ends that first.
+
+* **A finish without that code is refused** (`behind`): *Your work does not
+  hold the code this task starts from … Bring it in: git merge --no-edit
+  …*, never the command that would drop what it did. `failed` is never
+  refused.
+* **A task that goes on** — sent back from its review, or given back and
+  taken again before its role did anything else — goes on from its own work
+  so far, whatever the team merged since: a command only when its worktree
+  left that work.
+* A session that starts again while its role holds a task is told only what
+  it has not run yet.
+* A role without a worktree works in its folder as it is; so does, as
+  before, a worktree in a team that merges nothing (its lead changes no
+  files) and one of a session started elsewhere, whose folder may be
+  anything.
+
 ### A task's diff
 
 What a task's work changed is read by Mother Claude with git, between
@@ -1208,15 +1247,17 @@ two commits it read itself (`orchestration::work`, `machines::code`
 `head_state` and `range_diff`) — never a branch, a commit or an option
 anybody names. The task keeps them as `work`:
 
-* **Where its work starts** (`base`): the commit its role's checkout is at
-  when the task is **first** handed out (assigned when its session starts
-  or wakes, or claimed) — the role's worktree, or before Claude Code made
-  it the folder's HEAD, which Claude Code makes it from; a role without a
-  worktree of its own reads its folder, which other roles share
-  (`shared`: the range may hold their commits too). A later round, after
-  a send-back or a release, goes on from the same base. A task first
-  handed out before Mother Claude kept this has none, rather than one that
-  would leave its first rounds out.
+* **Where its work starts** (`base`), kept as the task is **first** handed
+  out (assigned when its session starts or wakes, or claimed): the code it
+  starts from (above), so the diff holds this task's work alone. Under a
+  merge into its role's finished work, that is the merge, which its
+  `task_done` finds (`code::came_in`); a role that changed something before
+  it ran the merge has its diff start before that, so it shows more, never
+  less. A role without a worktree of its own: the commit its folder is at,
+  which other roles share (`shared`: the range may hold their commits too).
+  A later round, after a send-back or a release, goes on from the same
+  base. A task first handed out before Mother Claude kept this has none,
+  rather than one that would leave its first rounds out.
 * **Where it ends** (`head`): the commit the checkout is at when the task
   is finished (`task_done`). A worker that leaves tracked files changed
   and not committed **in its own worktree** is refused (`uncommitted`:
@@ -2132,9 +2173,11 @@ Notes:
   worktree's own `.claude/`, its `.mcp.json` and its `.git` link are), so a
   worktree role in `default` mode can be approved from a phone. In
   `acceptEdits` its edits do not prompt at all (verified).
-* Workers commit in their worktree and never merge; the lead integrates
-  (`integration.mergeBy`) after the gate. The gate Mother Claude runs runs
-  in the worktree (*The gate*): a role with one keeps its own.
+* Workers commit in their worktree and never merge into the team's branch;
+  the lead integrates (`integration.mergeBy`) after the gate. What the team
+  merged comes into a worktree with its next task (*Where a task's code
+  comes from*). The gate Mother Claude runs runs in the worktree (*The
+  gate*): a role with one keeps its own.
 
 ## A role on another computer
 

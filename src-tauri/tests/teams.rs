@@ -1926,7 +1926,18 @@ async fn a_tasks_diff_runs_from_where_its_work_started_to_where_it_ended() {
             None,
         )
         .await;
-    assert_eq!(task["work"]["base"], head.as_str(), "{task}");
+    // Its finished work is not merged, and main moved on: its role merges
+    // that in first, and the merge is where this task starts.
+    let main = git(&f.project, &["rev-parse", "main"]);
+    assert_eq!(
+        task["start"],
+        json!({ "tip": main, "from": head,
+                "commands": [format!("git merge --no-edit {main}")] }),
+        "{task}"
+    );
+    assert!(task["work"].is_null(), "not known before the merge: {task}");
+    bring_up(&wt, &task);
+    let merged = git(&wt, &["rev-parse", "HEAD"]);
     std::fs::write(wt.join("src/app/login.ts"), "broken\n").unwrap();
     let failed = json_of(
         &f.tool(
@@ -1938,6 +1949,7 @@ async fn a_tasks_diff_runs_from_where_its_work_started_to_where_it_ended() {
     );
     assert_eq!(failed["task"]["status"], "failed");
     assert_eq!(failed["task"]["work"]["dirty"], true);
+    assert_eq!(failed["task"]["work"]["base"], merged.as_str(), "{failed}");
     let d = json_of(&f.tool(Some(&lead), "task_diff", json!({ "id": t2 })).await);
     assert_eq!(d["files"], json!([]), "nothing committed");
     assert_eq!(d["uncommitted"], true);
@@ -7512,6 +7524,16 @@ fn commit_in(wt: &Path, files: &[(&str, &str)], message: &str) -> String {
     git(wt, &["rev-parse", "HEAD"])
 }
 
+/// A role brings its worktree to the code `task` (as the board shows it)
+/// starts from: each command its packet opened with, on its own.
+fn bring_up(wt: &Path, task: &Value) {
+    for c in task["start"]["commands"].as_array().into_iter().flatten() {
+        let args: Vec<&str> = c.as_str().unwrap().split(' ').collect();
+        assert_eq!(args[0], "git", "{c}");
+        git(wt, &args[1..]);
+    }
+}
+
 /// The worktree Claude Code makes for `role` (the fake one does not).
 fn worktree_for(f: &Fixture, role: &str) -> PathBuf {
     let wt = f.project.join(".claude/worktrees").join(role);
@@ -12605,6 +12627,7 @@ async fn what_builds_on_a_task_waits_until_the_lead_merged_its_work() {
         f.messages(&dev).iter().any(|m| m.contains("Sign out"))
     })
     .await;
+    bring_up(&dev_wt, &serde_json::to_value(task(fix)).unwrap());
     let c = commit_in(
         &dev_wt,
         &[("src/app/out.ts", "export const out = 1;\n")],
@@ -12633,6 +12656,232 @@ async fn what_builds_on_a_task_waits_until_the_lead_merged_its_work() {
             .any(|m| m.contains("«There is a way out.»") && m.contains("git merge")),
         "nothing left to merge"
     );
+}
+
+/// Every task starts from the team's newest code (docs/TEAMS.md "Where a
+/// task's code comes from"), with real git: its packet opens with the
+/// commands that bring its role's worktree there, a finish without them is
+/// refused, its diff holds that task alone, work that was not taken is kept
+/// apart, and a review starts at the commit it is of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_task_starts_from_the_teams_newest_code() {
+    let f = boot().await;
+    let first = repository(&f.project);
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "fresh-code",
+                "name": "Fresh code",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "dev", "title": "Developer", "worktree": true, "model": "sonnet"},
+                    {"id": "tester", "title": "Tester", "worktree": true, "model": "sonnet"}
+                ],
+                "review": { "stages": [
+                    {"id": "test", "by": "tester", "classes": ["implement"]}
+                ]},
+                "integration": { "review": false, "branch": "main" }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({ "project": f.project(), "template": "fresh-code" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let task = |id: u64| {
+        let t = f.st.teams.boards.read(&project, |b| b.get(id).cloned());
+        serde_json::to_value(t.unwrap()).unwrap()
+    };
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    // A task for the developer, written and handed out: its number and what
+    // its packet says.
+    let hand = |title: &'static str, class: &'static str| {
+        let (f, lead, team_id) = (&f, lead.clone(), team_id.clone());
+        async move {
+            let out = json_of(
+                &f.tool(
+                    Some(&lead),
+                    "task_create",
+                    json!({ "title": title, "goal": format!("{title}, done."), "role": "dev",
+                            "class": class }),
+                )
+                .await,
+            );
+            let id = out["task"]["id"].as_u64().unwrap();
+            let start = format!("[Mother Claude · assignment] Task {id}: {title}");
+            let packet = || {
+                let dev = f.role_session(&team_id, "dev")?;
+                f.messages(&dev)
+                    .into_iter()
+                    .rev()
+                    .find(|m| m.contains(&start))
+            };
+            tick_until(&f.st, title, || packet().is_some()).await;
+            (id, packet().unwrap())
+        }
+    };
+    let done = |session: String, id: u64| {
+        let f = &f;
+        async move {
+            f.tool(
+                Some(&session),
+                "task_done",
+                json!({ "id": id, "summary": "Done." }),
+            )
+            .await
+        }
+    };
+
+    // ── the first: its worktree is made at the team's code ──
+    let (form, packet) = hand("Login form", "fix").await;
+    assert!(!packet.contains("First,"), "{packet}");
+    assert_eq!(task(form)["start"]["tip"], first.as_str());
+    assert!(task(form)["start"].get("commands").is_none());
+    let dev = f.role_session(&team_id, "dev").unwrap();
+    let wt = worktree_for(&f, "dev");
+    let c = commit_in(&wt, &[("src/app/login.ts", "form\n")], "the form");
+    json_of(&done(dev.clone(), form).await);
+    git(&f.project, &["merge", "-q", "--no-ff", "-m", "form", &c]);
+    let plan = commit_in(&f.project, &[("PLAN.md", "Next: logout.\n")], "the plan");
+
+    // ── merged, and the team moved on: it moves forward first ──
+    let (logout, packet) = hand("Logout", "fix").await;
+    let expected = format!(
+        "[Mother Claude · assignment] Task {logout}: Logout\n\nFirst, bring your worktree to the \
+         team's newest code ({}). Before you read or change anything, run this, by itself, as \
+         its own Bash call — exactly as written:\n    git merge --ff-only {plan}\n\nGoal: ",
+        &plan[..12]
+    );
+    assert!(packet.starts_with(&expected), "{packet}");
+    assert_eq!(task(logout)["work"]["base"], plan.as_str());
+    // It works without it: its finish is refused, and says what to run.
+    commit_in(&wt, &[("src/app/logout.ts", "out\n")], "logout");
+    let e = error_of(&done(dev.clone(), logout).await);
+    assert!(
+        e.starts_with(&format!(
+            "Your work does not hold the code this task starts from ({}):",
+            &plan[..12]
+        )) && e.contains(&format!("git merge --no-edit {plan}, as its own Bash call"))
+            && e.ends_with("(behind)"),
+        "{e}"
+    );
+    let t = task(logout);
+    assert_eq!(
+        t["start"]["commands"],
+        json!([format!("git merge --no-edit {plan}")]),
+        "never the reset or the move it was first told: {t}"
+    );
+    bring_up(&wt, &t);
+    let out = json_of(&done(dev.clone(), logout).await);
+    assert_eq!(out["task"]["status"], "done", "{out}");
+    assert_eq!(
+        out["task"]["result"]["changed"]["names"],
+        json!(["src/app/logout.ts"]),
+        "the plan came in with the merge, and is not its work"
+    );
+    git(
+        &f.project,
+        &["merge", "-q", "--no-ff", "-m", "logout", "worktree-dev"],
+    );
+
+    // ── given up half way: the next task starts without it, and it is kept ──
+    let (idea, _) = hand("An idea", "fix").await;
+    bring_up(&wt, &task(idea));
+    let half = commit_in(&wt, &[("src/app/idea.ts", "half\n")], "half an idea");
+    std::fs::write(wt.join("src/app/idea.ts"), "more\n").unwrap();
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": idea, "status": "cancelled" }),
+        )
+        .await,
+    );
+    let main = git(&f.project, &["rev-parse", "main"]);
+    let (signup, packet) = hand("Sign up", "implement").await;
+    let kept = format!("mother-claude/kept/dev-{signup}");
+    assert!(
+        packet.contains(&format!(
+            "run these in order, each by itself, as its own Bash call — exactly as written:\n    \
+             git stash push\n    git branch {kept}\n    git reset --hard {main}\nWhat it holds \
+             of other work is kept in the stash and on that branch: it is not part of this task."
+        )),
+        "{packet}"
+    );
+    assert!(task(signup)["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|h| h["action"] == "start"
+            && h["detail"]
+                .as_str()
+                .unwrap()
+                .ends_with(&format!("which is kept on {kept}"))));
+    bring_up(&wt, &task(signup));
+    assert!(!wt.join("src/app/idea.ts").exists());
+    assert_eq!(git(&wt, &["rev-parse", &kept]), half);
+    let c = commit_in(&wt, &[("src/app/signup.ts", "up\n")], "sign up");
+    json_of(&done(dev.clone(), signup).await);
+
+    // ── its review starts at the commit it is of ──
+    let review = || {
+        f.st.teams.boards.read(&project, |b| {
+            b.tasks
+                .iter()
+                .find(|t| t.review_of == Some(signup) && t.claimed_by.is_some())
+                .map(|t| t.id)
+        })
+    };
+    tick_until(&f.st, "the tester's review", || review().is_some()).await;
+    let review = task(review().unwrap());
+    let tester = f.role_session(&team_id, "tester").unwrap();
+    let steps = format!(
+        "First, set your worktree to the commit you review ({}). Before you read or change \
+         anything, run this, by itself, as its own Bash call — exactly as written:\n    git reset \
+         --hard {c}\n",
+        &c[..12]
+    );
+    wait_for("the tester's packet", || {
+        f.messages(&tester)
+            .iter()
+            .any(|m| m.starts_with("[Mother Claude · review]") && m.contains(&steps))
+    })
+    .await;
+    let tester_wt = worktree_for(&f, "tester");
+    bring_up(&tester_wt, &review);
+    assert!(tester_wt.join("src/app/signup.ts").is_file());
+
+    // ── sent back, it goes on from its own work: nothing to run ──
+    json_of(
+        &f.tool(
+            Some(&tester),
+            "task_review",
+            json!({ "id": signup, "verdict": "changes", "summary": "No test.",
+                    "findings": [{ "severity": "important", "text": "Nothing tests it." }] }),
+        )
+        .await,
+    );
+    tick_until(&f.st, "its second round", || {
+        task(signup)["claimedBy"] == dev.as_str()
+    })
+    .await;
+    let t = task(signup);
+    assert_eq!(t["start"]["tip"], c.as_str(), "{t}");
+    assert!(t["start"].get("commands").is_none(), "{t}");
+    assert_eq!(t["work"]["base"], main.as_str(), "both rounds: {t}");
 }
 
 /// A running team's template, as `GET /teams/{id}/template` gives it.

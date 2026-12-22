@@ -379,6 +379,41 @@ pub struct Work {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// The code a task's work starts from, in its role's own worktree
+/// (docs/TEAMS.md "Where a task's code comes from"): the team's newest as
+/// the task was handed out, its own work so far when it goes on, the commit
+/// under review for a review. Its role brings its worktree there itself,
+/// with the commands its packet opens with.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Start {
+    /// The commit its worktree is to hold before the work begins.
+    pub tip: String,
+    /// Where the worktree was as the task was handed out.
+    pub from: String,
+    /// What brings it there: plain git commands, in order, each run by
+    /// itself. None once it holds the commit.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
+    /// A merge or the like was under way in the worktree: its role ends it
+    /// first, and was given no command.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub busy: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// Where a task's work starts, as Mother Claude read it handing it out.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Begin {
+    /// The commit its diff starts at; `None` where a merge its role makes
+    /// first will tell ([`Board::began_at`]).
+    pub base: Option<String>,
+    /// Its role works in a checkout it shares.
+    pub shared: bool,
+    pub start: Option<Start>,
+}
+
 /// The files a [`Changed`] names, at most.
 pub const CHANGED_NAMES: usize = 50;
 /// The files outside its packet's a [`Changed`] names, at most.
@@ -687,6 +722,10 @@ pub struct Task {
     /// Where its work starts and ends in its role's repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work: Option<Work>,
+    /// The code its last hand-out started it from, for a role in a worktree
+    /// of its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start: Option<Start>,
     /// Once it is done: whether its work is in the team's code
     /// ([`Merge`]).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -818,6 +857,14 @@ impl Task {
         w.head = head.filter(|h| is_oid(h));
         w.dirty = dirty;
         w.shared = shared;
+    }
+
+    /// Where its work began ([`Board::began_at`]).
+    pub fn began_at(&mut self, base: &str, anyway: bool) {
+        let w = self.work.get_or_insert_with(Work::default);
+        if is_oid(base) && (anyway || w.base.is_none()) {
+            w.base = Some(base.to_string());
+        }
     }
 
     /// Where its work ended, as its role on another computer brought it
@@ -1545,6 +1592,85 @@ impl Board {
             ..Default::default()
         });
         Some(task.clone())
+    }
+
+    /// Task `id` begins for `session`, which holds it, as Mother Claude read
+    /// it (`begin`): where its work starts ([`Self::start_work`]: its first
+    /// round's), and the code its role brings its worktree to. The task as
+    /// it is now, `None` when that session does not hold it.
+    pub fn begin(&mut self, id: u64, session: &str, begin: Begin, now: i64) -> Option<Task> {
+        let task = self.get_mut(id).ok()?;
+        if !task.status.held() || task.claimed_by.as_deref() != Some(session) {
+            return None;
+        }
+        let mut start = begin.start;
+        if let (Some(new), Some(old)) = (&mut start, &task.start) {
+            // It goes on where it was: its work began at the first of them.
+            if new.tip == old.tip {
+                new.from.clone_from(&old.from);
+            }
+        }
+        if let Some(s) = start.as_ref().filter(|s| !s.commands.is_empty()) {
+            let kept = s
+                .commands
+                .iter()
+                .find_map(|c| c.strip_prefix("git branch "))
+                .map(|b| format!("; its role's worktree held other work, which is kept on {b}"))
+                .unwrap_or_default();
+            let line = format!("from {}{kept}", short_commit(&s.tip));
+            task.log(now, SYSTEM, "start", Some(line));
+        }
+        task.start = start;
+        self.start_work(id, session, begin.base, begin.shared);
+        self.get(id).cloned()
+    }
+
+    /// Where the work of task `id` began, once its role's merge told: kept
+    /// when nothing said so before — or, `anyway`, in its place (work that
+    /// never took in the code it was to start from).
+    pub fn began_at(&mut self, id: u64, base: &str, anyway: bool) -> Option<Task> {
+        let task = self.get_mut(id).ok()?;
+        task.began_at(base, anyway);
+        Some(task.clone())
+    }
+
+    /// What is left for the role of task `id` to run before its work holds
+    /// the code it starts from (`[]`: it holds it).
+    pub fn still_to_run(&mut self, id: u64, commands: Vec<String>) -> Option<Task> {
+        let task = self.get_mut(id).ok()?;
+        task.start.as_mut()?.commands = commands;
+        Some(task.clone())
+    }
+
+    /// Where the finished work of `role` ended that may not be in the
+    /// team's code yet: in review, or done and not known to be merged. Its
+    /// worktree goes on holding it.
+    pub fn standing(&self, role: &str) -> Vec<String> {
+        self.tasks
+            .iter()
+            .filter(|t| t.role.as_deref() == Some(role) && !t.is_review())
+            .filter(|t| match t.status {
+                TaskStatus::Review => true,
+                TaskStatus::Done => t
+                    .merge
+                    .as_ref()
+                    .is_none_or(|m| m.state == MergeState::Waiting),
+                _ => false,
+            })
+            .filter_map(|t| t.work.as_ref().and_then(|w| w.head.clone()))
+            .collect()
+    }
+
+    /// Whether `role` was handed no other task since task `id` was last
+    /// handed to it: its worktree is as that task left it.
+    pub fn last_of_role(&self, id: u64, role: &str) -> bool {
+        let last = self.get(id).and_then(|t| t.round_started_at);
+        last.is_some()
+            && self
+                .tasks
+                .iter()
+                .filter(|t| t.id != id && t.role.as_deref() == Some(role))
+                .all(|t| t.round_started_at <= last)
     }
 
     /// Where the work of task `id` ended, read in its role's checkout as it
