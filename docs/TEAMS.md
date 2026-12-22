@@ -577,7 +577,7 @@ the team's block of `SpawnOptions` and argv:
 | `-n <project>/<role>` | its name: `team_send` takes it as well as the role's id, and Claude Code's own `SendMessage` and `ListAgents` use it (a `/` in a name works, verified) |
 | `--agents <app data dir>/teams/<team>/agents.json` | the team's roles as agent definitions (0600), usable as subagents |
 | `--append-system-prompt <charter>` | the role's charter and how the team works. Not `--agent`: it **replaces** Claude Code's whole system prompt (verified) |
-| `--settings {"crossSessionInbound":"accept"}` | and nothing else: the session takes other sessions' messages unattended |
+| `--settings {"crossSessionInbound":"accept","worktree":{"baseRef":"head"}}` | and nothing else: the session takes other sessions' messages unattended, and a worktree made for it starts at the commit its folder is at (*Worktrees*) |
 | `--add-dir <folder>/<dir>`, `--add-dir <another folder>` | the role's `addDirs` (in its own folder), and the team's other folders it may use (`addFolders`, *Several folders*) |
 | `-w <role>` | a worktree role, when its worktree does not exist yet (then it runs in it) |
 | `--max-budget-usd <n>` | only when the account pays per token (the scheduler decides, with your billing setting on Teams › Capacity): the role's `budgetUsd`, else the cap for role sessions on Teams › Capacity ($5 unless you changed or switched it off) |
@@ -2071,15 +2071,21 @@ folder taken from the live roster, never from the hook body.
 ## Worktrees
 
 `claude -w <role>` (verified with `-p`): Claude Code creates
-`<project>/.claude/worktrees/<role>` on a new branch `worktree-<role>` from
-`HEAD`, runs the session there (its transcript filed under the worktree's
-path), and keeps the worktree when the process exits (git marks it `locked
-claude session <role> (pid …)`). `--resume <id>` from the main checkout
-resumes in the worktree, and `--resume <id> -w <role>` reuses it. So
-Mother Claude launches a worktree role with `-w <role>` the first time and in
-the existing worktree after that; it never creates, prunes or removes
-worktrees itself. Notes:
+`<project>/.claude/worktrees/<role>` on a new branch `worktree-<role>`, runs
+the session there (its transcript filed under the worktree's path), and
+keeps the worktree when the process exits (git marks it `locked claude
+session <role> (pid …)`). `--resume <id>` from the main checkout resumes in
+the worktree, and `--resume <id> -w <role>` reuses it. So Mother Claude
+launches a worktree role with `-w <role>` the first time and in the existing
+worktree after that; it never creates, prunes or removes worktrees itself.
+Notes:
 
+* **A new worktree starts at the commit the role's folder is at**, as a role
+  session's settings say (`worktree.baseRef: head`). In a repository with a
+  remote, Claude Code's own default (`fresh`) starts it at the remote's
+  default branch: without the plan the lead committed, or the work it merged
+  since (verified on CLI 2.1.354). Your project's other `worktree` settings
+  still count (linked folders, for one), and so does its `.worktreeinclude`.
 * The main checkout sees `.claude/` as untracked: add `.claude/worktrees/` to
   the project's `.gitignore`.
 * An edit inside a worktree is a project file there: the approval
@@ -2119,9 +2125,8 @@ launcher stay on the computer that started it.
   detached worktree of its checkout at this computer's code — never `-w`).
   Its options are a local role's: its name, charter (saying where it runs,
   that the thread and the board are on the team's computer and that
-  `SendMessage` does not reach the other roles from there),
-  `{"crossSessionInbound": "accept"}` and nothing else, the team tools by
-  exact name, the role
+  `SendMessage` does not reach the other roles from there), its settings,
+  the team tools by exact name, the role
   definitions, the guard's callback with the role's globs (relative to the
   worktree there), the mode, model, effort, fallbacks and budget the router
   and the scheduler chose here. It runs under that computer's account of

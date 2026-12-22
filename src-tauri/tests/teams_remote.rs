@@ -752,13 +752,13 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     assert_eq!(spawn["session"], session.as_str());
     assert_eq!(spawn["role"], "windows");
     assert_eq!(spawn["team"], team.as_str());
-    // The same options a local role gets: its name, the one setting, the
+    // The same options a local role gets: its name, its settings, the
     // team tools by exact name, the guard, the role definitions.
     let argv = spawn["argv"].as_array().unwrap().clone();
     assert_eq!(flag(&argv, "-n").as_deref(), Some("app/windows"));
     assert_eq!(
         flag(&argv, "--settings").as_deref(),
-        Some(r#"{"crossSessionInbound":"accept"}"#)
+        Some(r#"{"crossSessionInbound":"accept","worktree":{"baseRef":"head"}}"#)
     );
     let allowed = flag(&argv, "--allowedTools").unwrap();
     assert!(allowed.starts_with("mcp__plugin_mother-claude_mc__task_create,"));
@@ -1442,7 +1442,7 @@ async fn a_message_to_a_stopped_role_session_elsewhere_resumes_it_with_its_role(
     assert_eq!(flag(&argv, "-n").as_deref(), Some("app/windows"));
     assert_eq!(
         flag(&argv, "--settings").as_deref(),
-        Some(r#"{"crossSessionInbound":"accept"}"#)
+        Some(r#"{"crossSessionInbound":"accept","worktree":{"baseRef":"head"}}"#)
     );
     assert!(flag(&argv, "--allowedTools")
         .unwrap()
@@ -2700,12 +2700,12 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
     );
     // The team's other folder on B; never the home folder, which is on A.
     assert_eq!(flags(&argv, "--add-dir"), vec![s(&there.tools)]);
-    // As any role's session: its name, the one setting, the team tools, the
+    // As any role's session: its name, its settings, the team tools, the
     // guard — relative to its worktree there.
     assert_eq!(flag(&argv, "-n").as_deref(), Some("app/windows"));
     assert_eq!(
         flag(&argv, "--settings").as_deref(),
-        Some(r#"{"crossSessionInbound":"accept"}"#)
+        Some(r#"{"crossSessionInbound":"accept","worktree":{"baseRef":"head"}}"#)
     );
     assert_eq!(
         flag(&argv, "--allowedTools").unwrap().split(',').count(),

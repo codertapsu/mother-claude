@@ -408,9 +408,9 @@ fn write_agents(state: &AppState, binding: &str, agents: Option<&Value>) -> Opti
 /// `POST /peer/teams/roles/{binding}/start`: the lead's code (when it sent
 /// some) set up, this computer's admission asked again, then the role's
 /// owned session started in its worktree — the same options a local role
-/// gets (its name, charter, `{"crossSessionInbound":"accept"}`, the team
-/// tools by exact name, the guard's callback, the role definitions) — or
-/// resumed there. Records the spawn until the app turns task sessions on.
+/// gets (its name, charter, the one set of settings, the team tools by exact
+/// name, the guard's callback, the role definitions) — or resumed there.
+/// Records the spawn until the app turns task sessions on.
 ///
 /// A role that works in place takes no code: its folder is checked again
 /// (`control`, trusted, a repository for a worktree role, in no other

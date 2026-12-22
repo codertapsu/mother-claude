@@ -207,8 +207,8 @@ pub struct SpawnOptions {
     pub agents_file: Option<PathBuf>,
     /// `--append-system-prompt <text>`: the role's charter.
     pub append_system_prompt: Option<String>,
-    /// `--settings <json>`: per-run settings
-    /// (`{"crossSessionInbound":"accept"}`).
+    /// `--settings <json>`: per-run settings (a role session's:
+    /// `launcher::ROLE_SETTINGS`).
     pub settings_json: Option<String>,
     /// `--add-dir <dir>`, each.
     pub add_dirs: Vec<String>,

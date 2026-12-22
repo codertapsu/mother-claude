@@ -298,7 +298,7 @@ async fn a_lead_and_two_workers_run_a_feature_through_the_board() {
     assert_eq!(flag(&argv, "--permission-mode").as_deref(), Some("default"));
     assert_eq!(
         flag(&argv, "--settings").as_deref(),
-        Some(r#"{"crossSessionInbound":"accept"}"#)
+        Some(r#"{"crossSessionInbound":"accept","worktree":{"baseRef":"head"}}"#)
     );
     assert!(flag(&argv, "--append-system-prompt")
         .unwrap()
@@ -3652,7 +3652,7 @@ async fn a_session_mother_claude_runs_takes_a_role() {
     );
     assert_eq!(
         flag(&argv, "--settings").as_deref(),
-        Some(r#"{"crossSessionInbound":"accept"}"#),
+        Some(r#"{"crossSessionInbound":"accept","worktree":{"baseRef":"head"}}"#),
         "{argv:?}"
     );
     // Its first message as the lead: that it holds the role, the whole

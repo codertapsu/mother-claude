@@ -6,10 +6,10 @@
 //! with the team's block of [`SpawnOptions`]: `-n <label>/<role>`, the
 //! team's role definitions (`--agents <file>`, the file in the app data
 //! dir), the role's charter (`--append-system-prompt`: the spike showed
-//! `--agent` replaces Claude Code's whole system prompt), `--settings
-//! {"crossSessionInbound":"accept"}` and nothing else, `--add-dir` for the
-//! role's extra folders, `-w <role>` for a worktree role (Claude Code makes
-//! and reuses `<project>/.claude/worktrees/<role>`), `--max-budget-usd` when
+//! `--agent` replaces Claude Code's whole system prompt), `--settings` with
+//! [`ROLE_SETTINGS`] and nothing else, `--add-dir` for the role's extra
+//! folders, `-w <role>` for a worktree role (Claude Code makes and reuses
+//! `<project>/.claude/worktrees/<role>`), `--max-budget-usd` when
 //! the account pays per token, the write tools disallowed for a read-only
 //! role, the team tools allowed by exact name (`--allowedTools`, no
 //! permission card per call) and the guard's `PreToolUse` callback in
@@ -73,8 +73,14 @@ pub const PLUGIN_RETRY_MS: i64 = 30 * 60_000;
 /// Code are off (a role on another computer: that computer's `tools_off`).
 pub const TOOLS_OFF: &str = "Claude Code tools are off: a role reaches its team's board through \
                              them. Turn them on in Settings › Claude Code tools.";
-/// The per-run settings of every role session, and nothing else.
-pub const ROLE_SETTINGS: &str = r#"{"crossSessionInbound":"accept"}"#;
+/// The per-run settings of every role session, and nothing else: it takes
+/// other sessions' messages unattended, and a worktree Claude Code makes for
+/// it starts at the commit its folder is at. Claude Code's own default
+/// (`fresh`) starts one at the remote's default branch, which holds neither
+/// the team's plan nor what its lead merged since (verified on CLI 2.1.354,
+/// docs/TEAMS.md "Worktrees"). Claude Code merges them into the project's
+/// own settings: its other `worktree` settings still count.
+pub const ROLE_SETTINGS: &str = r#"{"crossSessionInbound":"accept","worktree":{"baseRef":"head"}}"#;
 /// What a read-only role may not use.
 pub const READ_ONLY_DISALLOWED: [&str; 4] = ["Edit", "Write", "MultiEdit", "NotebookEdit"];
 fn now_ms() -> i64 {
@@ -240,8 +246,8 @@ pub struct RoleLaunch {
 
 /// The [`SpawnOptions`] of a role session from what it is launched with
 /// (everything but the account's environment and the fallback model, which
-/// the caller adds): its name, charter, `{"crossSessionInbound":"accept"}`
-/// and nothing else, the team tools by exact name, the guard's callback.
+/// the caller adds): its name, charter, [`ROLE_SETTINGS`] and nothing else,
+/// the team tools by exact name, the guard's callback.
 #[allow(clippy::too_many_arguments)]
 pub fn launch_options(
     l: &RoleLaunch,
@@ -1596,7 +1602,12 @@ mod tests {
         let pos = |flag: &str| a.iter().position(|x| x == flag).unwrap();
         assert_eq!(a[pos("-n") + 1], "app/frontend");
         assert_eq!(a[pos("--agents") + 1], "/data/teams/tm/agents.json");
-        assert_eq!(a[pos("--settings") + 1], ROLE_SETTINGS);
+        // The settings, whole: its worktree starts at the team's code, not
+        // at the remote's default branch.
+        assert_eq!(
+            a[pos("--settings") + 1],
+            r#"{"crossSessionInbound":"accept","worktree":{"baseRef":"head"}}"#
+        );
         assert_eq!(a[pos("-w") + 1], "frontend");
         assert_eq!(a[pos("--max-budget-usd") + 1], "5.00");
         assert!(a[pos("--append-system-prompt") + 1].starts_with("# Team role: Frontend"));
