@@ -5229,3 +5229,128 @@ async fn a_check_elsewhere_goes_on_while_mother_claude_starts_again_here() {
     });
     assert!(cut, "{t:#}");
 }
+
+/// The checks on a goal's whole change run on every computer they name, on
+/// the commit its final review reads: that review opens only once each has
+/// passed, and a failure on one of them is the lead's to have fixed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_whole_change_is_checked_on_every_computer_before_its_final_review() {
+    let w = world_with(true).await;
+    let mut t = template("WIN-BOX");
+    t["id"] = json!("whole-everywhere");
+    t["integration"]["gateRunner"] = json!("auto");
+    t["integration"]["checks"] = json!([
+        { "id": "here", "cmd": "cat a.txt", "whole": true },
+        { "id": "windows", "title": "On Windows", "cmd": "cat win.txt",
+          "machine": "WIN-BOX", "whole": true }
+    ]);
+    let team = w.confirmed(t).await;
+    let goal = |body: Value| {
+        let (a, path) = (&w.a, format!("/teams/{team}/goals"));
+        async move { a.call("POST", &path, Some(body)).await }
+    };
+    let (s, v) = goal(json!({ "title": "Run on Windows", "status": "active" })).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_u64().unwrap();
+    // A task of the goal, done by the role on B, accepted and merged.
+    let work = |title: &'static str, file: &'static str, n: usize| {
+        let (w, team) = (&w, team.clone());
+        async move {
+            let task = w.task_for_windows(&team, title).await;
+            let path = format!("/teams/{team}/tasks/{task}");
+            let (s, v) =
+                w.a.call("PATCH", &path, Some(json!({ "goalId": id })))
+                    .await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            let (session, folder) = w.windows_on(&team, task, n).await;
+            put(&folder, file, "from windows\n");
+            finish(&w.b, &session, task).await;
+            launcher::stop_role(&w.a.st, &team, "windows", "between tasks").await;
+            let (s, v) =
+                w.a.call("PATCH", &path, Some(json!({ "status": "done" })))
+                    .await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            let branch = v["remote"]["branch"].as_str().unwrap().to_string();
+            git(&w.r.a, &["merge", "-q", "--no-edit", &branch]);
+            git(&w.r.a, &["rev-parse", "HEAD"])
+        }
+    };
+    // The goal's review once `pred` holds, the launcher's loop running.
+    let review = |what: &'static str, pred: fn(&Value) -> bool| {
+        let (w, team) = (&w, team.clone());
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(90);
+            loop {
+                launcher::tick(&w.a.st).await;
+                let path = format!("/teams/{team}/goals/{id}");
+                let (_, v) = w.a.call("GET", &path, None).await;
+                if pred(&v["review"]) {
+                    return v["review"].clone();
+                }
+                assert!(Instant::now() < deadline, "{what}: {v:#}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    };
+    let states = |r: &Value| -> Vec<String> {
+        let steps = r["gate"]["steps"].as_array().unwrap();
+        steps
+            .iter()
+            .map(|s| s["state"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // ── it fails there: the lead has it fixed ──
+    let head = work("Windows build", "build.ps1", 1).await;
+    let r = review("run 1 fails", |r| r["state"] == "changes").await;
+    assert_eq!(r["gate"]["state"], "failed", "{r:#}");
+    assert_eq!(states(&r)[1], "failed");
+    assert_eq!(
+        (&r["gate"]["commit"], &r["head"]),
+        (&json!(head), &json!(head)),
+        "the commit the review reads"
+    );
+    // ── fixed, and WIN-BOX off: the review waits for it ──
+    let head = work("Fix it on Windows", "win.txt", 2).await;
+    transport::go_offline(&w.b.st).await;
+    let waiting = |r: &Value| {
+        r["gate"]["run"] == 2
+            && r["gate"]["steps"][0]["state"] == "passed"
+            && !r["gate"]["steps"][1]["waits"].is_null()
+    };
+    let r = review("run 2 waits", waiting).await;
+    assert_eq!(r["gate"]["state"], "queued", "{r:#}");
+    let (s, e) =
+        w.a.call(
+            "POST",
+            &format!("/teams/{team}/goals/{id}/review"),
+            Some(json!({ "verdict": "approve", "spec": "ok" })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("On WIN-BOX it waits:"));
+    // The team's branch goes on meanwhile: the run stays on its commit.
+    put(&w.r.a, "later.txt", "another goal's\n");
+    git(&w.r.a, &["add", "-A"]);
+    git(&w.r.a, &["commit", "-q", "-m", "later"]);
+
+    // ── back: it passes, at the commit the review reads ──
+    transport::come_back(&w.b.st);
+    transport::ensure_started(&w.b.st).await.unwrap();
+    greet(&w.a, &w.b).await;
+    w.a.st.teams.gates.ask_again(&team);
+    let r = review("run 2 passes", |r| r["gate"]["state"] == "passed").await;
+    assert_eq!(states(&r), ["passed", "passed"]);
+    assert_eq!(r["gate"]["commit"], head.as_str(), "{r:#}");
+    assert_eq!(r["state"], "open", "its review opens");
+    let runs = w.runs_on_b().await;
+    assert_eq!(
+        (&runs[0]["check"]["goal"], &runs[0]["check"]["task"]),
+        (&json!(id), &Value::Null)
+    );
+    let whole = w.a._dir.path().join("data/gates").join(&team).join("whole");
+    assert_eq!(git(&whole, &["rev-parse", "HEAD"]), head);
+}

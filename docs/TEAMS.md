@@ -1682,7 +1682,7 @@ most six, in order): lint, tests, a build, each with its own result.
   so), in the same one lane as the tasks' runs, the one that waited
   longest first. It runs in **a work folder of Mother Claude's own**,
   `<app data>/gates/<team>/whole`: a detached worktree of the home
-  repository set to the team's branch at each run
+  repository set at each run to the team's branch as the review reads it
   (`machines::code::reset_work_tree`) — the user's checkout is never
   touched, and the files git ignores stay between runs, so dependencies
   install once — the commands at the home folder's place in it; removing
@@ -1749,6 +1749,10 @@ None: this computer, as the gate.
   the task with the computer it ran on (`evidence[].on`). The log of a check
   there is its own (`GET …/gate?check=windows`; while it runs, the end of
   what it printed).
+* **A goal's whole change** is checked the same way by the `whole` checks,
+  each on its computer: on the commit the goal's final review reads, however
+  long a computer kept the run waiting and whatever was merged since. The
+  review opens once every one of them passed.
 * **Only the command passes or fails.** That computer off, its *Run*
   permission missing, no copy of the project there, a file in use, a lost
   connection: the step **waits**, says why and since when

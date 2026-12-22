@@ -639,8 +639,9 @@ struct Place {
 
 /// Where the work that `g` checks is: a task's in its role's own worktree
 /// here, or on the commit its role brought back from another computer; a
-/// goal's on the team's branch. Once the run has started anywhere, at the
-/// commit it started on. `Ok(None)`: it is still on its way here.
+/// goal's where its final review reads it, on the team's branch. Once the
+/// run has started anywhere, at the commit it started on. `Ok(None)`: it is
+/// still on its way here.
 async fn place_of(
     state: &AppState,
     team: &Team,
@@ -654,9 +655,16 @@ async fn place_of(
             .ok_or_else(|| "Mother Claude has no data folder to run it in".to_string())
     };
     let (repo, commit, own) = match subject {
-        Subject::Goal(_) => {
-            let head = match &g.commit {
-                Some(c) => Some(c.clone()),
+        Subject::Goal(id) => {
+            // What its review reads, however long a computer kept the run
+            // waiting: the team's branch goes on meanwhile.
+            let read = state.teams.boards.read(&team.project, |b| {
+                b.goal(id)
+                    .and_then(|x| x.review.as_ref())
+                    .and_then(|r| r.head.clone())
+            });
+            let head = match g.commit.clone().or(read) {
+                Some(c) => Some(c),
                 None => super::delegation::branch_tip(state, team).await,
             };
             let Some(head) = head else {
