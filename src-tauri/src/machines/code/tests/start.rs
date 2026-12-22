@@ -415,9 +415,12 @@ fn a_repositorys_hooks_never_run_with_them() {
     assert!(merge_command(&runner(), &t.dev, &new)
         .unwrap()
         .starts_with("git -c core.hooksPath=/dev/null merge --no-edit "));
-    // As the role runs it: git of its own, not ours.
+    // As the role runs it: git of its own, not ours (which reads this
+    // folder without the computer's settings, so the line endings Git for
+    // Windows would write are none of its changes here).
     let ran = crate::proc::std_command("git")
         .current_dir(&t.dev)
+        .args(["-c", "core.autocrlf=false"])
         .args(off.commands[0].split(' ').skip(1))
         .output()
         .expect("git runs");

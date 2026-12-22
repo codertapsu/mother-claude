@@ -113,8 +113,9 @@ fn a_commits_git_lfs_objects_travel_when_the_target_lacks_them() {
         noise(21, 50_000)
     );
     assert_eq!(send(2, has(&w)), (0, 0), "it has the commit now");
-    // A target that names nothing it has gets every file's.
-    assert_eq!(send(3, Vec::new()), (2, 1));
+    // A target that names nothing it has gets every file's, and keeps the
+    // ones it has: the first came with its clone.
+    assert_eq!(send(3, Vec::new()), (2, 0));
 }
 
 #[test]
