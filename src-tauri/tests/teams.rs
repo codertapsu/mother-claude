@@ -8578,6 +8578,8 @@ async fn a_gate_out_of_time_cancelled_or_cut_off_and_run_again() {
     })
     .await;
     assert_eq!(gate_of(t2).state.as_str(), "queued");
+    // (The board hears of the cut a moment before the run lets go.)
+    wait_for("the run let go", || f.st.teams.gates.current().is_none()).await;
     launcher::tick(&f.st).await;
     assert!(
         f.st.teams.gates.current().is_none(),
