@@ -54,7 +54,8 @@ mod tests;
 
 pub use apply::{apply, remove_move_worktree, undo};
 pub use check::{
-    is_lfs_oid, is_oid, safe_name, safe_rel_path, valid_branch, valid_remote_name, valid_session,
+    holdable_here, is_lfs_oid, is_oid, safe_name, safe_rel_path, valid_branch, valid_remote_name,
+    valid_session,
 };
 pub use deliver::{
     in_commit, in_folder, read_blob, read_in_folder, sha256_of, FileCheck, FileRead, FileState,

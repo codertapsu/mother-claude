@@ -589,6 +589,8 @@ export function capabilityText(cap: string): string {
       return tr('keep code in sync');
     case 'run':
       return tr('run commands for your other computers');
+    case 'runFiles':
+      return tr('send back the files a team’s check makes');
     case 'tasks':
       return tr('take tasks');
     case 'teamRoles':

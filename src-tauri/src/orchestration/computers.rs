@@ -234,23 +234,26 @@ pub fn settle(
 }
 
 /// One command as a person confirms it once a check of the team names a
-/// computer.
+/// computer, or files it brings back.
 #[derive(Serialize)]
 struct Confirmed<'a> {
     cmd: &'a str,
     /// The paired computer it runs on (its id); `None`: this one.
     machine: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    files: &'a [String],
 }
 
 /// The SHA-256 of what a person confirms that Mother Claude runs for a team
 /// (`Team::gate_sha256`): of the commands alone, as it always was
-/// ([`Template::checks_sha256`]), until a check names a computer — then of
-/// each command with the computer it runs on, so a Mother Claude from
-/// before that reads commands nobody confirmed and runs none of them here.
-/// `None`: there are none.
+/// ([`Template::checks_sha256`]), until a check names a computer or files
+/// it brings back — then of each command with its computer and its files,
+/// so a Mother Claude from before that reads commands nobody confirmed and
+/// runs none of them here. `None`: there are none.
 pub fn commands_sha256(template: &Template, computers: &CheckComputers) -> Option<String> {
     let checks = template.checks();
-    if checks.iter().all(|c| c.machine_spec().is_none()) {
+    let plain = |c: &Check| c.machine_spec().is_none() && c.artifacts.is_empty();
+    if checks.iter().all(plain) {
         return template.checks_sha256();
     }
     let list: Vec<Confirmed> = checks
@@ -263,6 +266,7 @@ pub fn commands_sha256(template: &Template, computers: &CheckComputers) -> Optio
                 // Settled nowhere: never what somebody confirmed.
                 (Some(_), None) => Some("unsettled"),
             },
+            files: &c.artifacts,
         })
         .collect();
     let text = serde_json::to_string(&list).unwrap_or_default();
@@ -293,6 +297,17 @@ pub fn why_not(state: &AppState, machine: &str, name: &str) -> Option<String> {
     }
 }
 
+/// Why the paired computer `machine` cannot send back the files a check
+/// names (its Mother Claude is from before that); `None`: it can.
+pub fn no_files_from(state: &AppState, machine: &str) -> Option<String> {
+    let peer = state.machines.store_read(|f| f.peer(machine).cloned())?;
+    let finds = |c: &String| c == crate::machines::work::files::CAPABILITY;
+    (!peer.capabilities.iter().any(finds)).then(|| {
+        let name = peer.display_name();
+        format!("{name} cannot send files back yet: update Mother Claude there.")
+    })
+}
+
 /// Where the checks that name a computer run, in the template's order.
 pub fn places(
     state: &AppState,
@@ -315,10 +330,12 @@ pub fn places(
                     }
                     _ => x.name.clone(),
                 },
-                why_not: x
-                    .machine
-                    .as_deref()
-                    .and_then(|m| why_not(state, m, &x.name)),
+                why_not: x.machine.as_deref().and_then(|m| {
+                    why_not(state, m, &x.name).or_else(|| match c.artifacts.is_empty() {
+                        true => None,
+                        false => no_files_from(state, m),
+                    })
+                }),
             })
         })
         .collect()
@@ -425,5 +442,25 @@ mod tests {
         assert_ne!(commands_sha256(&t, &none).unwrap(), on(None));
         assert_eq!(on(Some("m1")), on(Some("m1")));
         assert_eq!(commands_sha256(&Template::default(), &none), None);
+    }
+
+    #[test]
+    fn what_is_confirmed_names_the_files_a_check_brings_back() {
+        let mut t = Template::default();
+        let none = CheckComputers::new();
+        let with = |files: &[&str]| Check {
+            id: "mac".into(),
+            cmd: "make dmg".into(),
+            whole: true,
+            artifacts: files.iter().map(|f| f.to_string()).collect(),
+            ..Default::default()
+        };
+        t.integration.checks = vec![with(&[])];
+        assert_eq!(commands_sha256(&t, &none), t.checks_sha256());
+        t.integration.checks = vec![with(&["dist/*.dmg"])];
+        let dmg = commands_sha256(&t, &none);
+        assert_ne!(dmg, t.checks_sha256(), "unknown to an older version");
+        t.integration.checks = vec![with(&["dist/*"])];
+        assert_ne!(commands_sha256(&t, &none), dmg);
     }
 }

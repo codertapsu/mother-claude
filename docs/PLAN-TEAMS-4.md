@@ -473,7 +473,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 4. `feat(teams): run a task's check on another computer`
 - [x] 5. `feat(teams): run the whole-change check on every computer it names`
 - [x] 6. `feat(teams): a check waits for a computer that is off`
-- [ ] 7. `feat(teams): bring back the packages a check makes`
+- [x] 7. `feat(teams): bring back the packages a check makes`
 - [ ] 8. `feat(teams): a review stage for the final review only`
 - [ ] 9. `feat(ui): checks per computer, waiting checks, packages`
 - [ ] 10. `docs(teams): checks on every system`
@@ -528,3 +528,5 @@ that turned into several commits, or was done differently, says so here and unde
 | M2.3 | `os:windows` names a paired computer | …or this one, when it is of that system: a template with a check for macOS and one for Windows then works whichever of the two leads. `Team.check_machines` also keeps the computer's name, so a check for one that is no longer paired still says which it was |
 | M2.4 | `GateRun.waits`: the one computer a run waits for | `GateStep.waits`, on each step: a check on Windows and one on Linux may wait at the same time, each for its own reason. A paired computer that cannot run a check for whatever reason (not only one that is off) makes it wait, so nothing but the command itself ever counts as a pass or a failure |
 | M2.4 | (new) | Once a check names a computer, the tasks of roles on other computers are checked too, here and there: they were left to the lead until now, and "tested on both systems" would have missed exactly the work done on Windows |
+| M2.7 | A check may name files to bring back | Only a check on a goal's whole change may: what is made of one task's branch lacks the others' work, and as the newest it would take the place of the goal's own |
+| M2.7 | `GateStep.files` | `Goal.packages` keeps each check's newest, so a run that is under way again does not hide the last one's; the step says only what is on its way (`GateStep.coming`). They are kept until 30 days after the goal has ended |

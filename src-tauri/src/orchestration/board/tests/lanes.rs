@@ -327,3 +327,95 @@ fn a_failure_ends_a_run_that_went_on_without_a_computer_all_the_same() {
     assert_eq!(run(&b).state, GateState::Failed);
     assert_eq!(run(&b).shown(), "`npm test`");
 }
+
+/// Files of check `windows` that are on their way here.
+fn coming() -> Coming {
+    Coming {
+        files: 2,
+        bytes: 3 << 20,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn files_on_their_way_wait_for_their_computer_and_the_command_is_over() {
+    const THERE: &str = "run_0123456789abcdef";
+    let rule = rule();
+    let mut b = finished(&rule);
+    let start = |b: &mut Board, now: i64| {
+        b.step_started(OF, 1, "windows", Some(COMMIT), now).unwrap();
+        b.step_there(OF, 1, "windows", THERE, false, now);
+    };
+    let kept = |b: &Board| {
+        let s = &run(b).steps[2];
+        (s.there.clone(), s.exit, s.coming.is_some())
+    };
+    start(&mut b, 4);
+    assert!(b.step_brings(OF, 1, "windows", coming(), 5).is_some());
+    assert!(
+        b.step_brings(OF, 1, "windows", coming(), 5).is_none(),
+        "told once"
+    );
+    assert_eq!(kept(&b), (Some(THERE.into()), Some(0), true));
+    // Out of reach: its run there is asked again, not run again.
+    b.lane_waits(OF, 1, PC, "DESKTOP-PC is offline.", 6)
+        .unwrap();
+    assert_eq!(states(&b)[2], "queued");
+    assert_eq!(kept(&b), (Some(THERE.into()), Some(0), true));
+    // Mother Claude starts again here meanwhile: the same.
+    start(&mut b, 7);
+    b.lane_cut(OF, 1, Some(PC), "Mother Claude started again", false, 8)
+        .unwrap();
+    assert_eq!(kept(&b), (Some(THERE.into()), Some(0), true));
+    // Here: it ends as any step does.
+    start(&mut b, 9);
+    let passed = |b: &mut Board| {
+        b.step_ended(OF, 1, ended("windows", GateState::Passed), &rule, 10)
+            .unwrap();
+    };
+    let mut here = b.clone();
+    passed(&mut here);
+    let s = &run(&here).steps[2];
+    assert_eq!((s.state, s.coming.is_some()), (GateState::Passed, false));
+    // That run is forgotten there: another one has all of it to do.
+    let mut again = b.clone();
+    again
+        .step_there(OF, 1, "windows", "run_fedcba9876543210", false, 10)
+        .unwrap();
+    assert_eq!(
+        kept(&again),
+        (Some("run_fedcba9876543210".into()), None, false)
+    );
+    // Its team is stopped: it runs again from the start.
+    b.lane_cut(OF, 1, Some(PC), "its team was stopped", true, 10)
+        .unwrap();
+    assert_eq!(kept(&b), (None, None, false));
+}
+
+#[test]
+fn going_on_without_files_that_stay_there_keeps_their_check_s_pass() {
+    let rule = rule();
+    let mut b = finished(&rule);
+    b.step_started(OF, 1, "windows", Some(COMMIT), 4).unwrap();
+    b.step_brings(OF, 1, "windows", coming(), 5).unwrap();
+    b.lane_waits(OF, 1, PC, "DESKTOP-PC is offline.", 6)
+        .unwrap();
+    let c = task(b.go_on_without(OF, PC, "user (desktop)", &rule, 7).ok());
+    let left = "its files (2 files, 3.0 MB) stay on DESKTOP-PC, as user (desktop) decided \
+                (DESKTOP-PC is offline)";
+    assert_eq!(
+        c.task.history.last().unwrap().detail.as_deref(),
+        Some(
+            format!(
+                "run 1 goes on without DESKTOP-PC, as user (desktop) decided (DESKTOP-PC is \
+                 offline): {left}"
+            )
+            .as_str()
+        ),
+        "the other one there never ran"
+    );
+    assert_eq!(states(&b), ["queued", "queued", "passed", "cancelled"]);
+    let s = &run(&b).steps[2];
+    assert_eq!((s.exit, s.note.as_deref()), (Some(0), Some(left)));
+    assert!(s.skipped_by.is_none() && s.coming.is_none() && s.waits.is_none());
+}

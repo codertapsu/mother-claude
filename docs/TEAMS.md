@@ -1783,6 +1783,51 @@ None: this computer, as the gate.
 * **Which computer is yours to say, never a session's**: a check the lead
   suggests may name none, and one that a session's proposal or an imported
   file names is left out and listed, as a role's is.
+* **A disk that is nearly full** (under 2 GB free) stops a check before it
+  starts, with what is free: there it waits, as for a computer that is off;
+  here the run could not run.
+
+### Packages
+
+A check on a goal's whole change may name **files to bring back** once its
+command passed, such as an installer (`artifacts`: up to 10 globs, below the
+folder it runs in):
+
+```json
+{"id": "windows-installer", "title": "The Windows installer",
+ "cmd": "npm run tauri build", "machine": "os:windows", "minutes": 90,
+ "whole": true, "artifacts": ["src-tauri/target/release/bundle/msi/*.msi"]}
+```
+
+* **Only for a `whole` check**: what is made of one task's branch lacks the
+  others' work, and would take the place of the goal's.
+* **What comes is what this run made**: the work folder keeps what git
+  ignores, so the installer of the version before lies beside the new one,
+  and stays. When the run made none of the files (a build with nothing to
+  do), the ones there come. At most 10 files, 1 GB together; never a link
+  or through one, never git's own files, never one whose name usually holds
+  a secret (`.env`, a key). What is left, and why, is said on the package
+  (`note`); it never fails the check.
+* **They come before the check ends** on another computer, so the review
+  opens with them here: its command passed (`steps[].coming`: how many
+  files, how large). A lost connection, or too little room on this
+  computer's disk, makes them wait there, as a check does (`waits`); they
+  are asked for again by themselves, going on where they stopped, and the
+  command does not run again. Going on without that computer then leaves
+  them there: the check passed all the same, and its `note` says so.
+* **The goal keeps each check's newest** (`goal.packages`: the check, the
+  computer, the commit it was made of, when, and each file's path, size and
+  SHA-256), in `<app data>/gates/<team>/files/`, until 30 days after the
+  goal has ended or its team is removed. The lead and the review's task are
+  told what was made.
+* **Mother Claude never opens or runs one.** On the desktop the goal's sheet
+  shows it in Finder or File Explorer (`POST
+  …/goals/{n}/packages/{check}/{k}/reveal`); any device saves it (`GET
+  …/goals/{n}/packages/{check}/{k}`, always as a download).
+* The files are confirmed with the command and its computer (`409
+  confirm_command`, `commands[].files`): naming others is another
+  confirmation. A computer with a Mother Claude from before v0.22.0 (without
+  the capability `runFiles`) has such a check wait for its update.
 
 ### Finishing a goal
 

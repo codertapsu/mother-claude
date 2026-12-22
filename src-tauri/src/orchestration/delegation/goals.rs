@@ -314,6 +314,13 @@ pub fn final_notice(team: &Team, change: &GoalChange) -> Option<(String, bool)> 
     } else {
         return None;
     };
+    let made = r
+        .gate
+        .as_ref()
+        .filter(|_| change.is(GoalChangeKind::ChecksPassed))
+        .map(|x| g.made_words(x.run))
+        .unwrap_or_default();
+    let text = format!("{text}{made}");
     let text = match ruling_of(change.is(GoalChangeKind::Ruled), &g.history) {
         Some(line) => format!("{text} {who} ruled: «{line}»."),
         None => text,

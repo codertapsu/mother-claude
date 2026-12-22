@@ -529,6 +529,7 @@
   "review a team’s work": "duyệt công việc của nhóm",
   "answer each acceptance criterion of a team’s task": "trả lời từng tiêu chí nghiệm thu của một tác vụ nhóm",
   "give a team’s role the newest code for each task": "đưa mã mới nhất cho vai trò trong nhóm ở mỗi tác vụ",
+  "send back the files a team’s check makes": "gửi lại các tệp mà lệnh kiểm tra của nhóm tạo ra",
   "run a team’s roles": "chạy các vai trò của nhóm",
   "run commands for your other computers": "chạy lệnh cho các máy tính khác của bạn",
   "share folders": "dùng chung thư mục",

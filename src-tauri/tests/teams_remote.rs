@@ -5480,3 +5480,256 @@ async fn you_may_go_on_without_a_computer_and_the_goal_keeps_that() {
     let line = audit.iter().find(|e| e.action == "team.gate.skip").unwrap();
     assert_eq!(line.detail.as_ref().unwrap()["computer"], "WIN-BOX");
 }
+
+impl World {
+    /// Goal 1 of `team`, its one task done by the role on B and merged:
+    /// Mother Claude's checks on its whole change are next.
+    async fn goal_to_check(&self, team: &str) {
+        let goals = format!("/teams/{team}/goals");
+        let body = json!({ "title": "Run on Windows", "status": "active" });
+        let (s, v) = self.a.call("POST", &goals, Some(body)).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let task = self.task_for_windows(team, "Windows build").await;
+        let path = format!("/teams/{team}/tasks/{task}");
+        let (s, v) = self
+            .a
+            .call("PATCH", &path, Some(json!({ "goalId": 1 })))
+            .await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let (session, folder) = self.windows_on(team, task, 1).await;
+        put(&folder, "build.ps1", "from windows\n");
+        finish(&self.b, &session, task).await;
+        let (_, v) = self
+            .a
+            .call("PATCH", &path, Some(json!({ "status": "done" })))
+            .await;
+        let branch = v["remote"]["branch"].as_str().unwrap().to_string();
+        git(&self.r.a, &["merge", "-q", "--no-edit", &branch]);
+    }
+
+    /// Goal 1 of `team` once `pred` holds, the launcher's loop running.
+    async fn goal_once(&self, team: &str, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(90);
+        loop {
+            launcher::tick(&self.a.st).await;
+            let path = format!("/teams/{team}/goals/1");
+            let (_, g) = self.a.call("GET", &path, None).await;
+            if pred(&g) {
+                return g;
+            }
+            assert!(Instant::now() < deadline, "{what}: {g:#}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}
+
+/// A team whose checks on a goal's whole change are `checks`.
+fn packaging(id: &str, checks: Value) -> Value {
+    let mut t = template("WIN-BOX");
+    t["id"] = json!(id);
+    t["integration"]["gateRunner"] = json!("auto");
+    t["integration"]["checks"] = checks;
+    t
+}
+
+/// What a check makes in the folder git ignores, on either computer: run by
+/// zsh on both here.
+const INSTALLER: &str = "mkdir -p target/x64 && printf 'for windows' > target/x64/app.msi";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_goal_keeps_the_packages_its_checks_make_on_every_computer() {
+    let w = world_with(true).await;
+    w.a.st.reveal.record_only();
+    let link = "ln -sf /etc/hosts target/x64/link.msi && printf k > target/x64/id_rsa.msi";
+    let t = packaging(
+        "packages",
+        json!([
+            { "id": "mac", "cmd": "mkdir -p target && printf 'for the mac' > target/app.dmg",
+              "whole": true, "artifacts": ["target/*.dmg"] },
+            { "id": "windows", "title": "Installer", "cmd": format!("{INSTALLER} && {link}"),
+              "machine": "WIN-BOX", "whole": true, "artifacts": ["target/**/*.msi", "out/*.zip"] }
+        ]),
+    );
+    // They are confirmed with the commands.
+    w.save_template(t).await;
+    let mut body = json!({ "project": w.r.a.to_string_lossy(), "template": "packages" });
+    let (s, e) = w.a.call("POST", "/teams", Some(body.clone())).await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    let asked = e["error"]["commands"].as_array().unwrap();
+    let windows = asked.iter().find(|c| c["id"] == "windows").unwrap();
+    assert_eq!(windows["computer"], "WIN-BOX");
+    assert_eq!(windows["files"], json!(["target/**/*.msi", "out/*.zip"]));
+    body["acceptCommand"] = e["error"]["sha256"].clone();
+    let (s, v) = w.a.call("POST", "/teams", Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let team = v["id"].as_str().unwrap().to_string();
+    w.goal_to_check(&team).await;
+    let g = w
+        .goal_once(&team, "the checks passed", |g| {
+            g["review"]["gate"]["state"] == "passed"
+        })
+        .await;
+    let of = |check: &str| {
+        let all = g["packages"].as_array().unwrap();
+        let mine = all.iter().find(|p| p["check"] == check);
+        mine.unwrap_or_else(|| panic!("none of {check}: {all:#?}"))
+            .clone()
+    };
+    let (mac, win) = (of("mac"), of("windows"));
+    assert_eq!(mac["files"][0]["path"], "target/app.dmg", "{mac:#}");
+    assert!(mac["machine"].is_null() && mac["note"].is_null(), "{mac:#}");
+    let sha = |text: &str| mother_claude_lib::claude::secrets::sha256_hex(text.as_bytes());
+    assert_eq!(
+        win["files"],
+        json!([{ "path": "target/x64/app.msi", "size": 11, "sha256": sha("for windows") }]),
+        "no link, no secret: {win:#}"
+    );
+    assert_eq!(
+        win["note"],
+        "Nothing is called out/*.zip; never brought back (their names usually hold secrets): \
+         target/x64/id_rsa.msi."
+    );
+    assert_eq!(
+        (&win["title"], &win["machineName"], &win["run"]),
+        (&json!("Installer"), &json!("WIN-BOX"), &json!(1))
+    );
+    assert_eq!(
+        win["commit"], g["review"]["head"],
+        "made of what is reviewed"
+    );
+    let said = g["history"].to_string();
+    assert!(
+        said.contains("check windows made app.msi (11 bytes) on WIN-BOX"),
+        "{said}"
+    );
+
+    // ── its bytes, to save: never shown ──
+    let path = |rest: &str| format!("/teams/{team}/goals/1/packages/{rest}");
+    let url = format!("{}/api{}", w.a.url, path("windows/1"));
+    let get = |url: String| reqwest::Client::new().get(url);
+    let r = get(url.clone())
+        .bearer_auth(&w.a.st.auth.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    let header = |name: &str| r.headers()[name].to_str().unwrap().to_string();
+    assert_eq!(header("content-type"), "application/octet-stream");
+    assert_eq!(header("content-length"), "11");
+    assert_eq!(header("x-content-type-options"), "nosniff");
+    assert!(header("content-disposition").starts_with("attachment; filename=\"app.msi\""));
+    assert_eq!(r.text().await.unwrap(), "for windows");
+    let r = get(url).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    for none in ["windows/0", "windows/2", "linux/1", "..%2Fwindows-1/1"] {
+        let (s, e) = w.a.call("GET", &path(none), None).await;
+        assert_eq!(
+            (s, &e["error"]["code"]),
+            (StatusCode::NOT_FOUND, &json!("package_not_found")),
+            "{none}"
+        );
+    }
+    // ── selected in the file manager, never opened ──
+    let (s, e) = w.a.call("POST", &path("windows/1/reveal"), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{e}");
+    let shown = w.a.st.reveal.recorded();
+    let of = shown[0].args.last().unwrap().to_string_lossy().into_owned();
+    assert!(of.ends_with("/files/1/windows-1/app.msi"), "{of}");
+    assert_eq!(std::fs::read_to_string(&of).unwrap(), "for windows");
+
+    // ── they go with the team ──
+    let audit = w.a.st.devices.audit.recent(50);
+    let line = audit.iter().find(|e| e.action == "team.gate.files");
+    assert!(line.is_some(), "{audit:#?}");
+    let (s, v) = w.a.call("POST", &format!("/teams/{team}/stop"), None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = w.a.call("DELETE", &format!("/teams/{team}"), None).await;
+    assert!(s.is_success(), "{v}");
+    assert!(!Path::new(&of).exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn packages_wait_there_until_they_can_come_and_the_command_runs_once() {
+    let w = world_with(true).await;
+    let checks = json!([{ "id": "windows", "cmd": INSTALLER, "machine": "WIN-BOX",
+                          "whole": true, "artifacts": ["target/x64/*"] }]);
+    // A Mother Claude there that cannot send them yet.
+    older(&w.b, &w.a, &["runFiles"]);
+    let team = w.confirmed(packaging("packages-wait", checks)).await;
+    w.goal_to_check(&team).await;
+    let step = |g: &Value| g["review"]["gate"]["steps"][0].clone();
+    let why = |g: &Value| {
+        let s = step(g);
+        s["waits"]["why"].as_str().unwrap_or_default().to_string()
+    };
+    w.goal_once(&team, "it waits for the update", |g| {
+        why(g) == "WIN-BOX cannot send files back yet: update Mother Claude there."
+    })
+    .await;
+    assert!(w.runs_on_b().await.is_empty(), "nothing ran");
+
+    // Updated, but this computer's disk is full.
+    updated(&w.b);
+    greet(&w.a, &w.b).await;
+    w.a.st.machines.work.keep_free(u64::MAX);
+    w.a.st.teams.gates.ask_again(&team);
+    let g = w
+        .goal_once(&team, "it waits for room", |g| {
+            why(g).contains("have no room here")
+        })
+        .await;
+    let s = step(&g);
+    assert_eq!((&s["state"], &s["exit"]), (&json!("queued"), &json!(0)));
+    assert_eq!(s["coming"], json!({ "files": 1, "bytes": 11 }), "{s:#}");
+    assert!(
+        why(&g).starts_with(
+            "it passed, and its files (1 file, 11 bytes) have no room here: MAC-LEAD has only "
+        ),
+        "{}",
+        why(&g)
+    );
+    assert_eq!(g["review"]["gate"]["state"], "queued", "{g:#}");
+    assert!(g["packages"].is_null());
+
+    // Room again: they come, and the command does not run again.
+    w.a.st.machines.work.keep_free(0);
+    w.a.st.teams.gates.ask_again(&team);
+    let g = w
+        .goal_once(&team, "it passed", |g| {
+            g["review"]["gate"]["state"] == "passed"
+        })
+        .await;
+    assert_eq!(g["packages"][0]["files"][0]["size"], 11, "{g:#}");
+    assert!(step(&g)["coming"].is_null());
+    assert_eq!(w.runs_on_b().await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn going_on_without_packages_still_there_is_a_pass_that_says_so() {
+    let w = world_with(true).await;
+    let checks = json!([{ "id": "windows", "cmd": INSTALLER, "machine": "WIN-BOX",
+                          "whole": true, "artifacts": ["target/x64/*"] }]);
+    let team = w.confirmed(packaging("packages-stay", checks)).await;
+    w.a.st.machines.work.keep_free(u64::MAX);
+    w.goal_to_check(&team).await;
+    w.goal_once(&team, "it waits for room", |g| {
+        let s = &g["review"]["gate"]["steps"][0];
+        !s["coming"].is_null() && !s["waits"].is_null()
+    })
+    .await;
+    let path = format!("/teams/{team}/goals/1/gate/skip");
+    let (s, g) =
+        w.a.call("POST", &path, Some(json!({ "machine": "WIN-BOX" })))
+            .await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    let gate = &g["review"]["gate"];
+    assert_eq!(gate["state"], "passed", "its command did: {gate:#}");
+    let step = &gate["steps"][0];
+    assert!(step["skippedBy"].is_null() && step["coming"].is_null());
+    let note = step["note"].as_str().unwrap();
+    assert!(
+        note.starts_with("its files (1 file, 11 bytes) stay on WIN-BOX, as user (desktop) decided"),
+        "{note}"
+    );
+    assert!(g["packages"].is_null());
+}

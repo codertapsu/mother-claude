@@ -401,6 +401,12 @@ pub struct Check {
     /// as the team starts (`computers::settle`). Absent: this computer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine: Option<String>,
+    /// The files it brings back once its command passed, such as an
+    /// installer: globs below the folder it runs in (docs/TEAMS.md
+    /// "Packages"). Only for one on the whole change (`whole`): what is
+    /// made of one task's branch lacks the others' work.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -1441,9 +1447,37 @@ mod tests {
         assert!(validate(&t).warnings.iter().any(|w| {
             w.path == "integration.checks[0].whole" && w.message.contains("never runs")
         }));
+        // It brings files back; one on tasks does not.
+        let mut t = builtins().remove(0);
+        t.integration.gate_runner = Some(GateRunner::Auto);
+        let bringing = |globs: &[&str], whole_change: bool| Check {
+            artifacts: globs.iter().map(|g| g.to_string()).collect(),
+            whole: whole_change,
+            ..whole(None)
+        };
+        t.integration.checks = vec![bringing(&["dist/*.msi", "**/*.dmg"], true)];
+        assert!(validate(&t).ok(), "{:?}", validate(&t).errors);
+        for (globs, whole_change, at) in [
+            (vec!["dist/*.msi"], false, "integration.checks[0].artifacts"),
+            (vec!["../x"], true, "integration.checks[0].artifacts[0]"),
+            (
+                vec!["a", "/etc/*"],
+                true,
+                "integration.checks[0].artifacts[1]",
+            ),
+            (vec!["./dist/*"], true, "integration.checks[0].artifacts[0]"),
+            (vec![".git/*"], true, "integration.checks[0].artifacts[0]"),
+            (vec!["x"; 11], true, "integration.checks[0].artifacts"),
+        ] {
+            t.integration.checks = vec![bringing(&globs, whole_change)];
+            let errors = validate(&t).errors;
+            assert_eq!(errors.len(), 1, "{globs:?}: {errors:?}");
+            assert_eq!(errors[0].path, at);
+        }
         // It round-trips, and a check that is not one is written as before.
         let json = serde_json::to_value(whole(None)).unwrap();
         assert_eq!(json["whole"], true);
+        assert!(json.get("artifacts").is_none(), "{json}");
         let json = serde_json::to_value(Check::default()).unwrap();
         assert!(json.get("whole").is_none(), "{json}");
     }

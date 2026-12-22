@@ -682,6 +682,26 @@ pub(super) fn validate_checks(t: &Template, r: &mut Report) {
                 );
             }
         }
+        let most = crate::machines::work::files::MAX_FILES;
+        if c.artifacts.len() > most {
+            r.error(at("artifacts"), format!("At most {most} globs."));
+        }
+        for (j, g) in c.artifacts.iter().enumerate() {
+            if crate::machines::work::target::clean_glob(g).as_deref() != Some(g.as_str()) {
+                r.error(
+                    format!("integration.checks[{i}].artifacts[{j}]"),
+                    "Files below the folder the check runs in, such as dist/*.msi (no leading / \
+                     or ./, no .., nothing of git's).",
+                );
+            }
+        }
+        if !c.whole && !c.artifacts.is_empty() {
+            r.error(
+                at("artifacts"),
+                "Only a check on a goal's whole change brings files back: what is made of one \
+                 task's work lacks the others'. Mark it so (whole), or leave the files out.",
+            );
+        }
         if c.whole {
             if !c.classes.is_empty() {
                 r.warn(

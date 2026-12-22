@@ -60,9 +60,9 @@ fn where_checks_run(checks: &[Check]) -> String {
 /// SHA-256 of their list as `acceptCommand`, else `409 confirm_command
 /// {command, sha256}`, `command` each on a line of its own, and with
 /// checks besides the gate `commands`, each with its check's id and title,
-/// and, for one that names a computer, where it runs (`computers`: its
-/// name, and the paired computer's id). The SHA-256 the team keeps; `None`
-/// for any other team.
+/// the files it brings back, and, for one that names a computer, where it
+/// runs (`computers`: its name, and the paired computer's id). The SHA-256
+/// the team keeps; `None` for any other team.
 pub(in crate::orchestration) fn confirm_gate(
     ctx: &ClientContext,
     template: &Template,
@@ -124,6 +124,9 @@ pub(in crate::orchestration) fn confirm_gate(
                             if let Some(m) = &x.machine {
                                 v["machine"] = json!(m);
                             }
+                        }
+                        if !c.artifacts.is_empty() {
+                            v["files"] = json!(c.artifacts);
                         }
                         v
                     })

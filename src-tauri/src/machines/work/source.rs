@@ -41,6 +41,8 @@ use crate::state::AppState;
 pub const APPROVAL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// A plain request's time.
 const CALL: Duration = Duration::from_secs(30);
+/// How long the other computer may take to hash a file it made.
+const HASH: Duration = Duration::from_secs(2 * 60);
 /// How long the other computer may take to take the code in.
 const START: Duration = Duration::from_secs(10 * 60);
 /// A status request waits this long for news there, and is given this
@@ -486,6 +488,8 @@ pub(crate) struct Order {
     pub command: String,
     pub timeout_secs: u64,
     pub artifacts: Option<String>,
+    /// The files a team's check brings back, by their globs.
+    pub wanted: Vec<String>,
     pub dangerous: bool,
     /// The session that asked, or the team's check that did.
     pub session: Option<String>,
@@ -557,6 +561,8 @@ fn enter(
         dangerous: order.dangerous,
         timeout_secs: order.timeout_secs,
         artifacts_glob: order.artifacts,
+        wanted: order.wanted,
+        files_note: None,
         state: RunState::Sending,
         error: None,
         exit_code: None,
@@ -763,6 +769,7 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
         command,
         timeout_secs: timeout,
         artifacts,
+        wanted: Vec::new(),
         dangerous: dangerous.is_some(),
         session: Some(asker.session),
         session_title: asker.title,
@@ -836,6 +843,7 @@ async fn send(
             "command": r.command,
             "timeoutSecs": r.timeout_secs,
             "artifacts": r.artifacts_glob,
+            "wanted": r.wanted,
             "dangerous": r.dangerous,
             "session": r.session,
             "sessionTitle": r.session_title,
@@ -953,6 +961,9 @@ fn take_status(state: &AppState, run: &Run, v: &Value) {
                     .take(super::MAX_ARTIFACTS)
                     .collect();
             }
+        }
+        if let Some(n) = s.get("filesNote").and_then(Value::as_str) {
+            r.files_note = Some(clip(n, 1000));
         }
         if let Some(t) = s.get("tail").and_then(Value::as_str) {
             r.tail = tail_of(t, TAIL).to_string();
@@ -1074,7 +1085,7 @@ async fn follower(state: AppState, run: Arc<Run>) {
 
 // ─── what comes back ───────────────────────────────────────────────────────────
 
-fn size_text(n: u64) -> String {
+pub(super) fn size_text(n: u64) -> String {
     if n < 1024 {
         format!("{n} B")
     } else if n < 1 << 20 {
@@ -1352,39 +1363,98 @@ pub async fn fetch(
             "{rel} is not one of the files run {id} listed."
         )));
     }
-    let query = url::form_urlencoded::byte_serialize(rel.as_bytes()).collect::<String>();
-    let info = call(
-        state,
-        &r.machine,
-        "GET",
-        &format!("/peer/work/runs/{id}/artifact?path={query}"),
-        None,
-        false,
-        CALL,
-    )
-    .await?;
-    let size = info.get("size").and_then(Value::as_u64).unwrap_or(0);
-    let sha = info
-        .get("sha256")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_string();
-    if size > MAX_ARTIFACT {
-        return Err(ToolError::new(
-            "too_large",
-            "Files of more than 64 MiB stay on the computer that made them.",
-        ));
-    }
+    let file = look(state, &r, rel, MAX_ARTIFACT).await?;
     let dest_dir =
         artifacts_dir(Path::new(&r.project), id).map_err(|e| ToolError::new("not_written", e))?;
     let dest = rel.split('/').fold(dest_dir, |p, s| p.join(s));
+    let part = chunks::part_of(&dest);
+    let _ = std::fs::remove_file(&part);
+    if let Err(e) = bring(state, &r, &file, &dest).await {
+        let _ = std::fs::remove_file(&part);
+        return Err(e);
+    }
+    let size = file.size;
+    let to = dest.display().to_string();
+    let now = m::now();
+    run.update(|r| {
+        r.fetched.retain(|f| f.path != rel);
+        r.fetched.push(FetchedArtifact {
+            path: rel.to_string(),
+            to: to.clone(),
+            size,
+            at: now,
+        });
+    });
+    state.machines.work.save(&run);
+    publish(state);
+    Ok(format!(
+        "{rel} ({}) from {} is now at {to}.",
+        size_text(size),
+        r.machine_name
+    ))
+}
+
+/// A file a run made on another computer, as that computer has it now.
+pub(crate) struct Made {
+    pub path: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+fn query_of(rel: &str) -> String {
+    url::form_urlencoded::byte_serialize(rel.as_bytes()).collect()
+}
+
+/// The file `rel` that run `r` listed on the computer it ran on, when it is
+/// still there and of `most` bytes at most.
+pub(crate) async fn look(
+    state: &AppState,
+    r: &RunRecord,
+    rel: &str,
+    most: u64,
+) -> Result<Made, ToolError> {
+    let path = format!("/peer/work/runs/{}/artifact?path={}", r.id, query_of(rel));
+    let info = call(state, &r.machine, "GET", &path, None, false, HASH).await?;
+    let size = info.get("size").and_then(Value::as_u64).unwrap_or(0);
+    let sha = info.get("sha256").and_then(Value::as_str);
+    let sha256 = sha.unwrap_or_default().to_string();
+    if size > most {
+        return Err(ToolError::new(
+            "too_large",
+            format!(
+                "Files of more than {} MiB stay on the computer that made them.",
+                most >> 20
+            ),
+        ));
+    }
+    Ok(Made {
+        path: rel.to_string(),
+        size,
+        sha256,
+    })
+}
+
+/// Brings `file` of run `r` from the computer it ran on to `dest`: in
+/// chunks, and taken only whole, as that computer hashed it. What had
+/// arrived of it when the connection was lost (`dest`'s `.part`) goes on
+/// from there.
+pub(crate) async fn bring(
+    state: &AppState,
+    r: &RunRecord,
+    file: &Made,
+    dest: &Path,
+) -> Result<(), ToolError> {
+    let (id, query, size) = (&r.id, query_of(&file.path), file.size);
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| ToolError::new("not_written", e.to_string()))?;
     }
-    let part = chunks::part_of(&dest);
-    let _ = std::fs::remove_file(&part);
-    let mut offset = 0u64;
+    let part = chunks::part_of(dest);
+    let mut offset = chunks::have(dest);
+    if offset > size {
+        let _ = std::fs::remove_file(&part);
+        offset = 0;
+    }
     let acting = acting(state, false);
     while offset < size {
         let path = format!("/peer/work/runs/{id}/artifact/bytes?path={query}&offset={offset}");
@@ -1406,13 +1476,19 @@ pub async fn fetch(
                 return Err(tool_err(moves::refusal(s, &v, &r.machine_name)));
             }
             Err(e) => {
-                let _ = std::fs::remove_file(&part);
                 return Err(ToolError::new(
                     "unreachable",
                     format!("{} can't be reached right now: {e}", r.machine_name),
                 ));
             }
         };
+        if offset + bytes.len() as u64 > size {
+            let _ = std::fs::remove_file(&part);
+            return Err(ToolError::new(
+                "machine_refused",
+                format!("{} sent more of {} than it is.", r.machine_name, file.path),
+            ));
+        }
         let p = part.clone();
         let n = bytes.len() as u64;
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
@@ -1428,32 +1504,14 @@ pub async fn fetch(
         .map_err(|e| ToolError::new("not_written", e.to_string()))?;
         offset += n;
     }
-    let (d, p) = (dest.clone(), part.clone());
-    tokio::task::spawn_blocking(move || chunks::finish(&d, size, &sha).map(|_| p))
+    let (d, sha) = (dest.to_path_buf(), file.sha256.clone());
+    tokio::task::spawn_blocking(move || chunks::finish(&d, size, &sha))
         .await
         .map_err(|e| ToolError::new("internal", e.to_string()))?
         .map_err(|e| {
             let _ = std::fs::remove_file(&part);
             ToolError::new("not_written", e)
-        })?;
-    let to = dest.display().to_string();
-    let now = m::now();
-    run.update(|r| {
-        r.fetched.retain(|f| f.path != rel);
-        r.fetched.push(FetchedArtifact {
-            path: rel.to_string(),
-            to: to.clone(),
-            size,
-            at: now,
-        });
-    });
-    state.machines.work.save(&run);
-    publish(state);
-    Ok(format!(
-        "{rel} ({}) from {} is now at {to}.",
-        size_text(size),
-        r.machine_name
-    ))
+        })
 }
 
 /// `<project>/.mother-claude/artifacts/<run>/`, made with the `.gitignore`
@@ -1582,6 +1640,8 @@ mod tests {
             dangerous: false,
             timeout_secs: 1800,
             artifacts_glob: None,
+            wanted: Vec::new(),
+            files_note: None,
             state,
             error: None,
             exit_code: None,

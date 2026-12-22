@@ -107,6 +107,10 @@ pub struct GateStep {
     /// having kept it waiting: it never ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped_by: Option<String>,
+    /// Its command passed there, and the files it brings back are on their
+    /// way here (docs/TEAMS.md "Packages"): it ends once they are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coming: Option<Coming>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,10 +150,13 @@ impl GateStep {
     }
 
     /// It waits for its turn again, or for its computer: nothing of the
-    /// run before stays but its run there.
+    /// run before stays but its run there, and what is on its way here of
+    /// it.
     fn requeue(&mut self) {
         *self = Self {
             there: self.there.take(),
+            exit: self.exit.filter(|_| self.coming.is_some()),
+            coming: self.coming.take(),
             machine: self.machine.take(),
             machine_name: std::mem::take(&mut self.machine_name),
             extra: std::mem::take(&mut self.extra),
@@ -769,7 +776,7 @@ impl Board {
     /// Run `run` of `of`, a split one that has yet to end, changed by `f`,
     /// which says what its history tells of it (`Some(None)`: a change its
     /// history leaves out). `None`: that run is over, or nothing changed.
-    fn split_run(
+    pub(super) fn split_run(
         &mut self,
         of: GateOf,
         run: u32,
@@ -859,6 +866,9 @@ impl Board {
                 .find(|s| s.check == check && s.state == GateState::Running)?;
             let known = s.there.as_deref() == Some(there);
             let waited = runs && s.waits.take().is_some();
+            if !known {
+                (s.exit, s.coming) = (None, None);
+            }
             s.there = Some(there.to_string());
             (!known || waited).then_some(None)
         })
@@ -886,7 +896,10 @@ impl Board {
                     // Since when it waits stays, however often it is tried.
                     let waits = s.waits.take();
                     s.requeue();
-                    s.there = None;
+                    // What it made is there still: only that comes yet.
+                    if s.coming.is_none() {
+                        s.there = None;
+                    }
                     s.waits = waits;
                     news.get_or_insert(None);
                 }
@@ -942,7 +955,7 @@ impl Board {
                     s.requeue();
                 }
                 if drop {
-                    s.there = None;
+                    (s.there, s.exit, s.coming) = (None, None, None);
                 }
             }
             g.stand();
@@ -970,7 +983,8 @@ impl Board {
 
     /// `by` decides that the run of `of` goes on without what the paired
     /// computer `machine` has yet to run of it: those steps never run, and
-    /// the run is no pass, whatever the others say.
+    /// the run is no pass, whatever the others say. A step whose command
+    /// passed there already passes without the files it brings back.
     pub fn go_on_without(
         &mut self,
         of: GateOf,
@@ -1007,20 +1021,42 @@ impl Board {
         let mut over = None;
         let news = self
             .split_run(of, run, now, |g| {
+                let mut stay = None;
                 for s in &mut g.steps {
-                    if s.machine.as_deref() == Some(machine) && s.state == GateState::Queued {
-                        s.state = GateState::Cancelled;
-                        s.skipped_by = Some(by.to_string());
-                        s.note.clone_from(&why);
-                        s.ended_at = Some(now);
-                        s.waits = None;
+                    if s.machine.as_deref() != Some(machine) || s.state != GateState::Queued {
+                        continue;
                     }
+                    s.ended_at = Some(now);
+                    s.waits = None;
+                    if let Some(files) = s.coming.take() {
+                        let because = match why.as_deref().map(|w| w.trim_end_matches('.')) {
+                            Some(w) if !w.is_empty() => format!(" ({w})"),
+                            _ => String::new(),
+                        };
+                        let left = format!(
+                            "its files ({}) stay on {}, as {by} decided{because}",
+                            files.words(),
+                            s.machine_name
+                        );
+                        s.state = GateState::Passed;
+                        s.note = Some(left.clone());
+                        stay = Some(left);
+                        continue;
+                    }
+                    s.state = GateState::Cancelled;
+                    s.skipped_by = Some(by.to_string());
+                    s.note.clone_from(&why);
                 }
                 over = g.over();
                 if over.is_none() {
                     g.stand();
                 }
-                Some(Some(format!("run {run} goes on {}", g.without_words())))
+                let without = match g.went_without() {
+                    true => format!(" {}", g.without_words()),
+                    false => String::new(),
+                };
+                let stay = stay.map(|s| format!(": {s}")).unwrap_or_default();
+                Some(Some(format!("run {run} goes on{without}{stay}")))
             })
             .ok_or_else(|| BoardError::Conflict(format!("Nothing of {what} waits any more.")))?;
         Ok(match over {
@@ -1050,6 +1086,7 @@ impl Board {
                 .find(|s| s.check == end.check && s.state == GateState::Running)?;
             s.state = end.state;
             s.exit = end.exit;
+            s.coming = None;
             s.tail = tail_of(&end.tail, EVIDENCE_TAIL_MAX);
             s.note = end
                 .note

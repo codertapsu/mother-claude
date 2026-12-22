@@ -19,7 +19,7 @@
 use std::collections::BTreeMap;
 
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
@@ -33,7 +33,7 @@ use super::computers;
 use super::teams::{self, RoleOverride, Starter, Team, TeamFolder};
 use super::templates::{self, Check, Template, TemplateError, GATE_CHECK};
 use crate::claude::owned::{self, Caller, EFFORT_LEVELS, PERMISSION_MODES};
-use crate::server::auth::{note_device_action, require_dangerous, Authed, ManageData};
+use crate::server::auth::{note_device_action, require_dangerous, Authed, DesktopOnly, ManageData};
 use crate::server::context::ClientContext;
 use crate::server::devices::audit::AuditEntry;
 use crate::server::error::{ApiError, ApiResult};
@@ -49,8 +49,9 @@ mod tasks;
 mod thread;
 
 use goals::{
-    answer_question, cancel_goal_gate, create_goal, get_goal, get_goal_gate, goal_diff,
-    list_decisions, list_goals, patch_goal, review_goal, send_back_goal, skip_goal_gate,
+    answer_question, cancel_goal_gate, create_goal, get_goal, get_goal_gate, get_package,
+    goal_diff, list_decisions, list_goals, patch_goal, reveal_package, review_goal, send_back_goal,
+    skip_goal_gate,
 };
 use library::{
     create_template, delete_template, duplicate_template, get_revision, list_revisions,
@@ -208,6 +209,14 @@ pub fn router() -> axum::Router<AppState> {
             get(get_goal_gate).delete(cancel_goal_gate),
         )
         .route("/teams/{id}/goals/{goal}/gate/skip", post(skip_goal_gate))
+        .route(
+            "/teams/{id}/goals/{goal}/packages/{check}/{n}",
+            get(get_package),
+        )
+        .route(
+            "/teams/{id}/goals/{goal}/packages/{check}/{n}/reveal",
+            post(reveal_package),
+        )
         .route("/teams/{id}/goals/{goal}/diff", get(goal_diff))
         .route(
             "/teams/{id}/goals/{goal}/retrospective",

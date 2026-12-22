@@ -932,6 +932,7 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   roots: 'share folders',
   sync: 'keep code in sync',
   run: 'run commands for your other computers',
+  runFiles: 'send back the files a team’s check makes',
   tasks: 'take tasks',
   teamRoles: 'run a team’s roles',
   teamMessages: 'carry a team’s messages',

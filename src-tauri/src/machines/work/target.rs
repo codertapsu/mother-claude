@@ -24,8 +24,8 @@ use serde_json::{json, Value};
 use super::output::{self, Output};
 use super::shell::{self, Ending, Shell};
 use super::{
-    audit, is_run_id, publish, tail_of, team_work_id, work_id, Artifact, Direction, Run, RunRecord,
-    RunState, LIVE_TAIL, MAX_ARTIFACT, MAX_ARTIFACTS, MAX_COMMAND, MAX_TIMEOUT_SECS, TAIL,
+    audit, files, is_run_id, publish, tail_of, team_work_id, work_id, Direction, Run, RunRecord,
+    RunState, LIVE_TAIL, MAX_ARTIFACT, MAX_COMMAND, MAX_TIMEOUT_SECS, TAIL,
 };
 use crate::claude::paths;
 use crate::machines::chunks::{self, AppendError, Refusal};
@@ -45,8 +45,6 @@ const MANIFEST: &str = "manifest.json";
 const MAX_WAIT_SECS: u64 = 25;
 /// The longest glob.
 const MAX_GLOB: usize = 512;
-/// Entries a glob's walk looks at, at most.
-const MAX_WALK: usize = 200_000;
 /// A run (or a task) whose code stopped coming is over once nothing of it
 /// arrived for this long: the computer that sends it went away in the
 /// middle.
@@ -353,6 +351,9 @@ pub struct BeginBody {
     pub timeout_secs: u64,
     #[serde(default)]
     pub artifacts: Option<String>,
+    /// The globs of the files a team's check brings back.
+    #[serde(default)]
+    pub wanted: Vec<String>,
     #[serde(default)]
     pub dangerous: bool,
     #[serde(default)]
@@ -424,6 +425,13 @@ fn check_begin(b: &BeginBody, in_dir: &Path) -> ApiResult<()> {
         if clean_glob(g).as_deref() != Some(g.as_str()) {
             return Err(bad("The artifacts' glob."));
         }
+    }
+    let clean = |g: &String| clean_glob(g).as_deref() == Some(g.as_str());
+    if b.wanted.len() > files::MAX_FILES
+        || !b.wanted.iter().all(clean)
+        || (b.check.is_none() && !b.wanted.is_empty())
+    {
+        return Err(bad("The files to bring back."));
     }
     if b.session
         .as_deref()
@@ -500,6 +508,12 @@ pub async fn begin(
     let dangerous = b.dangerous || flagged_here(&b.command, &checkout);
     check_dangerous(state, ctx, dangerous)?;
     let via_lan = matches!(ctx.principal, Principal::Peer { lan: true, .. });
+    if let Some(why) = files::no_room(state, 0).filter(|_| b.check.is_some()) {
+        return Err(ApiError::conflict(
+            "disk_full",
+            format!("{why}: make room there."),
+        ));
+    }
     if let Some(run) = state.machines.work.get(&b.run) {
         let (mine, sending) = run.peek(|r| {
             (
@@ -551,6 +565,8 @@ pub async fn begin(
             dangerous,
             timeout_secs: b.timeout_secs,
             artifacts_glob: b.artifacts.clone(),
+            wanted: b.wanted.clone(),
+            files_note: None,
             state: RunState::Sending,
             error: None,
             exit_code: None,
@@ -887,16 +903,9 @@ async fn runner(state: AppState, run: Arc<Run>, snap: String) {
         }
         sink_run.poke();
     });
+    let began = std::time::SystemTime::now();
     let ending = shell::execute(Shell::here(), &r.command, &dir, sink, cancel, deadline).await;
-    let artifacts = match &r.artifacts_glob {
-        Some(glob) if matches!(ending, Ok(Ending::Exited(_))) => {
-            let (f, g) = (PathBuf::from(&r.folder), glob.clone());
-            tokio::task::spawn_blocking(move || list_artifacts(&f, &g))
-                .await
-                .unwrap_or_default()
-        }
-        _ => Vec::new(),
-    };
+    let made = made(&r, &dir, began, &ending).await;
     drop(guard);
     let mut out = run.output.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(o) = out.as_mut() {
@@ -911,7 +920,8 @@ async fn runner(state: AppState, run: Arc<Run>, snap: String) {
         }
         r.ended_at = Some(ended);
         r.duration_ms = Some((ended - started).max(0) as u64);
-        r.artifacts = artifacts;
+        r.artifacts = made.files;
+        r.files_note = made.note;
         match ending {
             Ok(Ending::Exited(code)) => {
                 r.exit_code = code;
@@ -937,57 +947,38 @@ async fn runner(state: AppState, run: Arc<Run>, snap: String) {
     publish(&state);
 }
 
-/// The files `glob` names under `top` (never inside `.git`, never through
-/// a link), at most [`MAX_ARTIFACTS`], by path.
-pub fn list_artifacts(top: &Path, glob: &str) -> Vec<Artifact> {
-    let fold = cfg!(windows);
-    // Start the walk at the glob's literal folders, when it has some.
-    let g = glob.trim_start_matches('/');
-    let mut base: Vec<String> = Vec::new();
-    if g.contains('/') {
-        let segs: Vec<&str> = g.split('/').collect();
-        for s in &segs[..segs.len() - 1] {
-            if s.contains(['*', '?', '[', '{']) || s.is_empty() {
-                break;
-            }
-            base.push((*s).to_string());
+/// The files the run `r` made (its command ran in `dir` from `began` on):
+/// the ones its glob names, for a session; those a team's check brings back,
+/// once its command passed.
+async fn made(
+    r: &RunRecord,
+    dir: &Path,
+    began: std::time::SystemTime,
+    ending: &std::io::Result<Ending>,
+) -> files::Found {
+    let (top, dir, cwd) = (PathBuf::from(&r.folder), dir.to_path_buf(), r.cwd.clone());
+    let (glob, wanted) = (r.artifacts_glob.clone(), r.wanted.clone());
+    let look = match ending {
+        Ok(Ending::Exited(Some(0))) if !wanted.is_empty() => {
+            tokio::task::spawn_blocking(move || {
+                let mut found = files::find(&dir, &wanted, began, files::Most::default());
+                // A run's files are named from its project's top.
+                for f in found.files.iter_mut().filter(|_| !cwd.is_empty()) {
+                    f.path = format!("{cwd}/{}", f.path);
+                }
+                found
+            })
         }
-    }
-    let start = base.iter().fold(top.to_path_buf(), |p, s| p.join(s));
-    let mut out = Vec::new();
-    let mut seen = 0usize;
-    let mut stack = vec![(start, base)];
-    while let Some((dir, comps)) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            seen += 1;
-            if seen > MAX_WALK || out.len() >= MAX_ARTIFACTS * 4 {
-                break;
-            }
-            let name = e.file_name().to_string_lossy().into_owned();
-            if comps.is_empty() && name.eq_ignore_ascii_case(".git") {
-                continue;
-            }
-            let Ok(meta) = std::fs::symlink_metadata(e.path()) else {
-                continue;
-            };
-            let mut c = comps.clone();
-            c.push(name);
-            if meta.is_dir() {
-                stack.push((e.path(), c));
-            } else if meta.is_file() && crate::orchestration::guard::glob_matches(glob, &c, fold) {
-                out.push(Artifact {
-                    path: c.join("/"),
-                    size: meta.len(),
-                });
-            }
-        }
-    }
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    out.truncate(MAX_ARTIFACTS);
-    out
+        Ok(Ending::Exited(_)) => match glob {
+            Some(g) => tokio::task::spawn_blocking(move || files::Found {
+                files: files::list(&top, &g),
+                note: None,
+            }),
+            None => return files::Found::default(),
+        },
+        _ => return files::Found::default(),
+    };
+    look.await.unwrap_or_default()
 }
 
 // ─── its status, output, cancel ────────────────────────────────────────────────
@@ -1169,18 +1160,11 @@ fn artifact_path(state: &AppState, run: &Run, rel: &str) -> ApiResult<(PathBuf, 
             "Another run used the work folder since: run it again to get the file.",
         ));
     }
-    let path = rel
-        .split('/')
-        .fold(PathBuf::from(&r.folder), |p, s| p.join(s));
-    let meta = std::fs::symlink_metadata(&path)
-        .map_err(|_| ApiError::not_found("artifact_gone", "The file is not there any more."))?;
-    if !meta.is_file() {
-        return Err(ApiError::not_found(
-            "artifact_gone",
-            "The file is not there any more.",
-        ));
-    }
-    if meta.len() > MAX_ARTIFACT {
+    let gone = || ApiError::not_found("artifact_gone", "The file is not there any more.");
+    let path = files::inside(Path::new(&r.folder), rel).ok_or_else(gone)?;
+    let meta = std::fs::symlink_metadata(&path).map_err(|_| gone())?;
+    // A team's check brings larger ones, as many as it may in all.
+    if r.wanted.is_empty() && meta.len() > MAX_ARTIFACT {
         return Err(ApiError::new(
             axum::http::StatusCode::PAYLOAD_TOO_LARGE,
             "artifact_too_large",
@@ -1285,45 +1269,5 @@ mod tests {
         assert!(clean_glob(".git/config").is_none());
         assert!(clean_glob("/etc/passwd").is_none());
         assert!(clean_glob("").is_none());
-    }
-
-    #[test]
-    fn a_glob_lists_the_files_it_names_and_never_git_s() {
-        let dir = tempfile::tempdir().unwrap();
-        let top = dir.path();
-        for (p, n) in [
-            ("target/release/app.exe", 3),
-            ("target/release/app.pdb", 5),
-            ("target/debug/app.exe", 7),
-            ("dist/a.js", 1),
-            (".git/HEAD", 1),
-        ] {
-            let f = top.join(p);
-            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
-            std::fs::write(f, vec![b'x'; n]).unwrap();
-        }
-        let got = list_artifacts(top, "target/release/*.exe");
-        assert_eq!(
-            got,
-            vec![Artifact {
-                path: "target/release/app.exe".into(),
-                size: 3
-            }]
-        );
-        let all: Vec<String> = list_artifacts(top, "*.exe")
-            .into_iter()
-            .map(|a| a.path)
-            .collect();
-        assert_eq!(all, vec!["target/debug/app.exe", "target/release/app.exe"]);
-        let release: Vec<String> = list_artifacts(top, "target/release")
-            .into_iter()
-            .map(|a| a.path)
-            .collect();
-        assert_eq!(
-            release,
-            vec!["target/release/app.exe", "target/release/app.pdb"]
-        );
-        assert!(list_artifacts(top, "HEAD").is_empty(), "never inside .git");
-        assert!(list_artifacts(top, "missing/*").is_empty());
     }
 }

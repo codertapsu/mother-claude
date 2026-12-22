@@ -375,7 +375,8 @@ folder of the team's own there at the commit under test). A run then has a
 lane for each computer (`GateRun::split`, `Board::step_ended`), one command
 at a time on each. Only the command passes or fails: a computer that is off
 or refuses is a step that waits (`GateStep.waits`), never a failure and
-never a pass. Such a team has the work its roles on other computers brought
+never a pass; only the user may go on without it (`gate::go_on_without`),
+which is no pass either, and stays on the goal. Such a team has the work its roles on other computers brought
 back checked too, here in `<app data>/gates/<team>/tasks`. A session never
 names the computer of a check (a suggestion's is refused, a proposal's left
 out), and never reaches such a run (`RunRecord.check`). A check marked `whole` runs on a goal's
@@ -386,7 +387,13 @@ worktree of the home repository at the team's branch
 (`code::reset_work_tree`: the user's checkout never touched, the files
 git ignores kept, unregistered when the team goes); a pass opens the
 review, a failure asks the lead for fix tasks (never its to overrule), a
-cancel lets the review go on without it. **Who approves
+cancel lets the review go on without it. It may bring back files its
+command made, such as an installer (`Check.artifacts`, confirmed with the
+command; `gate::packages`, `Goal.packages`): only what that run made, never
+through a link or one whose name usually holds a secret, 10 files and 1 GiB
+at most, copied and hashed into `<app data>/gates/<team>/files` and handed
+out as a download or shown in the file manager — never opened or run.
+**Who approves
 a goal's plan** (`Template.approvals`: the lead, or the user) is the
 team's own setting and a state on the board (`Goal.asked_at`), never an
 approval card — and so are **the lead's questions on a goal**

@@ -1750,6 +1750,7 @@ mod tests {
             finish: None,
             questions: Vec::new(),
             suggestions: Vec::new(),
+            packages: Vec::new(),
             after: Vec::new(),
             plan_rev: None,
             extra: BTreeMap::new(),

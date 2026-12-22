@@ -321,3 +321,75 @@ fn a_cancelled_run_lets_the_review_go_on_and_a_closed_goal_ends_its_run() {
     let json = serde_json::to_value(c.goal.review.as_ref().unwrap()).unwrap();
     assert!(json.get("gate").is_none(), "{json}");
 }
+
+#[test]
+fn a_goal_keeps_what_its_checks_made_the_newest_of_each() {
+    let rule = whole_rule();
+    let mut b = goal_board();
+    done_by(&mut b, 1, "impl-a", 3);
+    done_by(&mut b, 2, "impl-b", 5);
+    b.open_final_review_with(1, &rule, Some(AT.into()), None, 6)
+        .unwrap();
+    let made = |check: &str, run: u32, names: &[&str]| Package {
+        check: check.into(),
+        machine: Some("pc".into()),
+        machine_name: "DESKTOP-PC".into(),
+        run,
+        files: names
+            .iter()
+            .map(|n| PackageFile {
+                path: format!("dist/{n}"),
+                size: 2048,
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    };
+    b.whole_started(1, 1, Some(AT.into()), 7).unwrap();
+    let c = b.keep_package(1, made("e2e", 1, &["app.msi"]), 8).unwrap();
+    assert!(c.kinds.is_empty() && c.goal.status == GoalStatus::Active);
+    assert!(goal_logged(
+        &c.goal,
+        "package",
+        "check e2e made app.msi (2 KB) on DESKTOP-PC"
+    ));
+    // Another check's stays beside it; its own newer one takes its place.
+    b.keep_package(1, made("docs", 1, &["a", "b"]), 8).unwrap();
+    b.keep_package(1, made("e2e", 1, &["app-2.msi"]), 9)
+        .unwrap();
+    let of = |b: &Board| -> Vec<String> {
+        let packages = &b.goal(1).unwrap().packages;
+        packages.iter().map(|p| p.files[0].path.clone()).collect()
+    };
+    assert_eq!(of(&b), ["dist/a", "dist/app-2.msi"]);
+    // Only the run under way brings some, and no other goal's.
+    assert!(b.keep_package(1, made("e2e", 2, &["late"]), 9).is_none());
+    assert!(b.keep_package(7, made("e2e", 1, &["none"]), 9).is_none());
+
+    // The review's task names them, and the lead hears of them.
+    let c = b
+        .whole_ended(1, 1, ended(&["e2e", "docs"], None), &rule, 10)
+        .unwrap();
+    let words = " It made a (2 KB), b (2 KB) on DESKTOP-PC, and app-2.msi (2 KB) on DESKTOP-PC: \
+                 your user has it on the goal's sheet.";
+    assert_eq!(c.goal.made_words(1), words);
+    assert_eq!(c.goal.made_words(2), "");
+    let review = &c.tasks[0].task.goal;
+    assert!(
+        review.contains(&format!("they passed.{words} Give your verdict")),
+        "{review}"
+    );
+    assert_eq!(
+        b.packages_in_use(),
+        [(1, "docs".to_string(), 1), (1, "e2e".to_string(), 1)],
+        "the run is over"
+    );
+
+    // Long after the goal ended they go.
+    assert!(b.old_packages(i64::MAX).is_empty(), "it goes on");
+    b.goals[0].ended_at = Some(50);
+    assert!(b.old_packages(50).is_empty());
+    assert_eq!(b.old_packages(51), [1]);
+    assert!(b.drop_packages(1, 60).unwrap().goal.packages.is_empty());
+    assert!(b.drop_packages(1, 61).is_none());
+}

@@ -10,7 +10,9 @@
 //! permission missing, the project not there, its work folder in use, a
 //! lost connection: the step waits, says why, and is tried again
 //! ([`RETRY_MS`]) — never a failed test, nor a passed one. A run there goes
-//! on while Mother Claude starts again here, and is picked up.
+//! on while Mother Claude starts again here, and is picked up. The files a
+//! check brings back come before its step ends ([`packages::from_there`]),
+//! while its work folder there is as that run left it.
 
 use super::*;
 use crate::machines::work::output::Page;
@@ -49,7 +51,14 @@ pub(super) async fn start(
     let Some(first) = steps.first().cloned() else {
         return;
     };
-    if let Some(why) = computers::why_not(state, machine, &first.machine_name) {
+    let files = |s: &GateStep| brings(team, subject, &s.check).is_some();
+    let why = computers::why_not(state, machine, &first.machine_name).or_else(|| {
+        match steps.iter().any(files) {
+            true => computers::no_files_from(state, machine),
+            false => None,
+        }
+    });
+    if let Some(why) = why {
         waits(state, team, subject, run, machine, &why).await;
         return;
     }
@@ -255,16 +264,7 @@ impl There {
                 }
                 _ = cancelled(cancel) => {
                     let _ = source::cancel_run(state, &run).await;
-                    return match state.teams.gates.stop_of(&self.lane()) {
-                        Some(Stop::Cut(why)) => End::Cut(why),
-                        Some(Stop::Cancel(why)) => {
-                            let end = self.ended(step, GateState::Cancelled, Some(why));
-                            End::Step(Box::new(end))
-                        }
-                        None => {
-                            End::Step(Box::new(self.ended(step, GateState::Cancelled, None)))
-                        }
-                    };
+                    return self.stopped(state, step);
                 }
                 _ = out_of_time => {
                     late = true;
@@ -278,11 +278,40 @@ impl There {
         }
         let r = run.record();
         let end = self.read(step, &r, late, part.timeout);
-        if matches!(end, End::Step(_)) {
-            let log = prepare_log(state, &team.id, self.subject, self.run, Some(&step.check));
-            keep_log(state, &r, log).await;
+        let End::Step(ended) = &end else {
+            return end;
+        };
+        let log = prepare_log(state, &team.id, self.subject, self.run, Some(&step.check));
+        keep_log(state, &r, log).await;
+        let brings = brings(team, self.subject, &step.check);
+        if let (GateState::Passed, Some((goal, check))) = (ended.state, brings) {
+            let of = packages::Of {
+                team,
+                goal,
+                run: self.run,
+                check: &check,
+                commit: Some(&self.commit),
+            };
+            tokio::select! {
+                came = packages::from_there(state, &of, &r) => {
+                    if let Err(why) = came {
+                        return End::Later(why);
+                    }
+                }
+                _ = cancelled(cancel) => return self.stopped(state, step),
+            }
         }
         end
+    }
+
+    /// How the step ends when what runs in its lane is stopped.
+    fn stopped(&self, state: &AppState, step: &GateStep) -> End {
+        let why = match state.teams.gates.stop_of(&self.lane()) {
+            Some(Stop::Cut(why)) => return End::Cut(why),
+            Some(Stop::Cancel(why)) => Some(why),
+            None => None,
+        };
+        End::Step(Box::new(self.ended(step, GateState::Cancelled, why)))
     }
 
     /// The board has the step's run there, and — once its command runs —
@@ -356,11 +385,12 @@ impl There {
         if let Some(why) = &there.dangerous {
             return Err(format!("{name} never runs it unasked: the command {why}."));
         }
-        let title = team
+        let check = team
             .template
             .checks()
             .into_iter()
-            .find(|c| c.id == step.check);
+            .find(|c| c.id == step.check)
+            .unwrap_or_default();
         let secs = (part.timeout.as_secs().max(1) + SPARE_SECS).min(MAX_TIMEOUT_SECS);
         let order = Order {
             top,
@@ -368,6 +398,10 @@ impl There {
             project,
             cwd: self.place.rel.clone(),
             command: step.cmd.clone(),
+            wanted: match brings(team, self.subject, &step.check) {
+                Some((_, c)) => c.artifacts,
+                None => Vec::new(),
+            },
             timeout_secs: secs,
             // How a computer from before checks lists it.
             session_title: Some(format!("The checks of the {} team", team.label)),
@@ -375,7 +409,7 @@ impl There {
                 team: team.id.clone(),
                 label: team.label.clone(),
                 check: step.check.clone(),
-                title: title.map(|c| c.title).unwrap_or_default(),
+                title: check.title,
                 task: match self.subject {
                     Subject::Task(t) => Some(t),
                     Subject::Goal(_) => None,

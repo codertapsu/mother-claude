@@ -35,7 +35,9 @@
 //! and the output's last 64 KiB; the whole output kept there a day, paged
 //! (`machine_output`); files a glob names listed with their sizes and
 //! fetched on request (64 MiB at most each) into the session's project
-//! under `.mother-claude/artifacts/<run>/`, which git ignores.
+//! under `.mother-claude/artifacts/<run>/`, which git ignores. A team's
+//! check brings back the files its template names (`files`, docs/TEAMS.md
+//! "Packages") into the asking computer's data folder.
 //!
 //! **Long runs** (decision 5): `machine_run` waits up to 10 minutes, then
 //! answers *still running* with the run's id; `machine_wait`,
@@ -66,6 +68,7 @@
 //! what it did for a task comes back as
 //! `mother-claude/<machine>/<team>/<role>-<task>`.
 
+pub mod files;
 pub mod grants;
 pub mod mcp;
 pub mod output;
@@ -340,6 +343,13 @@ pub struct RunRecord {
     pub timeout_secs: u64,
     #[serde(default)]
     pub artifacts_glob: Option<String>,
+    /// The files a team's check brings back, by their globs below the folder
+    /// it runs in ([`files::find`]); listed in `artifacts` once its command
+    /// passed, what it leaves said in `files_note`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wanted: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_note: Option<String>,
     pub state: RunState,
     #[serde(default)]
     pub error: Option<String>,
@@ -577,6 +587,9 @@ pub struct WorkState {
     /// Team roles this computer runs for other computers' leads, and the
     /// folders a lead's own transfers use (`roles`).
     pub roles: roles::Roles,
+    /// The room a team's checks leave free on this computer's disk
+    /// ([`files::ROOM`]; tests ask for more).
+    room: std::sync::atomic::AtomicU64,
 }
 
 impl std::fmt::Debug for WorkState {
@@ -604,7 +617,13 @@ impl WorkState {
             locks: Mutex::new(HashMap::new()),
             resets: Mutex::new(HashMap::new()),
             chunks: tokio::sync::Mutex::new(()),
+            room: std::sync::atomic::AtomicU64::new(files::ROOM),
         }
+    }
+
+    /// Leave `bytes` free on this computer's disk (tests).
+    pub fn keep_free(&self, bytes: u64) {
+        self.room.store(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// `<app data>/machines/work`.

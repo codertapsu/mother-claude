@@ -34,8 +34,10 @@
 //! again. It runs only the commands the person who started, last resumed or
 //! last changed the team confirmed, each on the computer they confirmed it
 //! for (`Team::gate_sha256`), and never one the classifier flags
-//! (`pending::sensitive_command`).
+//! (`pending::sensitive_command`). The files a check on a whole change
+//! names are kept on its goal once its command passed ([`packages`]).
 
+mod packages;
 mod there;
 
 use std::collections::HashMap;
@@ -51,12 +53,14 @@ use super::board::{
 };
 use super::teams::Team;
 use crate::machines::code;
+use crate::machines::work::files;
 use crate::machines::work::output::Output;
 use crate::machines::work::shell::{self, Ending, Shell, Sink};
 use crate::state::AppState;
 
 /// What a run checks: a task's work, or a goal's whole change.
 pub use super::board::GateOf as Subject;
+pub use packages::file as package_file;
 
 /// The runs of one task whose logs are kept (the last ones).
 pub const LOGS_KEPT: u32 = 3;
@@ -131,6 +135,9 @@ pub struct Gates {
     /// The computers a team's checks have waited long for, that its user
     /// was told of ([`tell_waits`]).
     told: Mutex<Told>,
+    /// When the packages of goals long ended were last looked for (epoch
+    /// ms, [`packages::sweep`]).
+    swept: Mutex<i64>,
 }
 
 /// The waits for a computer the user was told of: each once, and none that
@@ -447,6 +454,7 @@ pub async fn pump(state: &AppState) {
         .collect();
     waiting.sort_by(|a, b| (a.0, &a.1.id, a.2).cmp(&(b.0, &b.1.id, b.2)));
     tell_waits(state, &waiting);
+    packages::sweep(state, &teams).await;
     for (_, team, subject, g) in &waiting {
         for lane in g.lanes_waiting() {
             if state.teams.gates.jobs().iter().any(|(.., l)| *l == lane) {
@@ -869,6 +877,10 @@ async fn here(state: &AppState, team: &Team, subject: Subject, run: u32) {
     let Some(g) = ready(state, team, subject, run, &None).await else {
         return;
     };
+    if let Some(why) = files::no_room(state, 0) {
+        let why = format!("{why}: make room there");
+        return not_run(state, team, subject, run, why).await;
+    }
     let place = match place_of(state, team, subject, &g).await {
         Ok(Some(p)) => p,
         Ok(None) => return,
@@ -1055,9 +1067,22 @@ async fn run_here(state: &AppState, team: &Team, job: Job, cancel: watch::Receiv
                 ..Default::default()
             }),
             Ok(()) => {
+                let since = std::time::SystemTime::now();
                 let (ending, tail) = execute(&job, part, &cancel).await;
                 if let Ok(Ending::Exited(code)) = &ending {
                     exit = *code;
+                }
+                if let (Ok(Ending::Exited(Some(0))), Some((goal, check))) =
+                    (&ending, brings(team, subject, &part.check))
+                {
+                    let of = packages::Of {
+                        team,
+                        goal,
+                        run,
+                        check: &check,
+                        commit: job.place.commit.as_deref(),
+                    };
+                    packages::from_here(state, &of, &job.place.dir, since).await;
                 }
                 let stop = state.teams.gates.stop_of(&None);
                 let this = ended_as(&ending, tail, &stop, part.timeout);
@@ -1109,6 +1134,16 @@ async fn run_here(state: &AppState, team: &Team, job: Job, cancel: watch::Receiv
     let cmds: Vec<&str> = job.parts.iter().map(|p| p.cmd.as_str()).collect();
     note(state, team, subject, run, None, outcome, exit, began, &cmds);
     done(state, &None);
+}
+
+/// The goal and the check `id` of a run of `subject`, when that check
+/// brings files back: only one on a goal's whole change does.
+fn brings(team: &Team, subject: Subject, id: &str) -> Option<(u64, super::templates::Check)> {
+    let Subject::Goal(goal) = subject else {
+        return None;
+    };
+    let check = team.template.checks().into_iter().find(|c| c.id == id)?;
+    (!check.artifacts.is_empty()).then_some((goal, check))
 }
 
 /// One command of a run, in its place here: how it ended, and the end of

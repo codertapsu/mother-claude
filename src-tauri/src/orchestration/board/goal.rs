@@ -116,6 +116,10 @@ pub struct Goal {
     /// close ([`Suggestion`]): the user applies each, or not.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub suggestions: Vec<Suggestion>,
+    /// What the checks on its whole change made and brought here, each
+    /// check's newest ([`Package`]).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub packages: Vec<Package>,
     pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -870,11 +874,12 @@ impl Board {
             ),
             goal: format!(
                 "Review the whole change of goal {g} at stage {}{round}: does it do what the \
-                 goal's brief asks, and is it right as a whole?{}{} Give your verdict with \
+                 goal's brief asks, and is it right as a whole?{}{}{} Give your verdict with \
                  task_review {{\"goal\": {g}}}.",
                 st.stage,
                 looks_at(stage),
-                checks.map(checks_words).unwrap_or_default()
+                checks.map(checks_words).unwrap_or_default(),
+                checks.map(|x| goal.made_words(x.run)).unwrap_or_default()
             ),
             role: (st.reviewer == Reviewer::Role).then(|| by.clone()),
             kind: (st.reviewer == Reviewer::Kind).then(|| by.clone()),

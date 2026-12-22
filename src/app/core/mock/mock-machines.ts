@@ -46,6 +46,7 @@ const ALL_CAPABILITIES = [
   'ignoredFiles',
   'replaceBranch',
   'run',
+  'runFiles',
   'tasks',
   'teamRoles',
   'teamMessages',
@@ -323,6 +324,7 @@ export class MockMachines {
             lacks: [
               'sync',
               'run',
+              'runFiles',
               'tasks',
               'teamRoles',
               'teamMessages',

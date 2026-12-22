@@ -26,6 +26,7 @@ pub const NAMED: &[&str] = &[
     super::roots::CAPABILITY,
     protocol::SYNC,
     super::work::CAPABILITY,
+    super::work::files::CAPABILITY,
     super::work::tasks::CAPABILITY,
     super::work::roles::CAPABILITY,
     super::work::roles::MESSAGES,

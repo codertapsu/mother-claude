@@ -32,6 +32,7 @@ pub const CAPABILITIES: &[&str] = &[
     REPLACE_BRANCH,
     super::copies::CAPABILITY,
     super::work::CAPABILITY,
+    super::work::files::CAPABILITY,
     super::work::tasks::CAPABILITY,
     super::work::roles::CAPABILITY,
     super::work::roles::MESSAGES,

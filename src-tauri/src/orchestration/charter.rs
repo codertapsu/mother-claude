@@ -1651,9 +1651,18 @@ fn whole_words(t: &super::templates::Template, on: &CheckComputers) -> Option<St
                 false => c.cmd.clone(),
             };
             let on = on_computer(c, on);
-            match when_changed(&c.paths) {
-                w if w.is_empty() => format!("`{cmd}`{on}"),
-                w => format!("`{cmd}`{on} ({})", w.trim()),
+            let when = when_changed(&c.paths);
+            let brings = match c.artifacts.is_empty() {
+                true => "",
+                false => "your user gets the files it makes",
+            };
+            let more: Vec<&str> = [when.trim(), brings]
+                .into_iter()
+                .filter(|w| !w.is_empty())
+                .collect();
+            match more.is_empty() {
+                true => format!("`{cmd}`{on}"),
+                false => format!("`{cmd}`{on} ({})", more.join("; ")),
             }
         })
         .collect();
@@ -2619,6 +2628,11 @@ mod tests {
             !text.contains("the checks (`npm run lint`; `npm run e2e`"),
             "{text}"
         );
+        // One that brings back what it makes.
+        whole.template.integration.checks[1].artifacts = vec!["dist/*.dmg".into()];
+        let text = charter(&whole, &lead);
+        let brings = "`npm run e2e` (when web/** changes; your user gets the files it makes) on";
+        assert!(text.contains(brings), "{text}");
         // The gate alone reads as it always did.
         assert_eq!(
             checks_words(&templates::builtins()[0], &Default::default()).as_deref(),

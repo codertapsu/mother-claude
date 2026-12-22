@@ -204,6 +204,97 @@ pub async fn skip_goal_gate(
         .ok_or_else(|| board_error(BoardError::NoGoal(goal)))
 }
 
+/// The file `n` (from 1) of what `check` made of goal `goal`, and where it
+/// is: `404 package_not_found` once the goal names none, or it is gone.
+fn package_of(
+    state: &AppState,
+    team: &Team,
+    goal: u64,
+    check: &str,
+    n: usize,
+) -> ApiResult<(std::path::PathBuf, super::super::board::PackageFile)> {
+    super::super::gate::package_file(state, team, goal, check, n).ok_or_else(|| {
+        ApiError::not_found(
+            "package_not_found",
+            format!("Goal {goal} has no such file, or it is no longer kept."),
+        )
+    })
+}
+
+/// `GET /api/teams/{id}/goals/{goal}/packages/{check}/{n}` → the `n`th file
+/// (from 1) of what a check on the goal's whole change made, to save: never
+/// shown, its bytes as they came.
+pub async fn get_package(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, goal, check, n)): Path<(String, u64, String, usize)>,
+) -> ApiResult<Response> {
+    use tokio::io::AsyncReadExt;
+    let team = team_of(&state, &id)?;
+    let (path, file) = package_of(&state, &team, goal, &check, n)?;
+    let open = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    let bytes = futures_util::stream::try_unfold(open, |mut f| async move {
+        let mut part = vec![0u8; 256 * 1024];
+        let read = f.read(&mut part).await?;
+        part.truncate(read);
+        let next = (read > 0).then(|| (axum::body::Bytes::from(part), f));
+        Ok::<_, std::io::Error>(next)
+    });
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::CONTENT_LENGTH, file.size.to_string()),
+            (header::CONTENT_DISPOSITION, saved_as(file.name())),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        axum::body::Body::from_stream(bytes),
+    )
+        .into_response())
+}
+
+/// The header that has a browser save what it gets as `name`: in ASCII, and
+/// as it is (RFC 6266).
+fn saved_as(name: &str) -> String {
+    let plain: String = name
+        .chars()
+        .map(|c| match c {
+            ' '..='~' if !matches!(c, '"' | '\\' | '%') => c,
+            _ => '_',
+        })
+        .collect();
+    let whole: String = name
+        .bytes()
+        .map(|b| match b {
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(b).to_string()
+            }
+            b => format!("%{b:02X}"),
+        })
+        .collect();
+    format!("attachment; filename=\"{plain}\"; filename*=UTF-8''{whole}")
+}
+
+/// `POST /api/teams/{id}/goals/{goal}/packages/{check}/{n}/reveal` → `204`:
+/// that file selected in Finder or File Explorer on this computer. Mother
+/// Claude never opens one itself.
+pub async fn reveal_package(
+    DesktopOnly(_ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Path((id, goal, check, n)): Path<(String, u64, String, usize)>,
+) -> ApiResult<StatusCode> {
+    use crate::claude::reveal::Target;
+    let team = team_of(&state, &id)?;
+    let (path, _) = package_of(&state, &team, goal, &check, n)?;
+    let shown = tokio::task::spawn_blocking(move || state.reveal.reveal(&Target::File(path)))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    shown.map_err(|e| ApiError::internal(format!("The file manager could not be opened: {e}")))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `goal` as the screens are given it ([`super::super::board::Board::shown_goal`]):
 /// with its plan's revision while it is in planning.
 fn shown(state: &AppState, team: &Team, goal: &Goal) -> Goal {
@@ -429,4 +520,21 @@ pub async fn answer_question(
     );
     super::super::delegation::on_goal_change(&state, &id, change).await;
     Ok(Json(shown(&state, &team, &out)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::saved_as;
+
+    #[test]
+    fn a_file_is_saved_by_its_name_whatever_is_in_it() {
+        assert_eq!(
+            saved_as("app 1.0.msi"),
+            "attachment; filename=\"app 1.0.msi\"; filename*=UTF-8''app%201.0.msi"
+        );
+        assert_eq!(
+            saved_as("a\"\r\nb%.é"),
+            "attachment; filename=\"a___b_._\"; filename*=UTF-8''a%22%0D%0Ab%25.%C3%A9"
+        );
+    }
 }
