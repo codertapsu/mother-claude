@@ -445,8 +445,12 @@ where
 /// also go out in full as `pending{item}` frames (session + inbox
 /// subscribers).
 pub async fn sync_pending(state: &AppState, session_id: &str) {
+    // The store is read under the snapshot's lock, never before it: of two
+    // calls for one session, one that read first and wrote last would put
+    // back a card that was answered in between (until the next refresh).
+    let mut snap = state.snapshot.write().await;
     let live = state.pending.list(session_id);
-    patch_session(state, session_id, |s| {
+    if let Some(s) = snap.sessions.iter_mut().find(|s| s.id == session_id) {
         let before = s.status;
         let observed: Vec<PendingPreview> = s.pending.drain(..).filter(|p| !p.answerable).collect();
         s.pending = live.iter().map(PendingPreview::from).collect();
@@ -465,20 +469,17 @@ pub async fn sync_pending(state: &AppState, session_id: &str) {
         if s.status != before || s.status == SessionStatus::Waiting {
             s.activity = crate::claude::summaries::activity_for(s.status, &s.pending);
         }
-    })
-    .await;
+        diff_and_broadcast(state, &mut snap, Some(session_id));
+    }
     // Announce each store item once, whether or not the session is in the
-    // snapshot yet (a refresh may already have listed its preview).
-    let fresh: Vec<PendingItem> = {
-        let all: HashSet<String> = state.pending.all().into_iter().map(|p| p.id).collect();
-        let mut snap = state.snapshot.write().await;
-        snap.announced.retain(|id| all.contains(id));
-        live.into_iter()
-            .filter(|p| snap.announced.insert(p.id.clone()))
-            .collect()
-    };
-    for item in fresh {
-        publish_pending(state, item);
+    // snapshot yet (a refresh may already have listed its preview), still
+    // under the lock: a later call's list goes out after this one's.
+    let all: HashSet<String> = state.pending.all().into_iter().map(|p| p.id).collect();
+    snap.announced.retain(|id| all.contains(id));
+    for item in live {
+        if snap.announced.insert(item.id.clone()) {
+            publish_pending(state, item);
+        }
     }
 }
 
