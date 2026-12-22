@@ -888,7 +888,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Tác vụ đi qua các cột **Cần làm**, **Đã nhận**, **Đang làm**, **Xem xét**, **Xong**, **Thất bại** và **Đã hủy**. Trên điện thoại, ô chọn **Trạng thái** hiện từng cột một.',
           'Khi bảng đã có mục tiêu, mỗi mục tiêu có một làn riêng: trạng thái, số tác vụ đã xong, và các tác vụ của nó. Mục tiêu đã kết thúc được thu gọn sẵn; nút trước tiêu đề của nó để thu gọn hoặc mở ra. **Tác vụ không thuộc mục tiêu nào** nằm cuối cùng.',
           'Trưởng nhóm viết các tác vụ, còn các phiên vai trò báo cáo về tác vụ của mình. Bạn cũng có thể thêm mục tiêu và tác vụ.',
-          'Ô của mỗi tác vụ cho biết điều gì đang giữ nó lại: **chờ kế hoạch**, **chờ #3** (một tác vụ mà nó dựa trên), **chờ mục tiêu #2** (một mục tiêu mà mục tiêu của nó làm sau), **không bắt đầu được** (một tác vụ mà nó dựa trên đã kết thúc mà chưa xong, hoặc một mục tiêu mà mục tiêu của nó làm sau đã bị hủy), **được đề xuất**, **cần một quyết định** (hoặc **cần bạn**), **bị chặn**, và **còn băn khoăn** khi nó đã xong nhưng còn điều băn khoăn.',
+          'Ô của mỗi tác vụ cho biết điều gì đang giữ nó lại: **chờ kế hoạch**, **chờ #3** (một tác vụ mà nó dựa trên), **chờ gộp #3** (tác vụ đó đã xong nhưng kết quả chưa được gộp), **chờ mục tiêu #2** (một mục tiêu mà mục tiêu của nó làm sau), **không bắt đầu được** (một tác vụ mà nó dựa trên đã kết thúc mà chưa xong, hoặc một mục tiêu mà mục tiêu của nó làm sau đã bị hủy), **được đề xuất**, **cần một quyết định** (hoặc **cần bạn**), **bị chặn**, và khi đã xong thì **chờ gộp**, cùng **còn băn khoăn** nếu nó còn điều băn khoăn.',
           'Làn của một mục tiêu ghi **sau mục tiêu #2** khi các tác vụ của nó đang chờ mục tiêu đó, và **một câu hỏi cho bạn** khi trưởng nhóm hỏi bạn về nó.',
           'Tác vụ ở cột **Xem xét** cho biết việc xem xét nó đang ở đâu: **bước 2**, **cần bạn xem xét**, **cần phán quyết** hoặc **đang kiểm tra**. Tác vụ bị một lần xem xét trả lại ghi **bị trả lại**, còn tác vụ trượt cổng kiểm tra ghi **kiểm tra trượt**. Tác vụ xem xét nằm dưới tác vụ mà nó xem xét (**việc xem xét**), lần xem xét cuối của một mục tiêu nằm ở đầu làn của mục tiêu đó, và cả hai đều không được tính vào số tác vụ của bảng.',
         ],
@@ -918,7 +918,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         steps: [
           'Trong nhóm, nhấn **Tác vụ mới**.',
           'Điền **Tiêu đề** và **Việc cần làm**: làm gì, vì sao, và thế nào là xong.',
-          'Tùy chọn: ở **Cho mục tiêu**, chọn mục tiêu mà tác vụ phục vụ, và ở **Dựa trên (số của các tác vụ)**, các tác vụ mà nó dựa trên, ví dụ `3, 4`: tác vụ bắt đầu khi từng tác vụ đó đã xong (được chấp nhận).',
+          'Tùy chọn: ở **Cho mục tiêu**, chọn mục tiêu mà tác vụ phục vụ, và ở **Dựa trên (số của các tác vụ)**, các tác vụ mà nó dựa trên, ví dụ `3, 4`: tác vụ bắt đầu khi từng tác vụ đó đã xong (được chấp nhận) và trưởng nhóm đã gộp kết quả của nó.',
           'Tùy chọn: viết **Tiêu chí nghiệm thu (mỗi dòng một tiêu chí)**.',
           'Chọn **Vai trò** và **Ưu tiên**. Khi các vai trò cùng một loại, một lựa chọn như **Bất kỳ implementer nào** giao tác vụ cho vai trò rảnh đầu tiên trong số đó.',
           'Tùy chọn: chọn **Loại** và điền **Tệp (mỗi dòng một tệp)** và **Ràng buộc (mỗi dòng một ràng buộc)**.',
@@ -953,7 +953,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Trang của tác vụ cho biết mục tiêu mà nó phục vụ, các tác vụ mà nó dựa trên và tiến độ của từng tác vụ đó, và điều nó đang chờ.',
           'Đổi **Ưu tiên**, **Vai trò** hoặc **Dựa trên (số của các tác vụ)** của tác vụ khi nó chưa kết thúc.',
           'Nhập **Ghi chú cho phiên** và nhấn **Thêm ghi chú**.',
-          'Nhấn **Bỏ chặn** trên tác vụ bị chặn, hoặc **Trả lời** khi phiên giữ nó cần điều gì đó (bên dưới). Tác vụ đang chờ kế hoạch của mục tiêu hoặc chờ các tác vụ mà nó dựa trên sẽ tự bắt đầu, khi kế hoạch được duyệt và các tác vụ đó đã xong.',
+          'Nhấn **Bỏ chặn** trên tác vụ bị chặn, hoặc **Trả lời** khi phiên giữ nó cần điều gì đó (bên dưới). Tác vụ đang chờ kế hoạch của mục tiêu hoặc chờ các tác vụ mà nó dựa trên sẽ tự bắt đầu, khi kế hoạch được duyệt và các tác vụ đó đã xong và được gộp.',
           'Ở cột Xem xét, nhấn **Chấp nhận** hoặc **Trả lại**. Muốn nâng cấp tác vụ, hãy đánh dấu **Khi trả lại: dùng mô hình mạnh hơn hoặc nỗ lực cao hơn** trước. Khi có các bước xem xét, **Chấp nhận luôn** kết thúc việc xem xét ở mọi bước, còn ở bước của bạn hoặc của trưởng nhóm, bạn đưa ra kết luận thay vào đó (bên dưới).',
           'Ở **Kết quả**, tác vụ đã xong hiện **Điều còn băn khoăn** và **Bằng chứng, theo báo cáo của vai trò** của phiên giữ nó: từng lệnh nó đã chạy, kèm mã thoát và những gì lệnh in ra. Mother Claude không chạy lệnh nào trong số đó. Cổng kiểm tra mà Mother Claude tự chạy nằm riêng, ở **Bằng chứng, do Mother Claude chạy**.',
           'Ở **Tiêu chí nghiệm thu**, mỗi tiêu chí hiện câu trả lời mà vai trò đưa ra khi làm xong: **Đạt**, **Thất bại**, **Bị chặn** hoặc **Chưa chạy**, kèm điều đã cho thấy nó. Cũng như bằng chứng, các câu trả lời là lời khẳng định của vai trò.',
@@ -961,6 +961,18 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Ở **Sản phẩm bàn giao**, tác vụ liệt kê các tệp nó phải để lại và, khi đã xong, những gì Mother Claude tìm thấy ở mỗi tệp: **Đã bàn giao**, **Thiếu**, **Trống**, **Không đổi**, **Không phải tệp** hoặc **Chưa kiểm tra**. Vai trò không thể báo tác vụ là xong khi còn một tệp bị thiếu, trống hoặc không đổi. Nhấn **Đọc** để đọc một tệp đã được bàn giao, ở đây hoặc trên điện thoại: một tài liệu Markdown, văn bản thường hoặc một hình ảnh, kèm việc nó có thay đổi từ đó hay không.',
           '**Hủy tác vụ** để dừng nó; **Mở lại** đưa tác vụ đã kết thúc trở lại.',
           'Ở **Tin nhắn**, trang của tác vụ hiện những gì nhóm đã viết về nó.',
+        ],
+      },
+      {
+        heading: 'Mã nguồn xuất phát của tác vụ, và việc gộp',
+        intro:
+          'Một vai trò có worktree riêng bắt đầu mỗi tác vụ từ mã nguồn mới nhất của nhóm, và những gì dựa trên một tác vụ đã xong phải chờ trưởng nhóm gộp kết quả của tác vụ đó.',
+        points: [
+          'Mỗi tác vụ mở đầu bằng các lệnh git đưa worktree của vai trò về mã nguồn đó. Vai trò chạy các lệnh này trước tiên, và đúng các lệnh đó không cần xin quyền. Trang của tác vụ cho thấy commit và các lệnh ở **Mã nguồn xuất phát**.',
+          'Không có gì của vai trò bị mất: kết quả đã xong mà chưa được gộp vẫn nằm dưới mã nguồn mới, còn kết quả bị từ chối được giữ trên một nhánh, `mother-claude/kept/<role>-<task>`.',
+          'Trên máy tính khác, Mother Claude gửi mã nguồn và tự đặt worktree của vai trò ở đó, trước mỗi tác vụ. Trong lúc ấy ô của vai trò cho biết: **Mã nguồn cho tác vụ #4 đang được gửi đến DESKTOP-PC**.',
+          'Một tác vụ đã xong mà trưởng nhóm chưa gộp kết quả hiện **chờ gộp**. Cho đến khi được gộp, các tác vụ dựa trên nó phải chờ, và các lệnh kiểm tra trên toàn bộ thay đổi của mục tiêu, bước xem xét cuối cùng việc đóng mục tiêu cũng vậy.',
+          'Mother Claude tự nhận ra lần gộp. Nó không nhận ra được squash hay rebase: khi đó trưởng nhóm cho biết, hoặc bạn nhấn **Đã được gộp** trên trang của tác vụ, cả với kết quả không ai cần gộp.',
         ],
       },
       {
@@ -1021,7 +1033,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Trang của tác vụ hiện **Cổng kiểm tra, do Mother Claude chạy**: lần chạy gần nhất, phần cuối kết quả của nó và **Xem toàn bộ nhật ký**. **Dừng cổng kiểm tra** để việc xem xét tiếp tục mà không có nó; **Chạy lại cổng kiểm tra** cần ứng dụng máy tính hoặc một thiết bị bạn đã cho phép thao tác nguy hiểm.',
           'Ngoài cổng kiểm tra, một mẫu có thể có các **Kiểm tra** (**Thêm một lệnh kiểm tra**, trên **Gộp**), nhiều nhất sáu lệnh, mỗi lệnh có **Nó kiểm tra gì**, một **Thư mục** (**Mọi thư mục**, như cổng kiểm tra, hoặc một thư mục của nhóm), **Tác vụ được kiểm tra** và **Chỉ khi các tệp này thay đổi**: chẳng hạn `cargo test` chỉ khi `src-tauri/` thay đổi. Một lệnh kiểm tra vẫn chạy khi Mother Claude không biết được tác vụ đã thay đổi gì.',
           'Mother Claude chạy cổng kiểm tra, rồi từng lệnh kiểm tra hợp với tác vụ, lần lượt, trong cùng worktree, và dừng ở lệnh đầu tiên không đạt. Khi đó trang của tác vụ hiện **Các lệnh kiểm tra, do Mother Claude chạy**: từng phần với lệnh và kết quả của nó, và **Chưa chạy** cho phần nằm sau một lần trượt. **Dừng các lệnh kiểm tra** và **Chạy lại các lệnh kiểm tra** hoạt động như các nút của cổng kiểm tra.',
-          'Một lệnh kiểm tra được đánh dấu **Trên toàn bộ thay đổi của một mục tiêu, trước bước xem xét cuối** chạy khi mọi tác vụ của mục tiêu đã xong, trên nhánh của nhóm, trong một thư mục riêng của Mother Claude: bản checkout của bạn không bao giờ bị động đến, và các tệp git bỏ qua được giữ lại giữa các lần chạy, nên các thư viện phụ thuộc chỉ cài một lần. Mục tiêu ghi **Mother Claude đang chạy các lệnh kiểm tra**, và trang của nó hiện **Các lệnh kiểm tra trên toàn bộ thay đổi, do Mother Claude chạy**.',
+          'Một lệnh kiểm tra được đánh dấu **Trên toàn bộ thay đổi của một mục tiêu, trước bước xem xét cuối** chạy khi mọi tác vụ của mục tiêu đã xong và được gộp, trên nhánh của nhóm, trong một thư mục riêng của Mother Claude: bản checkout của bạn không bao giờ bị động đến, và các tệp git bỏ qua được giữ lại giữa các lần chạy, nên các thư viện phụ thuộc chỉ cài một lần. Mục tiêu ghi **Mother Claude đang chạy các lệnh kiểm tra**, và trang của nó hiện **Các lệnh kiểm tra trên toàn bộ thay đổi, do Mother Claude chạy**.',
           'Lần chạy đạt mở lần xem xét cuối của mục tiêu. Lần chạy trượt đến với trưởng nhóm kèm phần cuối của kết quả, để viết các tác vụ sửa, và các lệnh kiểm tra chạy lại khi chúng xong. **Dừng các lệnh kiểm tra** để lần xem xét cuối tiếp tục mà không có chúng.',
           'Đó là mã mà một vai trò vừa viết, chạy mà không ai duyệt từng lần: khi bắt đầu hoặc tiếp tục một nhóm như vậy, các lệnh của nó được hiện trước, của cổng kiểm tra và của từng lệnh kiểm tra, và bạn chỉ xác nhận nếu tin chúng.',
         ],
@@ -1029,7 +1041,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
       {
         heading: 'Xem xét cuối và hoàn tất một mục tiêu',
         intro:
-          'Khi các tác vụ của một mục tiêu đã xong, nhóm xem xét toàn bộ thay đổi của nó, tính từ chỗ nhánh của nhóm đã ở khi kế hoạch được duyệt. Sau đó trưởng nhóm hoàn tất mục tiêu như mẫu quy định.',
+          'Khi các tác vụ của một mục tiêu đã xong và kết quả của chúng đã được gộp, nhóm xem xét toàn bộ thay đổi của nó, tính từ chỗ nhánh của nhóm đã ở khi kế hoạch được duyệt. Sau đó trưởng nhóm hoàn tất mục tiêu như mẫu quy định.',
         points: [
           'Lần xem xét cuối đi qua các bước xem xét của mẫu, rồi đến bạn khi nhóm hỏi bạn (**Lần xem xét cuối của mỗi mục tiêu**: **Hỏi tôi**). Mục tiêu ghi **Đang xem xét cuối**, rồi **Chờ kết luận cuối của bạn**, và điện thoại của bạn nhận một thông báo (**Kế hoạch**).',
           'Mở mục tiêu: ở **Xem xét cuối**, đọc **Những gì nó đã thay đổi** và đưa ra **Kết luận của bạn** như với một tác vụ, ở đây hoặc trên điện thoại. Nếu nhánh của nhóm đi tiếp trong lúc đó, kết luận của bạn chờ đến khi bạn đọc lại thay đổi, như với một tác vụ.',

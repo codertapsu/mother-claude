@@ -560,7 +560,9 @@ board change) goes over every running team:
    the lead's included (`lead: true`). When the answer is *wait*, the role
    shows **waiting** with the reasons, and a push goes out after 10 minutes.
 4. **An idle role session with nothing held** is handed the next task: the
-   task is claimed for it and its packet sent as a message.
+   task is claimed for it and its packet sent as a message — on another
+   computer once that task's code is there (*Where a task's code comes
+   from*).
 5. **Idle stop**: a role session that sat idle with nothing to do for the
    template's minutes is stopped (never mid-turn; the lead only when nothing
    is open and no worker runs). Its conversation stays.
@@ -613,7 +615,7 @@ or its kind) also gets the reviewer's recipe: the report is a claim, so
 read what was asked, the diff and the code; the spec first (missing,
 extra), then findings with file, line and severity, and what could not be
 checked; the verdict with `task_review`, never `task_done`. What Mother
-Claude writes stays under 6,000 characters (`charter::GENERATED_MAX`,
+Claude writes stays under 6,600 characters (`charter::GENERATED_MAX`,
 tested for every built-in role and a team of twelve with four review
 stages, a gate and a finish step), so a role's own instructions of up to
 20,000 still fit a Windows command line and a computer that runs the role.
@@ -622,10 +624,12 @@ The account environment is the role's account's (its own, else the
 team's: *An account per role*), exactly as for any owned launch
 (`accounts::AccountEnv`). The first message is the role's
 **assignment**: its task packet (claimed for it before the process starts:
-what to do; the goal on the board it is for, with its plan's file and the
-start of its brief; the result of each task it builds on, in short — task_get
-has the rest; and that the packet is the approved plan for the task, which
-also keeps a planning skill from sending the worker back to plan it again),
+the git commands that bring its worktree to the code it starts from, when
+it is not there; what to do; the goal on the board it is for, with its
+plan's file and the start of its brief; the result of each task it builds
+on, in short — task_get has the rest; and that the packet is the approved
+plan for the task, which also keeps a planning skill from sending the
+worker back to plan it again),
 or, the lead's, the goals its conversation has not heard of and its pending
 notices; then the team messages that waited for it. A stopped role resumes with `--resume <id>` in its worktree — a fork
 (`--fork-session --session-id <new>`) when another process holds the
@@ -1056,6 +1060,11 @@ something waits, and every 30 seconds besides; the look only reads. A task
 opened again has nothing merged until it is done again, at its new commit.
 Mother Claude never merges anything itself.
 
+On the board such a task says *to be merged*, and what builds on it *waits
+for the merge of #3*; the task's sheet says where its work is (*In the
+team's code*) and has *It is merged* for you to say so, and the goal's
+sheet names the tasks the lead has to merge.
+
 ### Proposals
 
 A worker that finds work beyond its task — a bug elsewhere, a missing
@@ -1221,9 +1230,10 @@ that bring it there, which the role runs itself, each by itself:
 
 So nothing of the role's is lost, and nothing that was turned down slips
 into its next change. The task keeps the commit, where the worktree was and
-the commands (`start`: `tip`, `from`, `commands`), and its history says
-what was kept apart and where. A worktree in the middle of a merge or a
-rebase gets no command: its role ends that first.
+the commands (`start`: `tip`, `from`, `commands`; on its sheet, *The code
+it starts from*), and its history says what was kept apart and where. A
+worktree in the middle of a merge or a rebase gets no command (`busy`): its
+role ends that first.
 
 **Exactly these commands need no permission card**: Mother Claude wrote
 them, and the guard's callback (*The guard*) lets them run — to the letter,
@@ -1264,8 +1274,10 @@ Mother Claude sets it itself, at every hand-out (`roles::lead::renew`,
   it works, asks something or runs something in the background (`409
   role_busy`, tried again a few seconds later), and it takes no message
   meanwhile (`409 session_restarting`). Until its code is there the role
-  counts as *starting*, and the task stays on the board; a transfer that
-  fails is the role's last error, tried again a minute later.
+  counts as *starting* for the launcher, and the task stays on the board;
+  its card on the team page says which task's code is on its way (`handing`).
+  A transfer that fails is the role's last error, tried again a minute
+  later.
 * **What it did for a task it lost** — cancelled, or given to another role
   half way — comes back first, as that task's own branch (the commits and
   what was not committed), and only then does the worktree leave it. What a
@@ -1301,12 +1313,11 @@ anybody names. The task keeps them as `work`:
   reads commits; `failed` is never refused. Anywhere else (a shared
   checkout, the lead finishing a worker's task) they are recorded
   (`dirty`) and the diff says it does not hold them.
-* **A role on another computer at the lead's code**: the commits its
-  results brought back (*A role on another computer*): its range starts at
-  the code it got — at the role's last result, when it went on from that
-  one — and ends at the commit it brought back, which holds what it left
-  uncommitted, so nothing is refused or left out. A `task_done` that
-  brought nothing back records nothing.
+* **A role on another computer, in a worktree of Mother Claude's**: its
+  range starts at the commit that worktree was set to for the task, and
+  ends at the commit its `task_done` brought back (*A role on another
+  computer*), which holds what it left uncommitted, so nothing is refused
+  or left out. A `task_done` that brought nothing back records nothing.
 * **A role in a folder of another computer** keeps its work there, and is
   read there, by that computer, as a role here is read here: where its
   checkout is when the task is first handed out (at its session's start,

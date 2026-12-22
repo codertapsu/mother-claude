@@ -3659,7 +3659,7 @@ const TOPICS: HelpTopicSource[] = [
           'Tasks move through **To do**, **Claimed**, **In progress**, **Review**, **Done**, **Failed** and **Cancelled**. On a phone, a **Status** picker shows one column at a time.',
           'Once the board has goals, it has a lane for each: its status, how many of its tasks are done, and its tasks. A goal that ended starts folded; the button before its title folds or unfolds it. **Tasks of no goal** come last.',
           'The lead writes the tasks, and the role sessions report on theirs. You can add goals and tasks too.',
-          'A card says what holds its task: **waits for the plan**, **waits for #3** (a task it builds on), **waits for goal #2** (a goal its goal comes after), **cannot start** (a task it builds on ended without being done, or a goal its goal comes after was cancelled), **proposed**, **needs a decision** (or **needs you**), **blocked**, and **concerns** when it finished with some.',
+          'A card says what holds its task: **waits for the plan**, **waits for #3** (a task it builds on), **waits for the merge of #3** (that task is done, its work not merged yet), **waits for goal #2** (a goal its goal comes after), **cannot start** (a task it builds on ended without being done, or a goal its goal comes after was cancelled), **proposed**, **needs a decision** (or **needs you**), **blocked**, and, once it is done, **to be merged** and **concerns** when it finished with some.',
           "A goal's lane says **after goal #2** while its tasks wait for that goal, and **a question for you** when the lead asks you about it.",
           'A task in **Review** says where its review stands: **stage 2**, **needs your review**, **ruling due** or **gate runs**. One a review sent back says **sent back**, and one whose gate failed **gate failed**. A review task shows under the task it reviews (**its review**), a goal’s final review at the head of its lane, and neither counts among the board’s tasks.',
         ],
@@ -3689,7 +3689,7 @@ const TOPICS: HelpTopicSource[] = [
         steps: [
           'On the team, press **New task**.',
           'Fill in **Title** and **What to do**: what and why, and what done looks like.',
-          'Optional: under **For the goal**, choose the goal it is for, and under **Builds on (task numbers)** the tasks it builds on, such as `3, 4`: it starts once each of them is done (accepted).',
+          'Optional: under **For the goal**, choose the goal it is for, and under **Builds on (task numbers)** the tasks it builds on, such as `3, 4`: it starts once each of them is done (accepted) and the lead merged its work.',
           'Optional: write its **Acceptance criteria (one per line)**.',
           'Pick the **Role** and the **Priority**. When roles share a kind, a choice such as **Any implementer** gives the task to the first of them that is free.',
           'Optional: pick a **Class** and fill in **Files (one per line)** and **Constraints (one per line)**.',
@@ -3724,7 +3724,7 @@ const TOPICS: HelpTopicSource[] = [
           'Its sheet shows the goal it is for, the tasks it builds on and how far each is, and what it waits for.',
           'Change its **Priority**, its **Role** or what it **Builds on (task numbers)** until it ends.',
           'Type a **Note to the session** and press **Add note**.',
-          "Press **Unblock** on a blocked task, or **Answer** when its holder needs something (below). One that waits for its goal's plan or for the tasks it builds on starts by itself, once the plan is approved and those tasks are done.",
+          "Press **Unblock** on a blocked task, or **Answer** when its holder needs something (below). One that waits for its goal's plan or for the tasks it builds on starts by itself, once the plan is approved and those tasks are done and merged.",
           "In Review, press **Accept** or **Send back**. Tick **Sending it back: give it a stronger model or more effort** first to escalate it. With review stages, **Accept outright** ends its review at every stage, and at a stage that is yours or the lead's you give your verdict instead (below).",
           "Under **Result**, a finished task shows its holder's **Concerns** and **Evidence, as the role reported it**: each command it ran, with its exit code and what it printed. Mother Claude ran none of it. A gate Mother Claude ran itself shows apart, under **Evidence, run by Mother Claude**.",
           "Under **Acceptance**, each criterion shows the answer its role gave when it finished: **Passed**, **Failed**, **Blocked** or **Not run**, with what showed it. Like its evidence, the answers are the role's claim.",
@@ -3732,6 +3732,18 @@ const TOPICS: HelpTopicSource[] = [
           'Under **Deliverables**, a task lists the files it must leave and, once finished, what Mother Claude found of each: **Delivered**, **Missing**, **Empty**, **Unchanged**, **Not a file** or **Not checked**. Its role cannot finish it as done while one is missing, empty or unchanged. Press **Read** to read one it delivered, here or on your phone: a Markdown document, plain text or an image, with whether it changed since.',
           '**Cancel task** stops it; **Reopen** brings an ended one back.',
           "Under **Messages**, a task's sheet shows what the team wrote about it.",
+        ],
+      },
+      {
+        heading: 'The code a task starts from, and merges',
+        intro:
+          "A role in a worktree of its own starts each task from the team's newest code, and what builds on a finished task waits until the lead merged its work.",
+        points: [
+          "A task opens with the git commands that bring its role's worktree to that code. The role runs them first, and exactly those need no permission. The task's sheet shows the commit and the commands under **The code it starts from**.",
+          'Nothing of the role is lost: finished work that is not merged yet stays under the new code, and work that was turned down is kept on a branch, `mother-claude/kept/<role>-<task>`.',
+          "On another computer, Mother Claude sends the code and sets the role's worktree there itself, before each task. The role's card says so meanwhile: **The code of task #4 is on its way to DESKTOP-PC**.",
+          "A finished task whose work the lead has not merged says **to be merged**. Until it is, the tasks that build on it wait, and so do the checks on the goal's whole change, its final review and its close.",
+          "Mother Claude finds the merge by itself. It can't tell a squash or a rebase: then the lead says so, or you do with **It is merged** on the task's sheet, also for work nobody is to merge.",
         ],
       },
       {
@@ -3792,7 +3804,7 @@ const TOPICS: HelpTopicSource[] = [
           "The task's sheet shows **The gate, run by Mother Claude**: its last run, the end of its output and **Show the whole log**. **Stop the gate** lets its review go on without it; **Run the gate again** takes the desktop or a device allowed dangerous actions.",
           "Besides the gate, a template can have **Checks** (**Add a check**, on **Merge**), six at most, each a command with **What it checks**, a **Folder** (**Every folder**, as the gate, or one of the team's), **Tasks it checks** and **Only when these files change**: `cargo test` only when `src-tauri/` changed, for instance. A check runs when Mother Claude cannot tell what a task changed.",
           "Mother Claude runs the gate, then each check that fits the task, in turn, in the same worktree, and stops at the first that does not pass. The task's sheet then shows **The checks, run by Mother Claude**: each part with its command and result, and **Not run** for one after a failure. **Stop the checks** and **Run the checks again** work as the gate's buttons do.",
-          "A check marked **On a goal’s whole change, before its final review** runs once all of a goal's tasks are done, on the team's branch, in a folder of Mother Claude's own: your checkout is never touched, and the files git ignores stay there between runs, so dependencies install once. The goal says **Mother Claude runs its checks**, and its sheet shows **The checks on its whole change, run by Mother Claude**.",
+          "A check marked **On a goal’s whole change, before its final review** runs once all of a goal's tasks are done and merged, on the team's branch, in a folder of Mother Claude's own: your checkout is never touched, and the files git ignores stay there between runs, so dependencies install once. The goal says **Mother Claude runs its checks**, and its sheet shows **The checks on its whole change, run by Mother Claude**.",
           "A pass opens the goal's final review. A failure goes to the lead with the end of the output, to write the fix tasks, and the checks run again once those are done. **Stop the checks** lets the final review go on without them.",
           "It is code a role just wrote, run with nobody's approval each time: starting or resuming such a team shows its commands first, the gate's and every check's, and you confirm them only if you trust them.",
         ],
@@ -3800,7 +3812,7 @@ const TOPICS: HelpTopicSource[] = [
       {
         heading: "A goal's final review and finish",
         intro:
-          "Once a goal's tasks are done, the team reviews its whole change, from where the team's branch was when its plan was approved. Then the lead finishes the goal as the template says.",
+          "Once a goal's tasks are done and their work is merged, the team reviews its whole change, from where the team's branch was when its plan was approved. Then the lead finishes the goal as the template says.",
         points: [
           "The final review goes through the template's review stages, then to you when the team asks you (**Each goal's final review**: **Ask me**). The goal says **In its final review**, then **Waits for your final verdict**, and your phone gets a notification (**Plans**).",
           "Open the goal: under **Final review**, read **What it changed** and give **Your verdict** as on a task, here or on your phone. If the team's branch moves on meanwhile, your verdict waits until you read the change again, as on a task.",

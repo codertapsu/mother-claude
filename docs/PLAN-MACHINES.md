@@ -1383,6 +1383,14 @@ open:
    (forward only) when it marks a task done, and the board records it. Only
    owned role sessions run elsewhere; a foreign session never takes a
    remote role. Needs the target's `run` grant, like every run.
+   *Since v0.22.0 ([TEAMS.md](TEAMS.md) "Where a task's code comes from",
+   docs/PLAN-TEAMS-4.md M1): its worktree is set to the team's newest
+   **commit** — never the files somebody is writing in the lead's folder —
+   before **each** task, also while its session runs (`POST
+   /peer/teams/roles/{binding}/code`, the capability `teamFreshCode`), and
+   each task has a branch of its own,
+   `mother-claude/<machine>/<team>/<role>-<task>`, so one the lead turns
+   down or squashes holds nothing up.*
 8. **Order**: runs first (`machine_list`, `machine_run`, `machine_wait`,
    `machine_output`, `machine_cancel`, the grant, approvals and standing
    grants, the setup's `run` column and readiness echo, the runs list on the
