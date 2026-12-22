@@ -9,12 +9,94 @@ pub const TICK: Duration = Duration::from_secs(3);
 /// A role that waits this long for capacity is worth a push.
 pub const WAIT_PUSH_AFTER_MS: i64 = 10 * 60_000;
 
+/// A role that could not take its next task's code yet (its session works
+/// there) is asked again after this.
+const CODE_RETRY_MS: i64 = 5_000;
+
+/// `role`'s running session handed `task`: where its work starts and what
+/// brings its worktree there are read before the packet that says so
+/// reaches it.
 pub(super) async fn dispatch(
     state: &AppState,
     team: &Team,
     role: &RoleDef,
     session: &str,
     task: &Task,
+) {
+    let begin = super::super::work::begin_of(state, team, role, task).await;
+    hand(state, team, role, session, task, begin).await;
+}
+
+/// [`dispatch`] to a role's session on another computer that sets its
+/// worktree there to each task's code (`roles::lead::renew`). The code may
+/// take a while to get there, so it goes beside the loop: the role counts
+/// as starting meanwhile, and the task as handed out, but nobody is told of
+/// it before its code is set up. What fails leaves the task on the board,
+/// tried again a minute later.
+fn hand_over(state: &AppState, team: &Team, role: &RoleDef, session: &str, task: &Task) {
+    if claim(state, team, role).is_err() {
+        return;
+    }
+    let id = task.id;
+    state
+        .teams
+        .with_runtime(&team.id, &role.id, |r| r.handing = Some(id));
+    let (state, team, role) = (state.clone(), team.clone(), role.clone());
+    let (session, task) = (session.to_string(), task.clone());
+    tokio::spawn(async move {
+        let out = crate::machines::work::roles::lead::renew(&state, &team, &role, &task).await;
+        if let Ok(start) = &out {
+            let begin = start.clone().map(|start| board::Begin {
+                start: Some(start),
+                ..Default::default()
+            });
+            hand(&state, &team, &role, &session, &task, begin).await;
+        }
+        let now = now_ms();
+        let repeated = state.teams.with_runtime(&team.id, &role.id, |r| {
+            r.starting = false;
+            r.handing = None;
+            r.idle_since = None;
+            match &out {
+                Ok(_) => {
+                    r.last_error = None;
+                    r.retry_after = None;
+                    true
+                }
+                Err(StartError::Waiting(_)) => {
+                    r.retry_after = Some(now + CODE_RETRY_MS);
+                    true
+                }
+                Err(e) => {
+                    let text = e.to_string();
+                    let repeated = r.last_error.as_deref() == Some(text.as_str());
+                    r.last_error = Some(text);
+                    r.retry_after = Some(now + RETRY_AFTER_MS);
+                    repeated
+                }
+            }
+        });
+        if let (Err(e), false) = (&out, repeated) {
+            let text = format!(
+                "Task {} of {} could not be handed to the {} role on another computer: {e}",
+                task.id, team.label, role.title
+            );
+            ws::publish_notice(&state, NoticeLevel::Error, text, None);
+        }
+        super::super::delegation::publish_team(&state, &team.id).await;
+        state.teams.nudge();
+    });
+}
+
+/// `role`'s running session takes `task`: claimed for it on the board, with
+/// where its work starts (`begin`), then its packet sent.
+async fn hand(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    session: &str,
+    task: &Task,
+    begin: Option<board::Begin>,
 ) {
     let decision = choose(state, team, role, Some(task));
     let now = now_ms();
@@ -23,9 +105,6 @@ pub(super) async fn dispatch(
     let me = role.role_ref();
     let choice = decision.choice.clone();
     let reason = decision.reason.clone();
-    // Where its work starts, and what brings its worktree there, read
-    // before the packet that says so reaches the session.
-    let begin = super::super::work::begin_of(state, team, role, task).await;
     let Ok((change, text)) = state.teams.boards.mutate(&team.project, |b| {
         let mut c = b.assign(tid, &sid, &me, now)?;
         b.set_model(tid, choice, &reason, now);
@@ -321,9 +400,15 @@ pub(super) async fn tick_team(
     // kind, the one that sits idle takes a task before a stopped one starts
     // for it, and one that cannot review comes after the others.
     live.sort_by_key(|(r, (up, busy))| (!(*up && !*busy), no_review.contains(&r.id)));
-    // The tasks handed out (or wanted for a start) in this pass: a task for
-    // a kind goes to one role of it.
-    let mut handed: HashSet<u64> = HashSet::new();
+    // The tasks handed out (or wanted for a start) in this pass, and those
+    // whose code is on its way to a role: a task for a kind goes to one role
+    // of it.
+    let mut handed: HashSet<u64> = team
+        .template
+        .roles
+        .iter()
+        .filter_map(|r| state.teams.runtime(&team.id, &r.id).handing)
+        .collect();
     for (role, (alive, busy)) in live {
         if team.folder_of(role).is_none() {
             // Its folder was left out: it never starts.
@@ -544,6 +629,14 @@ pub(super) async fn tick_team(
                             Some(s),
                         );
                         running.retain(|w| w.session_id != s);
+                    }
+                } else if slot.remote.as_ref().is_some_and(|r| {
+                    !r.in_place && crate::machines::work::roles::sets_fresh_code(state, &r.machine)
+                }) {
+                    // (One that could not be handed its code a moment ago
+                    // waits its time.)
+                    if rt.retry_after.is_none_or(|r| r <= now) {
+                        hand_over(state, team, role, s, t);
                     }
                 } else {
                     dispatch(state, team, role, s, t).await;

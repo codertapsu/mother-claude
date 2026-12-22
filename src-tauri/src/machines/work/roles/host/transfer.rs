@@ -19,8 +19,15 @@ fn is_sha256(s: &str) -> bool {
 }
 
 /// Whether the worktree holds nothing the lead has not got back: as its
-/// last result left it, or as the code it got.
+/// last result left it, or as the code it got ([`as_left`]) — or it was set
+/// for a review, which makes no work.
 pub(super) async fn unchanged(state: &AppState, r: &HostedRecord) -> bool {
+    r.for_review || as_left(state, r).await
+}
+
+/// Whether the worktree is, file by file, as its last result left it, or as
+/// the code it got.
+async fn as_left(state: &AppState, r: &HostedRecord) -> bool {
     let (Some(base), Some(base_tree)) = (r.base.clone(), r.base_tree.clone()) else {
         return true;
     };
@@ -58,6 +65,10 @@ pub struct BeginBody {
     /// Commits the lead has (results leave them out).
     #[serde(default)]
     pub haves: Vec<String>,
+    /// It is for the role's next task, whose session may run: it is set up
+    /// between two turns ([`code`]).
+    #[serde(default)]
+    pub next: bool,
     #[serde(default)]
     pub files: Vec<FileSpec>,
     /// It works in place (no files come): where, and under which account
@@ -177,6 +188,8 @@ pub(super) fn new_record(
         base: None,
         base_tree: None,
         half_set: false,
+        set_for: None,
+        for_review: false,
         haves: b.haves.clone(),
         last: None,
         result_tip: None,
@@ -221,10 +234,13 @@ pub async fn begin(
                 return Err(mismatch());
             }
             if liveness(state, &r).0 {
-                return Err(ApiError::conflict(
-                    "role_running",
-                    "The role's session runs here: no new code while it works.",
-                ));
+                if !b.next {
+                    return Err(ApiError::conflict(
+                        "role_running",
+                        "The role's session runs here: no new code while it works.",
+                    ));
+                }
+                free(state, &r).await?;
             }
             h.update(|r| {
                 r.haves = b.haves.clone();
@@ -417,19 +433,22 @@ pub(super) async fn take_code(
             None => true,
         };
         let moved = fresh || may_move(returned, r.results, taken, merged);
+        let at = code::commit_of(&git, &checkout, &f.meta)?;
         if moved {
             // Kept before the first file changes: whatever stops it from
             // here on, the next start sets the worktree again.
             let again = role.update(|r| std::mem::replace(&mut r.half_set, true));
             st.machines.work.roles.save(&role);
-            set_worktree(&git, &checkout, &folder, &f.meta.snap, again)?;
+            set_worktree(&git, &checkout, &folder, &at, again)?;
+            // The snapshots before this one hold nothing anybody reads.
+            let _ = code::prune_snapshots(&git, &checkout, &role.binding, 2);
         }
-        Ok::<_, code::CodeError>((f.meta.snap, f.meta.wt_tree, moved))
+        Ok::<_, code::CodeError>((at, f.meta.wt_tree, moved))
     })
     .await
     .map_err(|e| ApiError::internal(e.to_string()))?;
     let _ = std::fs::remove_dir_all(&in_dir);
-    let (snap, tree, may_move) = match made {
+    let (at, tree, moved) = match made {
         Ok(x) => x,
         Err(e) => {
             let why = format!("The lead's code could not be set up here: {e}");
@@ -443,9 +462,9 @@ pub(super) async fn take_code(
         }
     };
     h.update(|r| {
-        if may_move {
+        if moved {
             r.half_set = false;
-            r.base = Some(snap.clone());
+            r.base = Some(at.clone());
             r.base_tree = Some(tree.clone());
             r.last = match taken {
                 // The next result is a task's of its own: it descends from
@@ -455,7 +474,7 @@ pub(super) async fn take_code(
                 // still descends from the last one, and counts as unchanged
                 // until the role changes something in the newer code.
                 None => r.last.take().map(|l| TaskTip {
-                    head: Some(snap.clone()),
+                    head: Some(at.clone()),
                     wt_tree: tree.clone(),
                     snap: l.snap,
                     tip: l.tip,
@@ -483,6 +502,158 @@ pub(super) async fn take_code(
     Ok(())
 }
 
+/// Whether the role's session here may have its files changed under it now:
+/// it sits between turns with nothing of it running and nothing asked
+/// (`409 role_busy`: the lead tries again).
+async fn free(state: &AppState, r: &HostedRecord) -> ApiResult<()> {
+    let quiet = match r.session.as_deref() {
+        Some(s) if state.machines.work.tasks.sessions_live() => {
+            crate::orchestration::teams::session_quiet(state, s).await
+        }
+        _ => true,
+    };
+    match quiet {
+        true => Ok(()),
+        false => Err(ApiError::conflict(
+            "role_busy",
+            "The role's session works here: its next task's code waits until its turn ends.",
+        )),
+    }
+}
+
+/// Work the role did for a task it no longer holds (it was cancelled, or
+/// went to another role half way), given back as that task's result before
+/// its worktree leaves it: nothing of it is lost, and the lead has it on
+/// that task's branch. How many results there are now.
+pub(super) async fn give_back(state: &AppState, h: &Arc<Hosted>) -> ApiResult<u32> {
+    let r = h.record();
+    if !r.needs_code() && !unchanged(state, &r).await {
+        collect_now(state, h, r.set_for).await.map_err(|e| {
+            ApiError::unprocessable(
+                "role_failed",
+                format!("What the role had left in its worktree could not be kept: {e}"),
+            )
+        })?;
+    }
+    Ok(h.peek(|r| r.results))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeBody {
+    /// The task it is for, and whether that is a review.
+    #[serde(default)]
+    pub task: Option<u64>,
+    #[serde(default)]
+    pub review: bool,
+    /// The commit the task starts from.
+    pub at: String,
+    /// The results the lead took, each a branch of its own task there.
+    pub taken: u32,
+    /// The code arrived (`POST /peer/teams/roles` with `next`, and its
+    /// files): set the worktree to it. Else only what it takes is asked.
+    #[serde(default)]
+    pub arrived: bool,
+}
+
+/// `POST /peer/teams/roles/{binding}/code`: the code of the role's next
+/// task, while its session runs — between two turns, with nothing of it
+/// running (`409 role_busy`). First asked what it takes: work the role did
+/// for a task it lost is made a result (`results`: the lead takes those
+/// before anything moves), and whether the worktree is at that commit
+/// already (`set`), else what a transfer may leave out (`haves`). Then,
+/// once it `arrived`, the worktree is set to it, the session closed to
+/// messages meanwhile.
+pub async fn code(state: &AppState, from: &str, binding: &str, b: CodeBody) -> ApiResult<Value> {
+    let h = hosted_of(state, binding, from)?;
+    if !code::is_oid(&b.at) {
+        return Err(bad("The commit."));
+    }
+    let _one = h.work.lock().await;
+    let r = h.record();
+    // Never in a folder that is not a worktree of ours: this resets it.
+    if r.in_place.is_some() {
+        return Err(mismatch());
+    }
+    let (alive, was) = (liveness(state, &r).0, r.state);
+    if alive {
+        free(state, &r).await?;
+    }
+    let results = give_back(state, &h).await?;
+    let r = h.record();
+    let there = !r.needs_code()
+        && r.last.is_none()
+        && r.base.as_deref() == Some(b.at.as_str())
+        && as_left(state, &r).await;
+    if !there && b.arrived {
+        if b.taken < results {
+            return Err(ApiError::conflict(
+                "work_first",
+                "The role's last work here has not reached the lead's computer yet.",
+            ));
+        }
+        let held = match &r.session {
+            Some(s) if alive && state.machines.work.tasks.sessions_live() => {
+                Some((s, still(state, s)?))
+            }
+            _ => None,
+        };
+        let set = take_code(state, &h, false, Some(b.taken)).await;
+        if let Some((session, held)) = held {
+            state.control.reopen(session);
+            drop(held);
+        }
+        // Its session runs on either way; what failed is said beside it.
+        h.update(|r| {
+            if alive {
+                r.state = was;
+            }
+            if set.is_ok() {
+                r.error = None;
+            }
+        });
+        state.machines.work.roles.save(&h);
+        set?;
+    }
+    if there || b.arrived {
+        h.update(|r| {
+            r.set_for = b.task;
+            r.for_review = b.review;
+        });
+        state.machines.work.roles.save(&h);
+        publish(state);
+        let base = h.peek(|r| r.base.clone());
+        return Ok(json!({ "set": true, "base": base, "results": results }));
+    }
+    let git = state.machines.moves.git();
+    let (checkout, w) = (PathBuf::from(&r.checkout), h.binding.clone());
+    let haves = tokio::task::spawn_blocking(move || code::haves(&git, &checkout, Some(&w)))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .map_err(|e| ApiError::unprocessable("role_failed", e.to_string()))?;
+    Ok(json!({ "set": false, "results": results, "haves": haves.haves }))
+}
+
+/// The role's session closed to messages while its files change, as one
+/// that restarts is (`switch::Restarting`): a turn that began half way would
+/// read two codes at once.
+fn still(state: &AppState, session: &str) -> ApiResult<crate::claude::switch::Restarting> {
+    use crate::claude::switch::{close_for_restart, Restart};
+    const FOR: Restart = Restart {
+        needs: "Its next task's code needs",
+        again: "it is set up",
+        withdrawn: "its next task's code is set up",
+    };
+    close_for_restart(state, session, &FOR)
+        .map(|(_, held)| held)
+        .map_err(|_| {
+            ApiError::conflict(
+                "role_busy",
+                "The role's session works here: its next task's code waits until its turn ends.",
+            )
+        })
+}
+
 /// What the role's session did since the last result, taken for task `task`
 /// (a snapshot of its worktree, its bundle ready for the lead): the newest
 /// result the lead has not taken yet — this one, or an earlier one when
@@ -493,10 +664,20 @@ pub(crate) async fn collect(
     task: Option<u64>,
 ) -> Result<Option<u32>, String> {
     let _one = h.work.lock().await;
+    collect_now(state, h, task).await
+}
+
+/// [`collect`], by who holds the role's work already.
+async fn collect_now(
+    state: &AppState,
+    h: &Arc<Hosted>,
+    task: Option<u64>,
+) -> Result<Option<u32>, String> {
     let r = h.record();
-    // In place nothing is taken: its work stays in its folder.
-    if r.in_place.is_some() {
-        return Ok(None);
+    // In place nothing is taken: its work stays in its folder. What is half
+    // set holds nothing of the role's.
+    if r.in_place.is_some() || r.half_set {
+        return Ok((r.results > r.landed).then_some(r.results));
     }
     let (Some(base), Some(base_tree), Some(dir)) = (
         r.base.clone(),

@@ -1048,8 +1048,8 @@ work coming back to the Mac as a branch.
 ### What happens
 
 - **It starts there**, when its work arrives (or with the team, when it
-  starts with it): the lead's computer sends the project's code as it is
-  (uncommitted and untracked files included), and the other computer
+  starts with it): the lead's computer sends the team's newest commit
+  (never the files somebody is still writing there), and the other computer
   decides whether it may start now — with its own limits on role sessions,
   its memory and its plan's 5-hour window. It then starts an ordinary owned
   Claude Code session there, named `<project>/<role>`, in a worktree of its
@@ -1075,9 +1075,10 @@ work coming back to the Mac as a branch.
   committed and left uncommitted becomes the branch
   **`mother-claude/DESKTOP-PC/<team>/<role>-<task>`** in the lead's project
   — never checked out or merged, moved only forward — and the task names it.
-  The lead reviews and merges it. Each task has a branch of its own: the
-  role's next one starts from the lead's newer code whether or not this one
-  was merged, and one that is sent back goes on from its own work.
+  The lead reviews and merges it. Each task has a branch of its own, and
+  starts from the team's newest code: its worktree there is set to it before
+  the task is handed over, also while its session runs, whether or not the
+  last one was merged. One that is sent back goes on from its own work.
 - **The lead stops and resumes it**: *Stop* on the team page, its idle stop
   and stopping the team stop its session there; its next work resumes it
   (the same conversation, in the same worktree). So does **a message you

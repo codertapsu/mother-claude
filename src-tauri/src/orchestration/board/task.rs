@@ -399,6 +399,10 @@ pub struct Start {
     /// first, and was given no command.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub busy: bool,
+    /// Mother Claude set the worktree to it itself: its own copy, on the
+    /// computer its role runs on.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub set: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }

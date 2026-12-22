@@ -434,16 +434,19 @@ paired computer's name or id, `os:windows|macos|linux`; never the lead):
 the launcher starts it there through the peer link
 (`machines::work::roles::lead`), that computer admits it with its own
 `capacity::admit` and runs it as an owned session with a local role's
-options in a worktree of its own at the lead's snapshot (never `-w`); its
+options in a worktree of its own at the team's newest commit, set there
+before every task, also while its session runs (never `-w`;
+`lead::renew`, `host::code`, the capability `teamFreshCode`: between turns
+only, the session closed to messages meanwhile, work of a task it lost
+given back first); its
 team tools reach the lead's board only through the binding the lead minted
 (`check_binding`: id, computer, team, role, secret, current session); it
 counts where it runs (`RunningWorker::for_machine`), never twice; its
 `task_done` brings its work back as `mother-claude/<computer>/<team>/
 <role>-<task>`, forward only, which the task records (`Task::remote`): a
-branch for each task, so its worktree there may take newer code once the
-lead has the last result, merged or not (`host::transfer::may_move`; a
-lead from before v0.22.0 kept one branch for the role, which must hold it
-first). **A role
+branch for each task, so its worktree there moves on once the lead has the
+last result, merged or not (`host::transfer::may_move`; a lead from before
+v0.22.0 kept one branch for the role, which must hold it first). **A role
 whose folder is on a paired computer works there in place**
 (`roles::InPlace`; the capability `teamRolesInPlace`, listed — never
 `versions::may_have` — when the team starts and at each start, else `409

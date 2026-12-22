@@ -36,7 +36,7 @@ use crate::machines::grants::Grant;
 use crate::machines::work::target::FileSpec;
 use crate::machines::work::tasks::target::AccountAsk;
 use crate::machines::{self as m, moves};
-use crate::orchestration::board::{RemoteWork, Task};
+use crate::orchestration::board::{Begin, RemoteWork, Start, Task};
 use crate::orchestration::launcher::{self, StartError};
 use crate::orchestration::router;
 use crate::orchestration::teams::{RemoteSlot, RoleSlot, Team};
@@ -52,8 +52,8 @@ mod transfer;
 
 use place::{begin_in_place, resolve_in_place, work_in_place};
 pub use place::{deliverable, deliverables, diff, head_there};
-pub use transfer::land;
-use transfer::{land_for_done, send_code};
+use transfer::{code_for, land_for_done, send_code, take_results, To};
+pub use transfer::{land, renew};
 
 /// A plain request's time.
 const CALL: Duration = Duration::from_secs(30);
@@ -244,6 +244,9 @@ struct There {
     folder: String,
     os: String,
     haves: Vec<String>,
+    /// The results it made for this lead, work of a task its role lost
+    /// among them.
+    results: u32,
     /// It took the role as one that works in place.
     in_place: bool,
     /// In place: the folder of this computer code sync keeps the same as
@@ -280,19 +283,21 @@ fn there_of(v: &Value) -> There {
         synced: s("synced")
             .map(|f| -> String { f.chars().filter(|c| !c.is_control()).take(4096).collect() })
             .filter(|f| !f.is_empty()),
-        haves: v
-            .get("haves")
-            .and_then(Value::as_array)
-            .map(|l| {
-                l.iter()
-                    .filter_map(Value::as_str)
-                    .filter(|h| code::is_oid(h))
-                    .take(code::MAX_HAVES)
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default(),
+        haves: haves_of(v),
+        results: v.get("results").and_then(Value::as_u64).unwrap_or(0) as u32,
     }
+}
+
+/// The commits a computer says a snapshot may leave out.
+fn haves_of(v: &Value) -> Vec<String> {
+    let list = v.get("haves").and_then(Value::as_array);
+    list.into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|h| code::is_oid(h))
+        .take(code::MAX_HAVES)
+        .map(str::to_string)
+        .collect()
 }
 
 /// Where a role on another computer runs, for its charter.
@@ -312,6 +317,9 @@ pub struct Place {
     /// That computer's team tools take answers to a task's acceptance
     /// criteria ([`super::BOARD3`]).
     pub board3: bool,
+    /// That computer sets the role's worktree to each task's code
+    /// ([`super::FRESH_CODE`]), also while its session runs.
+    pub fresh_code: bool,
     /// It works in place: the folder of that computer the team names,
     /// whether it has a worktree of its own in it, and the team's other
     /// folders there its session may use. `folder` is then where its
@@ -395,9 +403,23 @@ pub async fn start(
             (b, Some(s))
         }
     };
-    let held = task.is_some_and(|t| {
-        t.status.held() && t.claimed_by.is_some() && t.claimed_by == slot.session_id
-    });
+    // It goes on with a task it holds: its worktree there stays as it left
+    // it. Started without one (somebody writes to it), it may hold one all
+    // the same.
+    let holds =
+        |t: &Task| t.status.held() && t.claimed_by.is_some() && t.claimed_by == slot.session_id;
+    let held = match task {
+        Some(t) => holds(t),
+        None => state
+            .teams
+            .boards
+            .read(&team.project, |b| b.tasks.iter().any(holds)),
+    };
+    // The commit its worktree there is to be at (in place none travels).
+    let at = match &in_place {
+        Some(_) => None,
+        None => code_for(state, team, role, task).await,
+    };
     // Sent back past its role's rounds: a new session of the role takes it
     // there, never its conversation resumed.
     let fresh = task.is_some_and(Task::wants_fresh);
@@ -420,6 +442,7 @@ pub async fn start(
             "priority": task.map(|t| t.priority).unwrap_or(2),
             "held": held,
             "resume": resume,
+            "at": at,
         });
         if let Some(p) = &in_place {
             ask["inPlace"] = json!(p);
@@ -451,10 +474,24 @@ pub async fn start(
     }
     // What the slot keeps of the binding it had: everything while it is
     // the same one (what was taken back, the branch), nothing for a new one.
-    let kept = same
+    let mut kept = same
         .filter(|r| r.binding == binding)
         .cloned()
         .unwrap_or_default();
+    // Work it did there for a task it lost comes here before its worktree
+    // leaves it.
+    if there.admitted && !there.alive && there.results > kept.landed {
+        take_results(state, team, &role.id, there.results).await?;
+        if let Some(r) = state
+            .teams
+            .get(&team.id)
+            .and_then(|t| t.slot(&role.id).remote)
+        {
+            if r.binding == binding {
+                kept = r;
+            }
+        }
+    }
     let slot_remote = |folder: &str| RemoteSlot {
         machine: peer.id.clone(),
         machine_name: name.clone(),
@@ -512,8 +549,20 @@ pub async fn start(
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     // Where its work starts: on the lead's code, once its result is here
     // (`Board::set_remote`); in place, where that computer reads its
-    // checkout as the session starts (below).
-    let assigned = launcher::claim_for(state, team, role, task, &session, decision, None);
+    // checkout as the session starts (below). A computer that sets its
+    // worktree to a task's code has done so by its first message.
+    let begin = at
+        .clone()
+        .filter(|_| super::sets_fresh_code(state, &peer.id))
+        .map(|tip| Begin {
+            start: Some(Start {
+                tip,
+                set: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    let assigned = launcher::claim_for(state, team, role, task, &session, decision, begin);
     // A new binding is kept before that computer hears of it. A start that
     // fails or waits from here on, or whose answer never arrives, goes on
     // with the same one — the next `prepare` says whether it is known there,
@@ -535,25 +584,14 @@ pub async fn start(
         },
         (None, Some(top)) if there.wants_code || secret.is_some() => {
             code_sent = true;
-            // A task that came back before goes on from its own work, which
-            // is here, whatever the role did since.
-            let own = task
-                .and_then(|t| t.remote.as_ref())
-                .filter(|w| !w.in_place)
-                .and_then(|w| w.tip.clone());
-            send_code(
-                state,
-                team,
-                role,
-                &peer.id,
-                &binding,
-                secret.as_deref(),
-                top,
-                own,
-                there.haves.clone(),
-                &acting,
-            )
-            .await
+            let to = To {
+                machine: &peer.id,
+                binding: &binding,
+                secret: secret.as_deref(),
+                next: false,
+            };
+            let haves = there.haves.clone();
+            send_code(state, team, role, to, top, at.clone(), haves, &acting).await
         }
         (None, _) => Ok(()),
     };
@@ -569,6 +607,7 @@ pub async fn start(
         board2: peer.capabilities.iter().any(|c| c == super::BOARD2),
         review: peer.capabilities.iter().any(|c| c == super::REVIEW),
         board3: peer.capabilities.iter().any(|c| c == super::BOARD3),
+        fresh_code: super::sets_fresh_code(state, &peer.id),
         in_place: in_place.clone(),
     };
     let spec = RoleSpec {
@@ -604,6 +643,8 @@ pub async fn start(
         // Each on a branch of its own task here: the copy there may move to
         // newer code whether or not they were merged.
         "taken": kept.landed,
+        "task": task.map(|t| t.id),
+        "review": task.is_some_and(Task::is_review),
         "spec": spec,
         "prompt": opening.text,
         "account": account_ask(state, team, &role.id),

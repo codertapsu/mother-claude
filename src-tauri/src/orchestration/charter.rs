@@ -65,6 +65,8 @@ pub fn rev_for(place: Option<&Place>) -> u32 {
         Some(p) if !p.review => 4,
         // Revision 6: before answers to the acceptance criteria.
         Some(p) if !p.board3 => 6,
+        // Revision 8: before its worktree is set to each task's code.
+        Some(p) if !p.fresh_code && p.in_place.is_none() => 8,
         _ => CHARTER_REV,
     }
 }
@@ -224,7 +226,8 @@ const UPDATES: &[Update] = &[
 /// Revision 9: what builds on a task waits until the lead merged its work,
 /// by the commit Mother Claude names — told a lead that has work to merge —
 /// and a worker in a worktree of its own here starts each task from the
-/// team's newest code, which it brings there itself.
+/// team's newest code, which it brings there itself; on another computer
+/// Mother Claude does.
 fn code_note(team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<String> {
     if role.lead {
         return team.merges().then(|| {
@@ -234,7 +237,15 @@ fn code_note(team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<Strin
             )
         });
     }
-    (role.worktree && place.is_none() && team.merges()).then(|| {
+    if let Some(p) = place {
+        // Its worktree there is Mother Claude's own copy: set for it.
+        return (p.fresh_code && p.in_place.is_none()).then(|| {
+            "Mother Claude sets your worktree to the team's newest code for each task it hands you \
+             now, also while your session runs: a file you read before may have changed since."
+                .to_string()
+        });
+    }
+    (role.worktree && team.merges()).then(|| {
         format!(
             "{FIRST_COMMANDS} task_done is refused while your work lacks that code, and says what \
              to run."
@@ -655,10 +666,13 @@ impl Charter<'_> {
                 lead = p.lead_machine,
             );
         }
+        let code = match p.fresh_code {
+            true => "which Mother Claude sets to the team's newest code for each task it hands you",
+            false => "set to the lead's code",
+        };
         format!(
             "\nYou run on {machine}, in {folder}: a git worktree of {machine}'s copy of the \
-             project, set to the lead's code. The lead, the other roles and the task board are \
-             on {lead}.\n",
+             project, {code}. The lead, the other roles and the task board are on {lead}.\n",
             machine = p.machine_name,
             folder = p.folder,
             lead = p.lead_machine,
@@ -1778,6 +1792,7 @@ mod tests {
             board2: messages,
             review: messages,
             board3: messages,
+            fresh_code: messages,
             machine_name: "DESKTOP-PC".into(),
             folder: r"D:\mc\machines\work\roles\rb_0123\shop".into(),
             lead_machine: "MacBook".into(),
@@ -1837,6 +1852,7 @@ mod tests {
             board2: true,
             review: true,
             board3: true,
+            fresh_code: true,
             in_place: Some(crate::machines::work::roles::InPlace {
                 folder: team.folder_of(r).unwrap().path,
                 worktree: r.worktree,
@@ -1989,6 +2005,7 @@ mod tests {
             board2: false,
             review: false,
             board3: false,
+            fresh_code: false,
             ..place(true)
         };
         assert_eq!(update_for(&cross, backend, 3, Some(&board1)), None);
@@ -2083,6 +2100,7 @@ mod tests {
         let before = Place {
             review: false,
             board3: false,
+            fresh_code: false,
             ..place(true)
         };
         assert_eq!(update_for(&cross, backend, 4, Some(&before)), None);
@@ -2122,6 +2140,7 @@ mod tests {
         );
         let unanswered = Place {
             board3: false,
+            fresh_code: false,
             ..place(true)
         };
         assert_eq!(rev_for(Some(&unanswered)), 6);
@@ -2172,7 +2191,17 @@ mod tests {
             update_for(&team, team.role("reviewer").unwrap(), 8, None),
             None
         );
-        assert_eq!(update_for(&cross, backend, 8, Some(&there)), None);
+        // On another computer that sets its worktree to each task's code,
+        // it hears of that; on one that does not yet, of nothing.
+        assert!(update_for(&cross, backend, 8, Some(&there))
+            .unwrap()
+            .contains("Mother Claude sets your worktree to the team's newest code"));
+        let still = Place {
+            fresh_code: false,
+            ..place(true)
+        };
+        assert_eq!(rev_for(Some(&still)), 8);
+        assert_eq!(update_for(&cross, backend, 8, Some(&still)), None);
         let mut shared = team.clone();
         for r in &mut shared.template.roles {
             r.worktree = false;
@@ -2445,6 +2474,7 @@ mod tests {
                     "elsewhere, before acceptance",
                     Some(Place {
                         board3: false,
+                        fresh_code: false,
                         ..place(true)
                     }),
                 ),
@@ -2453,6 +2483,7 @@ mod tests {
                     Some(Place {
                         review: false,
                         board3: false,
+                        fresh_code: false,
                         ..place(true)
                     }),
                 ),
@@ -2462,6 +2493,7 @@ mod tests {
                         board2: false,
                         review: false,
                         board3: false,
+                        fresh_code: false,
                         ..place(true)
                     }),
                 ),
@@ -2735,6 +2767,7 @@ mod tests {
                 Some(&Place {
                     review: false,
                     board3: false,
+                    fresh_code: false,
                     ..place(true)
                 }),
             ),
@@ -2748,6 +2781,7 @@ mod tests {
                 cross.role("backend").unwrap(),
                 Some(&Place {
                     board3: false,
+                    fresh_code: false,
                     ..place(true)
                 }),
             ),

@@ -33,6 +33,7 @@ pub const NAMED: &[&str] = &[
     super::work::roles::BOARD2,
     super::work::roles::REVIEW,
     super::work::roles::BOARD3,
+    super::work::roles::FRESH_CODE,
     protocol::INTRODUCTIONS,
     protocol::REVOKE_EVERYWHERE,
 ];

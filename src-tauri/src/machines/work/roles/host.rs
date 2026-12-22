@@ -72,8 +72,10 @@ pub use place::{
     deliverable, deliverables, diff, in_place_in, DeliverableBody, DeliverablesBody, DiffBody,
 };
 pub(crate) use transfer::collect;
-pub use transfer::{begin, put_chunk, result_bytes, result_info, BeginBody, BytesQuery};
-use transfer::{new_record, take_code, unchanged};
+pub use transfer::{
+    begin, code, put_chunk, result_bytes, result_info, BeginBody, BytesQuery, CodeBody,
+};
+use transfer::{give_back, new_record, take_code, unchanged};
 
 /// How long a stopped session gets to end.
 const STOP_WAIT: Duration = Duration::from_secs(15);
@@ -174,6 +176,10 @@ pub struct PrepareBody {
     /// only the team's name for it), never a copy of the lead's code.
     #[serde(default)]
     pub in_place: Option<InPlace>,
+    /// By a lead that sends a task's code whatever became of the last
+    /// result ([`StartBody::taken`]): the commit its worktree is to be at.
+    #[serde(default)]
+    pub at: Option<String>,
 }
 
 fn check_ids(binding: &str, team: &str, role: &str) -> ApiResult<()> {
@@ -274,9 +280,23 @@ pub async fn prepare(
         (Some(id), Some(r)) => resumable(state, r, id).await,
         _ => false,
     };
+    // What it did for a task it lost goes back first, to a lead that keeps
+    // each task's work apart.
+    let (record, results) = match &known {
+        Some(h) if b.at.is_some() && !b.held => {
+            let _one = h.work.lock().await;
+            let results = give_back(state, h).await?;
+            (Some(h.record()), Some(results))
+        }
+        _ => (record, None),
+    };
     let wants_code = match &record {
         None => true,
-        Some(r) => r.needs_code() || (!b.held && unchanged(state, r).await),
+        Some(r) if r.needs_code() => true,
+        Some(_) if b.held => false,
+        // At that commit already, with nothing on it.
+        Some(r) if b.at.is_some() && r.last.is_none() && r.base == b.at => false,
+        Some(r) => unchanged(state, r).await,
     };
     let git = state.machines.moves.git();
     let (c, w) = (checkout.clone(), b.binding.clone());
@@ -290,6 +310,7 @@ pub async fn prepare(
         "known": record.is_some(),
         "resumable": can_resume,
         "wantsCode": wants_code,
+        "results": results,
         "checkout": checkout.display().to_string(),
         "folder": folder.display().to_string(),
         "os": crate::machines::protocol::this_os(),
@@ -321,6 +342,11 @@ pub struct StartBody {
     /// keeps one branch for the role, which goes on from its last result.
     #[serde(default)]
     pub taken: Option<u32>,
+    /// The task it starts with, and whether that is a review.
+    #[serde(default)]
+    pub task: Option<u64>,
+    #[serde(default)]
+    pub review: bool,
     pub spec: RoleSpec,
     /// Its first message: its task packet, or nothing.
     #[serde(default)]
@@ -494,6 +520,12 @@ pub async fn start(
             h.update(|r| r.state = HostState::Starting);
             publish(state);
             take_code(state, &h, b.held, b.taken).await?;
+        }
+        if let Some(task) = b.task.filter(|_| !b.held) {
+            h.update(|r| {
+                r.set_for = Some(task);
+                r.for_review = b.review;
+            });
         }
         if h.peek(HostedRecord::needs_code) {
             return Err(ApiError::conflict(

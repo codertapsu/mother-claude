@@ -939,6 +939,7 @@ export const CAPABILITY_LABELS: Record<string, string> = {
   teamBoard2: 'report what a team’s task needs, with concerns and evidence',
   teamReview: 'review a team’s work',
   teamBoard3: 'answer each acceptance criterion of a team’s task',
+  teamFreshCode: 'give a team’s role the newest code for each task',
   introductions: 'be introduced to your other computers',
   revokeEverywhere: 'take Revoke everywhere',
 };

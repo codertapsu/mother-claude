@@ -122,6 +122,12 @@ pub const BOARD3: &str = "teamBoard3";
 /// (`POST /peer/teams/roles/{binding}/deliverables`). Without it such a
 /// task's files read as not checked, and never refuse its `done`.
 pub const DELIVERABLES: &str = "teamDeliverables";
+/// The capability a computer lists when it sets a role's worktree there to
+/// the team's newest code for each task, also while the role's session runs
+/// (`POST /peer/teams/roles/{binding}/code`), and gives back work of a task
+/// that was taken from the role. On a computer without it a role gets new
+/// code only as its session starts.
+pub const FRESH_CODE: &str = "teamFreshCode";
 /// The folder under `machines/work/` holding the roles' folders.
 pub const DIR: &str = "roles";
 /// A role's record in its folder (on the computer that runs it).
@@ -416,6 +422,16 @@ pub fn carries_messages(state: &AppState, machine: &str) -> bool {
     })
 }
 
+/// Whether the paired computer `machine` sets a role's worktree there to the
+/// code of each task, also while its session runs: it lists
+/// [`FRESH_CODE`]. Never assumed.
+pub fn sets_fresh_code(state: &AppState, machine: &str) -> bool {
+    state.machines.store_read(|f| {
+        f.peer(machine)
+            .is_some_and(|p| p.capabilities.iter().any(|c| c == FRESH_CODE))
+    })
+}
+
 /// What a team is told when the computer one of its folders is on does not
 /// run team roles in place yet.
 pub fn in_place_update(name: &str) -> String {
@@ -674,6 +690,13 @@ pub struct HostedRecord {
     /// nothing works in it before it is set again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub half_set: bool,
+    /// The task it was last set for (by a lead that says so), and whether
+    /// that is a review: what one leaves in the worktree (a test's output) is
+    /// nobody's work, and is not given back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_for: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub for_review: bool,
     /// Commits the lead has (results leave them out).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub haves: Vec<String>,
@@ -696,12 +719,14 @@ pub struct HostedRecord {
 }
 
 /// Fields that stay in the record.
-const INTERNAL: [&str; 12] = [
+const INTERNAL: [&str; 14] = [
     "secret",
     "account",
     "base",
     "baseTree",
     "halfSet",
+    "setFor",
+    "forReview",
     "haves",
     "last",
     "resultTip",

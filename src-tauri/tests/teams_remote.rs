@@ -736,7 +736,8 @@ async fn leave_conversation(b: &Machine, session: &str, cwd: &str) {
 async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brings_its_work_back() {
     let w = world_with(true).await;
     let team = w.team("WIN-BOX").await;
-    // The lead's uncommitted change goes along with its code.
+    // What the lead is writing in its folder stays there: a role elsewhere
+    // works on the team's code.
     put(&w.r.a, "a.txt", "alpha, changed on the Mac\n");
     let a_head = git(&w.r.a, &["rev-parse", "HEAD"]);
     let a_status = git(&w.r.a, &["status", "--porcelain", "-uall"]);
@@ -791,9 +792,10 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     assert!(spawn["prompt"].as_str().unwrap().starts_with(&format!(
         "[Mother Claude · assignment] Task {first}: Windows build script"
     )));
-    // In a worktree of B's checkout at A's code; both checkouts untouched.
+    // In a worktree of B's checkout at A's commit; both checkouts untouched.
     let folder = PathBuf::from(spawn["cwd"].as_str().unwrap());
-    assert_eq!(read(&folder, "a.txt"), "alpha, changed on the Mac\n");
+    assert_eq!(read(&folder, "a.txt"), "alpha\n");
+    assert_eq!(git(&folder, &["rev-parse", "HEAD"]), a_head);
     assert_eq!(git(&w.r.b, &["rev-parse", "HEAD"]), b_head);
     assert_eq!(git(&w.r.b, &["status", "--porcelain", "-uall"]), "");
     assert_eq!(git(&w.r.a, &["rev-parse", "HEAD"]), a_head);
@@ -984,7 +986,7 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     let show = |rev: &str, path: &str| git(&w.r.a, &["show", &format!("{rev}:{path}")]);
     assert_eq!(show(branch, "build.ps1"), "cargo build --release");
     assert!(show(branch, "src/main.rs").contains("println!"));
-    assert_eq!(show(branch, "a.txt"), "alpha, changed on the Mac");
+    assert_eq!(show(branch, "a.txt"), "alpha");
     let tip1 = git(&w.r.a, &["rev-parse", branch]);
     // Its range here: from the code it got to the commit it brought back,
     // which holds what it left uncommitted too.
@@ -1011,7 +1013,7 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
             .map(|f| f["path"].as_str().unwrap())
             .collect::<Vec<_>>(),
         ["build.ps1", "src/main.rs"],
-        "A's own change came with the code it got: {d:#}"
+        "{d:#}"
     );
     // What it changed, A read at its task_done between the same commits.
     let changed = &t["result"]["changed"];
@@ -1117,7 +1119,7 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     let spawn2 = spawned(&w.b, 2).await;
     assert_eq!(spawn2["session"], again.as_str());
     assert_eq!(spawn2["cwd"], spawn["cwd"]);
-    assert_eq!(read(&folder, "a.txt"), "alpha, changed on the Mac\n");
+    assert_eq!(git(&folder, &["rev-parse", "HEAD"]), a_head);
     assert!(!folder.join("build.ps1").exists(), "A has not merged it");
     assert!(!folder.join("src/paths.rs").exists());
     let (_, v) = w.b.call("GET", "/machines/roles", None).await;
@@ -1163,8 +1165,10 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     launcher::stop_role(&w.a.st, &team, "windows", "between tasks").await;
     git(&w.r.a, &["stash", "-q"]);
     git(&w.r.a, &["merge", "-q", "--no-edit", &next]);
-    git(&w.r.a, &["stash", "pop", "-q"]);
     put(&w.r.a, "docs/plan.md", "The lead's newer work.\n");
+    git(&w.r.a, &["add", "-A"]);
+    git(&w.r.a, &["commit", "-q", "-m", "the plan"]);
+    git(&w.r.a, &["stash", "pop", "-q"]);
     let fourth = w.task_for_windows(&team, "Windows installer").await;
     let again = launcher::start_role(&w.a.st, &team, "windows", Some(fourth), &[])
         .await
@@ -1177,6 +1181,252 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
         "merged"
     );
     launcher::stop_role(&w.a.st, &team, "windows", "done").await;
+}
+
+/// A role on another computer starts every task at the team's newest code,
+/// also while its session runs: the commit goes there before the task is
+/// handed out, its worktree is set to it, and its packet says so. Work of a
+/// task taken from it half way comes back as that task's branch first, a
+/// review is at the commit it is of — and a computer that sets no worktree
+/// while a session runs hands the task over as it always did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_role_elsewhere_gets_each_tasks_code_before_the_task() {
+    let w = world_with(true).await;
+    let team = w.team("WIN-BOX").await;
+    let of_task = |n: u64| format!("mother-claude/WIN-BOX/app/windows-{n}");
+    let commit = |dir: &Path, path: &str, text: &str| {
+        put(dir, path, text);
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", path]);
+        git(dir, &["rev-parse", "HEAD"])
+    };
+    let first = w.task_for_windows(&team, "Windows build").await;
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(first), &[])
+        .await
+        .expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    let folder = PathBuf::from(spawn["cwd"].as_str().unwrap());
+    let at = git(&w.r.a, &["rev-parse", "HEAD"]);
+    assert!(
+        spawn["prompt"].as_str().unwrap().contains(&format!(
+            "\n\nYour worktree is at the team's newest code ({}): Mother Claude set it there for \
+             this task",
+            &at[..12]
+        )),
+        "{}",
+        spawn["prompt"]
+    );
+    w.b.st
+        .mark_owned(&session, &folder.to_string_lossy(), 1)
+        .await;
+    let done = |id: u64| {
+        let (w, session) = (&w, session.clone());
+        async move {
+            let args = json!({ "id": id, "summary": "Done." });
+            let r = w.b.tool(&session, "task_done", args).await;
+            assert!(!is_error(&r), "{}", text(&r));
+        }
+    };
+    // The next task, handed to the session as it runs: what it was told.
+    let handed = |id: u64| {
+        let w = &w;
+        async move {
+            let start = format!("[Mother Claude · assignment] Task {id}:");
+            let deadline = Instant::now() + Duration::from_secs(40);
+            loop {
+                launcher::tick(&w.a.st).await;
+                let said = w.b.st.machines.recorded_role_messages();
+                let packet = said.iter().find_map(|m| {
+                    m["text"]
+                        .as_str()
+                        .filter(|t| t.starts_with(&start))
+                        .map(str::to_string)
+                });
+                if let Some(p) = packet {
+                    return p;
+                }
+                assert!(Instant::now() < deadline, "task {id} was not handed out");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    };
+
+    // ── merged on A, and more besides: all of it is there for the second ──
+    commit(&folder, "build.ps1", "cargo build --release\n");
+    done(first).await;
+    git(
+        &w.r.a,
+        &["merge", "-q", "--no-ff", "-m", "build", &of_task(first)],
+    );
+    let newest = commit(&w.r.a, "docs/plan.md", "Next: the paths.\n");
+    put(&w.r.a, "docs/plan.md", "half a thought\n");
+    let second = w.task_for_windows(&team, "Windows paths").await;
+    let packet = handed(second).await;
+    assert!(
+        packet.contains(&format!("the team's newest code ({})", &newest[..12])),
+        "{packet}"
+    );
+    assert_eq!(git(&folder, &["rev-parse", "HEAD"]), newest, "its history");
+    assert_eq!(read(&folder, "docs/plan.md"), "Next: the paths.\n");
+    assert_eq!(read(&folder, "build.ps1"), "cargo build --release\n");
+    let t = w.a.task(&team, second).await;
+    assert_eq!(t["status"], "claimed", "{t:#}");
+    assert_eq!(t["claimedBy"], session.as_str());
+    assert_eq!(t["start"]["tip"], newest.as_str());
+    assert_eq!(t["start"]["set"], true);
+    assert_eq!(w.b.st.machines.recorded_role_spawns().len(), 1, "still up");
+    commit(&folder, "src/paths.rs", "pub const SEP: char = '/';\n");
+    done(second).await;
+    let two = of_task(second);
+    assert_eq!(
+        git(&w.r.a, &["rev-parse", &format!("{two}^")]),
+        newest,
+        "one commit on the team's own"
+    );
+
+    // ── taken from it half way: what it did comes back as that task's
+    //    branch, and the next one starts without it ──
+    let third = w.task_for_windows(&team, "Windows icons").await;
+    handed(third).await;
+    commit(&folder, "icons.txt", "half\n");
+    put(&folder, "icons.txt", "more than half\n");
+    let (st, v) =
+        w.a.call(
+            "PATCH",
+            &format!("/teams/{team}/tasks/{third}"),
+            Some(json!({ "status": "cancelled" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let fourth = w.task_for_windows(&team, "Windows signing").await;
+    handed(fourth).await;
+    assert!(!folder.join("icons.txt").exists());
+    assert_eq!(git(&folder, &["rev-parse", "HEAD"]), newest);
+    let three = of_task(third);
+    assert_eq!(
+        git(&w.r.a, &["show", &format!("{three}:icons.txt")]),
+        "more than half"
+    );
+    assert_eq!(
+        w.a.task(&team, third).await["remote"]["branch"],
+        three.as_str()
+    );
+    done(fourth).await;
+
+    // ── one that sets nothing up while a session runs: as before ──
+    older(&w.b, &w.a, &["teamFreshCode"]);
+    commit(&w.r.a, "docs/more.md", "Later work.\n");
+    let fifth = w.task_for_windows(&team, "Windows installer").await;
+    let packet = handed(fifth).await;
+    assert!(!packet.contains("Your worktree is at"), "{packet}");
+    assert!(!folder.join("docs/more.md").exists());
+    assert!(w.a.task(&team, fifth).await["start"].is_null());
+    updated(&w.b);
+}
+
+/// A review by a role on another computer: its worktree there is at the
+/// commit under review, not at the team's newest code.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reviewer_elsewhere_reads_the_commit_under_review() {
+    let w = world_with(true).await;
+    let team = w.team_of(reviewed_template("WIN-BOX")).await;
+    let first = w.task_for_windows(&team, "Windows build").await;
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(first), &[])
+        .await
+        .expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    let folder = PathBuf::from(spawn["cwd"].as_str().unwrap());
+    w.b.st
+        .mark_owned(&session, &folder.to_string_lossy(), 1)
+        .await;
+    put(&folder, "build.ps1", "cargo build --release\n");
+    git(&folder, &["add", "-A"]);
+    git(&folder, &["commit", "-q", "-m", "build"]);
+    let under = git(&folder, &["rev-parse", "HEAD"]);
+    let r =
+        w.b.tool(
+            &session,
+            "task_done",
+            json!({ "id": first, "summary": "Built." }),
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    // The team goes on meanwhile.
+    put(&w.r.a, "docs/plan.md", "Next: the paths.\n");
+    git(&w.r.a, &["add", "-A"]);
+    git(&w.r.a, &["commit", "-q", "-m", "the plan"]);
+    let deadline = Instant::now() + Duration::from_secs(40);
+    let review = loop {
+        launcher::tick(&w.a.st).await;
+        let spawns = w.b.st.machines.recorded_role_spawns();
+        if let Some(s) = spawns.iter().find(|s| s["role"] == "checker") {
+            break s.clone();
+        }
+        assert!(Instant::now() < deadline, "the checker did not start");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let its = PathBuf::from(review["cwd"].as_str().unwrap());
+    assert_ne!(its, folder, "a worktree of its own");
+    assert_eq!(git(&its, &["rev-parse", "HEAD"]), under);
+    assert!(its.join("build.ps1").is_file() && !its.join("docs").exists());
+    assert!(
+        review["prompt"].as_str().unwrap().contains(&format!(
+            "Your worktree is at the commit you review ({}): Mother Claude set it there",
+            &under[..12]
+        )),
+        "{}",
+        review["prompt"]
+    );
+
+    // What its checks leave there is nobody's work: no branch of it, and
+    // it is gone when the next review comes.
+    put(&its, "test-output.txt", "passed\n");
+    let checker = review["session"].as_str().unwrap().to_string();
+    w.b.st.mark_owned(&checker, &its.to_string_lossy(), 2).await;
+    let changes = json!({ "id": first, "verdict": "changes", "summary": "No test.",
+        "findings": [{ "severity": "important", "text": "Nothing tests it." }] });
+    let r = w.b.tool(&checker, "task_review", changes).await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let told = |start: String| {
+        let w = &w;
+        async move {
+            let deadline = Instant::now() + Duration::from_secs(40);
+            loop {
+                launcher::tick(&w.a.st).await;
+                let said = w.b.st.machines.recorded_role_messages();
+                let found = said
+                    .iter()
+                    .filter_map(|m| m["text"].as_str())
+                    .find(|t| t.starts_with(&start));
+                if let Some(t) = found {
+                    return t.to_string();
+                }
+                assert!(Instant::now() < deadline, "{start}: {said:?}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    };
+    // Its role goes on from its own work, though the team moved on.
+    let again = told(format!("[Mother Claude · assignment] Task {first}:")).await;
+    assert!(again.contains("Sent back"), "{again}");
+    assert_eq!(git(&folder, &["rev-parse", "HEAD"]), under);
+    put(&folder, "build.test.ps1", "Invoke-Pester\n");
+    let r =
+        w.b.tool(
+            &session,
+            "task_done",
+            json!({ "id": first, "summary": "Tested." }),
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    told("[Mother Claude · review]".into()).await;
+    assert!(its.join("build.test.ps1").is_file());
+    assert!(!its.join("test-output.txt").exists());
+    let branches = git(
+        &w.r.a,
+        &["for-each-ref", "--format=%(refname:short)", "refs/heads"],
+    );
+    assert!(!branches.contains("checker"), "{branches}");
 }
 
 /// What the lead does with a finished task's branch is its own business: one

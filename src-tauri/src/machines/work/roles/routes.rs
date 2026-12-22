@@ -14,8 +14,9 @@
 //!   computer's `run` grant for it on the request's path and Machines on
 //!   here (`work::target::running_peer`): `POST /peer/teams/roles/prepare`,
 //!   `POST /peer/teams/roles` (its code coming), `PUT …/{binding}/files/
-//!   {name}?offset=`, `POST …/{binding}/start`, `GET …/{binding}?landed=`,
-//!   `POST …/{binding}/message`, `POST …/{binding}/stop`, `DELETE
+//!   {name}?offset=`, `POST …/{binding}/start`, `POST …/{binding}/code`
+//!   (the next task's code, while its session runs), `GET
+//!   …/{binding}?landed=`, `POST …/{binding}/message`, `POST …/{binding}/stop`, `DELETE
 //!   …/{binding}`, `GET …/{binding}/result`, `GET …/{binding}/result/files/
 //!   {name}?seq=&offset=`, `POST …/{binding}/diff`, `POST
 //!   …/{binding}/deliverables`, `POST …/{binding}/deliverable`. A role that
@@ -70,6 +71,7 @@ pub fn peer_router() -> Router<AppState> {
             )),
         )
         .route("/peer/teams/roles/{binding}/start", post(peer_start))
+        .route("/peer/teams/roles/{binding}/code", post(peer_code))
         .route("/peer/teams/roles/{binding}/message", post(peer_message))
         .route("/peer/teams/roles/{binding}/stop", post(peer_stop))
         .route("/peer/teams/roles/{binding}/result", get(peer_result))
@@ -204,6 +206,16 @@ async fn peer_start(
     host::start(&state, &ctx, &from, &binding, b)
         .await
         .map(Json)
+}
+
+async fn peer_code(
+    ctx: ClientContext,
+    State(state): State<AppState>,
+    Path(binding): Path<String>,
+    Body(b): Body<host::CodeBody>,
+) -> ApiResult<Json<Value>> {
+    let from = running_peer(&state, &ctx)?;
+    host::code(&state, &from, &binding, b).await.map(Json)
 }
 
 async fn peer_status(

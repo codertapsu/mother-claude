@@ -1250,6 +1250,32 @@ unasked is git alone, never a script a worker may have changed.
   files) and one of a session started elsewhere, whose folder may be
   anything.
 
+**On another computer** a role's worktree is Mother Claude's own copy, so
+Mother Claude sets it itself, at every hand-out (`roles::lead::renew`,
+`POST /peer/teams/roles/{binding}/code`; the capability `teamFreshCode`):
+
+* The commit is sent — the team's newest, the task's own work when it was
+  sent back, or the commit under review — as a small bundle of what that
+  computer lacks, and the worktree is set to it, the files git ignores kept.
+  Its packet says so: *Your worktree is at the team's newest code
+  (1a2b3c4d5e6f): Mother Claude set it there for this task, so a file you
+  read before may have changed since.*
+* While its session runs, that happens between two turns only: never while
+  it works, asks something or runs something in the background (`409
+  role_busy`, tried again a few seconds later), and it takes no message
+  meanwhile (`409 session_restarting`). Until its code is there the role
+  counts as *starting*, and the task stays on the board; a transfer that
+  fails is the role's last error, tried again a minute later.
+* **What it did for a task it lost** — cancelled, or given to another role
+  half way — comes back first, as that task's own branch (the commits and
+  what was not committed), and only then does the worktree leave it. What a
+  review leaves there (a test's output) is nobody's work, and goes.
+* A computer that does not list `teamFreshCode` (before v0.22.0) gets the
+  commit as its session starts, and hands a running one its next task on
+  the code it has: its page in **Computers** asks for the update.
+* A role that works **in place** in a folder of another computer is left
+  alone: that folder is not the team's to move.
+
 ### A task's diff
 
 What a task's work changed is read by Mother Claude with git, between
@@ -2210,13 +2236,14 @@ launcher stay on the computer that started it.
   keeps the secret, this one its SHA-256, saved before that computer hears
   of it (a start that fails or waits there, or whose answer never arrives,
   goes on with the same binding: one role there however often it is tried)
-  — the project's code snapshotted
-  (commits, staged, unstaged and untracked files; part 2's transfer) and
-  sent when that computer will take it, then that computer **admits it with
+  — the commit its task starts from sent there (*Where a task's code comes
+  from*; part 2's transfer: never the files somebody is writing in the
+  folder here), unless its worktree is at it already, then that computer
+  **admits it with
   its own `capacity::admit`** (every role session it runs, its own memory,
   plan window and caps) and starts it as an owned session in a worktree of
   its own (`machines/work/roles/<binding>/<project>` in its data folder, a
-  detached worktree of its checkout at this computer's code — never `-w`).
+  detached worktree of its checkout at that commit — never `-w`).
   Its options are a local role's: its name, charter (saying where it runs,
   that the thread and the board are on the team's computer and that
   `SendMessage` does not reach the other roles from there), its settings,
@@ -2237,11 +2264,10 @@ launcher stay on the computer that started it.
   session there through the peer link, and stop, idle stop and resume come
   from this launcher. A resume continues its conversation there (`--resume`,
   in its worktree) when that computer has it. Its worktree is kept between
-  starts; a start moves it to the lead's newer code when it holds nothing
-  this computer has not got back, merged or not (each task's work is a
-  branch of its own here) — otherwise it keeps the role's own work and says
-  so. A task that is sent back goes on from its own work, whatever the role
-  did since. **A worktree that was only half set** — a file in use, a
+  starts, the files git ignores in it too, and set to **each task's code
+  before the task is handed over — also while its session runs** (*Where a
+  task's code comes from*). **A worktree that was only half set** — a file
+  in use, a
   full disk, that computer going down in the middle — is never worked in:
   the next start gets the code again and sets it anew (`halfSet` in the
   role's record there, kept before the first file changes), and so does one
@@ -2362,7 +2388,7 @@ instead (above), and its work comes back as a branch.
 
 | | On this computer's code (`machine` on the role) | In place (the role's folder is on that computer) |
 |---|---|---|
-| Where it works | a worktree in that computer's data folder, at a snapshot of this computer's code | the folder itself; with `worktree`, its own worktree in it (Claude Code's `-w <role>`: `<folder>/.claude/worktrees/<role>`) |
+| Where it works | a worktree in that computer's data folder, at the team's newest code for each task | the folder itself; with `worktree`, its own worktree in it (Claude Code's `-w <role>`: `<folder>/.claude/worktrees/<role>`) |
 | What travels | this computer's code there, its work back | nothing |
 | Its finished work | the branch `mother-claude/<computer>/<team>/<role>-<task>` here | stays there: the task records the folder, the branch and the commit |
 | That computer's permissions for this one | *Run* | *Run* and *Drive* |

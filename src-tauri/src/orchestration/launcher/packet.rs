@@ -143,6 +143,14 @@ pub fn first_words(task: &Task) -> Option<String> {
         (false, true) => ("bring", format!("to this task's work so far ({commit})")),
         (false, false) => ("bring", format!("to the team's newest code ({commit})")),
     };
+    // Its copy on another computer: Mother Claude set it itself.
+    if start.set {
+        let is = what.strip_prefix("to ").unwrap_or(&what);
+        return Some(format!(
+            "Your worktree is at {is}: Mother Claude set it there for this task, so a file you \
+             read before may have changed since."
+        ));
+    }
     if start.busy {
         return Some(format!(
             "First, end the merge or rebase that is under way in your worktree (finish it, or \

@@ -9,6 +9,179 @@ use super::*;
 /// (the branch then lands in the background and the task records it).
 const LAND_WAIT: Duration = Duration::from_secs(80);
 
+/// The commit a task starts from on another computer (docs/TEAMS.md "Where
+/// a task's code comes from"): the one it reviews, its own work so far when
+/// it came back before — which is here, whatever its role did since — else
+/// the team's newest. Never the files somebody is writing in the lead's
+/// folder. `None`: a repository without a commit yet.
+pub(super) async fn code_for(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    task: Option<&Task>,
+) -> Option<String> {
+    let folder = team.project_of(&role.id);
+    let own = task.and_then(|t| {
+        let ended = |t: &Task| t.work.as_ref().and_then(|w| w.head.clone());
+        state
+            .teams
+            .boards
+            .read(&team.project, |b| match (t.review_of, t.review_of_goal) {
+                (Some(w), _) => b.get(w).and_then(ended),
+                (None, Some(g)) => b.goal(g)?.review.as_ref()?.head.clone(),
+                (None, None) => t.remote.as_ref().filter(|w| !w.in_place)?.tip.clone(),
+            })
+    });
+    if let Some(c) = own {
+        let (git, repo) = (state.machines.moves.git(), PathBuf::from(&folder));
+        // (Its work may be in another repository.)
+        let here =
+            tokio::task::spawn_blocking(move || code::known_commits(&git, &repo, &[c])).await;
+        if let Ok(Ok(mut known)) = here {
+            if let Some(c) = known.pop() {
+                return Some(c);
+            }
+        }
+    }
+    crate::orchestration::delegation::newest_in(state, team, &folder).await
+}
+
+/// The results of a role there up to `results`, taken here first: each is a
+/// branch of its own task, and only then may its worktree there leave them.
+/// How many are here.
+pub(super) async fn take_results(
+    state: &AppState,
+    team: &Team,
+    role: &str,
+    results: u32,
+) -> Result<u32, StartError> {
+    let deadline = std::time::Instant::now() + LAND_WAIT;
+    let landed = || {
+        let r = state.teams.get(&team.id)?.slot(role).remote?;
+        Some(r.landed)
+    };
+    loop {
+        let here = landed().ok_or_else(|| StartError::Refused("The team is gone.".into()))?;
+        if here >= results {
+            return Ok(here);
+        }
+        match land_once(state, &team.id, role, None).await {
+            Some(Err(why)) => {
+                return Err(StartError::Failed(format!(
+                    "Its last work there could not be taken: {why}"
+                )))
+            }
+            // Taken, or being taken by a look at the role.
+            _ if std::time::Instant::now() > deadline => {
+                return Err(StartError::Waiting(vec![
+                    "its last work there is still on its way".into(),
+                ]))
+            }
+            Some(Ok(_)) => {}
+            None => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+    }
+}
+
+/// The code of `task`, set up in the worktree of its role's session on
+/// another computer, which runs and sits between turns ([`host::code`]):
+/// work of a task it lost is taken first, the commit sent unless it is
+/// there, and the worktree set to it. The start its packet opens with;
+/// `None`: that computer sets nothing up while a session runs (it does not
+/// list [`super::super::FRESH_CODE`]), or there is no commit to send.
+///
+/// [`host::code`]: super::super::host::code
+pub async fn renew(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    task: &Task,
+) -> Result<Option<Start>, StartError> {
+    let Some(r) = team.slot(&role.id).remote.filter(|r| !r.in_place) else {
+        return Ok(None);
+    };
+    if !super::super::sets_fresh_code(state, &r.machine) {
+        return Ok(None);
+    }
+    let Some(at) = code_for(state, team, role, Some(task)).await else {
+        return Ok(None);
+    };
+    let acting = acting(state, team);
+    let path = format!("/peer/teams/roles/{}/code", r.binding);
+    let asked = |taken: u32, arrived: bool| {
+        let body = json!({
+            "task": task.id,
+            "review": task.is_review(),
+            "at": at,
+            "taken": taken,
+            "arrived": arrived,
+        });
+        let (path, acting, machine) = (path.clone(), acting.clone(), r.machine.clone());
+        async move {
+            call(state, &machine, "POST", &path, Some(&body), &acting, START)
+                .await
+                .map_err(|e| match e.code.as_ref() {
+                    "role_busy" => StartError::Waiting(vec![e.message]),
+                    _ => StartError::Failed(e.message),
+                })
+        }
+    };
+    let there = asked(r.landed, false).await?;
+    let results = there.get("results").and_then(Value::as_u64).unwrap_or(0) as u32;
+    let taken = take_results(state, team, &role.id, results).await?;
+    if there.get("set").and_then(Value::as_bool) != Some(true) {
+        let (git, folder) = (
+            state.machines.moves.git(),
+            PathBuf::from(team.project_of(&role.id)),
+        );
+        let top = tokio::task::spawn_blocking(move || code::top_of(&git, &folder))
+            .await
+            .map_err(|e| StartError::Failed(e.to_string()))?
+            .map_err(|e| StartError::Failed(e.to_string()))?;
+        let haves = haves_of(&there);
+        let to = To {
+            machine: &r.machine,
+            binding: &r.binding,
+            secret: None,
+            next: true,
+        };
+        send_code(
+            state,
+            team,
+            role,
+            to,
+            &top,
+            Some(at.clone()),
+            haves,
+            &acting,
+        )
+        .await?;
+        asked(taken, true).await?;
+    }
+    state.teams.update(&team.id, |t| {
+        if let Some(s) = t.roles.get_mut(&role.id).and_then(|s| s.remote.as_mut()) {
+            if s.binding == r.binding {
+                s.base = Some(at.clone());
+            }
+        }
+    });
+    Ok(Some(Start {
+        tip: at,
+        set: true,
+        ..Default::default()
+    }))
+}
+
+/// Which role's worktree the code goes to.
+pub(super) struct To<'a> {
+    pub machine: &'a str,
+    pub binding: &'a str,
+    /// The binding's secret, when it is new there.
+    pub secret: Option<&'a str>,
+    /// For the next task of a role whose session may run.
+    pub next: bool,
+}
+
 /// The lead's code, snapshotted and sent (part 2's transfer): `begin`, then
 /// each file in chunks from what arrived there. `at`: this commit of it
 /// instead of its folder as it is ([`code::SnapshotRequest::at`]).
@@ -17,15 +190,19 @@ pub(super) async fn send_code(
     state: &AppState,
     team: &Team,
     role: &RoleDef,
-    machine: &str,
-    binding: &str,
-    secret: Option<&str>,
+    to: To<'_>,
     top: &Path,
     at: Option<String>,
     haves: Vec<String>,
     acting: &str,
 ) -> Result<(), StartError> {
     let failed = |e: String| StartError::Failed(e);
+    let To {
+        machine,
+        binding,
+        secret,
+        next,
+    } = to;
     let dir = state
         .machines
         .work
@@ -51,6 +228,8 @@ pub(super) async fn send_code(
     let (g, t) = (git.clone(), top.to_path_buf());
     let (meta, ours) = tokio::task::spawn_blocking(move || {
         let meta = code::snapshot(&g, &t, &req)?;
+        // The ones before it hold nothing anybody reads.
+        let _ = code::prune_snapshots(&g, &t, &req.session, 2);
         let ours = code::haves(&g, &t, None)?;
         Ok::<_, code::CodeError>((meta, ours.haves))
     })
@@ -78,6 +257,7 @@ pub(super) async fn send_code(
             "project": team.project_of(&role.id),
             "projectName": crate::machines::setup::folders::name_of(&team.project_of(&role.id)),
             "haves": ours,
+            "next": next,
             "files": files,
         })),
         acting,

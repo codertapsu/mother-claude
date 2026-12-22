@@ -66,6 +66,22 @@ pub fn fetch_snapshot(
     })
 }
 
+/// The commit a worktree is set to for the snapshot `meta`: the commit it
+/// was made of when it adds nothing to it — the source's own history then,
+/// with no commit of a snapshot in it — else the snapshot.
+pub fn commit_of(git: &GitRunner, repo: &Path, meta: &SnapshotMeta) -> Result<String, CodeError> {
+    let Some(base) = &meta.base else {
+        return Ok(meta.snap.clone());
+    };
+    let op = git.begin()?;
+    let top = repo_info(&op, repo)?.top;
+    let tree = op.rev(&top, &format!("{base}^{{tree}}"))?;
+    Ok(match tree.as_ref() == Some(&meta.wt_tree) {
+        true => base.clone(),
+        false => meta.snap.clone(),
+    })
+}
+
 /// What [`reset_work_tree`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkTree {

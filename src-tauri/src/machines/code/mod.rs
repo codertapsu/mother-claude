@@ -83,5 +83,6 @@ pub use task::{
 pub use types::*;
 pub use verify::verify;
 pub use work::{
-    fetch_snapshot, head_of, remove_work_tree, reset_work_tree, top_of, Fetched, WorkTree,
+    commit_of, fetch_snapshot, head_of, remove_work_tree, reset_work_tree, top_of, Fetched,
+    WorkTree,
 };

@@ -782,6 +782,10 @@ pub enum StartClaim {
 pub struct RoleRuntime {
     pub waiting: Option<Waiting>,
     pub starting: bool,
+    /// The task its running session on another computer is about to be
+    /// handed, while that task's code is on its way there: no other role
+    /// takes it.
+    pub handing: Option<u64>,
     pub last_error: Option<String>,
     /// No new attempt before this (epoch ms) after a failed start.
     pub retry_after: Option<i64>,

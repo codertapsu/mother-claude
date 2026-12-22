@@ -528,6 +528,7 @@
   "report what a team’s task needs, with concerns and evidence": "báo một tác vụ của nhóm cần gì, kèm điều băn khoăn và bằng chứng",
   "review a team’s work": "duyệt công việc của nhóm",
   "answer each acceptance criterion of a team’s task": "trả lời từng tiêu chí nghiệm thu của một tác vụ nhóm",
+  "give a team’s role the newest code for each task": "đưa mã mới nhất cho vai trò trong nhóm ở mỗi tác vụ",
   "run a team’s roles": "chạy các vai trò của nhóm",
   "run commands for your other computers": "chạy lệnh cho các máy tính khác của bạn",
   "share folders": "dùng chung thư mục",

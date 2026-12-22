@@ -460,7 +460,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 5. `feat(teams): work that builds on a task waits for its merge`
 - [x] 6. `feat(teams): a task starts from the team's newest code`
 - [x] 7. `feat(teams): the git command a task gives needs no card`
-- [ ] 8. `feat(teams): and on another computer, while its session runs`
+- [x] 8. `feat(teams): and on another computer, while its session runs`
 - [ ] 9. `fix(permissions): a Run permission answers Claude Code's own prompt, and runs start from a role's worktree`
 - [ ] 10. `feat(ui): the code a task started from, and what waits for a merge`
 - [ ] 11. `docs(teams): where a task's code comes from`
