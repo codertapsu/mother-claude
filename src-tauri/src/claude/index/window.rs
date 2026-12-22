@@ -109,7 +109,7 @@ fn detail_of(u: &UsageRec) -> UsageDetail {
             .map(|s| s.web_search_requests.n())
             .unwrap_or(0),
         us_geo: u.inference_geo.is("us"),
-        standard_speed: u.speed.get().is_none_or(|s| s == "standard"),
+        speed: pricing::Speed::of(u.speed.get()),
     }
 }
 
@@ -360,9 +360,9 @@ mod tests {
         assert_eq!(u.cache_read, 50_000);
         assert_eq!(u.cache_write, 4_000);
         assert!(!u.partial, "a missing file is not an unread one");
-        // Sonnet 5.5 $2/$10, cache read $0.20, 5-minute write $2.50;
+        // Sonnet 5.5 $2/$10, cache read $0.10, 5-minute write $2.50;
         // Haiku 4.5 $1/$5.
-        let sonnet = (1_200.0 * 2.0 + 800.0 * 10.0 + 50_000.0 * 0.2 + 4_000.0 * 2.5) / 1e6;
+        let sonnet = (1_200.0 * 2.0 + 800.0 * 10.0 + 50_000.0 * 0.1 + 4_000.0 * 2.5) / 1e6;
         let haiku = (2_000.0 * 1.0 + 100.0 * 5.0) / 1e6;
         assert!(
             (u.cost_usd - (sonnet + haiku)).abs() < 1e-9,

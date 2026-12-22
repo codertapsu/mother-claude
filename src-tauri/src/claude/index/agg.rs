@@ -574,7 +574,8 @@ pub struct Totals {
     /// Messages whose model has no known price.
     #[serde(skip_serializing_if = "is_zero_u64")]
     pub unpriced: u64,
-    /// Messages in a non-standard speed tier (priced with the standard table).
+    /// Messages at a speed whose card is not known (priced with the standard
+    /// card): any but standard and fast mode on a model with a fast card.
     #[serde(skip_serializing_if = "is_zero_u64")]
     pub nonstandard: u64,
     #[serde(skip_serializing_if = "is_zero_u64")]
@@ -613,7 +614,7 @@ impl Totals {
                 .map(|s| s.web_search_requests.n())
                 .unwrap_or(0),
             us_geo: u.inference_geo.is("us"),
-            standard_speed: u.speed.get().is_none_or(|s| s == "standard"),
+            speed: pricing::Speed::of(u.speed.get()),
         };
         let cost = pricing::message_cost(model, &detail);
         Totals {
@@ -630,7 +631,7 @@ impl Totals {
             cost: cost.unwrap_or(0.0),
             priced: cost.is_some() as u64,
             unpriced: cost.is_none() as u64,
-            nonstandard: (!detail.standard_speed) as u64,
+            nonstandard: (!pricing::speed_priced(model, detail.speed)) as u64,
             messages: 1,
         }
     }
@@ -3433,15 +3434,26 @@ mod tests {
     }
 
     #[test]
-    fn nonstandard_speed_is_flagged() {
-        let lines = asst("m1", "claude-opus-5", 1, r#","speed":"fast""#);
-        // `speed` belongs inside usage; build it by hand.
-        let lines = lines.replace(
-            r#""cache_creation_input_tokens":0}"#,
-            r#""cache_creation_input_tokens":0,"speed":"fast"}"#,
-        );
-        let fi = scan_str(&lines);
-        assert_eq!(fi.agg.usage.total().nonstandard, 1);
+    fn a_speed_without_a_known_card_is_flagged() {
+        // `speed` belongs inside usage.
+        let at = |model: &str, speed: &str| {
+            asst("m1", model, 1, "").replace(
+                r#""cache_creation_input_tokens":0}"#,
+                &format!(r#""cache_creation_input_tokens":0,"speed":"{speed}"}}"#),
+            )
+        };
+        // Fast mode on Opus 5 pays its fast card, twice the standard one.
+        let fast = scan_str(&at("claude-opus-5", "fast")).agg.usage.total();
+        let standard = scan_str(&at("claude-opus-5", "standard")).agg.usage.total();
+        assert_eq!(fast.nonstandard, 0);
+        assert_eq!(standard.nonstandard, 0);
+        assert!((fast.cost - standard.cost * 2.0).abs() < 1e-12);
+        // Fast mode where no fast card is known, or another speed: the
+        // standard card, flagged.
+        for (model, speed) in [("claude-sonnet-5", "fast"), ("claude-opus-5", "turbo")] {
+            let t = scan_str(&at(model, speed)).agg.usage.total();
+            assert_eq!(t.nonstandard, 1, "{model} {speed}");
+        }
     }
 
     #[test]

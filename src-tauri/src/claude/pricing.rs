@@ -10,6 +10,11 @@
 //!   `base = (in·Pin + out·Pout + cr·Pcr + w1h·Pw1h + (cc − w1h)·Pw5m) / 1e6`
 //!   with `w1h = min(ephemeral_1h, cc)`, `× 1.1` when `inference_geo == "us"`,
 //!   plus `$0.01` per web search request.
+//! * Fast mode (`usage.speed == "fast"`) pays the model's fast card where it
+//!   has one: twice its standard card, caching's multipliers on top (Fable
+//!   5.2 and Mythos 5.2 $16 / $80, Opus 5.6 and 5.5 $8 / $40, Opus 5 $10 /
+//!   $50 per MTok). Any other speed, or fast mode on another model, is
+//!   priced on the standard card and counted as an estimate.
 //!
 //! The session-level rule ("last `cost-state` total plus priced usage after
 //! it") lives in the index/summaries; this module prices one message.
@@ -50,8 +55,30 @@ pub struct UsageDetail {
     pub web_search: u64,
     /// `inference_geo == "us"`.
     pub us_geo: bool,
-    /// `speed` absent or `"standard"`; other tiers are priced differently.
-    pub standard_speed: bool,
+    /// `speed`.
+    pub speed: Speed,
+}
+
+/// The speed a message ran at (`usage.speed`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Speed {
+    /// Absent or `"standard"`.
+    #[default]
+    Standard,
+    /// `"fast"`: fast mode.
+    Fast,
+    /// Any other value.
+    Other,
+}
+
+impl Speed {
+    pub fn of(speed: Option<&str>) -> Self {
+        match speed {
+            None | Some("standard") => Self::Standard,
+            Some("fast") => Self::Fast,
+            Some(_) => Self::Other,
+        }
+    }
 }
 
 /// True for placeholder ids that must never be priced or displayed.
@@ -124,7 +151,7 @@ pub fn price(model: &str) -> Option<Price> {
     let m = normalize(model);
     let m = m.as_str();
     // Order matters: more specific ids first.
-    let price = if has(m, "opus-5-5") {
+    let price = if has(m, "opus-5-6") || has(m, "opus-5-5") {
         p(4.0, 20.0, 5.0, 8.0, 0.2)
     } else if has(m, "opus-5")
         || has(m, "opus-4-5")
@@ -135,10 +162,14 @@ pub fn price(model: &str) -> Option<Price> {
         p(5.0, 25.0, 6.25, 10.0, 0.5)
     } else if has(m, "opus-4-0") || has(m, "opus-4-1") || m == "opus-4" || has(m, "3-opus") {
         p(15.0, 75.0, 18.75, 30.0, 1.5)
+    } else if has(m, "sonnet-5-6") || has(m, "sonnet-5-5") {
+        p(2.0, 10.0, 2.5, 4.0, 0.1)
     } else if has(m, "sonnet-5") {
         p(2.0, 10.0, 2.5, 4.0, 0.2)
     } else if has(m, "sonnet-4") || has(m, "3-7-sonnet") || has(m, "3-5-sonnet") {
         p(3.0, 15.0, 3.75, 6.0, 0.3)
+    } else if has(m, "fable-5-2") || has(m, "mythos-5-2") {
+        p(8.0, 40.0, 10.0, 16.0, 0.2)
     } else if has(m, "fable-5-1") || has(m, "mythos-5-1") {
         p(10.0, 50.0, 12.5, 20.0, 0.25)
     } else if has(m, "fable-5") || has(m, "mythos-5") {
@@ -172,10 +203,45 @@ pub fn price_for_prompt(model: &str, prompt_tokens: u64) -> Option<Price> {
     Some(base)
 }
 
+/// Whether a model has a fast mode card: Fable 5.2, Mythos 5.2, Opus 5.6,
+/// Opus 5.5 and Opus 5, each twice its standard card.
+fn has_fast_card(model: &str) -> bool {
+    let m = normalize(model);
+    let m = m.as_str();
+    has(m, "fable-5-2")
+        || has(m, "mythos-5-2")
+        || has(m, "opus-5-6")
+        || has(m, "opus-5-5")
+        || m == "opus-5"
+}
+
+/// Whether a message at `speed` is priced on the card it pays: the standard
+/// speed always, fast mode on a model with a fast card. Otherwise its cost is
+/// the standard card's, an estimate.
+pub fn speed_priced(model: &str, speed: Speed) -> bool {
+    match speed {
+        Speed::Standard => true,
+        Speed::Fast => has_fast_card(model),
+        Speed::Other => false,
+    }
+}
+
 /// Price one message. `None` when the model has no known price.
 pub fn message_cost(model: &str, u: &UsageDetail) -> Option<f64> {
     let prompt = u.input + u.cache_read + u.cache_creation;
-    Some(cost_at(price_for_prompt(model, prompt)?, u))
+    let card = price_for_prompt(model, prompt)?;
+    let card = if u.speed == Speed::Fast && has_fast_card(model) {
+        p(
+            card.input * 2.0,
+            card.output * 2.0,
+            card.write_5m * 2.0,
+            card.write_1h * 2.0,
+            card.cache_read * 2.0,
+        )
+    } else {
+        card
+    };
+    Some(cost_at(card, u))
 }
 
 /// What `u` costs at `pr`.
@@ -236,8 +302,8 @@ pub fn model_label(id: &str) -> String {
 }
 
 /// Context window in tokens for a model id (the CLI catalog's
-/// `context.window`): 1M for Opus 4.7+, Opus 5/5.5, Sonnet 5, Haiku 5.5,
-/// Fable, Mythos; 200k for older models unless the id carries `[1m]`.
+/// `context.window`): 1M for Opus 4.7 and later, Sonnet 5 and later, Haiku
+/// 5.5, Fable, Mythos; 200k for older models unless the id carries `[1m]`.
 pub fn context_window(id: &str) -> u64 {
     if id.contains("[1m]") {
         return 1_000_000;
@@ -271,7 +337,6 @@ pub fn cost_usd(model_id: &str, usage: &Usage) -> Option<f64> {
             output: usage.output,
             cache_read: usage.cache_read,
             cache_creation: usage.cache_write,
-            standard_speed: true,
             ..Default::default()
         },
     ))
@@ -298,6 +363,10 @@ mod tests {
     #[test]
     fn adaptive_thinking_follows_the_cli_catalog() {
         for yes in [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
             "claude-opus-5-5",
             "claude-opus-5[1m]",
             "claude-sonnet-5-5",
@@ -337,6 +406,17 @@ mod tests {
     #[test]
     fn price_tiers() {
         assert_eq!(price("claude-opus-5-5").unwrap().input, 4.0);
+        assert_eq!(price("claude-opus-5-6"), Some(p(4.0, 20.0, 5.0, 8.0, 0.2)));
+        assert_eq!(
+            price("claude-sonnet-5-6[1m]"),
+            Some(p(2.0, 10.0, 2.5, 4.0, 0.1))
+        );
+        assert_eq!(price("claude-sonnet-5-5").unwrap().cache_read, 0.1);
+        assert_eq!(
+            price("claude-fable-5-2"),
+            Some(p(8.0, 40.0, 10.0, 16.0, 0.2))
+        );
+        assert_eq!(price("claude-mythos-5-2"), price("claude-fable-5-2"));
         assert_eq!(price("claude-opus-5[1m]").unwrap().input, 5.0);
         assert_eq!(price("claude-opus-4-7").unwrap().output, 25.0);
         assert_eq!(price("claude-opus-4-1-20250805").unwrap().input, 15.0);
@@ -363,7 +443,7 @@ mod tests {
             cache_1h: 1_000,
             web_search: 0,
             us_geo: false,
-            standard_speed: true,
+            speed: Speed::Standard,
         };
         // (1000*1 + 2000*5 + 10000*0.1 + 1000*2 + 3000*1.25) / 1e6
         let expect = (1000.0 + 10_000.0 + 1_000.0 + 2_000.0 + 3_750.0) / 1e6;
@@ -402,7 +482,6 @@ mod tests {
             cache_read: 50_000,
             cache_creation: 10_000,
             output: 1_000,
-            standard_speed: true,
             ..Default::default()
         };
         let first = (40_000.0 * 0.1 + 50_000.0 * 0.01 + 10_000.0 * 0.125 + 1_000.0 * 0.5) / 1e6;
@@ -438,10 +517,61 @@ mod tests {
     }
 
     #[test]
+    fn fast_mode_pays_its_own_card() {
+        let u = UsageDetail {
+            input: 1_000,
+            output: 2_000,
+            cache_read: 10_000,
+            cache_creation: 4_000,
+            cache_1h: 1_000,
+            ..Default::default()
+        };
+        let fast = UsageDetail {
+            speed: Speed::Fast,
+            ..u
+        };
+        for model in [
+            "claude-opus-5-6",
+            "claude-opus-5-5",
+            "claude-opus-5[1m]",
+            "claude-fable-5-2",
+            "claude-mythos-5-2",
+        ] {
+            assert!(speed_priced(model, Speed::Fast), "{model}");
+            assert!(close(
+                message_cost(model, &fast).unwrap(),
+                message_cost(model, &u).unwrap() * 2.0
+            ));
+        }
+        // Opus 5.5 fast: $8 in, $40 out, reads $0.40, writes $10 and $16.
+        let expect =
+            (1_000.0 * 8.0 + 2_000.0 * 40.0 + 10_000.0 * 0.4 + 1_000.0 * 16.0 + 3_000.0 * 10.0)
+                / 1e6;
+        assert!(close(
+            message_cost("claude-opus-5-5", &fast).unwrap(),
+            expect
+        ));
+        // No fast card: the standard card, an estimate.
+        for model in ["claude-sonnet-5-6", "claude-opus-4-8", "claude-fable-5-1"] {
+            assert!(!speed_priced(model, Speed::Fast), "{model}");
+            assert_eq!(message_cost(model, &fast), message_cost(model, &u));
+        }
+        assert!(!speed_priced("claude-opus-5-6", Speed::Other));
+        assert!(speed_priced("claude-sonnet-5-6", Speed::Standard));
+        assert_eq!(Speed::of(None), Speed::Standard);
+        assert_eq!(Speed::of(Some("standard")), Speed::Standard);
+        assert_eq!(Speed::of(Some("fast")), Speed::Fast);
+        assert_eq!(Speed::of(Some("turbo")), Speed::Other);
+    }
+
+    #[test]
     fn context_windows() {
         assert_eq!(context_window("claude-opus-4-8[1m]"), 1_000_000);
         assert_eq!(context_window("claude-opus-5"), 1_000_000);
         assert_eq!(context_window("claude-opus-5-5"), 1_000_000);
+        assert_eq!(context_window("claude-opus-5-6"), 1_000_000);
+        assert_eq!(context_window("claude-sonnet-5-6"), 1_000_000);
+        assert_eq!(context_window("claude-fable-5-2"), 1_000_000);
         assert_eq!(context_window("claude-sonnet-5"), 1_000_000);
         assert_eq!(context_window("claude-fable-5-1"), 1_000_000);
         assert_eq!(context_window("claude-sonnet-4-5"), 200_000);

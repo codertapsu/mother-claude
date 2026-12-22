@@ -383,7 +383,6 @@ async fn ask_haiku(
         &crate::claude::pricing::UsageDetail {
             input,
             output,
-            standard_speed: true,
             ..Default::default()
         },
     )

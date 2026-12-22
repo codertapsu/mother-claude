@@ -263,10 +263,13 @@ missing ("no transcript found", "part of the transcript could not be read",
 messages on a model without a price).
 
 **Prices** (`claude/pricing.rs`, first-party per MTok, input / output, cache
-read; cache writes 1.25× input for 5 minutes, 2× for 1 hour): Fable 5.1
-$10 / $50 / $0.25, Opus 5.5 $4 / $20 / $0.20, Sonnet 5.5 $2 / $10 / $0.20,
-Haiku 5.5 $0.10 / $0.50 / $0.01 (prompts up to 100K tokens; longer ones cost
-more and are not modelled); ×1.1 for US-only inference, $0.01 per web search.
+read; cache writes 1.25× input for 5 minutes, 2× for 1 hour): Fable 5.2
+$8 / $40 / $0.20, Opus 5.6 and 5.5 $4 / $20 / $0.20, Sonnet 5.6 and 5.5
+$2 / $10 / $0.10, Haiku 5.5 $0.10 / $0.50 / $0.01 for prompts up to 100K
+tokens and $0.50 / $2.50 / $0.05 beyond; fast mode twice its model's card
+(Fable 5.2, Opus 5.6, 5.5 and 5; another speed is priced on the standard
+card and counted as an estimate); ×1.1 for US-only inference, $0.01 per web
+search.
 **Every dollar figure is an estimate.** On plan accounts (Pro, Max, Team) the
 work is paid in usage windows; their dollars are what it would have cost
 through the API.
