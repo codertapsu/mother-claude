@@ -208,7 +208,10 @@ pub async fn tick(state: &AppState) {
     // The routines due now file their tasks, which this pass hands out.
     super::super::routines::tick(state, now).await;
     let mut running = running_workers(state).await;
-    for team in state.teams.all() {
+    let mut wants = Vec::new();
+    let teams = state.teams.all();
+    let ids: Vec<String> = teams.iter().map(|t| t.id.clone()).collect();
+    for team in teams {
         brief_to_goal(state, &team).await;
         // Finished work the lead merged since: what builds on it may start.
         if !team.stopped {
@@ -221,8 +224,13 @@ pub async fn tick(state: &AppState) {
         if team.stopped {
             continue;
         }
-        tick_team(state, &team, now, &mut running).await;
+        wants.extend(tick_team(state, &team, now, &mut running).await);
     }
+    // Every team's roles that are to start, in the order this computer's
+    // places are shared.
+    let asks: Vec<StartRequest> = wants.iter().map(|w| w.ask.clone()).collect();
+    capacity::only_wait(state, &ids, &asks);
+    start_wanted(state, wants, now, &mut running).await;
     // What still needs the user, once it has waited the time they chose.
     remind_needs(state, now).await;
     crate::machines::work::tasks::stop_idle(state, now).await;
@@ -278,20 +286,44 @@ pub(super) async fn brief_to_goal(state: &AppState, team: &Team) {
     super::super::delegation::on_goal_change(state, &team.id, change).await;
 }
 
-/// What a role would start for, and how urgent it is.
+/// A role that is to start: what the scheduler shares places by (its model
+/// is chosen at the start itself), and what it would start for.
 pub(super) struct Want {
-    role: String,
+    team: String,
+    ask: StartRequest,
     task: Option<u64>,
-    priority: u8,
-    lead: bool,
+    /// It runs on another computer, and takes no place here.
+    elsewhere: bool,
 }
 
-pub(super) async fn tick_team(
+impl Want {
+    fn of(team: &Team, role: &RoleDef, task: Option<u64>, priority: u8) -> Self {
+        Self {
+            team: team.id.clone(),
+            ask: StartRequest {
+                project: team.project_of(&role.id),
+                role: role.id.clone(),
+                model: role.model.clone().unwrap_or_default(),
+                priority,
+                account: None,
+                lead: role.lead,
+                team: Some(team.id.clone()),
+            },
+            task,
+            elsewhere: team.runs_elsewhere(role),
+        }
+    }
+}
+
+/// One team's part of a pass: its board's reviews opened, its sessions
+/// handed their next task, asked or stopped. What is to start is returned:
+/// the teams share this computer's places ([`start_wanted`]).
+async fn tick_team(
     state: &AppState,
     team: &Team,
     now: i64,
     running: &mut Vec<RunningWorker>,
-) {
+) -> Vec<Want> {
     // Paused (docs/TEAMS.md "Pausing a team"): nothing of it starts, is
     // handed out, stops as idle or is written to; what the board itself
     // does (a review, a final review opened) goes on.
@@ -530,28 +562,13 @@ pub(super) async fn tick_team(
                     || untold
                     || (slot.session_id.is_none() && open);
                 if wanted {
-                    wants.push(Want {
-                        role: role.id.clone(),
-                        task: None,
-                        priority: 0,
-                        lead: true,
-                    });
+                    wants.push(Want::of(team, role, None, 0));
                 }
             } else if let Some(t) = held.as_ref().or(next.as_ref()) {
                 handed.insert(t.id);
-                wants.push(Want {
-                    role: role.id.clone(),
-                    task: Some(t.id),
-                    priority: t.priority,
-                    lead: false,
-                });
+                wants.push(Want::of(team, role, Some(t.id), t.priority));
             } else if slot.wanted || woken || (slot.session_id.is_none() && role.autostart) {
-                wants.push(Want {
-                    role: role.id.clone(),
-                    task: None,
-                    priority: 3,
-                    lead: false,
-                });
+                wants.push(Want::of(team, role, None, 3));
             } else if rt.waiting.is_some() {
                 state
                     .teams
@@ -603,6 +620,17 @@ pub(super) async fn tick_team(
         }
         if !role.lead && held.is_none() {
             if let (Some(t), Some(s)) = (next.as_ref(), sid.as_deref()) {
+                // Between two tasks: a team that has waited long and runs
+                // fewer gets its place, and the task waits for its next one.
+                if let Some(who) = place_taker(state, team, role, &slot, false, running).await {
+                    let why = format!(
+                        "{who} has waited long for a place, and its team runs fewer role \
+                         sessions. Task {} waits for the next one",
+                        t.id
+                    );
+                    give_place(state, team, role, s, &why, running).await;
+                    continue;
+                }
                 handed.insert(t.id);
                 if t.wants_fresh() && !slot.foreign {
                     // Sent back past its role's rounds: a new session takes
@@ -673,6 +701,15 @@ pub(super) async fn tick_team(
                 now
             }
         };
+        // Another team waits for its place.
+        if now - since >= capacity::GIVE_BACK_AFTER_MS {
+            if let Some(who) = place_taker(state, team, role, &slot, true, running).await {
+                let why = format!("it had nothing to do, and {who} waits for its place");
+                let sid = sid.as_deref().unwrap_or_default();
+                give_place(state, team, role, sid, &why, running).await;
+                continue;
+            }
+        }
         let minutes = team.template.idle_stop_minutes();
         if idle_stop_due(since, now, minutes) {
             stop_role(
@@ -695,46 +732,126 @@ pub(super) async fn tick_team(
             changed = true;
         }
     }
-    // The lead first, then by priority.
-    wants.sort_by_key(|w| (!w.lead, w.priority));
-    for w in wants {
-        match start_role(state, &team.id, &w.role, w.task, running).await {
-            Ok(sid) => {
-                let role = team.role(&w.role);
-                // A role that runs on another computer counts there.
-                if role.is_some_and(|r| !team.runs_elsewhere(r)) {
-                    running.push(RunningWorker {
-                        session_id: sid,
-                        project: team.project_of(&w.role),
-                        role: w.role.clone(),
-                        model: role.and_then(|r| r.model.clone()).unwrap_or_default(),
-                        lead: w.lead,
-                        for_machine: None,
-                    });
-                }
-            }
-            Err(StartError::Waiting(_)) => {
-                let rt = state.teams.runtime(&team.id, &w.role);
-                if let Some(wait) = rt
-                    .waiting
-                    .filter(|x| !x.pushed && now - x.since >= WAIT_PUSH_AFTER_MS)
-                {
-                    state.teams.with_runtime(&team.id, &w.role, |r| {
-                        if let Some(x) = r.waiting.as_mut() {
-                            x.pushed = true;
-                        }
-                    });
-                    super::super::delegation::push_waiting(state, team, &w.role, &wait.reasons);
-                }
-                changed = true;
-            }
-            Err(e) => {
-                tracing::debug!(team = %team.id, role = %w.role, error = %e, "role not started");
-            }
-        }
-    }
     if changed {
         super::super::delegation::publish_team(state, &team.id).await;
+    }
+    wants
+}
+
+/// Who gets the place of `role`'s session, which has nothing to do (`idle`)
+/// or is between two tasks: another team that waits for it on the computer
+/// it runs on ([`capacity::gives_back`]), in the user's words. Nobody while
+/// something of the session's still runs, waits or is paused.
+async fn place_taker(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    slot: &RoleSlot,
+    idle: bool,
+    running: &[RunningWorker],
+) -> Option<String> {
+    if role.lead || super::super::teams::quiet(state, slot).await != Some(true) {
+        return None;
+    }
+    let Some(r) = &slot.remote else {
+        return capacity::gives_back(state, &team.id, idle, running);
+    };
+    let there = state.teams.remote_status(&r.binding)?;
+    let wanted = there.place_due || (idle && there.place_wanted);
+    wanted.then(|| {
+        let name = crate::machines::peer_name(state, &r.machine);
+        format!("another team on {name}")
+    })
+}
+
+/// `role`'s session stopped for another team that waits for its place;
+/// `why` in the user's words.
+async fn give_place(
+    state: &AppState,
+    team: &Team,
+    role: &RoleDef,
+    session: &str,
+    why: &str,
+    running: &mut Vec<RunningWorker>,
+) {
+    stop_role(state, &team.id, &role.id, why).await;
+    ws::publish_notice(
+        state,
+        NoticeLevel::Info,
+        format!("Stopped the {} role of {}: {why}", role.title, team.label),
+        Some(session),
+    );
+    running.retain(|w| w.session_id != session);
+}
+
+/// Start what the teams' roles are to start in this pass, one after the
+/// other in the order this computer's places are shared
+/// ([`capacity::asks_first`]): each start asks for its own place, and one
+/// that gets none waits. Those on other computers come last: they take no
+/// place here, and may take a while to get there.
+async fn start_wanted(
+    state: &AppState,
+    wants: Vec<Want>,
+    now: i64,
+    running: &mut Vec<RunningWorker>,
+) {
+    let mut changed: BTreeSet<String> = BTreeSet::new();
+    let (there, here): (Vec<Want>, Vec<Want>) = wants.into_iter().partition(|w| w.elsewhere);
+    for mut wants in [here, there] {
+        while !wants.is_empty() {
+            let asks: Vec<StartRequest> = wants.iter().map(|w| w.ask.clone()).collect();
+            let next = capacity::asks_first(state, &asks, running).unwrap_or_default();
+            let want = wants.remove(next);
+            changed.extend(start_wanted_one(state, want, now, running).await);
+        }
+    }
+    for id in changed {
+        super::super::delegation::publish_team(state, &id).await;
+    }
+}
+
+/// One of them: the team whose view changed as it waits.
+async fn start_wanted_one(
+    state: &AppState,
+    want: Want,
+    now: i64,
+    running: &mut Vec<RunningWorker>,
+) -> Option<String> {
+    let role = want.ask.role.as_str();
+    match start_role(state, &want.team, role, want.task, running).await {
+        Ok(sid) => {
+            if !want.elsewhere {
+                running.push(RunningWorker {
+                    session_id: sid,
+                    project: want.ask.project,
+                    role: want.ask.role,
+                    model: want.ask.model,
+                    lead: want.ask.lead,
+                    for_machine: None,
+                    team: want.ask.team,
+                });
+            }
+            None
+        }
+        Err(StartError::Waiting(_)) => {
+            let rt = state.teams.runtime(&want.team, role);
+            let due = rt
+                .waiting
+                .filter(|x| !x.pushed && now - x.since >= WAIT_PUSH_AFTER_MS);
+            if let (Some(wait), Some(team)) = (due, state.teams.get(&want.team)) {
+                state.teams.with_runtime(&want.team, role, |r| {
+                    if let Some(x) = r.waiting.as_mut() {
+                        x.pushed = true;
+                    }
+                });
+                super::super::delegation::push_waiting(state, &team, role, &wait.reasons);
+            }
+            Some(want.team)
+        }
+        Err(e) => {
+            tracing::debug!(team = %want.team, role = %role, error = %e, "role not started");
+            None
+        }
     }
 }
 

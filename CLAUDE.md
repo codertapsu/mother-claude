@@ -680,7 +680,13 @@ sessions' `rate_limit_event`s and hooked `StopFailure`s on a rate limit,
 memory from `sysinfo` (every 5 s, only the roster's pids), your cap (the
 lead not counted), project caps and budgets, and says every reason in the
 user's words; the last decision per (project, role) is kept for Teams ›
-Capacity (`#/teams/capacity`). Outcomes go to `outcomes.jsonl` and are
+Capacity (`#/teams/capacity`). Teams share a computer's places: the leads
+first, then the team that runs the fewest workers there, then the one that
+has waited longest, a task's priority only inside its team; the loop asks
+for every team's starts in that order (`capacity::asks_first`), and a
+worker gives its place back to a team that waits for it
+(`capacity::gives_back`: with nothing to do, or between two tasks after 10
+minutes; on another computer that computer says so, `placeWanted`). Outcomes go to `outcomes.jsonl` and are
 joined with the session's usage from its transcripts through the index
 (`claude/index/window.rs`, a line at a time); every dollar is an estimate.
 `scheduler.json` and `routing-policy.json` are ours (0600, read field by

@@ -347,6 +347,11 @@ pub struct RemoteStatus {
     /// long (`silentMs`, a span: the two clocks may differ). `None`: between
     /// turns, or that computer does not say.
     pub silent_since: Option<i64>,
+    /// Another team waits there for its place (`capacity::place_wanted`):
+    /// it gives it back once it has nothing to do — and `place_due` between
+    /// two tasks too. A computer that does not say: neither.
+    pub place_wanted: bool,
+    pub place_due: bool,
     pub session: Option<String>,
     /// Results made there.
     pub results: u32,

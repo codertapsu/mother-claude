@@ -23,15 +23,16 @@
 //! the lead (autostart), a role with work and no session, hands the next
 //! task to an idle role session, resumes a stopped one (`--resume`, a fork
 //! when another process holds the transcript — the existing rule) and stops
-//! a role that sat idle with nothing to do for the template's minutes. It
-//! never stops a session mid-turn. A worker that sits quiet holding a task
+//! a role that sat idle with nothing to do for the template's minutes, or
+//! whose place another team waits for ([`capacity::gives_back`]). It never
+//! stops a session mid-turn. A worker that sits quiet holding a task
 //! is asked for its result once, then its task goes to the lead; the lead
 //! is reminded of its own moves ([`nudge_quiet`]), and the user of what
 //! still needs them, once ([`remind_needs`]). A message of the team's
 //! thread that waits for a role is work too: the loop hands it to a session
 //! that runs and starts a role for one that wakes it (`delegation::wakes`).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -398,6 +399,7 @@ pub async fn running_workers(state: &AppState) -> Vec<RunningWorker> {
                 model,
                 lead: role.lead,
                 for_machine: None,
+                team: Some(team.id.clone()),
             });
         }
     }
@@ -422,6 +424,7 @@ pub(super) fn request(
             .unwrap_or(if role.lead { 0 } else { 2 }),
         account: Some(team.account_of(&role.id).to_string()),
         lead: role.lead,
+        team: Some(team.id.clone()),
     }
 }
 

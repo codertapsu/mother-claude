@@ -104,7 +104,8 @@ a goal's plan before its tasks start (`plan`: `lead`, the default, or
 (`finish`: `lead`, the default, or `user`; *Finishing a goal*), and who
 grants a role the lead asks for (`roles`: `user`, the default, or `lead`,
 whose role then joins at once; *A role the lead asks for*).
-`idleStopMinutes`: 0 never stops an idle role. `review`: the stages a
+`idleStopMinutes`: 0 never stops an idle role, unless another team waits
+for its place. `review`: the stages a
 worker's finished task goes through before it is accepted (`stages`: `id`,
 `by` — a role, a kind, `lead` or `user` —, `focus`, `classes`) and the
 rounds its role's conversation gets before a new session takes the task
@@ -557,15 +558,21 @@ board change) goes over every running team:
    class, a user override, the escalation count: the task's own or the
    steps its failed gates earned, whichever is higher); whether it may start now
    from `capacity::admit`, given every running role session of every team,
-   the lead's included (`lead: true`). When the answer is *wait*, the role
-   shows **waiting** with the reasons, and a push goes out after 10 minutes.
+   the lead's included (`lead: true`). The starts of all teams are asked
+   for in one order, so that they share this computer's places
+   ([ROUTING.md](ROUTING.md) "Between teams"). When the answer is *wait*,
+   the role shows **waiting** with the reasons, and a push goes out after
+   10 minutes.
 4. **An idle role session with nothing held** is handed the next task: the
    task is claimed for it and its packet sent as a message — on another
    computer once that task's code is there (*Where a task's code comes
    from*).
 5. **Idle stop**: a role session that sat idle with nothing to do for the
    template's minutes is stopped (never mid-turn; the lead only when nothing
-   is open and no worker runs). Its conversation stays.
+   is open and no worker runs). A worker whose place another team waits for
+   is stopped sooner: after 15 seconds with nothing to do, also when the
+   template never stops idle roles, or between two tasks once the other
+   team has waited 10 minutes and runs fewer. Its conversation stays.
 6. **A role that sits quiet with something of its own to do** — a worker
    holding a task without its result, a lead with moves of its own — is
    asked for it, and one quiet or silent for too long stalls its team
@@ -2403,7 +2410,8 @@ launcher stay on the computer that started it.
   role's last error on the team page, tried again a minute later.
 * **Running it.** This computer looks at it every few seconds (what its
   session does feeds the team's view and the loop: hand it the next task,
-  idle stop), the board's notices and the next task's packet go to its
+  idle stop, give its place there to a team that waits for it), the board's
+  notices and the next task's packet go to its
   session there through the peer link, and stop, idle stop and resume come
   from this launcher. A resume continues its conversation there (`--resume`,
   in its worktree) when that computer has it. Its worktree is kept between

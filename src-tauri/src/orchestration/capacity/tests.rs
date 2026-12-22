@@ -26,6 +26,7 @@ fn req(project: &str, role: &str, priority: u8, lead: bool) -> StartRequest {
         priority,
         account: None,
         lead,
+        team: None,
     }
 }
 
@@ -37,6 +38,7 @@ fn run(id: &str, project: &str, role: &str, lead: bool) -> RunningWorker {
         model: "sonnet".into(),
         lead,
         for_machine: None,
+        team: None,
     }
 }
 
@@ -411,12 +413,14 @@ fn waiting(project: &str, role: &str, priority: u8, lead: bool, at: i64) -> Queu
         model: "sonnet".into(),
         priority,
         lead,
+        team: None,
         account: None,
         admitted: false,
         reasons: vec!["3 role sessions run already (your limit is 3)".into()],
         waiting_since: Some(at),
         at,
         asks: 1,
+        share_at: None,
         slot_bound: true,
     }
 }
@@ -501,6 +505,380 @@ fn a_worker_leaves_a_free_slot_to_a_higher_priority_waiter() {
     )
     .admission
     .is_admit());
+}
+
+// ─────────────────────────── several teams, one computer ──────────────────────
+
+/// `role` of team `team`, in a project of its own.
+fn ask_of(team: &str, role: &str, priority: u8) -> StartRequest {
+    StartRequest {
+        team: Some(team.into()),
+        ..req(&format!("/Users/me/{team}"), role, priority, false)
+    }
+}
+
+/// `n` workers of `team` that run.
+fn run_of(team: &str, n: usize) -> Vec<RunningWorker> {
+    (0..n)
+        .map(|i| RunningWorker {
+            team: Some(team.into()),
+            ..run(
+                &format!("{team}{i}"),
+                &format!("/Users/me/{team}"),
+                &format!("r{i}"),
+                false,
+            )
+        })
+        .collect()
+}
+
+/// It waits for a slot since `since`, and asked a moment ago.
+fn waits(team: &str, role: &str, priority: u8, since: i64) -> QueueEntry {
+    QueueEntry {
+        team: Some(team.into()),
+        at: T0 - 1_000,
+        ..waiting(&format!("/Users/me/{team}"), role, priority, false, since)
+    }
+}
+
+#[test]
+fn between_teams_the_fewest_workers_go_first_then_the_longest_wait() {
+    let l = Limits::default();
+    let s = plenty(T0);
+    // One slot left. "shop" runs two and asks for its most urgent work;
+    // "blog" runs none: it goes first, whatever its priority.
+    let queue = [waits("blog", "writer", 3, T0 - MIN)];
+    let v = decide(
+        &l,
+        &s,
+        &ask_of("shop", "dev", 0),
+        &run_of("shop", 2),
+        &queue,
+    );
+    assert_eq!(
+        reasons(&v),
+        ["writer in blog waits for the same slot and goes first: its team runs fewer role sessions"]
+    );
+    assert!(v.slot_bound, "it waits for the slot all the same");
+    // …and the other way round it takes the slot, however long shop waits.
+    let queue = [waits("shop", "dev", 0, T0 - 60 * MIN)];
+    let first = decide(
+        &l,
+        &s,
+        &ask_of("blog", "writer", 3),
+        &run_of("shop", 2),
+        &queue,
+    );
+    assert!(first.admission.is_admit(), "{first:?}");
+
+    // As many each: the one that has waited longest.
+    let mut both = run_of("shop", 1);
+    both.extend(run_of("blog", 1));
+    let queue = [
+        waits("blog", "writer", 3, T0 - 5 * MIN),
+        waits("shop", "dev", 0, T0 - 4 * MIN),
+    ];
+    let v = decide(&l, &s, &ask_of("shop", "dev", 0), &both, &queue);
+    assert_eq!(
+        reasons(&v),
+        ["writer in blog waits for the same slot and goes first: its team has waited longer"]
+    );
+    assert!(
+        decide(&l, &s, &ask_of("blog", "writer", 3), &both, &queue)
+            .admission
+            .is_admit(),
+        "one of the two always starts"
+    );
+
+    // Priorities count inside a team: its own more urgent work goes first.
+    let queue = [
+        waits("blog", "writer", 1, T0 - 5 * MIN),
+        waits("blog", "editor", 2, T0 - 9 * MIN),
+    ];
+    let v = decide(&l, &s, &ask_of("blog", "editor", 2), &both, &queue);
+    assert_eq!(
+        reasons(&v),
+        ["writer in blog (P1) waits for the same slot and goes first"]
+    );
+
+    // Two slots for three teams: the first two of the order start, and the
+    // third hears who goes before it.
+    let one = run_of("shop", 1);
+    let queue = [
+        waits("shop", "dev", 0, T0 - 30 * MIN),
+        waits("blog", "writer", 3, T0 - 2 * MIN),
+        waits("docs", "writer", 3, T0 - MIN),
+    ];
+    let start = |team: &str, role: &str, p| decide(&l, &s, &ask_of(team, role, p), &one, &queue);
+    assert!(start("blog", "writer", 3).admission.is_admit());
+    assert!(start("docs", "writer", 3).admission.is_admit());
+    assert_eq!(
+        reasons(&start("shop", "dev", 0)),
+        [
+            "2 role sessions wait for the same slots and go before it (writer in blog first: its \
+             team runs fewer role sessions)"
+        ]
+    );
+
+    // A role of another computer's team has its own share, whatever its
+    // project's folder; one without a team goes by its project.
+    let away = RunningWorker {
+        team: Some("mch_1/tm_1".into()),
+        ..run("x", "/Users/me/shop", "tester", false)
+    };
+    assert_eq!(workers_of(&[away])["mch_1/tm_1"], 1);
+    let bare = workers_of(&[run("y", "/Users/me/shop/", "tester", false)]);
+    assert_eq!(bare[&paths::path_key("/Users/me/shop")], 1);
+}
+
+#[test]
+fn a_place_goes_to_another_team_that_waits_for_it() {
+    let mut running = run_of("shop", 3);
+    let place = |idle: bool, running: &[RunningWorker], queue: &[QueueEntry]| {
+        place_for("shop", idle, running, queue, T0).map(|w| w.role.clone())
+    };
+    // Nothing to do: whoever of another team waits, from its first minute.
+    let blog = |min: i64| vec![waits("blog", "writer", 3, T0 - min * MIN)];
+    assert_eq!(place(true, &running, &blog(0)).as_deref(), Some("writer"));
+    // Between two tasks: only one that has waited ten minutes.
+    assert_eq!(place(false, &running, &blog(9)), None);
+    assert_eq!(place(false, &running, &blog(10)).as_deref(), Some("writer"));
+    // Its own team's roles take no place from it.
+    let own = [waits("shop", "tester", 0, T0 - 60 * MIN)];
+    assert_eq!(place(true, &running, &own), None);
+    assert_eq!(place(false, &running, &own), None);
+    // One each and a third place: two to one is as even as three get.
+    running.truncate(2);
+    running.extend(run_of("blog", 1));
+    assert_eq!(place(false, &running, &blog(60)), None);
+    // Two teams, one place: they take turns.
+    let one = run_of("shop", 1);
+    assert_eq!(place(false, &one, &blog(10)).as_deref(), Some("writer"));
+    // One that waits for something else, or stopped asking, takes none.
+    let mut held = blog(60);
+    held[0].slot_bound = false;
+    assert_eq!(place(true, &one, &held), None);
+    let mut gone = blog(60);
+    gone[0].at = T0 - 2 * MIN;
+    assert_eq!(place(true, &one, &gone), None);
+
+    // One place at a time: the next only once the one who waits has asked
+    // again, and the last place shows.
+    let mut q = Queue::default();
+    let wait = Verdict {
+        admission: Admission::Wait {
+            reasons: vec!["x".into()],
+        },
+        slot_bound: true,
+    };
+    let running = run_of("shop", 3);
+    q.remember(&ask_of("blog", "writer", 3), "default", &wait, T0);
+    let give = |q: &mut Queue, at: i64| q.give_back("shop", true, &running, at);
+    assert_eq!(give(&mut q, T0 + 1).as_deref(), Some("writer in blog"));
+    assert_eq!(give(&mut q, T0 + 2), None);
+    assert_eq!(give(&mut q, T0 + 20_000), None, "it has not asked since");
+    q.remember(&ask_of("blog", "writer", 3), "default", &wait, T0 + 21_000);
+    assert_eq!(give(&mut q, T0 + 22_000).as_deref(), Some("writer in blog"));
+    // It asks no more (paused, stopped): it leaves the queue. Another
+    // computer's team is not this pass's to know.
+    q.remember(&ask_of("mch_1/tm_1", "tester", 3), "default", &wait, T0);
+    q.only_wait(&["blog".into(), "shop".into()], &[ask_of("shop", "dev", 0)]);
+    let left: Vec<String> = q.entries().into_iter().filter_map(|e| e.team).collect();
+    assert_eq!(left, ["mch_1/tm_1"]);
+}
+
+/// A team of the simulation below: how many workers it has, how long a task
+/// takes each, and how long after its last one the next is there.
+#[derive(Clone, Copy)]
+struct SimTeam {
+    name: &'static str,
+    workers: usize,
+    task: i64,
+    gap: i64,
+}
+
+/// What a worker of the simulation does.
+#[derive(Clone, Copy, PartialEq)]
+enum SimWorker {
+    /// No session; its next task is there from then on.
+    Down(i64),
+    Works(i64),
+    /// Between two tasks since, the next there from then on.
+    Idle(i64, i64),
+}
+
+/// `teams` on one computer with `cap` places for twelve hours, driven as the
+/// loop drives them (`launcher::tick`): how long each was without any
+/// session while it had work, at the longest, and the hours its workers
+/// worked.
+fn share(cap: usize, teams: &[SimTeam]) -> HashMap<&'static str, (i64, f64)> {
+    const STEP: i64 = 5_000;
+    let limits = Limits {
+        user_cap: cap,
+        ..Limits::default()
+    };
+    let mut queue = Queue::default();
+    let mut workers: Vec<(SimTeam, usize, SimWorker)> = teams
+        .iter()
+        .flat_map(|t| (0..t.workers).map(|i| (*t, i, SimWorker::Down(T0))))
+        .collect();
+    let mut dry: HashMap<&str, i64> = teams.iter().map(|t| (t.name, T0)).collect();
+    let mut out: HashMap<&'static str, (i64, f64)> =
+        teams.iter().map(|t| (t.name, (0, 0.0))).collect();
+    let up = |workers: &[(SimTeam, usize, SimWorker)]| -> Vec<RunningWorker> {
+        workers
+            .iter()
+            .filter(|(_, _, w)| !matches!(w, SimWorker::Down(_)))
+            .map(|(t, i, _)| RunningWorker {
+                role: format!("r{i}"),
+                session_id: format!("{}{i}", t.name),
+                ..run_of(t.name, 1).remove(0)
+            })
+            .collect()
+    };
+    let mut now = T0;
+    while now < T0 + 12 * 60 * MIN {
+        now += STEP;
+        for i in 0..workers.len() {
+            let (t, _, w) = workers[i];
+            if let SimWorker::Works(until) = w {
+                if until <= now {
+                    workers[i].2 = SimWorker::Idle(now, now + t.gap);
+                }
+            }
+            let SimWorker::Idle(since, next) = workers[i].2 else {
+                continue;
+            };
+            let running = up(&workers);
+            let idle = next > now;
+            queue.note_shares(&running, now);
+            let gives = (!idle || now - since >= GIVE_BACK_AFTER_MS)
+                && queue.give_back(t.name, idle, &running, now).is_some();
+            if gives {
+                workers[i].2 = SimWorker::Down(next);
+            } else if !idle {
+                workers[i].2 = SimWorker::Works(now + t.task);
+            }
+        }
+        let mut asks: Vec<(usize, StartRequest)> = workers
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, _, w))| matches!(w, SimWorker::Down(next) if *next <= now))
+            .map(|(k, (t, i, _))| (k, ask_of(t.name, &format!("r{i}"), (i % 3) as u8)))
+            .collect();
+        let names: Vec<String> = teams.iter().map(|t| t.name.to_string()).collect();
+        let all: Vec<StartRequest> = asks.iter().map(|(_, a)| a.clone()).collect();
+        queue.only_wait(&names, &all);
+        while !asks.is_empty() {
+            let running = up(&workers);
+            queue.note_shares(&running, now);
+            let left: Vec<StartRequest> = asks.iter().map(|(_, a)| a.clone()).collect();
+            let next = first_ask(&left, &running, &queue.entries(), now).expect("one asks");
+            let (k, ask) = asks.remove(next);
+            let v = decide(&limits, &plenty(now), &ask, &running, &queue.entries());
+            queue.remember(&ask, "default", &v, now);
+            if v.admission.is_admit() {
+                workers[k].2 = SimWorker::Works(now + workers[k].0.task);
+            } else {
+                assert_eq!(running.len(), cap, "a place stays free: {:?}", reasons(&v));
+            }
+        }
+        let running = up(&workers);
+        assert!(running.len() <= cap, "over your cap");
+        for t in teams {
+            let of = |f: fn(&SimWorker, i64) -> bool| {
+                workers
+                    .iter()
+                    .filter(|(x, _, w)| x.name == t.name && f(w, now))
+                    .count()
+            };
+            let works = of(|w, _| matches!(w, SimWorker::Works(_)));
+            let wants = of(|w, now| matches!(w, SimWorker::Down(next) if *next <= now));
+            let seen = out.get_mut(t.name).expect("its team");
+            seen.1 += (works as f64) * (STEP as f64) / (60.0 * MIN as f64);
+            if works > 0 || wants == 0 {
+                dry.insert(t.name, now);
+            } else {
+                seen.0 = seen.0.max(now - dry[t.name]);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn no_team_starves_on_a_shared_computer() {
+    let team = |name, workers, task: i64, gap: i64| SimTeam {
+        name,
+        workers,
+        task: task * MIN,
+        gap: gap * MIN,
+    };
+    // A big team, a small one and one with a task now and then; the big one
+    // is first in the list and never out of work.
+    let teams = [
+        team("shop", 5, 20, 0),
+        team("blog", 2, 12, 0),
+        team("docs", 1, 8, 25),
+    ];
+    // Three places: one waits for the end of a task at the most, and the
+    // ten minutes before a team gives a place up between two tasks.
+    let three = share(3, &teams);
+    for (name, (dry, _)) in &three {
+        assert!(*dry <= 32 * MIN, "{name} went {} min without", dry / MIN);
+    }
+    assert!(three["blog"].1 >= 11.0, "one place all day: {three:?}");
+    assert!(three["shop"].1 >= 11.0, "{three:?}");
+    // One place: they take turns, each for the ten minutes or its task.
+    let one = share(1, &teams);
+    for (name, (dry, hours)) in &one {
+        assert!(*dry <= 52 * MIN, "{name} went {} min without", dry / MIN);
+        assert!(*hours > 1.0, "{name} worked {hours:.1} h");
+    }
+    // Alone it has the computer to itself, as before.
+    let alone = share(3, &teams[..1]);
+    assert_eq!(alone["shop"].0, 0);
+    assert!((alone["shop"].1 - 36.0).abs() < 0.1, "{alone:?}");
+}
+
+#[test]
+fn one_team_alone_shares_its_places_as_before() {
+    // What a worker left a free slot to before teams shared a computer.
+    let old = |req: &StartRequest, waiting: &[QueueEntry]| -> usize {
+        waiting
+            .iter()
+            .filter(|w| !w.admitted && w.slot_bound && T0 - w.at <= YIELD_TTL_MS)
+            .filter(|w| w.role != req.role && (w.lead || w.priority < req.priority))
+            .count()
+    };
+    // Every mix of a few numbers that a small generator gives.
+    let mut seed = 7u64;
+    let mut roll = move |n: u64| {
+        seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        (seed >> 33) % n
+    };
+    let limits = Limits::default();
+    for case in 0..2_000 {
+        let running = run_of("shop", roll(3) as usize);
+        let queue: Vec<QueueEntry> = (0..roll(6))
+            .map(|i| QueueEntry {
+                lead: roll(8) == 0,
+                admitted: roll(6) == 0,
+                slot_bound: roll(4) != 0,
+                at: T0 - (roll(120) as i64) * 1_000,
+                ..waits("shop", &format!("w{i}"), roll(4) as u8, T0 - 200_000)
+            })
+            .collect();
+        let asks = ask_of("shop", &format!("w{}", roll(7)), roll(4) as u8);
+        let v = decide(&limits, &plenty(T0), &asks, &running, &queue);
+        let ahead = old(&asks, &queue);
+        let free = limits.user_cap - running.len();
+        assert_eq!(
+            v.admission.is_admit(),
+            ahead == 0 || ahead < free,
+            "case {case}: {asks:?} {queue:?}"
+        );
+    }
 }
 
 #[test]
@@ -786,6 +1164,7 @@ fn phase_3_exit_criterion_a_synthetic_load_of_12_tasks_across_4_roles() {
                         model: route.choice.model,
                         lead,
                         for_machine: None,
+                        team: None,
                     };
                     running.push((i, w, now + t.minutes * MIN));
                 }

@@ -1338,6 +1338,9 @@ pub async fn refresh(state: &AppState, team_id: &str, role: &str) {
                     .and_then(Value::as_i64)
                     .filter(|ms| *ms >= 0)
                     .map(|ms| at.saturating_sub(ms));
+                let says = |what: &str| v.get(what).and_then(Value::as_bool).unwrap_or(false);
+                s.place_wanted = says("placeWanted");
+                s.place_due = says("placeDue");
                 s.session = v
                     .get("session")
                     .and_then(Value::as_str)

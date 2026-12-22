@@ -1872,6 +1872,102 @@ async fn the_lead_s_capacity_page_lists_its_roles_elsewhere_never_counted_here()
     launcher::stop_role(&w.a.st, &team, "windows", "done").await;
 }
 
+/// The places of a computer are shared by the teams that run roles on it,
+/// whichever computer leads them: that computer says when another team waits
+/// for a role's place, and the lead's gives it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_elsewhere_gives_its_place_there_to_a_team_that_waits_for_it() {
+    use mother_claude_lib::orchestration::capacity::{self, Admission, StartRequest};
+    let w = world_with(true).await;
+    let mut limits = w.b.st.scheduler.limits();
+    limits.user_cap = 1;
+    w.b.st.scheduler.set_limits(limits);
+    let team = w.team("WIN-BOX").await;
+    let task = w.task_for_windows(&team, "Windows build").await;
+    let session = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
+        .await
+        .expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    w.b.st
+        .mark_owned(&session, spawn["cwd"].as_str().unwrap(), 1)
+        .await;
+    let binding = || {
+        w.a.st
+            .teams
+            .get(&team)
+            .unwrap()
+            .slot("windows")
+            .remote
+            .unwrap()
+            .binding
+    };
+    let binding = binding();
+    let heard = || async {
+        roles::lead::refresh(&w.a.st, &team, "windows").await;
+        let s = w.a.st.teams.remote_status(&binding).unwrap();
+        (s.place_wanted, s.place_due)
+    };
+    assert_eq!(heard().await, (false, false), "nobody waits there");
+    // A team of B's own waits for the one place there is.
+    let running = launcher::running_workers(&w.b.st).await;
+    assert_eq!(running.len(), 1);
+    assert_eq!(
+        running[0].team.as_deref(),
+        Some(&*roles::team_there(&w.a.id(), &team))
+    );
+    let ask = StartRequest {
+        project: "/projects/blog".into(),
+        role: "writer".into(),
+        model: "sonnet".into(),
+        priority: 2,
+        account: None,
+        lead: false,
+        team: Some("tm_blog".into()),
+    };
+    let answer = capacity::admit(&w.b.st, &ask, &running);
+    assert!(matches!(answer, Admission::Wait { .. }), "{answer:?}");
+    assert_eq!(heard().await, (true, false));
+    capacity::age_for_test(&w.b.st, capacity::SHARE_AFTER_MS);
+    assert_eq!(
+        heard().await,
+        (true, true),
+        "ten minutes: between two tasks too"
+    );
+
+    // Its task done, it has nothing to do: the lead's loop stops it there.
+    let args = json!({ "id": task, "summary": "Done." });
+    let r = w.b.tool(&session, "task_done", args).await;
+    assert!(!is_error(&r), "{}", text(&r));
+    let alive = || {
+        let s = w.a.st.teams.remote_status(&binding);
+        s.is_some_and(|s| s.alive)
+    };
+    let quiet = |yes: bool| {
+        // (As B would say of a session of Claude Code's; no look of the
+        // loop's own meanwhile.)
+        w.a.st.teams.set_remote_status(&binding, |s| {
+            s.quiet = Some(yes);
+            s.refreshing = true;
+        });
+        let long = mother_claude_lib::claude::registry::now_ms() - 60_000;
+        w.a.st
+            .teams
+            .with_runtime(&team, "windows", |r| r.idle_since = Some(long));
+    };
+    quiet(false);
+    launcher::tick(&w.a.st).await;
+    assert!(alive(), "something of its still runs");
+    quiet(true);
+    launcher::tick(&w.a.st).await;
+    let slot = w.a.st.teams.get(&team).unwrap().slot("windows");
+    assert!(slot.stopped_at.is_some(), "{slot:?}");
+    assert!(!alive());
+    assert!(
+        launcher::running_workers(&w.b.st).await.is_empty(),
+        "its place there is free"
+    );
+}
+
 /// A message to a stopped role session on another computer resumes it with
 /// its role's options — through the lead's launcher, whichever computer it
 /// is sent from — then reaches it (Phase 4 decision 9).

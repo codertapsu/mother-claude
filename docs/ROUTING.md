@@ -43,7 +43,7 @@ rule that holds adds its reason, so the page shows all of them at once.
 | **The project's cap** | workers in the same project folder | `projectCaps[project]`, else `projectCap` | 4 |
 | **Memory** | everyone (a lone session always starts) | `floor((free − reserve) / estimate)` more fit; the cap is running + that, between 1 and 16 | reserve 2 GB, estimate measured |
 | A **spent daily budget** | workers in that project | what every session in the project's folder spent today ≥ its budget | no budget |
-| **Priority** | a worker | a waiting lead, or a waiting request with a higher priority (P0 highest) that waits only for a free slot and asked in the last 90 s, takes the slot first | — |
+| **Who goes first** | a worker | a waiting lead, then the next worker in the order below, that waits only for a free slot and asked in the last 90 s, takes the slot first | — |
 
 Memory, from `sysinfo` every 5 s: *free* is the memory a new process can get
 without swapping (`available_memory`: free plus reclaimable caches); the
@@ -55,6 +55,45 @@ shown but not used: the work runs remotely, builds and tests are what load
 the machine.
 
 The weekly windows do not hold anything up; they feed the router.
+
+### Between teams
+
+Several teams share one computer's places. The loop gathers what every
+team's roles are to start for, then starts them in one order
+(`capacity::asks_first`; admission holds each to it, `capacity::before`):
+
+1. the leads,
+2. a worker of the team that runs the fewest workers here,
+3. of teams that run as many, the one that has waited longest — since its
+   number of workers here last changed, so they take turns,
+4. inside a team, the most urgent task (P0 first).
+
+One team alone goes by priority, as before. A place is not kept for nothing
+while another team waits for it (`capacity::gives_back`):
+
+* **A worker with nothing to do** is stopped after 15 seconds, also with
+  *Stop idle roles* off (`idleStopMinutes: 0`); without another team
+  waiting, the template's minutes count as before. Its conversation goes on
+  at its next task.
+* **Between two tasks** a worker is stopped once another team has waited
+  10 minutes and runs at least two fewer here, or none: its next task stays
+  on the board and takes its turn. A task that runs is never cut off.
+* One place at a time: the next only once the one that waits has asked
+  again. A session with something still running in it (a background shell, a
+  card open, a pause) keeps its place.
+
+So with three places and two busy teams, one runs two workers and the other
+one; with one place they take turns. The page and the role say who goes
+first and why (*writer in blog waits for the same slot and goes first: its
+team runs fewer role sessions*). A role that asks no more — its team paused
+or stopped, its task taken by another — leaves the queue at the next pass.
+
+Roles this computer runs for teams led elsewhere count as teams of their own
+here (`StartRequest.team`: the lead's computer and its team). This computer
+says in such a role's status that another team waits for its place
+(`placeWanted`; `placeDue`: between two tasks too), and the lead's computer
+stops it. The teams side names the team in `StartRequest.team` and
+`RunningWorker.team`; without one, the project stands for it.
 
 ### Pausing near a plan limit (the usage guard)
 

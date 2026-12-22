@@ -6065,6 +6065,170 @@ async fn roles_of_one_kind_share_its_tasks_never_the_same_one() {
     assert!(back.status.held(), "{:?}", back.status);
 }
 
+/// Two teams and one place (docs/ROUTING.md "Between teams"): the role of
+/// one that has nothing left to do gives its place to the other's that
+/// waits, before its own team's next role; and one with more to do gives
+/// it up between two tasks once the other has waited ten minutes. Its task
+/// stays on the board and its conversation goes on later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn teams_take_turns_at_this_computers_places() {
+    use mother_claude_lib::claude::registry::now_ms;
+    use mother_claude_lib::orchestration::capacity;
+    let f = boot().await;
+    let mut limits = f.st.scheduler.limits();
+    limits.user_cap = 1;
+    f.st.scheduler.set_limits(limits);
+    let blog = f.project.parent().unwrap().join("blog");
+    std::fs::create_dir_all(blog.join(".git")).unwrap();
+    let (s, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "duo", "name": "Duo",
+                // Idle roles are never stopped for nothing.
+                "idleStopMinutes": 0,
+                "integration": { "review": false },
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true},
+                    {"id": "dev", "title": "Developer"},
+                    {"id": "docs", "title": "Writer"}
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{t}");
+    let start = |folder: PathBuf| {
+        let f = &f;
+        async move {
+            let body = json!({ "project": folder.to_string_lossy(), "template": "duo" });
+            let (s, team) = f.call("POST", "/teams", &f.desktop(), Some(body)).await;
+            assert_eq!(s, StatusCode::CREATED, "{team}");
+            team["id"].as_str().unwrap().to_string()
+        }
+    };
+    let shop = start(f.project.clone()).await;
+    let blog = start(blog).await;
+    let task = |team: &str, role: &'static str, title: &'static str| {
+        let (f, path) = (&f, format!("/teams/{team}/tasks"));
+        async move {
+            let body = json!({ "title": title, "goal": "Do it.", "role": role });
+            let (s, v) = f.call("POST", &path, &f.desktop(), Some(body)).await;
+            assert_eq!(s, StatusCode::CREATED, "{v}");
+            v["id"].as_u64().unwrap()
+        }
+    };
+    let finish = |team: &str, role: &'static str, id: u64| {
+        let (f, team) = (&f, f.st.teams.get(team).unwrap());
+        async move {
+            let sid = f.role_session(&team.id, role).expect("its session");
+            until_quiet(f, &sid).await;
+            let ctx = ToolCtx {
+                state: f.st.clone(),
+                caller: Caller {
+                    session_id: Some(sid.clone()),
+                    pid: None,
+                    cwd: Some(team.project),
+                    owned: true,
+                },
+            };
+            let args = json!({ "id": id, "summary": "Done." });
+            json_of(&mcp::registry().call("task_done", ctx, args).await.unwrap());
+        }
+    };
+    let up = |team: &str, role: &str| {
+        f.role_session(team, role)
+            .is_some_and(|s| f.st.control.controls(&s))
+    };
+    let why = |team: &str, role: &str| {
+        let waits = f.st.teams.runtime(team, role).waiting;
+        waits.map(|w| w.reasons.join("; ")).unwrap_or_default()
+    };
+    let one_runs = "1 role session run already (your limit is 1)";
+    let login = task(&shop, "dev", "Login").await;
+    launcher::tick(&f.st).await;
+    assert!(up(&shop, "dev"));
+    task(&shop, "docs", "Guide").await;
+    launcher::tick(&f.st).await;
+    capacity::age_for_test(&f.st, 60_000);
+    let post = task(&blog, "dev", "Post").await;
+    launcher::tick(&f.st).await;
+    assert_eq!(why(&shop, "docs"), one_runs);
+    assert_eq!(why(&blog, "dev"), one_runs);
+
+    // ── nothing left to do: its place goes to the other team ──
+    let mut rx = f.st.bus.subscribe();
+    finish(&shop, "dev", login).await;
+    launcher::tick(&f.st).await;
+    assert!(up(&shop, "dev"), "its next task often comes right after");
+    let idle = |team: &str, role: &str| {
+        let since = now_ms() - capacity::GIVE_BACK_AFTER_MS - 1_000;
+        f.st.teams
+            .with_runtime(team, role, |r| r.idle_since = Some(since));
+    };
+    idle(&shop, "dev");
+    launcher::tick(&f.st).await;
+    assert!(!up(&shop, "dev") && up(&blog, "dev"));
+    assert_eq!(why(&shop, "docs"), one_runs, "it runs none, and waits on");
+    let said = notices(&mut rx);
+    assert!(
+        said.iter().any(|n| n
+            == "Stopped the Developer role of shop: it had nothing to do, and dev in blog waits \
+                for its place"),
+        "{said:?}"
+    );
+
+    // ── more to do: it goes on, until the other has waited ten minutes ──
+    let second = task(&blog, "dev", "Another post").await;
+    finish(&blog, "dev", post).await;
+    let held = |team: &str, id: u64| {
+        let project = f.st.teams.get(team).unwrap().project;
+        f.st.teams
+            .boards
+            .read(&project, |b| b.get(id).is_some_and(|t| t.status.held()))
+    };
+    launcher::tick(&f.st).await;
+    assert!(up(&blog, "dev") && held(&blog, second));
+    let third = task(&blog, "dev", "One more").await;
+    finish(&blog, "dev", second).await;
+    capacity::age_for_test(&f.st, capacity::SHARE_AFTER_MS + 60_000);
+    launcher::tick(&f.st).await;
+    assert!(!up(&blog, "dev") && up(&shop, "docs"));
+    assert!(!held(&blog, third), "it waits on the board");
+    let said = notices(&mut rx);
+    assert!(
+        said.iter().any(|n| n
+            == &format!(
+                "Stopped the Developer role of blog: docs in shop has waited long for a place, \
+                 and its team runs fewer role sessions. Task {third} waits for the next one"
+            )),
+        "{said:?}"
+    );
+    launcher::tick(&f.st).await;
+    assert_eq!(why(&blog, "dev"), one_runs);
+
+    // ── a paused team asks for nothing: nobody leaves it a place ──
+    let queue = || async {
+        let (s, v) = f.call("GET", "/capacity", &f.desktop(), None).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let waits = v["queue"].as_array().unwrap().iter();
+        waits.filter(|e| e["admitted"] == false).count()
+    };
+    assert_eq!(queue().await, 1);
+    let (s, v) = f
+        .call(
+            "POST",
+            &format!("/teams/{blog}/pause"),
+            &f.desktop(),
+            Some(json!({ "confirmed": true })),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    launcher::tick(&f.st).await;
+    assert_eq!(queue().await, 0);
+}
+
 type Bus = tokio::sync::broadcast::Receiver<std::sync::Arc<mother_claude_lib::state::ServerEvent>>;
 
 /// The notices sent on the bus since `rx` subscribed.

@@ -257,6 +257,7 @@ pub async fn prepare(
         priority: b.priority,
         account: Some(account),
         lead: false,
+        team: Some(super::team_there(from, &b.team)),
     };
     if let Admission::Wait { reasons } = capacity::admit(state, &req, &running) {
         return Ok(json!({
@@ -550,6 +551,7 @@ pub async fn start(
         priority: b.spec.priority,
         account: Some(account.clone()),
         lead: false,
+        team: Some(super::team_there(from, &r.team)),
     };
     if let Admission::Wait { reasons } = capacity::admit(state, &req, &running) {
         h.update(|r| {
@@ -781,7 +783,9 @@ pub struct StatusQuery {
 
 /// `GET /peer/teams/roles/{binding}?landed=&head=`: its status; `landed`
 /// tells this computer which results the lead took, `head` asks where a
-/// role that works in place is now (the commit, `head`).
+/// role that works in place is now (the commit, `head`). `placeWanted` and
+/// `placeDue`: another team waits here for its place, which the lead's
+/// computer gives back by stopping it (docs/ROUTING.md).
 pub async fn status(
     state: &AppState,
     from: &str,
@@ -813,6 +817,11 @@ pub async fn status(
         if let Some(since) = crate::orchestration::teams::silent_since(state, s).await {
             v["silentMs"] = json!((crate::claude::registry::now_ms() - since).max(0));
         }
+        let running = crate::orchestration::launcher::running_workers(state).await;
+        let team = super::team_there(from, &r.team);
+        let (wanted, due) = crate::orchestration::capacity::place_wanted(state, &team, &running);
+        v["placeWanted"] = json!(wanted);
+        v["placeDue"] = json!(due);
     }
     if q.head {
         if let Some(head) = head_in_place(state, &h.record()).await {

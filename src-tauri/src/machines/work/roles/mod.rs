@@ -1092,6 +1092,12 @@ pub fn note_denial(state: &AppState, session: &str) {
     }
 }
 
+/// Team `team` of the paired computer `lead`, as this computer's scheduler
+/// tells it from every other team it has places for.
+pub fn team_there(lead: &str, team: &str) -> String {
+    format!("{lead}/{team}")
+}
+
 /// The role sessions this computer runs for others, as `capacity::admit`
 /// weighs them here: they run here, so they count here (never at the
 /// lead's).
@@ -1123,6 +1129,7 @@ pub fn running(state: &AppState) -> Vec<RunningWorker> {
                 } else {
                     r.lead_name.clone()
                 }),
+                team: Some(team_there(&r.lead, &r.team)),
             })
         })
         .collect()

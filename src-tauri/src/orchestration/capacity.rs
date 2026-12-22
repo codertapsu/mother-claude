@@ -22,15 +22,22 @@
 //!   session always starts, never more than 16 at once.
 //! * **Budgets**: a project whose daily budget is spent starts no more
 //!   workers (the lead still starts: a soft alert for it).
-//! * **Priorities**: the lead always ahead of workers; a worker yields a
-//!   free slot to a higher-priority request that waits for the same slot.
+//! * **Between teams** ([`before`]): the lead always ahead of workers, then
+//!   a worker of the team that runs the fewest here, of those the one that
+//!   has waited longest (since its number of workers last changed, so teams
+//!   take turns); priorities count inside a team. A worker leaves a free
+//!   slot to the ones that go first.
+//!
+//! A place another team waits for is given back ([`gives_back`]): by a role
+//! with nothing to do, and between two tasks by a team that runs more than
+//! one that has waited [`SHARE_AFTER_MS`].
 //!
 //! The last decision per (project, role) is kept with its reasons
 //! ([`Queue`]) for the Capacity page, which so shows who waits and why
 //! without knowing the teams code, and so do the role sessions teams said
 //! were running.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +70,10 @@ pub struct StartRequest {
     /// The lead (CEO) of a team: admitted ahead of workers.
     #[serde(default)]
     pub lead: bool,
+    /// The team it is of (its id): the teams of this computer share its
+    /// places. `None`: its project stands for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
 }
 
 /// A role session that runs now (the teams side knows them).
@@ -80,6 +91,9 @@ pub struct RunningWorker {
     /// lead's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_machine: Option<String>,
+    /// The team it is of, as [`StartRequest::team`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
 }
 
 /// May it start?
@@ -111,6 +125,15 @@ pub const STARTED_TTL_MS: i64 = 2 * 60_000;
 pub const REJECTED_HOLD_MS: i64 = 5 * 60_000;
 /// A warning about the 5-hour limit holds workers this long.
 pub const WARNING_HOLD_MS: i64 = 5 * 60_000;
+/// A role with nothing to do keeps its place this long while another team
+/// waits for one: its next task often comes right after its last.
+pub const GIVE_BACK_AFTER_MS: i64 = 15_000;
+/// A team that has waited this long for a place gets one from a team that
+/// runs more, between two of its tasks.
+pub const SHARE_AFTER_MS: i64 = 10 * 60_000;
+/// The next place is given back this long after the last at the earliest
+/// (memory that was freed shows only at its next sample).
+const GIVE_BACK_EVERY_MS: i64 = 10_000;
 
 /// What the memory rule knows.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -150,6 +173,9 @@ pub struct QueueEntry {
     pub model: String,
     pub priority: u8,
     pub lead: bool,
+    /// The team it is of ([`StartRequest::team`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub team: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
     pub admitted: bool,
@@ -162,6 +188,10 @@ pub struct QueueEntry {
     pub at: i64,
     /// How often teams asked.
     pub asks: u32,
+    /// When its team's number of workers here last changed, as far as
+    /// somebody saw it ([`Queue::entries`] fills it in).
+    #[serde(skip)]
+    pub share_at: Option<i64>,
     /// It waits only for a slot to free up (your cap, memory): a worker
     /// with a lower priority leaves a free slot to it.
     #[serde(skip)]
@@ -192,16 +222,242 @@ pub struct RoleSession {
 pub struct Queue {
     entries: HashMap<(String, String), QueueEntry>,
     pub(crate) roles: HashMap<String, RoleSession>,
+    /// The workers each team ran here when last seen, and since when that
+    /// many.
+    shares: HashMap<String, (usize, i64)>,
+    /// When a place was last given back ([`gives_back`]).
+    gave_back_at: i64,
 }
 
 fn key(project: &str, role: &str) -> (String, String) {
     (paths::path_key(project), role.to_string())
 }
 
+/// What tells a team from the others here: its id, else its project.
+fn team_key(team: Option<&str>, project: &str) -> String {
+    match team {
+        Some(t) => t.to_string(),
+        None => paths::path_key(project),
+    }
+}
+
+/// The workers each team runs here.
+fn workers_of(running: &[RunningWorker]) -> HashMap<String, usize> {
+    let mut out = HashMap::new();
+    for w in running.iter().filter(|w| !w.lead) {
+        *out.entry(team_key(w.team.as_deref(), &w.project))
+            .or_default() += 1;
+    }
+    out
+}
+
+impl QueueEntry {
+    fn team_key(&self) -> String {
+        team_key(self.team.as_deref(), &self.project)
+    }
+
+    /// It waits for nothing but a free slot, and asked for one lately.
+    fn waits_for_a_slot(&self, now: i64) -> bool {
+        !self.admitted && self.slot_bound && now - self.at <= YIELD_TTL_MS
+    }
+
+    fn since(&self) -> i64 {
+        self.waiting_since.unwrap_or(self.at)
+    }
+
+    /// Since when its team waits with the workers it has: a place it got or
+    /// lost meanwhile starts its wait afresh, so teams that run as many
+    /// take turns.
+    fn turn(&self) -> i64 {
+        self.since().max(self.share_at.unwrap_or(i64::MIN))
+    }
+}
+
+/// The entries of `waiting` that start before `req` as slots free up, in
+/// their order: the leads, then a worker of the team that runs the fewest
+/// here — of those the one that has waited longest — and so on, each start
+/// counted. In its own team the ones more urgent than `req` go first.
+fn before<'a>(
+    req: &StartRequest,
+    running: &[RunningWorker],
+    waiting: &'a [QueueEntry],
+    now: i64,
+) -> Vec<&'a QueueEntry> {
+    let me = key(&req.project, &req.role);
+    let mine = team_key(req.team.as_deref(), &req.project);
+    let mut out: Vec<&QueueEntry> = Vec::new();
+    // Each team's, and since when it waits.
+    let mut teams: BTreeMap<String, (i64, Vec<&QueueEntry>)> = BTreeMap::new();
+    teams.insert(mine.clone(), (now, Vec::new()));
+    for w in waiting {
+        if key(&w.project, &w.role) == me {
+            if !w.admitted {
+                let of = teams.entry(mine.clone()).or_insert((now, Vec::new()));
+                of.0 = of.0.min(w.turn());
+            }
+        } else if w.waits_for_a_slot(now) {
+            if w.lead {
+                out.push(w);
+                continue;
+            }
+            let of = teams.entry(w.team_key()).or_insert((now, Vec::new()));
+            of.0 = of.0.min(w.turn());
+            of.1.push(w);
+        }
+    }
+    out.sort_by_key(|w| w.since());
+    for (team, (_, of)) in teams.iter_mut() {
+        if *team == mine {
+            of.retain(|w| w.priority < req.priority);
+        }
+        // The next one last, to be popped.
+        of.sort_by(|a, b| (b.priority, b.since(), &b.role).cmp(&(a.priority, a.since(), &a.role)));
+    }
+    let mut runs = workers_of(running);
+    loop {
+        let next = teams
+            .iter()
+            .filter(|(team, (_, of))| **team == mine || !of.is_empty())
+            .min_by_key(|(team, (since, _))| {
+                (
+                    runs.get(*team).copied().unwrap_or(0),
+                    *since,
+                    (*team).clone(),
+                )
+            })
+            .map(|(team, _)| team.clone());
+        let Some(team) = next else {
+            return out;
+        };
+        match teams.get_mut(&team).and_then(|(_, of)| of.pop()) {
+            Some(w) => out.push(w),
+            // Its own turn.
+            None => return out,
+        }
+        *runs.entry(team).or_default() += 1;
+    }
+}
+
+/// Who gets the place that a role of team `team` would give back now
+/// ([`gives_back`]): another team's that waits for one — between two tasks
+/// (not `idle`) only one that has waited [`SHARE_AFTER_MS`] and whose team
+/// runs at least two workers fewer here, or none. A lead goes first, then
+/// the team that runs the fewest, then the one that has waited longest.
+fn place_for<'a>(
+    team: &str,
+    idle: bool,
+    running: &[RunningWorker],
+    waiting: &'a [QueueEntry],
+    now: i64,
+) -> Option<&'a QueueEntry> {
+    let runs = workers_of(running);
+    let of = |t: &str| runs.get(t).copied().unwrap_or(0);
+    waiting
+        .iter()
+        .filter(|w| w.waits_for_a_slot(now) && w.team_key() != team)
+        .filter(|w| {
+            let theirs = of(&w.team_key());
+            idle || (now - w.turn() >= SHARE_AFTER_MS && (theirs == 0 || of(team) > theirs + 1))
+        })
+        .min_by_key(|w| (!w.lead, of(&w.team_key()), w.turn()))
+}
+
+/// Of the starts one pass of the loop asks for, the place in `asks` of the
+/// one that asks first: a lead's, then one of the team that runs the fewest
+/// workers here — of those the one that has waited longest, as `waiting`
+/// knows — its most urgent.
+fn first_ask(
+    asks: &[StartRequest],
+    running: &[RunningWorker],
+    waiting: &[QueueEntry],
+    now: i64,
+) -> Option<usize> {
+    let runs = workers_of(running);
+    let team = |a: &StartRequest| team_key(a.team.as_deref(), &a.project);
+    let mut since: HashMap<String, i64> = HashMap::new();
+    for w in waiting.iter().filter(|w| !w.admitted) {
+        let of = since.entry(w.team_key()).or_insert(now);
+        *of = (*of).min(w.turn());
+    }
+    asks.iter()
+        .enumerate()
+        .min_by_key(|(_, a)| {
+            let team = team(a);
+            (
+                !a.lead,
+                runs.get(&team).copied().unwrap_or(0),
+                since.get(&team).copied().unwrap_or(now),
+                team,
+                a.priority,
+            )
+        })
+        .map(|(i, _)| i)
+}
+
 impl Queue {
+    /// How many workers each team runs here now ([`QueueEntry::share_at`]).
+    fn note_shares(&mut self, running: &[RunningWorker], now: i64) {
+        let runs = workers_of(running);
+        for (team, share) in self.shares.iter_mut() {
+            let n = runs.get(team).copied().unwrap_or(0);
+            if share.0 != n {
+                *share = (n, now);
+            }
+        }
+        for (team, n) in runs {
+            self.shares.entry(team).or_insert((n, now));
+        }
+        let entries = &self.entries;
+        self.shares
+            .retain(|team, (n, _)| *n > 0 || entries.values().any(|e| e.team_key() == *team));
+    }
+
+    /// [`gives_back`] at `now`: who gets the place, kept as given.
+    fn give_back(
+        &mut self,
+        team: &str,
+        idle: bool,
+        running: &[RunningWorker],
+        now: i64,
+    ) -> Option<String> {
+        self.note_shares(running, now);
+        if now - self.gave_back_at < GIVE_BACK_EVERY_MS {
+            return None;
+        }
+        let waiting = self.entries();
+        let next = place_for(team, idle, running, &waiting, now)?;
+        // (Told to wait since the last place was given back.)
+        if next.at <= self.gave_back_at {
+            return None;
+        }
+        self.gave_back_at = now;
+        let project = project_name(&next.project);
+        Some(match next.lead {
+            true => format!("the lead of {project}"),
+            false => format!("{} in {project}", next.role),
+        })
+    }
+
+    /// Of the roles of the teams `teams`, only the ones in `asks` still wait:
+    /// nobody leaves a place to one that asks for none any more.
+    fn only_wait(&mut self, teams: &[String], asks: &[StartRequest]) {
+        self.entries.retain(|k, e| {
+            e.admitted
+                || !e.team.as_ref().is_some_and(|t| teams.contains(t))
+                || asks.iter().any(|a| key(&a.project, &a.role) == *k)
+        });
+    }
+
     /// Every entry, waiting first (longest first), then started.
     pub fn entries(&self) -> Vec<QueueEntry> {
-        let mut out: Vec<QueueEntry> = self.entries.values().cloned().collect();
+        let mut out: Vec<QueueEntry> = self
+            .entries
+            .values()
+            .map(|e| QueueEntry {
+                share_at: self.shares.get(&e.team_key()).map(|(_, at)| *at),
+                ..e.clone()
+            })
+            .collect();
         out.sort_by(|a, b| {
             a.admitted
                 .cmp(&b.admitted)
@@ -228,17 +484,20 @@ impl Queue {
                 model: req.model.clone(),
                 priority: req.priority,
                 lead: req.lead,
+                team: None,
                 account: None,
                 admitted: false,
                 reasons: Vec::new(),
                 waiting_since: None,
                 at: now,
                 asks: 0,
+                share_at: None,
                 slot_bound: false,
             });
         entry.model = req.model.clone();
         entry.priority = req.priority;
         entry.lead = req.lead;
+        entry.team.clone_from(&req.team);
         entry.account = Some(account.to_string());
         entry.at = now;
         entry.asks = entry.asks.saturating_add(1);
@@ -501,46 +760,37 @@ pub fn decide(
         }
     }
 
-    // Priorities: a worker leaves a free slot to a waiting lead or a
-    // higher-priority worker.
+    // Between teams: a worker leaves a free slot to the ones that go first.
     if reasons.is_empty() && !req.lead {
-        let me = key(&req.project, &req.role);
-        let ahead: Vec<&QueueEntry> = waiting
-            .iter()
-            .filter(|w| {
-                !w.admitted
-                    && w.slot_bound
-                    && now - w.at <= YIELD_TTL_MS
-                    && key(&w.project, &w.role) != me
-                    && (w.lead || w.priority < req.priority)
-            })
-            .collect();
+        let ahead = before(req, running, waiting, now);
         let slots = free_user.min(free_mem);
-        if !ahead.is_empty() && ahead.len() >= slots {
-            let first = ahead
-                .iter()
-                .min_by_key(|w| (!w.lead, w.priority, w.waiting_since))
-                .copied();
-            if let Some(first) = first {
-                let who = if first.lead {
-                    format!("the lead of {}", project_name(&first.project))
-                } else {
-                    format!(
-                        "{} in {} (P{})",
-                        first.role,
-                        project_name(&first.project),
-                        first.priority
-                    )
-                };
-                reasons.push(if ahead.len() == 1 {
-                    format!("{who} waits for the same slot and goes first")
-                } else {
-                    format!(
-                        "{} role sessions with a higher priority wait for the same slots ({who} first)",
-                        ahead.len()
-                    )
-                });
-            }
+        if let Some(first) = ahead.first().filter(|_| ahead.len() >= slots) {
+            let mine = team_key(req.team.as_deref(), &req.project);
+            let other = |w: &QueueEntry| !w.lead && w.team_key() != mine;
+            let project = project_name(&first.project);
+            let who = match first {
+                w if w.lead => format!("the lead of {project}"),
+                w if other(w) => format!("{} in {project}", w.role),
+                w => format!("{} in {project} (P{})", w.role, w.priority),
+            };
+            let why = match other(first) {
+                false => "",
+                true => {
+                    let runs = workers_of(running);
+                    let of = |t: &str| runs.get(t).copied().unwrap_or(0);
+                    match of(&first.team_key()) < of(&mine) {
+                        true => ": its team runs fewer role sessions",
+                        false => ": its team has waited longer",
+                    }
+                }
+            };
+            reasons.push(match ahead.len() {
+                1 => format!("{who} waits for the same slot and goes first{why}"),
+                n => format!(
+                    "{n} role sessions wait for the same slots and go before it ({who} first{why})"
+                ),
+            });
+            slot_reasons += 1;
         }
     }
 
@@ -620,6 +870,7 @@ pub fn admit(state: &AppState, req: &StartRequest, running: &[RunningWorker]) ->
     let spend = state.scheduler.spend();
     let mut queue = lock(&state.scheduler.queue);
     queue.note_running(running, now, |id| spend.session_cost(id));
+    queue.note_shares(running, now);
     let waiting = queue.entries();
     let verdict = decide(&limits, &signals, req, running, &waiting);
     queue.remember(req, &account, &verdict, now);
@@ -628,6 +879,66 @@ pub fn admit(state: &AppState, req: &StartRequest, running: &[RunningWorker]) ->
         tracing::debug!(project = %req.project, role = %req.role, ?reasons, "role session waits");
     }
     verdict.admission
+}
+
+/// Whether a worker of team `team` that runs here stops now for another team
+/// that waits for its place: it has nothing to do (`idle`), or is between
+/// two tasks. In the user's words, who gets it ("reviewer in shop"). One
+/// place at a time: the next once the one who waits has asked again.
+pub fn gives_back(
+    state: &AppState,
+    team: &str,
+    idle: bool,
+    running: &[RunningWorker],
+) -> Option<String> {
+    lock(&state.scheduler.queue).give_back(team, idle, running, now_ms())
+}
+
+/// Whether another team waits here for the place of a worker of team `team`
+/// ([`gives_back`]): once it has nothing to do, and between two tasks too.
+/// For a role this computer runs for a team elsewhere, whose own computer
+/// stops it.
+pub fn place_wanted(state: &AppState, team: &str, running: &[RunningWorker]) -> (bool, bool) {
+    let now = now_ms();
+    let mut queue = lock(&state.scheduler.queue);
+    queue.note_shares(running, now);
+    let waiting = queue.entries();
+    let wanted = |idle| place_for(team, idle, running, &waiting, now).is_some();
+    (wanted(true), wanted(false))
+}
+
+/// The loop's pass over `teams` (their ids) asks for these starts and no
+/// others: a role of theirs that waited and asks no more (its team paused
+/// or stopped, its task taken by another) leaves the queue.
+pub fn only_wait(state: &AppState, teams: &[String], asks: &[StartRequest]) {
+    lock(&state.scheduler.queue).only_wait(teams, asks);
+}
+
+/// [`first_ask`] with the queue as it is: the starts of one pass of the
+/// loop, in the order this computer's places are shared.
+pub fn asks_first(
+    state: &AppState,
+    asks: &[StartRequest],
+    running: &[RunningWorker],
+) -> Option<usize> {
+    let now = now_ms();
+    let mut queue = lock(&state.scheduler.queue);
+    queue.note_shares(running, now);
+    first_ask(asks, running, &queue.entries(), now)
+}
+
+/// Whoever waits has waited `ms` longer, and the last place was given back
+/// as much earlier (tests).
+#[doc(hidden)]
+pub fn age_for_test(state: &AppState, ms: i64) {
+    let mut queue = lock(&state.scheduler.queue);
+    for e in queue.entries.values_mut() {
+        e.waiting_since = e.waiting_since.map(|t| t - ms);
+    }
+    for share in queue.shares.values_mut() {
+        share.1 -= ms;
+    }
+    queue.gave_back_at -= ms;
 }
 
 /// Drop stale queue entries and ended role sessions, and give a role
