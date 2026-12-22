@@ -6,7 +6,7 @@
 
 use super::*;
 use crate::machines::code::{
-    drop_task_refs, fetch_snapshot, land_task_branch, remove_task_tree, reset_work_tree,
+    drop_task_refs, fetch_snapshot, held_by, land_task_branch, remove_task_tree, reset_work_tree,
     task_branch, task_result, TaskBranchError, TaskResult, TaskResultRequest, TaskTip,
 };
 
@@ -269,4 +269,47 @@ fn a_branch_someone_works_on_here_is_never_moved() {
 
 fn short(b: &str) -> &str {
     b.strip_prefix("refs/heads/").unwrap_or(b)
+}
+
+#[test]
+fn the_commits_a_branch_holds_are_the_ones_merged_into_it() {
+    let w = World::new();
+    w.seed_with(&[BASE_FILES]);
+    w.clones();
+    let git = runner();
+    let at = |rev: &str| w.fx.git(&w.src, &["rev-parse", rev]);
+    let work = |branch: &str, file: &str| {
+        w.fx.git(&w.src, &["checkout", "-q", "-b", branch, "origin/main"]);
+        put(&w.src, file, branch);
+        w.fx.git(&w.src, &["add", "-A"]);
+        w.fx.git(&w.src, &["commit", "-q", "-m", branch]);
+        at("HEAD")
+    };
+    let (merged, squashed, open) = (work("one", "1"), work("two", "2"), work("three", "3"));
+    w.fx.git(&w.src, &["checkout", "-q", "main"]);
+    w.fx.git(&w.src, &["merge", "-q", "--no-ff", "-m", "one", &merged]);
+    w.fx.git(&w.src, &["merge", "-q", "--squash", &squashed]);
+    w.fx.git(&w.src, &["commit", "-q", "-m", "two, squashed"]);
+    let nowhere = "0".repeat(40);
+    let all = [
+        merged.clone(),
+        squashed,
+        open.clone(),
+        nowhere,
+        "--help".to_string(),
+        at("origin/main"),
+    ];
+    let held = |branch: Option<&str>, or_head: bool| {
+        held_by(&git, &w.src, branch, or_head, &all).expect("held")
+    };
+    let in_main = vec![merged, at("origin/main")];
+    assert_eq!(held(Some("refs/heads/main"), false), in_main);
+    // On another branch the team's own still counts, HEAD only when asked.
+    w.fx.git(&w.src, &["checkout", "-q", "three"]);
+    assert_eq!(held(Some("refs/heads/main"), false), in_main);
+    assert!(held(Some("refs/heads/main"), true).contains(&open));
+    // A branch that is not there, or no name for one: HEAD's.
+    for none in [Some("refs/heads/gone"), Some("--all"), None] {
+        assert_eq!(held(none, false), [open.clone(), at("origin/main")]);
+    }
 }

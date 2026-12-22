@@ -62,6 +62,9 @@ pub enum ChangeKind {
     /// Its gate was cancelled or could not run: its review goes on without
     /// it ([`ChangeKind::Review`]).
     GateSkipped,
+    /// Where its work is on its way into the team's code changed
+    /// ([`Merge`]): it waits to be merged, or it was found there.
+    Merge,
     Review,
     Done,
     Failed,

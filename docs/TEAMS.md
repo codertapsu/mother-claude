@@ -664,9 +664,11 @@ team has none.
 | a task held (claimed, in progress) | its holder's: its result with `task_done`, or say what it needs; a review task's, its verdict |
 | a task in review | Mother Claude's while its gate runs or its stage's review task is not open yet; yours at your stage; the lead's at its own, or in a team that reviews without stages |
 | a task to do | Mother Claude's: hand it to its role |
+| a task that is done and not merged yet, while its goal is open or another task builds on it | the lead's: merge it, by the commit named (*Merged*) |
 
-While a task of a goal is open, the goal's moves are its tasks'; a task
-that waits for its goal's plan or for other tasks moves when they do.
+While a task of a goal is open or waits to be merged, the goal's moves are
+its tasks'; a task that waits for its goal's plan or for other tasks moves
+when they do.
 `team_status` gives the caller its own, oldest first (`yourMoves`: `what`,
 a sentence to it naming the tool to use, `since`, and the `goal` or
 `task`): a lead back from a restart or a compaction reads them instead of
@@ -999,13 +1001,14 @@ other.
 
 A task may name the tasks it builds on (`dependsOn`, at most 16 of the
 board's tasks): Mother Claude hands it out only once each of them is
-**done** — accepted, not merely finished and in review — so the lead writes
-a goal's whole plan at once and has nothing to do while it runs.
+**done** — accepted, not merely finished and in review — and its work is
+**in the team's code** (*Merged*, below), so the lead writes a goal's whole
+plan at once and each task starts on what it builds on.
 
 * Until then it waits (`"wait": {"kind": "deps", "on": [3, 4]}`, its
   *blocked* text *Waits for tasks 3, 4 to be done.*), and starts by itself
-  once the last of them is accepted. A task waits for its goal's plan
-  first, then for what it depends on.
+  once the last of them is accepted and merged. A task waits for its
+  goal's plan first, then for what it depends on, then for its merges.
 * One of them that fails or is cancelled leaves it waiting (`ended`:
   *Cannot start: task 3 ended without being done (reopen it, or change
   dependsOn).*), and the lead is told, once each time that happens: it
@@ -1018,6 +1021,40 @@ a goal's whole plan at once and has nothing to do while it runs.
   the cycle named).
 * A task an open one depends on stays on the board however many end; one
   no longer on the board (pruned by an older version) counts as done.
+
+### Merged
+
+Done is not enough to build on: a worker's commits sit on a branch of its
+own until the lead merges them. So Mother Claude follows a finished task's
+work into the team's code (`Task.merge`, `orchestration::merged`), and
+until it is there
+
+* the tasks that depend on it wait (`"wait": {"kind": "merge", "on":
+  [3]}`, *Waits for the work of task 3 to be merged.*), and nobody clears
+  that by hand;
+* its goal's final review does not open, so neither do the checks on the
+  whole change: they read the team's branch;
+* the lead cannot close its goal.
+
+**The lead merges**, by commit: *Merge its work into main: git merge
+1a2b3c4d5e6f, as its own Bash call. What builds on it waits for that: task
+8.* It hears that with the news that the task is done (or in the answer to
+its own approval), reads it among its moves (`team_status`, *Whose move it
+is*), is reminded of it once when it sits quiet, and a team whose lead
+forgets it stalls visibly (*A role that stops without a result*).
+
+| `merge.state` | |
+|---|---|
+| `waiting` | its commit (`merge.commit`, where its `task_done` left it) is not in the team's code yet |
+| `found` | Mother Claude found it there: the history of the team's branch (`integration.branch`) in the home folder holds it — of the folder's HEAD when the team names no branch; for a role whose folder is another repository, either of the two there |
+| `said` | the lead or you said so (`task_update {"id": 3, "merged": true}`, `PATCH …/tasks/3 {"merged": true}`): merged as another commit, which git cannot tell (a squash, a rebase), or not to be merged at all |
+| none | nothing to merge: the task changed nothing, worked in a folder its team shares, outside git or in place on another computer; its team merges nothing (its lead changes no files, no role works on a branch of its own); or it ended before Mother Claude followed merges |
+
+The team's code is looked at as a task is done (the lead may have merged it
+before it accepted it), whenever the repository's refs change while
+something waits, and every 30 seconds besides; the look only reads. A task
+opened again has nothing merged until it is done again, at its new commit.
+Mother Claude never merges anything itself.
 
 ### Proposals
 
@@ -1589,7 +1626,8 @@ then the **finish step** its template names (`integration.finish`). The
 board keeps both on the goal (`review`, `finish`), never a prompt.
 
 * **When it opens.** Once every task of an active goal has ended, one of
-  them done (reviews aside), Mother Claude opens its final review on the
+  them done (reviews aside), and the work of those is merged (*Merged*),
+  Mother Claude opens its final review on the
   whole change: from the goal's `base` (where the team's branch was when
   its plan was approved) to the tip of the team's branch —
   `task_diff {"goal": 1}` and `GET …/goals/1/diff` read it as it is. Each
@@ -1664,7 +1702,8 @@ board keeps both on the goal (`review`, `finish`), never a prompt.
   (Mother Claude cannot tell). Nothing refuses the close.
 
 * **Closing.** The lead's `team_goal {"id": 1, "status": "done",
-  "report": …}` is refused until the final review approved the goal — work
+  "report": …}` is refused until the goal's work is merged (*Merged*), the
+  final review approved the goal — work
   that ended after that is reviewed first — and the finish step is done;
   its answer lists the goal's rulings. A goal none of whose tasks is done
   changed nothing: the lead closes it with its report alone (why nothing
@@ -1809,7 +1848,7 @@ out of the audit log.
 | `task_create` | lead; a worker proposes | write a packet for one role (`role`), or for any role of a kind (`kind`), for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`), with the files it must deliver (`deliverables`, *Deliverables*); a worker's is a proposal from the task it holds (`parent`) that waits for the lead or you (*Proposals*); the answer says when a task waits, and for what |
 | `task_list`, `task_get` | everyone | the board (by status, role, kind or goal), one task |
 | `task_claim` | a worker, a task of its role or kind | rarely needed: handed tasks are claimed |
-| `task_update` | the holder (notes, `in_progress`, blocked with what it needs, give back); the lead (also priority, role or kind, packet and deliverables, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, record a ruling, accept or decline a proposal, accept, send back with `escalate`, cancel) | |
+| `task_update` | the holder (notes, `in_progress`, blocked with what it needs, give back); the lead (also priority, role or kind, packet and deliverables, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, record a ruling, accept or decline a proposal, accept, say that a done task's work is `merged`, send back with `escalate`, cancel) | |
 | `task_done` | the holder (or the lead) | summary, branch, changed files, evidence, an answer to each acceptance criterion (`acceptance`: `done` needs every one passed, *Results and what a task needs*) and each file it delivers there (*Deliverables*); outcome `doneWithConcerns` with concerns, or `failed`; a worker commits what it changed in its own worktree first (*A task's diff*), Mother Claude reads what it changed (*What a task changed*), and the gate Mother Claude runs comes before anything else (*The gate*) |
 | `task_diff` | everyone, read-only | what a task's work changed, or a goal's as a whole: every file, then patches within a byte budget (*A task's diff*); `from: "lastReview"`, what changed since its last verdict |
 | `task_review` | a review task's holder; the lead at its own stage, when a ruling is due, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's; required when one is due), the commit it read (`head`: refused once the work moved on) (*Review stages*); with `goal`, a verdict in a goal's final review (*Finishing a goal*) |
@@ -2894,6 +2933,11 @@ Every change is audited (`team.*`) and a device's is told to the desktop.
   takes every task of its classes, a goal's whole change is not checked
   and its push not read, no version of a template or a team is kept or
   brought back, and a proposal waits unread.
+* Going back to 0.21 keeps what a task's work waits for as its *blocked*
+  text: a task that waits for a merge stays held there until somebody
+  unblocks it. What is finished there meanwhile is followed once this one
+  is back; what ended before a team first ran on this one counts as
+  merged.
 * The router and admission control are the scheduler's (docs/ROUTING.md):
   each task's model comes from its routing policy, and each start from its
   admission rules; a task handed to a session is reported to it

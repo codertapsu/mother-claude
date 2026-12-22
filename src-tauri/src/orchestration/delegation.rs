@@ -518,7 +518,21 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
     let Some(team) = state.teams.get(team_id) else {
         return;
     };
-    publish_task(state, team_id, &change.task);
+    // Accepted work goes into the team's code next. It is looked for there
+    // first: its lead may have merged it before it accepted it.
+    let accepted = change.is(ChangeKind::Done) && change.task.to_merge().is_some();
+    if accepted {
+        Box::pin(super::merged::look(state, &team)).await;
+    }
+    // As the board has it now, so an older change never hides a newer one.
+    let (shown, merge) = state.teams.boards.read(&team.project, |b| {
+        let now = b.get(change.task.id);
+        let merge = now
+            .filter(|_| accepted)
+            .and_then(|t| super::merged::words(&team, b, t));
+        (now.cloned(), merge)
+    });
+    publish_task(state, team_id, shown.as_ref().unwrap_or(&change.task));
     // Its counts and what needs the user follow (once for a burst).
     state.teams.view_changed(team_id);
     let (mut to_lead, to_holder) = notices(&change);
@@ -538,6 +552,10 @@ async fn on_change_with(state: &AppState, team_id: &str, change: Change, tell_le
         if let (Some(text), Some(next)) = (to_lead.as_mut(), next) {
             text.push_str(&next);
         }
+    }
+    if let (Some(text), Some(merge)) = (to_lead.as_mut(), merge) {
+        text.push(' ');
+        text.push_str(&merge);
     }
     if let (Some(text), Some(lead)) = (to_lead, team.lead()) {
         if lead_may_sleep(&change) {

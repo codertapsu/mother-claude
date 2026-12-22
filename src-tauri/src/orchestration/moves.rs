@@ -162,11 +162,31 @@ pub fn of(team: &Team, board: &Board) -> Vec<Move> {
             );
         }
     }
-    for t in board.tasks.iter().filter(|t| !t.status.ended()) {
-        out.extend(task_move(t, lead));
+    for t in &board.tasks {
+        match t.status.ended() {
+            false => out.extend(task_move(t, lead)),
+            true => out.extend(merge_move(team, board, t)),
+        }
     }
     out.sort_by_key(|m| m.since);
     out
+}
+
+/// The lead's merge of finished task `t`'s work, while it waits for one
+/// and something still needs it: its goal is open (or it has none), or
+/// another task builds on it.
+fn merge_move(team: &Team, board: &Board, t: &Task) -> Option<Move> {
+    let words = super::merged::words(team, board, t)?;
+    let over = t
+        .goal_id
+        .and_then(|g| board.goal(g))
+        .is_some_and(|g| g.status.ended());
+    if over && board.waiting_for_merge(t.id).is_empty() {
+        return None;
+    }
+    let what = format!("Task {} {} is done. {words}", t.id, titled(&t.title));
+    let since = t.merge.as_ref().map_or(t.updated_at, |m| m.at);
+    Some(Move::new(Who::Lead, what, since).task(t))
 }
 
 /// What goal `g` waits for itself, beyond its tasks' moves: its plan, its
@@ -203,14 +223,15 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
             .goal(id),
         );
     }
-    // Active: while a task of its work is open, the moves are its tasks'.
+    // Active: while a task of its work is open or waits to be merged, the
+    // moves are its tasks'.
     let work = board
         .tasks
         .iter()
         .filter(|t| t.goal_id == Some(id) && !t.is_review());
     let (mut any, mut done, mut ended) = (false, false, g.updated_at);
     for t in work {
-        if !t.status.ended() {
+        if !t.status.ended() || t.unmerged().is_some() {
             return None;
         }
         any = true;
@@ -648,6 +669,63 @@ mod tests {
         b.goals[0].questions[0].answer = Some(Default::default());
         b.goals[0].questions[1].withdrawn_at = Some(50);
         assert_eq!(who(&of(&t, &b))[0], (Who::Lead, Some(1), None));
+    }
+
+    #[test]
+    fn finished_work_that_waits_to_be_merged_is_the_leads_move() {
+        use crate::orchestration::board::{Merge, MergeState};
+        let mut t = reviewed();
+        t.template.integration.branch = Some("main".into());
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let done = |id: u64, at: i64| Task {
+            goal_id: Some(1),
+            ended_at: Some(at),
+            merge: Some(Merge {
+                state: MergeState::Waiting,
+                commit: commit.into(),
+                at,
+                ..Default::default()
+            }),
+            ..task(id, TaskStatus::Done)
+        };
+        let mut waits = task(7, TaskStatus::Todo);
+        waits.goal_id = Some(1);
+        waits.wait = Some(Wait {
+            kind: WaitKind::Merge,
+            on: vec![5],
+            ..Default::default()
+        });
+        let mut b = board(
+            vec![goal(1, GoalStatus::Active)],
+            vec![done(5, 40), waits.clone()],
+        );
+        let moves = of(&t, &b);
+        assert_eq!(who(&moves), vec![(Who::Lead, Some(1), Some(5))]);
+        assert_eq!(moves[0].since, 40);
+        assert_eq!(
+            moves[0].what,
+            "Task 5 «Task 5» is done. Merge its work into main: git merge 0123456789ab, as its \
+             own Bash call. What builds on it waits for that: task 7. Merged as another commit (a \
+             squash, a rebase), or not to be merged at all: task_update {\"id\": 5, \"merged\": \
+             true}."
+        );
+        // Its work all ended: the goal's review waits for the merge, and
+        // is nobody's move yet.
+        b.tasks.pop();
+        let moves = of(&t, &b);
+        assert_eq!(who(&moves), vec![(Who::Lead, Some(1), Some(5))]);
+        assert!(!moves[0].what.contains("What builds on it"));
+        b.tasks[0].merge.as_mut().unwrap().state = MergeState::Found;
+        assert_eq!(who(&of(&t, &b)), vec![(Who::MotherClaude, Some(1), None)]);
+        // A goal that is over needs no merge, unless another task still
+        // builds on the work.
+        b.goals[0].status = GoalStatus::Cancelled;
+        b.tasks = vec![done(5, 40)];
+        assert!(of(&t, &b).is_empty());
+        b.goals.push(goal(2, GoalStatus::Active));
+        waits.goal_id = Some(2);
+        b.tasks.push(waits);
+        assert_eq!(who(&of(&t, &b)), vec![(Who::Lead, Some(1), Some(5))]);
     }
 
     #[test]

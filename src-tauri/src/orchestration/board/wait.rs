@@ -22,7 +22,7 @@ pub struct Wait {
     pub kind: WaitKind,
     /// What it waits for: the goal whose plan is not approved yet, the
     /// goals its goal comes after that are not done, or the tasks it
-    /// depends on that are not done.
+    /// depends on that are not done (or whose work is not merged).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub on: Vec<u64>,
     /// Of those tasks (or goals), the ones that ended without being done
@@ -55,6 +55,9 @@ pub enum WaitKind {
     After,
     /// Tasks it depends on are not done: it starts once they are.
     Deps,
+    /// The work of tasks it depends on is done and not merged yet
+    /// ([`Merge`]): it starts once it is, as it builds on it.
+    Merge,
     /// A worker proposed it: it starts once the lead or the user accepts it
     /// (unblocks it), and never when they decline it (cancel it).
     Proposal,
@@ -99,6 +102,14 @@ impl Wait {
             kind: WaitKind::Deps,
             on,
             ended,
+            ..Default::default()
+        }
+    }
+
+    fn merge(on: Vec<u64>) -> Self {
+        Self {
+            kind: WaitKind::Merge,
+            on,
             ..Default::default()
         }
     }
@@ -175,6 +186,10 @@ impl Wait {
                 )
             }
             (WaitKind::Deps, _) => format!("Waits for {} to be done.", tasks_named(&self.on)),
+            (WaitKind::Merge, _) => format!(
+                "Waits for the work of {} to be merged.",
+                tasks_named(&self.on)
+            ),
             (WaitKind::Proposal, _) => {
                 "Proposed: waits for the lead or the user to accept it.".into()
             }
@@ -221,6 +236,12 @@ pub(super) fn still_waits(id: u64, w: &Wait) -> String {
             it_them(w.on.len()),
             if w.on.len() == 1 { "it is" } else { "they are" }
         ),
+        WaitKind::Merge => format!(
+            "Task {id} waits for the work of {} to be merged, and starts once it is: the lead \
+             merges it, or says it was merged as another commit or needs no merge (task_update \
+             with merged true on that task); or change what it depends on (dependsOn).",
+            tasks_named(&w.on)
+        ),
         _ if !w.ended.is_empty() => format!(
             "Task {id} cannot start: {} ended without being done. Reopen {}, or change what it \
              depends on (dependsOn).",
@@ -237,13 +258,15 @@ pub(super) fn still_waits(id: u64, w: &Wait) -> String {
 }
 
 /// What a task's wait depends on: the goals still planning, the open goals
-/// that come after goals not done, and where every task of the board is.
+/// that come after goals not done, where every task of the board is, and
+/// the done ones whose work is not merged yet.
 pub(super) struct WaitFacts {
     planning: HashSet<u64>,
     /// For each open goal that waits: the goals it comes after that are not
     /// done ([`Board::waits_for`]), and the cancelled ones among them.
     after: HashMap<u64, (Vec<u64>, Vec<u64>)>,
     status: HashMap<u64, TaskStatus>,
+    unmerged: HashSet<u64>,
 }
 
 impl WaitFacts {
@@ -262,9 +285,9 @@ impl WaitFacts {
     /// The wait a task in `status` (a `proposal` nobody accepted yet), for
     /// `goal`, depending on `deps` should have: one that nobody holds waits
     /// to be accepted, then for its goal's plan, then for the goals its goal
-    /// comes after, then for what it depends on. A task done lets it start —
-    /// and so does one no longer on the board, which keeps every task an
-    /// open one depends on.
+    /// comes after, then for what it depends on, then for that work to be
+    /// merged. A task done and merged lets it start — and so does one no
+    /// longer on the board, which keeps every task an open one depends on.
     pub(super) fn wanted_for(
         &self,
         status: TaskStatus,
@@ -297,7 +320,15 @@ impl WaitFacts {
                 }
             }
         }
-        (!on.is_empty()).then(|| Wait::deps(on, ended))
+        if !on.is_empty() {
+            return Some(Wait::deps(on, ended));
+        }
+        let merges: Vec<u64> = deps
+            .iter()
+            .filter(|d| self.unmerged.contains(d))
+            .copied()
+            .collect();
+        (!merges.is_empty()).then(|| Wait::merge(merges))
     }
 }
 
@@ -372,6 +403,12 @@ impl Board {
                 })
                 .collect(),
             status: self.tasks.iter().map(|t| (t.id, t.status)).collect(),
+            unmerged: self
+                .tasks
+                .iter()
+                .filter(|t| t.unmerged().is_some())
+                .map(|t| t.id)
+                .collect(),
         }
     }
 
@@ -395,6 +432,7 @@ impl Board {
     pub fn settle(&mut self, now: i64) -> Vec<Change> {
         let mut out = self.settle_gates(now);
         out.extend(self.settle_reviews(now));
+        out.extend(self.settle_merges(now));
         out.extend(self.settle_final_reviews(now));
         self.settle_whole(now);
         let facts = self.wait_facts();

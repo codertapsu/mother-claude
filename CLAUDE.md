@@ -387,8 +387,18 @@ lead's push left the team's branch, read here only
 `GoalRule::pushed`, `Finished::pushed`). A task waits for
 its goal's plan, for the goals its goal comes after (`Goal.after`, the
 goal's base read once they are done, never at its approval) and for the
-tasks it depends on (`Task.wait`, `dependsOn`; `Board::settle` keeps it in line and
-nobody clears it by hand), and a worker's `task_create` is a proposal that
+tasks it depends on — done, and their work in the team's code
+(`Task.wait`, `dependsOn`; `Board::settle` keeps it in line and
+nobody clears it by hand). **A finished task's work is followed into the
+team's code** (`Task.merge`, `orchestration::merged`): work on a branch of
+its own (a worktree here, what a role elsewhere brought back) waits for
+the lead's merge, found by its commit in the team's branch
+(`code::held_by`, never from what a session says) or said by the lead or
+the user (`task_update merged`: a squash, which git cannot tell); until
+then what depends on it, the checks on the whole change, the final review
+and the goal's close wait — and only for what ended since the board
+follows merges (`Board::merges_since`), in a team whose lead merges
+(`Team::merges`). A worker's `task_create` is a proposal that
 waits until the lead or the user accepts it (unblocks it); each wait is
 written as `blocked` too, which an older build honours: never a new task
 status. **Roles write to each other through Mother Claude**

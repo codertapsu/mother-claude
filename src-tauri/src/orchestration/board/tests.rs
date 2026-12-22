@@ -7,6 +7,7 @@ mod decision;
 mod deliver;
 mod gate;
 mod goal;
+mod merge;
 mod order;
 mod question;
 mod review;

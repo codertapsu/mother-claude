@@ -339,14 +339,15 @@ async fn task_create(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     super::delegation::on_change(state, &m.team.id, change).await;
     let mut out = json!({ "task": task });
     if let Some(w) = &task.wait {
-        out["waits"] = json!(waits_note(&task, w, by_user));
+        out["waits"] = json!(waits_note(&task, w, by_user, m.team.merges()));
     }
     Ok(ToolOutput::json(out))
 }
 
 /// What the writer of a task that waits is told: the lead, of its goal's
-/// plan or the tasks it depends on; a worker, that it proposed it.
-fn waits_note(t: &Task, w: &Wait, by_user: bool) -> String {
+/// plan or the tasks it depends on (`merges`: whose work it merges too); a
+/// worker, that it proposed it.
+fn waits_note(t: &Task, w: &Wait, by_user: bool, merges: bool) -> String {
     match (&w.kind, w.on.first()) {
         (WaitKind::Proposal, _) => format!(
             "It is a proposal: it waits until the lead or your user accepts it, and starts only \
@@ -362,9 +363,15 @@ fn waits_note(t: &Task, w: &Wait, by_user: bool) -> String {
             it_them(w.on.len())
         ),
         (WaitKind::Deps, _) if w.ended.is_empty() => format!(
-            "It starts by itself once {} {} done (accepted): Mother Claude hands it out then.",
+            "It starts by itself once {} {} done (accepted{}): Mother Claude hands it out then.",
             tasks_named(&w.on),
-            if w.on.len() == 1 { "is" } else { "are" }
+            if w.on.len() == 1 { "is" } else { "are" },
+            if merges { ", and merged" } else { "" }
+        ),
+        (WaitKind::Merge, _) => format!(
+            "It starts by itself once the work of {} is merged: Mother Claude finds your merge, \
+             and hands it out then.",
+            tasks_named(&w.on)
         ),
         _ => w.text(),
     }
@@ -543,11 +550,33 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
         .map_err(board_error)?;
     audit(state, &m, "update", id);
     let task = change.task.clone();
+    let accepted = change.is(super::board::ChangeKind::Done);
     if !change.kinds.is_empty() {
         super::delegation::on_change(state, &m.team.id, change).await;
     }
     super::delegation::on_changes(state, &m.team.id, settled).await;
-    Ok(ToolOutput::json(json!({ "task": task })))
+    // As it is now: accepted, its work may have been found merged.
+    let task = state
+        .teams
+        .boards
+        .read(&m.team.project, |b| b.get(id).cloned())
+        .unwrap_or(task);
+    let mut out = json!({ "task": task });
+    if let Some(merge) = to_merge_next(state, &m, id).filter(|_| accepted) {
+        out["next"] = json!(merge);
+    }
+    Ok(ToolOutput::json(out))
+}
+
+/// What the lead that just accepted task `id` does with its work, when that
+/// waits to be merged ([`super::merged::words`]).
+fn to_merge_next(state: &AppState, m: &Member, id: u64) -> Option<String> {
+    if !m.binding.lead {
+        return None;
+    }
+    state.teams.boards.read(&m.team.project, |b| {
+        b.get(id).and_then(|t| super::merged::words(&m.team, b, t))
+    })
 }
 
 async fn task_done(state: &AppState, m: Member, args: Value) -> Result<ToolOutput, ToolError> {
@@ -852,7 +881,10 @@ async fn task_review(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     super::delegation::on_changes(state, &m.team.id, changes).await;
     super::delegation::on_changes(state, &m.team.id, settled).await;
     let next = match (task.status, task.stage()) {
-        (TaskStatus::Done, _) => format!("Task {} is done.", task.id),
+        (TaskStatus::Done, _) => match to_merge_next(state, &m, task.id) {
+            Some(merge) => format!("Task {} is done. {merge}", task.id),
+            None => format!("Task {} is done.", task.id),
+        },
         (TaskStatus::Todo, _) if task.wants_fresh() => format!(
             "Task {} was sent back {}: a new session of its role takes it over, on a stronger \
              model, with your findings; its review resumes at this stage when it is done again.",

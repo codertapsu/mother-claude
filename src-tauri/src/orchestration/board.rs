@@ -32,8 +32,9 @@
 //! keeps it from being handed out here and in an older version alike. Who
 //! approves a plan is the team's setting: the lead, by setting the goal
 //! active, or the user, whom the lead's `active` then asks. A task starts by
-//! itself once what it depends on is done; one of those that ends otherwise
-//! leaves it waiting, and the lead is told.
+//! itself once what it depends on is done and in the team's code
+//! ([`Merge`]); one of those that ends otherwise leaves it waiting, and the
+//! lead is told.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -51,6 +52,7 @@ mod decision;
 mod deliver;
 mod gate;
 mod goal;
+mod merge;
 mod order;
 mod question;
 mod review;
@@ -66,6 +68,7 @@ pub use decision::*;
 pub use deliver::*;
 pub use gate::*;
 pub use goal::*;
+pub use merge::*;
 use order::*;
 pub use question::*;
 pub use review::*;
@@ -182,6 +185,11 @@ pub struct Board {
     /// The rulings the lead and the user recorded, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<Decision>,
+    /// Since when each finished task's work is followed into the team's
+    /// code ([`Merge`]); none for a team that has nothing to merge. What
+    /// ended before it — under an older version too — counts as merged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merges_since: Option<i64>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }

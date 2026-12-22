@@ -668,8 +668,8 @@ impl Board {
 
     /// What goal `g`'s final review takes next (docs/TEAMS.md "Finishing a
     /// goal"), if anything: nothing while the goal is not active, its team
-    /// reviews no goal, a task of its work is open or none of them is
-    /// done.
+    /// reviews no goal, a task of its work is open or waits to be merged,
+    /// or none of them is done.
     pub(super) fn final_step(&self, g: u64, rule: &ReviewRule) -> Option<FinalStep> {
         let goal = self.goal(g).filter(|x| x.status == GoalStatus::Active)?;
         let stages = rule.final_stages();
@@ -679,7 +679,9 @@ impl Board {
         let mut done = false;
         let mut last = 0;
         for t in self.work_of(g) {
-            if !t.status.ended() {
+            // Open, or done and not in the team's code yet: a review now
+            // would read a change that lacks it.
+            if !t.status.ended() || t.unmerged().is_some() {
                 return None;
             }
             done |= t.status == TaskStatus::Done;
@@ -1308,6 +1310,20 @@ impl Board {
         pull_request: bool,
     ) -> Result<(), BoardError> {
         let id = goal.id;
+        let loose: Vec<u64> = self
+            .work_of(id)
+            .filter(|t| t.unmerged().is_some())
+            .map(|t| t.id)
+            .collect();
+        if !loose.is_empty() {
+            return Err(BoardError::Conflict(format!(
+                "The work of {} is not merged yet: merge it first (task_get names its commit), or \
+                 say it was merged as another commit or needs no merge (task_update {{\"id\": {}, \
+                 \"merged\": true}}).",
+                tasks_named(&loose),
+                loose[0]
+            )));
+        }
         if rule.final_review {
             let Some(r) = &goal.review else {
                 return Err(BoardError::Conflict(format!(

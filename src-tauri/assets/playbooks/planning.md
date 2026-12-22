@@ -64,9 +64,9 @@ kind (`kind`) when roles share the work:
   `task_done` (there, not empty, changed by the task), and you and your
   user read them from the task.
 - **Order** (`dependsOn`): the tasks it builds on. Mother Claude hands a
-  task out only once those are done, so write the whole plan at once. Two
-  tasks that change the same file never run at the same time: make one
-  depend on the other.
+  task out only once those are done and their work is merged, so write the
+  whole plan at once. Two tasks that change the same file never run at the
+  same time: make one depend on the other.
 - **Priority** (0 highest … 3) and **class** (the kind of work: the model,
   and which review stages take it, follow from it).
 
@@ -97,6 +97,11 @@ its tasks start once goal E is done.
 
 ## While the work runs
 
+- Merge each task's work once it is done, by the commit Mother Claude
+  names (`git merge <commit>`): what builds on it waits for that, and so do
+  the goal's checks and its final review. Mother Claude finds your merge.
+  One it cannot find (a squash, a rebase), or work not to be merged, you
+  tell it: `task_update {"id": N, "merged": true}`.
 - Answer what a task needs (`task_update` with `blocked: ""` and a note),
   or pass a question only your user can answer on (`askUser: true`).
 - Accept a worker's proposal (`task_update {"id": N, "blocked": ""}`), or

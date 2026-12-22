@@ -32,8 +32,9 @@ use crate::machines::work::roles::lead::Place;
 /// the team lacks (`team_propose_role`). 7 (v0.21.0): a finished task
 /// answers each of its acceptance criteria ([`ACCEPTANCE_REV`]); 8: the
 /// lead asks its user questions on a goal, and writes what a plan agrees
-/// to into its brief.
-pub const CHARTER_REV: u32 = 8;
+/// to into its brief. 9 (v0.22.0): what builds on a task waits until its
+/// work is merged.
+pub const CHARTER_REV: u32 = 9;
 
 /// The revision from which a role's conversation knows that `task_done`
 /// answers each acceptance criterion and that `done` needs every one
@@ -171,8 +172,9 @@ fn own_follows(n: usize) -> String {
 /// and a team of the most roles a template may have: a role's own may take
 /// [`super::templates::CHARTER_MAX`], a computer that runs a role takes at
 /// most 10,000 more (`machines::work::roles::host`), and Windows starts no
-/// program whose command line passes 32,767.
-pub const GENERATED_MAX: usize = 6_000;
+/// program whose command line passes 32,767 (a role's other options take
+/// some 2,000 of it).
+pub const GENERATED_MAX: usize = 6_600;
 
 /// One change to what every charter says: what a role resumed from before
 /// `rev` is told about it (`None`: nothing changed for that role). The
@@ -212,7 +214,29 @@ const UPDATES: &[Update] = &[
         rev: 8,
         note: questions_note,
     },
+    Update {
+        rev: 9,
+        note: merges_note,
+    },
 ];
+
+/// Revision 9: what builds on a task waits until the lead merged its work,
+/// by the commit Mother Claude names. The lead's alone, and only where it
+/// has work to merge.
+fn merges_note(team: &Team, role: &RoleDef, _place: Option<&Place>) -> Option<String> {
+    (role.lead && team.merges()).then(|| {
+        format!(
+            "{MERGES} You hear a task's commit once it is done, and team_status lists the work \
+             that waits for you."
+        )
+    })
+}
+
+/// How the lead's merges move the work on.
+const MERGES: &str = "What builds on a task — other tasks, a goal's checks and its final review \
+                      — waits until you merged its work: git merge <commit>, the one Mother \
+                      Claude names; it finds your merge itself. A squash, a rebase, or work not \
+                      to be merged: task_update {\"id\": N, \"merged\": true}.";
 
 /// Revision 8: the lead asks its user questions on a goal, and a plan's
 /// approval waits for their answers; before it asks for one, the goal's
@@ -1013,10 +1037,11 @@ impl Charter<'_> {
              2. Write all its tasks at once with task_create, each for the goal (goalId) and one \
              role{or_kind}, with acceptance criteria a worker can check one by one by running \
              something and the tasks it builds on (dependsOn): Mother Claude hands each out once \
-             those are done.\n  \
+             those are done{and_merged}.\n  \
              3. {approve}\n  \
              4. {review}\n  \
              5. {finish}\n\
+             {merges}\
              - Rule rather than stall: decide what is yours to decide, and record it (ruling on \
              task_update or team_goal: {{\"decided\": …, \"why\": …, \"costIfWrong\": …}}): \
              your user sees each one.\n\
@@ -1033,6 +1058,11 @@ impl Charter<'_> {
             review = self.review_step(),
             finish = self.finish_step(),
             asking = asking_for_a_role(self.team),
+            and_merged = if self.merges() { " and merged" } else { "" },
+            merges = match self.merges() {
+                true => format!("- {MERGES}\n"),
+                false => String::new(),
+            },
         )
     }
 
@@ -1237,16 +1267,10 @@ impl Charter<'_> {
             .filter(move |r| !r.lead && team.folder_of(r).is_some())
     }
 
-    /// Whether the lead merges a task's work: it changes files, and a
-    /// worker's work comes as a branch — its worktree's here, or what a
-    /// role on another computer brings back (one that works there in place
-    /// keeps its work there).
+    /// Whether this role, the lead, merges the tasks' work
+    /// ([`Team::merges`]).
     fn merges(&self) -> bool {
-        let team = self.team;
-        !self.role.read_only
-            && self
-                .workers()
-                .any(|r| team.in_place_on(r).is_none() && (r.worktree || team.runs_elsewhere(r)))
+        self.role.lead && self.team.merges()
     }
 
     /// The lead's first step: the design, then where a goal's plan is
@@ -2103,6 +2127,24 @@ mod tests {
             "{told}"
         );
         assert_eq!(update_for(&team, worker, 7, None), None);
+        // Revision 9: a lead whose workers' work it merges hears that what
+        // builds on it waits for that; one with nothing to merge does not.
+        let told = update_for(&team, lead, 8, None).unwrap();
+        assert!(
+            told.contains("waits until you merged its work: git merge <commit>")
+                && told.contains("task_update {\"id\": N, \"merged\": true}"),
+            "{told}"
+        );
+        assert_eq!(update_for(&team, worker, 8, None), None);
+        let mut shared = team.clone();
+        for r in &mut shared.template.roles {
+            r.worktree = false;
+        }
+        assert!(!shared.merges());
+        assert_eq!(
+            update_for(&shared, shared.role("lead").unwrap(), 8, None),
+            None
+        );
         // Two changes: one for everybody, one only the lead hears.
         let updates = [
             Update {

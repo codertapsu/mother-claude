@@ -5504,8 +5504,8 @@ async fn a_task_starts_once_what_it_depends_on_is_done() {
     assert_eq!(
         form["waits"],
         format!(
-            "It starts by itself once task {api_id} is done (accepted): Mother Claude hands it \
-             out then."
+            "It starts by itself once task {api_id} is done (accepted, and merged): Mother Claude \
+             hands it out then."
         )
     );
     // A cycle never starts: refused, and named.
@@ -12368,6 +12368,270 @@ async fn the_checks_run_on_a_goals_whole_change_in_a_folder_of_mother_claudes_ow
         !git(&f.project, &["worktree", "list"]).contains("/whole"),
         "{}",
         git(&f.project, &["worktree", "list"])
+    );
+}
+
+/// What builds on a finished task waits until its work is in the team's
+/// code (docs/TEAMS.md "Merged"), with real git: Mother Claude finds the
+/// lead's merge by its commit, the lead says one git cannot tell (a
+/// squash), a task that depends on it and the goal's final review start
+/// only then, and a merge made before the task is accepted counts at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_builds_on_a_task_waits_until_the_lead_merged_its_work() {
+    let f = boot().await;
+    repository(&f.project);
+    let (status, t) = f
+        .call(
+            "POST",
+            "/team-templates",
+            &f.desktop(),
+            Some(json!({
+                "id": "merging",
+                "name": "Merging",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true, "autostart": true,
+                     "model": "opus"},
+                    {"id": "dev", "title": "Developer", "worktree": true, "model": "sonnet"},
+                    {"id": "docs", "title": "Writer", "worktree": true, "model": "sonnet"},
+                    {"id": "checker", "title": "Checker", "model": "opus", "readOnly": true}
+                ],
+                "review": { "stages": [
+                    {"id": "check", "by": "checker", "classes": ["audit"]}
+                ]},
+                "integration": { "review": false, "branch": "main" }
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{t}");
+    let (status, team) = f
+        .call(
+            "POST",
+            "/teams",
+            &f.desktop(),
+            Some(json!({ "project": f.project(), "template": "merging",
+                         "brief": "Build the login page." })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{team}");
+    let team_id = team["id"].as_str().unwrap().to_string();
+    let project = f.st.teams.get(&team_id).unwrap().project;
+    let task = |id: u64| {
+        f.st.teams
+            .boards
+            .read(&project, |b| b.get(id).cloned())
+            .unwrap()
+    };
+    let wait_of = |id: u64| {
+        let t = serde_json::to_value(task(id)).unwrap();
+        (t["wait"]["kind"].clone(), t["wait"]["on"].clone())
+    };
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&team_id, "lead").expect("the lead started");
+    wait_for("the lead's brief", || {
+        f.messages(&lead)
+            .iter()
+            .any(|m| m.contains("Build the login page."))
+    })
+    .await;
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "team_goal",
+            json!({ "id": 1, "status": "active" }),
+        )
+        .await,
+    );
+    let packet = |title: &str, role: &str, on: Value| {
+        json!({ "title": title, "goal": format!("{title}, done."), "role": role,
+                "goalId": 1, "class": "implement", "dependsOn": on })
+    };
+    for (title, role, on) in [
+        ("Login form", "dev", json!([])),
+        ("The guide", "docs", json!([1])),
+    ] {
+        json_of(
+            &f.tool(Some(&lead), "task_create", packet(title, role, on))
+                .await,
+        );
+    }
+    tick_until(&f.st, "the developer's packet", || {
+        f.role_session(&team_id, "dev")
+            .is_some_and(|dev| f.messages(&dev).iter().any(|m| m.contains("Login form")))
+    })
+    .await;
+    let dev = f.role_session(&team_id, "dev").unwrap();
+    let dev_wt = worktree_for(&f, "dev");
+
+    // ── done, and nowhere in the team's code: what builds on it waits ──
+    let form = commit_in(
+        &dev_wt,
+        &[("src/app/login.ts", "export const login = 2;\n")],
+        "the form",
+    );
+    let done = json_of(
+        &f.tool(
+            Some(&dev),
+            "task_done",
+            json!({ "id": 1, "summary": "The form is in." }),
+        )
+        .await,
+    );
+    assert_eq!(done["task"]["status"], "done", "{done}");
+    let short = &form[..12];
+    wait_for("the lead hears what to merge", || {
+        f.messages(&lead).iter().any(|m| {
+            m.contains("Task 1 (dev) is done: «The form is in.».")
+                && m.contains(&format!(
+                    "Merge its work into main: git merge {short}, as its own Bash call. What \
+                     builds on it waits for that: task 2."
+                ))
+        })
+    })
+    .await;
+    assert_eq!(wait_of(2), (json!("merge"), json!([1])));
+    launcher::tick(&f.st).await;
+    assert!(f.role_session(&team_id, "docs").is_none(), "nothing starts");
+    // The lead reads it among its own moves; the user on the board.
+    let v = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
+    assert!(
+        v["yourMoves"].to_string().contains(&format!(
+            "Task 1 «Login form» is done. Merge its work into main: git merge {short}"
+        )),
+        "{v:#}"
+    );
+    let (_, t) = f
+        .call(
+            "GET",
+            &format!("/teams/{team_id}/tasks/1"),
+            &f.desktop(),
+            None,
+        )
+        .await;
+    assert_eq!(t["merge"]["state"], "waiting", "{t:#}");
+    assert_eq!(t["merge"]["commit"], form.as_str());
+
+    // ── merged as the lead does: found, and the next task starts ──
+    git(
+        &f.project,
+        &["merge", "-q", "--no-ff", "-m", "task 1", &form],
+    );
+    tick_until(&f.st, "the writer's packet", || {
+        f.role_session(&team_id, "docs")
+            .is_some_and(|d| f.messages(&d).iter().any(|m| m.contains("The guide")))
+    })
+    .await;
+    let t = task(1);
+    assert_eq!(
+        serde_json::to_value(&t.merge).unwrap()["state"],
+        "found",
+        "{t:?}"
+    );
+    assert!(t
+        .history
+        .iter()
+        .any(|h| h.action == "merged" && h.by == "Mother Claude"));
+
+    // ── the goal's final review waits for the last merge, which git cannot
+    //    tell: a squash ──
+    let docs = f.role_session(&team_id, "docs").unwrap();
+    let docs_wt = worktree_for(&f, "docs");
+    let guide = commit_in(&docs_wt, &[("GUIDE.md", "Sign in.\n")], "the guide");
+    json_of(
+        &f.tool(
+            Some(&docs),
+            "task_done",
+            json!({ "id": 2, "summary": "The guide is written." }),
+        )
+        .await,
+    );
+    let reviewed = || {
+        f.st.teams
+            .boards
+            .read(&project, |b| b.goal(1).unwrap().review.is_some())
+    };
+    launcher::tick(&f.st).await;
+    assert!(!reviewed(), "its work is not all in main");
+    git(&f.project, &["merge", "-q", "--squash", &guide]);
+    git(&f.project, &["commit", "-q", "-m", "the guide, squashed"]);
+    launcher::tick(&f.st).await;
+    assert!(!reviewed(), "git cannot tell a squash");
+    let e = error_of(
+        &f.tool(
+            Some(&docs),
+            "task_update",
+            json!({ "id": 2, "merged": true }),
+        )
+        .await,
+    );
+    assert!(e.contains("Only the lead or the user"), "{e}");
+    json_of(
+        &f.tool(
+            Some(&lead),
+            "task_update",
+            json!({ "id": 2, "merged": true }),
+        )
+        .await,
+    );
+    tick_until(&f.st, "the final review", reviewed).await;
+
+    // ── a fix the lead merges before anybody accepts it, said by nobody:
+    //    looked for as it is done ──
+    let checker_task = {
+        tick_until(&f.st, "the checker's review", || {
+            f.role_session(&team_id, "checker").is_some()
+        })
+        .await;
+        f.role_session(&team_id, "checker").unwrap()
+    };
+    json_of(
+        &f.tool(
+            Some(&checker_task),
+            "task_review",
+            json!({ "goal": 1, "verdict": "changes", "summary": "No way out.",
+                    "findings": [{ "severity": "important", "text": "There is no sign-out." }] }),
+        )
+        .await,
+    );
+    let out = json_of(
+        &f.tool(
+            Some(&lead),
+            "task_create",
+            packet("Sign out", "dev", json!([])),
+        )
+        .await,
+    );
+    let fix = out["task"]["id"].as_u64().unwrap();
+    tick_until(&f.st, "the fix's packet", || {
+        f.messages(&dev).iter().any(|m| m.contains("Sign out"))
+    })
+    .await;
+    let c = commit_in(
+        &dev_wt,
+        &[("src/app/out.ts", "export const out = 1;\n")],
+        "sign out",
+    );
+    git(&f.project, &["merge", "-q", "--no-ff", "-m", "fix", &c]);
+    json_of(
+        &f.tool(
+            Some(&dev),
+            "task_done",
+            json!({ "id": fix, "summary": "There is a way out." }),
+        )
+        .await,
+    );
+    let t = serde_json::to_value(task(fix)).unwrap();
+    assert_eq!(t["merge"]["state"], "found", "{t:#}");
+    wait_for("the lead hears of the fix", || {
+        f.messages(&lead)
+            .iter()
+            .any(|m| m.contains("«There is a way out.»"))
+    })
+    .await;
+    assert!(
+        !f.messages(&lead)
+            .iter()
+            .any(|m| m.contains("«There is a way out.»") && m.contains("git merge")),
+        "nothing left to merge"
     );
 }
 

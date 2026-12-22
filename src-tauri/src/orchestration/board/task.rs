@@ -687,6 +687,10 @@ pub struct Task {
     /// Where its work starts and ends in its role's repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work: Option<Work>,
+    /// Once it is done: whether its work is in the team's code
+    /// ([`Merge`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge: Option<Merge>,
     /// Where it stands in its team's review stages, once a worker finished
     /// it in a team that reviews in stages.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -865,6 +869,7 @@ impl Task {
             review_of: self.review_of,
             review_of_goal: self.review_of_goal,
             stage: self.stage().map(|s| s.stage.clone()),
+            unmerged: self.unmerged().is_some(),
             updated_at: self.updated_at,
         }
     }
@@ -904,6 +909,9 @@ pub struct TaskRow {
     /// In review in stages: the stage it waits at.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stage: Option<String>,
+    /// Done, and its work waits to be merged ([`Task::unmerged`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unmerged: bool,
     pub updated_at: i64,
 }
 
@@ -994,6 +1002,10 @@ pub struct TaskPatch {
     pub ask_user: bool,
     /// What the lead or the user decided about it ([`Decision`]).
     pub ruling: Option<Ruling>,
+    /// The lead or the user says a done task's work is merged — as another
+    /// commit (a squash, a rebase), which Mother Claude cannot find — or
+    /// needs no merge ([`MergeState::Said`]). Only `true` says anything.
+    pub merged: Option<bool>,
 }
 
 impl TaskPatch {
@@ -1612,10 +1624,12 @@ impl Board {
         // or a change to any of them) — but for a proposal's, which the
         // unblock accepts.
         let wait_refused = self.get(id).and_then(|t| {
-            let w = t
-                .wait
-                .as_ref()
-                .filter(|w| matches!(w.kind, WaitKind::Goal | WaitKind::After | WaitKind::Deps))?;
+            let w = t.wait.as_ref().filter(|w| {
+                matches!(
+                    w.kind,
+                    WaitKind::Goal | WaitKind::After | WaitKind::Deps | WaitKind::Merge
+                )
+            })?;
             if !unblock || t.blocked.as_deref() != Some(w.text().as_str()) {
                 return None;
             }
@@ -1809,6 +1823,25 @@ impl Board {
             return Err(BoardError::Invalid(
                 "Escalate goes with sending the task back (status todo).".into(),
             ));
+        }
+        if let Some(says) = patch.merged {
+            if !manages {
+                return Err(BoardError::Denied(
+                    "Only the lead or the user says that a task's work is merged (merged).".into(),
+                ));
+            }
+            if !says {
+                return Err(BoardError::Invalid(
+                    "merged takes true, once a task's work is merged as another commit or needs \
+                     no merge; Mother Claude finds every other merge itself."
+                        .into(),
+                ));
+            }
+            if to.unwrap_or(from) != TaskStatus::Done {
+                return Err(BoardError::Conflict(format!(
+                    "Task {id} is not done yet: accept its work first, then merge it."
+                )));
+            }
         }
         // While Mother Claude's gate runs on it, the lead accepts nothing:
         // its review opens once the gate passes (the user may).
@@ -2116,6 +2149,9 @@ impl Board {
             if declining {
                 kinds.push(ChangeKind::Declined);
             }
+        }
+        if patch.merged.is_some() && task.say_merged(&by, now) {
+            kinds.push(ChangeKind::Merge);
         }
         let decision = ruling.map(|r| {
             task.log(now, &by, "ruling", Some(r.line()));

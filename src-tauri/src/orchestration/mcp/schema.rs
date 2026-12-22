@@ -59,7 +59,8 @@ pub fn definitions() -> Vec<ToolDef> {
                 3, default 2), a class, the goal it is for (goalId: team_status lists the goals; \
                 a goal still planning keeps its tasks waiting until its plan is approved) and \
                 the tasks it builds on (dependsOn: Mother Claude hands it out once each of them \
-                is done, so a goal's whole plan can be written at once). One task per role and \
+                is done and its work merged, so a goal's whole plan can be written at once). One \
+                task per role and \
                 change; split work that spans roles. A worker's task is a proposal: work it \
                 found beyond the task it holds (parent), which waits until the lead or the user \
                 accepts it — propose such work rather than doing it on the side. A proposal is \
@@ -80,7 +81,7 @@ pub fn definitions() -> Vec<ToolDef> {
                     "deliverables": { "type": "array", "items": { "type": "string" }, "maxItems": MAX_DELIVERABLES, "description": "The files its work must leave, relative to its role's checkout (its worktree, else its folder), with / between folders: at its task_done Mother Claude checks that each is there, not empty and changed by the task, and outcome \"done\" is refused while one is not." },
                     "constraints": { "type": "array", "items": { "type": "string" } },
                     "goalId": { "type": "integer", "minimum": 1, "description": "The goal it is for: an open goal's number (team_status lists them)." },
-                    "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "The tasks it builds on (their numbers): it starts once each of them is done." },
+                    "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "The tasks it builds on (their numbers): it starts once each of them is done and its work merged." },
                     "parent": { "type": "integer", "minimum": 1, "description": "A worker's proposal: the task you hold that it comes from (by default the one you hold)." }
                 },
                 "required": ["title", "goal"],
@@ -156,7 +157,9 @@ pub fn definitions() -> Vec<ToolDef> {
                 constraints, class), moves it to another goal (goalId; 0 for none), changes what it builds on (dependsOn: the whole list, [] for \
                 nothing), accepts a worker's proposal (blocked: \"\", after changing what it \
                 needs) or declines it (status cancelled, with a note saying why), accepts a task \
-                in review (status done: the tasks that depend on it may start then), sends one \
+                in review (status done: the tasks that depend on it start once its work is \
+                merged too), says that a done task's work went in as another commit or needs no \
+                merge (merged: true), sends one \
                 back (status todo with a note; escalate: true for a stronger \
                 model or more effort) and cancels (status cancelled). Finish your own task \
                 with task_done, not here."
@@ -180,9 +183,10 @@ pub fn definitions() -> Vec<ToolDef> {
                     "class": { "type": "string", "enum": classes },
                     "escalate": { "type": "boolean" },
                     "goalId": { "type": "integer", "minimum": 0, "description": "The goal it is for (0: none)." },
-                    "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "What it builds on, the whole list ([] for nothing): it starts once each is done." },
+                    "dependsOn": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "maxItems": 16, "description": "What it builds on, the whole list ([] for nothing): it starts once each is done and its work merged." },
                     "need": { "type": "string", "enum": NEEDS, "description": "With blocked: what you need to go on — context (something you do not know), a decision (a choice that is not yours to make) or access (to a system, an account or a secret, which only your user gives)." },
                     "askUser": { "type": "boolean", "description": "The lead: pass the task's question on to your user, who answers it on the board." },
+                    "merged": { "type": "boolean", "enum": [true], "description": "The lead, on a done task: its work was merged as another commit (a squash, a rebase), or is not to be merged. Mother Claude finds every other merge by its commit." },
                     "ruling": ruling_property()
                 },
                 "required": ["id"],

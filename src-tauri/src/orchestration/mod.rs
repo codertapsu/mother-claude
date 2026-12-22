@@ -29,6 +29,7 @@ pub mod gate;
 pub mod guard;
 pub mod launcher;
 pub mod mcp;
+pub mod merged;
 pub mod moves;
 pub mod needs;
 pub mod pause;

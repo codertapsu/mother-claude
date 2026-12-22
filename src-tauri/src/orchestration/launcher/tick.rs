@@ -135,6 +135,10 @@ pub async fn tick(state: &AppState) {
     let mut running = running_workers(state).await;
     for team in state.teams.all() {
         brief_to_goal(state, &team).await;
+        // Finished work the lead merged since: what builds on it may start.
+        if !team.stopped {
+            super::super::merged::follow(state, &team, now).await;
+        }
         // Every task's wait as the board says now (a change elsewhere, or a
         // board an older version wrote).
         let settled = state.teams.boards.settle(&team.project);
@@ -288,6 +292,8 @@ pub(super) async fn tick_team(
         tasks = state.teams.boards.read(&team.project, |b| b.tasks.clone());
     }
     let open = tasks.iter().any(|t| !t.status.ended());
+    // Finished work the lead has yet to merge: its own to do.
+    let to_merge = tasks.iter().any(|t| t.unmerged().is_some());
     let mut wants: Vec<Want> = Vec::new();
     let mut changed = false;
     let mut live = Vec::new();
@@ -557,7 +563,7 @@ pub(super) async fn tick_team(
         changed |= note_stall(state, team, role, now).await;
         // Idle with nothing to do: stopped after the template's minutes.
         let nothing = if role.lead {
-            !open && workers_up == 0
+            !open && !to_merge && workers_up == 0
         } else {
             held.is_none() && next.is_none() && !gating
         };

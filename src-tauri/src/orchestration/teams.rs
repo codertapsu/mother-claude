@@ -860,6 +860,8 @@ pub struct Teams {
     /// The gate Mother Claude runs on workers' finished tasks: one at a
     /// time on this computer.
     pub gates: super::gate::Gates,
+    /// When each team's code was last looked at for work that was merged.
+    pub(crate) merges: super::merged::Looks,
     inner: Mutex<TeamsInner>,
     /// What still needs the user, and which of it was reminded of.
     reminders: Mutex<super::needs::Reminders>,
@@ -891,6 +893,7 @@ impl Teams {
             boards: BoardStore::new(data_dir),
             threads: ThreadStore::new(data_dir),
             gates: super::gate::Gates::default(),
+            merges: super::merged::Looks::default(),
             inner: Mutex::new(inner),
             reminders: Mutex::default(),
             wake: std::sync::Arc::new(tokio::sync::Notify::new()),

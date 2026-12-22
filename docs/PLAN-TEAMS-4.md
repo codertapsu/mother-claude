@@ -457,7 +457,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 2. `feat(machines): a snapshot of a commit`
 - [x] 3. `fix(teams): set up a role's copy again when that failed`
 - [x] 4. `feat(teams): a branch per task for a role on another computer`
-- [ ] 5. `feat(teams): work that builds on a task waits for its merge`
+- [x] 5. `feat(teams): work that builds on a task waits for its merge`
 - [ ] 6. `feat(teams): a task starts from the team's newest code`
 - [ ] 7. `feat(teams): the git command a task gives needs no card`
 - [ ] 8. `feat(teams): and on another computer, while its session runs`
@@ -521,3 +521,4 @@ that turned into several commits, or was done differently, says so here and unde
 
 | Where | Planned | Done, and why |
 |---|---|---|
+| M1.5 | `Task.merged` keeps how a task's work was merged: found, said, nothing | `Task.merge` keeps its state (waiting, found, said), and `Board.merges_since` since when merges are followed: a done task without one has nothing to merge, which is also how a task from before this version reads. The lead's close of a goal waits for its merges too, else a team without a final review could close over work that is nowhere |

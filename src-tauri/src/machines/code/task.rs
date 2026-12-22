@@ -119,6 +119,31 @@ pub fn contains(git: &GitRunner, repo: &Path, a: &str, b: &str) -> Result<bool, 
     is_ancestor(&op, &info.top, a, b)
 }
 
+/// Of `commits`, those the code at `repo` holds: in the history of `branch`
+/// (`refs/heads/…`) when there is one, else of HEAD — of either with
+/// `or_head`. A commit this repository does not have is in neither.
+pub fn held_by(
+    git: &GitRunner,
+    repo: &Path,
+    branch: Option<&str>,
+    or_head: bool,
+    commits: &[String],
+) -> Result<Vec<String>, CodeError> {
+    let op = git.begin()?;
+    let info = repo_info(&op, repo)?;
+    let branch = match branch.filter(|b| valid_branch(b)) {
+        Some(b) => op.rev(&info.top, &format!("{b}^{{commit}}"))?,
+        None => None,
+    };
+    let head = info.head.filter(|_| or_head || branch.is_none());
+    let tips: Vec<String> = branch.into_iter().chain(head).collect();
+    let holds = |c: &str| {
+        let in_tip = |t: &String| is_ancestor(&op, &info.top, c, t).unwrap_or(false);
+        tips.iter().any(in_tip)
+    };
+    Ok(commits.iter().filter(|c| holds(c)).cloned().collect())
+}
+
 /// A result of a task: what the worktree held when it was taken, and the
 /// tip the branch gets for it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
