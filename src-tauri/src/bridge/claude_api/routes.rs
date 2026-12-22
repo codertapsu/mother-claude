@@ -436,7 +436,8 @@ pub async fn create(
 }
 
 /// The Anthropic API answers instead (`messagesBackend: anthropic`): the
-/// request as it came, its `anthropic-beta` header carried along.
+/// request as it came, its `anthropic-beta` and `anthropic-version` headers
+/// carried along.
 async fn pass_through(cx: &Cx, headers: &HeaderMap, mut body: Value) -> Response {
     if let (Some(beta), Some(obj)) = (
         headers.get("anthropic-beta").and_then(|v| v.to_str().ok()),
@@ -449,6 +450,7 @@ async fn pass_through(cx: &Cx, headers: &HeaderMap, mut body: Value) -> Response
     match crate::bridge::routes::messages::create(
         State(cx.state.clone()),
         crate::bridge::routes::Body(body),
+        crate::bridge::messages::caller_version(headers),
     )
     .await
     {

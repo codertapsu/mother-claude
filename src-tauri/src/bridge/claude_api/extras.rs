@@ -122,7 +122,11 @@ pub async fn count_tokens(
         return match state
             .bridge
             .messages
-            .count_tokens(&body, betas.as_deref())
+            .count_tokens(
+                &body,
+                betas.as_deref(),
+                crate::bridge::messages::caller_version(&headers).as_deref(),
+            )
             .await
         {
             Ok(v) => ok(&rid, v, &[]),

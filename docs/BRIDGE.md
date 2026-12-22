@@ -731,7 +731,9 @@ an edit to `.claude/` or a shell startup file), not by the client.
 ([CLAUDE-API.md](CLAUDE-API.md)). With `x-mother-claude-backend: anthropic` on a
 request, or on a server started with **Answered by: The Anthropic API**
 (`messagesBackend: "anthropic"`), it is instead a faithful pass-through to
-`POST /v1/messages` (an `anthropic-beta` header becomes `betas`), with three
+`POST /v1/messages` (an `anthropic-beta` header becomes `betas`, and the
+request's `anthropic-version` goes along: `2026-10-21` when it sends none,
+which refuses `temperature`, `top_p` and `top_k`), with three
 conveniences: `localImage`/`localDocument` expansion inside `messages[].content`,
 `betas` as a JSON field instead of a header, and `model`/`max_tokens` defaults.
 Everything else — `tools`, `tool_choice`, `output_config`, `container`,

@@ -28,7 +28,7 @@ Start the API on **HTTP API** (or tick *Start when Mother Claude opens*,
 
 ```bash
 curl -sS http://127.0.0.1:5612/v1/messages \
-  -H 'anthropic-version: 2023-06-01' \
+  -H 'anthropic-version: 2026-10-21' \
   -H 'content-type: application/json' \
   -d '{"model":"claude-sonnet-5-6","max_tokens":1024,
        "messages":[{"role":"user","content":"Hello, Claude"}]}'
@@ -216,7 +216,9 @@ Claude, an AI assistant made by Anthropic."). It runs in its client's folder
 anthropic`, sends `/v1/messages` and `count_tokens` to the Anthropic API with
 the key Mother Claude was started with (`ANTHROPIC_API_KEY`; the server
 refuses to start with it otherwise) — the bridge's pass-through, unchanged
-([BRIDGE.md](BRIDGE.md) "The Anthropic API directly"). Before this, that was
+([BRIDGE.md](BRIDGE.md) "The Anthropic API directly"), at the API version the
+client's `anthropic-version` names (`2026-10-21` when it names none: then
+`temperature`, `top_p` and `top_k` are refused there). Before this, that was
 what `/messages` did.
 
 ---

@@ -20,8 +20,19 @@ use serde_json::{json, Value};
 
 use super::error::{BridgeError, BridgeResult};
 
-/// The API version header every request carries.
-pub const ANTHROPIC_VERSION: &str = "2023-06-01";
+/// The API version a request carries when its caller names none: Mother
+/// Claude's own calls, and a client that sends no `anthropic-version`. A
+/// client that sends one keeps it ([`caller_version`]): the pass-through
+/// answers each client as `api.anthropic.com` would answer it.
+pub const ANTHROPIC_VERSION: &str = "2026-10-21";
+
+/// The `anthropic-version` a caller sent, to pass on as it came; `None`
+/// when it sent none (or nothing a header can carry), so the request takes
+/// [`ANTHROPIC_VERSION`]. The API itself judges the value.
+pub fn caller_version(headers: &axum::http::HeaderMap) -> Option<String> {
+    let v = headers.get("anthropic-version")?.to_str().ok()?.trim();
+    (!v.is_empty() && v.len() <= 64).then(|| v.to_string())
+}
 /// Model used when a caller does not name one.
 pub const DEFAULT_MODEL: &str = "claude-opus-5-6";
 /// `max_tokens` default for a non-streaming request — low enough to stay under
@@ -74,7 +85,7 @@ impl MessagesClient {
         })
     }
 
-    fn headers(&self, betas: Option<&str>) -> BridgeResult<HeaderMap> {
+    fn headers(&self, betas: Option<&str>, version: Option<&str>) -> BridgeResult<HeaderMap> {
         let mut headers = HeaderMap::new();
         headers.insert(
             "x-api-key",
@@ -82,10 +93,13 @@ impl MessagesClient {
                 BridgeError::internal("The configured API key is not a valid header.")
             })?,
         );
-        headers.insert(
-            "anthropic-version",
-            HeaderValue::from_static(ANTHROPIC_VERSION),
-        );
+        let version = match version {
+            Some(v) => HeaderValue::from_str(v).map_err(|_| {
+                BridgeError::invalid_request("`anthropic-version` must be header-safe ASCII.")
+            })?,
+            None => HeaderValue::from_static(ANTHROPIC_VERSION),
+        };
+        headers.insert("anthropic-version", version);
         if let Some(betas) = betas.filter(|b| !b.trim().is_empty()) {
             headers.insert(
                 "anthropic-beta",
@@ -101,12 +115,17 @@ impl MessagesClient {
         format!("{}/v1/{}", self.base_url, path.trim_start_matches('/'))
     }
 
-    /// `POST /v1/messages`, non-streaming.
-    pub async fn create_message(&self, body: &Value, betas: Option<&str>) -> BridgeResult<Value> {
+    /// `POST /v1/messages`, non-streaming, at `version` (`None`: ours).
+    pub async fn create_message(
+        &self,
+        body: &Value,
+        betas: Option<&str>,
+        version: Option<&str>,
+    ) -> BridgeResult<Value> {
         let response = self
             .http
             .post(self.url("messages"))
-            .headers(self.headers(betas)?)
+            .headers(self.headers(betas, version)?)
             .header(CONTENT_TYPE, "application/json")
             .json(body)
             .send()
@@ -121,11 +140,12 @@ impl MessagesClient {
         &self,
         body: &Value,
         betas: Option<&str>,
+        version: Option<&str>,
     ) -> BridgeResult<reqwest::Response> {
         let response = self
             .http
             .post(self.url("messages"))
-            .headers(self.headers(betas)?)
+            .headers(self.headers(betas, version)?)
             .header(CONTENT_TYPE, "application/json")
             .json(body)
             .send()
@@ -137,12 +157,17 @@ impl MessagesClient {
         Ok(response)
     }
 
-    /// `POST /v1/messages/count_tokens`.
-    pub async fn count_tokens(&self, body: &Value, betas: Option<&str>) -> BridgeResult<Value> {
+    /// `POST /v1/messages/count_tokens`, at `version` (`None`: ours).
+    pub async fn count_tokens(
+        &self,
+        body: &Value,
+        betas: Option<&str>,
+        version: Option<&str>,
+    ) -> BridgeResult<Value> {
         let response = self
             .http
             .post(self.url("messages/count_tokens"))
-            .headers(self.headers(betas)?)
+            .headers(self.headers(betas, version)?)
             .header(CONTENT_TYPE, "application/json")
             .json(body)
             .send()
@@ -175,7 +200,7 @@ impl MessagesClient {
         let response = self
             .http
             .post(self.url("files"))
-            .headers(self.headers(None)?)
+            .headers(self.headers(None, None)?)
             .multipart(form)
             .send()
             .await
@@ -188,7 +213,7 @@ impl MessagesClient {
         let response = self
             .http
             .get(with_query(&self.url(path), query))
-            .headers(self.headers(None)?)
+            .headers(self.headers(None, None)?)
             .send()
             .await
             .map_err(transport_error)?;
@@ -200,7 +225,7 @@ impl MessagesClient {
         let response = self
             .http
             .get(self.url(path))
-            .headers(self.headers(None)?)
+            .headers(self.headers(None, None)?)
             .send()
             .await
             .map_err(transport_error)?;
@@ -223,7 +248,7 @@ impl MessagesClient {
         let response = self
             .http
             .delete(self.url(path))
-            .headers(self.headers(None)?)
+            .headers(self.headers(None, None)?)
             .send()
             .await
             .map_err(transport_error)?;
@@ -337,14 +362,30 @@ mod tests {
     #[test]
     fn headers_carry_the_key_version_and_betas() {
         let client = MessagesClient::new(Some("sk-test".into()));
-        let headers = client.headers(Some("files-api-2025-04-14")).unwrap();
+        let headers = client.headers(Some("compact-2026-01-12"), None).unwrap();
         assert_eq!(headers["x-api-key"], "sk-test");
-        assert_eq!(headers["anthropic-version"], ANTHROPIC_VERSION);
-        assert_eq!(headers["anthropic-beta"], "files-api-2025-04-14");
+        assert_eq!(headers["anthropic-version"], "2026-10-21");
+        assert_eq!(headers["anthropic-beta"], "compact-2026-01-12");
 
         // Blank betas are omitted rather than sent empty.
-        let headers = client.headers(Some("   ")).unwrap();
+        let headers = client.headers(Some("   "), None).unwrap();
         assert!(!headers.contains_key("anthropic-beta"));
+    }
+
+    #[test]
+    fn a_callers_version_goes_as_it_came() {
+        let client = MessagesClient::new(Some("sk-test".into()));
+        let headers = client.headers(None, Some("2023-06-01")).unwrap();
+        assert_eq!(headers["anthropic-version"], "2023-06-01");
+
+        let mut asked = axum::http::HeaderMap::new();
+        assert_eq!(caller_version(&asked), None);
+        asked.insert("anthropic-version", " 2023-06-01 ".parse().unwrap());
+        assert_eq!(caller_version(&asked).as_deref(), Some("2023-06-01"));
+        asked.insert("anthropic-version", "   ".parse().unwrap());
+        assert_eq!(caller_version(&asked), None);
+        asked.insert("anthropic-version", "9".repeat(65).parse().unwrap());
+        assert_eq!(caller_version(&asked), None);
     }
 
     #[test]

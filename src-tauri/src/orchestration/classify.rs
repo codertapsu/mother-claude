@@ -352,7 +352,7 @@ async fn ask_haiku(
         "output_config": { "effort": "low" },
         "messages": [{ "role": "user", "content": prompt(title, goal) }],
     });
-    let call = state.bridge.messages.create_message(&body, None);
+    let call = state.bridge.messages.create_message(&body, None, None);
     let result = tokio::time::timeout(TIMEOUT, call).await;
     let mut stats = lock(&state.scheduler.classifier);
     stats.calls += 1;

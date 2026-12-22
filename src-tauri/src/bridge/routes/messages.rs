@@ -101,15 +101,17 @@ fn expand_message_content(body: &mut Value) -> BridgeResult<()> {
     Ok(())
 }
 
-/// `POST /messages` — one Messages API call.
+/// `POST /messages` — one Messages API call, at the API version the caller
+/// asked for (`None`: [`crate::bridge::messages::ANTHROPIC_VERSION`]).
 pub async fn create(
     State(state): State<AppState>,
     Body(mut body): Body<Value>,
+    version: Option<String>,
 ) -> BridgeResult<Response> {
     let client = &state.bridge.messages;
     if !client.is_configured() {
         // Surface the configuration error before doing any work on the body.
-        client.create_message(&Value::Null, None).await?;
+        client.create_message(&Value::Null, None, None).await?;
     }
 
     let betas = take_betas(&mut body)?;
@@ -117,7 +119,9 @@ pub async fn create(
     apply_defaults(&mut body);
 
     if body.get("stream").and_then(Value::as_bool).unwrap_or(false) {
-        let upstream = client.stream_message(&body, betas.as_deref()).await?;
+        let upstream = client
+            .stream_message(&body, betas.as_deref(), version.as_deref())
+            .await?;
         let content_type = upstream
             .headers()
             .get(header::CONTENT_TYPE)
@@ -135,7 +139,9 @@ pub async fn create(
             .into_response());
     }
 
-    Ok(ok(client.create_message(&body, betas.as_deref()).await?))
+    Ok(ok(client
+        .create_message(&body, betas.as_deref(), version.as_deref())
+        .await?))
 }
 
 /// `POST /files` — upload one file to the Files API.

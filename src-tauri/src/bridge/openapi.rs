@@ -490,7 +490,8 @@ pub fn document_for(
                  `x-mother-claude-ignored`; server tools, prefill, `container` and \
                  `mcp_servers` are refused (400). `x-mother-claude-backend: anthropic` (or \
                  the server's `messagesBackend`) sends the request to the Anthropic API \
-                 instead — {messages_note}"
+                 instead, at the `anthropic-version` it carries (2026-10-21 without one) — \
+                 {messages_note}"
             ),
             &[],
             Some(json!({ "$ref": "#/components/schemas/MessagesRequest" })),
