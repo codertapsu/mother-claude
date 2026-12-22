@@ -1,0 +1,241 @@
+//! A team as it runs: read, stopped, paused, resumed, removed.
+
+use super::*;
+
+/// `GET /api/teams` → `{teams: [TeamView]}`.
+pub async fn list_teams(Authed(_ctx): Authed, State(state): State<AppState>) -> Json<Value> {
+    let mut views = Vec::new();
+    for t in state.teams.all() {
+        views.push(teams::view(&state, &t).await);
+    }
+    views.sort_by_key(|v| std::cmp::Reverse(v.created_at));
+    Json(json!({ "teams": views }))
+}
+
+/// `GET /api/teams/events` → `{events: [...]}`: what interactive sessions'
+/// agent teams reported through the hooks (observe only).
+pub async fn observed(Authed(_ctx): Authed, State(state): State<AppState>) -> Json<Value> {
+    let mut events = state.teams.observed();
+    events.reverse();
+    Json(json!({ "events": events }))
+}
+
+/// What a resume may carry.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ResumeBody {
+    /// As [`StartBody::accept_command`].
+    pub accept_command: Option<String>,
+}
+
+/// `GET /api/teams/{id}` → the team.
+pub async fn get_team(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<teams::TeamView>> {
+    let team = team_of(&state, &id)?;
+    Ok(Json(teams::view(&state, &team).await))
+}
+
+/// `POST /api/teams/{id}/stop`: every owned role session stops (between
+/// turns or not), foreign ones give their roles back; nothing starts until
+/// it is resumed.
+pub async fn stop_team(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<teams::TeamView>> {
+    let team = team_of(&state, &id)?;
+    // Stopped first: the loop starts nothing for it from here.
+    state.teams.update(&id, |t| t.stopped = true);
+    audit(&state, &ctx, "team.stop", json!({ "team": id }));
+    note_device_action(&state, &ctx, &format!("stopped the team on {}", team.label));
+    // Every role, even when the caller goes away meanwhile.
+    let (st, team_id, roles) = (state.clone(), id.clone(), team.template.roles.clone());
+    super::super::launcher::to_the_end(async move {
+        for role in &roles {
+            super::super::launcher::stop_role(&st, &team_id, &role.id, "the team was stopped")
+                .await;
+        }
+        for role in &roles {
+            st.teams.with_runtime(&team_id, &role.id, |r| {
+                r.waiting = None;
+                r.pending_notices.clear();
+            });
+        }
+        // A pause ends with it: what it held went with the sessions.
+        super::super::pause::end_with_stop(&st, &team_id).await;
+        super::super::delegation::publish_team(&st, &team_id).await;
+    })
+    .await;
+    let team = team_of(&state, &id)?;
+    Ok(Json(teams::view(&state, &team).await))
+}
+
+/// `POST /api/teams/{id}/pause {now?, confirmed?}`: the team's sessions
+/// here pause at their safe moment (`now`: at once), the others are told
+/// to stop between steps, and nothing of it starts, is handed out, stops as
+/// idle or is written to until it goes on (docs/TEAMS.md "Pausing a
+/// team"). `409 confirm_pause` (with `roles`: what runs in each) until the
+/// person confirms; `409 team_stopped`. Asked again: `now` hurries the
+/// sessions that still wait for their moment.
+pub async fn pause_team(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Body(body): Body<super::super::pause::PauseBody>,
+) -> ApiResult<Json<teams::TeamView>> {
+    let team = team_of(&state, &id)?;
+    let by = who(&state, &ctx);
+    let was = team.paused.is_some();
+    // Every role, even when the caller goes away meanwhile.
+    let (st, t, b) = (state.clone(), team.clone(), body.clone());
+    super::super::launcher::to_the_end(async move {
+        super::super::pause::pause(&st, &t, &by, &b).await
+    })
+    .await
+    .unwrap_or(Ok(()))?;
+    if !was {
+        audit(
+            &state,
+            &ctx,
+            "team.pause",
+            json!({ "team": id, "now": body.now }),
+        );
+        note_device_action(&state, &ctx, &format!("paused the team on {}", team.label));
+    }
+    super::super::delegation::publish_team(&state, &id).await;
+    let team = team_of(&state, &id)?;
+    Ok(Json(teams::view(&state, &team).await))
+}
+
+/// `POST /api/teams/{id}/unpause`: a paused team goes on — its sessions
+/// resumed and told what stopped, what waited for its roles handed over,
+/// its work handed out again. `409 not_paused`.
+pub async fn unpause_team(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<teams::TeamView>> {
+    let team = team_of(&state, &id)?;
+    let (st, t) = (state.clone(), team.clone());
+    super::super::launcher::to_the_end(async move { super::super::pause::go_on(&st, &t).await })
+        .await
+        .unwrap_or(Ok(()))?;
+    audit(&state, &ctx, "team.unpause", json!({ "team": id }));
+    note_device_action(
+        &state,
+        &ctx,
+        &format!("let the team on {} go on", team.label),
+    );
+    super::super::delegation::publish_team(&state, &id).await;
+    let team = team_of(&state, &id)?;
+    Ok(Json(teams::view(&state, &team).await))
+}
+
+/// A paused team starts no role, and gives none to a session.
+pub(super) fn not_paused(team: &Team) -> ApiResult<()> {
+    match team.paused {
+        Some(_) => Err(ApiError::conflict(
+            "team_paused",
+            "The team is paused: continue it first.",
+        )),
+        None => Ok(()),
+    }
+}
+
+/// `POST /api/teams/{id}/resume {acceptCommand?}`: a stopped team runs
+/// again (its lead and the roles with work start as capacity allows). One
+/// whose gate Mother Claude runs asks for its command to be confirmed
+/// again (`409 confirm_command`).
+pub async fn resume_team(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Body(body): Body<ResumeBody>,
+) -> ApiResult<Json<teams::TeamView>> {
+    let team = team_of(&state, &id)?;
+    if team.template.needs_dangerous() {
+        require_dangerous(
+            &ctx,
+            "Resuming a team with a role that runs without permission prompts",
+        )?;
+    }
+    let gate_sha256 = confirm_gate(
+        &ctx,
+        &team.template,
+        &team.project,
+        body.accept_command.as_deref(),
+        "Resuming a team whose gate Mother Claude runs",
+    )?;
+    state.teams.update(&id, |t| {
+        t.stopped = false;
+        t.gate_sha256 = gate_sha256.clone();
+    });
+    audit(
+        &state,
+        &ctx,
+        "team.resume",
+        json!({ "team": id, "gateCommandSha256": gate_sha256 }),
+    );
+    note_device_action(&state, &ctx, &format!("resumed the team on {}", team.label));
+    state.teams.nudge();
+    super::super::delegation::publish_team(&state, &id).await;
+    let team = team_of(&state, &id)?;
+    Ok(Json(teams::view(&state, &team).await))
+}
+
+/// `DELETE /api/teams/{id}` → `204`: forget a stopped team (its board stays
+/// with the project).
+pub async fn delete_team(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<StatusCode> {
+    let team = team_of(&state, &id)?;
+    if !team.stopped {
+        return Err(ApiError::conflict(
+            "team_running",
+            "Stop the team before removing it.",
+        ));
+    }
+    // A role whose start (or take) is under way would be bound into a team
+    // that is gone: its session would run as a role nobody manages.
+    if team
+        .template
+        .roles
+        .iter()
+        .any(|r| state.teams.runtime(&id, &r.id).starting)
+    {
+        return Err(ApiError::conflict(
+            "role_starting",
+            "A role of this team is starting. Try again in a moment.",
+        ));
+    }
+    // Its roles on other computers: their worktrees and records go there
+    // (when that computer can be reached), the bindings with them.
+    let remote: Vec<String> = team
+        .roles
+        .iter()
+        .filter(|(_, s)| s.remote.is_some())
+        .map(|(r, _)| r.clone())
+        .collect();
+    if !remote.is_empty() {
+        let (st, gone) = (state.clone(), team.clone());
+        tokio::spawn(async move {
+            for role in remote {
+                crate::machines::work::roles::lead::remove(&st, &gone, &role).await;
+            }
+        });
+    }
+    state.teams.remove(&id);
+    // Its thread and its gate's logs go with it (the board stays with the
+    // project).
+    state.teams.threads.remove(&id);
+    super::super::gate::forget_team(&state, &team).await;
+    audit(&state, &ctx, "team.remove", json!({ "team": id }));
+    note_device_action(&state, &ctx, &format!("removed the team on {}", team.label));
+    super::super::delegation::publish_removed(&state, &id);
+    Ok(StatusCode::NO_CONTENT)
+}

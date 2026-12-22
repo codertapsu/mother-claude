@@ -449,7 +449,7 @@ that turned into several commits, or was done differently, says so here and unde
 ### M0 — Make room (moves only)
 
 - [x] 1. `refactor(machines): move a role's code transport out of host.rs and lead.rs`
-- [ ] 2. `refactor(teams): split the team routes by area`
+- [x] 2. `refactor(teams): split the team routes by area`
 
 ### M1 — The same code everywhere
 
