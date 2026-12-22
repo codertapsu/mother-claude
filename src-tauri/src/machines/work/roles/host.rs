@@ -276,7 +276,7 @@ pub async fn prepare(
     };
     let wants_code = match &record {
         None => true,
-        Some(r) => r.base.is_none() || (!b.held && unchanged(state, r).await),
+        Some(r) => r.needs_code() || (!b.held && unchanged(state, r).await),
     };
     let git = state.machines.moves.git();
     let (c, w) = (checkout.clone(), b.binding.clone());
@@ -489,7 +489,7 @@ pub async fn start(
             publish(state);
             take_code(state, &h, b.held).await?;
         }
-        if h.peek(|r| r.base.is_none()) {
+        if h.peek(HostedRecord::needs_code) {
             return Err(ApiError::conflict(
                 "role_no_code",
                 "The lead's code is not here yet: send it first.",

@@ -665,6 +665,12 @@ pub struct HostedRecord {
     pub base: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_tree: Option<String>,
+    /// Its worktree was being set to the lead's code, and that is not done:
+    /// it failed, or this computer went down half way. Nothing in it is the
+    /// role's (setting it only begins where nothing could be lost), and
+    /// nothing works in it before it is set again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub half_set: bool,
     /// Commits the lead has (results leave them out).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub haves: Vec<String>,
@@ -682,11 +688,12 @@ pub struct HostedRecord {
 }
 
 /// Fields that stay in the record.
-const INTERNAL: [&str; 10] = [
+const INTERNAL: [&str; 11] = [
     "secret",
     "account",
     "base",
     "baseTree",
+    "halfSet",
     "haves",
     "last",
     "resultFiles",
@@ -696,6 +703,16 @@ const INTERNAL: [&str; 10] = [
 ];
 
 impl HostedRecord {
+    /// Whether the lead's code must be set up before its session starts,
+    /// whatever its worktree holds: it has none yet, the worktree is gone,
+    /// or it is half set.
+    pub fn needs_code(&self) -> bool {
+        self.in_place.is_none()
+            && (self.base.is_none()
+                || self.half_set
+                || !Path::new(&self.folder).join(".git").is_file())
+    }
+
     /// What a list shows: no internals.
     pub fn view(&self) -> Value {
         let mut v = serde_json::to_value(self).unwrap_or(Value::Null);

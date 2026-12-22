@@ -2146,8 +2146,12 @@ launcher stay on the computer that started it.
   starts; a start moves it to the lead's newer code only when it holds
   nothing the lead has not got back and the lead's code holds what came
   back (the lead merged its branch) — otherwise it keeps the role's own
-  work and says so. That computer stops it by itself when the lead is not
-  heard from for 30 minutes while it sits idle.
+  work and says so. **A worktree that was only half set** — a file in use, a
+  full disk, that computer going down in the middle — is never worked in:
+  the next start gets the code again and sets it anew (`halfSet` in the
+  role's record there, kept before the first file changes), and so does one
+  that finds it gone. That computer stops the role by itself when the lead
+  is not heard from for 30 minutes while it sits idle.
 * **A message to it while it is stopped.** A message you send its stopped
   session — from this computer's page of it (through the proxy) or on that
   computer — resumes it through this launcher, with its role's options as

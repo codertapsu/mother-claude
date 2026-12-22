@@ -1173,6 +1173,83 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
     launcher::stop_role(&w.a.st, &team, "windows", "done").await;
 }
 
+/// Setting the role's copy to the lead's code can stop half way: a file in
+/// use, a full disk, a computer that went down. Nobody works in what that
+/// leaves, however it looks: the next start gets the code again and sets the
+/// copy anew, and so does one that finds the copy gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_that_was_only_half_set_up_is_set_up_again_before_anybody_works_in_it() {
+    let w = world_with(true).await;
+    let team = w.team("WIN-BOX").await;
+    let start = |task: u64| {
+        let (st, team) = (w.a.st.clone(), team.clone());
+        async move { launcher::start_role(&st, &team, "windows", Some(task), &[]).await }
+    };
+    let first = w.task_for_windows(&team, "Windows build").await;
+    let session = start(first).await.expect("started on B");
+    let spawn = spawned(&w.b, 1).await;
+    let folder = PathBuf::from(spawn["cwd"].as_str().unwrap());
+    w.b.st
+        .mark_owned(&session, &folder.to_string_lossy(), 1)
+        .await;
+    let r =
+        w.b.tool(
+            &session,
+            "task_done",
+            json!({ "id": first, "summary": "Nothing to change." }),
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+    launcher::stop_role(&w.a.st, &team, "windows", "between tasks").await;
+
+    // ── a git that was killed left its lock: the copy can't be set ──
+    put(&w.r.a, "a.txt", "alpha, newer\n");
+    put(&w.r.a, "docs/plan.md", "The lead's newer plan.\n");
+    git(&w.r.a, &["add", "-A"]);
+    git(&w.r.a, &["commit", "-q", "-m", "the lead's newer work"]);
+    let git_dir = PathBuf::from(git(&folder, &["rev-parse", "--absolute-git-dir"]));
+    std::fs::write(git_dir.join("index.lock"), "").unwrap();
+    let second = w.task_for_windows(&team, "Windows paths").await;
+    let e = start(second).await.unwrap_err().to_string();
+    assert!(e.contains("could not be set up here"), "{e}");
+    assert_eq!(w.b.st.machines.recorded_role_spawns().len(), 1);
+    let (_, v) = w.b.call("GET", "/machines/roles", None).await;
+    assert_eq!(v["roles"][0]["state"], "error", "{v:#}");
+    assert!(v["roles"][0].get("halfSet").is_none(), "kept, never shown");
+    let binding = w.a.st.teams.get(&team).unwrap().slot("windows").remote;
+    let record: Value = serde_json::from_str(&read(
+        &w.b._dir
+            .path()
+            .join("data/machines/work/roles")
+            .join(binding.unwrap().binding),
+        "role.json",
+    ))
+    .unwrap();
+    assert_eq!(record["halfSet"], true, "a restart remembers: {record:#}");
+
+    // ── what it left looks like the role's own work: some files new ──
+    put(&folder, "a.txt", "alpha, newer\n");
+    put(&folder, "half.tmp", "half a file\n");
+    start(second).await.expect("set up again, then started");
+    spawned(&w.b, 2).await;
+    assert_eq!(read(&folder, "a.txt"), "alpha, newer\n");
+    assert_eq!(read(&folder, "docs/plan.md"), "The lead's newer plan.\n");
+    assert!(!folder.join("half.tmp").exists());
+    assert_eq!(git(&folder, &["status", "--porcelain", "-uall"]), "");
+    let (_, v) = w.b.call("GET", "/machines/roles", None).await;
+    assert_eq!(v["roles"][0]["state"], "running", "{v:#}");
+    assert!(v["roles"][0]["error"].is_null(), "{v:#}");
+
+    // ── the copy gone, while the role holds a task ──
+    launcher::stop_role(&w.a.st, &team, "windows", "for the night").await;
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(w.a.task(&team, second).await["status"], "claimed");
+    start(second).await.expect("made again, then started");
+    spawned(&w.b, 3).await;
+    assert_eq!(read(&folder, "docs/plan.md"), "The lead's newer plan.\n");
+    launcher::stop_role(&w.a.st, &team, "windows", "done").await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn without_run_or_with_machines_off_the_role_does_not_start_there() {
     let w = world_with(false).await;

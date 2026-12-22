@@ -176,6 +176,7 @@ pub(super) fn new_record(
         account: None,
         base: None,
         base_tree: None,
+        half_set: false,
         haves: b.haves.clone(),
         last: None,
         result_files: Vec::new(),
@@ -316,11 +317,32 @@ pub async fn put_chunk(
     Ok(json!({ "name": name, "size": written }))
 }
 
+/// `folder` set to `snap`. `again`: the last try did not finish, and what it
+/// left can stand in the way of every other one (a lock in git's folder,
+/// half a checkout) — then the worktree goes and is made anew.
+fn set_worktree(
+    git: &code::GitRunner,
+    checkout: &Path,
+    folder: &Path,
+    snap: &str,
+    again: bool,
+) -> Result<(), code::CodeError> {
+    match code::reset_work_tree(git, checkout, folder, snap) {
+        Err(e) if again => {
+            tracing::warn!(folder = %folder.display(), error = %e, "a role's half-set worktree is made again");
+            code::remove_work_tree(git, checkout, folder)?;
+            code::reset_work_tree(git, checkout, folder, snap)
+        }
+        done => done,
+    }
+    .map(|_| ())
+}
+
 /// The code that came in, fetched into this computer's checkout and the
-/// role's worktree set to it — made the first time; later moved to the
-/// lead's newer code only when it holds nothing the lead has not got back
-/// and the role does not go on with a task it holds (else it keeps its own
-/// work, and says so).
+/// role's worktree set to it — made the first time, and again when setting
+/// it did not finish; later moved to the lead's newer code only when it
+/// holds nothing the lead has not got back and the role does not go on with
+/// a task it holds (else it keeps its own work, and says so).
 pub(super) async fn take_code(state: &AppState, h: &Arc<Hosted>, held: bool) -> ApiResult<()> {
     let r = h.record();
     // Never in a folder that is not a worktree of ours: this resets it.
@@ -357,20 +379,20 @@ pub(super) async fn take_code(state: &AppState, h: &Arc<Hosted>, held: bool) -> 
             format!("The lead's code did not arrive whole: {why}."),
         )
     })?;
-    let fresh = r.base.is_none() || !Path::new(&r.folder).join(".git").is_file();
+    let fresh = r.needs_code();
     // Nothing in it the lead has not got back (as its last result left it,
     // or as the code it got)…
     let returned = !fresh && !held && unchanged(state, &r).await;
     let git = state.machines.moves.git();
-    let (checkout, code_dir, folder, binding, last_tip) = (
+    let (checkout, code_dir, folder, last_tip) = (
         PathBuf::from(&r.checkout),
         in_dir.join("code"),
         PathBuf::from(&r.folder),
-        h.binding.clone(),
         r.last.as_ref().map(|l| l.tip.clone()),
     );
+    let (st, role) = (state.clone(), h.clone());
     let made = tokio::task::spawn_blocking(move || {
-        let f = code::fetch_snapshot(&git, &checkout, &code_dir, &binding)?;
+        let f = code::fetch_snapshot(&git, &checkout, &code_dir, &role.binding)?;
         // …and the lead's newer code holds what came back (it merged the
         // role's branch): only then is the role's own work not lost.
         let merged = match &last_tip {
@@ -379,7 +401,11 @@ pub(super) async fn take_code(state: &AppState, h: &Arc<Hosted>, held: bool) -> 
         };
         let moved = fresh || (returned && merged);
         if moved {
-            code::reset_work_tree(&git, &checkout, &folder, &f.meta.snap)?;
+            // Kept before the first file changes: whatever stops it from
+            // here on, the next start sets the worktree again.
+            let again = role.update(|r| std::mem::replace(&mut r.half_set, true));
+            st.machines.work.roles.save(&role);
+            set_worktree(&git, &checkout, &folder, &f.meta.snap, again)?;
         }
         Ok::<_, code::CodeError>((f.meta.snap, f.meta.wt_tree, moved))
     })
@@ -401,6 +427,7 @@ pub(super) async fn take_code(state: &AppState, h: &Arc<Hosted>, held: bool) -> 
     };
     h.update(|r| {
         if may_move {
+            r.half_set = false;
             r.base = Some(snap.clone());
             r.base_tree = Some(tree.clone());
             // The next result still descends from the last one (the branch
