@@ -95,8 +95,12 @@ async fn call(
 pub struct Asker {
     pub session: String,
     pub title: Option<String>,
-    /// The project's top (its repository's).
+    /// The top of the working tree it works in, whose code is sent.
     pub top: PathBuf,
+    /// The project that is: the repository's main checkout when the session
+    /// works in a linked worktree of it (a team role's, `claude -w`), which
+    /// no other computer has; else the top.
+    pub project: PathBuf,
     /// The session's folder inside it (`""`: the top).
     pub rel: String,
 }
@@ -129,7 +133,7 @@ pub async fn asker(state: &AppState, caller: &Caller) -> Result<Asker, ToolError
         })?;
     let git = state.machines.moves.git();
     let c = PathBuf::from(&cwd);
-    let top = tokio::task::spawn_blocking(move || code::top_of(&git, &c))
+    let (top, project) = tokio::task::spawn_blocking(move || code::checkouts(&git, &c))
         .await
         .map_err(|e| ToolError::new("internal", e.to_string()))?
         .map_err(|e| match e {
@@ -147,6 +151,7 @@ pub async fn asker(state: &AppState, caller: &Caller) -> Result<Asker, ToolError
         session,
         title: summary.and_then(|s| s.title),
         top,
+        project,
         rel,
     })
 }
@@ -318,7 +323,8 @@ async fn approve(
     dangerous: Option<String>,
 ) -> Result<Allowed, ToolError> {
     let name = peer.display_name().to_string();
-    let project_name = crate::machines::setup::folders::name_of(&asker.top.display().to_string());
+    let project = asker.project.display().to_string();
+    let project_name = crate::machines::setup::folders::name_of(&project);
     let grant = GrantOffer {
         kind: RuleKind::Run,
         tool: None,
@@ -326,7 +332,7 @@ async fn approve(
         suggested: suggested_prefix(command).into_iter().collect(),
         session: asker.session.clone(),
         session_name: asker.title.clone(),
-        project: Some(asker.top.display().to_string()),
+        project: Some(project.clone()),
         project_name: Some(project_name.clone()),
         machine: Some(peer.id.clone()),
         machine_name: Some(name.clone()),
@@ -363,7 +369,7 @@ async fn approve(
             "command": command,
             "timeoutSecs": timeout,
             "artifacts": artifacts,
-            "project": asker.top.display().to_string(),
+            "project": project,
             "projectName": project_name,
         })),
         dangerous: dangerous.is_some(),
@@ -477,7 +483,7 @@ pub async fn run(state: &AppState, caller: &Caller, ask: Ask) -> Result<String, 
         })?,
         None => asker.rel.clone(),
     };
-    let project = asker.top.display().to_string();
+    let project = asker.project.display().to_string();
     let project_name = crate::machines::setup::folders::name_of(&project);
     // Where it would run there (nothing is written there yet).
     let v = call(
@@ -1056,7 +1062,9 @@ pub async fn own_run(state: &AppState, caller: &Caller, id: &str) -> Result<Arc<
         return Ok(run);
     }
     match asker(state, caller).await {
-        Ok(a) if crate::claude::paths::same_path(&a.top.display().to_string(), &project) => Ok(run),
+        Ok(a) if crate::claude::paths::same_path(&a.project.display().to_string(), &project) => {
+            Ok(run)
+        }
         _ => Err(ToolError::new(
             "denied",
             format!("Run {id} belongs to another session and project."),

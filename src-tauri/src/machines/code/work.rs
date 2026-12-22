@@ -26,6 +26,35 @@ pub fn top_of(git: &GitRunner, path: &Path) -> Result<PathBuf, CodeError> {
     Ok(repo_info(&op, path)?.top)
 }
 
+/// The top of the working tree `path` is in, and the main checkout of its
+/// repository: the same, unless that working tree is a linked worktree.
+pub fn checkouts(git: &GitRunner, path: &Path) -> Result<(PathBuf, PathBuf), CodeError> {
+    let op = git.begin()?;
+    let info = repo_info(&op, path)?;
+    if same_place(&info.git_dir, &info.common_dir) {
+        return Ok((info.top.clone(), info.top));
+    }
+    // The main one is listed first; a bare repository has none. (A git that
+    // does not know `-z` there lists nothing.)
+    let out = op
+        .cmd(&info.top)
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .output()?;
+    let first: Vec<String> = out
+        .stdout
+        .split(|b| *b == 0)
+        .take_while(|f| !f.is_empty())
+        .map(|f| String::from_utf8_lossy(f).into_owned())
+        .collect();
+    let bare = first.iter().any(|l| l == "bare");
+    let main = first
+        .iter()
+        .find_map(|l| l.strip_prefix("worktree "))
+        .map(native)
+        .filter(|m| !bare && m.is_dir());
+    Ok((info.top.clone(), main.unwrap_or(info.top)))
+}
+
 /// The commit HEAD is at in the working tree `path` is in; none on an
 /// unborn branch.
 pub fn head_of(git: &GitRunner, path: &Path) -> Result<Option<String>, CodeError> {

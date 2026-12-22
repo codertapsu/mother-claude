@@ -19,9 +19,10 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use iroh::address_lookup::MemoryLookup;
-use mother_claude_lib::claude::model::PendingSource;
+use mother_claude_lib::claude::model::{PendingItem, PendingKind, PendingSource};
 use mother_claude_lib::claude::ClaudeHome;
 use mother_claude_lib::machines::{self, code::GitRunner, transport};
+use mother_claude_lib::pending;
 use mother_claude_lib::server::{self, auth::Auth};
 use mother_claude_lib::state::{AppState, Inner, ServerConfig};
 use reqwest::StatusCode;
@@ -711,6 +712,33 @@ async fn each_run_is_approved_unless_a_permission_covers_it() {
         grant["id"],
         "the grant it ran under"
     );
+    // It answers Claude Code's own prompt for the tool too, by the same
+    // measure: the computer and the command it is for, never a dangerous
+    // one. Mother Claude's own card still decides on its own.
+    let asks = |tool: &str, input: Value| {
+        let item = PendingItem {
+            session_id: SID.into(),
+            kind: PendingKind::Permission,
+            source: PendingSource::Owned,
+            tool_name: Some(format!("mcp__plugin_mother-claude_mc__{tool}")),
+            input: Some(input),
+            ..Default::default()
+        };
+        !pending::would_be_allowed(&w.a.st, &item, w.r.a.to_str())
+    };
+    let run = |command: &str| json!({ "machine": w.b_name(), "command": command });
+    assert!(!asks("machine_run", run("echo granted once more")));
+    for look in ["machine_list", "machine_wait", "machine_output"] {
+        assert!(!asks(look, json!({ "id": World::id_of(&r) })), "{look}");
+    }
+    assert!(asks("machine_run", run("echo other")));
+    assert!(asks("machine_run", run("echo granted; echo more")));
+    assert!(asks("machine_run", run("echo granted .mcp.json")));
+    let elsewhere = json!({ "machine": "NOWHERE-PC", "command": "echo granted" });
+    assert!(asks("machine_run", elsewhere));
+    let task = json!({ "machine": w.b_name(), "task": "echo granted" });
+    assert!(asks("machine_task", task), "a rule for runs");
+    assert!(asks("browser_click", json!({})));
     // A metacharacter defeats it: asked again (and denied here).
     let r = w
         .run(
@@ -746,6 +774,89 @@ async fn each_run_is_approved_unless_a_permission_covers_it() {
         .run(
             json!({ "machine": w.b_name(), "command": "echo granted again" }),
             "allow",
+        )
+        .await;
+    assert!(!is_error(&r), "{}", text(&r));
+}
+
+/// A session in a worktree of the project — a team role's, `claude -w` —
+/// runs there too: at the worktree's code, in the other computer's checkout
+/// of the project, which is what the run and a permission for it name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_from_a_worktree_is_one_of_its_project() {
+    let w = world().await;
+    let wt = w.r.a.join(".claude/worktrees/dev");
+    git(
+        &w.r.a,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "worktree-dev",
+            wt.to_str().unwrap(),
+        ],
+    );
+    put(&wt, "only-here.txt", "from the worktree\n");
+    std::fs::create_dir_all(wt.join("src")).unwrap();
+    // The session works in `folder` from here on.
+    let in_folder = |folder: PathBuf| {
+        let st = w.a.st.clone();
+        async move {
+            let cwd = folder.to_string_lossy().into_owned();
+            server::ws::patch_session(&st, SID, move |s| s.cwd = cwd).await
+        }
+    };
+    assert!(in_folder(wt.join("src")).await);
+    let show = match cfg!(windows) {
+        true => "Get-Content ../only-here.txt",
+        false => "cat ../only-here.txt",
+    };
+    let args = json!({ "machine": w.b_name(), "command": show });
+    let call = {
+        let (url, token, args) = (
+            w.a.url.clone(),
+            w.a.st.mcp.token().to_string(),
+            args.clone(),
+        );
+        tokio::spawn(async move {
+            let body = json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": "machine_run", "arguments": args },
+            });
+            let r = reqwest::Client::new()
+                .post(format!("{url}/mcp"))
+                .bearer_auth(token)
+                .header("x-mc-session", SID)
+                .header("mcp-protocol-version", "2025-06-18")
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            r.json::<Value>().await.unwrap()["result"].clone()
+        })
+    };
+    let item = w.a.approval().await;
+    let project = w.r.a.to_string_lossy().into_owned();
+    assert_eq!(item["input"]["project"], project.as_str(), "{item:#}");
+    assert_eq!(item["input"]["projectName"], "app");
+    assert_eq!(item["grant"]["project"], project.as_str());
+    let remember = json!({
+        "decision": "allow",
+        "remember": { "scope": "project", "patterns": [] },
+    });
+    let desktop = w.a.st.auth.token.clone();
+    let (st, v) = w.a.respond(&desktop, &item, remember).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let r = call.await.unwrap();
+    assert!(!is_error(&r), "{}", text(&r));
+    assert!(text(&r).contains("from the worktree"), "{}", text(&r));
+    // The permission is the project's: it covers a run from its checkout.
+    in_folder(w.r.a.clone()).await;
+    let r = w
+        .run(
+            json!({ "machine": w.b_name(), "command": "echo from the checkout" }),
+            "none",
         )
         .await;
     assert!(!is_error(&r), "{}", text(&r));

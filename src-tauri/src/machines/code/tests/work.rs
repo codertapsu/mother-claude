@@ -4,7 +4,9 @@
 //! files git ignores kept, the checkout itself never touched, no hook run.
 
 use super::*;
-use crate::machines::code::{fetch_snapshot, head_of, reset_work_tree, top_of, CodeError};
+use crate::machines::code::{
+    checkouts, fetch_snapshot, head_of, reset_work_tree, top_of, CodeError,
+};
 
 const WORK: &str = "wk_0123456789abcdef";
 
@@ -305,4 +307,27 @@ fn a_snapshot_is_of_a_commit_named_by_its_whole_id() {
         "",
         "nothing is kept of a snapshot that was refused"
     );
+}
+
+#[test]
+fn a_linked_worktree_belongs_to_the_main_checkout() {
+    let w = World::new();
+    w.seed_with(&[BASE_FILES]);
+    w.clones();
+    let git = runner();
+    let same = |a: &Path, b: &Path| crate::claude::paths::same_dir(a, b);
+    let (top, project) = checkouts(&git, &w.src.join("src")).expect("read");
+    assert!(same(&top, &w.src) && top == project, "a plain checkout");
+    let wt = w.src.join(".claude/worktrees/dev");
+    w.fx.git(&w.src, &["worktree", "add", "-q", "-b", "dev", s(&wt)]);
+    let (top, project) = checkouts(&git, &wt.join("src")).expect("read");
+    assert!(same(&top, &wt) && same(&project, &w.src), "{project:?}");
+    // One of a bare repository has no checkout besides itself.
+    let of_bare = w.dir.join("of-bare");
+    w.fx.git(
+        &w.origin,
+        &["worktree", "add", "-q", "--detach", s(&of_bare), "main"],
+    );
+    let (top, project) = checkouts(&git, &of_bare).expect("read");
+    assert!(same(&top, &of_bare) && top == project);
 }

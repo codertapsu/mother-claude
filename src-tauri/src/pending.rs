@@ -1210,28 +1210,58 @@ fn tool_ask_parts(
     Some((cwd.map(rules::project_of), subject))
 }
 
-/// The permission that allows `item` at once (counted as used), if any:
-/// one for its tool, or — Claude Code's own prompt for one of Mother
-/// Claude's session tools — one for talking to other sessions (Mother
-/// Claude's own card for the call then decides the rest).
-fn covering(state: &AppState, item: &PendingItem, cwd: Option<&str>) -> Option<rules::Rule> {
+/// Each way the permissions read `item`, in turn, until `found` answers for
+/// one: its tool; Claude Code's own prompt for one of Mother Claude's
+/// session tools, as talking to other sessions; and for one of its tools for
+/// other computers, as a run or a task there (Mother Claude's own card for
+/// the call then decides the rest).
+fn read_as<R>(
+    state: &AppState,
+    item: &PendingItem,
+    cwd: Option<&str>,
+    found: impl FnMut(rules::Ask) -> Option<R>,
+) -> Option<R> {
     let (project, subject) = tool_ask_parts(item, cwd)?;
-    let ask = rules::ask_of(item, cwd, project.as_deref(), subject.as_deref())?;
-    state.rules.covering(&ask).or_else(|| {
-        rules::session_tool_ask(item, project.as_deref()).and_then(|a| state.rules.covering(&a))
-    })
+    let project = project.as_deref();
+    let machine = machine_named(state, item, project);
+    rules::ask_of(item, cwd, project, subject.as_deref())
+        .into_iter()
+        .chain(rules::session_tool_ask(item, project))
+        .chain(rules::machine_tool_asks(item, project, machine.as_deref()))
+        .find_map(found)
+}
+
+/// The computer (its id) a `machine_run` or `machine_task` names in its
+/// input. `None` for one no permission answers for: a computer that is not
+/// paired, a dangerous command, a task that would run without permission
+/// prompts.
+fn machine_named(state: &AppState, item: &PendingItem, project: Option<&str>) -> Option<String> {
+    let tool = item.tool_name.as_deref()?;
+    let tool = tool.strip_prefix(crate::mcp::plugin::TOOL_PREFIX)?;
+    let input = |k: &str| item.input.as_ref()?.get(k)?.as_str();
+    let dangerous = match tool {
+        "machine_run" => {
+            sensitive_command(input("command")?, &DangerEnv::current(project)).is_some()
+        }
+        "machine_task" => crate::claude::owned::is_dangerous_mode(input("permissionMode")),
+        _ => return None,
+    };
+    let peer = crate::machines::work::source::find_machine(state, input("machine")?).ok()?;
+    (!dangerous).then_some(peer.id)
+}
+
+/// The permission that allows `item` at once (counted as used), if any.
+fn covering(state: &AppState, item: &PendingItem, cwd: Option<&str>) -> Option<rules::Rule> {
+    read_as(state, item, cwd, |a| state.rules.covering(&a))
 }
 
 /// Whether a permission would allow `item` at once (nothing counted): a
 /// channel that would not hold a request nobody can see asks this first.
 pub fn would_be_allowed(state: &AppState, item: &PendingItem, cwd: Option<&str>) -> bool {
-    let Some((project, subject)) = tool_ask_parts(item, cwd) else {
-        return false;
-    };
-    rules::ask_of(item, cwd, project.as_deref(), subject.as_deref())
-        .is_some_and(|ask| state.rules.would_cover(&ask))
-        || rules::session_tool_ask(item, project.as_deref())
-            .is_some_and(|ask| state.rules.would_cover(&ask))
+    read_as(state, item, cwd, |a| {
+        state.rules.would_cover(&a).then_some(())
+    })
+    .is_some()
 }
 
 /// How waiting for a decision ended.
@@ -1439,17 +1469,10 @@ pub(crate) async fn settle_covered(state: &AppState, rule: &rules::Rule) {
                 Some(s) if !s.cwd.is_empty() => Some(s.cwd),
                 _ => state.control.cwd_of(&item.session_id),
             };
-            tool_ask_parts(&item, cwd.as_deref()).is_some_and(|(project, subject)| {
-                rules::ask_of(
-                    &item,
-                    cwd.as_deref(),
-                    project.as_deref(),
-                    subject.as_deref(),
-                )
-                .is_some_and(|ask| rules::applies(rule, &ask))
-                    || rules::session_tool_ask(&item, project.as_deref())
-                        .is_some_and(|ask| rules::applies(rule, &ask))
+            read_as(state, &item, cwd.as_deref(), |a| {
+                rules::applies(rule, &a).then_some(())
             })
+            .is_some()
         };
         if covered && state.pending.resolve_by_rule(&item.id, &what) {
             publish_resolution(state, &item.id);

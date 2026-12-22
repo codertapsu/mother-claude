@@ -29,7 +29,9 @@
 //! a rule *between two sessions* (its own session and the one its pattern
 //! names, both ways; `PatternKind::Session`, for one session only). The
 //! same rules answer Claude Code's own prompt for Mother Claude's session
-//! tools ([`session_tool_ask`]), so a call they cover asks nothing at all.
+//! tools ([`session_tool_ask`]), so a call they cover asks nothing at all;
+//! rules for runs and tasks on another computer answer the ones for its
+//! tools there ([`machine_tool_asks`]).
 //!
 //! Kept in `<app data>/permissions.json` (0600, written whole and
 //! atomically), read entry by entry: one this build cannot read is skipped.
@@ -135,6 +137,8 @@ pub struct Ask<'a> {
     /// `kind: sessions`: Claude Code's own prompt for a session tool, before
     /// the session it talks to is known (Mother Claude's card decides that
     /// next): a rule between two sessions covers its two sessions' calls.
+    /// `kind: run | task`: a look at one that was allowed already, on
+    /// whichever computer it is.
     pub any_target: bool,
 }
 
@@ -415,7 +419,7 @@ pub fn applies(r: &Rule, a: &Ask) -> bool {
             }
         }
         RuleKind::Run | RuleKind::Task => {
-            if r.machine.is_none() || r.machine.as_deref() != a.machine {
+            if r.machine.is_none() || (!a.any_target && r.machine.as_deref() != a.machine) {
                 return false;
             }
         }
@@ -445,7 +449,7 @@ pub fn applies(r: &Rule, a: &Ask) -> bool {
     if !here {
         return false;
     }
-    if r.patterns.is_empty() {
+    if r.patterns.is_empty() || a.any_target {
         return true;
     }
     match pattern_kind(r.kind, r.tool.as_deref()) {
@@ -634,6 +638,57 @@ pub fn session_tool_ask<'a>(item: &'a PendingItem, project: Option<&'a str>) -> 
         any_target: true,
         ..Default::default()
     })
+}
+
+/// Claude Code's own prompt for one of Mother Claude's tools for the user's
+/// other computers, as a rule for runs or tasks there reads it, so what the
+/// rule covers asks nothing at all: `machine_run` with its command and
+/// `machine_task` on the computer `machine` (its id), and the tools that
+/// look at one or stop it, whichever it is. Mother Claude's own ask for the
+/// run or the task still decides on its own.
+pub fn machine_tool_asks<'a>(
+    item: &'a PendingItem,
+    project: Option<&'a str>,
+    machine: Option<&'a str>,
+) -> Vec<Ask<'a>> {
+    let tool = item
+        .tool_name
+        .as_deref()
+        .and_then(|t| t.strip_prefix(crate::mcp::plugin::TOOL_PREFIX));
+    let (Some(tool), true) = (
+        tool,
+        item.kind == PendingKind::Permission && tool_source(item.source),
+    ) else {
+        return Vec::new();
+    };
+    let input = |k: &str| item.input.as_ref()?.get(k)?.as_str();
+    let ask = |kind: RuleKind| Ask {
+        kind,
+        session: &item.session_id,
+        folder: project,
+        project,
+        ..Default::default()
+    };
+    match (tool, machine) {
+        ("machine_run", Some(m)) => vec![Ask {
+            machine: Some(m),
+            subject: input("command").map(str::trim),
+            ..ask(RuleKind::Run)
+        }],
+        ("machine_task", Some(m)) => vec![Ask {
+            machine: Some(m),
+            ..ask(RuleKind::Task)
+        }],
+        ("machine_list" | "machine_wait" | "machine_output" | "machine_cancel", _) => {
+            [RuleKind::Run, RuleKind::Task]
+                .map(|kind| Ask {
+                    any_target: true,
+                    ..ask(kind)
+                })
+                .into()
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// What a session's tool call asks, as rules read it (`folder`: the

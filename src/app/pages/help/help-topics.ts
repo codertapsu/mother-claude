@@ -2531,8 +2531,8 @@ const TOPICS: HelpTopicSource[] = [
           { term: '`machine_cancel`', text: 'Stops a run, with everything it started.' },
         ],
         points: [
-          'The session must work in a git repository: its code goes to the other computer as a git snapshot.',
-          "In Claude Code's default permission mode the session first asks to use the tool, as for any of Mother Claude's tools. That only lets it ask: each run still waits for your approval, in every mode.",
+          "The session must work in a git repository: its code goes to the other computer as a git snapshot. A session in a worktree of the project, such as a team's role, sends that worktree's code.",
+          "In Claude Code's default permission mode the session first asks to use the tool, as for any of Mother Claude's tools. That only lets it ask: each run still waits for your approval, in every mode. What you allowed with **Allow for…** answers both.",
         ],
       },
       {

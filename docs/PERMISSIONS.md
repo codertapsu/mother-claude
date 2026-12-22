@@ -94,6 +94,28 @@ and another) answers that prompt too (`rules::session_tool_ask`), and its
 card's **Allow for…** saves this kind; Mother Claude's own card for the
 call then decides the rest.
 
+## Commands and tasks on another computer
+
+A command a session runs on another computer (`machine_run`,
+docs/MACHINES.md "Who agrees") and a task it hands to one
+(`machine_task`) are each a card of Mother Claude's own, unless a
+permission covers them.
+
+**Which project.** A session in a linked worktree (a team's role, `claude
+-w`) runs its commands at the worktree's own code, and its project is the
+repository's main checkout: what you allowed for the project holds there
+too, and a run's card names that project.
+
+**One card, not two.** A session in a mode that asks first gets Claude
+Code's own prompt to use the tool. The same permissions answer it
+(`rules::machine_tool_asks`): one for runs, for the commands it covers on
+that computer; one for tasks, for a task there; and either, for the tools
+that only look at one or stop it (`machine_list`, `machine_wait`,
+`machine_output`, `machine_cancel`). It is never answered for a dangerous
+command, a task in `bypassPermissions` or `dontAsk`, or a computer that is
+not paired. Mother Claude's own card for the run or the task is decided on
+its own, as before.
+
 ## Teams
 
 A team's own steps are not permissions (docs/TEAMS.md):

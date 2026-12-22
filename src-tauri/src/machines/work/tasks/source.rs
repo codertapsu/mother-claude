@@ -156,7 +156,7 @@ async fn approve(
     dangerous: bool,
 ) -> Result<Option<String>, ToolError> {
     let name = peer.display_name().to_string();
-    let project = asker.top.display().to_string();
+    let project = asker.project.display().to_string();
     let first = first_line(&ask.task);
     let item = PendingItem {
         session_id: asker.session.clone(),
@@ -331,7 +331,7 @@ pub async fn hand_over(state: &AppState, caller: &Caller, ask: Ask) -> Result<St
         }
     }
     let asker = asker(state, caller).await?;
-    let project = asker.top.display().to_string();
+    let project = asker.project.display().to_string();
     let account = account_ask(state, &asker.session);
     let v = call(
         state,
@@ -352,7 +352,6 @@ pub async fn hand_over(state: &AppState, caller: &Caller, ask: Ask) -> Result<St
         ..ask
     };
     // A permission covers it (never one that would run without asking).
-    let top = asker.top.display().to_string();
     let covered = if dangerous {
         None
     } else {
@@ -360,8 +359,8 @@ pub async fn hand_over(state: &AppState, caller: &Caller, ask: Ask) -> Result<St
             kind: RuleKind::Task,
             tool: None,
             session: &asker.session,
-            folder: Some(&top),
-            project: Some(&top),
+            folder: Some(&project),
+            project: Some(&project),
             machine: Some(&peer.id),
             subject: None,
             ..Default::default()
@@ -1177,7 +1176,7 @@ pub async fn own_task(state: &AppState, caller: &Caller, id: &str) -> Result<Arc
         return Ok(task);
     }
     match asker(state, caller).await {
-        Ok(a) if crate::claude::paths::same_path(&a.top.display().to_string(), &project) => {
+        Ok(a) if crate::claude::paths::same_path(&a.project.display().to_string(), &project) => {
             Ok(task)
         }
         _ => Err(ToolError::new(

@@ -951,8 +951,8 @@ const TOPICS: HelpTopicSource[] = [
           },
         ],
         points: [
-          'Phiên phải làm việc trong một kho git: mã nguồn của nó được gửi sang máy kia dưới dạng một bản chụp git.',
-          'Ở chế độ quyền mặc định của Claude Code, phiên sẽ hỏi trước khi dùng công cụ, như với mọi công cụ của Mother Claude. Việc đó chỉ cho phép phiên hỏi: mỗi lần chạy vẫn phải chờ bạn duyệt, ở mọi chế độ.',
+          'Phiên phải làm việc trong một kho git: mã nguồn của nó được gửi sang máy kia dưới dạng một bản chụp git. Phiên làm việc trong một worktree của dự án, chẳng hạn một vai trò của nhóm, gửi mã nguồn của worktree đó.',
+          'Ở chế độ quyền mặc định của Claude Code, phiên sẽ hỏi trước khi dùng công cụ, như với mọi công cụ của Mother Claude. Việc đó chỉ cho phép phiên hỏi: mỗi lần chạy vẫn phải chờ bạn duyệt, ở mọi chế độ. Điều bạn đã cho phép bằng **Cho phép và ghi nhớ…** trả lời cả hai.',
         ],
       },
       {

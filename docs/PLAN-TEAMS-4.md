@@ -461,7 +461,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 6. `feat(teams): a task starts from the team's newest code`
 - [x] 7. `feat(teams): the git command a task gives needs no card`
 - [x] 8. `feat(teams): and on another computer, while its session runs`
-- [ ] 9. `fix(permissions): a Run permission answers Claude Code's own prompt, and runs start from a role's worktree`
+- [x] 9. `fix(permissions): a Run permission answers Claude Code's own prompt, and runs start from a role's worktree`
 - [ ] 10. `feat(ui): the code a task started from, and what waits for a merge`
 - [ ] 11. `docs(teams): where a task's code comes from`
 
@@ -522,3 +522,6 @@ that turned into several commits, or was done differently, says so here and unde
 | Where | Planned | Done, and why |
 |---|---|---|
 | M1.5 | `Task.merged` keeps how a task's work was merged: found, said, nothing | `Task.merge` keeps its state (waiting, found, said), and `Board.merges_since` since when merges are followed: a done task without one has nothing to merge, which is also how a task from before this version reads. The lead's close of a goal waits for its merges too, else a team without a final review could close over work that is nowhere |
+| M1.6 | A task's packet opens with one or two git commands | Up to four: `git stash push` comes first where the worktree holds changes nobody committed, else the reset would drop them. A task sent back goes on from its own work instead of the newest code, and a team whose lead merges nothing starts its tasks as before: there is no newer code to bring |
+| M1.7 | Exactly the command the task gave needs no card | The commands also turn the repository's hooks off where it has any (`-c core.hooksPath=/dev/null`): a worker may change what they run, so an allowed merge could have run code nobody approved |
+| M1.8 | `POST …/roles/{binding}/code` sets the copy at each hand-out | It is asked twice: first what that computer needs (it answers with the work of a task the role lost, which comes back as that task's branch before anything is set), then with the code. A role elsewhere gets the lead's committed code only, never the half-written files of its folder |

@@ -685,10 +685,13 @@ test result: ok. 412 passed; 0 failed; 0 ignored
   `target/release/*.exe` (below).
 
 The session must work in a git repository: its code goes to the other
-computer as a git snapshot. In Claude Code's default permission mode the
-session first asks to use the tool, as for any MCP tool; that only lets it
-ask — each run still needs the approval below. A session in
-`bypassPermissions` needs it too.
+computer as a git snapshot. In a linked worktree (a team's role, `claude
+-w`) that is the worktree's code, and the project is the repository's main
+checkout, the one the other computer has too. In Claude Code's default
+permission mode the session first asks to use the tool, as for any MCP
+tool; that only lets it ask — each run still needs the approval below, and
+a permission that covers the run answers both. A session in
+`bypassPermissions` needs the approval too.
 
 ### Who agrees
 

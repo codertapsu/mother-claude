@@ -985,3 +985,63 @@ async fn claude_codes_own_prompt_for_a_session_tool_is_answered_by_talking_to_se
         None
     ));
 }
+
+#[test]
+fn a_rule_for_another_computer_reads_claude_codes_own_prompt_for_its_tools() {
+    let call = |tool: &str, input: Value| PendingItem {
+        session_id: "s1".into(),
+        kind: PendingKind::Permission,
+        source: PendingSource::Owned,
+        tool_name: Some(format!("{}{tool}", crate::mcp::plugin::TOOL_PREFIX)),
+        input: Some(input),
+        ..Default::default()
+    };
+    let covers = |r: &Rule, item: &PendingItem, machine: Option<&str>| {
+        machine_tool_asks(item, Some("/Users/me/shop"), machine)
+            .iter()
+            .any(|a| applies(r, a))
+    };
+    let builds = rule(RuleKind::Run, None, &["cargo build"], RuleScope::Project);
+    let run = call(
+        "machine_run",
+        json!({ "command": " cargo build --release" }),
+    );
+    assert!(covers(&builds, &run, Some(MAC)));
+    assert!(!covers(&builds, &run, Some(PC)), "another computer");
+    assert!(
+        !covers(&builds, &run, None),
+        "one no permission answers for"
+    );
+    let other = call("machine_run", json!({ "command": "cargo publish" }));
+    assert!(!covers(&builds, &other, Some(MAC)));
+    // A task is no run; what looks at either is covered by both.
+    let tasks = rule(RuleKind::Task, None, &[], RuleScope::Session);
+    let task = call("machine_task", json!({ "task": "Fix the build" }));
+    assert!(covers(&tasks, &task, Some(MAC)) && !covers(&builds, &task, Some(MAC)));
+    for look in [
+        "machine_list",
+        "machine_wait",
+        "machine_output",
+        "machine_cancel",
+    ] {
+        let item = call(look, json!({ "id": "run_0123456789abcdef" }));
+        assert!(
+            covers(&builds, &item, None) && covers(&tasks, &item, None),
+            "{look}"
+        );
+        let here = rule(RuleKind::Tool, Some("Bash"), &[], RuleScope::Computer);
+        assert!(!covers(&here, &item, None));
+    }
+    // Another session's rule, another tool, a prompt nobody can answer.
+    let elsewhere = Rule {
+        session: Some("s2".into()),
+        ..tasks.clone()
+    };
+    assert!(!covers(&elsewhere, &task, Some(MAC)));
+    assert!(machine_tool_asks(&call("session_send", json!({})), None, Some(MAC)).is_empty());
+    let observed = PendingItem {
+        tool_name: Some("Bash".into()),
+        ..run
+    };
+    assert!(machine_tool_asks(&observed, None, Some(MAC)).is_empty());
+}

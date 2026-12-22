@@ -280,9 +280,10 @@ The arguments:
 How a call goes:
 
 * **The caller** must be a session the server can name (see Identity),
-  working in a git repository: that repository's top is the project, the
-  session's folder in it the default `cwd` (otherwise `unknown_session`,
-  `not_a_repository`). A run belongs to the session that asked; another
+  working in a git repository: that repository's top is the project (its
+  main checkout, for a session in a linked worktree of it, whose own code
+  is what runs), the session's folder in it the default `cwd` (otherwise
+  `unknown_session`, `not_a_repository`). A run belongs to the session that asked; another
   session reaches it only from the same project (`denied`).
 * **Before anything is asked**: Machines on here (`machines_off`), the
   computer paired (`unknown_machine`), and — else `not_allowed`, saying
@@ -298,7 +299,10 @@ How a call goes:
   remember the answer (`grant`: `{kind: "run", patterns: "command",
   suggested: [<prefix>], project, machine, blocked?}`,
   docs/PERMISSIONS.md) — unless a permission covers it already (then no
-  card, and the run records which). Denied: `denied`
+  card, and the run records which). Claude Code's own prompt to use these
+  tools, in a mode that asks, is answered by the same permissions
+  (`pending::rules::machine_tool_asks`; never for a dangerous command, an
+  unprompted task or a computer that is not paired). Denied: `denied`
   (the model is told not to retry, with the user's note); unanswered for
   10 minutes: `approval_timeout`. A dangerous command also needs the other
   computer's `dangerous` grant (`dangerous_needed`). That computer

@@ -1340,14 +1340,18 @@ developed on `main`, as the rest of the app is. Invariants:
   unless a permission covers it (`pending::rules`, below: commands like
   these, from the session, the project or any, on that computer — a
   prefix at a word boundary, no shell metacharacter, never a dangerous
-  command). A command `pending::sensitive_command`
-  flags also needs the target's `dangerous` grant (`X-MC-Acting: machine;
-  dangerous=1`, intersected there; the target classifies it again). It
-  runs in a kept work folder, `<app data>/machines/work/<wk_…>`: a detached
-  worktree of the target's checkout reset to each snapshot, ignored files
-  kept, the checkout never touched; scrubbed environment plus
-  `MOTHER_CLAUDE_RUN=1`; a cancel or timeout ends the whole tree (process
-  group / job object). Audits keep the program's name and the command's
+  command). The same permissions, and those for tasks, answer Claude Code's
+  own prompt for the `machine_*` tools (`rules::machine_tool_asks`: never a
+  dangerous command's, an unprompted task's or an unpaired computer's). A
+  session in a linked worktree (a role's) runs at its own code, in its
+  repository's main checkout's project (`Asker::project`). A command
+  `pending::sensitive_command` flags also needs the target's `dangerous`
+  grant (`X-MC-Acting: machine; dangerous=1`, intersected there; the target
+  classifies it again). It runs in a kept work folder, `<app
+  data>/machines/work/<wk_…>`: a detached worktree of the target's checkout
+  reset to each snapshot, ignored files kept, the checkout never touched;
+  scrubbed environment plus `MOTHER_CLAUDE_RUN=1`; a cancel or timeout ends
+  the whole tree (process group / job object). Audits keep the program's name and the command's
   SHA-256, never the line. Tests run real `echo`/`exit`/`sleep` in zsh or
   PowerShell, never `claude`.
 - **Tasks on another computer** (`machines::work::tasks`, plan Phase 4
