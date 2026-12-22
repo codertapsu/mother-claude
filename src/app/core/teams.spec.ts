@@ -220,6 +220,10 @@ describe('teams helpers', () => {
       path: ['/teams', 'tm_a'],
       query: { goal: 3 },
     });
+    // Checks that wait for a computer: the task's sheet, or the goal's.
+    const pc = { machine: 'm1', machineName: 'DESKTOP-PC' };
+    expect(needLink(of({ kind: 'checkWaits', task: 4, ...pc })).query).toEqual({ task: 4 });
+    expect(needLink(of({ kind: 'checkWaits', goal: 2, ...pc })).query).toEqual({ goal: 2 });
     // A stalled team: the role's card, whatever task or goal it names.
     expect(needLink(of({ kind: 'stalled', role: 'lead', goal: 2, task: 7 }))).toEqual({
       path: ['/teams', 'tm_a'],

@@ -276,6 +276,11 @@ pub fn final_notice(team: &Team, change: &GoalChange) -> Option<(String, bool)> 
                 "the checks passed on its whole change ({}): its final review opened",
                 x.commands_words()
             ),
+            Some(x) if x.went_without() => format!(
+                "the checks on its whole change: {}. Say so in the goal's report. Its final \
+                 review opened",
+                x.told_without()
+            ),
             Some(x) if change.is(GoalChangeKind::ChecksSkipped) => format!(
                 "Mother Claude's run of {} on its whole change {}: its final review opened \
                  without them",

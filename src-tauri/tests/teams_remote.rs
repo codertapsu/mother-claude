@@ -5354,3 +5354,129 @@ async fn the_whole_change_is_checked_on_every_computer_before_its_final_review()
     let whole = w.a._dir.path().join("data/gates").join(&team).join("whole");
     assert_eq!(git(&whole, &["rev-parse", "HEAD"]), head);
 }
+
+/// A computer that stays off is the person's to decide about: after ten
+/// minutes it is one of what needs them, and they may go on without it.
+/// That is no pass, and the goal keeps who decided it for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn you_may_go_on_without_a_computer_and_the_goal_keeps_that() {
+    use mother_claude_lib::orchestration::board::BoardError;
+    let w = world_with(true).await;
+    let mut t = template("WIN-BOX");
+    t["id"] = json!("whole-everywhere");
+    t["integration"]["gateRunner"] = json!("auto");
+    t["integration"]["checks"] = json!([
+        { "id": "here", "cmd": "cat a.txt", "whole": true },
+        { "id": "windows", "cmd": "cat a.txt", "machine": "WIN-BOX", "whole": true }
+    ]);
+    let team = w.confirmed(t).await;
+    let call = |method: &'static str, path: String, body: Option<Value>| {
+        let a = &w.a;
+        async move { a.call(method, &format!("/teams/{path}"), body).await }
+    };
+    let body = json!({ "title": "Run on Windows", "status": "active" });
+    let (s, v) = call("POST", format!("{team}/goals"), Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let task = w.task_for_windows(&team, "Windows build").await;
+    let path = format!("{team}/tasks/{task}");
+    call("PATCH", path.clone(), Some(json!({ "goalId": 1 }))).await;
+    let (session, folder) = w.windows_on(&team, task, 1).await;
+    put(&folder, "build.ps1", "from windows\n");
+    finish(&w.b, &session, task).await;
+    let (_, v) = call("PATCH", path, Some(json!({ "status": "done" }))).await;
+    let branch = v["remote"]["branch"].as_str().unwrap().to_string();
+    git(&w.r.a, &["merge", "-q", "--no-edit", &branch]);
+    // WIN-BOX takes its permission back: nothing runs there.
+    let grants_of = json!({ "grants": grants(false) });
+    let (s, v) =
+        w.b.call("PATCH", &format!("/machines/{}", w.a.id()), Some(grants_of))
+            .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    greet(&w.a, &w.b).await;
+    let goal = || {
+        let (w, team) = (&w, team.clone());
+        async move {
+            w.a.call("GET", &format!("/teams/{team}/goals/1"), None)
+                .await
+                .1
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        launcher::tick(&w.a.st).await;
+        let steps = goal().await["review"]["gate"]["steps"].clone();
+        if steps[0]["state"] == "passed" && !steps[1]["waits"].is_null() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "it never waited: {steps:#}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let need = || {
+        let (w, team) = (&w, team.clone());
+        async move {
+            let needs = w.a.team(&team).await["needs"].clone();
+            let needs = needs.as_array().cloned().unwrap_or_default();
+            needs.into_iter().find(|n| n["kind"] == "checkWaits")
+        }
+    };
+    assert_eq!(need().await, None, "not at once");
+
+    // Eleven minutes later.
+    let project = w.a.st.teams.get(&team).unwrap().project;
+    w.a.st
+        .teams
+        .boards
+        .mutate(&project, |b| {
+            let run = b.goals[0].review.as_mut().unwrap().gate.as_mut().unwrap();
+            run.steps[1].waits.as_mut().unwrap().since -= 11 * 60_000;
+            Ok::<_, BoardError>(())
+        })
+        .unwrap();
+    let n = need().await.expect("it needs you");
+    assert_eq!(
+        (&n["goal"], &n["machineName"]),
+        (&json!(1), &json!("WIN-BOX"))
+    );
+    assert_eq!(n["machine"], w.b.id());
+    let detail = n["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("Goal 1's whole change has waited 11 min to be checked on WIN-BOX:")
+            && detail.contains("Run permission")
+            && detail.ends_with("or go on without it."),
+        "{detail}"
+    );
+
+    // Only what waits can be gone on without.
+    let skip = |machine: &'static str| {
+        let path = format!("{team}/goals/1/gate/skip");
+        call("POST", path, Some(json!({ "machine": machine })))
+    };
+    let (s, e) = skip("OTHER-PC").await;
+    assert_eq!(
+        (s, &e["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("gate_not_waiting"))
+    );
+    let (s, v) = skip("win-box").await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let r = &v["review"];
+    assert_eq!(r["gate"]["state"], "cancelled", "no pass: {r:#}");
+    assert_eq!(r["gate"]["steps"][0]["state"], "passed");
+    assert_eq!(r["gate"]["steps"][1]["skippedBy"], "user (desktop)");
+    assert_eq!(need().await, None);
+
+    // The review goes on, and the goal keeps it once it is approved.
+    let path = format!("{team}/goals/1/review");
+    let verdict = json!({ "verdict": "approve", "spec": "ok" });
+    let (s, v) = call("POST", path, Some(verdict)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let g = goal().await;
+    assert_eq!(g["review"]["state"], "approved", "{g:#}");
+    let kept = &g["review"]["gate"]["steps"][1];
+    assert_eq!(kept["skippedBy"], "user (desktop)");
+    assert!(kept["note"].as_str().unwrap().contains("Run permission"));
+    let said = g["history"].to_string();
+    assert!(said.contains("run 1 goes on without WIN-BOX, as user (desktop) decided"));
+    let audit = w.a.st.devices.audit.recent(50);
+    let line = audit.iter().find(|e| e.action == "team.gate.skip").unwrap();
+    assert_eq!(line.detail.as_ref().unwrap()["computer"], "WIN-BOX");
+}

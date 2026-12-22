@@ -2407,4 +2407,73 @@ mod tests {
              2). Wait for Mother Claude's next message."
         );
     }
+
+    #[test]
+    fn the_lead_hears_which_checks_never_ran_and_is_asked_to_report_it() {
+        use crate::orchestration::board::{
+            GateRun, GateState, GateStep, GoalReview, ReviewState, Reviewer,
+        };
+        let step = |on: Option<&str>, state: GateState, by: Option<&str>| GateStep {
+            machine: on.map(String::from),
+            machine_name: on.unwrap_or_default().into(),
+            state,
+            skipped_by: by.map(String::from),
+            note: by.map(|_| "DESKTOP-PC is offline.".to_string()),
+            ..GateStep::new("tests", "npm test")
+        };
+        let gate = |steps: Vec<GateStep>| GateRun {
+            run: 1,
+            state: GateState::Cancelled,
+            steps,
+            ..Default::default()
+        };
+        let notice = |run: GateRun| {
+            let goal = Goal {
+                id: 1,
+                title: "Login".into(),
+                status: GoalStatus::Active,
+                review: Some(GoalReview {
+                    at: ReviewState {
+                        stage: "final".into(),
+                        reviewer: Reviewer::User,
+                        ..Default::default()
+                    },
+                    gate: Some(run),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            let change = GoalChange {
+                goal,
+                kinds: vec![GoalChangeKind::ChecksSkipped],
+                actor: Actor::System,
+                before: GoalStatus::Active,
+                tasks: Vec::new(),
+                questions: Vec::new(),
+            };
+            final_notice(&team(), &change).unwrap().0
+        };
+        let skipped = step(
+            Some("DESKTOP-PC"),
+            GateState::Cancelled,
+            Some("user (Pixel)"),
+        );
+        assert_eq!(
+            notice(gate(vec![
+                step(None, GateState::Passed, None),
+                skipped.clone()
+            ])),
+            "[Mother Claude · board] Goal 1 (Login): the checks on its whole change: `npm test` \
+             passed; `npm test` on DESKTOP-PC never ran: it went on without DESKTOP-PC, as user \
+             (Pixel) decided (DESKTOP-PC is offline). Say so in the goal's report. Its final \
+             review opened, at stage final: it waits for your user's verdict; you hear when they \
+             give it."
+        );
+        // Nothing ran at all: nothing passed.
+        let text = notice(gate(vec![skipped]));
+        assert!(
+            text.contains("its whole change: `npm test` on DESKTOP-PC never ran: it went on"),
+            "{text}"
+        );
+    }
 }

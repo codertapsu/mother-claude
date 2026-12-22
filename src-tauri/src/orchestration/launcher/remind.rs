@@ -25,6 +25,10 @@ fn push_of(n: &Need) -> Option<(PushKind, String, String)> {
         NeedKind::RoleFailed => (PushKind::RoleFailed, role(), n.detail.clone()),
         NeedKind::Gate => (PushKind::GateError, role(), n.title.clone()),
         NeedKind::Stalled => (PushKind::RoleStalled, role(), n.detail.clone()),
+        NeedKind::CheckWaits => {
+            let on = n.machine_name.clone().unwrap_or_default();
+            (PushKind::CheckWaiting, on, n.detail.clone())
+        }
         NeedKind::Budget => return None,
     })
 }

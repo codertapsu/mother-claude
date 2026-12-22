@@ -1,7 +1,7 @@
 //! The board's goals: their plans, their checks, their final review, the
 //! lead's questions; and the decisions the board keeps.
 
-use super::tasks::{diff_asked, GateQuery};
+use super::tasks::{diff_asked, go_on_without, GateQuery, SkipBody};
 use super::*;
 
 /// `GET /api/teams/{id}/goals/{goal}/diff?file=&max=` → what the goal's
@@ -176,6 +176,26 @@ pub async fn cancel_goal_gate(
         "team.gate.cancel",
         json!({ "team": id, "goal": goal }),
     );
+    state
+        .teams
+        .boards
+        .read(&team.project, |b| b.goal(goal).map(|g| b.shown_goal(g)))
+        .map(Json)
+        .ok_or_else(|| board_error(BoardError::NoGoal(goal)))
+}
+
+/// `POST /api/teams/{id}/goals/{goal}/gate/skip {machine}` → the goal: the
+/// checks on its whole change go on without a computer that keeps them
+/// waiting, as a task's (`…/tasks/{task}/gate/skip`). The goal keeps that
+/// for good.
+pub async fn skip_goal_gate(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, goal)): Path<(String, u64)>,
+    Body(body): Body<SkipBody>,
+) -> ApiResult<Json<Goal>> {
+    let team = team_of(&state, &id)?;
+    go_on_without(&state, &ctx, &team, GateOf::Goal(goal), &body.machine).await?;
     state
         .teams
         .boards

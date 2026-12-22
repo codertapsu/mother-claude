@@ -260,6 +260,7 @@ const TEAM_ACTIONS: Readonly<Record<string, (p: { role: string; computer: string
   'routine.file': (p) => tr("filed a routine's task now", p),
   'gate.again': (p) => tr('ran the gate of a task again', p),
   'gate.cancel': (p) => tr('cancelled the gate of a task', p),
+  'gate.skip': (p) => tr('went on without the checks on {computer}', p),
   config_change: (p) => tr('changed its settings in its session', p),
   'remote.start': (p) => tr('started {role} on {computer}', p),
   'remote.stop': (p) => tr('stopped {role} on {computer}', p),

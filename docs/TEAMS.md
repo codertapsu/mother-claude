@@ -1760,6 +1760,16 @@ None: this computer, as the gate.
   latest once that computer can. No verdict is given meanwhile. A run there
   goes on while Mother Claude starts again here, and its result is picked
   up; stopping the team ends it there, and it runs again later.
+* **A computer that stays off is yours to decide about.** After ten minutes
+  the wait is one of what needs you (`checkWaits`), with a push. You have it
+  run them, or **go on without it** (`POST …/tasks/{n}/gate/skip` or
+  `…/goals/{n}/gate/skip` with `{"machine": …}`): the steps that wait for it
+  never run, and the run is no pass, whatever the others say. It ends as
+  `cancelled` with who decided and why it waited (`steps[].skippedBy`,
+  `note`); the review opens and reads *`npm test` passed; `npm test` on
+  DESKTOP-PC never ran: it went on without DESKTOP-PC, as user (desktop)
+  decided (DESKTOP-PC is offline)*, the lead is asked to say it in the goal's
+  report, and the goal keeps it for good. No session can decide it.
 * **Once a check names a computer, the work of roles on other computers is
   checked too**, by every check for their tasks, here and there: here in
   `<app data>/gates/<team>/tasks`, a work folder of Mother Claude's own set
@@ -2721,12 +2731,14 @@ shows on a phone as on the desktop, and is no approval card.
 | `roleWaits` | a role has waited 10 minutes or more to start, with the reasons (your limits, a usage window, a budget, another computer to update, Mother Claude's tools off) | make room, or let it wait |
 | `roleFailed` | a role could not start, and does not run (its last error) | what the error says, or start it again |
 | `gate` | the gate Mother Claude runs is not the command confirmed for the team, or its last run on a task still open could not start (*The gate*) | confirm the command (`PATCH …/settings` with `acceptCommand`), run it again, or give the gate back to the lead |
+| `checkWaits` | checks of a task or a goal have waited 10 minutes or more for a computer that is off, or that cannot run them now (*Checks on other computers*), one for each computer | have it run them (switch it on, give the permission it misses), or go on without it |
 | `stalled` | a role has sat quiet 20 minutes with moves of its own after Mother Claude reminded it of them, or its session has given no sign of life in a turn for 30 (*A role that stops without a result*) | look at its session: write to it, interrupt or stop it |
 | `budget` | a project the team works in on this computer has spent its daily budget, or a role session its own (docs/ROUTING.md) | raise it, or wait for tomorrow |
 
 Each one has its `kind`, `since` (when that is known), `title` (the goal,
 task or role it is about, the gate's command, the budget), `detail` (a
-sentence) and the `goal`, `task`, `role` or `request` it names. The
+sentence) and the `goal`, `task`, `role`, `request` or computer (`machine`,
+`machineName`) it names. The
 team's view carries its own (`needs`, on the `{t:"teams"}` frame), and
 `GET /api/teams/needs` lists every running team's, each with its `team`
 and `label`, oldest first (those whose start is not known after them).
@@ -2739,8 +2751,10 @@ Each kind reaches a phone as a push when it begins: *A plan waits for
 your approval*, *Task ready for review*, *A goal waits for your final
 review*, *The lead asks for a role*, *A task needs your answer*, *The
 lead has a question*, *A role waits to start* (after the 10 minutes), *A role could not start* (once
-for each new error, not at each try), *The gate could not run*, *A team
-is stalled* (once, when it begins), and the budget alerts.
+for each new error, not at each try), *The gate could not run*, *A check
+waits for a computer* (after the 10 minutes, once for each computer however
+many checks it keeps waiting), *A team is stalled* (once, when it begins),
+and the budget alerts.
 
 **One reminder.** A need still waiting after the time you chose (Teams ›
 Capacity › Settings › *What still needs you*: `scheduler.json`

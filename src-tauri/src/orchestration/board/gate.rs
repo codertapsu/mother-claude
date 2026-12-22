@@ -103,6 +103,10 @@ pub struct GateStep {
     /// Why it waits for that computer, and since when.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits: Option<GateWait>,
+    /// Who decided to go on without it (`user (desktop)`), its computer
+    /// having kept it waiting: it never ran.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -249,17 +253,20 @@ impl GateRun {
     /// `npm test`" — and, once some of it runs elsewhere, by computer:
     /// "`npm test`, and `npm test` on DESKTOP-PC".
     pub fn commands_words(&self) -> String {
-        if self.steps.is_empty() {
-            return format!("`{}`", self.cmd);
+        match self.steps.is_empty() {
+            true => format!("`{}`", self.cmd),
+            false => self.words_of(|_| true),
         }
-        let lanes: Vec<String> = self
-            .lanes()
-            .iter()
-            .map(|on| {
-                let of = self.steps.iter().filter(|s| s.machine == *on);
-                of.map(GateStep::words).collect::<Vec<_>>().join(", then ")
-            })
-            .collect();
+    }
+
+    /// The commands of the steps that are `of`, by computer.
+    fn words_of(&self, of: impl Fn(&GateStep) -> bool) -> String {
+        let lanes = self.lanes();
+        let lanes = lanes.iter().map(|on| {
+            let its = self.steps.iter().filter(|s| s.machine == *on && of(s));
+            its.map(GateStep::words).collect::<Vec<_>>().join(", then ")
+        });
+        let lanes: Vec<String> = lanes.filter(|w| !w.is_empty()).collect();
         lanes.join(", and ")
     }
 
@@ -340,17 +347,69 @@ impl GateRun {
         };
     }
 
+    /// The steps somebody decided to go on without, each computer's named
+    /// once: the computers, who decided and why it waited.
+    fn skipped(&self) -> Vec<&GateStep> {
+        let mut out: Vec<&GateStep> = Vec::new();
+        for s in self.steps.iter().filter(|s| s.skipped_by.is_some()) {
+            if !out.iter().any(|o| o.machine == s.machine) {
+                out.push(s);
+            }
+        }
+        out
+    }
+
+    /// Somebody decided that it goes on without what a computer was to run:
+    /// it never counts as passed.
+    pub fn went_without(&self) -> bool {
+        !self.skipped().is_empty()
+    }
+
+    /// Without which computer it went on, who decided, and why it waited:
+    /// "without DESKTOP-PC, as user (desktop) decided (DESKTOP-PC is
+    /// offline)".
+    pub fn without_words(&self) -> String {
+        let of = |s: &&GateStep| {
+            let by = s.skipped_by.as_deref().unwrap_or_default();
+            let why = match s.note.as_deref().map(|n| n.trim_end_matches('.')) {
+                Some(n) if !n.is_empty() => format!(" ({n})"),
+                _ => String::new(),
+            };
+            format!("without {}, as {by} decided{why}", s.machine_name)
+        };
+        let words: Vec<String> = self.skipped().iter().map(of).collect();
+        words.join(", and ")
+    }
+
+    /// What a run that went on without a computer did run, and what never
+    /// ran: "`npm test` passed; `npm test` on DESKTOP-PC never ran: it went
+    /// on without DESKTOP-PC, as user (desktop) decided (DESKTOP-PC is
+    /// offline)".
+    pub fn told_without(&self) -> String {
+        let passed = self.words_of(|s| s.state == GateState::Passed);
+        let passed = match passed.is_empty() {
+            true => passed,
+            false => format!("{passed} passed; "),
+        };
+        format!(
+            "{passed}{} never ran: it went on {}",
+            self.words_of(|s| s.skipped_by.is_some()),
+            self.without_words()
+        )
+    }
+
     /// How a split run ended, when its steps say it did: the first that did
-    /// not pass ends it, as does the last one passing.
+    /// not pass ends it, as does the last one passing — or somebody going on
+    /// without the ones that did not run, which is no pass.
     fn over(&self) -> Option<GateEnd> {
-        let of = |f: &dyn Fn(GateState) -> bool| self.steps.iter().find(|s| f(s.state));
-        let ended = of(&|s| s.failed())
-            .or_else(|| of(&|s| s == GateState::Error))
-            .or_else(|| of(&|s| s == GateState::Cancelled));
+        let of = |f: &dyn Fn(&GateStep) -> bool| self.steps.iter().find(|s| f(s));
+        let ended = of(&|s| s.state.failed())
+            .or_else(|| of(&|s| s.state == GateState::Error))
+            .or_else(|| of(&|s| s.state == GateState::Cancelled && s.skipped_by.is_none()));
         let last = match ended {
             Some(s) => s,
-            None if self.steps.iter().all(|s| s.state == GateState::Passed) => self.steps.last()?,
-            None => return None,
+            None if self.steps.iter().any(|s| s.state.pending()) => return None,
+            None => of(&|s| s.skipped_by.is_some()).or(self.steps.last())?,
         };
         Some(GateEnd {
             state: last.state,
@@ -474,6 +533,9 @@ impl GateRun {
                 None => "failed: a signal ended it".into(),
             },
             GateState::TimedOut => format!("did not finish{}", spaced(&self.note)),
+            GateState::Cancelled if self.went_without() => {
+                format!("went on {}", self.without_words())
+            }
             GateState::Cancelled => format!("was cancelled{}", spaced(&self.note)),
             GateState::Error => format!("could not run{note}"),
         }
@@ -634,6 +696,38 @@ impl GateRule {
         self.checks
             .iter()
             .any(|c| c.on_whole() && !c.paths.is_empty())
+    }
+}
+
+/// Each command of run `g` that passed is verified evidence of `r`: all of
+/// them are kept, then the newest of the others.
+fn keep_evidence(r: &mut TaskReport, g: &GateRun) {
+    let ran: Vec<(&str, &str, Option<i32>, &str)> = match g.steps.is_empty() {
+        true => vec![(g.cmd.as_str(), "", g.exit, g.tail.as_str())],
+        false => g
+            .steps
+            .iter()
+            .filter(|s| s.state == GateState::Passed)
+            .map(|s| {
+                let on = s.machine_name.as_str();
+                (s.cmd.as_str(), on, s.exit, s.tail.as_str())
+            })
+            .collect(),
+    };
+    let keep = MAX_EVIDENCE.max(ran.len());
+    for (cmd, on, exit, tail) in ran {
+        r.evidence.push(Evidence {
+            cmd: clean(cmd, CMD_MAX),
+            on: on.to_string(),
+            exit,
+            tail: tail.to_string(),
+            verified: true,
+            extra: BTreeMap::new(),
+        });
+    }
+    if r.evidence.len() > keep {
+        let excess = r.evidence.len() - keep;
+        r.evidence.drain(..excess);
     }
 }
 
@@ -874,6 +968,67 @@ impl Board {
         })
     }
 
+    /// `by` decides that the run of `of` goes on without what the paired
+    /// computer `machine` has yet to run of it: those steps never run, and
+    /// the run is no pass, whatever the others say.
+    pub fn go_on_without(
+        &mut self,
+        of: GateOf,
+        machine: &str,
+        by: &str,
+        rule: &ReviewRule,
+        now: i64,
+    ) -> Result<GateNews, BoardError> {
+        let what = match of {
+            GateOf::Task(t) => format!("task {t}'s checks"),
+            GateOf::Goal(g) => format!("the checks on goal {g}'s whole change"),
+        };
+        let on = |s: &&GateStep| s.machine.as_deref() == Some(machine);
+        let found = self.gate_run(of).map(|g| {
+            let runs = g.steps.iter().filter(on);
+            let runs = runs.clone().any(|s| s.state == GateState::Running);
+            let waits = g.waiting_on(Some(machine)).first().cloned();
+            (g.run, runs, waits)
+        });
+        let (run, first) = match found {
+            Some((_, true, _)) => {
+                return Err(BoardError::Conflict(format!(
+                    "Something of {what} runs on that computer now: stop the checks instead."
+                )))
+            }
+            Some((run, false, Some(first))) => (run, first),
+            _ => {
+                return Err(BoardError::Conflict(format!(
+                    "Nothing of {what} waits for that computer."
+                )))
+            }
+        };
+        let why = first.waits.map(|w| w.why);
+        let mut over = None;
+        let news = self
+            .split_run(of, run, now, |g| {
+                for s in &mut g.steps {
+                    if s.machine.as_deref() == Some(machine) && s.state == GateState::Queued {
+                        s.state = GateState::Cancelled;
+                        s.skipped_by = Some(by.to_string());
+                        s.note.clone_from(&why);
+                        s.ended_at = Some(now);
+                        s.waits = None;
+                    }
+                }
+                over = g.over();
+                if over.is_none() {
+                    g.stand();
+                }
+                Some(Some(format!("run {run} goes on {}", g.without_words())))
+            })
+            .ok_or_else(|| BoardError::Conflict(format!("Nothing of {what} waits any more.")))?;
+        Ok(match over {
+            Some(end) => self.end_split(of, run, end, rule, now).unwrap_or(news),
+            None => news,
+        })
+    }
+
     /// How a step of the split run `run` of `of` ended (`end`: its check,
     /// state, exit code, output's end and note). The run goes on with the
     /// others, or is over with it: the first step that does not pass ends
@@ -909,9 +1064,21 @@ impl Board {
             }
             Some(None)
         })?;
-        let Some(end) = over else {
-            return Some(news);
-        };
+        match over {
+            Some(end) => self.end_split(of, run, end, rule, now),
+            None => Some(news),
+        }
+    }
+
+    /// The split run `run` of `of` is over, as its steps say (`end`).
+    fn end_split(
+        &mut self,
+        of: GateOf,
+        run: u32,
+        end: GateEnd,
+        rule: &ReviewRule,
+        now: i64,
+    ) -> Option<GateNews> {
         match of {
             GateOf::Task(id) => self
                 .gate_ended(id, run, end, rule, now)
@@ -1043,34 +1210,7 @@ impl Board {
                 GateState::Passed => {
                     let r = task.result.get_or_insert_with(TaskReport::default);
                     r.gate_passed = Some(true);
-                    // Each command it ran is verified evidence; all of this
-                    // run's are kept.
-                    let ran: Vec<(&str, &str, Option<i32>, &str)> = match g.steps.is_empty() {
-                        true => vec![(g.cmd.as_str(), "", g.exit, g.tail.as_str())],
-                        false => g
-                            .steps
-                            .iter()
-                            .map(|s| {
-                                let on = s.machine_name.as_str();
-                                (s.cmd.as_str(), on, s.exit, s.tail.as_str())
-                            })
-                            .collect(),
-                    };
-                    let keep = MAX_EVIDENCE.max(ran.len());
-                    for (cmd, on, exit, tail) in ran {
-                        r.evidence.push(Evidence {
-                            cmd: clean(cmd, CMD_MAX),
-                            on: on.to_string(),
-                            exit,
-                            tail: tail.to_string(),
-                            verified: true,
-                            extra: BTreeMap::new(),
-                        });
-                    }
-                    if r.evidence.len() > keep {
-                        let excess = r.evidence.len() - keep;
-                        r.evidence.drain(..excess);
-                    }
+                    keep_evidence(r, &g);
                     kinds.push(ChangeKind::GatePassed);
                     if g.then_done {
                         task.status = TaskStatus::Done;
@@ -1113,6 +1253,10 @@ impl Board {
                     }
                 }
                 _ => {
+                    if g.went_without() {
+                        // What did run, and passed, is verified all the same.
+                        keep_evidence(task.result.get_or_insert_with(TaskReport::default), &g);
+                    }
                     kinds.push(ChangeKind::GateSkipped);
                     kinds.push(ChangeKind::Review);
                 }

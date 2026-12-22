@@ -1479,6 +1479,7 @@ export type NeedKind =
   | 'roleWaits'
   | 'roleFailed'
   | 'gate'
+  | 'checkWaits'
   | 'budget'
   | 'stalled';
 
@@ -1492,6 +1493,7 @@ export const NEED_LABELS: Readonly<Record<NeedKind, string>> = {
   roleWaits: 'Role waits',
   roleFailed: 'Role could not start',
   gate: 'Gate',
+  checkWaits: 'Waits for a computer',
   budget: 'Budget',
   stalled: 'Stalled',
 };
@@ -1509,6 +1511,9 @@ export interface TeamNeed {
   task?: number;
   role?: string;
   request?: number;
+  /** The paired computer it is about (its id), and its name. */
+  machine?: string;
+  machineName?: string;
 }
 
 /** One of `GET /api/teams/needs`: a need and its team. */
@@ -2478,7 +2483,7 @@ export function withTeamNeeds(all: readonly TeamNeedOf[], team: TeamView): TeamN
 
 /** A need's identity in a list: what it is about. */
 export function needKey(n: TeamNeed & { team?: string }): string {
-  const about = [n.goal, n.task, n.role, n.request].map((x) => x ?? '').join(':');
+  const about = [n.goal, n.task, n.role, n.request, n.machine].map((x) => x ?? '').join(':');
   return `${n.team ?? ''}:${n.kind}:${about}:${n.title}`;
 }
 
@@ -2500,8 +2505,8 @@ export function needLink(n: TeamNeedOf): {
   const query: Record<string, number | string> = {};
   if (n.kind === 'plan' || n.kind === 'finalReview') {
     if (n.goal !== undefined) query['goal'] = n.goal;
-  } else if (n.kind === 'question' && n.task === undefined) {
-    // The lead's questions on a goal: on the goal's sheet.
+  } else if ((n.kind === 'question' || n.kind === 'checkWaits') && n.task === undefined) {
+    // The lead's questions on a goal, its checks: on the goal's sheet.
     if (n.goal !== undefined) query['goal'] = n.goal;
   } else if (n.kind === 'roleRequest') {
     if (n.request !== undefined) query['request'] = n.request;

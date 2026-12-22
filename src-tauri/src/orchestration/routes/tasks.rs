@@ -184,6 +184,85 @@ pub async fn cancel_gate(
         .ok_or_else(|| board_error(BoardError::NotFound(task)))
 }
 
+/// The computer to go on without.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct SkipBody {
+    /// The paired computer's id, or its name.
+    pub(super) machine: String,
+}
+
+/// The checks of `of` go on without the computer `named`, which keeps them
+/// waiting: `409 gate_not_waiting` when nothing of them waits for it.
+pub(super) async fn go_on_without(
+    state: &AppState,
+    ctx: &ClientContext,
+    team: &Team,
+    of: GateOf,
+    named: &str,
+) -> ApiResult<()> {
+    let steps = state.teams.boards.read(&team.project, |b| {
+        b.gate_run(of).map(|g| g.steps.clone()).unwrap_or_default()
+    });
+    let named = named.trim();
+    let of_it = |s: &&GateStep| {
+        s.machine.as_deref() == Some(named) || s.machine_name.eq_ignore_ascii_case(named)
+    };
+    let step = steps.iter().filter(|s| s.machine.is_some()).find(of_it);
+    let Some((machine, name)) = step.and_then(|s| Some((s.machine.clone()?, &s.machine_name)))
+    else {
+        return Err(ApiError::conflict(
+            "gate_not_waiting",
+            "None of these checks waits for that computer.",
+        ));
+    };
+    let by = Actor::User(who(state, ctx)).label();
+    super::super::gate::go_on_without(state, team, of, &machine, &by)
+        .await
+        .map_err(|e| match e {
+            BoardError::Conflict(m) => ApiError::conflict("gate_not_waiting", m),
+            e => board_error(e),
+        })?;
+    let (what, id) = match of {
+        GateOf::Task(t) => ("task", t),
+        GateOf::Goal(g) => ("goal", g),
+    };
+    audit(
+        state,
+        ctx,
+        "team.gate.skip",
+        json!({ "team": team.id, what: id, "machine": machine, "computer": name }),
+    );
+    note_device_action(
+        state,
+        ctx,
+        &format!(
+            "went on without the checks on {name} for {what} {id} of the team on {}",
+            team.label
+        ),
+    );
+    Ok(())
+}
+
+/// `POST /api/teams/{id}/tasks/{task}/gate/skip {machine}` → the task: its
+/// checks go on without a computer that keeps them waiting. That is no
+/// pass: the task says who decided so, and its review reads it.
+pub async fn skip_gate(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path((id, task)): Path<(String, u64)>,
+    Body(body): Body<SkipBody>,
+) -> ApiResult<Json<super::super::board::Task>> {
+    let team = team_of(&state, &id)?;
+    go_on_without(&state, &ctx, &team, GateOf::Task(task), &body.machine).await?;
+    state
+        .teams
+        .boards
+        .read(&team.project, |b| b.get(task).cloned())
+        .map(Json)
+        .ok_or_else(|| board_error(BoardError::NotFound(task)))
+}
+
 /// What a diff route is asked: `file` (repeated) for those files'
 /// patches, `max` for their byte budget, `from=lastReview` (a task's) for
 /// what changed since its last verdict.

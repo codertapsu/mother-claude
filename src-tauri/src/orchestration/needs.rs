@@ -20,7 +20,9 @@ use axum::extract::State;
 use axum::Json;
 use serde::Serialize;
 
-use super::board::{FinalState, GateState, Goal, GoalStatus, Question, Reviewer, Task, WaitKind};
+use super::board::{
+    FinalState, GateRun, GateState, Goal, GoalStatus, Question, Reviewer, Task, WaitKind,
+};
 use super::budget::BudgetState;
 use super::capacity::span_label;
 use super::moves::Move;
@@ -54,6 +56,10 @@ pub enum NeedKind {
     /// The gate Mother Claude runs: its command is not the one confirmed,
     /// or it could not run on a task.
     Gate,
+    /// Checks of a task or a goal have waited long
+    /// ([`super::launcher::WAIT_PUSH_AFTER_MS`]) for the computer they run
+    /// on: the user has it run them, or goes on without it.
+    CheckWaits,
     /// A budget is spent: its project starts no more workers today, or a
     /// role session's ends.
     Budget,
@@ -96,6 +102,11 @@ pub struct Need {
     /// The role request it is ([`super::teams::RoleRequest::id`]).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request: Option<u64>,
+    /// The paired computer it is about (its id), and its name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
 }
 
 impl Need {
@@ -109,6 +120,8 @@ impl Need {
             task: None,
             role: None,
             request: None,
+            machine: None,
+            machine_name: None,
         }
     }
 }
@@ -219,6 +232,38 @@ fn clipped(text: &str) -> String {
     }
 }
 
+/// What run `g` has waited long for at `now`: a need for each computer that
+/// keeps it waiting. `what` names what it checks ("Task 4's work"), `title`
+/// what that is called.
+fn checks_waiting(g: &GateRun, what: &str, title: &str, now: i64) -> Vec<Need> {
+    let mut out: Vec<Need> = Vec::new();
+    for s in g.steps.iter().filter(|s| s.state == GateState::Queued) {
+        let (Some(w), Some(machine)) = (&s.waits, &s.machine) else {
+            continue;
+        };
+        let long = now - w.since >= super::launcher::WAIT_PUSH_AFTER_MS;
+        if !long || out.iter().any(|n| n.machine.as_ref() == Some(machine)) {
+            continue;
+        }
+        let name = &s.machine_name;
+        let mut n = Need::new(
+            NeedKind::CheckWaits,
+            Some(w.since),
+            title,
+            format!(
+                "{what} has waited {} to be checked on {name}: {}. It runs by itself once {name} \
+                 can; or go on without it.",
+                span_label(now - w.since),
+                w.why.trim().trim_end_matches('.')
+            ),
+        );
+        n.machine = Some(machine.clone());
+        n.machine_name = Some(name.clone());
+        out.push(n);
+    }
+    out
+}
+
 /// What `team` needs from the user now, oldest first (those whose start is
 /// not known after them): from its board (`goals`, `tasks`), its roles as
 /// its view shows them, and the budgets in force (`budget::states`).
@@ -279,10 +324,26 @@ pub fn of(
             n.goal = Some(g.id);
             out.push(n);
         }
+        let run = g.review.as_ref().filter(|r| r.checks_pending());
+        if let Some(run) = run.and_then(|r| r.gate.as_ref()) {
+            let what = format!("Goal {}'s whole change", g.id);
+            for mut n in checks_waiting(run, &what, &g.title, now) {
+                n.goal = Some(g.id);
+                out.push(n);
+            }
+        }
     }
 
     // A task's work at a review stage of the user's; a question passed on.
     for t in tasks.iter().filter(|t| !t.status.ended()) {
+        if let Some(run) = t.gate.as_ref().filter(|_| t.gate_pending()) {
+            let what = format!("Task {}'s work", t.id);
+            for mut n in checks_waiting(run, &what, &t.title, now) {
+                n.task = Some(t.id);
+                n.role = t.role.clone();
+                out.push(n);
+            }
+        }
         let stage = t
             .stage()
             .filter(|s| s.reviewer == Reviewer::User && !t.gate_pending());
@@ -580,8 +641,8 @@ impl Reminders {
 /// What a need is about, for its one reminder.
 fn reminder_key(n: &Need) -> String {
     format!(
-        "{:?}|{:?}|{:?}|{:?}|{:?}",
-        n.kind, n.goal, n.task, n.role, n.request
+        "{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        n.kind, n.goal, n.task, n.role, n.request, n.machine
     )
 }
 
@@ -1071,6 +1132,50 @@ mod tests {
             "{}",
             n.detail
         );
+    }
+
+    #[test]
+    fn a_computer_that_keeps_checks_waiting_long_is_one_need_for_each_run() {
+        use crate::orchestration::board::{GateStep, GateWait};
+        let step = |check: &str, on: Option<&str>, since: Option<i64>| GateStep {
+            machine: on.map(|m| format!("id-{m}")),
+            machine_name: on.unwrap_or_default().into(),
+            waits: since.map(|since| GateWait {
+                why: format!("{} is offline.", on.unwrap_or_default()),
+                since,
+                ..Default::default()
+            }),
+            ..GateStep::new(check, "npm test")
+        };
+        let mut t = task(4, TaskStatus::Review);
+        t.gate = Some(GateRun {
+            run: 1,
+            steps: vec![
+                step("here", None, None),
+                step("a", Some("PC"), Some(NOW - 12 * MIN)),
+                step("b", Some("PC"), Some(NOW - 12 * MIN)),
+                step("c", Some("Server"), Some(NOW - 9 * MIN)),
+            ],
+            ..Default::default()
+        });
+        let t = [t];
+        let needs = of(&team(), &[], &t, &[], &[], NOW);
+        assert_eq!(
+            kinds(&needs),
+            [NeedKind::CheckWaits],
+            "the server's is young"
+        );
+        let n = &needs[0];
+        assert_eq!((n.task, n.since), (Some(4), Some(NOW - 12 * MIN)));
+        assert_eq!(n.machine.as_deref(), Some("id-PC"));
+        assert_eq!(
+            n.detail,
+            "Task 4's work has waited 12 min to be checked on PC: PC is offline. It runs by \
+             itself once PC can; or go on without it."
+        );
+        let later = of(&team(), &[], &t, &[], &[], NOW + MIN);
+        assert_eq!(kinds(&later), [NeedKind::CheckWaits; 2]);
+        assert_ne!(reminder_key(&later[0]), reminder_key(&later[1]));
     }
 
     #[test]

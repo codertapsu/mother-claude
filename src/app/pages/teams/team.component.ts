@@ -610,7 +610,9 @@ export class TeamComponent {
         if (n.role !== undefined) this.showRole(n.role);
         return;
       case 'question':
-        // A task's holder asks on its task; the lead asks on a goal.
+      case 'checkWaits':
+        // A task's holder asks on its task, the lead on a goal; checks run
+        // on either.
         if (n.task !== undefined) board?.open(n.task);
         else if (n.goal !== undefined) board?.showGoal(n.goal);
         return;

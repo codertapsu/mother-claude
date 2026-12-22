@@ -40,6 +40,10 @@ pub(super) fn checks_words(run: &GateRun) -> String {
         .unwrap_or_default();
     match run.state {
         GateState::Passed => format!(" Mother Claude ran {} on it{at}: they passed.", run.named()),
+        _ if run.went_without() => format!(
+            " Mother Claude's run of the checks on it{at}: {}.",
+            run.told_without()
+        ),
         _ => format!(
             " Mother Claude's run of {} on it {}: it goes on without them.",
             run.named(),

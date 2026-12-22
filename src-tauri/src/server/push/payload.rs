@@ -194,6 +194,7 @@ fn short_line(e: &PushEvent) -> String {
         | PushKind::RoleRequest
         | PushKind::RoleFailed
         | PushKind::GateError
+        | PushKind::CheckWaiting
         | PushKind::RoleStalled
         | PushKind::GoalQuestion => {
             let what = match e.kind {
@@ -207,6 +208,7 @@ fn short_line(e: &PushEvent) -> String {
                 PushKind::RoleRequest => "The lead asks for a role",
                 PushKind::RoleFailed => "A role could not start",
                 PushKind::GateError => "The gate could not run",
+                PushKind::CheckWaiting => "A check waits for a computer",
                 PushKind::RoleStalled => "A team is stalled",
                 PushKind::GoalQuestion => "The lead has a question",
                 _ => "A role waits to start",
@@ -739,6 +741,13 @@ pub(crate) mod tests {
         let n = render(None, &e.session_id, std::slice::from_ref(&gate), false);
         assert_eq!(n.body, "The gate could not run · frontend");
         assert!(!n.renotify);
+        // A check that waits for a computer: which; why only with details.
+        let mut waits = e.clone();
+        waits.kind = PushKind::CheckWaiting;
+        waits.label = Some("DESKTOP-PC".into());
+        waits.detail = Some("DESKTOP-PC is offline".into());
+        let n = render(None, &e.session_id, std::slice::from_ref(&waits), false);
+        assert_eq!(n.body, "A check waits for a computer · DESKTOP-PC");
         // A team stalled on a role: the role, what it stalls on only with
         // details.
         let mut stalled = e.clone();

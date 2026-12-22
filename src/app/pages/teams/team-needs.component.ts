@@ -23,6 +23,7 @@ const ACTIONS: Readonly<Record<NeedKind, string>> = {
   roleWaits: 'Capacity',
   roleFailed: 'Start it again',
   gate: 'Confirm the command',
+  checkWaits: 'See the checks',
   budget: 'Capacity',
   stalled: 'See the role',
 };
@@ -37,6 +38,7 @@ const TONES: Readonly<Record<NeedKind, string>> = {
   roleWaits: 'warn',
   roleFailed: 'danger',
   gate: 'danger',
+  checkWaits: 'warn',
   budget: 'warn',
   stalled: 'danger',
 };

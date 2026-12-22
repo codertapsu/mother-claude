@@ -640,6 +640,18 @@ pub fn push_stalled(state: &AppState, team: &Team, role: &str, why: &str) {
     );
 }
 
+/// The team's checks have waited long for the computer `name` (`why`):
+/// tell the phone (docs/TEAMS.md "What needs you").
+pub fn push_check_waits(state: &AppState, team: &Team, name: &str, why: &str) {
+    crate::server::push::on_team_event(
+        state,
+        &team.id,
+        crate::server::push::PushKind::CheckWaiting,
+        name,
+        why,
+    );
+}
+
 /// A role could not start (`why`): tell the phone (docs/TEAMS.md "What
 /// needs you").
 pub fn push_failed(state: &AppState, team: &Team, role: &str, why: &str) {

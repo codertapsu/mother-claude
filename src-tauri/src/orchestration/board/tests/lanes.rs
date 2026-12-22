@@ -257,3 +257,73 @@ fn a_restart_cuts_what_ran_here_and_picks_up_what_goes_on_there() {
         .unwrap();
     assert_eq!(run(&b).steps[3].there, None);
 }
+
+#[test]
+fn going_on_without_a_computer_is_somebodys_decision_and_never_a_pass() {
+    let rule = rule();
+    let mut b = finished(&rule);
+    let desk = "user (desktop)";
+    let refused = |r: Result<GateNews, BoardError>| r.unwrap_err().to_string();
+    b.step_started(OF, 1, "gate", Some(COMMIT), 4).unwrap();
+    b.step_started(OF, 1, "windows", None, 4).unwrap();
+    assert!(
+        refused(b.go_on_without(OF, PC, desk, &rule, 5)).contains("stop the checks instead"),
+        "it runs there now"
+    );
+    b.lane_waits(OF, 1, PC, "DESKTOP-PC is offline.", 5)
+        .unwrap();
+    let c = task(b.go_on_without(OF, PC, desk, &rule, 6).ok());
+    assert_eq!(
+        c.task.history.last().unwrap().detail.as_deref(),
+        Some("run 1 goes on without DESKTOP-PC, as user (desktop) decided (DESKTOP-PC is offline)")
+    );
+    assert_eq!(states(&b), ["running", "queued", "cancelled", "cancelled"]);
+    assert_eq!(run(&b).steps[2].skipped_by.as_deref(), Some(desk));
+    assert!(run(&b).steps[2].waits.is_none());
+    assert_eq!(run(&b).lanes_waiting(), Vec::<Option<String>>::new());
+    assert!(refused(b.go_on_without(OF, PC, desk, &rule, 6)).contains("Nothing of task 1"));
+
+    // What is left passes: no pass of the run, and its review goes on.
+    b.step_ended(OF, 1, ended("gate", GateState::Passed), &rule, 7)
+        .unwrap();
+    b.step_started(OF, 1, "lint", None, 7).unwrap();
+    let c = task(b.step_ended(OF, 1, ended("lint", GateState::Passed), &rule, 8));
+    assert_eq!(c.kinds, vec![ChangeKind::GateSkipped, ChangeKind::Review]);
+    let g = run(&b);
+    assert_eq!(g.state, GateState::Cancelled);
+    assert!(g.went_without());
+    assert_eq!(
+        g.line(),
+        "went on without DESKTOP-PC, as user (desktop) decided (DESKTOP-PC is offline)"
+    );
+    let r = b.get(1).unwrap().result.as_ref().unwrap();
+    assert_eq!(r.gate_passed, None, "never a pass");
+    let ran: Vec<&str> = r.evidence.iter().map(|e| e.cmd.as_str()).collect();
+    assert_eq!(
+        ran,
+        ["npm test", "npm run lint"],
+        "what did run is verified"
+    );
+    let opened = b.open_review(1, &rule, 9).remove(0);
+    assert!(
+        opened.task.goal.contains(
+            "Mother Claude's run of the gate: `npm test`, then `npm run lint` passed; `npm test` \
+             on DESKTOP-PC, then `npm run e2e` on DESKTOP-PC never ran: it went on without \
+             DESKTOP-PC, as user (desktop) decided (DESKTOP-PC is offline)."
+        ),
+        "{}",
+        opened.task.goal
+    );
+}
+
+#[test]
+fn a_failure_ends_a_run_that_went_on_without_a_computer_all_the_same() {
+    let rule = rule();
+    let mut b = finished(&rule);
+    b.go_on_without(OF, PC, "user (phone)", &rule, 4).unwrap();
+    b.step_started(OF, 1, "gate", Some(COMMIT), 5).unwrap();
+    let c = task(b.step_ended(OF, 1, ended("gate", GateState::Failed), &rule, 6));
+    assert!(c.is(ChangeKind::GateFailed), "{:?}", c.kinds);
+    assert_eq!(run(&b).state, GateState::Failed);
+    assert_eq!(run(&b).shown(), "`npm test`");
+}

@@ -128,6 +128,41 @@ pub struct Gates {
     /// Until when a computer that could not run a team's checks is not
     /// asked again (epoch ms), by the team and the computer.
     held: Mutex<HashMap<(String, String), i64>>,
+    /// The computers a team's checks have waited long for, that its user
+    /// was told of ([`tell_waits`]).
+    told: Mutex<Told>,
+}
+
+/// The waits for a computer the user was told of: each once, and none that
+/// had waited that long before the first look after a start.
+#[derive(Debug, Default)]
+struct Told {
+    first: Option<i64>,
+    /// By the team and the computer.
+    done: std::collections::HashSet<(String, String)>,
+}
+
+impl Told {
+    /// Which of `waits` — a team, a computer and since when — the user is
+    /// told of at `now`, once they have waited `long`. One that is over is
+    /// forgotten: back, it is news again.
+    fn due(
+        &mut self,
+        waits: &[(String, String, i64)],
+        long: i64,
+        now: i64,
+    ) -> Vec<(String, String)> {
+        let first = *self.first.get_or_insert(now);
+        let key = |(t, m, _): &(String, String, i64)| (t.clone(), m.clone());
+        self.done.retain(|d| waits.iter().any(|w| key(w) == *d));
+        let mut out = Vec::new();
+        for w in waits.iter().filter(|(_, _, since)| now - since >= long) {
+            if self.done.insert(key(w)) && w.2 + long > first {
+                out.push(key(w));
+            }
+        }
+        out
+    }
 }
 
 impl Gates {
@@ -411,6 +446,7 @@ pub async fn pump(state: &AppState) {
         })
         .collect();
     waiting.sort_by(|a, b| (a.0, &a.1.id, a.2).cmp(&(b.0, &b.1.id, b.2)));
+    tell_waits(state, &waiting);
     for (_, team, subject, g) in &waiting {
         for lane in g.lanes_waiting() {
             if state.teams.gates.jobs().iter().any(|(.., l)| *l == lane) {
@@ -422,6 +458,59 @@ pub async fn pump(state: &AppState) {
             }
         }
     }
+}
+
+/// Tell the phone of each computer that has kept a team's checks waiting
+/// for long, once: it is one of the team's needs from then on
+/// (`needs::NeedKind::CheckWaits`).
+fn tell_waits(state: &AppState, waiting: &[(i64, &Team, Subject, GateRun)]) {
+    let long = super::launcher::WAIT_PUSH_AFTER_MS;
+    let mut waits: Vec<(String, String, i64)> = Vec::new();
+    for (_, team, _, g) in waiting {
+        for s in g.steps.iter().filter(|s| s.state == GateState::Queued) {
+            let (Some(w), Some(m)) = (&s.waits, &s.machine) else {
+                continue;
+            };
+            match waits.iter_mut().find(|(t, x, _)| *t == team.id && x == m) {
+                Some(known) => known.2 = known.2.min(w.since),
+                None => waits.push((team.id.clone(), m.clone(), w.since)),
+            }
+        }
+    }
+    let mut told = state.teams.gates.told.lock();
+    let told = told.as_mut().map(|t| t.due(&waits, long, now_ms()));
+    for (id, machine) in told.unwrap_or_default() {
+        let of = waiting.iter().filter(|(_, t, ..)| t.id == id);
+        let mut steps = of.flat_map(|(_, t, _, g)| g.steps.iter().map(move |s| (*t, s)));
+        let kept = steps.find_map(|(t, s)| {
+            let w = s.waits.as_ref()?;
+            (s.machine.as_ref() == Some(&machine)).then_some((t, s, w))
+        });
+        if let Some((team, s, w)) = kept {
+            super::delegation::push_check_waits(state, team, &s.machine_name, &w.why);
+            state.teams.view_changed(&team.id);
+        }
+    }
+}
+
+/// `by` has run `subject` of `team` go on without what the paired computer
+/// `machine` has yet to run of it (`Board::go_on_without`).
+pub async fn go_on_without(
+    state: &AppState,
+    team: &Team,
+    subject: Subject,
+    machine: &str,
+    by: &str,
+) -> Result<(), BoardError> {
+    let rule = team.review_rule();
+    let applied = state.teams.boards.mutate_settled(&team.project, |b| {
+        b.go_on_without(subject, machine, by, &rule, now_ms())
+    });
+    let (news, settled) = applied?;
+    tell(state, team, Some(news)).await;
+    super::delegation::on_changes(state, &team.id, settled).await;
+    state.teams.nudge();
+    Ok(())
 }
 
 /// Stop what runs for a run that is over, or whose team was stopped.
@@ -526,13 +615,18 @@ async fn on_board(
         return false;
     };
     let any = news.is_some();
+    tell(state, team, news).await;
+    super::delegation::on_changes(state, &team.id, settled).await;
+    any
+}
+
+/// Tell those a step of a run concerns what it made of the board.
+async fn tell(state: &AppState, team: &Team, news: Option<GateNews>) {
     match news {
         Some(GateNews::Task(c)) => super::delegation::on_change(state, &team.id, *c).await,
         Some(GateNews::Goal(c)) => super::delegation::on_goal_change(state, &team.id, *c).await,
         None => {}
     }
-    super::delegation::on_changes(state, &team.id, settled).await;
-    any
 }
 
 /// Run `run` of `subject` ended as `end`, on the board.
@@ -1182,6 +1276,22 @@ mod tests {
             .collect();
         left.sort();
         assert_eq!(left, ["4-2.log", "5-1.log"]);
+    }
+
+    #[test]
+    fn the_user_is_told_once_of_a_computer_that_keeps_checks_waiting() {
+        let mut told = Told::default();
+        let wait = |m: &str, since: i64| ("tm_1".to_string(), m.to_string(), since);
+        let who = |m: &str| ("tm_1".to_string(), m.to_string());
+        // It had waited that long before Mother Claude looked first: known.
+        let waits = [wait("old", 0), wait("pc", 95)];
+        assert!(told.due(&waits[..1], 10, 100).is_empty());
+        assert!(told.due(&waits, 10, 104).is_empty());
+        assert_eq!(told.due(&waits, 10, 105), [who("pc")]);
+        assert!(told.due(&waits, 10, 200).is_empty(), "once");
+        // Over, then again: news again.
+        assert!(told.due(&waits[..1], 10, 201).is_empty());
+        assert_eq!(told.due(&[wait("pc", 300)], 10, 311), [who("pc")]);
     }
 
     #[test]

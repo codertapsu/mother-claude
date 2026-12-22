@@ -1176,6 +1176,8 @@ mod tests {
             task: None,
             role: None,
             request: None,
+            machine: None,
+            machine_name: None,
         };
         let due = st
             .teams

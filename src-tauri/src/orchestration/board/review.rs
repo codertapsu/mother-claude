@@ -713,6 +713,9 @@ impl Board {
                     g.commands_words()
                 )
             }
+            Some(g) if g.went_without() => {
+                format!(" Mother Claude's run of the gate: {}.", g.told_without())
+            }
             Some(g) => format!(
                 " Mother Claude's run of the gate ({}) {}.",
                 g.shown(),

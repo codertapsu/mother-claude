@@ -80,6 +80,7 @@ const FACTS: &[&str] = &[
     "error",
     "owned",
     "session",
+    "computer",
 ];
 
 /// What an event is about.

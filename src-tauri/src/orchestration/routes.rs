@@ -26,8 +26,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::board::{
-    Actor, AnswerDraft, BoardError, Decision, GateOf, GateRun, Goal, GoalChangeKind, GoalDraft,
-    GoalPatch, GoalStatus, TaskDraft, TaskPatch,
+    Actor, AnswerDraft, BoardError, Decision, GateOf, GateRun, GateStep, Goal, GoalChangeKind,
+    GoalDraft, GoalPatch, GoalStatus, TaskDraft, TaskPatch,
 };
 use super::computers;
 use super::teams::{self, RoleOverride, Starter, Team, TeamFolder};
@@ -50,7 +50,7 @@ mod thread;
 
 use goals::{
     answer_question, cancel_goal_gate, create_goal, get_goal, get_goal_gate, goal_diff,
-    list_decisions, list_goals, patch_goal, review_goal, send_back_goal,
+    list_decisions, list_goals, patch_goal, review_goal, send_back_goal, skip_goal_gate,
 };
 use library::{
     create_template, delete_template, duplicate_template, get_revision, list_revisions,
@@ -64,7 +64,7 @@ use start::start_team;
 pub(super) use start::{check_role_place, confirm_gate};
 use tasks::{
     cancel_gate, create_task, get_gate, get_task, list_tasks, patch_task, review_task, run_gate,
-    task_deliverable, task_diff,
+    skip_gate, task_deliverable, task_diff,
 };
 use thread::{list_messages, post_message};
 
@@ -172,6 +172,7 @@ pub fn router() -> axum::Router<AppState> {
             "/teams/{id}/tasks/{task}/gate",
             get(get_gate).post(run_gate).delete(cancel_gate),
         )
+        .route("/teams/{id}/tasks/{task}/gate/skip", post(skip_gate))
         .route(
             "/teams/{id}/tasks/{task}/review",
             post(review_task).layer(DefaultBodyLimit::max(TEMPLATE_BODY_MAX)),
@@ -206,6 +207,7 @@ pub fn router() -> axum::Router<AppState> {
             "/teams/{id}/goals/{goal}/gate",
             get(get_goal_gate).delete(cancel_goal_gate),
         )
+        .route("/teams/{id}/goals/{goal}/gate/skip", post(skip_goal_gate))
         .route("/teams/{id}/goals/{goal}/diff", get(goal_diff))
         .route(
             "/teams/{id}/goals/{goal}/retrospective",
