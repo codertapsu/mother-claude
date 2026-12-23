@@ -1184,6 +1184,7 @@ mod tests {
             request: None,
             machine: None,
             machine_name: None,
+            waits_for: None,
         };
         let due = st
             .teams

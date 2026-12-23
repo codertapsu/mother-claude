@@ -43,6 +43,10 @@ use crate::server::error::{ApiError, ApiResult};
 use crate::server::routes::Body;
 use crate::state::AppState;
 
+mod ends;
+
+pub use ends::*;
+
 /// The teams one team leads at most.
 pub const MAX_LED: usize = 8;
 /// The globs a team owns at most.
@@ -392,12 +396,14 @@ pub fn approver(team: &Team, g: &Goal) -> Option<String> {
 
 /// What `team`'s lead does with goal `g`'s approved work: a copy hands it
 /// over, whatever its template says (it has no remote, and nobody reads its
-/// branches); a repository of its own, and a goal that is nobody's task,
-/// finish the template's way.
+/// branches) — or keeps it, once nobody leads `team` any more; a repository
+/// of its own, and a goal that is nobody's task, finish the template's way.
 pub fn finish_of(team: &Team, g: &Goal) -> FinishStep {
-    match g.from.as_ref().is_some_and(|f| f.code.is_some()) {
-        true => FinishStep::HandOver,
-        false => team.template.finish_step(),
+    let from_copy = g.from.as_ref().is_some_and(|f| f.code.is_some());
+    match (from_copy, leader_of(team, g).is_some()) {
+        (true, true) => FinishStep::HandOver,
+        (true, false) => FinishStep::Keep,
+        (false, _) => team.template.finish_step(),
     }
 }
 
@@ -710,6 +716,7 @@ pub enum Answer {
 /// One pass over the teams that work for another: what each side has for
 /// the other moves on. Never while either is stopped or paused.
 pub async fn tick(state: &AppState) {
+    settle_gone(state).await;
     let rests = |t: &Team| t.stopped || t.paused.is_some();
     for team in state.teams.all() {
         let leader = team.led_by.as_ref().and_then(|l| state.teams.get(&l.team));

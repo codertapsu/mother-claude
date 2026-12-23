@@ -620,6 +620,8 @@ pub async fn on_goal_change(state: &AppState, team_id: &str, change: GoalChange)
     let Some(team) = state.teams.get(team_id) else {
         return;
     };
+    // (While the team it works for is stopped, the user answers.)
+    let team = super::super::links::led_now(state, &team).into_owned();
     publish_goal(state, team_id, &change.goal);
     // What it says of the order of goals, and the goals after it, which its
     // close may have let start (their base read).

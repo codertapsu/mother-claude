@@ -27,7 +27,7 @@ use serde_json::{json, Value};
 
 use super::board::{
     Actor, AnswerDraft, BoardError, Decision, GateOf, GateRun, GateStep, Goal, GoalChangeKind,
-    GoalDraft, GoalPatch, GoalStatus, TaskDraft, TaskPatch,
+    GoalDraft, GoalPatch, GoalStatus, TaskDraft, TaskPatch, TaskStatus,
 };
 use super::computers;
 use super::teams::{self, RoleOverride, Starter, Team, TeamFolder};
@@ -302,6 +302,13 @@ fn goal_error(e: BoardError) -> ApiError {
 }
 
 /// How the history and the audit name the caller.
+/// Whether the body says the person saw what of other teams a cancel
+/// touches (`confirmLinks`, taken out of it).
+fn links_confirmed(body: &mut Value) -> bool {
+    let said = body.as_object_mut().and_then(|o| o.remove("confirmLinks"));
+    said.is_some_and(|v| v == true)
+}
+
 pub(super) fn who(state: &AppState, ctx: &ClientContext) -> String {
     if let Some(id) = ctx.device_id() {
         return state

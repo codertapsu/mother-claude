@@ -565,3 +565,64 @@ fn in_a_repository_of_its_own_the_leading_lead_reads_the_goal_last() {
         .unwrap();
     assert!(c.is(GoalChangeKind::Approved));
 }
+
+#[test]
+fn a_lead_says_why_it_gives_up_a_goal_another_team_waits_for() {
+    let mut b = worked_on(None);
+    let cancel = to(GoalStatus::Cancelled);
+    let e = b
+        .update_goal(1, cancel.clone(), &lead(), &GoalRule::default(), 5)
+        .unwrap_err();
+    assert!(
+        e.to_string()
+            .starts_with("Goal 1 is task 7 of the shop team, which waits for it"),
+        "{e}"
+    );
+    let why = GoalPatch {
+        report: Some("No card API".into()),
+        ..cancel.clone()
+    };
+    let g = b.update_goal(1, why, &lead(), &GoalRule::default(), 6);
+    assert_eq!(g.unwrap().goal.report.as_deref(), Some("No card API"));
+    // The user need not, nor the lead of a goal of its own.
+    let mut b = worked_on(None);
+    b.update_goal(1, cancel.clone(), &user(), &GoalRule::default(), 6)
+        .unwrap();
+    b.create_goal(set("Mine"), &lead(), &GoalRule::default(), 7)
+        .unwrap();
+    b.update_goal(2, cancel, &lead(), &GoalRule::default(), 8)
+        .unwrap();
+}
+
+#[test]
+fn the_tasks_for_a_team_that_is_gone_fail() {
+    let mut b = with_pay();
+    b.create(for_pay("Refunds", vec![1]), &lead(), &crew(), 4)
+        .unwrap();
+    b.create(draft("Mine", "impl-a"), &lead(), &crew(), 4)
+        .unwrap();
+    let ours = std::collections::BTreeSet::from(["tm_pay".to_string()]);
+    assert_eq!(b.teams_waited_for(), ours);
+    assert!(b.team_gone("tm_other", 5).is_empty());
+    let gone = b.team_gone("tm_pay", 6);
+    assert_eq!(gone.len(), 2);
+    for c in &gone {
+        assert_eq!(c.kinds, [ChangeKind::Failed]);
+        assert_eq!(
+            (c.task.status, c.task.ended_at),
+            (TaskStatus::Failed, Some(6))
+        );
+        assert!(c.task.wait.is_none() && c.task.blocked.is_none());
+        assert_eq!(
+            c.task.result.as_ref().unwrap().summary,
+            "The shop-pay team is gone: it works for this one no more."
+        );
+    }
+    assert!(b.teams_waited_for().is_empty());
+    assert!(b.team_gone("tm_pay", 7).is_empty());
+    assert_eq!(b.get(3).unwrap().status, TaskStatus::Todo);
+    // Work it had handed over is here: it stays in review.
+    let mut b = with_pay();
+    b.handed_over(1, hand(10), &unstaged(true), 11).unwrap();
+    assert!(b.team_gone("tm_pay", 12).is_empty());
+}

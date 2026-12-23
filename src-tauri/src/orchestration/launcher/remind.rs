@@ -9,7 +9,8 @@ use crate::server::push::PushKind;
 
 /// The push a reminder of `n` is: its kind, what it shows (a role, a goal)
 /// and what only devices with details on show. `None`: a need with a
-/// notice of its own (a spent budget).
+/// notice of its own (a spent budget), or that the user made (a team they
+/// stopped).
 fn push_of(n: &Need) -> Option<(PushKind, String, String)> {
     let role = || n.role.clone().unwrap_or_default();
     let goal = || n.goal.map(|g| format!("Goal {g}")).unwrap_or_default();
@@ -29,7 +30,7 @@ fn push_of(n: &Need) -> Option<(PushKind, String, String)> {
             let on = n.machine_name.clone().unwrap_or_default();
             (PushKind::CheckWaiting, on, n.detail.clone())
         }
-        NeedKind::Budget => return None,
+        NeedKind::Budget | NeedKind::TeamStopped => return None,
     })
 }
 

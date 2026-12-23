@@ -1717,6 +1717,17 @@ impl Board {
                 )));
             }
         }
+        // The team it is for reads why it is given up.
+        if let Some(f) = goal.from.as_ref().filter(|_| lead) {
+            let why = report.as_deref().is_some_and(|r| !r.is_empty());
+            if to == Some(GoalStatus::Cancelled) && !why {
+                return Err(BoardError::Invalid(format!(
+                    "Goal {id} is task {} of the {} team, which waits for it: cancelled, it fails \
+                     that task. Say why with it (report), or ask them first (ask).",
+                    f.task, f.label
+                )));
+            }
+        }
         // What the lead would change in its team: given with the goal's
         // close, and only by the lead.
         let suggested = match patch.suggestions.as_deref() {

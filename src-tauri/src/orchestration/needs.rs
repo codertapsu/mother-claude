@@ -61,6 +61,9 @@ pub enum NeedKind {
     /// A budget is spent: its project starts no more workers today, or a
     /// role session's ends.
     Budget,
+    /// Its tasks wait for a team that works for it and is stopped
+    /// ([`Need::waits_for`]).
+    TeamStopped,
     /// The team is stalled on a role ([`stall`]): its session sat idle long
     /// after Mother Claude reminded it of what waits for it, or gave no sign
     /// of life in its turn for long.
@@ -105,10 +108,13 @@ pub struct Need {
     pub machine: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machine_name: Option<String>,
+    /// The other team it is about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits_for: Option<super::links::TeamName>,
 }
 
 impl Need {
-    fn new(kind: NeedKind, since: Option<i64>, title: &str, detail: String) -> Self {
+    pub(super) fn new(kind: NeedKind, since: Option<i64>, title: &str, detail: String) -> Self {
         Self {
             kind,
             since,
@@ -120,6 +126,7 @@ impl Need {
             request: None,
             machine: None,
             machine_name: None,
+            waits_for: None,
         }
     }
 }

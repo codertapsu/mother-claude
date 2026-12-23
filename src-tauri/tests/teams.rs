@@ -6252,6 +6252,277 @@ async fn a_team_with_a_repository_of_its_own_is_reviewed_there() {
     .await;
 }
 
+/// What ends while another team waits for it is confirmed first, from both
+/// sides; a team whose leading team is stopped asks the user; and once one
+/// of the two is gone, the other goes on without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_another_team_waits_for_ends_only_once_that_is_confirmed() {
+    use mother_claude_lib::orchestration::board::{Goal, Task};
+    let f = boot().await;
+    let (shop, pay, copy) = two_teams(&f).await;
+    f.st.mcp.set_enabled(true).unwrap();
+    let desk = f.desktop();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&shop, "lead").expect("the leading lead");
+    let theirs = f.role_session(&pay, "lead").expect("the other lead");
+    let here = |name: &'static str, args: Value| f.tool(Some(&lead), name, args);
+    let there = |name: &'static str, args: Value| tool_in(&f, &copy, &theirs, name, args);
+    let lead_heard = |text: &str| f.messages(&lead).iter().any(|m| m.contains(text));
+    let heard = |text: &str| {
+        let now = f.role_session(&pay, "lead").unwrap();
+        messages_in(&copy, &now).iter().any(|m| m.contains(text))
+    };
+    let (project, other) = (
+        f.st.teams.get(&shop).unwrap().project,
+        f.st.teams.get(&pay).unwrap().project,
+    );
+    let task = |id: u64| -> Task {
+        let boards = &f.st.teams.boards;
+        boards.read(&project, |b| b.get(id).cloned()).unwrap()
+    };
+    let goal = |id: u64| -> Goal {
+        let boards = &f.st.teams.boards;
+        boards.read(&other, |b| b.goal(id).cloned()).unwrap()
+    };
+    let call = |method: &'static str, path: String, body: Option<Value>| {
+        let (f, desk) = (&f, desk.clone());
+        async move { f.call(method, &path, &desk, body).await }
+    };
+    // Asked first (`409 confirm_links`), then done.
+    let confirmed =
+        |method: &'static str, path: String, body: Option<Value>, says: &'static str| {
+            let call = &call;
+            async move {
+                let (s, e) = call(method, path.clone(), body.clone()).await;
+                assert_eq!(s, StatusCode::CONFLICT, "{method} {path}: {e}");
+                assert_eq!(e["error"]["code"], "confirm_links", "{e}");
+                assert_eq!(e["error"]["message"], says);
+                let links = e["error"]["links"].clone();
+                let (path, body) = match body {
+                    None => (format!("{path}?confirmLinks=true"), None),
+                    Some(mut b) => {
+                        b["confirmLinks"] = json!(true);
+                        (path, Some(b))
+                    }
+                };
+                let (s, v) = call(method, path, body).await;
+                assert!(s.is_success(), "{v}");
+                links
+            }
+        };
+    for title in ["Pay", "Refunds", "Receipts", "Invoices"] {
+        let t = json!({ "title": title, "goal": "Do it.", "team": "shop-pay" });
+        json_of(&here("task_create", t).await);
+    }
+    launcher::tick(&f.st).await;
+    assert_eq!(goal(3).title, "Receipts");
+    let form = json!({ "title": "The form", "goal": "A card form.", "role": "dev", "goalId": 1 });
+    json_of(&there("task_create", form).await);
+
+    // ── a task another team works on, and the goal a task became ──
+    let cancel = || Some(json!({ "status": "cancelled" }));
+    let links = confirmed(
+        "PATCH",
+        format!("/teams/{shop}/tasks/1"),
+        cancel(),
+        "The shop-pay team works on this task, as its goal 1 «Pay» (1 open task). That goal is \
+         cancelled with it.",
+    )
+    .await;
+    assert_eq!(
+        links,
+        json!([{ "team": pay, "label": "shop-pay", "leads": false, "task": 1, "goal": 1,
+                 "title": "Pay", "openTasks": 1 }])
+    );
+    confirmed(
+        "PATCH",
+        format!("/teams/{pay}/goals/2"),
+        cancel(),
+        "Another team waits for this goal: it is task 2 «Refunds» of the shop team. Cancelled, it \
+         fails that task.",
+    )
+    .await;
+    launcher::tick(&f.st).await;
+    assert_eq!(goal(1).status.as_str(), "cancelled");
+    assert_eq!(task(2).status.as_str(), "failed");
+    // The leading lead takes its own task back without being asked.
+    let out = json_of(&here("task_update", json!({ "id": 4, "status": "cancelled" })).await);
+    assert_eq!(
+        out["next"],
+        "Goal 4 of the shop-pay team is cancelled with it."
+    );
+    launcher::tick(&f.st).await;
+    assert_eq!(goal(4).status.as_str(), "cancelled");
+    // The lead that does the work says why; the other lead reads it.
+    let out = there("team_goal", json!({ "id": 3, "status": "cancelled" })).await;
+    assert!(
+        error_of(&out).contains("Say why with it (report)"),
+        "{out:?}"
+    );
+    // What nobody else waits for is cancelled as before.
+    let (s, v) = call(
+        "PATCH",
+        format!("/teams/{pay}/goals/1"),
+        Some(json!({ "status": "planning" })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = call("PATCH", format!("/teams/{pay}/goals/1"), cancel()).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // ── the team that works is stopped: the other one's lead and you see it ──
+    let needs = || async {
+        let (_, v) = call("GET", "/teams/needs".into(), None).await;
+        v["needs"].clone()
+    };
+    confirmed(
+        "POST",
+        format!("/teams/{pay}/stop"),
+        Some(json!({})),
+        "Another team waits for this one: task 3 «Receipts» of the shop team. It stays open until \
+         this team runs again.",
+    )
+    .await;
+    wait_for("the leading lead hears it", || {
+        lead_heard("The user stopped the shop-pay team: your task 3 waits until it runs again.")
+    })
+    .await;
+    let n = needs().await;
+    assert_eq!(n[0]["kind"], "teamStopped", "{n}");
+    assert_eq!(
+        n[0]["waitsFor"],
+        json!({ "team": pay, "label": "shop-pay" })
+    );
+    assert_eq!((&n[0]["team"], &n[0]["task"]), (&json!(shop), &json!(3)));
+    let (s, v) = call("POST", format!("/teams/{pay}/resume"), Some(json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(needs().await, json!([]));
+    wait_for("and that it goes on", || {
+        lead_heard("The shop-pay team runs again, and goes on with your task 3.")
+    })
+    .await;
+
+    // ── the leading team is stopped: what waits for its lead is yours ──
+    launcher::tick(&f.st).await;
+    let theirs = f.role_session(&pay, "lead").expect("resumed");
+    let part = json!({ "title": "The page", "goal": "Print it.", "role": "dev", "goalId": 3 });
+    json_of(&tool_in(&f, &copy, &theirs, "task_create", part).await);
+    let ask = json!({ "id": 3, "status": "active" });
+    json_of(&tool_in(&f, &copy, &theirs, "team_goal", ask.clone()).await);
+    assert_eq!(needs().await, json!([]), "the leading lead's");
+    confirmed(
+        "POST",
+        format!("/teams/{shop}/stop"),
+        Some(json!({})),
+        "Other teams work for this one: shop-pay (its goal 3 «Receipts»). They go on with what \
+         they have. Until this team runs again nothing more is handed to them or taken over from \
+         them, and what they ask its lead is yours to answer.",
+    )
+    .await;
+    let n = needs().await;
+    assert_eq!(
+        (&n[0]["kind"], &n[0]["goal"]),
+        (&json!("plan"), &json!(3)),
+        "{n}"
+    );
+    let out = json_of(&tool_in(&f, &copy, &theirs, "team_goal", ask).await);
+    assert!(
+        out["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("Your user approves this goal's plan"),
+        "{out}"
+    );
+    // Nothing it does is anybody else's now: it stops without a question.
+    let (s, v) = call("POST", format!("/teams/{pay}/stop"), Some(json!({}))).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    for go in ["resume", "roles/lead/start"] {
+        let (s, v) = call("POST", format!("/teams/{pay}/{go}"), Some(json!({}))).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+    }
+    tick_until(&f.st, "its lead runs again", || {
+        f.st.control
+            .controls(&f.role_session(&pay, "lead").unwrap())
+    })
+    .await;
+
+    // ── the leading team is removed: the other is one of its own ──
+    let links = confirmed(
+        "DELETE",
+        format!("/teams/{shop}"),
+        None,
+        "Other teams work for this one: shop-pay (its goal 3 «Receipts»). Each becomes a team of \
+         its own: what it asks is yours to answer, and its work stays in its own folder.",
+    )
+    .await;
+    assert_eq!(links[0]["leads"], false);
+    let team = f.st.teams.get(&pay).unwrap();
+    assert!(team.led_by.is_none());
+    wait_for("its lead hears it", || {
+        heard("The user removed the shop team, which this one worked for")
+            && heard("What it asked for goes on here (goal 3)")
+    })
+    .await;
+    assert_eq!(goal(3).status.as_str(), "planning");
+    assert_eq!(needs().await[0]["goal"], 3);
+}
+
+/// The team that did the work is removed: what its leading team waited for
+/// fails, now or once that team runs again; what it had handed over stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tasks_for_a_team_that_was_removed_fail() {
+    use mother_claude_lib::orchestration::board::{Actor, Task, TaskDraft};
+    let f = boot().await;
+    let (shop, pay, _copy) = two_teams(&f).await;
+    let desk = f.desktop();
+    let project = f.st.teams.get(&shop).unwrap().project;
+    let write = |title: &str| {
+        let mut draft = TaskDraft {
+            title: title.into(),
+            goal: "Do it.".into(),
+            team: Some("shop-pay".into()),
+            ..Default::default()
+        };
+        let leader = f.st.teams.get(&shop).unwrap();
+        mother_claude_lib::orchestration::links::resolve(&f.st, &leader, &mut draft).unwrap();
+        let by = Actor::User("Mac".into());
+        let boards = &f.st.teams.boards;
+        let made = boards.mutate(&project, |b| b.create(draft, &by, &[], 1));
+        made.unwrap().task.id
+    };
+    let task = |id: u64| -> Task {
+        let boards = &f.st.teams.boards;
+        boards.read(&project, |b| b.get(id).cloned()).unwrap()
+    };
+    let one = write("Pay");
+    launcher::tick(&f.st).await;
+    let stop = Some(json!({ "confirmLinks": true }));
+    let (s, v) = f
+        .call("POST", &format!("/teams/{pay}/stop"), &desk, stop)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, e) = f
+        .call("DELETE", &format!("/teams/{pay}"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::CONFLICT, "{e}");
+    assert_eq!(
+        e["error"]["message"],
+        "Another team waits for this one: task 1 «Pay» of the shop team. Without this team it \
+         fails, and the lead of the shop team decides what becomes of it."
+    );
+    let gone = format!("/teams/{pay}?confirmLinks=true");
+    let (s, v) = f.call("DELETE", &gone, &desk, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let t = task(one);
+    assert_eq!(t.status.as_str(), "failed");
+    assert_eq!(
+        t.result.unwrap().summary,
+        "The shop-pay team is gone: it works for this one no more."
+    );
+    let (_, v) = f.call("GET", &format!("/teams/{shop}"), &desk, None).await;
+    assert!(v.get("leads").is_none(), "{v}");
+}
+
 /// Goals: the brief is goal 1, the lead hears of each open goal once — in
 /// its first message, or while it runs — and the board's work is for them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

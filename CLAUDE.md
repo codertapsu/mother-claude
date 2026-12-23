@@ -277,7 +277,12 @@ that goal's final review there (`Reviewer::Leading`, `task_review {team,
 goal}`). What is asked for opens the goal again (`Board::handed_back`), and
 its lead closes it again only after new work or with a ruling. Mother Claude
 only moves refs of its own between the two repositories: the leading lead
-merges.
+merges. **What another team waits for ends only once the person confirmed
+it** (`links::ends`, `409 confirm_links` with `links`): a stop, a removal, a
+cancelled task or goal. While the leading team is stopped, what waits for its
+lead is the user's (`links::led_now`); once a team is gone, the tasks that
+wait for it fail and the teams it led are teams of their own
+(`links::settle_gone`, at each pass).
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

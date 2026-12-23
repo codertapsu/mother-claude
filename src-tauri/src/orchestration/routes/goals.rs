@@ -350,18 +350,23 @@ pub async fn create_goal(
 /// tasks start, once what it comes after is done), close it (done, with a
 /// report — the user may whatever its final review and finish step say;
 /// its finish is recorded as Mother Claude finds it) or cancel it (its open
-/// tasks with it).
+/// tasks with it; `409 confirm_links`, with `links`, while another team
+/// waits for it or works on a task of it, until `confirmLinks`).
 pub async fn patch_goal(
     Authed(ctx): Authed,
     State(state): State<AppState>,
     Path((id, goal)): Path<(String, u64)>,
-    Body(body): Body<Value>,
+    Body(mut body): Body<Value>,
 ) -> ApiResult<Json<Goal>> {
     let team = team_of(&state, &id)?;
+    let confirmed = links_confirmed(&mut body);
     super::super::mcp::strict_goal_status(&body)
         .map_err(|m| ApiError::unprocessable("invalid_goal", m))?;
     let patch: GoalPatch = serde_json::from_value(body)
         .map_err(|e| ApiError::unprocessable("invalid_goal", e.to_string()))?;
+    if patch.status == Some(GoalStatus::Cancelled) {
+        super::super::links::check_goal(&state, &team, goal, confirmed)?;
+    }
     let actor = Actor::User(who(&state, &ctx));
     let ordered = patch.after.is_some();
     let rule =

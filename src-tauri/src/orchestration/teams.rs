@@ -1915,14 +1915,16 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
             .zip(&own)
             .map(|(r, m)| super::needs::RoleFacts::from(r).with_moves(m))
             .collect();
-        super::needs::of(
-            team,
+        let mut needs = super::needs::of(
+            &super::links::led_now(state, team),
             &goals,
             &tasks,
             &facts,
             &super::budget::states(state),
             crate::claude::registry::now_ms(),
-        )
+        );
+        needs.extend(super::links::needs_of(state, team));
+        needs
     };
     let paused = team.paused.as_ref().map(|p| PauseView {
         since: p.at,

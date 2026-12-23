@@ -364,20 +364,25 @@ pub async fn create_task(
 }
 
 /// `PATCH /api/teams/{id}/tasks/{task}` (a patch) → the task: reprioritise,
-/// reassign, edit, cancel, accept or send back.
+/// reassign, edit, cancel, accept or send back. Cancelling one another team
+/// works on: `409 confirm_links` (with `links`) until `confirmLinks`.
 pub async fn patch_task(
     Authed(ctx): Authed,
     State(state): State<AppState>,
     Path((id, task)): Path<(String, u64)>,
-    Body(body): Body<Value>,
+    Body(mut body): Body<Value>,
 ) -> ApiResult<Json<super::super::board::Task>> {
     let team = team_of(&state, &id)?;
+    let confirmed = links_confirmed(&mut body);
     super::super::mcp::strict_status(&body)
         .map_err(|m| ApiError::unprocessable("invalid_task", m))?;
     let patch: TaskPatch = serde_json::from_value(body)
         .map_err(|e| ApiError::unprocessable("invalid_task", e.to_string()))?;
     if let Some(m) = &patch.model {
         owned::validate_model(&m.model)?;
+    }
+    if patch.status == Some(TaskStatus::Cancelled) {
+        super::super::links::check_task(&state, &team, task, confirmed)?;
     }
     let actor = Actor::User(who(&state, &ctx));
     let roles = team.roster();

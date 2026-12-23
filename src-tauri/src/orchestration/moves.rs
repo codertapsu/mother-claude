@@ -188,7 +188,8 @@ pub fn of(team: &Team, board: &Board) -> Vec<Move> {
 /// [`of`], and what the lead does for the teams that work for its own
 /// ([`super::links::moves_of`]): oldest first.
 pub fn all(state: &crate::state::AppState, team: &Team) -> Vec<Move> {
-    let mut out = state.teams.boards.read(&team.project, |b| of(team, b));
+    let led = super::links::led_now(state, team);
+    let mut out = state.teams.boards.read(&team.project, |b| of(&led, b));
     out.extend(super::links::moves_of(state, team));
     out.sort_by_key(|m| m.since);
     out

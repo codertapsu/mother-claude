@@ -397,7 +397,7 @@ fn waits_note(t: &Task, w: &Wait, approver: Option<&str>, merges: bool) -> Strin
 fn approver_of(state: &AppState, team: &Team, g: u64) -> Option<String> {
     let goal = |b: &super::board::Board| b.goal(g).cloned();
     let goal = state.teams.boards.read(&team.project, goal)?;
-    super::links::approver(team, &goal)
+    super::links::approver(&super::links::led_now(state, team), &goal)
 }
 
 /// What the lead is told of a task that waits for its goal's plan
@@ -584,6 +584,7 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     audit(state, &m, "update", id);
     let task = change.task.clone();
     let accepted = change.is(super::board::ChangeKind::Done);
+    let moved = (change.before != task.status).then_some(task.status);
     if !change.kinds.is_empty() {
         super::delegation::on_change(state, &m.team.id, change).await;
     }
@@ -597,6 +598,18 @@ async fn task_update(state: &AppState, m: Member, args: Value) -> Result<ToolOut
     let mut out = json!({ "task": task });
     if let Some(merge) = to_merge_next(state, &m, id).filter(|_| accepted) {
         out["next"] = json!(merge);
+    }
+    // What follows on the board of the team it is for.
+    let there = task.team.as_ref().and_then(|t| Some((&t.label, t.goal?)));
+    if let Some((label, goal)) = there {
+        let follows = match moved {
+            Some(TaskStatus::Cancelled) => Some("is cancelled with it"),
+            Some(TaskStatus::Todo) => Some("is open again, with your note"),
+            _ => None,
+        };
+        if let Some(what) = follows {
+            out["next"] = json!(format!("Goal {goal} of the {label} team {what}."));
+        }
     }
     Ok(ToolOutput::json(out))
 }
@@ -1551,7 +1564,8 @@ async fn team_goal(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
         );
     }
     if asked_active && goal.status == GoalStatus::Planning {
-        let who = super::links::approver(&m.team, &goal).unwrap_or_else(|| "your user".into());
+        let who = super::links::approver(&super::links::led_now(state, &m.team), &goal);
+        let who = who.unwrap_or_else(|| "your user".into());
         let whose = match goal.from {
             Some(_) => "this goal's plan",
             None => "this team's plans",

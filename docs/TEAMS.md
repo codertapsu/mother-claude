@@ -695,6 +695,23 @@ again opens the goal again, where it stood. What a goal ended with is taken
 once for each time it ends (`Task.team.takenAt`), whatever step a restart
 fell into.
 
+**Stopping, removing, cancelling.** What another team waits for, or works
+on, ends only once you have said so (`links::ends`): `409 confirm_links`,
+with `links` (each team, with its task or its goal), until the request says
+`confirmLinks`.
+
+| You | What it does to the other side |
+|---|---|
+| stop a team that works for another | the leading team's tasks for it stay open and wait; its lead is told, and *What needs you* names the stopped team |
+| stop the leading team | its teams go on with what they have; nothing moves between them, and what waits for its lead is yours to answer until it runs again |
+| remove a team that works for another | the tasks that wait for it fail, and the leading lead decides what becomes of them; what it had handed over stays |
+| remove the leading team | each team it led is one of its own: the link goes, and what it owned with it. The goals it gave stay, yours to answer, and a copy's work stays on its branch |
+| cancel a task for a team, or a goal with such tasks | that team's goal is cancelled, its open tasks with it |
+| cancel a goal the leading team gave | the task it is fails. That team's own lead cancels one only with a report that says why |
+
+A team that is gone leaves nothing half linked: the loop looks for it at
+each pass (`links::settle_gone`).
+
 The link is kept by the team that works for another (`Team.led_by`), and
 nowhere else; both teams' views name it (`ledBy`, `leads`). `PATCH
 /api/teams/{id}/link {plans?, owns?}` (`ManageData`) changes it: the guard
@@ -3239,7 +3256,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `POST/PUT/DELETE /api/team-templates…`, `…/{id}/duplicate` | `ManageData` (the desktop or a paired device; never the local-script token) |
 | `GET /api/team-templates/{id}/revisions`, `…/revisions/{n}`; `POST …/revisions/{n}/restore` | any authenticated caller reads a template's earlier versions; bringing one back is `ManageData`, checked as a save (`422 invalid_template`, `409 builtin_template`, `404 template_not_found`/`revision_not_found`: *Templates*) |
 | `GET /api/team-template-proposals`, `DELETE …/{id}` | any authenticated caller reads what sessions proposed; dismissing one is `ManageData` (`404 proposal_not_found`); saving one is `POST /api/team-templates {template, proposal}` (*A session proposes a template*) |
-| `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; starting or resuming a team with a role without permission prompts needs the dangerous right. Where checks name a computer, `checkMachines` (start, resume, `…/settings`) says which where several fit (`409 choose_computer`, `422 machine_unknown`, `machine_mismatch`, `check_unknown`: *Checks on other computers*) |
+| `GET/POST /api/teams`, `…/{id}`, `/stop`, `/resume`, `DELETE` (stopped only) | any authenticated caller; a stop (`confirmLinks`) and a removal (`?confirmLinks=true`) that touch another team are `409 confirm_links` first (*Teams that work for a team*); starting or resuming a team with a role without permission prompts needs the dangerous right. Where checks name a computer, `checkMachines` (start, resume, `…/settings`) says which where several fit (`409 choose_computer`, `422 machine_unknown`, `machine_mismatch`, `check_unknown`: *Checks on other computers*) |
 | `…/roles/{role}/start`, `/stop`, `/take` (`POST`, `DELETE`) | any authenticated caller; giving a role to a session without permission prompts, or a role that runs without them to a session Mother Claude runs, needs the dangerous right; starting and taking are `409 team_paused` while the team is paused |
 | `…/pause` (`POST {now?, confirmed?}`), `…/unpause` (`POST`) | any authenticated caller, as a session's *Pause* and *Resume*: `409 confirm_pause` (with `roles`) until `confirmed` while work runs in its sessions, `409 team_stopped`; `409 not_paused` (*Pausing a team*) |
 | `…/template` (`GET`) | any authenticated caller: the template as the team runs it |

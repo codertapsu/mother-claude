@@ -4,6 +4,8 @@
 //! ([`ForTeam`], [`GoalFrom`]), and `orchestration::links` moves them, one
 //! board at a time: every step here can be taken again.
 
+use std::collections::BTreeSet;
+
 use super::*;
 
 /// The team a task is for.
@@ -151,6 +153,51 @@ impl Board {
         let open = |g: &&Goal| !g.status.ended();
         let goals = self.goals.iter().filter(theirs).filter(open);
         goals.cloned().collect()
+    }
+
+    /// The tasks of goal `goal` that have not ended.
+    pub fn open_tasks_of(&self, goal: u64) -> usize {
+        let open = |t: &&Task| t.goal_id == Some(goal) && !t.status.ended();
+        self.tasks.iter().filter(open).count()
+    }
+
+    /// The teams the tasks to do are for.
+    pub fn teams_waited_for(&self) -> BTreeSet<String> {
+        let to_do = self.tasks.iter().filter(|t| t.status == TaskStatus::Todo);
+        to_do
+            .filter_map(|t| t.team.as_ref().map(|x| x.id.clone()))
+            .collect()
+    }
+
+    /// Team `team` is gone, or no longer works for this one: the tasks that
+    /// wait for it fail, and the lead decides what becomes of them.
+    pub fn team_gone(&mut self, team: &str, now: i64) -> Vec<Change> {
+        let mut out = Vec::new();
+        let waits = |t: &&mut Task| {
+            t.status == TaskStatus::Todo && t.team.as_ref().is_some_and(|x| x.id == team)
+        };
+        for task in self.tasks.iter_mut().filter(waits) {
+            let label = task.team.as_ref().map(|t| t.label.clone());
+            let label = label.unwrap_or_default();
+            let before = task.status;
+            task.result = Some(TaskReport {
+                summary: format!("The {label} team is gone: it works for this one no more."),
+                ..Default::default()
+            });
+            task.log(now, SYSTEM, "status", Some("todo → failed".into()));
+            task.status = TaskStatus::Failed;
+            task.ended_at = Some(now);
+            task.blocked = None;
+            set_wait(task, None, now);
+            out.push(Change {
+                task: task.clone(),
+                kinds: vec![ChangeKind::Failed],
+                actor: Actor::Led(label),
+                before,
+                held_by: None,
+            });
+        }
+        out
     }
 
     /// Task `id` is goal `goal` on its team's board now: what it waits for

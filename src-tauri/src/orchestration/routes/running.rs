@@ -1,5 +1,6 @@
 //! A team as it runs: read, stopped, paused, resumed, removed.
 
+use super::super::links;
 use super::*;
 
 /// `GET /api/teams` → `{teams: [TeamView]}`.
@@ -40,15 +41,26 @@ pub async fn get_team(
     Ok(Json(teams::view(&state, &team).await))
 }
 
-/// `POST /api/teams/{id}/stop`: every owned role session stops (between
-/// turns or not), foreign ones give their roles back; nothing starts until
-/// it is resumed.
+/// What a stop's body and a removal's query may say.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EndBody {
+    /// The person saw what of other teams waits (`409 confirm_links`).
+    pub confirm_links: bool,
+}
+
+/// `POST /api/teams/{id}/stop {confirmLinks?}`: every owned role session
+/// stops (between turns or not), foreign ones give their roles back; nothing
+/// starts until it is resumed. `409 confirm_links` (with `links`) while
+/// another team waits for this one, or works for it, until confirmed.
 pub async fn stop_team(
     Authed(ctx): Authed,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Body(body): Body<EndBody>,
 ) -> ApiResult<Json<teams::TeamView>> {
     let team = team_of(&state, &id)?;
+    links::check_end(&state, &team, links::End::Stop, body.confirm_links)?;
     // Stopped first: the loop starts nothing for it from here.
     state.teams.update(&id, |t| t.stopped = true);
     audit(&state, &ctx, "team.stop", json!({ "team": id }));
@@ -71,6 +83,7 @@ pub async fn stop_team(
         super::super::delegation::publish_team(&st, &team_id).await;
     })
     .await;
+    links::tell_leader(&state, &team, true).await;
     let team = team_of(&state, &id)?;
     Ok(Json(teams::view(&state, &team).await))
 }
@@ -196,16 +209,21 @@ pub async fn resume_team(
     note_device_action(&state, &ctx, &format!("resumed the team on {}", team.label));
     state.teams.nudge();
     super::super::delegation::publish_team(&state, &id).await;
+    links::tell_leader(&state, &team, false).await;
     let team = team_of(&state, &id)?;
     Ok(Json(teams::view(&state, &team).await))
 }
 
-/// `DELETE /api/teams/{id}` → `204`: forget a stopped team (its board stays
-/// with the project).
+/// `DELETE /api/teams/{id}?confirmLinks=` → `204`: forget a stopped team
+/// (its board stays with the project). `409 confirm_links` (with `links`)
+/// while another team waits for this one, or works for it, until confirmed:
+/// the tasks that wait fail, and a team that worked for it is one of its
+/// own from here on (`links::settle_gone`).
 pub async fn delete_team(
     Authed(ctx): Authed,
     State(state): State<AppState>,
     Path(id): Path<String>,
+    Query(q): Query<EndBody>,
 ) -> ApiResult<StatusCode> {
     let team = team_of(&state, &id)?;
     if !team.stopped {
@@ -214,6 +232,7 @@ pub async fn delete_team(
             "Stop the team before removing it.",
         ));
     }
+    links::check_end(&state, &team, links::End::Remove, q.confirm_links)?;
     // A role whose start (or take) is under way would be bound into a team
     // that is gone: its session would run as a role nobody manages.
     if team
@@ -251,5 +270,6 @@ pub async fn delete_team(
     audit(&state, &ctx, "team.remove", json!({ "team": id }));
     note_device_action(&state, &ctx, &format!("removed the team on {}", team.label));
     super::super::delegation::publish_removed(&state, &id);
+    links::settle_gone(&state).await;
     Ok(StatusCode::NO_CONTENT)
 }
