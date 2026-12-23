@@ -294,7 +294,13 @@ pub async fn read(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Application>> {
-    let teams = teams_of(&state, &team_of(&state, &id)?);
+    let team = team_of(&state, &id)?;
+    Ok(Json(view(&state, &team).await))
+}
+
+/// The application `team` is in, as it is now.
+pub async fn view(state: &AppState, team: &Team) -> Application {
+    let teams = teams_of(state, team);
     let lead = teams[0].clone();
     let records = state.scheduler.outcomes.all();
     let boards = &state.teams.boards;
@@ -308,8 +314,8 @@ pub async fn read(
     };
     let mut keys = Vec::new();
     for team in &teams {
-        let view = teams::view(&state, team).await;
-        let moves = moves::all(&state, team);
+        let view = teams::view(state, team).await;
+        let moves = moves::all(state, team);
         let key = board::board_key(&team.project);
         let goal_of: BTreeMap<u64, u64> = boards.read(&team.project, |b| {
             let with_goal = |t: &Task| Some((t.id, t.goal_id?));
@@ -360,7 +366,7 @@ pub async fn read(
     }
     out.needs.sort_by_key(|n| n.need.since.unwrap_or(i64::MAX));
     (out.total, out.pending) = reports::boards(&records, &keys);
-    Ok(Json(out))
+    out
 }
 
 #[cfg(test)]

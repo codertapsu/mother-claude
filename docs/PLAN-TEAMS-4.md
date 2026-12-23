@@ -499,7 +499,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 1. `feat(teams): read an application at once`
 - [x] 2. `feat(teams): the leads of an application write to each other`
 - [x] 3. `feat(teams): tell the teams when shared files change`
-- [ ] 4. `feat(teams): pause, go on and stop an application`
+- [x] 4. `feat(teams): pause, go on and stop an application`
 - [ ] 5. `feat(teams): check an application put together from its repositories`
 - [ ] 6. `feat(ui): the application's page`
 - [ ] 7. `docs(teams): one application in view`

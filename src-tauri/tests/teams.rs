@@ -5987,6 +5987,154 @@ async fn teams_hear_once_when_a_shared_file_changes() {
     assert_eq!(f.st.teams.get(&shop).unwrap().template.shared, ["docs/**"]);
 }
 
+/// A whole application pauses, goes on and stops at once; a team paused by
+/// itself stays paused when the others go on (docs/TEAMS.md "One application
+/// in view").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_application_pauses_goes_on_and_stops_at_once() {
+    use mother_claude_lib::claude::{owned, usage_guard};
+    let f = boot().await;
+    let (shop, pay, copy) = two_teams(&f).await;
+    let (desk, phone) = (f.desktop(), f.phone());
+    let own = f.project.parent().unwrap().join("shop-ride");
+    std::fs::create_dir_all(own.join(".git")).unwrap();
+    repository(&own);
+    let body = json!({ "project": own, "template": "module", "ledBy": { "team": shop } });
+    let (s, v) = f.call("POST", "/teams", &desk, Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let ride = v["id"].as_str().unwrap().to_string();
+    f.st.mcp.set_enabled(true).unwrap();
+    launcher::tick(&f.st).await;
+    let of = |team: &str| f.role_session(team, "lead").expect("a lead");
+    let (lead, theirs, third) = (of(&shop), of(&pay), of(&ride));
+    let idle = |id: &str| f.st.control.is_idle(id) == Some(true);
+    wait_for("all between turns", || {
+        [&lead, &theirs, &third].iter().all(|s| idle(s))
+    })
+    .await;
+    let all = |id: &str, what: &str, body: Value| {
+        let (f, phone, path) = (&f, phone.clone(), format!("/teams/{id}/application/{what}"));
+        async move { f.call("POST", &path, &phone, Some(body)).await }
+    };
+    let paused = |v: &Value| -> Vec<Value> {
+        let teams = v["teams"].as_array().unwrap().iter();
+        teams.map(|t| t["paused"]["whole"].clone()).collect()
+    };
+    let held = |id: &str| usage_guard::paused_summary(&f.st, id).is_some();
+
+    // ── one is paused by itself ──
+    let alone = json!({ "confirmed": true });
+    let path = format!("/teams/{pay}/pause");
+    let (s, v) = f.call("POST", &path, &desk, Some(alone)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["paused"]["whole"], Value::Null, "{v}");
+
+    // ── what runs in any of the others is shown first, with its team ──
+    owned::send(&f.st, &third, "step", &[]).await.unwrap();
+    wait_for("the step to run", || {
+        owned::live_state(&f.st, &third).is_some_and(|l| !l.running_tools.is_empty())
+    })
+    .await;
+    mother_claude_lib::server::monitor::refresh_once(&f.st).await;
+    let (s, e) = all(&pay, "pause", json!({})).await;
+    assert_eq!(
+        (s, &e["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("confirm_pause")),
+        "{e}"
+    );
+    let asks = e["error"]["roles"].as_array().unwrap();
+    assert_eq!(asks.len(), 1, "{e}");
+    let ask = (&asks[0]["team"], &asks[0]["label"], &asks[0]["role"]);
+    assert_eq!(ask, (&json!(ride), &json!("shop-ride"), &json!("lead")));
+    assert!(!held(&lead), "nothing pauses until it is confirmed");
+    let (s, v) = all(&pay, "pause", json!({ "confirmed": true })).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (null, yes) = (Value::Null, json!(true));
+    assert_eq!(paused(&v), [yes.clone(), null.clone(), yes.clone()], "{v}");
+    assert_eq!(v["teams"][0]["paused"]["by"], "Phone", "{v}");
+    assert_eq!(
+        v["teams"][2]["paused"]["pausing"],
+        json!(["lead"]),
+        "after its step: {v}"
+    );
+    assert!(held(&lead) && held(&theirs) && held(&third));
+    // Nothing moves between them meanwhile.
+    let give = json!({ "title": "Pay", "goal": "Pay by card.", "team": "shop-pay" });
+    let (s, v) = f
+        .call("POST", &format!("/teams/{shop}/tasks"), &desk, Some(give))
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    launcher::tick(&f.st).await;
+    let goals = |team: &str| {
+        let board = f.st.teams.get(team).unwrap().project;
+        f.st.teams.boards.read(&board, |b| b.goals.len())
+    };
+    assert_eq!(goals(&pay), 0);
+
+    // ── they go on together, the one paused by itself does not ──
+    let (s, v) = all(&ride, "unpause", json!({})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(
+        v["teams"][0]["paused"].is_null() && v["teams"][2]["paused"].is_null(),
+        "{v}"
+    );
+    assert!(v["teams"][1]["paused"].is_object(), "{v}");
+    assert!(!held(&lead) && held(&theirs) && !held(&third));
+    let (s, e) = all(&ride, "unpause", json!({})).await;
+    assert_eq!(
+        (s, &e["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("not_paused")),
+        "{e}"
+    );
+    let (s, v) = f
+        .call("POST", &format!("/teams/{pay}/unpause"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    tick_until(&f.st, "its work goes there", || goals(&pay) == 1).await;
+
+    // ── stopped at once: nothing to confirm, as nobody is left to wait ──
+    let (s, v) = all(&shop, "stop", json!({})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(
+        v["teams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["stopped"] == true),
+        "{v}"
+    );
+    wait_for("their sessions to end", || {
+        [&lead, &theirs, &third]
+            .iter()
+            .all(|s| f.st.control.state(s).is_none())
+    })
+    .await;
+    let told = |cwd: &Path, s: &str| {
+        messages_in(cwd, s)
+            .iter()
+            .any(|m| m.contains("stopped the"))
+    };
+    assert!(!told(&f.project, &lead) && !told(&copy, &theirs));
+    let (s, e) = all(&shop, "stop", json!({})).await;
+    assert_eq!(
+        (s, &e["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("team_stopped")),
+        "{e}"
+    );
+    let (s, e) = all(&shop, "pause", json!({})).await;
+    assert_eq!(
+        (s, &e["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("team_stopped")),
+        "{e}"
+    );
+    // Each one's activity has it.
+    for team in [&shop, &pay, &ride] {
+        let path = format!("/teams/{team}/activity?kind=team");
+        let (_, v) = f.call("GET", &path, &desk, None).await;
+        assert!(v.to_string().contains("\"stop\""), "{v}");
+    }
+}
+
 /// The plan and the questions of a goal the leading team gave are its lead's
 /// to answer, nobody else's of that team — or the user's, once that lead
 /// passes them on or the link says so (docs/TEAMS.md "Teams that work for a

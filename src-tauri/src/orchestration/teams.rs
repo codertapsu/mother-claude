@@ -48,6 +48,10 @@ pub struct TeamPause {
     /// Asked to stop now, cutting off the steps that ran.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub now: bool,
+    /// Its whole application was paused, and goes on together: a team that
+    /// was paused by itself stays so.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
     /// What the pause did with each role whose session ran then, by role.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub roles: BTreeMap<String, PausedRole>,
@@ -1494,6 +1498,9 @@ pub struct PauseView {
     pub by: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub now: bool,
+    /// With its whole application ([`TeamPause::whole`]).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
     /// The roles whose session still runs until its safe moment.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pausing: Vec<String>,
@@ -1948,6 +1955,7 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         since: p.at,
         by: p.by.clone(),
         now: p.now,
+        whole: p.whole,
         pausing: roles
             .iter()
             .filter(|r| r.paused.as_deref() == Some("pausing"))

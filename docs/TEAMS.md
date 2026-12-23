@@ -769,6 +769,21 @@ records, and never stored.
   you*), each with its team; `total` and `pending`: what all of it cost, and
   how many ends' usage is still being read. Every dollar is an estimate.
 
+### Pausing and stopping an application
+
+Every team of an application pauses, goes on or stops at once, asked for by
+any of them (`…/application/pause`, `unpause`, `stop`):
+
+* **Pause** does what pausing each team does (*Pausing a team*): each
+  session at its safe moment, or `now`. What runs in any of them is shown
+  first, each row with its team (`409 confirm_pause`), until you confirm.
+* **Going on** ends the pauses that were made together
+  (`TeamPause::whole`), and only those: a team you had paused by itself
+  stays paused, and one of the others may go on earlier from its own page.
+* **Stop** stops every team that runs. Nobody is left to wait for another,
+  so nothing has to be confirmed (*Stopping, removing, cancelling*). Each
+  team is resumed by itself, as its commands may have to be confirmed again.
+
 ### The leads of an application
 
 The leads of one application write to each other with `team_send {"to":
@@ -3431,6 +3446,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/activity` (`GET`, `?before=`, `?limit=`, `?kind=`), `…/costs` (`GET`) | any authenticated caller: what happened in the team, and what its goals cost, estimated (*Activity and cost*; `422 invalid_kind`) |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
 | `…/application` (`GET`) | any authenticated caller: every team of the application `{id}` is in, at once (*One application in view*) |
+| `…/application/pause` (`{now?, confirmed?}`), `…/application/unpause`, `…/application/stop` (`POST`) | any authenticated caller, as for one team: `409 confirm_pause` (with `roles`, each with its `team` and `label`), `409 not_paused`, `409 team_stopped`; the application as it is then (*Pausing and stopping an application*) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
 | `POST /api/teams/copies` | the desktop only: what a copy of a project would hold (`dryRun`), or the copy (*A copy of a project*) |
 | `…/link` (`PATCH {plans?, owns?}`) | `ManageData`: who answers a led team's plans, and what it owns (*Teams that work for a team*); `409 team_not_led`, `422 invalid_link` |

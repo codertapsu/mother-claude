@@ -40,6 +40,7 @@ use crate::server::error::{ApiError, ApiResult};
 use crate::server::routes::Body;
 use crate::state::AppState;
 
+mod application;
 mod goals;
 mod library;
 mod roles;
@@ -48,6 +49,7 @@ mod start;
 mod tasks;
 mod thread;
 
+use application::{pause_application, stop_application, unpause_application};
 use goals::{
     answer_question, cancel_goal_gate, create_goal, get_goal, get_goal_gate, get_package,
     goal_diff, list_decisions, list_goals, patch_goal, reveal_package, review_goal, send_back_goal,
@@ -59,7 +61,8 @@ use library::{
 };
 use roles::{release_role, start_role, stop_role, take_role};
 use running::{
-    delete_team, get_team, list_teams, observed, pause_team, resume_team, stop_team, unpause_team,
+    delete_team, get_team, list_teams, observed, pause_team, resume_team, stop_sessions, stop_team,
+    unpause_team,
 };
 use start::start_team;
 pub(super) use start::{check_role_place, confirm_gate};
@@ -267,6 +270,9 @@ pub fn router() -> axum::Router<AppState> {
         .route("/teams/{id}/activity", get(super::activity::activity))
         .route("/teams/{id}/costs", get(super::activity::costs))
         .route("/teams/{id}/application", get(super::application::read))
+        .route("/teams/{id}/application/pause", post(pause_application))
+        .route("/teams/{id}/application/unpause", post(unpause_application))
+        .route("/teams/{id}/application/stop", post(stop_application))
 }
 
 fn now_ms() -> i64 {

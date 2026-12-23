@@ -78,7 +78,91 @@ pub async fn pause(state: &AppState, team: &Team, by: &str, body: &PauseBody) ->
         }
         return Ok(());
     }
-    // What runs in its sessions here: shown first, as for one session.
+    let asks = asks_of(state, team).await;
+    if !asks.is_empty() && !body.confirmed {
+        return Err(ApiError::conflict(
+            "confirm_pause",
+            "Work runs in the team's sessions: confirm to pause it.",
+        )
+        .with("roles", Value::Array(asks)));
+    }
+    begin(state, team, by, body.now, false).await;
+    Ok(())
+}
+
+/// Pause every team of an application that runs and is not paused yet
+/// (`teams`), so that they go on together: which ones those were. What runs
+/// in any of them is shown first, each row with its team.
+pub async fn pause_all(
+    state: &AppState,
+    teams: &[Team],
+    by: &str,
+    body: &PauseBody,
+) -> ApiResult<Vec<Team>> {
+    let running: Vec<&Team> = teams.iter().filter(|t| !t.stopped).collect();
+    if running.is_empty() {
+        return Err(ApiError::conflict(
+            "team_stopped",
+            "Every team of it is stopped: nothing runs to pause.",
+        ));
+    }
+    let mut asks: Vec<Value> = Vec::new();
+    for team in running.iter().filter(|t| t.paused.is_none()) {
+        for mut row in asks_of(state, team).await {
+            row["team"] = json!(team.id);
+            row["label"] = json!(team.label);
+            asks.push(row);
+        }
+    }
+    if !asks.is_empty() && !body.confirmed {
+        return Err(ApiError::conflict(
+            "confirm_pause",
+            "Work runs in its teams' sessions: confirm to pause them.",
+        )
+        .with("roles", Value::Array(asks)));
+    }
+    let mut made = Vec::new();
+    for team in running {
+        match &team.paused {
+            None => {
+                if begin(state, team, by, body.now, true).await {
+                    made.push(team.clone());
+                }
+            }
+            // Paused with the others already: `now` hurries it.
+            Some(p) if p.whole && body.now => hurry(state, &team.id, by).await,
+            Some(_) => {}
+        }
+    }
+    Ok(made)
+}
+
+/// The teams of `teams` that were paused together ([`pause_all`]) go on:
+/// which ones. One that was paused by itself stays so.
+pub async fn go_on_all(state: &AppState, teams: &[Team]) -> ApiResult<Vec<Team>> {
+    let whole = |t: &&Team| t.paused.as_ref().is_some_and(|p| p.whole);
+    let held: Vec<&Team> = teams.iter().filter(whole).collect();
+    if held.is_empty() {
+        return Err(ApiError::conflict(
+            "not_paused",
+            "Its teams aren't paused together: one you paused by itself goes on from its own \
+             page.",
+        ));
+    }
+    let mut out = Vec::new();
+    for team in held {
+        match go_on(state, team).await {
+            Ok(()) => out.push(team.clone()),
+            // It went on from its own page meanwhile.
+            Err(e) => tracing::debug!(team = %team.id, error = %e.message, "not resumed"),
+        }
+    }
+    Ok(out)
+}
+
+/// What runs in the team's sessions here, as a pause shows it first, as for
+/// one session.
+async fn asks_of(state: &AppState, team: &Team) -> Vec<Value> {
     let mut asks: Vec<Value> = Vec::new();
     for role in &team.template.roles {
         let slot = team.slot(&role.id);
@@ -92,13 +176,12 @@ pub async fn pause(state: &AppState, team: &Team, by: &str, body: &PauseBody) ->
             }
         }
     }
-    if !asks.is_empty() && !body.confirmed {
-        return Err(ApiError::conflict(
-            "confirm_pause",
-            "Work runs in the team's sessions: confirm to pause it.",
-        )
-        .with("roles", Value::Array(asks)));
-    }
+    asks
+}
+
+/// Pause `team`, whatever runs in it (`whole`: with its application).
+/// Whether it was not paused or stopped by somebody meanwhile.
+async fn begin(state: &AppState, team: &Team, by: &str, now: bool, whole: bool) -> bool {
     // Paused first: the loop starts, hands out and stops nothing of it
     // from here.
     let at = now_ms();
@@ -111,20 +194,20 @@ pub async fn pause(state: &AppState, team: &Team, by: &str, body: &PauseBody) ->
             t.paused = Some(TeamPause {
                 at,
                 by: by.to_string(),
-                now: body.now,
+                now,
+                whole,
                 ..Default::default()
             });
             true
         })
         .unwrap_or(false);
-    if !fresh {
-        return Ok(());
+    if fresh {
+        tracing::info!(team = %team.id, now, whole, "paused a team");
+        for role in &team.template.roles {
+            hold(state, &team.id, &role.id).await;
+        }
     }
-    tracing::info!(team = %team.id, now = body.now, "paused a team");
-    for role in &team.template.roles {
-        hold(state, &team.id, &role.id).await;
-    }
-    Ok(())
+    fresh
 }
 
 /// Hold role `role_id`'s session as its team's pause does, once per

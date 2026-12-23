@@ -66,26 +66,30 @@ pub async fn stop_team(
     audit(&state, &ctx, "team.stop", json!({ "team": id }));
     note_device_action(&state, &ctx, &format!("stopped the team on {}", team.label));
     // Every role, even when the caller goes away meanwhile.
-    let (st, team_id, roles) = (state.clone(), id.clone(), team.template.roles.clone());
-    super::super::launcher::to_the_end(async move {
-        for role in &roles {
-            super::super::launcher::stop_role(&st, &team_id, &role.id, "the team was stopped")
-                .await;
-        }
-        for role in &roles {
-            st.teams.with_runtime(&team_id, &role.id, |r| {
-                r.waiting = None;
-                r.pending_notices.clear();
-            });
-        }
-        // A pause ends with it: what it held went with the sessions.
-        super::super::pause::end_with_stop(&st, &team_id).await;
-        super::super::delegation::publish_team(&st, &team_id).await;
-    })
-    .await;
+    let (st, stopped) = (state.clone(), team.clone());
+    super::super::launcher::to_the_end(async move { stop_sessions(&st, &stopped).await }).await;
     links::tell_leader(&state, &team, true).await;
     let team = team_of(&state, &id)?;
     Ok(Json(teams::view(&state, &team).await))
+}
+
+/// `team`, which is stopped from now on, stops: every role's session, what
+/// waited for them, and a pause with it (what it held went with the
+/// sessions).
+pub(super) async fn stop_sessions(state: &AppState, team: &Team) {
+    let roles = &team.template.roles;
+    for role in roles {
+        let why = "the team was stopped";
+        super::super::launcher::stop_role(state, &team.id, &role.id, why).await;
+    }
+    for role in roles {
+        state.teams.with_runtime(&team.id, &role.id, |r| {
+            r.waiting = None;
+            r.pending_notices.clear();
+        });
+    }
+    super::super::pause::end_with_stop(state, &team.id).await;
+    super::super::delegation::publish_team(state, &team.id).await;
 }
 
 /// `POST /api/teams/{id}/pause {now?, confirmed?}`: the team's sessions

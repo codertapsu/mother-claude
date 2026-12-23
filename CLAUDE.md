@@ -210,7 +210,9 @@ out and writes to nothing (thread messages and notices wait, `409
 team_paused`); its owned sessions here are paused by hand at their safe
 moments (`usage_guard::pause_session`, `409 confirm_pause` with each
 role's preview), the others told to stop between steps; going on resumes
-only the pauses it made, and stopping the team ends it. **Routines**
+only the pauses it made, and stopping the team ends it. A whole application
+pauses, goes on and stops at once (`pause::pause_all`, `TeamPause::whole`:
+a team paused by itself stays so). **Routines**
 (`orchestration::routines`, `Team.routines`) file a task on a team's board
 on the scheduled prompts' times (`schedule::Repeat`), as Mother Claude
 (`Actor::System`), the next time kept before the task is filed; a stopped
