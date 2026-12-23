@@ -74,7 +74,9 @@ while another team waits for it (`capacity::gives_back`):
 * **A worker with nothing to do** is stopped after 15 seconds, also with
   *Stop idle roles* off (`idleStopMinutes: 0`); without another team
   waiting, the template's minutes count as before. Its conversation goes on
-  at its next task.
+  at its next task. A worker whose finished work has yet to be checked has
+  nothing to do either: it keeps its place only while a check runs in its
+  worktree here, never for one that waits for a computer that is off.
 * **Between two tasks** a worker is stopped once another team has waited
   10 minutes and runs at least two fewer here, or none: its next task stays
   on the board and takes its turn. A task that runs is never cut off.

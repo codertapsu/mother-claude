@@ -377,6 +377,11 @@ impl GateRun {
         self.lanes().into_iter().filter(runs).collect()
     }
 
+    /// Something of it runs on this computer now.
+    pub fn runs_here(&self) -> bool {
+        self.lanes_running().contains(&None)
+    }
+
     /// What computer `on` has yet to run of it, in order.
     pub fn waiting_on(&self, on: Option<&str>) -> Vec<GateStep> {
         self.steps

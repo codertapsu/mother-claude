@@ -1777,6 +1777,14 @@ async fn team_request_role(
     state.teams.update(&team.id, |t| {
         t.roles.entry(role.id.clone()).or_default().wanted = true;
     });
+    if team.paused.is_some() {
+        return Ok(ToolOutput::json(json!({
+            "role": role.id,
+            "state": "waiting",
+            "reasons": ["The team is paused."],
+            "note": "Mother Claude starts it once the team goes on.",
+        })));
+    }
     let running = super::launcher::running_workers(state).await;
     let next = state.teams.boards.read(&team.project, |board| {
         board.next_for(&role.role_ref()).map(|t| t.id)

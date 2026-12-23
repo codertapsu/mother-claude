@@ -942,11 +942,16 @@ board change) goes over every running team:
    from*).
 5. **Idle stop**: a role session that sat idle with nothing to do for the
    template's minutes is stopped, never mid-turn. Its conversation stays.
+   A worker is kept while Mother Claude checks its finished work in its
+   worktree here, as a failure comes back to it; not while a check waits
+   its turn or for another computer: no check needs the session, and a
+   failure starts it again.
    The lead has nothing to do while no move is its own, whoever still
    works: it then rests (`RoleSlot.rests`), and its next move starts it
    again. So does a lead whose session ended by itself — Mother Claude was
    closed or updated, a crash —, unless it ended within two minutes of its
-   start; one a person stopped starts only at what reaches it next.
+   start; one a person stopped starts only at what reaches it next, or once
+   its team, stopped as a whole, is resumed.
    A worker whose place another team waits for is stopped sooner: after 15
    seconds with nothing to do, also when the template never stops idle
    roles, or between two tasks once the other team has waited 10 minutes and
@@ -2492,7 +2497,7 @@ out of the audit log.
 | `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals (each with its open questions and what it comes after); `team_status` also what waits for the caller (`yourMoves`, *Whose move it is*). For a lead, `team_roles` names the teams that work for its own, those its template names that nobody has started and the files they share, and `team_status` what it asked you for (`teamRequests`) and, with `team`, how one of them stands |
 | `team_playbook` | everyone, read-only | a step's checklist: `planning`, `task`, `review`, `finish` or `leading` (*Playbooks*) |
 | `team_goal` | lead | set a goal, read one with its tasks, rulings, questions and answers, or change one: active (approving its plan, or asking you to), done with a report (after its final review and finish step; `pullRequest` for a pull request), cancelled, a ruling, what it comes after (`after`); ask you about it or withdraw a question (`ask`, `withdraw`); with its close, what it would change in the team (`suggestions`) (*Goals*, *Questions on a goal*, *Goals in order*, *Rulings*, *Finishing a goal*, *Suggestions*); with `team`, a goal of a team that works for this one: read it, approve its plan or send it back, answer its questions (`answers`), or pass it on to you (`askUser`) (*Teams that work for a team*) |
-| `team_request_role` | lead | start a role's session now, capacity allowing |
+| `team_request_role` | lead | start a role's session now, capacity allowing; in a paused team, once it goes on |
 | `team_propose_team` | lead | ask for a team that works for its own — one its template names, or a new one from a template of yours, what it would own, why — which you start or decline (*A team the lead asks for*) |
 | `team_propose_role` | lead | ask for a role the team lacks — its charter, the files it may change, why — which you grant or decline, or which joins at once in a team that lets its lead add roles (*A role the lead asks for*) |
 | `team_send` | everyone (`to: "all"`, `"<team>/lead"`: the lead) | write to another role, to the lead or to every role (*Team messages*); to the lead of another team of the application (*The leads of an application*) |

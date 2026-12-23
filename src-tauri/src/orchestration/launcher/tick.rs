@@ -477,15 +477,21 @@ async fn tick_team(
                 .cloned()
         });
         // While its task is in review it takes only reviews: its next
-        // commits would blur that task's diff. While Mother Claude's gate
-        // runs in its worktree it takes nothing, and is not stopped as
-        // idle: the gate's failure comes back to it.
+        // commits would blur that task's diff. While Mother Claude's checks
+        // of it have yet to end it takes nothing: a review would move the
+        // worktree they run in.
         let in_review = tasks
             .iter()
             .any(|t| t.stage().is_some() && t.role.as_deref() == Some(role.id.as_str()));
-        let gating = tasks
+        let mut checked = tasks
             .iter()
-            .any(|t| t.gate_pending() && t.role.as_deref() == Some(role.id.as_str()));
+            .filter(|t| t.gate_pending() && t.role.as_deref() == Some(role.id.as_str()));
+        let gating = checked.clone().next().is_some();
+        // One that runs here is over in minutes, and its failure comes back
+        // to it: its session is kept for that. Not for one that waits its
+        // turn, or for another computer, which may be off for days: no
+        // check needs the session, and a failure starts it again.
+        let checked_now = checked.any(|t| t.gate.as_ref().is_some_and(GateRun::runs_here));
         let next = next_task(
             &tasks,
             role,
@@ -706,7 +712,7 @@ async fn tick_team(
         let nothing = if role.lead {
             own_moves(state, team, role).is_empty()
         } else {
-            held.is_none() && next.is_none() && !gating
+            held.is_none() && next.is_none() && !checked_now
         };
         if !nothing || slot.wanted || slot.foreign {
             if rt.idle_since.is_some() {

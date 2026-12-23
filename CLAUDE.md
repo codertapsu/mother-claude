@@ -193,7 +193,7 @@ lead's decision (`Board::no_result`, `need: decision`). A quiet lead is
 reminded of each of its own moves once; one that has none is stopped as an
 idle role is, whoever still works, and its next move starts it again
 (`RoleSlot.rests`; so does one whose session ended by itself, never one a
-person stopped). **A stalled team**
+person stopped until its stopped team is resumed). **A stalled team**
 (`needs::stall`, `NeedKind::Stalled`): a role quiet 20 minutes with
 moves of its own still waiting after their reminder, or silent 30 in a
 turn (`teams::silent_since`: its stream's last work, never while a card
@@ -750,8 +750,10 @@ first, then the team that runs the fewest workers there, then the one that
 has waited longest, a task's priority only inside its team; the loop asks
 for every team's starts in that order (`capacity::asks_first`), and a
 worker gives its place back to a team that waits for it
-(`capacity::gives_back`: with nothing to do, or between two tasks after 10
-minutes; on another computer that computer says so, `placeWanted`). Outcomes go to `outcomes.jsonl` and are
+(`capacity::gives_back`: with nothing to do — which it has while its
+finished work waits for a check, unless one runs in its worktree here —, or
+between two tasks after 10 minutes; on another computer that computer says
+so, `placeWanted`). Outcomes go to `outcomes.jsonl` and are
 joined with the session's usage from its transcripts through the index
 (`claude/index/window.rs`, a line at a time); every dollar is an estimate.
 `scheduler.json` and `routing-policy.json` are ours (0600, read field by

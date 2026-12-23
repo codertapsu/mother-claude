@@ -200,6 +200,15 @@ pub async fn resume_team(
         "Resuming a team whose gate Mother Claude runs",
     )?;
     state.teams.update(&id, |t| {
+        if t.stopped {
+            // Its lead goes on with what waits for it, as one that rests
+            // does: what it was told before the stop went with it.
+            let mut roles = t.template.roles.iter();
+            let lead = roles.find(|r| r.lead).map(|r| r.id.clone());
+            if let Some(slot) = lead.and_then(|id| t.roles.get_mut(&id)) {
+                slot.rests = slot.session_id.is_some() && !slot.foreign;
+            }
+        }
         t.stopped = false;
         t.gate_sha256 = gate_sha256.clone();
         t.check_machines = check_machines.clone();

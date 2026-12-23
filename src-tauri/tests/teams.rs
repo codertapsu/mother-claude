@@ -8920,11 +8920,178 @@ async fn teams_take_turns_at_this_computers_places() {
     assert_eq!(queue().await, 0);
 }
 
+/// A worker is kept for the check that runs in its worktree, and for no
+/// other (docs/TEAMS.md "How a team runs", 5): while its work waits for a
+/// check on a computer that is off, for days maybe, its place goes to the
+/// team that waits for it. A failure there starts it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_worker_whose_checks_wait_for_a_computer_gives_its_place_back() {
+    use mother_claude_lib::claude::registry::now_ms;
+    use mother_claude_lib::machines::{self, grants::Grants, protocol::MachineInfo};
+    use mother_claude_lib::orchestration::board::{BoardError, GateOf, GateState, GateStep};
+    use mother_claude_lib::orchestration::capacity;
+    let f = boot().await;
+    let desk = f.desktop();
+    repository(&f.project);
+    let mut limits = f.st.scheduler.limits();
+    limits.user_cap = 1;
+    f.st.scheduler.set_limits(limits);
+    // Paired once, and never there while this test runs.
+    let pc: MachineInfo = serde_json::from_value(json!({
+        "id": "0a".repeat(16), "name": "DESKTOP-PC", "os": "windows",
+        "versions": { "app": "0.22.0" }, "key": "ab".repeat(32)
+    }))
+    .unwrap();
+    machines::add_peer(&f.st, &pc, Grants::default(), None).unwrap();
+    let blog = f.project.parent().unwrap().join("blog");
+    std::fs::create_dir_all(blog.join(".git")).unwrap();
+    let start = |folder: PathBuf, id: &'static str, integration: Value| {
+        let (f, desk) = (&f, desk.clone());
+        async move {
+            let template = json!({
+                "id": id, "name": id,
+                // Idle roles are never stopped for nothing.
+                "idleStopMinutes": 0,
+                "integration": integration,
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true},
+                    {"id": "dev", "title": "Developer", "worktree": true}
+                ]
+            });
+            let (s, t) = f
+                .call("POST", "/team-templates", &desk, Some(template))
+                .await;
+            assert_eq!(s, StatusCode::CREATED, "{t}");
+            let mut body = json!({ "project": folder.to_string_lossy(), "template": id });
+            let (mut s, mut team) = f.call("POST", "/teams", &desk, Some(body.clone())).await;
+            if s == StatusCode::CONFLICT {
+                body["acceptCommand"] = team["error"]["sha256"].clone();
+                (s, team) = f.call("POST", "/teams", &desk, Some(body)).await;
+            }
+            assert_eq!(s, StatusCode::CREATED, "{team}");
+            team["id"].as_str().unwrap().to_string()
+        }
+    };
+    // Its check here ends when this test says so.
+    let checks = json!({
+        "review": false, "gateRunner": "auto",
+        "gate": "while [ ! -f go.txt ]; do sleep 0.05; done; echo all good",
+        "checks": [
+            { "id": "windows", "title": "On Windows", "cmd": "npm test", "machine": "DESKTOP-PC" }
+        ]
+    });
+    let shop = start(f.project.clone(), "checked", checks).await;
+    let blog = start(blog, "plain", json!({ "review": false })).await;
+    let task = |team: &str, title: &'static str| {
+        let (f, desk, path) = (&f, desk.clone(), format!("/teams/{team}/tasks"));
+        async move {
+            let body = json!({ "title": title, "goal": "Do it.", "role": "dev" });
+            let (s, v) = f.call("POST", &path, &desk, Some(body)).await;
+            assert_eq!(s, StatusCode::CREATED, "{v}");
+            v["id"].as_u64().unwrap()
+        }
+    };
+    let up = |team: &str| {
+        f.role_session(team, "dev")
+            .is_some_and(|s| f.st.control.controls(&s))
+    };
+    let waits = |team: &str| {
+        let waits = f.st.teams.runtime(team, "dev").waiting;
+        waits.map(|w| w.reasons.join("; ")).unwrap_or_default()
+    };
+    let one_runs = "1 role session run already (your limit is 1)";
+    let idle = |team: &str| {
+        let since = now_ms() - capacity::GIVE_BACK_AFTER_MS - 1_000;
+        f.st.teams
+            .with_runtime(team, "dev", |r| r.idle_since = Some(since));
+    };
+    let project = f.st.teams.get(&shop).unwrap().project;
+    let login = task(&shop, "Login").await;
+    let steps = || {
+        let run =
+            f.st.teams
+                .boards
+                .read(&project, |b| b.get(login).and_then(|t| t.gate.clone()));
+        run.map(|g| g.steps).unwrap_or_default()
+    };
+    launcher::tick(&f.st).await;
+    assert!(up(&shop));
+    task(&blog, "Post").await;
+    launcher::tick(&f.st).await;
+    assert_eq!(waits(&blog), one_runs);
+
+    // ── its check runs in its worktree: it is kept ──
+    let wt = worktree_for(&f, "dev");
+    commit_in(&wt, &[("login.ts", "export {};\n")], "the login");
+    let dev = f.role_session(&shop, "dev").unwrap();
+    until_quiet(&f, &dev).await;
+    let args = json!({ "id": login, "summary": "It is in." });
+    json_of(&f.tool(Some(&dev), "task_done", args).await);
+    tick_until(&f.st, "its check runs here", || {
+        steps().first().map(|s| s.state) == Some(GateState::Running)
+    })
+    .await;
+    until_quiet(&f, &dev).await;
+    idle(&shop);
+    launcher::tick(&f.st).await;
+    assert!(up(&shop), "a failure would come back to it");
+
+    // ── the other computer is off: its place goes to the other team ──
+    std::fs::write(wt.join("go.txt"), "go\n").unwrap();
+    tick_until(&f.st, "the check there waits", || {
+        let s = steps();
+        s[0].state == GateState::Passed && s[1].waits.is_some()
+    })
+    .await;
+    let mut rx = f.st.bus.subscribe();
+    idle(&shop);
+    launcher::tick(&f.st).await;
+    assert!(!up(&shop) && up(&blog));
+    let said = notices(&mut rx);
+    assert!(
+        said.iter().any(|n| n
+            == "Stopped the Developer role of shop: it had nothing to do, and dev in blog waits \
+                for its place"),
+        "{said:?}"
+    );
+    launcher::tick(&f.st).await;
+    assert_eq!(waits(&shop), "", "nothing for it to do yet");
+
+    // ── the check fails there: it starts again, once there is a place ──
+    let rule = f.st.teams.get(&shop).unwrap().review_rule();
+    let failed = f.st.teams.boards.mutate(&project, |b| {
+        let of = GateOf::Task(login);
+        b.step_started(of, 1, "windows", None, now_ms());
+        let end = GateStep {
+            state: GateState::Failed,
+            exit: Some(1),
+            tail: "1 test failed".into(),
+            ..GateStep::new("windows", "npm test")
+        };
+        Ok::<_, BoardError>(b.step_ended(of, 1, end, &rule, now_ms()).is_some())
+    });
+    assert!(failed.unwrap());
+    launcher::tick(&f.st).await;
+    assert_eq!(waits(&shop), one_runs);
+    let (s, v) = f
+        .call("POST", &format!("/teams/{blog}/stop"), &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    tick_until(&f.st, "it is back", || up(&shop)).await;
+    let dev = f.role_session(&shop, "dev").unwrap();
+    wait_for("what failed there", || {
+        let said = messages_in(&wt, &dev);
+        said.iter().any(|m| m.contains("1 test failed"))
+    })
+    .await;
+}
+
 /// A lead with nothing to do gives its place back (docs/TEAMS.md "How a
 /// team runs"): idle for the template's minutes with nothing that waits for
 /// it, it stops, whoever still works; its next move starts it again, told
 /// what waits, also when the notice of it was lost. One a person stopped
-/// stays down, and one whose session ended by itself comes back.
+/// stays down until its team is resumed, and one whose session ended by
+/// itself comes back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lead_with_nothing_to_do_stops_until_its_next_move() {
     use mother_claude_lib::claude::owned;
@@ -9089,6 +9256,28 @@ async fn a_lead_with_nothing_to_do_stops_until_its_next_move() {
         assert_eq!(up(), back, "after {ran} ms");
     }
     wait_for("one start more", || starts() == before + 1).await;
+
+    // ── its team stopped, then resumed: it goes on with what waits ──
+    until_quiet(&f, &lead).await;
+    let reviews = || {
+        let all = f.messages(&lead).into_iter();
+        all.filter(|m| m.contains(review)).count()
+    };
+    let before = reviews();
+    let ask = |what: &'static str| {
+        let (f, desk, path) = (&f, desk.clone(), format!("/teams/{team}/{what}"));
+        async move {
+            let (s, v) = f.call("POST", &path, &desk, Some(json!({}))).await;
+            assert_eq!(s, StatusCode::OK, "{what}: {v}");
+        }
+    };
+    ask("stop").await;
+    wait_for("its process to end", || !up()).await;
+    launcher::tick(&f.st).await;
+    assert!(!up(), "a stopped team starts nobody");
+    ask("resume").await;
+    tick_until(&f.st, "the lead came back", up).await;
+    wait_for("what waits for it", || reviews() == before + 1).await;
 }
 
 type Bus = tokio::sync::broadcast::Receiver<std::sync::Arc<mother_claude_lib::state::ServerEvent>>;
@@ -13420,6 +13609,7 @@ async fn a_teams_view_goes_out_again_once_after_its_board_changes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_paused_team_holds_its_sessions_until_it_goes_on() {
     use mother_claude_lib::claude::{owned, usage_guard};
+    use mother_claude_lib::orchestration::teams::StartClaim;
 
     let f = boot().await;
     let desk = f.desktop();
@@ -13487,6 +13677,7 @@ async fn a_paused_team_holds_its_sessions_until_it_goes_on() {
     assert!(usage_guard::paused_summary(&f.st, &re).is_none());
 
     // ── confirmed: the lead pauses at once, the researcher after its step ──
+    let before_it = f.st.teams.get(&team_id).unwrap();
     let (s, view) = f
         .call("POST", &pause, &phone, Some(json!({ "confirmed": true })))
         .await;
@@ -13529,6 +13720,19 @@ async fn a_paused_team_holds_its_sessions_until_it_goes_on() {
     // ── meanwhile nothing starts, is handed out or is written to ──
     let lead_heard = f.messages(&lead).len();
     let re_heard = f.messages(&re).len();
+    // (The lead asks for a role in the last step it takes.)
+    let ask = json!({ "role": "synthesiser" });
+    let asked = json_of(&f.tool(Some(&lead), "team_request_role", ask).await);
+    assert_eq!(asked["state"], "waiting", "{asked}");
+    assert_eq!(asked["reasons"], json!(["The team is paused."]), "{asked}");
+    let start = launcher::start_role(&f.st, &team_id, "synthesiser", None, &[]).await;
+    let why = start.expect_err("nothing starts").to_string();
+    assert!(why.starts_with("The team is paused"), "{why}");
+    assert_eq!(
+        f.st.teams.claim_start(&before_it, "synthesiser"),
+        StartClaim::Changed,
+        "nor what was about to"
+    );
     let (s, created) = f
         .call(
             "POST",

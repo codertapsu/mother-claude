@@ -442,8 +442,8 @@ pub async fn start_role(
         .teams
         .get(team_id)
         .ok_or_else(|| StartError::Refused("No such team.".into()))?;
-    if team.stopped {
-        return Err(StartError::Refused("The team is stopped.".into()));
+    if let Some(why) = halted(&team) {
+        return Err(StartError::Refused(why.into()));
     }
     let role = team
         .role(role_id)
@@ -631,6 +631,15 @@ async fn start_remote(
     .unwrap_or_else(|| Err(StartError::Failed("Mother Claude is shutting down.".into())))
 }
 
+/// Why nothing of `team` starts: it is stopped, or paused.
+fn halted(team: &Team) -> Option<&'static str> {
+    if team.stopped {
+        return Some("The team is stopped.");
+    }
+    let paused = team.paused.is_some();
+    paused.then_some("The team is paused: nothing of it starts until it goes on.")
+}
+
 /// Claim a role's start for `team` as the caller read it
 /// ([`super::teams::Teams::claim_start`]): refused while it starts already,
 /// or when its roles or settings changed since (the next pass starts it as
@@ -643,10 +652,17 @@ fn claim(state: &AppState, team: &Team, role: &RoleDef) -> Result<(), StartError
             "The {} role is starting.",
             role.title
         ))),
-        StartClaim::Changed => Err(StartError::Refused(format!(
-            "The team changed while the {} role was about to start: it starts as it is now.",
-            role.title
-        ))),
+        StartClaim::Changed => {
+            let now = state.teams.get(&team.id);
+            Err(StartError::Refused(match now.as_ref().and_then(halted) {
+                Some(why) => why.to_string(),
+                None => format!(
+                    "The team changed while the {} role was about to start: it starts as it \
+                         is now.",
+                    role.title
+                ),
+            }))
+        }
     }
 }
 

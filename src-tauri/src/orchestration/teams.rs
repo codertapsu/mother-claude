@@ -838,8 +838,9 @@ pub enum StartClaim {
     Claimed,
     /// Another start, or a take, of the role runs.
     Starting,
-    /// The team is gone, or its roles or settings changed since the caller
-    /// read it (docs/TEAMS.md "Changing a running team"): read it again.
+    /// The team is gone, was stopped or paused, or its roles or settings
+    /// changed since the caller read it (docs/TEAMS.md "Changing a running
+    /// team"): read it again.
     Changed,
 }
 
@@ -1157,15 +1158,16 @@ impl Teams {
 
     /// Claim the start of `role` (or its take by a session) for team
     /// `seen` as the caller read it: refused while another start or take
-    /// of it runs, and when the team's roles or settings changed since
-    /// `seen` was read — the start would run the role as it was. Under the
-    /// lock [`Self::edit`] takes.
+    /// of it runs, and when the team was stopped or paused, or its roles or
+    /// settings changed, since `seen` was read — the start would run the
+    /// role as it was. Under the lock [`Self::edit`] takes.
     pub fn claim_start(&self, seen: &Team, role: &str) -> StartClaim {
         let mut inner = self.lock();
-        let same = inner
-            .teams
-            .get(&seen.id)
-            .is_some_and(|t| t.template == seen.template && t.overrides == seen.overrides);
+        let same = inner.teams.get(&seen.id).is_some_and(|t| {
+            (t.stopped, t.paused.is_some()) == (seen.stopped, seen.paused.is_some())
+                && t.template == seen.template
+                && t.overrides == seen.overrides
+        });
         if !same {
             return StartClaim::Changed;
         }
