@@ -60,6 +60,12 @@ fn isolate() {
     });
 }
 
+/// How long to wait for what takes at most `secs` seconds on a Mac: a busy
+/// PC takes its time to start each PowerShell and each git.
+fn patience(secs: u64) -> Duration {
+    Duration::from_secs(if cfg!(windows) { 3 * secs } else { secs })
+}
+
 struct Machine {
     st: AppState,
     url: String,
@@ -141,7 +147,7 @@ impl Machine {
     }
 
     async fn wait(&self, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(45);
+        let deadline = Instant::now() + patience(45);
         loop {
             let v = self.view().await;
             if pred(&v) {
@@ -427,7 +433,7 @@ async fn world_with_grants(a_gives: Value, b_gives: Value) -> World {
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     let a_folder = r.a.to_string_lossy().into_owned();
-    let deadline = Instant::now() + Duration::from_secs(45);
+    let deadline = Instant::now() + patience(45);
     while machines::roots::map_here(&b.st, &ida, &a_folder).is_none() {
         assert!(Instant::now() < deadline, "the root never reached B");
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -643,7 +649,7 @@ impl World {
 
 /// The role session's spawn B recorded for `binding`'s `n`-th start.
 async fn spawned(b: &Machine, n: usize) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + patience(30);
     loop {
         let all = b.st.machines.recorded_role_spawns();
         if all.len() >= n {
@@ -1252,7 +1258,7 @@ async fn a_running_role_elsewhere_gets_each_tasks_code_before_the_task() {
         let w = &w;
         async move {
             let start = format!("[Mother Claude · assignment] Task {id}:");
-            let deadline = Instant::now() + Duration::from_secs(40);
+            let deadline = Instant::now() + patience(40);
             loop {
                 launcher::tick(&w.a.st).await;
                 let said = w.b.st.machines.recorded_role_messages();
@@ -1375,7 +1381,7 @@ async fn a_reviewer_elsewhere_reads_the_commit_under_review() {
     put(&w.r.a, "docs/plan.md", "Next: the paths.\n");
     git(&w.r.a, &["add", "-A"]);
     git(&w.r.a, &["commit", "-q", "-m", "the plan"]);
-    let deadline = Instant::now() + Duration::from_secs(40);
+    let deadline = Instant::now() + patience(40);
     let review = loop {
         launcher::tick(&w.a.st).await;
         let spawns = w.b.st.machines.recorded_role_spawns();
@@ -1410,7 +1416,7 @@ async fn a_reviewer_elsewhere_reads_the_commit_under_review() {
     let told = |start: String| {
         let w = &w;
         async move {
-            let deadline = Instant::now() + Duration::from_secs(40);
+            let deadline = Instant::now() + patience(40);
             loop {
                 launcher::tick(&w.a.st).await;
                 let said = w.b.st.machines.recorded_role_messages();
@@ -1883,7 +1889,7 @@ async fn without_run_or_with_machines_off_the_role_does_not_start_there() {
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + patience(20);
     while w.b.st.machines.recorded_role_stops().len() < 2 {
         assert!(Instant::now() < deadline, "the role kept running on B");
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1999,7 +2005,7 @@ async fn a_role_elsewhere_of_a_team_in_a_copy_uses_the_projects_checkout_there()
     let r = w.b.tool(&session, "task_done", args).await;
     assert!(!is_error(&r), "{}", text(&r));
     let branches = |top: &Path| git(top, &["branch", "--list", "mother-claude/*"]);
-    let deadline = Instant::now() + Duration::from_secs(40);
+    let deadline = Instant::now() + patience(40);
     while branches(&pay).is_empty() {
         assert!(Instant::now() < deadline, "its work did not come back");
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -3868,7 +3874,7 @@ async fn a_role_whose_folder_is_on_another_computer_works_in_it_there() {
     assert_eq!(st, StatusCode::OK, "{v}");
     let (st, _) = w.a.call("DELETE", &format!("/teams/{team}"), None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + patience(30);
     loop {
         let (_, v) = w.b.call("GET", "/machines/roles", None).await;
         if v["roles"].as_array().is_some_and(Vec::is_empty) {
@@ -4318,7 +4324,7 @@ async fn a_role_in_place_needs_the_mode_the_grants_and_a_trusted_folder_of_its_o
     let stopped = |n: usize| {
         let b = &w.b;
         async move {
-            let deadline = Instant::now() + Duration::from_secs(20);
+            let deadline = Instant::now() + patience(20);
             while b.st.machines.recorded_role_stops().len() < n {
                 assert!(Instant::now() < deadline, "the role kept running on B");
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -4542,7 +4548,7 @@ async fn a_start_refused_there_goes_on_with_the_binding_it_made_known() {
     let refused_there = |team: String, task: u64| {
         let (w, not_heard) = (&w, &not_heard);
         async move {
-            let deadline = Instant::now() + Duration::from_secs(60);
+            let deadline = Instant::now() + patience(60);
             loop {
                 not_heard();
                 let e = launcher::start_role(&w.a.st, &team, "windows", Some(task), &[])
@@ -4566,7 +4572,7 @@ async fn a_start_refused_there_goes_on_with_the_binding_it_made_known() {
             assert_eq!(st, StatusCode::OK, "{v}");
             let (st, _) = w.a.call("DELETE", &format!("/teams/{team}"), None).await;
             assert_eq!(st, StatusCode::NO_CONTENT);
-            let deadline = Instant::now() + Duration::from_secs(30);
+            let deadline = Instant::now() + patience(30);
             while !w.b.st.machines.work.roles.all().is_empty() {
                 assert!(Instant::now() < deadline, "B kept the role");
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -4668,7 +4674,7 @@ async fn a_role_removed_while_its_computer_is_away_is_taken_away_once_it_is_back
     assert_eq!(st, StatusCode::OK, "{v}");
     let (st, _) = w.a.call("DELETE", &format!("/teams/{team}"), None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + patience(60);
     while kept().is_empty() {
         assert!(Instant::now() < deadline, "the removal was not kept");
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -4706,7 +4712,7 @@ async fn a_role_removed_while_its_computer_is_away_is_taken_away_once_it_is_back
     // ── B is back: the next try takes the role away there ──
     machines::set_enabled(&w.b.st, true);
     greet(&w.a, &w.b).await;
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + patience(60);
     let mut at = first;
     while on_b() > 0 || !kept().is_empty() {
         assert!(Instant::now() < deadline, "B kept the role: {:?}", kept());
@@ -4893,7 +4899,7 @@ async fn a_running_team_s_role_goes_to_another_computer_only_with_the_right_and_
         "{e}"
     );
     launcher::stop_role(&w.a.st, &team, "windows", "done").await;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + patience(30);
     while w
         .a
         .st
@@ -4925,7 +4931,7 @@ async fn a_running_team_s_role_goes_to_another_computer_only_with_the_right_and_
     assert_eq!(s, StatusCode::OK, "{v}");
     assert!(w.a.st.teams.get(&team).unwrap().role("windows").is_none());
     // Taken away on B too: its binding, and nothing kept to ask again.
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + patience(30);
     while !w.b.st.machines.work.roles.all().is_empty() {
         assert!(Instant::now() < deadline, "B kept the role");
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -5153,7 +5159,7 @@ impl World {
     /// The message starting with `start` a session on B got, the launcher's
     /// loop running meanwhile.
     async fn told(&self, start: &str) -> String {
-        let deadline = Instant::now() + Duration::from_secs(40);
+        let deadline = Instant::now() + patience(40);
         loop {
             launcher::tick(&self.a.st).await;
             let said = self.b.st.machines.recorded_role_messages();
@@ -5168,7 +5174,7 @@ impl World {
 
     /// The launch of `role` on B, once the loop started it.
     async fn told_at_start(&self, role: &str) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(40);
+        let deadline = Instant::now() + patience(40);
         loop {
             launcher::tick(&self.a.st).await;
             let spawns = self.b.st.machines.recorded_role_spawns();
@@ -5204,7 +5210,7 @@ impl World {
         what: &str,
         pred: impl Fn(&Value) -> bool,
     ) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(90);
+        let deadline = Instant::now() + patience(90);
         loop {
             gate::pump(&self.a.st).await;
             let t = self.a.task(team, task).await;
@@ -5223,7 +5229,7 @@ impl World {
         let body = json!({ "status": "todo", "note": "Once more." });
         let (s, v) = self.a.call("PATCH", &path, Some(body)).await;
         assert_eq!(s, StatusCode::OK, "{v}");
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + patience(30);
         while self.a.task(team, task).await["status"] == "todo" {
             assert!(Instant::now() < deadline, "it was not handed out again");
             launcher::tick(&self.a.st).await;
@@ -5233,7 +5239,7 @@ impl World {
 
     /// A run on B runs its command.
     async fn running_on_b(&self) {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + patience(30);
         while !self
             .runs_on_b()
             .await
@@ -5408,7 +5414,7 @@ async fn a_finished_task_is_checked_on_each_computer_at_its_commit() {
     assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
     // (git takes the folder away first, then its own record of it.)
     let trees = || git(&w.r.b, &["worktree", "list", "--porcelain"]);
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + patience(30);
     while there.exists() || trees().contains(&of_team) {
         assert!(Instant::now() < deadline, "it stays on B: {}", trees());
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -5596,16 +5602,20 @@ async fn a_check_elsewhere_is_stopped_at_its_time_and_on_a_cancel() {
     let (session, folder) = w.windows_on(&team, task, 1).await;
     put(&folder, "src/win.rs", "// windows\n");
     finish(&w.b, &session, task).await;
-    w.a.st.teams.gates.set_timeout(Some(Duration::from_secs(2)));
+    // Enough for the check here, which starts a shell too.
+    let limit = if cfg!(windows) { 20 } else { 2 };
+    let time = Some(Duration::from_secs(limit));
+    w.a.st.teams.gates.set_timeout(time);
     let t = w
         .checked(&team, task, "out of time", |t| {
             t["gate"]["state"] == "timedOut"
         })
         .await;
-    assert_eq!(t["gate"]["steps"][1]["note"], "within 2 s", "{t:#}");
+    let note = format!("within {limit} s");
+    assert_eq!(t["gate"]["steps"][1]["note"], note, "{t:#}");
     assert_eq!(t["status"], "todo", "a failure: back to its role");
     let over = |v: &[Value]| v.iter().all(|r| r["state"] == "cancelled");
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + patience(20);
     while !over(&w.runs_on_b().await) {
         assert!(Instant::now() < deadline, "it goes on there");
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -5729,7 +5739,7 @@ async fn the_whole_change_is_checked_on_every_computer_before_its_final_review()
     let review = |what: &'static str, pred: fn(&Value) -> bool| {
         let (w, team) = (&w, team.clone());
         async move {
-            let deadline = Instant::now() + Duration::from_secs(90);
+            let deadline = Instant::now() + patience(90);
             loop {
                 launcher::tick(&w.a.st).await;
                 let path = format!("/teams/{team}/goals/{id}");
@@ -5891,7 +5901,7 @@ async fn an_application_is_put_together_from_its_repositories_to_be_checked() {
     let checked = |goal: u64, what: &'static str, pred: fn(&Value) -> bool| {
         let (w, shop) = (&w, shop.clone());
         async move {
-            let deadline = Instant::now() + Duration::from_secs(90);
+            let deadline = Instant::now() + patience(90);
             loop {
                 launcher::tick(&w.a.st).await;
                 let path = format!("/teams/{shop}/goals/{goal}");
@@ -6049,7 +6059,7 @@ async fn you_may_go_on_without_a_computer_and_the_goal_keeps_that() {
                 .1
         }
     };
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + patience(60);
     loop {
         launcher::tick(&w.a.st).await;
         let steps = goal().await["review"]["gate"]["steps"].clone();
@@ -6157,7 +6167,7 @@ impl World {
 
     /// Goal 1 of `team` once `pred` holds, the launcher's loop running.
     async fn goal_once(&self, team: &str, what: &str, pred: impl Fn(&Value) -> bool) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(90);
+        let deadline = Instant::now() + patience(90);
         loop {
             launcher::tick(&self.a.st).await;
             let path = format!("/teams/{team}/goals/1");
