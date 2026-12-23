@@ -87,6 +87,7 @@ import {
   normalizeSchedules,
 } from './schedules';
 import { PinsView, normalizePins } from './pins';
+import { ChatGptBrowser, ChatGptView, normalizeChatGpt } from './chatgpt';
 import { RestartsView, normalizeRestarts } from './restarts';
 import { TeamApplication, normalizeApplication } from './application';
 import {
@@ -2547,6 +2548,46 @@ export class ApiService {
     );
     if (!s) throw unreadable();
     return s;
+  }
+
+  // ───────────────────────────────────────── ChatGPT (docs/CHATGPT.md)
+
+  /** `GET /api/chatgpt`: found or not, turned on or not, who is signed in,
+   * the plan's windows. */
+  async getChatGpt(): Promise<ChatGptView> {
+    return this.chatGptView(await this.req<unknown>('/chatgpt'));
+  }
+
+  /** Desktop: *Use ChatGPT in Mother Claude*, or not. */
+  async setChatGpt(enabled: boolean): Promise<ChatGptView> {
+    return this.chatGptView(
+      await this.req<unknown>('/chatgpt', { method: 'PUT', body: JSON.stringify({ enabled }) }),
+    );
+  }
+
+  /** Look for it and read its account now. */
+  async refreshChatGpt(): Promise<ChatGptView> {
+    return this.chatGptView(await this.post<unknown>('/chatgpt/refresh', {}));
+  }
+
+  /** Desktop: open ChatGPT's sign-in page in the default browser. */
+  async signInChatGpt(): Promise<void> {
+    await this.post<unknown>('/chatgpt/sign-in', {});
+  }
+
+  /** Desktop: open the waiting sign-in's page again. */
+  async openChatGptSignIn(browser: ChatGptBrowser): Promise<void> {
+    await this.post<unknown>('/chatgpt/sign-in/open', { browser });
+  }
+
+  async cancelChatGptSignIn(): Promise<void> {
+    await this.req<unknown>('/chatgpt/sign-in', { method: 'DELETE' });
+  }
+
+  private chatGptView(raw: unknown): ChatGptView {
+    const v = normalizeChatGpt(raw);
+    if (!v) throw unreadable();
+    return v;
   }
 
   /** *Ask before quitting* (the desktop app's setting, on by default). */

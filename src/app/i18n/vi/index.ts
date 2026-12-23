@@ -1,4 +1,5 @@
 import type { Dict } from '../../core/i18n/i18n';
+import chatgpt from './chatgpt.json';
 import claudeApi from './claude-api.json';
 import common from './common.json';
 import control from './control.json';
@@ -38,4 +39,5 @@ export const VI: Dict = {
   ...plugins,
   ...sessions,
   ...claudeApi,
+  ...chatgpt,
 };

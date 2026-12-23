@@ -44,6 +44,7 @@ import type { MachinesFrame, RemoteFrame, RemoteSessionsView } from './machines'
 import { MoveFrame, normalizeMove } from './moves';
 import type { PermissionsFrame } from './permission-rules';
 import type { UsageGuardFrame } from './usage-guard';
+import type { ChatGptFrame } from './chatgpt';
 import type { PinsFrame } from './pins';
 import type { RestartsFrame } from './restarts';
 import type { SchedulesFrame } from './schedules';
@@ -387,6 +388,9 @@ export class RealtimeService {
   /** `{t:'pins'}`: the pinned sessions changed. */
   private readonly pinsS = new Subject<PinsFrame>();
   readonly pins$: Observable<PinsFrame> = this.pinsS.asObservable();
+  /** `{t:'chatgpt', what}`: ChatGPT changed: refetch `/api/chatgpt`. */
+  private readonly chatgptS = new Subject<ChatGptFrame>();
+  readonly chatgpt$: Observable<ChatGptFrame> = this.chatgptS.asObservable();
   /** `{t:'restarts'}`: how long sessions a restart stopped are kept
    * changed, or all were dismissed. */
   private readonly restartsS = new Subject<RestartsFrame>();
@@ -1113,6 +1117,9 @@ export class RealtimeService {
         break;
       case 'pins':
         this.pinsS.next(frame);
+        break;
+      case 'chatgpt':
+        this.chatgptS.next(frame);
         break;
       case 'restarts':
         this.restartsS.next(frame);

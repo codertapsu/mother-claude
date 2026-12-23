@@ -2098,6 +2098,8 @@ export type ServerFrame =
   | import('./usage-guard').UsageGuardFrame
   // The pinned sessions changed (`core/pins.ts`).
   | import('./pins').PinsFrame
+  // ChatGPT changed (`core/chatgpt.ts`).
+  | import('./chatgpt').ChatGptFrame
   // How long sessions a restart stopped are kept, or all dismissed
   // (`core/restarts.ts`).
   | import('./restarts').RestartsFrame

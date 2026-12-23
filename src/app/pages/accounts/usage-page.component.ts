@@ -5,18 +5,23 @@ import { DEFAULT_ACCOUNT } from '../../core/accounts';
 import { AccountsService } from '../../core/accounts.service';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
+import { chatGptPlan } from '../../core/chatgpt';
+import { ChatGptService } from '../../core/chatgpt.service';
 import { RateLimitNote, normalizeCapacity, rateLimitText } from '../../core/capacity';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { AccountView } from '../../core/models';
+import { NowService } from '../../core/now.service';
 import { PLAN_INTERVALS, planIntervalLabel } from '../../core/plan-usage';
 import { PlanUsageService } from '../../core/plan-usage.service';
 import { RealtimeService } from '../../core/realtime.service';
 import { AccountChipComponent } from '../../shared/account-chip.component';
 import { TOKEN_NO_USAGE, signInLine } from '../../shared/accounts';
 import { DesktopOnlyComponent } from '../../shared/desktop-only.component';
+import { PlanMeterComponent } from '../../shared/plan-meter.component';
 import { PlanUsageComponent } from '../../shared/plan-usage.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
+import { relativeTime } from '../../shared/util';
 import { AccountsHeadComponent } from './accounts-head.component';
 
 /** Rate limits listed (the newest). */
@@ -27,7 +32,8 @@ const LIMITS_SHOWN = 5;
  * account's plan is left — every window with its reset time, extra usage,
  * when it was read, *Refresh* — with its sessions running; how often the
  * usage is read (set on the desktop, a phone sees the value); and the rate
- * limits the team sessions hit (from Teams › Capacity). The *Right now*
+ * limits the team sessions hit (from Teams › Capacity) — and, once it is
+ * turned on, ChatGPT's plan (docs/CHATGPT.md). The *Right now*
  * bar's meter and the plan usage everywhere else link here.
  */
 @Component({
@@ -36,6 +42,7 @@ const LIMITS_SHOWN = 5;
     AccountChipComponent,
     AccountsHeadComponent,
     DesktopOnlyComponent,
+    PlanMeterComponent,
     PlanUsageComponent,
     RouterLink,
     TimeAgoComponent,
@@ -92,6 +99,26 @@ const LIMITS_SHOWN = 5;
             <p class="muted small running">{{ runningText(a.id) }}</p>
           </section>
         }
+      }
+
+      @if (chatgpt.ready() && chatgpt.view()?.usage; as u) {
+        <section
+          class="card acct chatgpt"
+          [attr.aria-label]="'Plan usage of {name}' | t: { name: 'ChatGPT' }"
+        >
+          <div class="ahead">
+            <strong>ChatGPT</strong>
+            <span class="muted small who">{{ chatgptPlan() }}</span>
+          </div>
+          <div class="cmeters">
+            @for (w of u.windows; track w.key) {
+              <mc-plan-meter [window]="w" />
+            } @empty {
+              <p class="muted small none">{{ 'No usage has been read yet.' | t }}</p>
+            }
+          </div>
+          <p class="muted small running">{{ chatgptNote() }}</p>
+        </section>
       }
 
       <h2 id="interval">{{ 'Reading it' | t }}</h2>
@@ -180,8 +207,14 @@ const LIMITS_SHOWN = 5;
       section.card mc-plan-usage {
         margin-top: 0.2rem;
       }
-      .acct + .acct {
+      .acct + .acct,
+      .chatgpt {
         margin-top: 0.5rem;
+      }
+      .cmeters {
+        display: flex;
+        flex-direction: column;
+        gap: 0.85rem;
       }
       .ahead {
         display: flex;
@@ -231,6 +264,8 @@ export class UsagePageComponent {
   private readonly realtime = inject(RealtimeService);
   protected readonly accounts = inject(AccountsService);
   protected readonly plan = inject(PlanUsageService);
+  protected readonly chatgpt = inject(ChatGptService);
+  private readonly clock = inject(NowService);
   protected readonly isDesktop = inject(AuthService).isDesktop;
   protected readonly computer = computerNoun;
 
@@ -247,6 +282,15 @@ export class UsagePageComponent {
     const secs = this.plan.usage()?.intervalSecs;
     return PLAN_INTERVALS.some((o) => o.secs === secs);
   });
+  protected readonly chatgptPlan = computed(() => chatGptPlan(this.chatgpt.view()?.account?.plan));
+  protected readonly chatgptNote = computed(() => {
+    const at = this.chatgpt.view()?.usage?.fetchedAt;
+    return at
+      ? tr('The ChatGPT app uses the same plan. Read {time}.', {
+          time: relativeTime(at, this.clock.now()),
+        })
+      : tr('The ChatGPT app uses the same plan.');
+  });
   /** Live sessions by their account. */
   private readonly running = computed(() => {
     const out = new Map<string, number>();
@@ -261,6 +305,7 @@ export class UsagePageComponent {
   constructor() {
     void this.accounts.ensureLoaded();
     void this.plan.ensureLoaded();
+    this.chatgpt.ensureLoaded();
     void this.loadLimits();
   }
 

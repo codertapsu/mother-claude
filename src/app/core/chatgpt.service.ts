@@ -1,0 +1,95 @@
+import { Injectable, computed, inject, signal } from '@angular/core';
+
+import { ApiService } from './api.service';
+import { ChatGptBrowser, ChatGptView } from './chatgpt';
+import { RealtimeService } from './realtime.service';
+
+/**
+ * ChatGPT on the computer this dashboard shows (`GET /api/chatgpt`): loaded
+ * on first use, refetched on each `{t:'chatgpt'}` frame about it and after a
+ * reconnect.
+ */
+@Injectable({ providedIn: 'root' })
+export class ChatGptService {
+  private readonly api = inject(ApiService);
+  private readonly realtime = inject(RealtimeService);
+
+  readonly view = signal<ChatGptView | null>(null);
+  /** Turned on and signed in: a conversation can start. */
+  readonly ready = computed(() => this.view()?.state === 'ready');
+  /** It is on this computer, turned on or not. */
+  readonly here = computed(() => {
+    const state = this.view()?.state;
+    return !!state && state !== 'missing';
+  });
+
+  private started = false;
+  private loading: Promise<void> | null = null;
+  private again = false;
+
+  constructor() {
+    this.realtime.chatgpt$.subscribe((f) => {
+      if (this.started && f.what === 'status') void this.load();
+    });
+    this.realtime.refetch$.subscribe(() => {
+      if (this.started) void this.load();
+    });
+  }
+
+  /** Load once; frames keep it current from then on. */
+  ensureLoaded(): void {
+    if (this.started) return;
+    this.started = true;
+    void this.load();
+  }
+
+  /** Desktop: *Use ChatGPT in Mother Claude*. */
+  async setEnabled(enabled: boolean): Promise<void> {
+    this.view.set(await this.api.setChatGpt(enabled));
+  }
+
+  /** Look for it and read its account now. */
+  async refresh(): Promise<void> {
+    this.view.set(await this.api.refreshChatGpt());
+  }
+
+  /** Desktop: open ChatGPT's sign-in page. */
+  async signIn(): Promise<void> {
+    await this.api.signInChatGpt();
+    await this.load();
+  }
+
+  /** Desktop: open the waiting sign-in's page again, in that browser. */
+  async openSignIn(browser: ChatGptBrowser): Promise<void> {
+    await this.api.openChatGptSignIn(browser);
+  }
+
+  async cancelSignIn(): Promise<void> {
+    await this.api.cancelChatGptSignIn();
+    await this.load();
+  }
+
+  /** The view (one load at a time; a request meanwhile asks again). */
+  load(): Promise<void> {
+    if (this.loading) {
+      this.again = true;
+      return this.loading;
+    }
+    this.loading = this.fetch().finally(() => {
+      this.loading = null;
+      if (this.again) {
+        this.again = false;
+        void this.load();
+      }
+    });
+    return this.loading;
+  }
+
+  private async fetch(): Promise<void> {
+    try {
+      this.view.set(await this.api.getChatGpt());
+    } catch {
+      // An older server without ChatGPT, or offline: nothing to show.
+    }
+  }
+}

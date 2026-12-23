@@ -12,6 +12,7 @@ import {
 import { MOCK_ACCOUNT_WORK, buildAccounts } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { PlanUsage } from '../../core/models';
+import { ChatGptService } from '../../core/chatgpt.service';
 import { RealtimeService } from '../../core/realtime.service';
 import { UsagePageComponent } from './usage-page.component';
 
@@ -138,5 +139,33 @@ describe('UsagePageComponent: Accounts › Usage', () => {
     const value = el.querySelector('mc-desktop-only');
     expect(text(value?.querySelector('.value'))).toBe('Every 5 min');
     expect(text(value?.querySelector('.line'))).toBe('Changed on the desktop app.');
+  });
+
+  it("shows ChatGPT's plan once it is turned on", async () => {
+    let state = 'off';
+    backend.routes.set('/chatgpt', () => ({
+      status: 200,
+      body: {
+        enabled: state === 'ready',
+        state,
+        minVersion: '0.180.0',
+        account: { plan: 'plus' },
+        usage: {
+          available: true,
+          windows: [{ key: 'five_hour', label: '5 hours', pct: 12, resetsAt: NOW + 2 * H }],
+          fetchedAt: NOW - 120_000,
+        },
+      },
+    }));
+    const el = await render();
+    expect(el.querySelector('.chatgpt')).toBeNull();
+    state = 'ready';
+    backend.last?.frame({ t: 'chatgpt', what: 'status' });
+    await TestBed.inject(ChatGptService).load();
+    await settle();
+    const card = text(el.querySelector('.chatgpt'));
+    expect(card).toContain('Plus');
+    expect(card).toContain('5 hours');
+    expect(card).toContain('The ChatGPT app uses the same plan. Read 2m ago.');
   });
 });

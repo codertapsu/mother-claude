@@ -224,10 +224,13 @@ export function limitName(w: PlanWindow): string {
 
 /** A window's name in the language shown. The server names the windows it
  * knows from a fixed list (`claude/usage.rs`: "Current session", "Weekly ·
- * all models", "Weekly · Opus"…); any other name shows as it came. */
+ * all models", "Weekly · Opus"…; ChatGPT's, `chatgpt/account.rs`: "5 hours",
+ * "Weekly"); any other name shows as it came. */
 export function windowLabel(w: PlanWindow): string {
   const label = w.label.trim();
   if (label === 'Current session') return tr('Current session');
+  if (label === '5 hours') return tr('5 hours');
+  if (label === 'Weekly') return tr('Weekly');
   const weekly = /^Weekly · (.+)$/.exec(label);
   return weekly ? tr('Weekly · {scope}', { scope: scopeName(weekly[1]) }) : w.label;
 }

@@ -45,6 +45,7 @@ import { PlanUsageComponent } from '../../shared/plan-usage.component';
 import { Tone, shortPath } from '../../shared/util';
 import { AccountSheetComponent } from './account-sheet.component';
 import { AccountsHeadComponent } from './accounts-head.component';
+import { ChatGptCardComponent } from './chatgpt-card.component';
 import { IdentityWarningComponent } from './identity-warning.component';
 
 /** Recent moves and copies listed (their Undo lasts seven days; *See all*
@@ -108,7 +109,8 @@ interface ProjectRow {
  * data…* on each account, from the desktop or a paired phone (§13.9). On
  * the desktop only: adding, signing in (a browser login or a token),
  * re-checking and removing them; each one's plugin for sessions started
- * elsewhere in a line, to the table in Sessions started elsewhere.
+ * elsewhere in a line, to the table in Sessions started elsewhere. Below
+ * them, ChatGPT on this computer (docs/CHATGPT.md).
  */
 @Component({
   selector: 'mc-accounts',
@@ -117,6 +119,7 @@ interface ProjectRow {
     RouterLink,
     AccountsHeadComponent,
     AccountSheetComponent,
+    ChatGptCardComponent,
     DataJobComponent,
     EmptyStateComponent,
     IconComponent,

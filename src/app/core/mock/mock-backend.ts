@@ -47,6 +47,7 @@ import { MockDelete } from './mock-delete';
 import { MockMcp } from './mock-mcp';
 import { MockPermissions } from './mock-permissions';
 import { MockClaudeApi } from './mock-claude-api';
+import { MockChatGpt } from './mock-chatgpt';
 import { MockPlugins } from './mock-plugins';
 import { MockSwitch } from './mock-switch';
 import { MockMachines } from './mock-machines';
@@ -169,6 +170,8 @@ class FixtureBackend implements MockBackend {
   private readonly computerRuns: MockRuns | null;
   /** What Claude may do without asking (`/permissions*`, `remember`). */
   private readonly permissions: MockPermissions;
+  /** ChatGPT beside Claude (`/chatgpt*`). */
+  private readonly chatgpt: MockChatGpt;
 
   constructor(readonly role: MockRole) {
     const now = Date.now();
@@ -214,6 +217,9 @@ class FixtureBackend implements MockBackend {
     });
     this.mcp = new MockMcp(role === 'desktop', now);
     this.plugins = new MockPlugins(role === 'desktop', now);
+    this.chatgpt = new MockChatGpt(role === 'desktop', () =>
+      this.broadcast({ t: 'chatgpt', what: 'status' }),
+    );
     this.claudeApi = new MockClaudeApi(role === 'desktop', now, (on) => {
       const next = { ...this.fx.bridge };
       delete next.autostart;
@@ -520,6 +526,8 @@ class FixtureBackend implements MockBackend {
         return json(this.fx.planUsage);
       }
     }
+    const chatgpt = this.chatgpt.handle(path, method, body);
+    if (chatgpt) return chatgpt;
     // *Start Mother Claude when you sign in, in the tray* (`autostart.rs`).
     if (path === '/app/autostart') {
       if (method === 'PUT') {
