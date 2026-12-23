@@ -1,10 +1,12 @@
-//! ChatGPT in Mother Claude: its conversations beside Claude's, through
-//! Codex's *app-server*, which the ChatGPT app brings.
+//! ChatGPT in Mother Claude: its conversations beside Claude's, through Codex's *app-server*, which the
+//! ChatGPT app brings.
 //!
-//! This module is the *only* place that knows Codex, as `crate::claude` is
-//! for Claude Code: everything above it works with our own types, and what a
-//! newer Codex adds is passed over.
+//! This module is the *only* place that knows Codex's protocol, as
+//! `crate::claude` is for Claude Code: everything above it works with our own
+//! types, and what a newer Codex adds is passed over.
 //!
+//! * **Off until it is turned on** (*Use ChatGPT in Mother Claude*, the
+//!   desktop only), and then Codex runs only while something needs it.
 //! * **The person's own ChatGPT**: their sign-in, their data folder, their
 //!   plan. Nothing here reads Codex's sign-in file or writes into its folder,
 //!   and no API key is ever used.
@@ -13,17 +15,24 @@
 //!   application, not for a service.
 //! * **No test starts the real one**: Codex is looked for only once the app
 //!   says so ([`ChatGpt::enable_for_real`]); a test names its stand-in
-//!   ([`ChatGpt::use_program`]).
+//!   ([`ChatGpt::use_program`], `tests/fixtures/fake-codex.py`).
 
 pub mod install;
+pub mod rpc;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
+use serde_json::{json, Value};
 use tokio::sync::Mutex as AsyncMutex;
 
-use self::install::{Candidate, Found, Place, Platform};
+use self::install::{Candidate, Found, Install, Place, Platform};
+use self::rpc::{Asked, RpcError};
+use crate::state::AppState;
 
+/// What Mother Claude keeps (0600, in the app data dir).
+pub const FILE: &str = "chatgpt.json";
 /// Where Codex is, is looked up again after this long.
 const FOUND_FOR_MS: i64 = 5 * 60_000;
 
@@ -59,10 +68,13 @@ enum Source {
 #[derive(Debug, Default)]
 pub struct ChatGpt {
     source: Mutex<Source>,
+    enabled: AtomicBool,
+    path: Option<PathBuf>,
     /// What was found, and when.
     found: Mutex<Option<(i64, Found)>>,
     /// One look at a time.
     looking: AsyncMutex<()>,
+    pub rpc: rpc::Rpc,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -74,6 +86,22 @@ fn now_ms() -> i64 {
 }
 
 impl ChatGpt {
+    /// Reads what is kept (`data_dir: None`: in memory only).
+    pub fn load(data_dir: Option<&Path>) -> Self {
+        let path = data_dir.map(|d| d.join(FILE));
+        let kept = path.as_deref().and_then(crate::persist::read_json::<Value>);
+        let enabled = kept
+            .as_ref()
+            .and_then(|v| v.get("enabled"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Self {
+            enabled: AtomicBool::new(enabled),
+            path,
+            ..Self::default()
+        }
+    }
+
     /// From now on, look for the Codex installed here (the app, at startup).
     pub fn enable_for_real(&self) {
         *lock(&self.source) = Source::Installed;
@@ -83,6 +111,16 @@ impl ChatGpt {
     pub fn use_program(&self, program: impl Into<PathBuf>) {
         *lock(&self.source) = Source::Program(program.into());
         lock(&self.found).take();
+    }
+
+    /// It is turned on, and this computer may use it.
+    pub fn is_on(&self) -> bool {
+        self.enabled.load(Ordering::SeqCst) && *lock(&self.source) != Source::None
+    }
+
+    /// Codex must keep running.
+    pub fn is_needed(&self) -> bool {
+        false
     }
 
     /// Where Codex is and which one (`fresh`: look again now).
@@ -120,6 +158,43 @@ impl ChatGpt {
         *lock(&self.found) = Some((now_ms(), found.clone()));
         found
     }
+
+    /// The Codex to start.
+    async fn usable(&self) -> Result<Install, RpcError> {
+        if !self.is_on() {
+            return Err(RpcError::Off);
+        }
+        match self.found(false).await {
+            Found::Ready(i) => Ok(i),
+            other => Err(RpcError::Unavailable(
+                other.problem().unwrap_or_else(|| "No Codex.".into()),
+            )),
+        }
+    }
+
+    fn save(&self) -> std::io::Result<()> {
+        match &self.path {
+            Some(p) => crate::persist::write_json_private(
+                p,
+                &json!({ "enabled": self.enabled.load(Ordering::SeqCst) }),
+            ),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Turn it on or off. Off ends Codex.
+pub async fn set_enabled(state: &AppState, enabled: bool) -> std::io::Result<()> {
+    let chatgpt = &state.chatgpt;
+    let before = chatgpt.enabled.swap(enabled, Ordering::SeqCst);
+    if let Err(e) = chatgpt.save() {
+        chatgpt.enabled.store(before, Ordering::SeqCst);
+        return Err(e);
+    }
+    if !enabled {
+        chatgpt.rpc.stop().await;
+    }
+    Ok(())
 }
 
 /// What a child of ours does not inherit.
@@ -132,3 +207,22 @@ pub(crate) fn scrub(cmd: &mut tokio::process::Command) {
         cmd.env_remove(key);
     }
 }
+
+/// Codex tells something. In order, one at a time: this must not wait for a
+/// call to Codex.
+async fn told(_state: &AppState, method: &str, _params: Value) {
+    tracing::trace!(method, "Codex told something");
+}
+
+/// Codex asks something and waits for the answer.
+async fn asked(state: &AppState, asked: Asked, method: &str, _params: Value) {
+    tracing::debug!(method, "Codex asked something Mother Claude does not know");
+    state
+        .chatgpt
+        .rpc
+        .refuse(&asked, "Mother Claude does not answer this.")
+        .await;
+}
+
+/// Codex ended, with its last words when it had any.
+async fn ended(_state: &AppState, _why: Option<String>) {}

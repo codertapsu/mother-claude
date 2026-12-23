@@ -184,7 +184,8 @@ pub struct Inner {
     /// The user's other computers: identity, pairing, the peer transport and
     /// the setup's checks (`machines/`, docs/PLAN-MACHINES.md).
     pub machines: crate::machines::MachinesState,
-    /// ChatGPT through the ChatGPT app's Codex (`chatgpt/`).
+    /// ChatGPT through the ChatGPT app's Codex (`chatgpt/`): nothing of it
+    /// runs until it is turned on.
     pub chatgpt: crate::chatgpt::ChatGpt,
     /// *Start Mother Claude when you sign in, in the tray* (`autostart.rs`):
     /// only recorded until the app switches it on, so no test touches the
@@ -278,7 +279,7 @@ impl Inner {
             extension: crate::extension::ExtensionState::load(data_dir),
             teams: crate::orchestration::teams::Teams::load(data_dir),
             machines: crate::machines::MachinesState::load(data_dir),
-            chatgpt: crate::chatgpt::ChatGpt::default(),
+            chatgpt: crate::chatgpt::ChatGpt::load(data_dir),
             autostart: crate::autostart::Autostart::default(),
             auth,
         })
