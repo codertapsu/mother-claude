@@ -12,6 +12,7 @@ use tracing_subscriber::EnvFilter;
 
 pub mod autostart;
 pub mod bridge;
+pub mod chatgpt;
 pub mod claude;
 pub mod extension;
 pub mod leftovers;
@@ -317,6 +318,8 @@ pub fn run() {
     // the system's login item (tests only record it), and a run the login
     // item started has no window, only a tray icon.
     app_state.autostart.enable_for_real();
+    // The ChatGPT app's Codex (a test uses its own stand-in).
+    app_state.chatgpt.enable_for_real();
     let in_tray = std::env::args().any(|a| a == autostart::TRAY_ARG);
     if in_tray {
         app_state.autostart.note_started_in_tray();
