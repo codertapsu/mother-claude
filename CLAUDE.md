@@ -1164,6 +1164,36 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   owned), every message's first line names its sender, a session never
   talks to itself, and the audit keeps the text's SHA-256, never the text.
 
+## ChatGPT beside Claude (docs/CHATGPT.md)
+
+`src-tauri/src/chatgpt/`; being built after
+[docs/PLAN-CHATGPT.md](docs/PLAN-CHATGPT.md). It speaks to Codex, the program
+the ChatGPT app brings (`codex app-server`, JSON lines). Invariants:
+
+- **All of Codex's protocol lives in that module**, as Claude Code's files
+  live in `claude/`; what a newer Codex adds is passed over, a question it
+  does not know is refused, and nothing it says is logged.
+- **The person's own ChatGPT, never an API key**: `--forced-login-method
+  chatgpt`, and children without `OPENAI_API_KEY`/`CODEX_API_KEY`/
+  `CODEX_ACCESS_TOKEN`, the Anthropic tokens and ours (`chatgpt::scrub`).
+  Nothing reads Codex's sign-in file or writes into its folder; there is no
+  *Sign out* (it would sign the ChatGPT app out).
+- **On this computer only**: never through an API server, the Claude API or
+  `mother-claude-server` — OpenAI permits this sign-in for a local
+  application, not for a service.
+- **Off until the desktop turns it on** (`PUT /api/chatgpt`,
+  `chatgpt.json`), and then one Codex runs only while something needs it
+  (`rpc::IDLE`): one process writes a conversation, so ending ours gives it
+  back to the ChatGPT app.
+- **The reader never waits for a call** (`rpc.rs`): what `told` and `asked`
+  have to ask Codex, they ask in a task of their own.
+- Its sign-in link opens through `claude/browser.rs` too
+  (`Link::parse_openai`: `openai.com`, `chatgpt.com`).
+- **Tests never start the real one**: Codex is looked for only once `lib.rs`
+  called `chatgpt.enable_for_real()`; they name `fake-codex.py`
+  (`chatgpt.use_program`), whose messages follow the schema `codex app-server
+  generate-json-schema` writes.
+
 ## The browser extension (docs/BROWSER.md)
 
 Sessions act in the user's real browser through the Mother Claude extension
@@ -1512,7 +1542,7 @@ and tests on the Windows desktop. `check-windows.sh` from the Mac and a
 `--target aarch64-apple-darwin` check from Windows are quick gates, not the
 other OS's result. The integration suites that start the Unix fake CLI
 (`accounts`, `foreign`, `owned`, `switch_account`, `teams`) only run on the
-Mac. The checkout is kept the same on both by Machines' code sync; either
+Mac, and so does the fake Codex's (`chatgpt`). The checkout is kept the same on both by Machines' code sync; either
 machine commits and pushes, while sync shows *In sync* and after `git pull
 --ff-only`. Work for the other OS is started there as a Claude Code session
 through Machines (its folder must be trusted by Claude Code on that machine).
