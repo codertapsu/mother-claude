@@ -1224,11 +1224,13 @@ the ChatGPT app brings (`codex app-server`, JSON lines). Invariants:
   and computer control stay off, its folder is not trusted (Codex would trust
   it for good by itself).
 - **Its questions are cards** (`approvals.rs`, `PendingSource::ChatGpt`),
-  through the one door: the card names the command or every file, never only
-  ChatGPT's reason. A saved permission for files covers a change of several
-  only when it covers each (`rules::others_of`); an ask for more access
-  (`approvals::ACCESS`) is never remembered. A question it does not know, or
-  nobody answers, is refused.
+  through the one door: the card names the command, where it runs and what
+  comes with it, or every file (a moved one at both ends), never only
+  ChatGPT's reason; a yes gives only what the card has words for. It is
+  judged in the folder the command runs in (`pending::place_of`). A saved
+  permission for files covers a change of several only when it covers each
+  (`rules::others_of`); an ask for more access (`approvals::ACCESS`) is never
+  remembered. A question it does not know, or nobody answers, is refused.
 - Its sign-in link opens through `claude/browser.rs` too
   (`Link::parse_openai`: `openai.com`, `chatgpt.com`).
 - **Tests never start the real one**: Codex is looked for only once `lib.rs`

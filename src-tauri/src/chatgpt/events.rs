@@ -7,6 +7,8 @@
 //! not know shows nothing; a field that is missing or of another type is
 //! left out.
 
+use std::path::Path;
+
 use serde_json::{json, Value};
 
 use crate::claude::model::{UiEvent, UiImage, UiKind, UiPatch, UiPlan, UiResult, UiRole, UiTool};
@@ -14,6 +16,8 @@ use crate::claude::uievents::{tool_summary_in, truncate_bytes, RESULT_TEXT_MAX};
 
 /// Patch lines shown per change.
 const PATCH_LINES_MAX: usize = 200;
+/// A longer line of a change is cut.
+const LINE_CHARS_MAX: usize = 2000;
 /// The longest text of an event.
 const TEXT_MAX: usize = 256 * 1024;
 
@@ -343,7 +347,7 @@ fn change_events(
         return Vec::new();
     };
     let how = change_kind(change);
-    let diff = change.get("diff").and_then(Value::as_str).unwrap_or("");
+    let to = moved_to(change, cwd);
     let id = format!("{item}-{n}");
     let name = if how == "add" { "Write" } else { "Edit" };
     let input = json!({ "file_path": path });
@@ -355,7 +359,7 @@ fn change_events(
         input: Some(input),
     });
     let mut done = event(2 * n + 1, UiRole::User, UiKind::Result);
-    let (hunks, cut) = hunks_of(how, diff);
+    let (hunks, _, more) = change_hunks(change, PATCH_LINES_MAX);
     let is_error = matches!(status, "failed" | "declined");
     done.result = Some(UiResult {
         tool_use_id: id,
@@ -364,22 +368,36 @@ fn change_events(
             "declined" => Some("Not allowed.".into()),
             "failed" => Some("The change could not be made.".into()),
             _ if how == "delete" => Some("Deleted.".into()),
-            _ => None,
+            _ => to.map(|to| format!("Moved to {to}.")),
         },
         patch: (!is_error && !hunks.is_empty()).then(|| UiPatch {
             path: path.to_string(),
             hunks,
         }),
-        truncated: cut.then_some(true),
+        truncated: (more > 0).then_some(true),
     });
     vec![tool, done]
 }
 
-/// One file's change (of a `fileChange`) as the hunks a patch shows.
-pub fn change_hunks(change: &Value) -> Vec<Value> {
+/// Where a change moves its file to.
+pub fn moved_to(change: &Value, cwd: Option<&str>) -> Option<String> {
+    let to = change.get("kind").and_then(|k| text_of(k, "move_path"))?;
+    let to = Path::new(cwd.unwrap_or("")).join(to);
+    Some(to.to_string_lossy().into_owned())
+}
+
+/// One file's change (of a `fileChange`) as the hunks a patch shows, at most
+/// `max` lines of it; how many those are, and how many more there would be.
+pub fn change_hunks(change: &Value, max: usize) -> (Vec<Value>, usize, usize) {
     let how = change_kind(change);
     let diff = change.get("diff").and_then(Value::as_str).unwrap_or("");
-    hunks_of(how, diff).0
+    // Codex says a move once more below the diff.
+    let moved = change.get("kind").and_then(|k| text_of(k, "move_path"));
+    let said = moved.map(|to| format!("\n\nMoved to: {to}"));
+    let diff = said
+        .and_then(|said| diff.strip_suffix(&said))
+        .unwrap_or(diff);
+    hunks_of(how, diff, max)
 }
 
 /// `add`, `delete` or `update`.
@@ -391,20 +409,34 @@ fn change_kind(change: &Value) -> &str {
         .unwrap_or("update")
 }
 
+/// A line of a change, cut (and said so) when it is a very long one.
+fn line_of(sign: Option<char>, line: &str) -> String {
+    let mut out: String = sign.into_iter().collect();
+    match line.char_indices().nth(LINE_CHARS_MAX) {
+        None => out.push_str(line),
+        Some((at, _)) => {
+            let more = line[at..].chars().count();
+            out.push_str(&line[..at]);
+            out.push_str(&format!("… (+{more} characters)"));
+        }
+    }
+    out
+}
+
 /// A change's diff as the hunks a patch shows (`{oldStart, oldLines,
-/// newStart, newLines, lines}`), and whether lines were left out. A new or
-/// deleted file's diff is its text.
-fn hunks_of(how: &str, diff: &str) -> (Vec<Value>, bool) {
+/// newStart, newLines, lines}`), at most `max` lines of it; how many those
+/// are, and how many were left out. A new or deleted file's diff is its text.
+fn hunks_of(how: &str, diff: &str, max: usize) -> (Vec<Value>, usize, usize) {
     if diff.is_empty() {
-        return (Vec::new(), false);
+        return (Vec::new(), 0, 0);
     }
     if how != "update" {
         let all = diff.lines().count();
         let sign = if how == "add" { '+' } else { '-' };
         let lines: Vec<String> = diff
             .lines()
-            .take(PATCH_LINES_MAX)
-            .map(|l| format!("{sign}{l}"))
+            .take(max)
+            .map(|l| line_of(Some(sign), l))
             .collect();
         let (old, new) = if how == "add" { (0, all) } else { (all, 0) };
         let hunk = json!({
@@ -412,7 +444,7 @@ fn hunks_of(how: &str, diff: &str) -> (Vec<Value>, bool) {
             "newStart": usize::from(new > 0), "newLines": new,
             "lines": lines,
         });
-        return (vec![hunk], all > PATCH_LINES_MAX);
+        return (vec![hunk], all.min(max), all.saturating_sub(max));
     }
     struct Hunk {
         old: usize,
@@ -420,7 +452,7 @@ fn hunks_of(how: &str, diff: &str) -> (Vec<Value>, bool) {
         lines: Vec<String>,
     }
     let mut hunks: Vec<Hunk> = Vec::new();
-    let (mut shown, mut cut) = (0, false);
+    let (mut shown, mut more) = (0, 0);
     for line in diff.lines() {
         if let Some(rest) = line.strip_prefix("@@") {
             let start = |sign: char| {
@@ -444,15 +476,15 @@ fn hunks_of(how: &str, diff: &str) -> (Vec<Value>, bool) {
         if line.starts_with('\\') {
             continue;
         }
-        if shown == PATCH_LINES_MAX {
-            cut = true;
-            break;
+        if shown == max {
+            more += 1;
+            continue;
         }
         shown += 1;
         hunk.lines.push(if line.is_empty() {
             " ".into()
         } else {
-            line.to_string()
+            line_of(None, line)
         });
     }
     let hunks = hunks
@@ -467,7 +499,7 @@ fn hunks_of(how: &str, diff: &str) -> (Vec<Value>, bool) {
             })
         })
         .collect();
-    (hunks, cut)
+    (hunks, shown, more)
 }
 
 /// What an MCP call's tool is named here: Mother Claude's own as Claude's
@@ -745,14 +777,31 @@ mod tests {
 
     #[test]
     fn a_long_patch_is_cut() {
+        let shown = |hunks: &[Value]| hunks[0]["lines"].as_array().unwrap().len();
         let long = "x\n".repeat(500);
-        let (hunks, cut) = hunks_of("add", &long);
-        assert!(cut);
-        assert_eq!(hunks[0]["lines"].as_array().unwrap().len(), PATCH_LINES_MAX);
+        let (hunks, lines, more) = hunks_of("add", &long, 200);
+        assert_eq!((shown(&hunks), lines, more), (200, 200, 300));
         assert_eq!(hunks[0]["newLines"], 500);
-        let (hunks, cut) = hunks_of("update", &format!("@@ -1 +1 @@\n{}", "+x\n".repeat(500)));
-        assert!(cut);
-        assert_eq!(hunks[0]["lines"].as_array().unwrap().len(), PATCH_LINES_MAX);
+        let update = format!("@@ -1 +1 @@\n{}", "+x\n".repeat(500));
+        let (hunks, lines, more) = hunks_of("update", &update, 200);
+        assert_eq!((shown(&hunks), lines, more), (200, 200, 300));
+        // A very long line too, and it says so.
+        let (hunks, ..) = hunks_of("add", &"é".repeat(LINE_CHARS_MAX + 7), 200);
+        let line = hunks[0]["lines"][0].as_str().unwrap();
+        assert!(line.starts_with("+é") && line.ends_with("é… (+7 characters)"));
+    }
+
+    #[test]
+    fn a_moved_file_says_where_to() {
+        let e = events(
+            json!({ "type": "fileChange", "id": "exec-6", "status": "completed",
+            "changes": [{ "path": "/work/a.txt", "kind": { "type": "update", "move_path": "b/c.txt" },
+                "diff": "@@ -1 +1 @@\n-x\n+y\n\nMoved to: b/c.txt" }] }),
+        );
+        let result = e[1].result.as_ref().unwrap();
+        assert_eq!(result.text.as_deref(), Some("Moved to /work/b/c.txt."));
+        let patch = result.patch.as_ref().unwrap();
+        assert_eq!(patch.hunks[0]["lines"], json!(["-x", "+y"]));
     }
 
     #[test]

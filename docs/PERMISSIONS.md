@@ -119,7 +119,8 @@ permission covers them.
 repository's main checkout: what you allowed for the project holds there
 too, and a run's card names that project. A copy of a project
 ([TEAMS.md](TEAMS.md) "A copy of a project") counts as that project the
-same way.
+same way. A command of ChatGPT's that runs in another folder than its
+conversation is for that folder's project.
 
 **One card, not two.** A session in a mode that asks first gets Claude
 Code's own prompt to use the tool. The same permissions answer it

@@ -297,6 +297,9 @@ export class PendingCardComponent {
   protected readonly quick = computed<'permission' | 'question' | null>(() => {
     const it = this.item();
     if (!it.answerable || it.dangerous) return null;
+    // ChatGPT's says more than fits here (another folder, more access, more
+    // files): nothing is allowed at a glance that a glance does not show.
+    if (it.source === 'chatgpt' && it.detail?.includes('\n')) return null;
     if (it.kind === 'permission') return 'permission';
     const opts = this.quickOptions();
     if (it.kind === 'question' && opts.length > 0 && opts.length <= 4) return 'question';
@@ -854,6 +857,8 @@ function chatGptTitle(t: string): string {
   switch (t) {
     case 'ChatGPT wants to run a command':
       return tr('ChatGPT wants to run a command');
+    case 'ChatGPT wants to type into a command that runs':
+      return tr('ChatGPT wants to type into a command that runs');
     case 'ChatGPT wants to change a file':
       return tr('ChatGPT wants to change a file');
     case 'ChatGPT asks for more access for this answer':

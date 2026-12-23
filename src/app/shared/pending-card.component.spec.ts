@@ -77,6 +77,60 @@ describe('PendingCardComponent', () => {
     expect(el.querySelectorAll('mc-diff-view').length).toBe(2);
   });
 
+  it('shows where a file is moved, and that lines are left out', () => {
+    const fixture = TestBed.createComponent(PendingCardComponent);
+    fixture.componentRef.setInput('item', {
+      ...item,
+      source: 'chatgpt',
+      toolName: 'Edit',
+      title: 'ChatGPT wants to change a file',
+      input: {
+        files: ['/w/a.sh', '/w/bin/a.sh'],
+        changes: [{ path: '/w/a.sh', to: '/w/bin/a.sh', hunks: [], more: 312 }],
+      },
+    } satisfies PendingItem);
+    fixture.detectChanges();
+    const said = (fixture.nativeElement as HTMLElement).textContent?.replace(/\s+/g, ' ') ?? '';
+    expect(said).toContain('/w/a.sh Moved to /w/bin/a.sh');
+    expect(said.split('/w/bin/a.sh').length).toBe(2);
+    expect(said).toContain('And 312 more lines that are not shown here.');
+  });
+
+  it('says what a command of ChatGPT brings with it, and lets nobody allow it at a glance', () => {
+    const fixture = TestBed.createComponent(PendingCardComponent);
+    const command = {
+      ...item,
+      source: 'chatgpt',
+      toolName: 'Bash',
+      title: 'ChatGPT wants to run a command',
+      detail: 'make install\nIn /elsewhere\nIt may also change files in /opt',
+      input: {
+        command: 'make install',
+        cwd: '/elsewhere',
+        access: { write: ['/opt'], read: [], never: ['/opt/keys'], network: true },
+      },
+    } satisfies PendingItem;
+    fixture.componentRef.setInput('item', command);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const text = () => el.textContent?.replace(/\s+/g, ' ') ?? '';
+    for (const there of [
+      'make install',
+      'It runs in another folder: /elsewhere',
+      'Change files in /opt',
+      'But never /opt/keys',
+      'Use the network',
+    ])
+      expect(text()).toContain(there);
+    const buttons = () => [...el.querySelectorAll('button')].map((b) => b.textContent?.trim());
+    fixture.componentRef.setInput('compact', true);
+    fixture.detectChanges();
+    expect(buttons()).not.toContain('Allow');
+    fixture.componentRef.setInput('item', { ...command, detail: 'make install' });
+    fixture.detectChanges();
+    expect(buttons()).toContain('Allow');
+  });
+
   it('spells out the access ChatGPT asks for', () => {
     const fixture = TestBed.createComponent(PendingCardComponent);
     fixture.componentRef.setInput('item', {
@@ -136,6 +190,9 @@ describe('PendingCardComponent', () => {
       await useLanguage('vi');
       expect(pendingTitle('ChatGPT wants to change 3 files')).toBe('ChatGPT muốn sửa 3 tệp');
       expect(pendingTitle('ChatGPT wants to reach docs.rs')).toBe('ChatGPT muốn truy cập docs.rs');
+      expect(pendingTitle('ChatGPT wants to type into a command that runs')).toBe(
+        'ChatGPT muốn nhập vào một lệnh đang chạy',
+      );
       expect(pendingTitle('ChatGPT wants to use GitHub')).toBe('ChatGPT muốn dùng GitHub');
       expect(pendingTitle('Claude wants to use Bash')).toBe('Claude muốn dùng Bash');
     } finally {

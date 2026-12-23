@@ -130,11 +130,23 @@ turn. For each conversation Mother Claude also tells Codex:
 **Its questions are cards** (`chatgpt/approvals.rs`, `source: "chatgpt"`): a
 command, a change of files with every file's diff, a site, more access for one
 answer, a question of its own, an app's tool. The card names the command or
-the files, never only the reason ChatGPT gives. The rules about dangerous
-actions and the saved permissions apply as to Claude's, with two differences:
-a permission for files covers a change of several only when it covers **each**
-of them, and an ask for **more access** is always asked. A question nobody
-answers, or that this build does not know, is refused.
+the files, never only the reason ChatGPT gives:
+
+- a command says the folder it runs in when that is not the conversation's,
+  and what it may do besides (`additionalPermissions`);
+- a moved file is a change at both ends, and lines that are not shown are
+  counted;
+- more access is named in words (`read`, `write`, what is left out, the
+  network). What this build has no words for is not given, and a command that
+  brings such a thing is refused.
+
+The rules about dangerous actions and the saved permissions apply as to
+Claude's, with three differences: a permission for files covers a change of
+several only when it covers **each** of them; a permission for a project covers
+a command that runs in that project, wherever the conversation is; and an ask
+for **more access** is always asked, dangerous when a folder it names holds a
+sensitive place. A question nobody answers, or that this build does not know,
+is refused.
 
 **Pictures** (`chatgpt/images.rs`) come from Codex's image tool, on the plan.
 Each is served from the file Codex names (only inside its own folder of

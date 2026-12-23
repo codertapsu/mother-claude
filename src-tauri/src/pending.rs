@@ -35,6 +35,7 @@ pub mod rules;
 pub use danger::{sensitive_command, sensitive_folder, sensitive_path, sensitive_reads, DangerEnv};
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -1142,6 +1143,7 @@ pub async fn raise(
         Some(s) if !s.cwd.is_empty() => Some(s.cwd.clone()),
         _ => state.control.cwd_of(&session_id),
     };
+    let cwd = place_of(&item, cwd);
     if let Some(why) = classify_dangerous(&item, cwd.as_deref()) {
         item.dangerous = true;
         item.dangerous_reason.get_or_insert(why);
@@ -1193,6 +1195,28 @@ pub async fn raise(
         crate::server::push::on_pending_added(state, &item);
     }
     (guard, rx)
+}
+
+/// The folder an item is judged in: its session's — but a command that says
+/// it runs elsewhere (ChatGPT's do) is judged there, by its paths and by
+/// whose project a permission is for. A folder below the session's is still
+/// the session's project.
+fn place_of(item: &PendingItem, session: Option<String>) -> Option<String> {
+    let own = Some(item)
+        // Another tool's `cwd` is an argument the model wrote.
+        .filter(|i| i.source == PendingSource::ChatGpt && i.tool_name.as_deref() == Some("Bash"))
+        .and_then(|i| i.input.as_ref()?.get("cwd")?.as_str())
+        .filter(|c| Path::new(c).is_absolute());
+    // Either may go through a link.
+    let real = |p: &str| {
+        let real = crate::claude::paths::canonicalize(Path::new(p));
+        real.unwrap_or_else(|_| PathBuf::from(p))
+    };
+    match (own, session) {
+        (Some(own), Some(session)) if real(own).starts_with(real(&session)) => Some(session),
+        (Some(own), _) => Some(own.to_string()),
+        (None, session) => session,
+    }
 }
 
 /// What a session's tool call asks, as permissions read it: `None` for a
@@ -1475,6 +1499,7 @@ pub(crate) async fn settle_covered(state: &AppState, rule: &rules::Rule) {
                 Some(s) if !s.cwd.is_empty() => Some(s.cwd),
                 _ => state.control.cwd_of(&item.session_id),
             };
+            let cwd = place_of(&item, cwd);
             read_as(state, &item, cwd.as_deref(), |a| {
                 rules::applies(rule, &a).then_some(())
             })
@@ -1502,6 +1527,33 @@ mod tests {
     use super::*;
     use crate::server::context::{ClientContext, Ingress, Principal};
     use axum::http::HeaderMap;
+
+    #[test]
+    fn a_command_is_judged_in_the_folder_it_runs_in() {
+        let of = |source, tool: &str, cwd: Option<&str>| {
+            let mut input = json!({ "command": "git push" });
+            if let Some(cwd) = cwd {
+                input["cwd"] = json!(cwd);
+            }
+            let item = PendingItem {
+                source,
+                tool_name: Some(tool.into()),
+                input: Some(input),
+                ..PendingItem::default()
+            };
+            place_of(&item, Some("/work/app".into())).unwrap()
+        };
+        let at = |source, cwd| of(source, "Bash", cwd);
+        let gpt = PendingSource::ChatGpt;
+        assert_eq!(at(gpt, None), "/work/app");
+        assert_eq!(at(gpt, Some("/work/app/web")), "/work/app", "the project's");
+        assert_eq!(at(gpt, Some("/work/apple")), "/work/apple");
+        assert_eq!(at(gpt, Some("/other")), "/other");
+        // Nothing of Claude Code's says so, and what an app's tool is given
+        // is the model's to choose.
+        assert_eq!(at(PendingSource::Owned, Some("/other")), "/work/app");
+        assert_eq!(of(gpt, "mcp__db__run", Some("/other")), "/work/app");
+    }
 
     fn item(session: &str) -> PendingItem {
         PendingItem {

@@ -1,3 +1,4 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
 
 import { tr } from '../core/i18n/i18n';
@@ -7,11 +8,38 @@ import { DiffViewComponent } from './diff-view.component';
 import { IconComponent } from './icon.component';
 import { shortPath } from './util';
 
+/** More access than its session has (ChatGPT's, `chatgpt::approvals`):
+ * `never`: left out of what it may read and change. */
+interface Access {
+  write: string[];
+  read: string[];
+  never: string[];
+  network: boolean;
+}
+
+/** One file's change: where it is moved, its diff, and how many of its lines
+ * are not shown. */
+interface FileChange {
+  path: string;
+  to?: string;
+  rows: UnifiedRow[];
+  more: number;
+}
+
 type Preview =
-  | { kind: 'bash'; command: string; description?: string; background?: boolean; timeout?: number }
+  | {
+      kind: 'bash';
+      command: string;
+      description?: string;
+      background?: boolean;
+      timeout?: number;
+      /** Where it runs, when that is not the session's folder. */
+      cwd?: string;
+      access?: Access;
+    }
   | { kind: 'edit'; path: string; edits: UnifiedRow[][]; replaceAll?: boolean }
-  | { kind: 'changes'; why?: string; files: { path: string; rows: UnifiedRow[] }[] }
-  | { kind: 'access'; why?: string; write: string[]; read: string[]; network: boolean }
+  | { kind: 'changes'; why?: string; files: FileChange[] }
+  | { kind: 'access'; why?: string; access: Access }
   | { kind: 'write'; path: string; head: string; lines: number; shown: number }
   | { kind: 'read'; path: string; range?: string }
   | { kind: 'fetch'; url: string; host: string; prompt?: string }
@@ -40,16 +68,34 @@ function strings(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : [];
 }
 
-/** Every file a card names (`files`), with its diff where it carries one
- * (`changes`). */
-function changesOf(input: Record<string, unknown>): { path: string; rows: UnifiedRow[] }[] {
+/** Every file a card names: the ones it says the change of (`changes`), and
+ * whatever else is in `files`. */
+function changesOf(input: Record<string, unknown>): FileChange[] {
   const changes = (Array.isArray(input['changes']) ? input['changes'] : []) as unknown[];
-  const rows = new Map<string, UnifiedRow[]>();
+  const out: FileChange[] = [];
+  const named = new Set<string>();
   for (const c of changes) {
     const r = (c && typeof c === 'object' ? c : {}) as Record<string, unknown>;
-    if (Array.isArray(r['hunks'])) rows.set(str(r['path']), hunksToRows(r['hunks']));
+    const path = str(r['path']);
+    if (!path) continue;
+    const to = str(r['to']) || undefined;
+    const rows = Array.isArray(r['hunks']) ? hunksToRows(r['hunks']) : [];
+    out.push({ path, to, rows, more: typeof r['more'] === 'number' ? r['more'] : 0 });
+    named.add(path);
+    if (to) named.add(to);
   }
-  return strings(input['files']).map((path) => ({ path, rows: rows.get(path) ?? [] }));
+  const others = strings(input['files']).filter((path) => !named.has(path));
+  return [...out, ...others.map((path) => ({ path, rows: [], more: 0 }))];
+}
+
+function accessOf(raw: unknown): Access {
+  const a = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  return {
+    write: strings(a['write']),
+    read: strings(a['read']),
+    never: strings(a['never']),
+    network: a['network'] === true,
+  };
 }
 
 /** Parse a tool call's input into what a human needs to decide on it. */
@@ -67,6 +113,8 @@ export function buildPreview(name: string, raw: unknown): Preview {
         description: str(input['description']) || undefined,
         background: input['run_in_background'] === true,
         timeout: typeof input['timeout'] === 'number' ? input['timeout'] : undefined,
+        cwd: str(input['cwd']) || undefined,
+        access: input['access'] ? accessOf(input['access']) : undefined,
       };
     case 'Edit':
       // Several files at once, each with its diff (ChatGPT asks so).
@@ -146,9 +194,7 @@ export function buildPreview(name: string, raw: unknown): Preview {
       return {
         kind: 'access',
         why: str(input['description']) || undefined,
-        write: strings(input['write']),
-        read: strings(input['read']),
-        network: input['network'] === true,
+        access: accessOf(input),
       };
     case 'Grep':
     case 'Glob':
@@ -170,17 +216,50 @@ export function buildPreview(name: string, raw: unknown): Preview {
 @Component({
   selector: 'mc-tool-preview',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [DiffViewComponent, IconComponent, TPipe],
+  imports: [DiffViewComponent, IconComponent, NgTemplateOutlet, TPipe],
   template: `
     @let p = preview();
+    <ng-template #wants let-a>
+      @for (path of a.write; track path) {
+        <p class="path">
+          <mc-icon name="edit" [size]="13" /> {{ 'Change files in' | t }}
+          <span class="mono">{{ short(path) }}</span>
+        </p>
+      }
+      @for (path of a.read; track path) {
+        <p class="path">
+          <mc-icon name="file" [size]="13" /> {{ 'Read' | t }}
+          <span class="mono">{{ short(path) }}</span>
+        </p>
+      }
+      @for (path of a.never; track path) {
+        <p class="path">
+          <mc-icon name="eyeOff" [size]="13" /> {{ 'But never' | t }}
+          <span class="mono">{{ short(path) }}</span>
+        </p>
+      }
+      @if (a.network) {
+        <p class="path"><mc-icon name="globe" [size]="13" /> {{ 'Use the network' | t }}</p>
+      }
+    </ng-template>
     @switch (p.kind) {
       @case ('bash') {
         @if (p.description) {
           <p class="desc">{{ p.description }}</p>
         }
         <pre class="code cmd"><span class="prompt" aria-hidden="true">$ </span>{{ p.command }}</pre>
+        @if (p.access; as a) {
+          <p class="desc">{{ 'With it, this command may also:' | t }}</p>
+          <ng-container [ngTemplateOutlet]="wants" [ngTemplateOutletContext]="{ $implicit: a }" />
+        }
+        @if (p.cwd) {
+          <p class="path other">
+            <mc-icon name="folder" [size]="13" /> {{ 'It runs in another folder:' | t }}
+            <span class="mono">{{ short(p.cwd) }}</span>
+          </p>
+        }
         <p class="meta">
-          @if (cwd()) {
+          @if (cwd() && !p.cwd) {
             <span><mc-icon name="folder" [size]="12" /> {{ short(cwd()) }}</span>
           }
           @if (p.background) {
@@ -208,8 +287,20 @@ export function buildPreview(name: string, raw: unknown): Preview {
         }
         @for (f of p.files; track $index) {
           <p class="path mono"><mc-icon name="edit" [size]="13" /> {{ short(f.path) }}</p>
+          @if (f.to) {
+            <p class="path">
+              <mc-icon name="move" [size]="13" /> {{ 'Moved to' | t }}
+              <span class="mono">{{ short(f.to) }}</span>
+            </p>
+          }
           @if (f.rows.length) {
             <mc-diff-view class="diff" [rows]="f.rows" />
+          }
+          @if (f.more) {
+            <p class="path other">
+              <mc-icon name="info" [size]="13" />
+              {{ 'And {n} more lines that are not shown here.' | t: { n: f.more } }}
+            </p>
           }
         }
       }
@@ -217,21 +308,10 @@ export function buildPreview(name: string, raw: unknown): Preview {
         @if (p.why) {
           <p class="desc">{{ p.why }}</p>
         }
-        @for (path of p.write; track path) {
-          <p class="path">
-            <mc-icon name="edit" [size]="13" /> {{ 'Change files in' | t }}
-            <span class="mono">{{ short(path) }}</span>
-          </p>
-        }
-        @for (path of p.read; track path) {
-          <p class="path">
-            <mc-icon name="file" [size]="13" /> {{ 'Read' | t }}
-            <span class="mono">{{ short(path) }}</span>
-          </p>
-        }
-        @if (p.network) {
-          <p class="path"><mc-icon name="globe" [size]="13" /> {{ 'Use the network' | t }}</p>
-        }
+        <ng-container
+          [ngTemplateOutlet]="wants"
+          [ngTemplateOutletContext]="{ $implicit: p.access }"
+        />
       }
       @case ('write') {
         <p class="path mono"><mc-icon name="file" [size]="13" /> {{ short(p.path) }}</p>
@@ -345,6 +425,9 @@ export function buildPreview(name: string, raw: unknown): Preview {
         align-items: center;
         gap: 0.35rem;
         overflow-wrap: anywhere;
+      }
+      .other {
+        color: var(--amber);
       }
       .host {
         font-weight: 600;

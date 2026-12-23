@@ -8,7 +8,9 @@
 //! could not be asked: a question nobody answers, or that this build does not
 //! know, is refused.
 
-use serde_json::{json, Value};
+use std::path::Path;
+
+use serde_json::{json, Map, Value};
 
 use super::events;
 use super::rpc::Asked;
@@ -22,13 +24,15 @@ pub const ACCESS: &str = "Access";
 
 /// Files a small card names; the full one shows them all.
 const NAMED_MAX: usize = 5;
+/// Changed lines one card shows, over all its files; it says how many more
+/// there are.
+const LINES_MAX: usize = 2000;
 
-/// Why changing (`write`) or reading these paths is dangerous, the first
-/// reason found.
-fn danger_of(tool: &str, paths: &[String], cwd: Option<&str>) -> Option<String> {
+/// Why changing these files is dangerous, the first reason found.
+fn danger_of(paths: &[String], cwd: Option<&str>) -> Option<String> {
     paths.iter().find_map(|p| {
         let one = PendingItem {
-            tool_name: Some(tool.into()),
+            tool_name: Some("Edit".into()),
             input: Some(json!({ "file_path": p })),
             ..PendingItem::default()
         };
@@ -36,12 +40,158 @@ fn danger_of(tool: &str, paths: &[String], cwd: Option<&str>) -> Option<String> 
     })
 }
 
+/// Access Codex asks for, in words a person can judge (an answer's
+/// `permissions`, a command's `additionalPermissions`).
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Wants {
+    write: Vec<String>,
+    read: Vec<String>,
+    /// Left out of both.
+    never: Vec<String>,
+    network: bool,
+    /// It asks for something that has no words here.
+    unnamed: bool,
+    /// What has words, as Codex asked it: what a yes gives.
+    grant: Value,
+}
+
+impl Wants {
+    fn of(asked: Option<&Value>, cwd: Option<&str>) -> Self {
+        let mut w = Self::default();
+        let mut grant = Map::new();
+        let network = asked.and_then(|a| a.pointer("/network/enabled"));
+        if network.and_then(Value::as_bool) == Some(true) {
+            w.network = true;
+            grant.insert("network".into(), json!({ "enabled": true }));
+        }
+        let files = asked.and_then(|a| a.get("fileSystem"));
+        let list = |key: &str| {
+            let list = files.and_then(|f| f.get(key)).and_then(Value::as_array);
+            list.cloned().unwrap_or_default()
+        };
+        let mut given = Map::new();
+        for (key, named) in [("write", &mut w.write), ("read", &mut w.read)] {
+            named.extend(list(key).iter().filter_map(Value::as_str).map(String::from));
+            if !named.is_empty() {
+                given.insert(key.into(), json!(named));
+            }
+        }
+        let mut entries = Vec::new();
+        for e in list("entries") {
+            let place = e.get("path").and_then(|p| place_named(p, cwd));
+            let (place, named) = match (text(&e, "access"), place) {
+                (Some("write"), Some(p)) => (p, &mut w.write),
+                (Some("read"), Some(p)) => (p, &mut w.read),
+                (Some("deny"), Some(p)) => (p, &mut w.never),
+                // It only narrows the rest: kept, also without words.
+                (Some("deny"), None) => {
+                    entries.push(e);
+                    continue;
+                }
+                _ => {
+                    w.unnamed = true;
+                    continue;
+                }
+            };
+            if !named.contains(&place) {
+                named.push(place);
+            }
+            entries.push(e);
+        }
+        if !entries.is_empty() {
+            given.insert("entries".into(), json!(entries));
+            let depth = files.and_then(|f| f.get("globScanMaxDepth"));
+            if let Some(depth) = depth.filter(|d| !d.is_null()) {
+                given.insert("globScanMaxDepth".into(), depth.clone());
+            }
+        }
+        if !given.is_empty() {
+            grant.insert("fileSystem".into(), Value::Object(given));
+        }
+        w.grant = Value::Object(grant);
+        w
+    }
+
+    fn is_empty(&self) -> bool {
+        self.write.is_empty() && self.read.is_empty() && !self.network
+    }
+
+    fn says(&self) -> String {
+        let mut out = Vec::new();
+        if !self.write.is_empty() {
+            out.push(format!("change files in {}", self.write.join(", ")));
+        }
+        if !self.read.is_empty() {
+            out.push(format!("read {}", self.read.join(", ")));
+        }
+        if !self.never.is_empty() {
+            out.push(format!("but not {}", self.never.join(", ")));
+        }
+        if self.network {
+            out.push("use the network".into());
+        }
+        out.join("; ")
+    }
+
+    /// Why giving it is dangerous: a folder counts as what it holds.
+    fn danger(&self, cwd: Option<&str>) -> Option<String> {
+        let env = pending::DangerEnv::current(cwd);
+        let write = |p: &String| pending::sensitive_folder(p, &env);
+        let read = |p: &String| pending::sensitive_reads(p, &env);
+        let writes = self.write.iter().find_map(write);
+        writes
+            .map(|what| format!("It could change {what}."))
+            .or_else(|| {
+                let reads = self.read.iter().find_map(read);
+                reads.map(|what| format!("It could read {what}."))
+            })
+    }
+
+    fn shown(&self) -> Value {
+        json!({
+            "write": self.write, "read": self.read, "never": self.never,
+            "network": self.network,
+        })
+    }
+}
+
+/// A place of Codex's sandbox as a person reads it.
+fn place_named(path: &Value, cwd: Option<&str>) -> Option<String> {
+    let place = path.get("value").unwrap_or(&Value::Null);
+    match (text(path, "type")?, text(place, "kind")) {
+        ("path", _) => text(path, "path").map(String::from),
+        ("glob_pattern", _) => text(path, "pattern").map(String::from),
+        ("special", Some("root")) => Some("/".into()),
+        ("special", Some("slash_tmp")) => Some("/tmp".into()),
+        ("special", Some("tmpdir")) => Some(std::env::temp_dir().to_string_lossy().into_owned()),
+        ("special", Some("project_roots")) => {
+            let folder = Path::new(cwd?).join(text(place, "subpath").unwrap_or(""));
+            Some(folder.to_string_lossy().into_owned())
+        }
+        _ => None,
+    }
+}
+
+/// The same folder, also when one of the two goes through a link.
+fn same_folder(a: &str, b: &str) -> bool {
+    let real = |p: &str| crate::claude::paths::canonicalize(Path::new(p)).ok();
+    a == b || real(a).is_some_and(|a| Some(a) == real(b))
+}
+
+/// Why a command is dangerous for the folder it runs in: a place that must
+/// not be changed, which the command itself then need not name.
+fn runs_in_danger(folder: &str) -> Option<String> {
+    let in_it = |name: &str| Path::new(folder).join(name).to_string_lossy().into_owned();
+    danger_of(&[in_it("x"), in_it("config")], None)
+        .map(|_| format!("The command runs in {folder}: what it does there matters."))
+}
+
 /// What to answer Codex, for allowed and refused.
 #[derive(Debug, Clone, PartialEq)]
 enum Reply {
     /// `{decision}`: a command, a change.
     Decision,
-    /// The access it asked for, for this turn.
+    /// The access the card names, for this turn.
     Access(Value),
     /// Answers by question id.
     Answers(Vec<(String, String)>),
@@ -101,18 +251,39 @@ fn item_for(
                 return Some((item, Reply::Decision));
             }
             let command = events::plain_command(text(params, "command").unwrap_or(""));
-            let mut item = base(
-                PendingKind::Permission,
-                "ChatGPT wants to run a command".into(),
-            );
+            let runs_in = text(params, "cwd").or(cwd);
+            let elsewhere = runs_in.filter(|f| !cwd.is_some_and(|cwd| same_folder(f, cwd)));
+            let more = Wants::of(params.get("additionalPermissions"), runs_in);
+            // A yes to it is a yes to all of that: nothing without words.
+            if command.trim().is_empty() || more.unnamed {
+                return None;
+            }
+            let title = match text(params, "kind") {
+                Some("writeStdin") => "ChatGPT wants to type into a command that runs",
+                _ => "ChatGPT wants to run a command",
+            };
+            let mut item = base(PendingKind::Permission, title.into());
             item.tool_name = Some("Bash".into());
+            item.dangerous_reason = more
+                .danger(runs_in)
+                .or_else(|| elsewhere.and_then(runs_in_danger));
+            item.dangerous = item.dangerous_reason.is_some();
             // What it would run, never only why: the small cards and the
             // phone's notification show nothing else.
-            item.detail = Some(clip(&command, 600)).filter(|c| !c.is_empty());
+            let mut says = vec![clip(&command, 600)];
             let mut input = json!({ "command": command });
+            if let Some(folder) = elsewhere {
+                says.push(format!("In {folder}"));
+                input["cwd"] = json!(folder);
+            }
+            if !more.is_empty() {
+                says.push(format!("It may also {}", clip(&more.says(), 600)));
+                input["access"] = more.shown();
+            }
             if let Some(why) = reason {
                 input["description"] = json!(why);
             }
+            item.detail = Some(says.join("\n"));
             item.input = Some(input);
             Some((item, Reply::Decision))
         }
@@ -124,34 +295,52 @@ fn item_for(
                 .flatten()
                 .filter(|c| text(c, "path").is_some())
                 .collect();
-            let paths: Vec<String> = changes
-                .iter()
-                .filter_map(|c| text(c, "path"))
-                .chain(text(params, "grantRoot"))
-                .map(str::to_string)
-                .collect();
+            let root = text(params, "grantRoot");
+            // Every file it touches: a moved one at both ends.
+            let mut paths = Vec::new();
+            let mut names = Vec::new();
+            let mut shown = Vec::new();
+            let mut room = LINES_MAX;
+            for c in &changes {
+                let path = text(c, "path").unwrap_or("");
+                let to = events::moved_to(c, cwd);
+                let (hunks, lines, more) = events::change_hunks(c, room);
+                room -= lines;
+                paths.push(path.to_string());
+                paths.extend(to.clone());
+                names.push(match &to {
+                    Some(to) => format!("{path} → {to}"),
+                    None => path.to_string(),
+                });
+                shown.push(json!({ "path": path, "to": to, "hunks": hunks, "more": more }));
+            }
+            // A card is as dangerous as the worst file it changes.
+            let env = pending::DangerEnv::current(cwd);
+            let whole = root.and_then(|r| pending::sensitive_folder(r, &env));
+            let item_danger = danger_of(&paths, cwd)
+                .or_else(|| whole.map(|what| format!("It could change {what}.")));
+            paths.extend(root.map(String::from));
+            names.extend(root.map(String::from));
+            // Nobody can judge a change without its files.
+            if paths.is_empty() {
+                return None;
+            }
             let mut item = base(
                 PendingKind::Permission,
-                match paths.len() {
-                    0 | 1 => "ChatGPT wants to change a file".into(),
+                match names.len() {
+                    1 => "ChatGPT wants to change a file".into(),
                     n => format!("ChatGPT wants to change {n} files"),
                 },
             );
             item.tool_name = Some("Edit".into());
-            // A card is as dangerous as the worst file it changes.
-            item.dangerous_reason = danger_of("Edit", &paths, cwd);
+            item.dangerous_reason = item_danger;
             item.dangerous = item.dangerous_reason.is_some();
-            let mut named: Vec<String> = paths.iter().take(NAMED_MAX).cloned().collect();
-            if paths.len() > NAMED_MAX {
-                named.push(format!("… +{}", paths.len() - NAMED_MAX));
+            let left = names.len().saturating_sub(NAMED_MAX);
+            names.truncate(NAMED_MAX);
+            if left > 0 {
+                names.push(format!("… +{left}"));
             }
-            item.detail = Some(named.join("\n"))
-                .filter(|d| !d.is_empty())
-                .or(reason.clone());
-            let shown: Vec<Value> = changes
-                .iter()
-                .map(|c| json!({ "path": text(c, "path"), "hunks": events::change_hunks(c) }))
-                .collect();
+            item.detail = Some(names.join("\n"));
             item.input = Some(json!({
                 "file_path": paths.first(), "files": paths, "changes": shown,
                 "description": reason,
@@ -159,34 +348,10 @@ fn item_for(
             Some((item, Reply::Decision))
         }
         "item/permissions/requestApproval" => {
-            let asked = params.get("permissions").cloned().unwrap_or(Value::Null);
-            let paths = |key: &str| {
-                asked
-                    .get("fileSystem")
-                    .and_then(|f| f.get(key))
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect::<Vec<_>>()
-            };
-            let (write, read) = (paths("write"), paths("read"));
-            let network = asked
-                .get("network")
-                .and_then(|n| n.get("enabled"))
-                .and_then(Value::as_bool)
-                == Some(true);
-            let mut wants = Vec::new();
-            if !write.is_empty() {
-                wants.push(format!("change files in {}", write.join(", ")));
-            }
-            if !read.is_empty() {
-                wants.push(format!("read {}", read.join(", ")));
-            }
-            if network {
-                wants.push("use the network".into());
-            }
+            let cwd = text(params, "cwd").or(cwd);
+            // Only what the card names is given, not what this build has no
+            // words for.
+            let wants = Wants::of(params.get("permissions"), cwd);
             if wants.is_empty() {
                 return None;
             }
@@ -196,21 +361,16 @@ fn item_for(
             );
             item.tool_name = Some(ACCESS.into());
             // The rules about sensitive places hold for each it names.
-            item.dangerous_reason =
-                danger_of("Edit", &write, cwd).or_else(|| danger_of("Read", &read, cwd));
+            item.dangerous_reason = wants.danger(cwd);
             item.dangerous = item.dangerous_reason.is_some();
-            item.detail = Some(clip(
-                &match &reason {
-                    Some(r) => format!("{}\n{r}", wants.join("; ")),
-                    None => wants.join("; "),
-                },
-                600,
-            ));
-            item.input = Some(json!({
-                "write": write, "read": read, "network": network,
-                "description": reason,
-            }));
-            Some((item, Reply::Access(asked)))
+            item.detail = Some(match &reason {
+                Some(r) => format!("{}\n{r}", clip(&wants.says(), 1200)),
+                None => clip(&wants.says(), 1200),
+            });
+            let mut input = wants.shown();
+            input["description"] = json!(reason);
+            item.input = Some(input);
+            Some((item, Reply::Access(wants.grant)))
         }
         "item/tool/requestUserInput" => {
             let questions: Vec<(String, Question)> = params
@@ -321,15 +481,8 @@ fn reply_of(reply: &Reply, decision: &Decision) -> Value {
             (false, false) => "decline",
             (false, true) => "cancel",
         } }),
-        Reply::Access(asked) => {
-            let mut granted = serde_json::Map::new();
-            if yes {
-                for key in ["network", "fileSystem"] {
-                    if let Some(v) = asked.get(key).filter(|v| !v.is_null()) {
-                        granted.insert(key.into(), v.clone());
-                    }
-                }
-            }
+        Reply::Access(grant) => {
+            let granted = if yes { grant.clone() } else { json!({}) };
             json!({ "permissions": granted, "scope": "turn" })
         }
         Reply::Answers(ids) => {
@@ -505,20 +658,88 @@ mod tests {
     }
 
     #[test]
+    fn a_command_says_where_it_runs_and_what_comes_with_it() {
+        let (item, reply) = made(
+            "item/commandExecution/requestApproval",
+            json!({ "command": "make install", "cwd": "/elsewhere/lib",
+                "additionalPermissions": { "network": { "enabled": true },
+                    "fileSystem": { "write": ["/opt/lib"] } } }),
+        );
+        assert_eq!(
+            item.detail.as_deref(),
+            Some(
+                "make install\nIn /elsewhere/lib\nIt may also change files in /opt/lib; use the \
+                 network"
+            )
+        );
+        let input = item.input.unwrap();
+        assert_eq!(input["cwd"], "/elsewhere/lib");
+        assert_eq!(input["access"]["write"], json!(["/opt/lib"]));
+        assert!(!item.dangerous);
+        assert_eq!(reply, Reply::Decision);
+        // In its own folder it need not say so.
+        let (item, _) = made(
+            "item/commandExecution/requestApproval",
+            json!({ "command": "ls", "cwd": "/work" }),
+        );
+        assert_eq!(item.detail.as_deref(), Some("ls"));
+        assert_eq!(item.input.unwrap(), json!({ "command": "ls" }));
+        // Nor when it is the same one by another way.
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let (real, link) = (dir.path().join("app"), dir.path().join("link"));
+            std::fs::create_dir(&real).unwrap();
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let params = json!({ "command": "ls", "cwd": link });
+            let method = "item/commandExecution/requestApproval";
+            let (item, _) = item_for(method, &params, ID, None, real.to_str()).unwrap();
+            assert_eq!(item.detail.as_deref(), Some("ls"));
+        }
+        // As dangerous as where it runs and what comes with it.
+        for params in [
+            json!({ "command": "tee pre-commit", "cwd": "/work/.git/hooks" }),
+            json!({ "command": "tee config", "cwd": "/home/x/.ssh" }),
+            json!({ "command": "make", "additionalPermissions": {
+                "fileSystem": { "write": ["/work/.git/hooks"] } } }),
+        ] {
+            let (item, _) = made("item/commandExecution/requestApproval", params.clone());
+            assert!(
+                item.dangerous && item.dangerous_reason.is_some(),
+                "{params}"
+            );
+        }
+        let (item, _) = made(
+            "item/commandExecution/requestApproval",
+            json!({ "command": "write_stdin --session-id 3 y", "kind": "writeStdin" }),
+        );
+        assert_eq!(item.title, "ChatGPT wants to type into a command that runs");
+        // What it cannot say, it does not ask.
+        for params in [
+            json!({ "command": null, "reason": "Trust me." }),
+            json!({ "command": "ls", "additionalPermissions": { "fileSystem": { "entries": [
+                { "access": "write", "path": { "type": "new", "x": 1 } }] } } }),
+        ] {
+            let method = "item/commandExecution/requestApproval";
+            assert!(
+                item_for(method, &params, ID, None, Some("/work")).is_none(),
+                "{params}"
+            );
+        }
+    }
+
+    fn change(changes: Value, params: Value) -> Option<PendingItem> {
+        let running = json!({ "changes": changes });
+        let method = "item/fileChange/requestApproval";
+        item_for(method, &params, ID, Some(&running), Some("/work")).map(|(item, _)| item)
+    }
+
+    #[test]
     fn a_change_is_as_dangerous_as_its_worst_file() {
         let card = |second: &str| {
-            let running = json!({ "changes": [
-                { "path": "/work/a.txt", "kind": { "type": "add" }, "diff": "hello\n" },
-                { "path": second } ] });
-            item_for(
-                "item/fileChange/requestApproval",
-                &json!({ "itemId": "x" }),
-                ID,
-                Some(&running),
-                Some("/work"),
-            )
-            .unwrap()
-            .0
+            let first =
+                json!({ "path": "/work/a.txt", "kind": { "type": "add" }, "diff": "hello\n" });
+            change(json!([first, { "path": second }]), json!({})).unwrap()
         };
         let item = card("/work/.git/hooks/pre-commit");
         assert_eq!(item.title, "ChatGPT wants to change 2 files");
@@ -529,47 +750,127 @@ mod tests {
         assert_eq!(item.detail.as_deref(), Some("/work/a.txt\n/work/b.txt"));
         assert_eq!(input["files"], json!(["/work/a.txt", "/work/b.txt"]));
         assert_eq!(input["changes"][0]["hunks"][0]["lines"], json!(["+hello"]));
+        assert_eq!(input["changes"][0]["more"], 0);
     }
 
     #[test]
-    fn more_access_is_given_as_asked_and_for_this_turn() {
-        let asked = json!({ "network": { "enabled": true },
-            "fileSystem": { "read": null, "write": ["/other"] } });
-        let (item, reply) = made(
-            "item/permissions/requestApproval",
-            json!({ "permissions": asked, "reason": null }),
+    fn a_move_is_a_change_at_both_ends() {
+        let to = |to: &str| {
+            let kind = json!({ "type": "update", "move_path": to });
+            let changes = json!([{ "path": "/work/run.sh", "kind": kind, "diff": "" }]);
+            change(changes, json!({})).unwrap()
+        };
+        let item = to("bin/run.sh");
+        assert_eq!(item.title, "ChatGPT wants to change a file");
+        assert_eq!(
+            item.detail.as_deref(),
+            Some("/work/run.sh → /work/bin/run.sh")
         );
+        assert!(!item.dangerous);
+        let input = item.input.unwrap();
+        assert_eq!(input["files"], json!(["/work/run.sh", "/work/bin/run.sh"]));
+        assert_eq!(input["changes"][0]["to"], "/work/bin/run.sh");
+        assert!(to("/work/.git/hooks/pre-commit").dangerous);
+        assert!(to(".git/hooks/pre-commit").dangerous, "from its folder");
+    }
+
+    #[test]
+    fn a_change_names_every_file_and_says_what_it_leaves_out() {
+        let long = "x\n".repeat(LINES_MAX - 10);
+        let file = |name: &str| json!({ "path": name, "kind": { "type": "add" }, "diff": long });
+        let item = change(json!([file("/work/a"), file("/work/b")]), json!({})).unwrap();
+        let changes = &item.input.unwrap()["changes"];
+        assert_eq!(changes[0]["more"], 0);
+        assert_eq!(changes[1]["more"], LINES_MAX - 20);
+        let many: Vec<Value> = (0..7).map(|n| file(&format!("/work/{n}"))).collect();
+        let item = change(json!(many), json!({})).unwrap();
+        assert!(item.detail.unwrap().ends_with("/work/4\n… +2"));
+        // One that names none is no card: there is nothing to judge.
+        assert!(change(json!([]), json!({ "reason": "Trust me." })).is_none());
+        // A whole folder counts as what it holds.
+        let root = |r: &str| change(json!([]), json!({ "grantRoot": r })).unwrap();
+        assert!(root("/work/.git/hooks").dangerous && root("/").dangerous);
+        assert!(!root("/work/sub").dangerous);
+    }
+
+    #[test]
+    fn more_access_is_given_as_named_and_for_this_turn() {
+        let ask = |permissions: Value| {
+            let params = json!({ "permissions": permissions, "reason": null });
+            let method = "item/permissions/requestApproval";
+            item_for(method, &params, ID, None, Some("/work"))
+        };
+        let (item, reply) = ask(json!({ "network": { "enabled": true },
+            "fileSystem": { "read": null, "write": ["/other"] } }))
+        .unwrap();
         assert_eq!(item.tool_name.as_deref(), Some(ACCESS));
         assert!(!item.dangerous);
         assert_eq!(
             item.input.unwrap(),
-            json!({ "write": ["/other"], "read": [], "network": true, "description": null })
+            json!({ "write": ["/other"], "read": [], "never": [], "network": true,
+                "description": null })
         );
-        assert!(item
-            .detail
-            .unwrap()
-            .contains("change files in /other; use the network"));
+        let says = "change files in /other; use the network";
+        assert_eq!(item.detail.as_deref(), Some(says));
+        let given =
+            json!({ "network": { "enabled": true }, "fileSystem": { "write": ["/other"] } });
         assert_eq!(
             reply_of(&reply, &Decision::allow()),
-            json!({ "permissions": asked, "scope": "turn" })
+            json!({ "permissions": given, "scope": "turn" })
         );
         assert_eq!(
             reply_of(&reply, &Decision::deny(None)),
             json!({ "permissions": {}, "scope": "turn" })
         );
-        let (item, _) = made(
-            "item/permissions/requestApproval",
-            json!({ "permissions": { "fileSystem": { "write": ["/other", "/work/.git/hooks"] } } }),
+        assert!(ask(json!({})).is_none());
+    }
+
+    #[test]
+    fn more_access_is_named_in_its_newer_form_too() {
+        let entry = |access: &str, path: Value| json!({ "access": access, "path": path });
+        let place = |kind: &str| json!({ "type": "special", "value": { "kind": kind } });
+        let ask = |entries: Value| {
+            let params = json!({ "cwd": "/work", "permissions": { "fileSystem": {
+                "write": ["/other"], "globScanMaxDepth": 3, "entries": entries } } });
+            made("item/permissions/requestApproval", params)
+        };
+        let known = json!([
+            entry("write", json!({ "type": "path", "path": "/other" })),
+            entry(
+                "write",
+                json!({ "type": "special",
+                "value": { "kind": "project_roots", "subpath": "out" } })
+            ),
+            entry(
+                "read",
+                json!({ "type": "glob_pattern", "pattern": "/data/**" })
+            ),
+            entry("deny", json!({ "type": "path", "path": "/other/keys" })),
+        ]);
+        let (item, reply) = ask(known.clone());
+        let says = "change files in /other, /work/out; read /data/**; but not /other/keys";
+        assert_eq!(item.detail.as_deref(), Some(says));
+        assert!(!item.dangerous);
+        assert_eq!(
+            reply_of(&reply, &Decision::allow())["permissions"],
+            json!({ "fileSystem": { "write": ["/other"], "entries": known, "globScanMaxDepth": 3 } })
         );
-        assert!(item.dangerous, "as the worst folder it names");
-        assert!(item_for(
-            "item/permissions/requestApproval",
-            &json!({ "permissions": {} }),
-            ID,
-            None,
-            None
-        )
-        .is_none());
+        // Everything is as dangerous as what it holds, and what has no words
+        // here is not given.
+        let odd = entry(
+            "write",
+            json!({ "type": "special", "value": { "kind": "unknown", "path": "x" } }),
+        );
+        let (item, reply) = ask(json!([entry("write", place("root")), odd]));
+        assert!(item.dangerous);
+        let given = reply_of(&reply, &Decision::allow());
+        assert_eq!(
+            given["permissions"]["fileSystem"]["entries"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
