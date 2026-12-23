@@ -145,6 +145,9 @@ pub struct Kept {
     pub last_message: Option<String>,
     pub messages: u64,
     pub usage: Usage,
+    /// Brought in from the ChatGPT app.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub brought: bool,
 }
 
 /// A message Codex has not taken into a turn yet.

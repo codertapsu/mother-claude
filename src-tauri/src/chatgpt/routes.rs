@@ -10,11 +10,13 @@
 //! | `POST /api/chatgpt/sign-in/open` `{browser}` | DesktopOnly | open it again, in that browser |
 //! | `DELETE /api/chatgpt/sign-in` | DesktopOnly | stop it |
 //! | `GET /api/chatgpt/models` | Authed | `{models}`: what a conversation can run with |
+//! | `GET /api/chatgpt/conversations` `?q=&after=` | Authed | the ChatGPT app's own, to bring one in |
+//! | `POST /api/chatgpt/conversations/{id}/bring` `{access?, folder?}` | Authed | `201 {id}` |
 //! | `POST /api/sessions/{id}/access` `{access}` | Authed | what it may do (`full`: the dangerous right) |
 //!
 //! A change goes out as `{t:"chatgpt", what:"status"}`.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -25,9 +27,10 @@ use serde_json::json;
 use super::account::{self, Account, SignInError, SignInView};
 use super::install::{Found, Place, MIN_VERSION};
 use super::rpc::RpcError;
-use super::{models, threads};
+use super::{bring, models, threads};
 use crate::claude::browser::Browser;
 use crate::claude::model::{Access, PlanUsage};
+use crate::claude::owned::Caller;
 use crate::server::auth::{require_dangerous, Authed, DesktopOnly};
 use crate::server::context::ClientContext;
 use crate::server::devices::audit::AuditEntry;
@@ -45,6 +48,8 @@ pub fn router() -> Router<AppState> {
         )
         .route("/chatgpt/sign-in/open", post(open_sign_in))
         .route("/chatgpt/models", get(get_models))
+        .route("/chatgpt/conversations", get(get_conversations))
+        .route("/chatgpt/conversations/{id}/bring", post(post_bring))
         .route("/sessions/{id}/access", post(post_access))
         .route(
             "/sessions/{id}/pictures/{turn}/{item}/{n}",
@@ -258,12 +263,56 @@ pub async fn get_models(
     Ok(Json(json!({ "models": models })))
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct ConversationsQuery {
+    pub q: Option<String>,
+    pub after: Option<String>,
+}
+
+/// `GET /api/chatgpt/conversations`.
+pub async fn get_conversations(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    Query(q): Query<ConversationsQuery>,
+) -> ApiResult<Json<bring::Page>> {
+    bring::list(&state, q.q.as_deref(), q.after.as_deref())
+        .await
+        .map(Json)
+}
+
 /// 403 unless the caller may let ChatGPT do everything unasked.
 pub fn gate_access(ctx: &ClientContext, access: Access) -> ApiResult<()> {
     if access == Access::Full {
         require_dangerous(ctx, "Full access for ChatGPT, without asking,")?;
     }
     Ok(())
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct BringBody {
+    pub access: Access,
+    pub folder: Option<String>,
+}
+
+/// `POST /api/chatgpt/conversations/{id}/bring`.
+pub async fn post_bring(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Body(body): Body<BringBody>,
+) -> ApiResult<Response> {
+    gate_access(&ctx, body.access)?;
+    bring::bring(
+        &state,
+        Caller::of(&ctx),
+        &id,
+        body.access,
+        body.folder.as_deref(),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))).into_response())
 }
 
 #[derive(Debug, Deserialize)]

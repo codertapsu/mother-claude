@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 
 use super::{kept, Fake, Test};
 
+mod live;
+
 /// A project folder.
 fn folder() -> PathBuf {
     let dir = kept::tempdir().unwrap().keep();
@@ -797,10 +799,14 @@ async fn a_restart_of_mother_claude_keeps_the_conversations() {
 struct App(std::process::Child);
 
 impl App {
-    #[allow(clippy::disallowed_methods)]
     fn holding(fake: &Fake, id: &str) -> Self {
+        Self::holding_with(&fake.program(), id)
+    }
+
+    #[allow(clippy::disallowed_methods)]
+    fn holding_with(program: &Path, id: &str) -> Self {
         use std::io::{BufRead, BufReader, Write};
-        let mut child = std::process::Command::new(fake.program())
+        let mut child = std::process::Command::new(program)
             .arg("app-server")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -915,6 +921,65 @@ async fn a_scheduled_prompt_reaches_it_even_closed() {
         })
         .await;
     assert_eq!(s["live"], true);
+}
+
+#[tokio::test]
+async fn a_conversation_of_the_app_is_brought_in() {
+    let t = Test::on(json!({})).await;
+    // One that Mother Claude forgot is one of the app's.
+    let cwd = folder();
+    let id = t
+        .talk_with(json!({ "cwd": cwd, "prompt": "Plan the launch" }))
+        .await;
+    t.done(&id).await;
+    let other = t.talk("Something else").await;
+    t.done(&other).await;
+    threads::sweep(&t.st, Duration::ZERO).await;
+    threads::forget(&t.st, &id).await;
+    let (code, _) = t
+        .api(Method::GET, &format!("/sessions/{id}"), json!({}))
+        .await;
+    assert_eq!(code, StatusCode::NOT_FOUND);
+
+    let (_, v) = t
+        .api(Method::GET, "/chatgpt/conversations", json!({}))
+        .await;
+    assert_eq!(v["conversations"].as_array().unwrap().len(), 2);
+    let (_, v) = t
+        .api(Method::GET, "/chatgpt/conversations?q=launch", json!({}))
+        .await;
+    let found = &v["conversations"][0];
+    assert_eq!(found["name"], "Plan the launch");
+    assert_eq!(
+        (&found["here"], &found["folderHere"]),
+        (&json!(false), &json!(true))
+    );
+
+    let bring = format!("/chatgpt/conversations/{id}/bring");
+    let (code, v) = t
+        .api(Method::POST, &bring, json!({ "access": "read" }))
+        .await;
+    assert_eq!((code, &v["id"]), (StatusCode::CREATED, &json!(id)));
+    let s = t.session(&id).await;
+    assert_eq!(
+        (&s["name"], &s["access"]),
+        (&json!("Plan the launch"), &json!("read"))
+    );
+    assert_eq!(t.events(&id).await.len(), 2);
+    t.send(&id, "go on").await;
+    t.done(&id).await;
+    // Again: it is here already.
+    let (code, _) = t.api(Method::POST, &bring, json!({})).await;
+    assert_eq!(code, StatusCode::CREATED);
+    let nobody = "01a2a2ff-6ce1-7232-b145-765a21c1fc48";
+    let (code, _) = t
+        .api(
+            Method::POST,
+            &format!("/chatgpt/conversations/{nobody}/bring"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]

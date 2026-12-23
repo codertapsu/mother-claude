@@ -20,6 +20,7 @@
 
 pub mod account;
 pub mod approvals;
+pub mod bring;
 pub mod events;
 pub mod images;
 pub mod install;
