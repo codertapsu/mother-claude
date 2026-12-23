@@ -60,6 +60,14 @@ pub struct GoalFrom {
     /// be opened again, so is the goal.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub dropped: bool,
+    /// When the goal ended as what it ended with was handed over: that
+    /// team's from then on ([`Goal::with_leader`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handed: Option<i64>,
+    /// One of the two teams was removed: nobody waits for the goal there,
+    /// and it is as any goal here.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -169,6 +177,41 @@ impl Goal {
     pub fn asked_changes(&self) -> Option<&Asked> {
         self.from.as_ref().and_then(|f| f.asked.as_ref())
     }
+
+    /// The task of the leading team that decides, once the goal has ended,
+    /// whether it goes on: its work was handed over, or it was cancelled
+    /// with that task. Opened again here, what it then ended with would
+    /// reach nobody.
+    pub fn with_leader(&self) -> Option<&GoalFrom> {
+        let handed = |f: &&GoalFrom| f.dropped || f.handed.is_some() && f.handed == self.ended_at;
+        let from = self.from.as_ref().filter(|f| !f.gone);
+        from.filter(|_| self.status.ended()).filter(handed)
+    }
+}
+
+/// Why `goal`, which is with its leading team ([`Goal::with_leader`]), does
+/// not open again here, as `actor` reads it.
+pub(super) fn with_leader_words(goal: &Goal, f: &GoalFrom, actor: &Actor) -> String {
+    let (id, task, label) = (goal.id, f.task, &f.label);
+    let (was, then) = match (f.dropped, goal.status) {
+        (true, _) => (
+            format!("was cancelled with task {task} of the {label} team"),
+            "is opened again",
+        ),
+        (false, GoalStatus::Cancelled) => (
+            format!("was given up, and task {task} of the {label} team failed with it"),
+            "is opened again",
+        ),
+        (false, _) => (
+            format!("was handed over to the {label} team, whose task {task} it is"),
+            "is sent back",
+        ),
+    };
+    let how = match actor {
+        Actor::User(_) => " on that team's board.".to_string(),
+        _ => format!(". Write to its lead about it: team_send, to: \"{label}/lead\"."),
+    };
+    format!("Goal {id} {was}: it goes on once that task {then}{how}")
 }
 
 impl Board {
@@ -183,14 +226,17 @@ impl Board {
     /// The goal that came from task `task` of team `team`: at most one.
     pub fn goal_from(&self, team: &str, task: u64) -> Option<&Goal> {
         self.goals.iter().find(|g| {
-            let from = g.from.as_ref();
+            let from = g.from.as_ref().filter(|f| !f.gone);
             from.is_some_and(|f| f.team == team && f.task == task)
         })
     }
 
     /// The goals that came from team `team` and have not ended.
     pub fn goals_from(&self, team: &str) -> Vec<Goal> {
-        let theirs = |g: &&Goal| g.from.as_ref().is_some_and(|f| f.team == team);
+        let theirs = |g: &&Goal| {
+            let from = g.from.as_ref().filter(|f| !f.gone);
+            from.is_some_and(|f| f.team == team)
+        };
         let open = |g: &&Goal| !g.status.ended();
         let goals = self.goals.iter().filter(theirs).filter(open);
         goals.cloned().collect()
@@ -208,6 +254,14 @@ impl Board {
         to_do
             .filter_map(|t| t.team.as_ref().map(|x| x.id.clone()))
             .collect()
+    }
+
+    /// Work a team handed over is in review here: it takes a merge once it
+    /// is accepted.
+    pub fn reviews_handed_over(&self) -> bool {
+        let theirs = |t: &&Task| t.team.is_some() && t.status == TaskStatus::Review;
+        let mut tasks = self.tasks.iter().filter(theirs);
+        tasks.any(|t| t.to_merge().is_some())
     }
 
     /// Team `team` is gone, or no longer works for this one: the tasks that
@@ -309,6 +363,42 @@ impl Board {
         self.finish_as(id, hand.report, outcome, false, rule, &by, now)
     }
 
+    /// What goal `id` ended with at `ended_at` is handed over now
+    /// ([`GoalFrom::handed`]). `None`: it was opened again since.
+    pub fn hand(&mut self, id: u64, ended_at: i64) -> Option<()> {
+        let goal = self.goal_mut(id).ok()?;
+        let ended = goal.ended_at.unwrap_or(goal.updated_at);
+        if !goal.status.ended() || ended != ended_at {
+            return None;
+        }
+        goal.ended_at = Some(ended);
+        goal.from.as_mut()?.handed = Some(ended);
+        Some(())
+    }
+
+    /// The link to team `team` is gone, as one of the two was removed: its
+    /// goals here are as any others from now on — the open ones cancelled
+    /// when nobody is left to do them (`why`).
+    pub fn link_gone(&mut self, team: &str, why: Option<&str>, now: i64) {
+        let open = match why {
+            Some(_) => self.goals_from(team),
+            None => Vec::new(),
+        };
+        for goal in open {
+            let patch = GoalPatch {
+                status: Some(GoalStatus::Cancelled),
+                report: why.map(str::to_string),
+                ..Default::default()
+            };
+            let rule = GoalRule::default();
+            if let Err(e) = self.update_goal(goal.id, patch, &Actor::System, &rule, now) {
+                tracing::warn!(goal = goal.id, "it could not be cancelled: {e}");
+            }
+        }
+        let from = self.goals.iter_mut().filter_map(|g| g.from.as_mut());
+        from.filter(|f| f.team == team).for_each(|f| f.gone = true);
+    }
+
     /// The leading team sends goal `id`'s work back, or opens its task
     /// again: the goal is open once more, with what is asked (`text`).
     pub fn handed_back(
@@ -339,6 +429,7 @@ impl Board {
         let goal = self.goal_mut(id)?;
         if let Some(f) = goal.from.as_mut() {
             f.dropped = false;
+            f.handed = None;
             f.asked = Some(Asked {
                 at: now,
                 text: clean(text, BRIEF_MAX),

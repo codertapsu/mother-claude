@@ -55,11 +55,11 @@ pub enum End {
     Remove,
 }
 
-/// The tasks of the team `team` works for that wait for it, while that team
-/// runs.
-fn asked_of_it(state: &AppState, team: &Team) -> Vec<Linked> {
+/// The tasks of the team `team` works for that wait for it — also while
+/// that team is stopped, when `for_good`: they fail then all the same.
+fn asked_of_it(state: &AppState, team: &Team, for_good: bool) -> Vec<Linked> {
     let leader = team.led_by.as_ref().and_then(|l| state.teams.get(&l.team));
-    let Some(leader) = leader.filter(|l| !l.stopped) else {
+    let Some(leader) = leader.filter(|l| for_good || !l.stopped) else {
         return Vec::new();
     };
     let tasks = state
@@ -127,14 +127,15 @@ pub fn check_end(state: &AppState, team: &Team, end: End, confirmed: bool) -> Ap
     if confirmed {
         return Ok(());
     }
-    let asked = asked_of_it(state, team);
+    let asked = asked_of_it(state, team, end == End::Remove);
     if let Some(first) = asked.first() {
         let (label, list) = (&first.team.label, listed(&asked));
         let then = match end {
             End::Stop => "It stays open until this team runs again.".to_string(),
             End::Remove => format!(
                 "Without this team it fails, and the lead of the {label} team decides what \
-                 becomes of it."
+                 becomes of it. This team's goal for it is cancelled, and what it made so far \
+                 stays in its folder."
             ),
         };
         let what = format!("Another team waits for this one: {list}. {then}");
@@ -198,7 +199,8 @@ pub fn check_goal(state: &AppState, team: &Team, id: u64, confirmed: bool) -> Ap
         return Ok(());
     }
     let mine = |l: &Linked| l.goal == Some(id);
-    let asked: Vec<Linked> = asked_of_it(state, team).into_iter().filter(mine).collect();
+    let asked = asked_of_it(state, team, true).into_iter();
+    let asked: Vec<Linked> = asked.filter(mine).collect();
     if !asked.is_empty() {
         let what = format!(
             "Another team waits for this goal: it is {}. Cancelled, it fails that task.",
@@ -299,7 +301,7 @@ fn views_changed(state: &AppState, team: &Team) {
 /// what of its board that is. Only while its session runs.
 pub async fn tell_leader(state: &AppState, team: &Team, stopped: bool) {
     views_changed(state, team);
-    let asked = asked_of_it(state, team);
+    let asked = asked_of_it(state, team, false);
     let leader = team.led_by.as_ref().and_then(|l| state.teams.get(&l.team));
     let (Some(leader), false) = (leader, asked.is_empty()) else {
         return;
@@ -356,11 +358,30 @@ pub async fn settle_gone(state: &AppState) {
     }
 }
 
+/// `team` is being removed: what the team it works for gave it to do is
+/// nobody's any more. A team started in its folder later would do it, and
+/// hand it to nobody.
+pub fn leave(state: &AppState, team: &Team) {
+    let leader = team.led_by.as_ref().and_then(|l| state.teams.get(&l.team));
+    let Some(leader) = leader else {
+        return;
+    };
+    let why = format!("The {} team was removed before it was done.", team.label);
+    let _ = state.teams.boards.mutate(&team.project, |b| {
+        b.link_gone(&leader.id, Some(&why), now_ms());
+        Ok::<_, BoardError>(())
+    });
+}
+
 /// The team `team` worked for is gone.
 async fn on_its_own(state: &AppState, team: &Team) {
-    let goals = state.teams.boards.read(&team.project, |b| {
-        let from = team.led_by.as_ref().map(|l| l.team.clone());
-        b.goals_from(&from.unwrap_or_default())
+    let from = team.led_by.as_ref().map(|l| l.team.clone());
+    let from = from.unwrap_or_default();
+    let boards = &state.teams.boards;
+    let goals = boards.read(&team.project, |b| b.goals_from(&from));
+    let _ = boards.mutate(&team.project, |b| {
+        b.link_gone(&from, None, now_ms());
+        Ok::<_, BoardError>(())
     });
     set(state, team, None);
     let label = goals

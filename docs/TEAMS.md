@@ -687,7 +687,8 @@ A change of the task's packet reaches the goal; cancelling the task cancels
 it. The two boards are moved by the launcher's loop (`links::tick`), one at
 a time and by what each says now: a restart in the middle only takes a step
 again, and there is one goal for a task however often it is tried. Nothing
-moves while one of the two teams is stopped or paused. What went wrong is in
+moves while one of the two teams is stopped or paused, and nothing is given
+to a copy whose folder is not there (its disk is away). What went wrong is in
 the task's history (*not handed over*), and is tried again.
 
 **Its plan and its questions.** A goal the leading team gave is never its
@@ -731,7 +732,8 @@ application, in the leading team — unless the link leaves its plans to you
 
 What a stage, a check or the lead's own send-back asks for **opens the goal
 again** (`Board::handed_back`, `Goal.from.asked`): its lead reads the
-findings or the check's output, writes the fix tasks, and closes the goal
+findings or the check's output, and the note that came with them, writes the
+fix tasks, and closes the goal
 again once their work has ended and its own final review has read it — or,
 when none is needed, with a ruling that says why. The task's review goes on
 at the stage that asked, a round later. The rounds count as a role's do
@@ -743,16 +745,23 @@ again opens the goal again, where it stood. What a goal ended with is taken
 once for each time it ends (`Task.team.takenAt`), whatever step a restart
 fell into.
 
+**From then on the goal is the leading team's** (`Goal.from.handed`): it is
+opened again by its task there, and by nothing here (`409 conflict`, to its
+own lead and to you) — what it would then end with, nobody would take. A
+lead that has more to do on it writes to the leading one (*The leads of an
+application*).
+
 **Stopping, removing, cancelling.** What another team waits for, or works
 on, ends only once you have said so (`links::ends`): `409 confirm_links`,
 with `links` (each team, with its task or its goal), until the request says
-`confirmLinks`.
+`confirmLinks`. A stop asks only while the other team runs; what ends for
+good, a removal or a cancelled goal, asks always.
 
 | You | What it does to the other side |
 |---|---|
 | stop a team that works for another | the leading team's tasks for it stay open and wait; its lead is told, and *What needs you* names the stopped team |
 | stop the leading team | its teams go on with what they have; nothing moves between them, and what waits for its lead is yours to answer until it runs again |
-| remove a team that works for another | the tasks that wait for it fail, and the leading lead decides what becomes of them; what it had handed over stays |
+| remove a team that works for another | the tasks that wait for it fail, and the leading lead decides what becomes of them; what it had handed over stays, and still takes its merge. Its open goals for them are cancelled on its board, which stays with the folder |
 | remove the leading team | each team it led is one of its own: the link goes, and what it owned with it. The goals it gave stay, yours to answer, and a copy's work stays on its branch |
 | cancel a task for a team, or a goal with such tasks | that team's goal is cancelled, its open tasks with it |
 | cancel a goal the leading team gave | the task it is fails. That team's own lead cancels one only with a report that says why |

@@ -1145,7 +1145,7 @@ async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOut
                 "team": t.label,
                 "does": t.template.description,
                 "owns": t.led_by.as_ref().map(|l| l.owns.clone()),
-                "inACopyOfThisProject": super::links::in_a_copy(state, &m.team, t),
+                "inACopyOfThisProject": super::links::in_a_copy(t),
                 "stopped": t.stopped,
                 "paused": t.paused.is_some(),
             })

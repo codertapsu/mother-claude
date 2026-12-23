@@ -203,7 +203,9 @@ export function linkedOutcome(end: LinkedEnd, links: readonly Linked[]): string 
           );
     case 'remove':
       return leads
-        ? tr('Without this team they fail, and that team’s lead decides what becomes of them.')
+        ? tr(
+            'Without this team they fail, and that team’s lead decides what becomes of them. This team’s goals for them are cancelled, and what it made so far stays in its folder.',
+          )
         : tr(
             'Each becomes a team of its own: what it asks is yours to answer, and its work stays in its own folder.',
           );

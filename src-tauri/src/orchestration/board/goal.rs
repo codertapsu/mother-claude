@@ -1710,6 +1710,14 @@ impl Board {
                 to = Some(GoalStatus::Planning);
             }
         }
+        // What it ended with is the leading team's: its task opens the goal
+        // again, and nothing here does.
+        let opens = to.is_some_and(|s| before.ended() && !s.ended());
+        if let Some(f) = goal.with_leader().filter(|_| opens) {
+            if !matches!(actor, Actor::Leading(_)) {
+                return Err(BoardError::Conflict(with_leader_words(goal, f, actor)));
+            }
+        }
         // The lead asks for (or gives) a plan's approval once the questions
         // it asked on it are answered or withdrawn.
         if lead && before == GoalStatus::Planning && patch.status == Some(GoalStatus::Active) {
@@ -1726,7 +1734,7 @@ impl Board {
             }
         }
         // The team it is for reads why it is given up.
-        if let Some(f) = goal.from.as_ref().filter(|_| lead) {
+        if let Some(f) = goal.from.as_ref().filter(|f| lead && !f.gone) {
             let why = report.as_deref().is_some_and(|r| !r.is_empty());
             if to == Some(GoalStatus::Cancelled) && !why {
                 return Err(BoardError::Invalid(format!(

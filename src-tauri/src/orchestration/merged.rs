@@ -100,14 +100,18 @@ impl Team {
 }
 
 /// One pass of the launcher's loop over `team` (not a stopped one): its
-/// board follows merges while the team has any to make, and the work that
-/// waits is looked for in its code when that is due.
+/// board follows merges while the team has any to make — also what is left
+/// to merge once the team or the role it came from is gone, as long as the
+/// lead may change files —, and the work that waits is looked for in its
+/// code when that is due.
 pub async fn follow(state: &AppState, team: &Team, now: i64) {
-    let merges = super::links::merges(state, team);
-    let (follows, unmerged) = state
-        .teams
-        .boards
-        .read(&team.project, |b| (b.merges_since.is_some(), b.unmerged()));
+    let (follows, comes, unmerged) = state.teams.boards.read(&team.project, |b| {
+        let follows = b.merges_since.is_some();
+        (follows, b.reviews_handed_over(), b.unmerged())
+    });
+    let left = follows && (comes || !unmerged.is_empty());
+    let writes = team.lead().is_some_and(|l| !l.read_only);
+    let merges = super::links::merges(state, team) || left && writes;
     if follows != merges {
         let _ = state.teams.boards.mutate(&team.project, |b| {
             Ok::<_, BoardError>(b.keep_merges(merges, now))

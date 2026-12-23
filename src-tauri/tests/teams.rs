@@ -5363,6 +5363,23 @@ async fn a_task_for_a_team_becomes_one_goal_there() {
         "contract",
     );
 
+    // ── its copy is on a disk that is away: it waits for that ──
+    let away = copy.with_file_name("away");
+    std::fs::rename(&copy, &away).unwrap();
+    launcher::tick(&f.st).await;
+    assert!(
+        goals(&f.st).is_empty(),
+        "never as in a repository of its own"
+    );
+    let said = task_of(&f.st, 2).history;
+    let why = said.last().and_then(|h| h.detail.clone()).unwrap();
+    assert!(
+        why.starts_with("the shop-pay team could not take it: its copy of the project (")
+            && why.ends_with(") is not there now"),
+        "{why}"
+    );
+    std::fs::rename(&away, &copy).unwrap();
+
     // ── its turn: the code, then the goal, then each side names the other ──
     launcher::tick(&f.st).await;
     let made = goals(&f.st);
@@ -6592,6 +6609,20 @@ async fn what_a_team_hands_over_is_reviewed_and_merged_here() {
     let since = json!({ "id": 1, "from": "lastReview" });
     let diff = json_of(&here("task_diff", since).await);
     assert_eq!(paths_in(&diff), ["src/pay/refund.txt"], "{diff}");
+
+    // ── that team is removed: what it handed over is reviewed, and waits
+    //    for its merge, all the same ──
+    let end = |method: &'static str, path: String, body: Option<Value>| {
+        let f = &f;
+        async move { f.call(method, &path, &f.desktop(), body).await }
+    };
+    let sure = Some(json!({ "confirmLinks": true }));
+    let (s, v) = end("POST", format!("/teams/{pay}/stop"), sure).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let (s, v) = end("DELETE", format!("/teams/{pay}?confirmLinks=true"), None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    launcher::tick(&f.st).await;
+    assert_eq!(task(1).status.as_str(), "review");
     let ok = json!({ "id": 1, "verdict": "approve", "head": second });
     let out = json_of(&here("task_review", ok).await);
     assert_eq!(out["task"]["status"], "done", "{out}");
@@ -6623,6 +6654,7 @@ async fn what_a_team_hands_over_is_reviewed_and_merged_here() {
 /// branch somebody has checked out is left alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_hand_over_is_taken_once_whatever_step_mother_claude_closed_at() {
+    use mother_claude_lib::claude::registry::now_ms;
     use mother_claude_lib::orchestration::board::{
         Actor, Board, BoardError, Goal, GoalPatch, GoalStatus, Outcome, ReviewRule, RoleRef, Task,
         TaskDraft, TaskPatch, TaskReport, TaskStatus,
@@ -6777,6 +6809,26 @@ async fn a_hand_over_is_taken_once_whatever_step_mother_claude_closed_at() {
     assert_eq!(t.status, TaskStatus::Review, "the lead's to accept");
     assert_eq!(t.result.unwrap().branch.as_deref(), Some(&*next));
 
+    // ── while it is read here, that team does not go on with it by itself ──
+    let (by, open) = (
+        Actor::User("Mac".into()),
+        GoalPatch {
+            status: Some(GoalStatus::Active),
+            ..Default::default()
+        },
+    );
+    let boards = &st.teams.boards;
+    let e = boards
+        .mutate(&other, |b| {
+            b.update_goal(1, open, &by, &Default::default(), now_ms())
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.starts_with("Goal 1 was handed over to the shop team"),
+        "{e}"
+    );
+
     // ── sent back by hand, with a note ──
     let back = TaskPatch {
         status: Some(TaskStatus::Todo),
@@ -6784,7 +6836,8 @@ async fn a_hand_over_is_taken_once_whatever_step_mother_claude_closed_at() {
         ..Default::default()
     };
     change(&st, &project, &mut |b| {
-        b.update(1, back.clone(), &desk(), &[], 9).map(|_| ())
+        b.update(1, back.clone(), &desk(), &[], now_ms())
+            .map(|_| ())
     });
     let st = closed_and_opened("sent back").await;
     assert_eq!(goal(&st).status, GoalStatus::Active);
@@ -6804,7 +6857,8 @@ async fn a_hand_over_is_taken_once_whatever_step_mother_claude_closed_at() {
         "The shop-pay team cancelled it: Cards pay."
     );
     change(&st, &project, &mut |b| {
-        b.update(1, back.clone(), &desk(), &[], 9).map(|_| ())
+        b.update(1, back.clone(), &desk(), &[], now_ms())
+            .map(|_| ())
     });
     let st = closed_and_opened("wanted after all").await;
     assert_eq!(goal(&st).status, GoalStatus::Active);
@@ -6816,13 +6870,13 @@ async fn a_hand_over_is_taken_once_whatever_step_mother_claude_closed_at() {
     };
     change(&st, &project, &mut |b| {
         let cancel = to(TaskStatus::Cancelled);
-        b.update(1, cancel, &desk(), &[], 9).map(|_| ())
+        b.update(1, cancel, &desk(), &[], now_ms()).map(|_| ())
     });
     let st = closed_and_opened("cancelled").await;
     assert_eq!(goal(&st).status, GoalStatus::Cancelled);
     change(&st, &project, &mut |b| {
         let again = to(TaskStatus::Todo);
-        b.update(1, again, &desk(), &[], 9).map(|_| ())
+        b.update(1, again, &desk(), &[], now_ms()).map(|_| ())
     });
     let st = closed_and_opened("and opened again").await;
     assert_eq!(goal(&st).status, GoalStatus::Active);
@@ -7081,15 +7135,26 @@ async fn what_another_team_waits_for_ends_only_once_that_is_confirmed() {
         error_of(&out).contains("Say why with it (report)"),
         "{out:?}"
     );
+    // Neither goes on there by itself: nobody would wait for it.
+    for (id, was) in [
+        (1, "was cancelled with task 1"),
+        (2, "was given up, and task 2"),
+    ] {
+        let again = Some(json!({ "status": "planning" }));
+        let (s, e) = call("PATCH", format!("/teams/{pay}/goals/{id}"), again).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{e}");
+        let why = e["error"]["message"].as_str().unwrap();
+        assert!(
+            why.contains(was) && why.ends_with("on that team's board."),
+            "{why}"
+        );
+    }
     // What nobody else waits for is cancelled as before.
-    let (s, v) = call(
-        "PATCH",
-        format!("/teams/{pay}/goals/1"),
-        Some(json!({ "status": "planning" })),
-    )
-    .await;
-    assert_eq!(s, StatusCode::OK, "{v}");
-    let (s, v) = call("PATCH", format!("/teams/{pay}/goals/1"), cancel()).await;
+    let own = Some(json!({ "title": "Its own", "brief": "Tidy up." }));
+    let (s, v) = call("POST", format!("/teams/{pay}/goals"), own).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let id = v["id"].as_u64().unwrap();
+    let (s, v) = call("PATCH", format!("/teams/{pay}/goals/{id}"), cancel()).await;
     assert_eq!(s, StatusCode::OK, "{v}");
 
     // ── the team that works is stopped: the other one's lead and you see it ──
@@ -7192,7 +7257,9 @@ async fn what_another_team_waits_for_ends_only_once_that_is_confirmed() {
 }
 
 /// The team that did the work is removed: what its leading team waited for
-/// fails, now or once that team runs again; what it had handed over stays.
+/// fails, now or once that team runs again — so it is confirmed whether or
+/// not that team runs —; its goals for it are cancelled, so a later team in
+/// that folder does not do them for nobody.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tasks_for_a_team_that_was_removed_fail() {
     use mother_claude_lib::orchestration::board::{Actor, Task, TaskDraft};
@@ -7232,11 +7299,53 @@ async fn tasks_for_a_team_that_was_removed_fail() {
     assert_eq!(
         e["error"]["message"],
         "Another team waits for this one: task 1 «Pay» of the shop team. Without this team it \
-         fails, and the lead of the shop team decides what becomes of it."
+         fails, and the lead of the shop team decides what becomes of it. This team's goal for it \
+         is cancelled, and what it made so far stays in its folder."
     );
+    // Also while the leading team is stopped, and for that goal alone.
+    let go = |what: &'static str| {
+        let (f, desk, path) = (&f, desk.clone(), format!("/teams/{shop}/{what}"));
+        async move {
+            let sure = Some(json!({ "confirmLinks": true }));
+            let body = if what == "stop" {
+                sure
+            } else {
+                Some(json!({}))
+            };
+            let (s, v) = f.call("POST", &path, &desk, body).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+        }
+    };
+    go("stop").await;
+    for (method, path, body) in [
+        ("DELETE", format!("/teams/{pay}"), None),
+        (
+            "PATCH",
+            format!("/teams/{pay}/goals/1"),
+            Some(json!({ "status": "cancelled" })),
+        ),
+    ] {
+        let (s, e) = f.call(method, &path, &desk, body).await;
+        assert_eq!(s, StatusCode::CONFLICT, "{e}");
+        assert_eq!(e["error"]["code"], "confirm_links", "{e}");
+    }
+    let other = f.st.teams.get(&pay).unwrap().project;
     let gone = format!("/teams/{pay}?confirmLinks=true");
     let (s, v) = f.call("DELETE", &gone, &desk, None).await;
     assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    let goal =
+        f.st.teams
+            .boards
+            .read(&other, |b| b.goal(1).cloned())
+            .unwrap();
+    assert_eq!(goal.status.as_str(), "cancelled");
+    assert_eq!(
+        goal.report.as_deref(),
+        Some("The shop-pay team was removed before it was done.")
+    );
+    assert_eq!(task(one).status.as_str(), "todo", "that team is stopped");
+    go("resume").await;
+    launcher::tick(&f.st).await;
     let t = task(one);
     assert_eq!(t.status.as_str(), "failed");
     assert_eq!(

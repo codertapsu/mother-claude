@@ -275,6 +275,7 @@ pub async fn delete_team(
             }
         });
     }
+    links::leave(&state, &team);
     state.teams.remove(&id);
     // Its thread and its gate's logs go with it (the board stays with the
     // project).

@@ -1799,7 +1799,7 @@
   "Why the work needs it": "Vì sao công việc cần nhóm này",
   "Why you decline it (optional)": "Vì sao bạn từ chối (không bắt buộc)",
   "With the {team} team: its goal {goal}.": "Đang ở nhóm {team}: mục tiêu {goal} của nhóm đó.",
-  "Without this team they fail, and that team’s lead decides what becomes of them.": "Không có nhóm này thì chúng thất bại, và trưởng nhóm kia quyết định xử lý tiếp.",
+  "Without this team they fail, and that team’s lead decides what becomes of them. This team’s goals for them are cancelled, and what it made so far stays in its folder.": "Không có nhóm này thì chúng thất bại, và trưởng nhóm kia quyết định xử lý tiếp. Các mục tiêu của nhóm này dành cho chúng bị hủy, còn những gì nhóm đã làm vẫn nằm trong thư mục của nhóm.",
   "Works for another team": "Làm việc cho một nhóm khác",
   "Works for {team}, in a copy of its project": "Làm việc cho {team}, trong một bản sao dự án của nhóm đó",
   "Works for {team}, in a repository of its own": "Làm việc cho {team}, trong một kho mã riêng",

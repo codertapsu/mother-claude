@@ -29,7 +29,8 @@ use serde_json::{json, Value};
 use super::board::{
     packet_sha, short_commit, Actor, AnswerDraft, BoardError, FinalState, ForTeam, GateRun, Goal,
     GoalChange, GoalChangeKind, GoalDraft, GoalFrom, GoalPatch, GoalRule, GoalStatus, HandOver,
-    Reviewer, Shared, Task, TaskDraft, TaskReport, TaskStatus, VerdictDraft, VerdictKind, WaitKind,
+    Reviewer, Shared, Task, TaskDraft, TaskReport, TaskStatus, Verdict, VerdictDraft, VerdictKind,
+    WaitKind,
 };
 use super::moves::{Move, MoveKind};
 use super::routes::{audit, team_of};
@@ -381,11 +382,11 @@ pub fn audited(link: Option<&LedBy>) -> Value {
 
 // ─────────────────────────── a task for a team ───────────────────────────
 
-/// Whether `team` works in a copy of `leader`'s project: its code and the
-/// application's are one.
-pub fn in_a_copy(state: &AppState, leader: &Team, team: &Team) -> bool {
-    let of = state.teams.copies.of(&team.project);
-    of.is_some_and(|of| paths::same_path(&of, &leader.project))
+/// Whether `team` works in a copy of the project of the team it works for:
+/// its code and the application's are one. The link says so, also while the
+/// copy's folder cannot be read.
+pub fn in_a_copy(team: &Team) -> bool {
+    team.led_by.as_ref().is_some_and(|l| l.copy)
 }
 
 /// The team a draft of `leader`'s names (its label or its id): one that
@@ -469,8 +470,8 @@ fn branch_of(team: &Team) -> &str {
 /// The team goal `g` of `team` is a task of, when it leads `team` still.
 pub fn leader_of<'a>(team: &'a Team, g: &Goal) -> Option<&'a LedBy> {
     let link = team.led_by.as_ref()?;
-    g.from.as_ref().filter(|f| f.team == link.team)?;
-    Some(link)
+    let from = g.from.as_ref()?;
+    (from.team == link.team && !from.gone).then_some(link)
 }
 
 /// Whether what goal `g` of `team` waits for — its plan's approval, the
@@ -511,11 +512,7 @@ pub fn finish_of(team: &Team, g: &Goal) -> FinishStep {
 /// [`Team::merges`] says), or what teams that work in copies hand over.
 pub fn merges(state: &AppState, team: &Team) -> bool {
     let writes = team.lead().is_some_and(|l| !l.read_only);
-    team.merges()
-        || writes
-            && led_teams(state, &team.id)
-                .iter()
-                .any(|t| in_a_copy(state, team, t))
+    team.merges() || writes && led_teams(state, &team.id).iter().any(in_a_copy)
 }
 
 /// What the lead of a team reads with a goal that came back.
@@ -930,8 +927,17 @@ async fn bring_code(
     leader: &Team,
     team: &Team,
 ) -> Result<Option<String>, String> {
-    if !in_a_copy(state, leader, team) {
+    if !in_a_copy(team) {
         return Ok(None);
+    }
+    // Its disk may be away: nothing is given to it as to a repository of
+    // its own.
+    let of = state.teams.copies.of(&team.project);
+    if !of.is_some_and(|of| paths::same_path(&of, &leader.project)) {
+        return Err(format!(
+            "its copy of the project ({}) is not there now",
+            team.project
+        ));
     }
     let Some(tip) = super::delegation::branch_tip(state, leader).await else {
         return Err(format!("{} has no commit to start from", leader.project));
@@ -962,7 +968,7 @@ async fn came_of_it(state: &AppState, leader: &Team, team: &Team, task: &Task, g
     let boards = &state.teams.boards;
     if taken || dropped {
         let by = Actor::Leading(leader.label.clone());
-        let text = asked_of(leader, task);
+        let text = asked_of(&leader.label, task, ended_at);
         let back = boards.mutate_settled(&team.project, |b| {
             b.handed_back(goal.id, &text, &by, now_ms())
         });
@@ -979,6 +985,12 @@ async fn came_of_it(state: &AppState, leader: &Team, team: &Team, task: &Task, g
         Ok(h) => h,
         Err(why) => return trouble(state, leader, team, task, &why).await,
     };
+    // From here on that goal is the leading team's to open again — unless
+    // its own opened it a moment ago: then it goes on.
+    let marked = boards.mutate(&team.project, |b| b.hand(goal.id, ended_at).ok_or(()));
+    if marked.is_err() {
+        return;
+    }
     let rule = leader.review_rule();
     let taken = boards.mutate_settled(&leader.project, |b| {
         b.handed_over(task.id, hand, &rule, now_ms())
@@ -1104,32 +1116,44 @@ async fn land(
         .map_err(|e| format!("its work could not be brought here: {e}"))
 }
 
-/// What the leading team asks for as its task goes back: its last verdict,
-/// or what its checks found since, or that it wants it after all.
-fn asked_of(leader: &Team, task: &Task) -> String {
-    let who = format!("The {} team", leader.label);
-    if let Some(g) = task.gate_sent_back() {
-        return format!(
-            "{who}'s checks failed on the work you handed over. {}",
-            gate_words(g)
-        );
-    }
-    let verdict = task.verdicts.last();
-    let since = verdict.filter(|v| v.verdict == VerdictKind::Changes);
-    match since {
-        Some(v) => format!(
-            "{who} reviewed the work you handed over ({}) and asks for changes: {}{}",
-            v.head.as_deref().map(short_commit).unwrap_or_default(),
-            match v.summary.trim() {
-                "" => String::new(),
-                s => format!("«{s}»\n"),
-            },
-            super::launcher::findings_text(v, "").trim_end()
+/// What the leading team asks for as its task goes back, of what the goal
+/// ended with at `since`: what its checks found or its last verdict, and
+/// the note it wrote with it — or that it wants it after all. What an
+/// earlier round asked for was for that one.
+fn asked_of(leader: &str, task: &Task, since: i64) -> String {
+    let who = format!("The {leader} team");
+    let gate = task.gate_sent_back();
+    let gate = gate.and_then(|g| Some((g, g.ended_at.filter(|at| *at >= since)?)));
+    let changes = |v: &&Verdict| v.verdict == VerdictKind::Changes && v.at >= since;
+    let (found, at) = match (gate, task.verdicts.last().filter(changes)) {
+        (Some((g, at)), _) => (
+            Some(format!(
+                "{who}'s checks failed on the work you handed over. {}",
+                gate_words(g)
+            )),
+            at,
         ),
-        None => match task.progress.last() {
-            Some(n) => format!("{who} opened its task {} again: «{}»", task.id, n.text),
-            None => format!("{who} opened its task {} again.", task.id),
-        },
+        (None, Some(v)) => (
+            Some(format!(
+                "{who} reviewed the work you handed over ({}) and asks for changes: {}{}",
+                v.head.as_deref().map(short_commit).unwrap_or_default(),
+                match v.summary.trim() {
+                    "" => String::new(),
+                    s => format!("«{s}»\n"),
+                },
+                super::launcher::findings_text(v, "").trim_end()
+            )),
+            v.at,
+        ),
+        (None, None) => (None, since),
+    };
+    let found = found.as_deref().map(str::trim_end);
+    let note = task.progress.last().filter(|n| n.at >= at);
+    match (found, note) {
+        (Some(f), None) => f.to_string(),
+        (Some(f), Some(n)) => format!("{f}\nIt adds: «{}»", n.text),
+        (None, Some(n)) => format!("{who} opened its task {} again: «{}»", task.id, n.text),
+        (None, None) => format!("{who} opened its task {} again.", task.id),
     }
 }
 
@@ -1174,5 +1198,66 @@ async fn take_back(state: &AppState, leader: &Team, team: &Team) {
             super::delegation::on_goal_change(state, &team.id, change).await;
             super::delegation::on_changes(state, &team.id, settled).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::orchestration::board::{GateState, Note};
+
+    #[test]
+    fn what_is_asked_for_is_about_the_work_handed_over_last() {
+        let note = |at: i64, text: &str| Note {
+            at,
+            text: text.into(),
+            ..Default::default()
+        };
+        let changes = |at: i64, summary: &str| Verdict {
+            at,
+            verdict: VerdictKind::Changes,
+            summary: summary.into(),
+            head: Some("c".repeat(40)),
+            ..Default::default()
+        };
+        let mut task = Task {
+            id: 1,
+            progress: vec![note(3, "Take the new contract.")],
+            verdicts: vec![changes(12, "No refund.")],
+            ..Default::default()
+        };
+        let asked = |t: &Task, since: i64| asked_of("shop", t, since);
+        // It ended at 10, was read at 12 and goes back with that.
+        assert_eq!(
+            asked(&task, 10),
+            "The shop team reviewed the work you handed over (cccccccccccc) and asks for \
+             changes: «No refund.»"
+        );
+        // With more to say than its reviewer found.
+        task.progress.push(note(14, "And invoices."));
+        assert!(asked(&task, 10).ends_with("«No refund.»\nIt adds: «And invoices.»"));
+        // The next round is about what that brought, whatever an earlier
+        // one asked for.
+        assert_eq!(asked(&task, 20), "The shop team opened its task 1 again.");
+        task.progress.push(note(22, "Round the total."));
+        assert_eq!(
+            asked(&task, 20),
+            "The shop team opened its task 1 again: «Round the total.»"
+        );
+        // Its checks.
+        task.gate = Some(GateRun {
+            state: GateState::Failed,
+            cmd: "npm test".into(),
+            exit: Some(1),
+            ended_at: Some(24),
+            tail: "1 failed".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            asked(&task, 20),
+            "The shop team's checks failed on the work you handed over. `npm test` failed with \
+             exit code 1. Its output ends:\n```\n1 failed\n```"
+        );
+        assert_eq!(asked(&task, 30), "The shop team opened its task 1 again.");
     }
 }

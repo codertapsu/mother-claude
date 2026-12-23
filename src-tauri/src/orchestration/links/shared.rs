@@ -136,7 +136,7 @@ async fn say(
     tip: &str,
 ) {
     let boards = &state.teams.boards;
-    let copy = in_a_copy(state, leader, team);
+    let copy = in_a_copy(team);
     if copy && has(state, team, &change.commit).await {
         let _ = boards.mutate(&team.project, |b| {
             b.shared_known(goal.id, &change.commit).ok_or(())

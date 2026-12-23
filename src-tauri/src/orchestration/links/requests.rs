@@ -311,7 +311,7 @@ pub async fn joined(state: &AppState, team: &Team, request: Option<u64>, by: &st
             }
         });
     }
-    let place = match in_a_copy(state, &leader, team) {
+    let place = match in_a_copy(team) {
         true => "in a copy of this project".to_string(),
         false => format!("in a repository of its own, {}", team.project),
     };

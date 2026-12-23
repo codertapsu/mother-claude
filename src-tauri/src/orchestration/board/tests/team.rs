@@ -236,6 +236,7 @@ fn what_a_team_hands_over_goes_through_this_teams_review() {
     let st = t.stage().unwrap();
     assert_eq!((st.stage.as_str(), st.round), ("check", 1));
     assert_eq!(t.team.as_ref().unwrap().taken_at, Some(10));
+    assert!(b.reviews_handed_over());
     // Once for each time its goal ends.
     let e = b.handed_over(1, hand(10), &rule, 12).unwrap_err();
     assert_eq!(e.code(), "conflict");
@@ -270,6 +271,7 @@ fn what_a_team_hands_over_goes_through_this_teams_review() {
     b.review(1, verdict("approve"), &me, &rule, 22).unwrap();
     b.review(1, verdict("approve"), &lead(), &rule, 23).unwrap();
     b.settle(24);
+    assert!(!b.reviews_handed_over());
     let t = b.get(1).unwrap();
     assert_eq!(t.status, TaskStatus::Done);
     assert_eq!(t.unmerged(), Some("b".repeat(40).as_str()));
@@ -456,6 +458,120 @@ fn a_goal_handed_back_is_open_until_what_was_asked_is_done_or_ruled_on() {
     b.handed_back(1, "Once more.", &shop, 20).unwrap();
     let text = serde_json::to_string(&b).unwrap();
     assert_eq!(serde_json::from_str::<Board>(&text).unwrap(), b);
+}
+
+#[test]
+fn what_was_handed_over_goes_on_only_with_the_task_it_is() {
+    let over = GoalRule {
+        finish: FinishStep::HandOver,
+        ..Default::default()
+    };
+    let shop = Actor::Leading("shop".into());
+    let again = || to(GoalStatus::Active);
+    let mut b = worked_on(Some(&"a".repeat(40)));
+    b.update_goal(1, closing(), &lead(), &over, 6).unwrap();
+    // Until it is handed over, its own team may go on with it: then there
+    // is nothing to hand over yet.
+    let mut own = b.clone();
+    assert_eq!(own.hand(1, 5), None, "it ended later");
+    own.update_goal(1, again(), &user(), &over, 7).unwrap();
+    assert_eq!(own.hand(1, 6), None);
+    // Handed over, however often that is tried: it is the shop team's.
+    assert_eq!((b.hand(1, 6), b.hand(1, 6)), (Some(()), Some(())));
+    let refused = |b: &mut Board, who: &Actor| {
+        let before = b.clone();
+        let e = b.update_goal(1, again(), who, &over, 8).unwrap_err();
+        assert_eq!((e.code(), &*b), ("conflict", &before));
+        e.to_string()
+    };
+    assert_eq!(
+        refused(&mut b, &lead()),
+        "Goal 1 was handed over to the shop team, whose task 7 it is: it goes on once that task \
+         is sent back. Write to its lead about it: team_send, to: \"shop/lead\"."
+    );
+    assert_eq!(
+        refused(&mut b, &user()),
+        "Goal 1 was handed over to the shop team, whose task 7 it is: it goes on once that task \
+         is sent back on that team's board."
+    );
+    // Sent back, it is this team's again, as often as it takes.
+    b.handed_back(1, "No refund yet.", &shop, 9).unwrap();
+    let g = b.goal(1).unwrap();
+    assert!(g.with_leader().is_none() && g.from.as_ref().unwrap().handed.is_none());
+    work_on(&mut b, 2, 10);
+    b.update_goal(1, closing(), &lead(), &over, 11).unwrap();
+    assert!(b.goal(1).unwrap().with_leader().is_none(), "not taken yet");
+    b.hand(1, 11).unwrap();
+    // Given up, or cancelled with its task: the same.
+    let mut up = worked_on(None);
+    let why = GoalPatch {
+        report: Some("No provider takes it.".into()),
+        ..to(GoalStatus::Cancelled)
+    };
+    up.update_goal(1, why, &lead(), &over, 6).unwrap();
+    up.hand(1, 6).unwrap();
+    assert_eq!(
+        refused(&mut up, &user()),
+        "Goal 1 was given up, and task 7 of the shop team failed with it: it goes on once that \
+         task is opened again on that team's board."
+    );
+    let mut dropped = worked_on(None);
+    dropped.drop_goal(1, &shop, 6).unwrap();
+    assert_eq!(
+        refused(&mut dropped, &user()),
+        "Goal 1 was cancelled with task 7 of the shop team: it goes on once that task is opened \
+         again on that team's board."
+    );
+    // As a board keeps it; and once that team is gone it is as any goal.
+    let text = serde_json::to_string(&b).unwrap();
+    assert_eq!(serde_json::from_str::<Board>(&text).unwrap(), b);
+    b.link_gone("tm_shop", None, 12);
+    assert_eq!(b.goal(1).unwrap().status, GoalStatus::Done);
+    b.update_goal(1, again(), &user(), &over, 13).unwrap();
+}
+
+#[test]
+fn a_goal_nobody_waits_for_any_more_is_as_any_other() {
+    let open = |b: &mut Board| {
+        let d = TaskDraft {
+            goal_id: Some(1),
+            ..draft("Refunds", "impl-a")
+        };
+        b.create(d, &lead(), &crew(), 4).unwrap();
+    };
+    // The leading team was removed: it goes on here.
+    let mut b = worked_on(None);
+    open(&mut b);
+    b.link_gone("tm_other", None, 5);
+    assert_eq!(b.goals_from("tm_shop").len(), 1);
+    b.link_gone("tm_shop", None, 5);
+    let g = b.goal(1).unwrap();
+    assert_eq!(g.status, GoalStatus::Active);
+    assert_eq!(g.from.as_ref().unwrap().label, "shop", "whose it was stays");
+    assert!(b.goals_from("tm_shop").is_empty() && b.goal_from("tm_shop", 7).is_none());
+    assert_eq!(b.get(2).unwrap().status, TaskStatus::Todo);
+    // This one was: nobody does it, nor is a later team here given it.
+    let mut b = worked_on(None);
+    open(&mut b);
+    let why = "The shop-pay team was removed before it was done.";
+    b.link_gone("tm_shop", Some(why), 5);
+    let g = b.goal(1).unwrap();
+    assert_eq!(
+        (g.status, g.report.as_deref()),
+        (GoalStatus::Cancelled, Some(why))
+    );
+    assert!(g.with_leader().is_none() && b.goal_from("tm_shop", 7).is_none());
+    assert_eq!(b.get(2).unwrap().status, TaskStatus::Cancelled);
+    // What had ended stays as it ended.
+    let mut b = worked_on(None);
+    b.update_goal(1, closing(), &lead(), &GoalRule::default(), 6)
+        .unwrap();
+    b.link_gone("tm_shop", Some(why), 7);
+    let g = b.goal(1).unwrap();
+    assert_eq!(
+        (g.status, g.report.as_deref()),
+        (GoalStatus::Done, Some("Cards pay"))
+    );
 }
 
 #[test]
