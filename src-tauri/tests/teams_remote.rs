@@ -5278,13 +5278,13 @@ async fn a_finished_task_is_checked_on_each_computer_at_its_commit() {
     assert_eq!(s, StatusCode::OK, "{v}");
     let (s, v) = w.a.call("DELETE", &format!("/teams/{team}"), None).await;
     assert_eq!(s, StatusCode::NO_CONTENT, "{v}");
+    // (git takes the folder away first, then its own record of it.)
+    let trees = || git(&w.r.b, &["worktree", "list", "--porcelain"]);
     let deadline = Instant::now() + Duration::from_secs(30);
-    while there.exists() {
-        assert!(Instant::now() < deadline, "its folder stays on B");
+    while there.exists() || trees().contains(&of_team) {
+        assert!(Instant::now() < deadline, "it stays on B: {}", trees());
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let trees = git(&w.r.b, &["worktree", "list", "--porcelain"]);
-    assert!(!trees.contains(&of_team), "{trees}");
     assert!(!w.a._dir.path().join("data/gates").join(&team).exists());
     let trees = git(&w.r.a, &["worktree", "list", "--porcelain"]);
     assert!(!trees.contains("gates"), "{trees}");

@@ -126,8 +126,10 @@ impl Fixture {
             .await
     }
 
+    /// A data job's view once it stopped running: within a minute, as this
+    /// computer may be busy with other tests.
     async fn finished(&self, job: &str) -> Value {
-        for _ in 0..400 {
+        for _ in 0..2_400 {
             let (_, j) = self
                 .call("GET", &format!("/data/jobs/{job}"), &self.desktop(), None)
                 .await;

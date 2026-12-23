@@ -726,13 +726,14 @@ async fn a_task_s_work_comes_back_as_a_branch_that_only_moves_forward() {
     assert_eq!(v["there"], "removed", "{v}");
     assert!(w.a.tasks().await.is_empty());
     assert!(w.b.tasks().await.is_empty());
+    // (git takes the folder away first, then its own record of it.)
+    let listed = || git(&w.r.b, &["worktree", "list"]).contains(&task);
     let deadline = Instant::now() + Duration::from_secs(20);
-    while folder.exists() {
+    while folder.exists() || listed() {
         assert!(Instant::now() < deadline, "the worktree stayed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(git(&w.r.a, &["rev-parse", short]), second);
-    assert!(!git(&w.r.b, &["worktree", "list"]).contains(&task));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

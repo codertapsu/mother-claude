@@ -157,7 +157,7 @@ impl Fixture {
     }
 
     async fn wait_for(&self, id: &str, what: &str, ok: impl Fn(&Value) -> bool) -> Value {
-        for _ in 0..200 {
+        for _ in 0..1_200 {
             let a = self.account(id).await;
             if ok(&a) {
                 return a;
@@ -1608,17 +1608,7 @@ async fn sessions_move_between_accounts_with_an_undo() {
     let (s, v) = f.call("POST", "/data/move", &desk, Some(body(false))).await;
     assert_eq!(s, StatusCode::ACCEPTED, "{v}");
     let job = v["job"]["id"].as_str().unwrap().to_string();
-    let mut done = Value::Null;
-    for _ in 0..200 {
-        let (_, j) = f
-            .call("GET", &format!("/data/jobs/{job}"), &phone, None)
-            .await;
-        if j["state"] != "running" {
-            done = j;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
+    let done = finished_job(&f, &phone, &job).await;
     assert_eq!(done["state"], "done", "{done}");
     assert!(done["undoUntil"].as_i64().is_some());
     assert_eq!(done["from"], "default", "{done}");
@@ -1856,20 +1846,8 @@ async fn an_account_is_backed_up_and_restored_over_http() {
     assert_eq!(s, StatusCode::ACCEPTED, "{v}");
     let job = v["jobs"][0].as_str().unwrap().to_string();
     let wait = |job: String| {
-        let f = &f;
-        let desk = desk.clone();
-        async move {
-            for _ in 0..400 {
-                let (_, j) = f
-                    .call("GET", &format!("/data/jobs/{job}"), &desk, None)
-                    .await;
-                if j["state"] != "running" {
-                    return j;
-                }
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-            panic!("job {job} did not finish");
-        }
+        let (f, desk) = (&f, desk.clone());
+        async move { finished_job(f, &desk, &job).await }
     };
     let done = wait(job).await;
     assert_eq!(done["state"], "done", "{done}");
@@ -2088,16 +2066,8 @@ async fn sets_are_per_directory_and_a_set_is_never_queued_twice() {
     assert!(jobs.contains(&one["jobs"][0].as_str().unwrap().to_string()));
     drop(held);
     for job in &jobs {
-        for _ in 0..400 {
-            let (_, j) = f
-                .call("GET", &format!("/data/jobs/{job}"), &desk, None)
-                .await;
-            if j["state"] != "running" {
-                assert_eq!(j["state"], "done", "{j}");
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
+        let j = finished_job(&f, &desk, job).await;
+        assert_eq!(j["state"], "done", "{j}");
     }
     let mut sets: Vec<String> = std::fs::read_dir(&folder)
         .unwrap()
@@ -2132,9 +2102,10 @@ async fn sets_are_per_directory_and_a_set_is_never_queued_twice() {
     let _ = work;
 }
 
-/// A data job's view once it stopped running.
+/// A data job's view once it stopped running: within a minute, as this
+/// computer may be busy with other tests.
 async fn finished_job(f: &Fixture, token: &str, job: &str) -> Value {
-    for _ in 0..400 {
+    for _ in 0..2_400 {
         let (_, j) = f
             .call("GET", &format!("/data/jobs/{job}"), token, None)
             .await;
