@@ -22,20 +22,22 @@ import {
   checkCommands,
   checksOf,
 } from '../../core/teams';
+import { TeamSlot } from '../../core/team-links';
 import { TemplateRoutine } from '../../core/routines';
 import { repeatText } from '../../core/schedules';
 import { LeftOut, TemplateImport } from '../../core/template-file';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { effortLabel, modeLabel } from '../../shared/util';
+import { teamsOf } from './template-teams';
 
 /**
  * A template read from a file, shown whole before it becomes one of the
  * user's (docs/TEAMS.md "A template to and from a file"): what it tells
  * each role — its charter, every word — where each works, what it may
  * change, what it runs on and with which permissions, which roles start
- * with the team, the gate and who runs it, and what the lead does with a
- * goal's work; what the import left out (computers, accounts) and the
+ * with the team, the gate and who runs it, what the lead does with a
+ * goal's work, and the teams it names; what the import left out (computers, accounts) and the
  * server's check, whose errors keep it out. *Import* saves it (`POST
  * /api/team-templates`); nothing starts.
  */
@@ -233,6 +235,36 @@ import { effortLabel, modeLabel } from '../../shared/util';
             }
           </section>
 
+          @if (teams().length) {
+            <section class="teams">
+              <h4 class="field-label">{{ 'Teams that work for it' | t }}</h4>
+              <p class="small muted">
+                {{
+                  'Its lead gives each of them a part of the work. None starts with it: you start each one yourself.'
+                    | t
+                }}
+              </p>
+              @for (s of teams(); track $index) {
+                <article class="role team" [attr.data-team-slot]="$index">
+                  <div class="row role-head">
+                    <strong>{{ s.title || s.id }}</strong>
+                    <span class="mono small muted">{{ s.id }}</span>
+                  </div>
+                  @if (s.description) {
+                    <p class="small text">{{ s.description }}</p>
+                  }
+                  <ul class="facts small">
+                    <li>{{ 'It starts from the template {name}.' | t: { name: s.template } }}</li>
+                    <li>{{ teamWhere(s) }}</li>
+                    @if (teamOwns(s); as files) {
+                      <li>{{ 'It would own {files}.' | t: { files } }}</li>
+                    }
+                  </ul>
+                </article>
+              }
+            </section>
+          }
+
           @if (error()) {
             <p class="notice error" role="alert">{{ error() }}</p>
           }
@@ -346,6 +378,11 @@ export class TemplateImportSheetComponent {
   protected readonly routines = computed<TemplateRoutine[]>(() =>
     Array.isArray(this.plan()?.template.routines) ? this.plan()!.template.routines! : [],
   );
+  /** The teams it names to work for its own. */
+  protected readonly teams = computed<TeamSlot[]>(() => {
+    const p = this.plan();
+    return p ? teamsOf(p.template) : [];
+  });
   protected readonly gate = computed(() => this.plan()?.template.integration?.gate?.trim() ?? '');
   /** Every check besides the gate, with what it is for: shown whole, as
    * the gate is (one without a command runs nothing). */
@@ -478,6 +515,18 @@ export class TemplateImportSheetComponent {
       : tr('It may change any file there.');
   }
 
+  protected teamWhere(s: TeamSlot): string {
+    return s.mount
+      ? tr('It has a repository of its own, which belongs at {folder} in the whole.', {
+          folder: s.mount,
+        })
+      : tr('It works in a copy of the project.');
+  }
+
+  protected teamOwns(s: TeamSlot): string {
+    return Array.isArray(s.owns) ? s.owns.join(', ') : '';
+  }
+
   protected runsLine(r: RoleDef): string {
     const effort = effortLabel(r.effort);
     const model = r.model
@@ -520,6 +569,9 @@ export class TemplateImportSheetComponent {
         'Once a goal is approved, the lead pushes its work and opens a pull request against {branch}.',
         { branch: target },
       );
+    }
+    if (i?.finish === 'handOver') {
+      return tr('Mother Claude hands it to the team it is for, which reviews and merges it.');
     }
     return '';
   });

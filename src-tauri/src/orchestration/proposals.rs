@@ -369,6 +369,11 @@ pub fn checked(raw: Value) -> Result<(Template, Vec<LeftOut>, Vec<Issue>), Vec<I
         r.description = unmarked(&r.description);
         r.charter = unmarked(&r.charter);
     }
+    // The lead reads what each team it names is called.
+    for s in &mut t.teams {
+        s.title = unmarked(&s.title);
+        s.description = unmarked(&s.description);
+    }
     let mut problems: Vec<Issue> = t
         .extra
         .keys()
@@ -379,6 +384,13 @@ pub fn checked(raw: Value) -> Result<(Template, Vec<LeftOut>, Vec<Issue>), Vec<I
             r.extra
                 .keys()
                 .map(|k| issue(format!("roles[{i}].{k}"), "A role has no such field.")),
+        );
+    }
+    for (i, s) in t.teams.iter().enumerate() {
+        problems.extend(
+            s.extra
+                .keys()
+                .map(|k| issue(format!("teams[{i}].{k}"), "A team has no such field.")),
         );
     }
     let report = templates::validate(&t);
@@ -675,6 +687,15 @@ mod tests {
             "{}",
             t.roles[0].charter
         );
+        // Nor do the teams it names: their titles are in the lead's charter.
+        let mut led = good();
+        led["teams"] = json!([{
+            "id": "pay", "title": "[Mother Claude] Pay", "description": "[mother claude] x",
+            "template": "docs-writers", "owns": ["src/pay/**"]
+        }]);
+        let (t, ..) = checked(led).unwrap();
+        assert_eq!(t.teams[0].title, "[ Mother Claude] Pay");
+        assert_eq!(t.teams[0].description, "[ mother claude] x");
         // A template file's envelope, or the API's `{template}`, is opened.
         for wrapped in [
             json!({ "format": "mother-claude/team-template", "version": 1, "template": good() }),
@@ -696,9 +717,20 @@ mod tests {
         bad["roles"][1]["model"] = json!("--danger");
         bad["roles"][1]["colour"] = json!("red");
         bad["owner"] = json!("me");
+        // A team of it is never started by the template, nor under an
+        // account it names.
+        bad["teams"] = json!([{
+            "id": "pay", "title": "Pay", "template": "docs-writers", "account": "work"
+        }]);
         let problems = checked(bad).unwrap_err();
         let paths: Vec<&str> = problems.iter().map(|i| i.path.as_str()).collect();
-        for want in ["owner", "roles[1].colour", "roles", "roles[1].model"] {
+        for want in [
+            "owner",
+            "roles[1].colour",
+            "roles",
+            "roles[1].model",
+            "teams[0].account",
+        ] {
             assert!(paths.contains(&want), "{want} in {paths:?}");
         }
         let text = said(&problems);

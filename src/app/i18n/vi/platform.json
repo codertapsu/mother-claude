@@ -1820,5 +1820,7 @@
   "{n} files of {branch}, {size}; {free} is free there.": "{n} tệp của {branch}, {size}; ở đó còn trống {free}.",
   "{team} #{task}": "{team} #{task}",
   "{team} reviews it": "{team} đang xem xét",
-  "{template}, in {project}, a copy of {of}": "{template}, trong {project}, một bản sao của {of}"
+  "{template}, in {project}, a copy of {of}": "{template}, trong {project}, một bản sao của {of}",
+  "Its lead gives each of them a part of the work. None starts with it: you start each one yourself.": "Trưởng nhóm giao cho mỗi nhóm một phần công việc. Không nhóm nào bắt đầu cùng nhóm này: bạn tự bắt đầu từng nhóm.",
+  "It works in a copy of the project.": "Nhóm làm việc trong một bản sao của dự án."
 }

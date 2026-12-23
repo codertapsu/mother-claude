@@ -77,6 +77,16 @@ const theirs: TeamTemplate = {
       },
     },
   ],
+  teams: [
+    {
+      id: 'pay',
+      title: 'Pay',
+      description: 'Cards and refunds.',
+      template: 'module-team',
+      owns: ['src/pay/**', 'tests/pay/**'],
+    },
+    { id: 'ride', title: 'Ride', template: 'mini-app', mount: 'apps/ride' },
+  ],
 };
 
 describe('TemplatesPageComponent: a template to and from a file', () => {
@@ -251,6 +261,18 @@ describe('TemplatesPageComponent: a template to and from a file', () => {
     expect(text(role('scout'))).toContain(
       'No charter of its own: Mother Claude tells it its role and its tasks.',
     );
+    // The teams it names, and that none of them starts with it.
+    const team = (n: number) => text(sheet.querySelector(`.teams [data-team-slot="${n}"]`));
+    expect(text(sheet.querySelector('.teams'))).toContain('None starts with it');
+    expect(text(sheet.querySelector('.teams strong'))).toBe('Pay');
+    expect(team(0)).toContain('Cards and refunds.');
+    expect(team(0)).toContain('It starts from the template module-team.');
+    expect(team(0)).toContain('It works in a copy of the project.');
+    expect(team(0)).toContain('It would own src/pay/**, tests/pay/**.');
+    expect(team(1)).toContain(
+      'It has a repository of its own, which belongs at apps/ride in the whole.',
+    );
+    expect(team(1)).not.toContain('It would own');
     // The server checked what would be saved.
     const checked = backend.bodyOf('POST /team-templates/validate') as TeamTemplate;
     expect(checked.id).toBe('mine-2');
@@ -271,6 +293,7 @@ describe('TemplatesPageComponent: a template to and from a file', () => {
     expect(t.roles[1].charter).toBe(theirs.roles[1].charter);
     expect(t.integration).toEqual(theirs.integration);
     expect(t.routines).toEqual(theirs.routines);
+    expect(t.teams).toEqual(theirs.teams);
     // Saved, and nothing started.
     expect(backend.calls.filter((c) => c.startsWith('POST') && c.includes('/teams'))).toEqual([]);
     expect(text(el.querySelector('.notice.done'))).toBe(
