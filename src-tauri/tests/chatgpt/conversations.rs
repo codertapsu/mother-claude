@@ -7,11 +7,13 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use mother_claude_lib::chatgpt::{self, threads};
+use mother_claude_lib::server::auth::Auth;
 use mother_claude_lib::server::ws::ServerEvent;
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
-use super::{kept, Test};
+use super::{kept, Fake, Test};
 
 /// A project folder.
 fn folder() -> PathBuf {
@@ -33,6 +35,14 @@ impl Test {
         let (code, v) = self.api(Method::POST, "/sessions", body).await;
         assert_eq!(code, StatusCode::CREATED, "{v}");
         v["id"].as_str().unwrap().to_string()
+    }
+
+    async fn session(&self, id: &str) -> Value {
+        let (code, v) = self
+            .api(Method::GET, &format!("/sessions/{id}"), json!({}))
+            .await;
+        assert_eq!(code, StatusCode::OK, "{v}");
+        v
     }
 
     /// The session once it is in the list and `ok` says so.
@@ -239,6 +249,100 @@ async fn who_watches_sees_it_written() {
 }
 
 #[tokio::test]
+async fn a_message_during_a_turn_goes_into_it() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("[wait] first").await;
+    t.when(&id, "it works", |s| s["status"] == "working").await;
+    let (code, v) = t.send(&id, "second").await;
+    assert_eq!((code, &v["delivery"]), (StatusCode::OK, &json!("queued")));
+    let s = t.done(&id).await;
+    assert_eq!(s["lastMessage"], "You said: second");
+    assert_eq!(t.calls("turn/start"), 1, "one turn took both");
+    assert_eq!(
+        t.lines(&id, &["prompt", "text"]).await,
+        [
+            "prompt: [wait] first",
+            "text: You said: [wait] first",
+            "prompt: second",
+            "text: You said: second"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_turn_that_takes_nothing_gets_it_afterwards() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("[busy] first").await;
+    t.when(&id, "it works", |s| s["status"] == "working").await;
+    t.send(&id, "taken back").await;
+    t.send(&id, "second").await;
+    // Each is given to the turn first; it refuses both.
+    let s = t
+        .when(&id, "both wait here", |s| {
+            let queue = s["queuedMessages"].as_array().unwrap();
+            queue.len() == 2 && queue.iter().all(|q| q["cancellable"] == true)
+        })
+        .await;
+    let queue = s["queuedMessages"].as_array().unwrap();
+    assert_eq!(queue[0]["text"], "taken back");
+    let first = queue[0]["id"].as_str().unwrap();
+    let (code, _) = t
+        .api(
+            Method::DELETE,
+            &format!("/sessions/{id}/queue/{first}"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    std::fs::write(t.fake.dir.join("go-on"), "").unwrap();
+    let s = t.done(&id).await;
+    assert_eq!(s["lastMessage"], "You said: second");
+    assert_eq!(t.calls("turn/start"), 2);
+    let said = t.lines(&id, &["prompt"]).await;
+    assert_eq!(said, ["prompt: [busy] first", "prompt: second"]);
+}
+
+#[tokio::test]
+async fn an_interrupt_loses_no_message_and_send_now_is_one() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("[wait] [wait] first").await;
+    t.when(&id, "it works", |s| s["status"] == "working").await;
+    // The first ends the first wait; the second is not read before the
+    // interrupt.
+    t.send(&id, "one").await;
+    let (_, two) = t.send(&id, "two").await;
+    let message = two["messageId"].as_str().unwrap();
+    let (code, v) = t
+        .api(
+            Method::POST,
+            &format!("/sessions/{id}/queue/{message}/send-now"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    let s = t.done(&id).await;
+    assert_eq!(s["lastMessage"], "You said: two");
+    let said = t.lines(&id, &["prompt"]).await;
+    assert_eq!(said.last().unwrap(), "prompt: two");
+    assert_eq!(said.iter().filter(|l| *l == "prompt: one").count(), 1);
+    assert_eq!(said.iter().filter(|l| *l == "prompt: two").count(), 1);
+
+    // Interrupt alone just stops it.
+    t.send(&id, "[wait] long").await;
+    t.when(&id, "it works", |s| s["status"] == "working").await;
+    let (code, _) = t
+        .api(
+            Method::POST,
+            &format!("/sessions/{id}/interrupt"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    let s = t.done(&id).await;
+    assert_eq!(s["lastMessage"], "You said: two");
+}
+
+#[tokio::test]
 async fn a_turn_that_fails_says_why() {
     let t = Test::on(json!({})).await;
     let id = t.talk("[fail You have reached your limit.]").await;
@@ -275,6 +379,153 @@ async fn a_codex_that_ends_in_a_turn_is_said_and_the_conversation_goes_on() {
     assert_eq!(s["lastMessage"], "You said: after");
     assert_eq!(t.fake.starts(), 2);
     assert_eq!(t.calls("thread/resume"), 1);
+}
+
+#[tokio::test]
+async fn a_restart_of_mother_claude_keeps_the_conversations() {
+    let dir = kept::tempdir().unwrap().keep();
+    let auth = || {
+        let mut a = Auth::ephemeral();
+        a.config_dir = Some(dir.clone());
+        a
+    };
+    let t = Test::with(json!({}), auth()).await;
+    chatgpt::set_enabled(&t.st, true).await.unwrap();
+    let id = t.talk("[think] remember me").await;
+    t.done(&id).await;
+    t.api(
+        Method::POST,
+        &format!("/sessions/{id}/rename"),
+        json!({ "name": "Kept" }),
+    )
+    .await;
+    t.st.chatgpt.save_now();
+    t.st.chatgpt.rpc.stop().await;
+    let kept: Value =
+        serde_json::from_slice(&std::fs::read(dir.join(chatgpt::FILE)).unwrap()).unwrap();
+    assert_eq!(kept["conversations"][0]["name"], "Kept");
+    assert!(
+        !kept.to_string().contains("You said: [think] remember me [")
+            && kept["conversations"][0].get("items").is_none(),
+        "what was said stays with Codex: {kept}"
+    );
+
+    let again = Test::with(json!({}), auth()).await;
+    again.st.chatgpt.use_program(t.fake.program());
+    mother_claude_lib::server::monitor::refresh_once(&again.st).await;
+    let s = again
+        .when(&id, "it is there", |s| s["name"] == "Kept")
+        .await;
+    assert_eq!(s["live"], true);
+    assert_eq!(t.fake.starts(), 1, "listing it starts nothing");
+    // Its history is read from Codex.
+    let kinds: Vec<String> = again
+        .events(&id)
+        .await
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(kinds, ["prompt", "thinking", "text"]);
+    assert_eq!(t.fake.starts(), 2);
+    again.send(&id, "still there?").await;
+    let s = again.done(&id).await;
+    assert_eq!(s["lastMessage"], "You said: still there?");
+    assert_eq!(again.events(&id).await.len(), 5);
+}
+
+/// Another Codex with the same data, as the ChatGPT app's is.
+struct App(std::process::Child);
+
+impl App {
+    #[allow(clippy::disallowed_methods)]
+    fn holding(fake: &Fake, id: &str) -> Self {
+        use std::io::{BufRead, BufReader, Write};
+        let mut child = std::process::Command::new(fake.program())
+            .arg("app-server")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        for m in [
+            json!({ "id": 1, "method": "initialize",
+                "params": { "clientInfo": { "name": "app", "version": "1" } } }),
+            json!({ "id": 2, "method": "thread/resume", "params": { "threadId": id } }),
+        ] {
+            writeln!(stdin, "{m}").unwrap();
+        }
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(lines.any(|l| {
+            let m: Value = serde_json::from_str(&l.unwrap()).unwrap_or_default();
+            m["id"] == 2 && m.get("result").is_some()
+        }));
+        // It goes on holding it while its input stays open.
+        child.stdin = Some(stdin);
+        Self(child)
+    }
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+#[tokio::test]
+async fn one_the_chatgpt_app_has_open_is_read_and_goes_on_in_a_copy() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("shared").await;
+    t.done(&id).await;
+    // Nobody uses it here for a while: it is let go.
+    threads::sweep(&t.st, Duration::ZERO).await;
+    let app = App::holding(&t.fake, &id);
+    let (code, v) = t.send(&id, "from here").await;
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("chatgpt_open_elsewhere"))
+    );
+    assert_eq!(t.events(&id).await.len(), 2, "still read");
+    let (code, v) = t
+        .api(
+            Method::POST,
+            &format!("/sessions/{id}/continue"),
+            json!({ "fork": true, "prompt": "in a copy" }),
+        )
+        .await;
+    assert_eq!((code, &v["forked"]), (StatusCode::CREATED, &json!(true)));
+    let copy = v["id"].as_str().unwrap();
+    let s = t.done(copy).await;
+    assert_eq!(s["name"], "shared (copy)");
+    assert_eq!(
+        t.lines(copy, &["prompt"]).await,
+        ["prompt: shared", "prompt: in a copy"]
+    );
+    // The app closed it: it goes on here.
+    drop(app);
+    let (code, _) = t.send(&id, "from here").await;
+    assert_eq!(code, StatusCode::OK);
+    t.done(&id).await;
+}
+
+#[tokio::test]
+async fn stopping_one_lets_it_go_and_a_message_takes_it_up_again() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("[wait] long").await;
+    t.when(&id, "it works", |s| s["status"] == "working").await;
+    let writer = t.fake.dir.join("home/writers").join(&id);
+    assert!(writer.exists());
+    let (code, _) = t
+        .api(Method::POST, &format!("/sessions/{id}/stop"), json!({}))
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    let s = t.session(&id).await;
+    assert_eq!((&s["status"], &s["live"]), (&json!("ended"), &json!(false)));
+    assert!(!writer.exists(), "the ChatGPT app may write in it");
+    assert!(!t.st.chatgpt.is_needed());
+    t.send(&id, "again").await;
+    let s = t.done(&id).await;
+    assert_eq!(s["live"], true);
 }
 
 #[tokio::test]

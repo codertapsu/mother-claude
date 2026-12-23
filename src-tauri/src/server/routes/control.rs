@@ -406,6 +406,10 @@ pub async fn cancel_queued(
             owned::cancel_queued(&state, &id, &message_id).await?;
             Ok(ok())
         }
+        Route::ChatGpt => {
+            crate::chatgpt::threads::cancel(&state, &id, &message_id).await?;
+            Ok(ok())
+        }
         _ => {
             hooks::cancel_queued(&state, &id, &message_id).await?;
             Ok(ok())
@@ -425,6 +429,10 @@ pub async fn send_now(
         Route::Owned => {
             let done = owned::send_now(&state, &id, &message_id).await?;
             Ok(Json(json!({ "ok": true, "sendNow": done })))
+        }
+        Route::ChatGpt => {
+            crate::chatgpt::threads::send_now(&state, &id, &message_id).await?;
+            Ok(ok())
         }
         _ => Err(ApiError::unprocessable(
             "not_supported",
@@ -448,6 +456,7 @@ pub async fn interrupt(
 pub async fn interrupt_session(state: &AppState, id: &str) -> ApiResult<()> {
     match route_for(state, id).await? {
         Route::Owned => owned::interrupt(state, id).await?,
+        Route::ChatGpt => crate::chatgpt::threads::interrupt(state, id).await?,
         Route::Tmux(s) => match tmux::send_key(state, &s, "Escape").await {
             Err(e) if tmux::is_unreachable_error(&e) && hooks::is_active(state, id) => {
                 crate::claude::caps::refresh(state, id).await;
@@ -663,6 +672,7 @@ pub async fn rename(
     }
     match route_for(&state, &id).await? {
         Route::Owned => owned::rename(&state, &id, name).await?,
+        Route::ChatGpt => crate::chatgpt::threads::rename(&state, &id, name).await?,
         Route::Tmux(s) => {
             let one_line: String = name.split_whitespace().collect::<Vec<_>>().join(" ");
             // Defence in depth: typed into a terminal, a name must never be
@@ -760,6 +770,15 @@ pub async fn continue_session(
         require_dangerous(&ctx, "Continuing without permission prompts")?;
     }
     gate_unapproved(&state, &ctx, &id).await?;
+    if !s.is_claude() {
+        let new_id = continue_chatgpt(&state, &id, req).await?;
+        let forked = new_id != id;
+        return Ok((
+            StatusCode::CREATED,
+            Json(json!({ "id": new_id, "forked": forked })),
+        )
+            .into_response());
+    }
     let new_id = owned::continue_as(&state, Caller::of(&ctx), &id, &s.cwd, req).await?;
     let forked = new_id != id;
     Ok((
@@ -767,6 +786,23 @@ pub async fn continue_session(
         Json(json!({ "id": new_id, "forked": forked })),
     )
         .into_response())
+}
+
+/// Go on with a ChatGPT conversation — in a copy with `fork` — with the
+/// settings and the message it brings.
+async fn continue_chatgpt(state: &AppState, id: &str, req: ContinueRequest) -> ApiResult<String> {
+    use crate::chatgpt::threads;
+    let id = if req.fork == Some(true) {
+        threads::copy(state, id).await?
+    } else {
+        threads::reopen(state, id).await?;
+        id.to_string()
+    };
+    let prompt = req.prompt.unwrap_or_default();
+    if !prompt.trim().is_empty() || !req.images.is_empty() {
+        threads::send(state, &id, &prompt, &req.images).await?;
+    }
+    Ok(id)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -925,6 +961,10 @@ pub async fn stop(
 ) -> ApiResult<Json<Value>> {
     // Stopped by hand: a switch waiting for its turn must not start it again.
     crate::claude::switch::drop_waiting(&state, &id).await?;
+    if state.chatgpt.threads.has(&id) {
+        crate::chatgpt::threads::stop(&state, &id).await?;
+        return Ok(ok());
+    }
     // Bridge conversations have no ControlRegistry handle; close them through
     // the bridge so "stopped" is true.
     if crate::bridge::close_thread(&state, &id).await {
