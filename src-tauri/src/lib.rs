@@ -14,6 +14,7 @@ pub mod autostart;
 pub mod bridge;
 pub mod claude;
 pub mod extension;
+pub mod leftovers;
 pub mod machines;
 pub mod mcp;
 pub mod orchestration;
@@ -376,6 +377,10 @@ pub fn run() {
                     tracing::info!(path = %bundled.display(), "using bundled Path A sidecar");
                 }
             }
+
+            // What earlier updates left in the temp folder.
+            #[cfg(windows)]
+            leftovers::sweep_later(app.package_info());
 
             // The dashboard server shares the Tokio runtime so its broadcast bus
             // can feed both the webview and LAN clients over one path.

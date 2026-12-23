@@ -66,6 +66,16 @@ names and checks each signature the way the updater does.
 > The macOS updater downloads the **`.app.tar.gz`**, not the `.dmg` (the dmg is only
 > the first-install download). Both are on the release.
 
+## What an update leaves behind
+
+On Windows the updater puts the installer it downloaded into a folder of its own
+in the temp folder (`%TEMP%\Mother Claude-<version>-updater-<six characters>`),
+starts it and ends the app, so nobody takes that folder away again: about 130 MB for
+each update. Mother Claude does, two minutes after it starts
+(`src-tauri/src/leftovers.rs`): each such folder that holds nothing but that
+version's installer, once that version or a newer one runs. The download of an
+update that was never installed goes when it is a day old. On a Mac nothing is left.
+
 ## Rotating the key
 
 `npm run tauri -- signer generate -w ~/.tauri/mother-claude-updater.key -p ""`, put
