@@ -21,6 +21,8 @@ use std::sync::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::links::TeamName;
+
 /// Messages kept per team.
 pub const KEPT: usize = 200;
 /// The longest message, in characters.
@@ -42,11 +44,23 @@ pub struct Message {
     pub at: i64,
     /// The role that wrote it, or [`USER`].
     pub from: String,
+    /// The team whose lead wrote it, when that is another one of the same
+    /// application: `from` is that session's name then ("shop-pay/lead").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from_team: Option<TeamName>,
     /// The role it is for, or [`ALL`].
     pub to: String,
+    /// The team whose lead it is for, when that is another one: `to` is that
+    /// session's name then, and nothing waits here (it does in that team's
+    /// own thread).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_team: Option<TeamName>,
     /// The task it is about.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<u64>,
+    /// The goal it is about: another team's lead writes about its own task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<u64>,
     pub text: String,
     /// The roles it has not reached yet.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -65,6 +79,14 @@ pub struct Message {
 impl Message {
     pub fn from_user(&self) -> bool {
         self.from == USER
+    }
+
+    /// Who wrote it, by the name its session has in `team`'s thread.
+    pub fn named(&self, team: &str) -> String {
+        match &self.from_team {
+            Some(_) => self.from.clone(),
+            None => format!("{team}/{}", self.from),
+        }
     }
 
     pub fn waits_for(&self, role: &str) -> bool {

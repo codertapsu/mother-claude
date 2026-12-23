@@ -103,8 +103,8 @@ pub struct StartLink {
 }
 
 /// A team another one leads, or that leads it, as a view names it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct TeamName {
     pub team: String,
     pub label: String,

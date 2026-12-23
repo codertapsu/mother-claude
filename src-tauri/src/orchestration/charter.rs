@@ -237,8 +237,8 @@ fn teams_note(team: &Team, role: &RoleDef, _place: Option<&Place>) -> Option<Str
             "A part of the work too large for a role can be a team of its own now, with a lead \
              and a board: team_propose_team asks your user for one, and they start it. It works \
              for this one: you give it work with task_create (team), approve its plans and answer \
-             its questions (team_goal, team), and review and merge what it hands over. The \
-             checklist: {}.",
+             its questions (team_goal, team), write to its lead (team_send, to: \"<team>/lead\"), \
+             and review and merge what it hands over. The checklist: {}.",
             checklist(Step::Leading)
         )
     })
@@ -1094,8 +1094,9 @@ impl Charter<'_> {
              role of yours, reviewed and merged; then each team gets its part with task_create \
              {{\"team\": …}} instead of a role, builds on that (dependsOn), and plans it itself. \
              You approve its plans and answer its questions (team_goal {{\"team\": …, \"id\": \
-             N}}), then review what it hands over as that task's work, and merge it. Every file \
-             has one owner: never change one of another team's part.\n",
+             N}}), then review what it hands over as that task's work, and merge it. team_send \
+             reaches its lead (to: \"<team>/lead\"). Every file has one owner: never change one \
+             of another team's part.\n",
             parts = parts.collect::<Vec<_>>().join("; "),
             checklist = checklist(Step::Leading),
         )
@@ -1134,8 +1135,9 @@ impl Charter<'_> {
         };
         format!(
             "- This team works for the {label} team, which leads the application, here in {place}. \
-             A goal that says it is a task of that team comes from there. {answers}; what must \
-             change outside this team's part, ask for there too. {end}\n"
+             A goal that says it is a task of that team comes from there. {answers}. What must \
+             change outside this team's part, ask that team's lead for (team_send, to: \
+             \"{label}/lead\"); it reaches the leads of the teams beside this one too. {end}\n"
         )
     }
 
@@ -2115,7 +2117,7 @@ mod tests {
             told.contains("Workers now propose follow-up work"),
             "{told}"
         );
-        assert!(!told.contains("team_send"), "{told}");
+        assert!(!told.contains("a new tool, team_send"), "{told}");
         let told = update_for(&team, worker, 2, None).unwrap();
         assert!(
             told.contains("- task_create now proposes a task:"),

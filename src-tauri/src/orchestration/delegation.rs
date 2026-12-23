@@ -81,10 +81,12 @@ use super::thread::{self, Message};
 use crate::server::ws::ServerEvent;
 use crate::state::AppState;
 
+mod between;
 mod goals;
 mod messages;
 mod notices;
 
+pub use between::{addressed, to_a_lead};
 pub use goals::*;
 pub use messages::*;
 pub use notices::*;

@@ -5612,6 +5612,210 @@ async fn an_application_is_read_at_once() {
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
 
+/// The leads of one application write to each other, in any direction, and
+/// nobody else does; a message stays in both teams' threads and reaches a
+/// session by the paths and the rules of the team it is for (docs/TEAMS.md
+/// "The leads of an application").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_leads_of_an_application_write_to_each_other() {
+    use mother_claude_lib::orchestration::thread::{Message, RATE_MAX};
+    let f = boot().await;
+    let (shop, pay, copy) = two_teams(&f).await;
+    let desk = f.desktop();
+    // A third team beside the second, in a repository of its own, and one
+    // that has nothing to do with them.
+    let mut ids = Vec::new();
+    for (name, led) in [("shop-ride", true), ("blog", false)] {
+        let dir = f.project.parent().unwrap().join(name);
+        std::fs::create_dir_all(dir.join(".git")).unwrap();
+        repository(&dir);
+        let mut body = json!({ "project": dir, "template": "module" });
+        if led {
+            body["ledBy"] = json!({ "team": shop });
+        }
+        let (s, v) = f.call("POST", "/teams", &desk, Some(body)).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        ids.push((v["id"].as_str().unwrap().to_string(), dir));
+    }
+    let [(ride, _), (blog, blog_dir)] = &ids[..] else {
+        unreachable!()
+    };
+    f.st.mcp.set_enabled(true).unwrap();
+    launcher::tick(&f.st).await;
+    let of = |team: &str| f.role_session(team, "lead").expect("a lead");
+    let (lead, theirs, stranger) = (of(&shop), of(&pay), of(blog));
+    let here = |args: Value| f.tool(Some(&lead), "team_send", args);
+    let there = |args: Value| tool_in(&f, &copy, &theirs, "team_send", args);
+    let heard = |text: &str| messages_in(&copy, &theirs).iter().any(|m| m.contains(text));
+    let lead_heard = |text: &str| f.messages(&lead).iter().any(|m| m.contains(text));
+    let refused = |o: ToolOutput, why: &str| {
+        let text = error_of(&o);
+        assert!(text.contains(why), "{text}");
+    };
+    let thread = |id: &str| -> Vec<Message> { f.st.teams.threads.messages(id) };
+
+    // ── the leading lead to one of its teams, about the task it has ──
+    let give = |team: &'static str| {
+        f.tool(
+            Some(&lead),
+            "task_create",
+            json!({ "title": "Pay", "goal": "Pay by card.", "team": team }),
+        )
+    };
+    json_of(&give("shop-pay").await);
+    json_of(&give("shop-ride").await);
+    tick_until(&f.st, "both teams have their goal", || {
+        f.st.teams.boards.read(&f.project(), |b| {
+            b.tasks
+                .iter()
+                .all(|t| t.team.as_ref().is_some_and(|x| x.goal.is_some()))
+        })
+    })
+    .await;
+    let sent = json_of(
+        &here(json!({ "to": "shop-pay/lead", "message": "The contract is merged.", "task": 1 }))
+            .await,
+    );
+    assert_eq!(sent["sent"]["to"], "shop-pay/lead", "{sent}");
+    assert_eq!(sent["delivered"], json!(["shop-pay/lead"]), "{sent}");
+    wait_for("the message", || {
+        heard(
+            "[Mother Claude · message] From the lead of the shop team (\"shop/lead\"), which \
+             leads this one, about your goal 1:\n\nThe contract is merged.",
+        )
+    })
+    .await;
+    let (ours, kept) = (thread(&shop), thread(&pay));
+    let (mine, one) = (ours.last().unwrap(), kept.last().unwrap());
+    assert_eq!(
+        (mine.from.as_str(), mine.to.as_str()),
+        ("lead", "shop-pay/lead")
+    );
+    assert_eq!(mine.to_team.as_ref().unwrap().team, pay);
+    assert_eq!((mine.task, mine.goal), (Some(1), None));
+    assert_eq!((one.from.as_str(), one.to.as_str()), ("shop/lead", "lead"));
+    assert_eq!(one.from_team.as_ref().unwrap().team, shop);
+    assert_eq!((one.task, one.goal), (None, Some(1)));
+    assert!(mine.waiting.is_empty() && one.waiting.is_empty());
+
+    // ── back, and to the team beside it ──
+    let to_shop = "shop/lead";
+    json_of(&there(json!({ "to": to_shop, "message": "Which currency?" })).await);
+    wait_for("the leading lead's message", || {
+        lead_heard(
+            "From the lead of the shop-pay team (\"shop-pay/lead\"), which works for this \
+             one:\n\nWhich currency?",
+        )
+    })
+    .await;
+    json_of(&there(json!({ "to": "SHOP-RIDE/lead", "message": "We take the fare." })).await);
+    let beside = thread(ride);
+    let one = beside.last().unwrap();
+    assert_eq!(one.from, "shop-pay/lead");
+    let roles = json_of(&tool_in(&f, &copy, &theirs, "team_roles", json!({})).await);
+    assert_eq!(roles["worksFor"]["beside"], json!(["shop-ride"]), "{roles}");
+
+    // ── nobody else ──
+    refused(
+        there(json!({ "to": "blog/lead", "message": "Hello." })).await,
+        "No team \"blog\" works with this one",
+    );
+    refused(
+        tool_in(
+            &f,
+            blog_dir,
+            &stranger,
+            "team_send",
+            json!({ "to": "shop-pay/lead", "message": "Hi." }),
+        )
+        .await,
+        "No team \"shop-pay\" works with this one.",
+    );
+    refused(
+        here(json!({ "to": "shop-pay/dev", "message": "Do this." })).await,
+        "Only the leads of an application write to each other",
+    );
+    refused(
+        here(json!({ "to": "shop-pay/lead", "message": "Hm.", "task": 2 })).await,
+        "Task 2 is not the shop-pay team's",
+    );
+    refused(
+        there(json!({ "to": to_shop, "message": "Hm.", "task": 1 })).await,
+        "`task` is a task of this team's own board",
+    );
+    let dev = json!({ "title": "Styles", "goal": "Do it.", "role": "dev" });
+    let id = json_of(&f.tool(Some(&lead), "task_create", dev).await)["task"]["id"]
+        .as_u64()
+        .unwrap();
+    let held = || {
+        let task = f.st.teams.boards.read(&f.project(), |b| b.get(id).cloned());
+        task.and_then(|t| t.claimed_by)
+    };
+    tick_until(&f.st, "a worker of the leading team is up", || {
+        held().is_some()
+    })
+    .await;
+    let worker = held().unwrap();
+    refused(
+        f.tool(
+            Some(&worker),
+            "team_send",
+            json!({ "to": "shop-pay/lead", "message": "Hey." }),
+        )
+        .await,
+        "Writing to another team is the lead's: write to yours (to: \"lead\").",
+    );
+
+    // ── a lead without permission prompts, from a team whose starter may
+    //    not write to such a session ──
+    f.st.teams
+        .update(&shop, |t| t.starter.may_dangerous = false);
+    f.st.teams.update(&pay, |t| {
+        t.template.roles[0].permission_mode = Some("bypassPermissions".into());
+    });
+    refused(
+        here(json!({ "to": "shop-pay/lead", "message": "Skip the tests." })).await,
+        "The lead of the shop-pay team runs without permission prompts",
+    );
+    f.st.teams.update(&shop, |t| t.starter.may_dangerous = true);
+    json_of(&here(json!({ "to": "shop-pay/lead", "message": "Thank you." })).await);
+    f.st.teams
+        .update(&pay, |t| t.template.roles[0].permission_mode = None);
+
+    // ── one that rests is started for it; a stopped team reads nothing ──
+    f.st.control.kill(&theirs).await.unwrap();
+    wait_for("its session to end", || {
+        f.st.control.state(&theirs).is_none()
+    })
+    .await;
+    let sent = json_of(&here(json!({ "to": "shop-pay/lead", "message": "One more thing." })).await);
+    assert_eq!(sent["waiting"][0]["role"], "shop-pay/lead", "{sent}");
+    // (Its session has no transcript to go on with: a new one.)
+    let read_first = || {
+        let now = f.role_session(&pay, "lead").filter(|s| *s != theirs);
+        now.and_then(|s| messages_in(&copy, &s).into_iter().next())
+            .is_some_and(|m| m.contains("One more thing."))
+    };
+    tick_until(&f.st, "it reads it as it starts", read_first).await;
+    f.st.teams.update(&pay, |t| t.stopped = true);
+    refused(
+        here(json!({ "to": "shop-pay/lead", "message": "Still there?" })).await,
+        "The shop-pay team is stopped",
+    );
+    f.st.teams.update(&pay, |t| t.stopped = false);
+
+    // ── as many as a role writes in its own team, together ──
+    for n in 0..RATE_MAX {
+        let out = here(json!({ "to": "shop-ride/lead", "message": format!("Note {n}.") })).await;
+        if out.is_error {
+            let why = error_of(&out);
+            assert!(n > 0 && why.contains("messages in ten minutes"), "{why}");
+            return;
+        }
+    }
+    panic!("no limit");
+}
+
 /// The plan and the questions of a goal the leading team gave are its lead's
 /// to answer, nobody else's of that team — or the user's, once that lead
 /// passes them on or the link says so (docs/TEAMS.md "Teams that work for a

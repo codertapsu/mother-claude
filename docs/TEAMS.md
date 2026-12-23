@@ -768,6 +768,35 @@ records, and never stored.
   you*), each with its team; `total` and `pending`: what all of it cost, and
   how many ends' usage is still being read. Every dollar is an estimate.
 
+### The leads of an application
+
+The leads of one application write to each other with `team_send {"to":
+"<team>/lead", "message": …}` (`delegation::between`): the leading team's
+to any of the others, theirs back to it, and theirs to each other. Nobody
+else writes across teams: a worker writes to its own lead, a role of another
+team is reached through its lead, and a team that is not of the application
+is not there (`team_roles` names the ones that are: `teams`, or `worksFor`
+and `beside`).
+
+* A message waits in the thread of the team it is **for**, as any for its
+  lead does, and so reaches that lead as any does (*Team messages*): at once
+  in a session that runs, else with its next start, which it brings about; a
+  pause of that session or of its team holds it. It reads `[Mother Claude ·
+  message] From the lead of the shop team ("shop/lead"), which leads this
+  one:`. The **writer's own thread** keeps it too, with where it went
+  (`toTeam`), so that both pages show it.
+* The two boards share no numbers. The leading lead may name the `task` it
+  is about — one it gave that team — and the other reads which of **its
+  goals** that is (`goal`). The other way round `task` is refused: the
+  message says it.
+* The rules of a team's own messages hold: a lead that runs without
+  permission prompts takes one only from a team whose starter may write to
+  such a session, when it is sent and at every later delivery; it counts
+  among the 30 in ten minutes its writer may send in its own team; the
+  audit keeps the text's SHA-256. A stopped team is not written to.
+* The guard says it where it matters: a lead stopped on a file that is not
+  its team's is told to ask the leading lead for the change.
+
 ## How a team runs
 
 The launcher's loop (`orchestration::launcher::tick`, every 3 s and on every
@@ -2329,7 +2358,7 @@ out of the audit log.
 | `team_request_role` | lead | start a role's session now, capacity allowing |
 | `team_propose_team` | lead | ask for a team that works for its own — one its template names, or a new one from a template of yours, what it would own, why — which you start or decline (*A team the lead asks for*) |
 | `team_propose_role` | lead | ask for a role the team lacks — its charter, the files it may change, why — which you grant or decline, or which joins at once in a team that lets its lead add roles (*A role the lead asks for*) |
-| `team_send` | everyone (`to: "all"`: the lead) | write to another role, to the lead or to every role (*Team messages*) |
+| `team_send` | everyone (`to: "all"`, `"<team>/lead"`: the lead) | write to another role, to the lead or to every role (*Team messages*); to the lead of another team of the application (*The leads of an application*) |
 | `session_summary` | lead, read-only | what a role's session is doing: activity, task, last prompt and message, cost |
 
 `team_template_propose` is any session's tool, not a team tool: a role
@@ -2493,6 +2522,8 @@ both:
   answer says so. Every start asks `capacity::admit`, as always.
 * **A paused session's messages wait with it** (a pause near a plan limit,
   or by hand): they never end a pause, and go in when it goes on.
+* **Between teams** only the leads of one application write to each other
+  (*The leads of an application*).
 * **Nobody is asked.** No approval card inside a team: being in the team is
   the consent, as for the board's notices. `session_send` to a session
   outside the team keeps its cards and permissions (docs/MCP.md).

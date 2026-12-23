@@ -331,6 +331,8 @@ fn thread_events(team: &Team, messages: &[Message], before: Option<i64>) -> Vec<
         .map(|m| {
             let by = if m.from == USER {
                 format!("user ({})", m.by.as_deref().unwrap_or("desktop"))
+            } else if m.from_team.is_some() {
+                m.from.clone()
             } else {
                 role_label(team, &m.from)
             };

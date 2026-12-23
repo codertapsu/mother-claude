@@ -497,7 +497,11 @@ its team's starter's (`Team::starter`) — when it is sent **and at every
 later delivery** (the thread keeps `Message::restricted`; deliveries carry
 the right as the composer's do, `owned::send_as`,
 `hooks::enqueue_relay_for`). The audit keeps the text's SHA-256, never the
-text. A role may name another computer (`machine`: a
+text. **The leads of one application write to each other the same way**
+(`delegation::between`, `to: "<team>/lead"`), and nobody else across teams:
+the message waits in the thread of the team it is for, under that team's
+rules with the right of the writer's team's starter, and stays in the
+writer's thread too. A role may name another computer (`machine`: a
 paired computer's name or id, `os:windows|macos|linux`; never the lead):
 the launcher starts it there through the peer link
 (`machines::work::roles::lead`), that computer admits it with its own

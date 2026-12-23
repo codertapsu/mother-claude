@@ -1096,6 +1096,7 @@ pub fn guard_rule(state: &AppState, session: &str) -> Option<Rule> {
         owns: r.owns,
         read_only: r.read_only,
         lead_name,
+        leading: None,
     };
     rule.limits().then_some(rule)
 }

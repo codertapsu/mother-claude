@@ -1159,7 +1159,14 @@ async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOut
         out["teamsNotStarted"] = json!(missing);
     }
     if let Some(by) = &view.led_by {
-        out["worksFor"] = json!({ "team": by.by.label, "owns": by.by.owns });
+        // Whom its lead may write to there, and beside it.
+        let beside = super::links::led_teams(state, &by.by.team).into_iter();
+        let beside = beside.filter(|t| t.id != m.team.id).map(|t| t.label);
+        out["worksFor"] = json!({
+            "team": by.by.label,
+            "owns": by.by.owns,
+            "beside": beside.collect::<Vec<_>>(),
+        });
     }
     Ok(ToolOutput::json(out))
 }
@@ -2094,23 +2101,25 @@ async fn team_send(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
     };
     let may_dangerous =
         m.team.starter.may_dangerous && m.remote.as_ref().is_none_or(|r| r.may_dangerous);
-    let sent = super::delegation::message(
-        state,
-        &m.team,
-        &from,
-        &a.to,
-        &a.message,
-        task,
-        may_dangerous,
-    )
-    .await
-    .map_err(|e| match &e {
+    let refused = |e: SendError| match &e {
         SendError::Invalid(_) => ToolError::invalid(e.to_string()),
         SendError::TooMany(_) => ToolError::new("rate_limited", e.to_string()),
         SendError::Stopped | SendError::Denied(_) | SendError::Dangerous(_) => {
             ToolError::new("denied", e.to_string())
         }
-    })?;
+    };
+    // The lead of another team of its application ("shop-pay/lead").
+    let other = super::delegation::addressed(state, &m.team, &a.to).map_err(refused)?;
+    let (team, role, text) = (&m.team, &m.binding.role, &a.message);
+    let sent = match &other {
+        Some(t) => {
+            super::delegation::to_a_lead(state, team, role, t, text, task, may_dangerous).await
+        }
+        None => {
+            super::delegation::message(state, team, &from, &a.to, text, task, may_dangerous).await
+        }
+    }
+    .map_err(refused)?;
     // The text stays out of the audit: its SHA-256 only.
     state
         .devices
@@ -2124,6 +2133,7 @@ async fn team_send(state: &AppState, m: Member, args: Value) -> Result<ToolOutpu
                 "session": m.session,
                 "machine": m.remote.as_ref().map(|r| r.machine.clone()),
                 "to": sent.message.to,
+                "toTeam": other.as_ref().map(|t| t.id.clone()),
                 "task": sent.message.task,
                 "message": sent.message.id,
                 "textSha256": crate::claude::secrets::sha256_hex(sent.message.text.as_bytes()),

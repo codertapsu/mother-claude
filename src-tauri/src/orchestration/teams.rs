@@ -1273,6 +1273,11 @@ impl Teams {
                 .lead()
                 .filter(|l| l.id != role.id)
                 .map(|l| team.session_name(&l.id)),
+            leading: team
+                .led_by
+                .as_ref()
+                .filter(|_| role.lead)
+                .map(|l| l.label.clone()),
         };
         rule.limits().then_some(rule)
     }

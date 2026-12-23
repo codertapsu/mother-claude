@@ -583,7 +583,8 @@ pub fn definitions() -> Vec<ToolDef> {
             title: Some("Write to another role".into()),
             description: "Write a message to another role of your team: a question, an \
                 answer, a hand-over note. `to` is a role's id (team_roles lists them) or \
-                \"lead\"; the lead may also write to \"all\". Mother Claude hands it to that \
+                \"lead\"; the lead may also write to \"all\", and to the lead of another team \
+                of its application (\"<team>/lead\"). Mother Claude hands it to that \
                 role's session at once when it runs (it reads it at its next step) and with \
                 its next start when it does not: a message from the lead starts a stopped \
                 role, anybody's starts the lead, and a worker's to a stopped worker waits \
@@ -596,9 +597,9 @@ pub fn definitions() -> Vec<ToolDef> {
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "to": { "type": "string", "description": "A role's id, \"lead\", or (the lead only) \"all\"." },
+                    "to": { "type": "string", "description": "A role's id, \"lead\", or (the lead only) \"all\" or another team's lead, \"<team>/lead\"." },
                     "message": { "type": "string", "description": "What you have to say, at most 4,000 characters." },
-                    "task": { "type": ["integer", "string"], "description": "The number of the task it is about, when there is one." }
+                    "task": { "type": ["integer", "string"], "description": "The number of the task it is about, when there is one (to a team that works for yours: the task it does)." }
                 },
                 "required": ["to", "message"],
                 "additionalProperties": false

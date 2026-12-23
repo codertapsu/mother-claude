@@ -64,6 +64,9 @@ pub struct Rule {
     /// this computer runs for a team whose computer carries no team
     /// messages.
     pub lead_name: Option<String>,
+    /// For the lead of a team that works for another: that team's label,
+    /// whose lead it asks for a change outside its own team's part.
+    pub leading: Option<String>,
 }
 
 impl Rule {
@@ -926,6 +929,9 @@ pub fn write_targets(cmd: &str, cwd: Option<&Parts>, home: Option<&Parts>, ps: b
 
 // ─────────────────────────────── the verdict ───────────────────────────────
 
+/// How a refusal starts when it is the team's limit, not the role's.
+const TEAM_OWNS: &str = "this team owns";
+
 /// Why a path is outside a rule, or `None` when the rule allows it. Inside
 /// the role's base its globs decide (wherever the base is, a temp folder
 /// included); outside it, the temp folders and `/dev` are nobody's.
@@ -945,7 +951,7 @@ fn outside(rule: &Rule, target: &Parts) -> Option<String> {
         format!("the {} role may change", rule.role_title),
         &rule.globs,
     );
-    let team = ("this team owns".to_string(), &rule.owns);
+    let team = (TEAM_OWNS.to_string(), &rule.owns);
     let Some(rel) = base.as_ref().and_then(|b| target.below(b)) else {
         if exempt(target) {
             return None;
@@ -1075,12 +1081,17 @@ pub fn check(
 pub fn message(rule: &Rule, tool: &str, d: &Denial) -> String {
     // A role whose lead team_send reaches writes to it; any role can say so
     // on its task.
-    let ask = match &rule.lead_name {
-        Some(_) => {
+    let ask = match (&rule.lead_name, &rule.leading) {
+        (Some(_), _) => {
             " If the change is needed, ask the lead (team_send, to: \"lead\") or say so with \
              task_update."
+                .to_string()
         }
-        None => " If the change is needed, say so with task_update.",
+        (None, Some(team)) if d.reason.starts_with(TEAM_OWNS) => format!(
+            " If the change is needed, ask the lead of the {team} team for it (team_send, to: \
+             \"{team}/lead\")."
+        ),
+        _ => " If the change is needed, say so with task_update.".to_string(),
     };
     format!(
         "Mother Claude's team guard stopped this {tool}: {}.{ask}",
@@ -1291,6 +1302,7 @@ mod tests {
             owns: Vec::new(),
             read_only: false,
             lead_name: Some("app/lead".into()),
+            leading: None,
         }
     }
 
@@ -1455,6 +1467,31 @@ mod tests {
             "this team owns only apps/pay/** (relative to /Users/me/shop-pay), and package.json \
              is outside them"
         );
+        // Its lead asks the one of the team it works for; a role, its lead.
+        let theirs = Rule {
+            lead_name: None,
+            leading: Some("shop".into()),
+            ..lead.clone()
+        };
+        let say = |r: &Rule| {
+            let d = check(r, "Write", &write("package.json"), None, None).unwrap();
+            message(r, "Write", &d)
+        };
+        assert!(
+            say(&theirs).ends_with(
+                "If the change is needed, ask the lead of the shop team for it (team_send, to: \
+                 \"shop/lead\")."
+            ),
+            "{}",
+            say(&theirs)
+        );
+        assert!(say(&lead).contains("ask the lead (team_send, to: \"lead\")"));
+        // What its own paths leave out is no other team's to change.
+        let own = Rule {
+            globs: vec!["docs/**".into()],
+            ..theirs
+        };
+        assert!(!say(&own).contains("shop/lead"), "{}", say(&own));
         let elsewhere = json!({ "file_path": "/Users/me/shop/apps/pay/index.ts" });
         let d = check(&lead, "Write", &elsewhere, None, None).unwrap();
         assert!(

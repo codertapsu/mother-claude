@@ -131,6 +131,12 @@ pub fn wanted_for_messages(state: &AppState, team: &Team, role: &RoleDef) -> boo
 pub fn render(team: &Team, m: &Message) -> String {
     let who = if m.from_user() {
         "From your user, in the team's thread".to_string()
+    } else if let Some(t) = &m.from_team {
+        let relation = super::between::relation(team, t);
+        format!(
+            "From the lead of the {} team (\"{}\"), {relation}",
+            t.label, m.from
+        )
     } else {
         match team.role(&m.from) {
             Some(r) => format!(
@@ -147,10 +153,11 @@ pub fn render(team: &Team, m: &Message) -> String {
     } else {
         ""
     };
-    let about = m
-        .task
-        .map(|t| format!(", about task {t}"))
-        .unwrap_or_default();
+    let about = match (m.task, m.goal) {
+        (Some(t), _) => format!(", about task {t}"),
+        (None, Some(g)) => format!(", about your goal {g}"),
+        (None, None) => String::new(),
+    };
     format!("[Mother Claude · message] {who}{all}{about}:\n\n{}", m.text)
 }
 
@@ -457,7 +464,7 @@ pub async fn message(
             .allow(&team.id, id, now)
             .map_err(SendError::TooMany)?;
     }
-    let (mut kept_message, claims) = state.teams.threads.post(
+    let (kept_message, claims) = state.teams.threads.post(
         &team.id,
         Message {
             at: now,
@@ -471,8 +478,35 @@ pub async fn message(
             ..Default::default()
         },
     );
-    let rendered = render(team, &kept_message);
-    let named = format!("{}/{sender}", team.label);
+    let (kept_message, delivered, waiting) =
+        hand(state, team, kept_message, claims, may_dangerous).await;
+    publish_message(state, &team.id, &kept_message);
+    if !waiting.is_empty() {
+        // The loop starts a role this wakes, and tries the others again.
+        state.teams.nudge();
+    }
+    Ok(Sent {
+        message: kept_message,
+        delivered,
+        waiting,
+        skipped,
+        ungated,
+    })
+}
+
+/// Hand message `kept`, just written into `team`'s thread, to the roles it
+/// waits for (`claims`): the message as the thread has it then, the roles
+/// whose sessions took it, and the ones that get it later, each with why.
+pub(super) async fn hand(
+    state: &AppState,
+    team: &Team,
+    mut kept: Message,
+    claims: Vec<thread::Claim<'_>>,
+    may_dangerous: bool,
+) -> (Message, Vec<String>, Vec<Later>) {
+    let rendered = render(team, &kept);
+    let named = kept.named(&team.label);
+    let from = kept.from.clone();
     let carry = Carry::Message {
         from: &named,
         may_dangerous,
@@ -486,7 +520,7 @@ pub async fn message(
         match reach(state, team, role, &rendered, carry).await {
             Ok(()) => {
                 if let Some(m) = claim.reached().pop() {
-                    kept_message = m;
+                    kept = m;
                 }
                 delivered.push(role.id.clone());
             }
@@ -494,7 +528,7 @@ pub async fn message(
                 // It waits again: the loop, or its next start, takes it.
                 drop(claim);
                 let why = match not_now {
-                    NotNow::NotRunning if wakes(team, sender, role) => {
+                    NotNow::NotRunning if wakes(team, &from, role) => {
                         "its session is not running: Mother Claude starts it as capacity allows, \
                          and it reads this first"
                     }
@@ -522,19 +556,8 @@ pub async fn message(
         }
     }
     // What still waits, as the thread has it now.
-    kept_message.waiting = waiting.iter().map(|w| w.role.clone()).collect();
-    publish_message(state, &team.id, &kept_message);
-    if !waiting.is_empty() {
-        // The loop starts a role this wakes, and tries the others again.
-        state.teams.nudge();
-    }
-    Ok(Sent {
-        message: kept_message,
-        delivered,
-        waiting,
-        skipped,
-        ungated,
-    })
+    kept.waiting = waiting.iter().map(|w| w.role.clone()).collect();
+    (kept, delivered, waiting)
 }
 
 /// Hand the messages that wait to the roles whose sessions take them now
@@ -569,7 +592,7 @@ pub async fn flush_waiting(state: &AppState, team: &Team) {
         }
         let mut taken = 0;
         for m in claim.messages() {
-            let named = format!("{}/{}", team.label, m.from);
+            let named = m.named(&team.label);
             let carry = Carry::Message {
                 from: &named,
                 may_dangerous: !m.restricted,

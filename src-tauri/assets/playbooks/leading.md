@@ -50,6 +50,8 @@ yours:
   or send it back with a `note` that says what to change.
 - Answer its questions the same way (`answers`), soon: its team waits. What
   only your user can decide you pass on (`askUser: true`).
+- A word to its lead beside that: `team_send {"to": "<team>/lead"}`. What
+  changes its work goes into its task, and what it shares into a file.
 
 ## 5. Take its work in
 
