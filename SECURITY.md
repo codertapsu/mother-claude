@@ -103,10 +103,13 @@ These are **dangerous**:
 
 - switching to, starting in or continuing in `bypassPermissions`;
 - choosing a standing permission grant (a rule saved to user, project or local
-  settings, extra directories, `setMode: bypassPermissions`, a command a
-  project may always run on another of your computers); a caller without
-  the right is offered each rule scoped to the session instead (a run on
-  another computer: once);
+  settings, extra directories, `setMode: bypassPermissions`, a permission of
+  Mother Claude's own for a project or this whole computer,
+  [PERMISSIONS.md](docs/PERMISSIONS.md)); a caller without the right is
+  offered each rule scoped to the session instead;
+- starting, resuming or changing a team that has a role without permission
+  prompts, or commands Mother Claude runs itself
+  ([Teams of sessions](#teams-of-sessions));
 - approving a tool call the server classifies as dangerous, whatever channel it
   came from — a command a session asks to run on another of your computers
   included: an edit or shell command touching Claude Code configuration
@@ -442,6 +445,72 @@ you sign in* is audited too (`app.autostart`).
   refuses while one is not there. A conversation moved into a set is removed
   from the account only after the set's copy was checked against it byte for
   byte.
+
+## Teams of sessions
+
+A team ([TEAMS.md](docs/TEAMS.md)) is a lead and role sessions that Mother
+Claude starts, hands tasks to and stops. They are owned sessions like any
+other: their permission mode and your permissions decide what they may do.
+This is what a team adds.
+
+- **Starting one.** A team with a role without permission prompts, or with
+  commands Mother Claude runs itself, needs the dangerous right to be
+  started, resumed or changed that way. A new project's folder and a copy of
+  a project are made for the desktop only. A lead may ask you for a role or
+  for another team, never one without permission prompts, on another
+  computer, under another account or with a budget: asking starts nothing
+  (only a team that lets its lead add roles adds the role at once). A
+  template a session proposes waits until you have read it whole and saved
+  it, without the computers and accounts it named.
+- **The guard is a fence, not a sandbox.** A role changes only the files its
+  template gives it, and in a team that works for another only what that
+  team owns. An edit outside them, and a shell command that plainly writes
+  outside them, is denied and audited (`team.guard.deny`). A write by a
+  script, a build tool or git is not seen.
+- **Commands nobody approves at each run.** A template may have Mother
+  Claude run its gate and checks: on each finished task, in the role's own
+  worktree, and on a goal's whole change, in a folder of Mother Claude's own
+  (`gates/<team>/` in the data dir). That is code a role just wrote, running
+  as you. So starting, resuming or changing such a team shows every command,
+  and only the list whose SHA-256 somebody with the dangerous right
+  confirmed ever runs (`409 confirm_command`). A command the shell rules of
+  [Dangerous actions](#dangerous-actions) flag never does (`422
+  gate_dangerous`). It runs as a run on another computer does
+  ([Running commands](#running-commands)): a scrubbed environment, no input,
+  its whole process tree ended at its time limit. Its log is kept with the
+  team (0600).
+- **The git commands a task opens with** bring a role's worktree to the
+  team's newest code and need no approval: exactly the commands Mother
+  Claude wrote into the task, to the letter, in the foreground, by the
+  session that holds the task, in its own worktree, each in its turn, and
+  only while they drop nothing. Anything else about them asks as any command
+  does. They run with the repository's hooks off, since a role may change
+  those, and each is audited (`team.start.run`).
+- **No card inside a team** for a message, a plan or a verdict: they are
+  states on the team's board. Every message names its writer, and a role's
+  words cannot pass for Mother Claude's or yours. A role without permission
+  prompts takes a message only from somebody with the dangerous right,
+  judged again when it is delivered. A verdict that names the commit it was
+  given on, and an approval that names the plan that was read — as the app's
+  do — are refused once that has changed.
+- **A team that works for another.** The lead of the leading team approves
+  its plans, answers its questions and judges its work, and changes nothing
+  else of it. You start each team, and say which one it works for and what it
+  owns. Its work reaches the application's repository as a branch
+  (`mother-claude/<team>-<task>`) that Mother Claude never checks out,
+  merges or pushes.
+- **A copy of a project** is a git clone on this computer without a remote,
+  never inside a config directory or the data dir. It counts as its project:
+  what you allowed, trusted and budgeted there holds in the copy. Which
+  folder is one is kept by Mother Claude alone (`copies.json`, 0600), bound
+  to the folder itself, so no request, session or team can claim it.
+- **Git in your repositories.** Mother Claude reads them to find merges,
+  diffs and deliverables. It writes only refs and branches of its own
+  (`refs/mother-claude/…`, `mother-claude/…`) and registers worktrees that
+  live in its data dir, with git run from an argument list and a private,
+  empty hooks folder. An application of several repositories is put together
+  in a repository of its own that borrows their objects and writes nothing
+  to them.
 
 ## Machines (your other computers)
 
@@ -780,24 +849,25 @@ runs a command on another of your computers at the session's code.
   outside the project or into `.git`.
 - **Each run is approved on the computer that asks**, as a pending item
   (source `machine`: the Inbox, the session's page, paired phones) naming
-  the computer, the folder and the command — unless a **standing grant**
-  covers it: a project, a computer and a command prefix, kept in
-  `machines/run-grants.json` (0600, written atomically), listed on the
-  Machines page and revoked from the desktop (`DELETE
-  /api/machines/run-grants/{id}`, desktop only). Attaching one is choosing
-  a standing grant, so it needs the dangerous right: the local-script token
-  or a phone without the grant may allow a run once, never always. A grant
-  covers a command only when the command's first words are the prefix's
-  words exactly (`cargo test` never covers `cargo test-foo`) and the
-  command holds no shell metacharacter (`;`, `&`, `|`, a backtick, `$`,
-  parentheses, braces, `<`, `>`, a line break), so nothing can be chained
-  to a granted prefix. None is offered for a shell or a program that runs
-  what it is given (`bash`, `pwsh`, `cmd`, `sudo`, `env`, `xargs`, …), nor
-  for an interpreter alone (`python`, `node`).
+  the computer, the folder and the command — unless a **permission** covers
+  it ([PERMISSIONS.md](docs/PERMISSIONS.md)): commands like it, on that
+  computer, from one session, one project or every project, kept in
+  `permissions.json` (0600, written atomically), listed on the Permissions
+  page, and paused or removed there. One for a project or for every project
+  is a standing grant, so saving it needs the dangerous right: the
+  local-script token, or a phone without the grant, saves one for the
+  session at most. A permission covers a command only when the command's
+  first words are the pattern's words exactly (`cargo test` never covers
+  `cargo test-foo`) and the command holds no shell metacharacter (`;`, `&`,
+  `|`, a backtick, `$`, parentheses, braces, `<`, `>`, a line break), so
+  nothing can be chained to an allowed prefix. A pattern never starts with a
+  shell or a program that runs what it is given (`bash`, `pwsh`, `cmd`,
+  `sudo`, `env`, `xargs`, …), nor names an interpreter alone (`python`,
+  `node`).
 - **A dangerous command needs both rights.** A command the shell-command
   rules of [Dangerous actions](#dangerous-actions) flag is a dangerous
   approval — only someone holding the dangerous right allows it, and no
-  standing grant ever covers one — and the computer that runs it requires
+  permission ever covers one — and the computer that runs it requires
   its own `dangerous` grant for the asking computer too: the asking
   computer sends `X-MC-Acting: machine; dangerous=1` only after such an
   approval, and the receiver intersects it with its grant. The receiver
@@ -828,10 +898,11 @@ runs a command on another of your computers at the session's code.
   left running in the background is ended too.
 - **The audit holds no command line.** Both computers write
   `machine.run.asked`, `machine.run.start` (the computer that runs it) and
-  `machine.run` (its end), and the asking one `machine.run.grant.add` and
-  `machine.run.grant.remove`, with the program's name and the SHA-256 of
-  the command line (of a grant's prefix), never the line itself, which can
-  carry secrets — and the folder, the exit code and the duration. The runs'
+  `machine.run` (its end), with the program's name and the SHA-256 of the
+  command line, never the line itself, which can carry secrets — and the
+  folder, the exit code and the duration (a permission's change:
+  `permission.add`, `.update` and `.remove`, with the SHA-256 of each
+  pattern). The runs'
   own records (`machines/work/runs/<run>/run.json`, and `output.log` on the
   computer that ran it; 0600) hold the command and its output for the Runs
   card, a day after the run ends (200 runs at most), and are then deleted.
@@ -858,11 +929,12 @@ did comes back as a branch.
   the commits that computer has, file names, sizes and SHA-256 hashes and
   the snapshot's record are checked before git, the file system or the
   session sees them.
-- **Every task is approved, always.** A pending item on the computer that
-  asks (source `machine`, `toolName: "machine_task"`) names the computer,
-  its folder, the whole task, the permission mode, model, effort and
-  account there. No standing grant ever covers a task — it is a free-form
-  prompt — and its card offers none.
+- **Each task is approved on the computer that asks**, as a pending item
+  (source `machine`, `toolName: "machine_task"`) naming the computer, its
+  folder, the whole task, the permission mode, model, effort and account
+  there — unless a permission covers it: tasks for that computer, from one
+  session, one project or every project, whatever they say, as a task is a
+  free-form prompt. None covers a task without approvals (below).
 - **A session without approvals needs both rights.** `bypassPermissions`
   or `dontAsk` makes the approval dangerous (only someone holding the
   dangerous right allows it) and needs the receiving computer's
@@ -964,16 +1036,28 @@ runs on the other one as an owned session.
   through the binding, as the board's notices do.
 - **Its worktree, never your checkout**: `machines/work/roles/<binding>/
   <project>` in the data dir, a detached worktree of that computer's
-  checkout at the lead's snapshot, as for a task. It is moved to the lead's
-  newer code at a start only when it holds nothing the lead has not got
-  back and the lead's code already holds that; otherwise it keeps the role's
-  work. The guard holds the role to its globs there (`initialize.hooks` and
-  `can_use_tool`, as on the lead's computer).
+  checkout, set to the team's newest commit before each task — what was
+  committed, never the files somebody is writing — between the session's
+  turns, and only once the lead has everything it held. One whose setup was
+  cut short is set up again before anybody works in it. The guard holds the
+  role to its globs there, and to what its team owns when that works for
+  another (`initialize.hooks` and `can_use_tool`, as on the lead's
+  computer).
 - **What comes back only adds a branch.** When the role finishes a task,
   its worktree's snapshot is fetched into the lead's project and checked
   like every snapshot, then becomes `refs/heads/mother-claude/<computer>/
-  <team>/<role>` — named by the lead — moved only forward, never checked
-  out, never merged; the task records it.
+  <team>/<role>-<task>` — named by the lead, one for each task — moved only
+  forward, never checked out, never merged; the task records it.
+- **In a folder of that computer** when the team names one there: an
+  ordinary session in a real folder, so it needs that computer's `control`
+  grant for the lead's as well as `run`, a folder Claude Code was trusted in
+  there, and one no other team works in. No code travels either way, no git
+  of Mother Claude's writes there, and stopping or removing the role never
+  touches the folder.
+- **The team's messages** cross both ways with their writer's right, which
+  the computer that runs the session weighs against the mode it runs in at
+  that moment: into one without approvals only with the writer's dangerous
+  right and that computer's `dangerous` grant (`403 dangerous_blocked`).
 - **Who stops it.** The lead's launcher (a stop, its idle stop, the team's
   stop); that computer's Machines page (*Stop*, and *Remove* with the
   desktop or a paired device); Machines off there, revoking the lead's
@@ -985,6 +1069,36 @@ runs on the other one as an owned session.
   computer; `machine.role.asked`, `.start`, `.stop`, `.result`, `.remove`
   on the other — the team, the role, the computer, the session, never a
   packet.
+
+### A team's checks on another computer
+
+A template may have a check run on another of your computers, such as the
+tests on Windows, on what a role just wrote.
+
+- **Confirmed once, with its computer.** Somebody with the dangerous right
+  confirms every command of the team beside the computer it runs on, and the
+  files it brings back, as the team is started, resumed or changed; another
+  computer is another confirmation. After that no card is raised at each
+  run, on either computer.
+- **It needs `run`** there for the team's computer, and Machines on, as any
+  run (the same `/peer/work/*` routes, checks and limits), and it runs in a
+  work folder of the team's own at the commit under test, never in your
+  checkout. A command the shell rules flag on either computer never runs,
+  whatever grants there are.
+- **It is the team's, not a session's**: no session reads, follows or
+  cancels it. That computer lists it under _Activity › Runs_, where its
+  person can cancel it.
+- **Only the command passes or fails.** A computer that is off, refuses or
+  loses the connection makes the check wait. Only you can go on without it
+  (`team.gate.skip` in the audit); no session can, and the goal says so for
+  good.
+- **A pass is that computer's word.** Mother Claude cannot prove that a
+  paired computer ran what it says it ran.
+- **The files it brings back**, such as an installer (10 files and 1 GiB at
+  most, each checked by size and SHA-256), are only ones that run made,
+  never through a link or with a name that usually holds a secret. They stay
+  in Mother Claude's data dir until you save one; it never opens or runs
+  them.
 
 ### Shared folders and asked actions
 
@@ -1022,7 +1136,8 @@ runs on the other one as an owned session.
   `dangerous`, and those rules are a list of known paths, not a sandbox.
   The same holds for tasks and team roles: a compromised computer holding
   `run` can start Claude Code sessions here with prompts and charters of its
-  choosing (in a mode with approvals, unless it also holds `dangerous`).
+  choosing (in a mode with approvals, unless it also holds `dangerous`), and
+  a check of its teams runs here without anybody asked on either side.
   Give `run` only to a computer you would let type into a terminal here.
 - _Revoke everywhere_ reaches the computers that are paired with the one
   you press it on; a computer paired only with the lost one is not told.
