@@ -7957,6 +7957,15 @@ async fn a_lead_with_nothing_to_do_stops_until_its_next_move() {
         });
         launcher::tick(&f.st).await;
     };
+    // The same until it has stopped: what it is still told in between
+    // starts its idle time afresh.
+    let idles_out = || async {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while up() {
+            assert!(std::time::Instant::now() < deadline, "it never stopped");
+            idle_long().await;
+        }
+    };
     let lead_says = |name: &'static str, args: Value| {
         let (f, lead) = (&f, lead.clone());
         async move { json_of(&f.tool(Some(&lead), name, args).await) }
@@ -7986,8 +7995,7 @@ async fn a_lead_with_nothing_to_do_stops_until_its_next_move() {
 
     // ── the developer works on, and nothing waits for the lead ──
     let mut bus = f.st.bus.subscribe();
-    idle_long().await;
-    assert!(!up(), "it stopped");
+    idles_out().await;
     assert!(f.st.control.controls(&dev()), "the others work on");
     assert!(f.st.teams.get(&team).unwrap().slot("lead").rests);
     let said = notices(&mut bus);
@@ -8013,8 +8021,7 @@ async fn a_lead_with_nothing_to_do_stops_until_its_next_move() {
     lead_says("task_update", json!({ "id": 1, "status": "done" })).await;
     lead_says("task_create", packet("Login API")).await;
     launcher::tick(&f.st).await;
-    idle_long().await;
-    assert!(!up());
+    idles_out().await;
     finish(2).await;
     f.st.teams
         .with_runtime(&team, "lead", |r| r.pending_notices.clear());
@@ -8033,6 +8040,7 @@ async fn a_lead_with_nothing_to_do_stops_until_its_next_move() {
         )
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
+    wait_for("its process to end", || !up()).await;
     launcher::tick(&f.st).await;
     launcher::tick(&f.st).await;
     assert!(!up(), "the review waits, and it stays down");
