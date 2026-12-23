@@ -135,6 +135,70 @@ fn the_work_folder_takes_each_snapshot_and_keeps_what_git_ignores() {
     ));
 }
 
+/// What runs in a work folder may do anything git can: the branches of the
+/// repository it is a worktree of stay where they are all the same, and
+/// nothing it left stands in the way of the next.
+#[test]
+fn a_branch_checked_out_in_a_work_folder_never_moves_and_nothing_half_done_stays() {
+    let w = World::new();
+    w.seed_with(&[BASE_FILES]);
+    w.clones();
+    let git = runner();
+    let snap = send(&w, &w.src, &w.dst, 1, "r1");
+    let folder = w.dir.join("work").join(WORK);
+    let set = |to: &str| reset_work_tree(&git, &w.dst, &folder, to).expect("set");
+    set(&snap);
+    // The user's own branch there, with a commit nobody else has.
+    w.fx.git(&w.dst, &["branch", "develop"]);
+    w.fx.git(&folder, &["checkout", "-q", "develop"]);
+    put(&folder, "mine.txt", "only here\n");
+    w.fx.git(&folder, &["add", "mine.txt"]);
+    w.fx.git(&folder, &["commit", "-q", "-m", "mine"]);
+    let mine = w.fx.git(&folder, &["rev-parse", "develop"]);
+    let at = |rev: &str| w.fx.git(&folder, &["rev-parse", rev]);
+    assert!(!set(&snap).made);
+    assert_eq!(at("HEAD"), snap);
+    assert!(
+        !w.fx.ok(&folder, &["symbolic-ref", "-q", "HEAD"]),
+        "on none"
+    );
+    assert_eq!(at("develop"), mine, "it is where its commits are");
+    // A branch without a commit yet, a merge, a rebase and a bisect half done.
+    w.fx.git(&folder, &["checkout", "-q", "--orphan", "fresh"]);
+    set(&snap);
+    assert_eq!(at("HEAD"), snap);
+    let ours = |name: &str, text: &str| {
+        w.fx.git(&folder, &["checkout", "-q", "-B", name, &snap]);
+        put(&folder, "a.txt", text);
+        w.fx.git(&folder, &["commit", "-q", "-a", "-m", name]);
+    };
+    ours("one", "one way\n");
+    ours("other", "another way\n");
+    let state = |f: &str| {
+        let dir = w.fx.git(&folder, &["rev-parse", "--absolute-git-dir"]);
+        PathBuf::from(dir).join(f)
+    };
+    for (half, left) in [
+        (["merge", "one"], "MERGE_HEAD"),
+        (["rebase", "one"], "rebase-merge"),
+    ] {
+        w.fx.git(&folder, &["checkout", "-q", "other"]);
+        assert!(!w.fx.ok(&folder, &half), "a conflict");
+        assert!(state(left).exists(), "{left}");
+        set(&snap);
+        assert!(!state(left).exists(), "{left}");
+        assert_eq!(w.fx.git(&folder, &["status", "--porcelain"]), "");
+    }
+    w.fx.git(&folder, &["bisect", "start", "other", &snap]);
+    set(&snap);
+    assert!(!state("BISECT_LOG").exists());
+    assert_eq!(at("HEAD"), snap);
+    // A git that was killed leaves its lock.
+    std::fs::write(state("index.lock"), b"").unwrap();
+    set(&snap);
+    assert!(!state("index.lock").exists());
+}
+
 #[test]
 fn a_folder_that_is_not_the_work_folder_is_made_again() {
     let w = World::new();

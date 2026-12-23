@@ -125,7 +125,9 @@ pub struct WorkTree {
 /// or a folder that is not one of `repo`'s worktrees: ours to make again),
 /// then reset to the commit — every file the snapshot holds as it holds it,
 /// untracked files it does not hold removed — keeping the files git
-/// ignores. Submodules are not followed.
+/// ignores. Submodules are not followed. Whatever ran there before has
+/// ended: a branch it checked out stays where it is, and nothing it left
+/// half done or locked is in the way.
 pub fn reset_work_tree(
     git: &GitRunner,
     repo: &Path,
@@ -141,15 +143,77 @@ pub fn reset_work_tree(
     let op = git.begin()?;
     let info = repo_info(&op, repo)?;
     let made = ensure_worktree(&op, &info, folder, snap)?;
+    if !made {
+        clear_locks(&op, folder)?;
+        off_its_branch(&op, folder, snap)?;
+    }
     op.cmd(folder)
         .args(["reset", "-q", "--hard", "--no-recurse-submodules", snap])
         .raw()?;
     // Untracked files the snapshot does not hold go; ignored ones stay.
     op.cmd(folder).args(["clean", "-f", "-d", "-q"]).raw()?;
+    if !made {
+        forget_half_done(&op, folder)?;
+    }
     Ok(WorkTree {
         made,
         head: snap.to_string(),
     })
+}
+
+/// How long a lock another git may still hold is waited for.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Take away the locks a git that was killed (with the run it was part of,
+/// or by a power loss) left in the worktree `folder`: they would stand in
+/// the way of every later one.
+fn clear_locks(op: &GitOp, folder: &Path) -> Result<(), CodeError> {
+    let dir = repo_info(op, folder)?.git_dir;
+    let locks = ["index.lock", "HEAD.lock"].map(|l| dir.join(l));
+    let since = std::time::Instant::now();
+    while locks.iter().any(|l| l.exists()) && since.elapsed() < LOCK_WAIT {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    for lock in locks.iter().filter(|l| l.exists()) {
+        tracing::warn!(lock = %lock.display(), "a git lock left behind in a work folder is taken away");
+        std::fs::remove_file(lock).map_err(io_err(format!("remove {}", lock.display())))?;
+    }
+    Ok(())
+}
+
+/// The worktree `folder` on no branch, at the commit it is at (`snap`
+/// before a first one). What ran there may have checked out one of the
+/// repository's own — the user's —, and a reset would move it.
+fn off_its_branch(op: &GitOp, folder: &Path, snap: &str) -> Result<(), CodeError> {
+    let on = op
+        .cmd(folder)
+        .args(["symbolic-ref", "-q", "HEAD"])
+        .output()?;
+    if !on.success {
+        return Ok(());
+    }
+    let at = op.rev(folder, "HEAD^{commit}")?;
+    op.cmd(folder)
+        .args(["update-ref", "--no-deref", "HEAD"])
+        .arg(at.as_deref().unwrap_or(snap))
+        .raw()?;
+    Ok(())
+}
+
+/// Forget a rebase, a series of patches or a bisect left half done in the
+/// worktree `folder`: a reset ends a merge, not these.
+fn forget_half_done(op: &GitOp, folder: &Path) -> Result<(), CodeError> {
+    let dir = repo_info(op, folder)?.git_dir;
+    for state in ["rebase-merge", "rebase-apply"].map(|s| dir.join(s)) {
+        if state.is_dir() {
+            std::fs::remove_dir_all(&state)
+                .map_err(io_err(format!("remove {}", state.display())))?;
+        }
+    }
+    if dir.join("BISECT_LOG").exists() {
+        op.cmd(folder).args(["bisect", "reset", "HEAD"]).raw()?;
+    }
+    Ok(())
 }
 
 /// The work folder `folder` gone: unregistered from the repository at

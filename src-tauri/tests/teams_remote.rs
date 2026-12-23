@@ -1627,13 +1627,13 @@ async fn a_copy_that_was_only_half_set_up_is_set_up_again_before_anybody_works_i
     assert!(!is_error(&r), "{}", text(&r));
     launcher::stop_role(&w.a.st, &team, "windows", "between tasks").await;
 
-    // ── a git that was killed left its lock: the copy can't be set ──
+    // ── something stands in git's way there: the copy can't be set ──
     put(&w.r.a, "a.txt", "alpha, newer\n");
     put(&w.r.a, "docs/plan.md", "The lead's newer plan.\n");
     git(&w.r.a, &["add", "-A"]);
     git(&w.r.a, &["commit", "-q", "-m", "the lead's newer work"]);
     let git_dir = PathBuf::from(git(&folder, &["rev-parse", "--absolute-git-dir"]));
-    std::fs::write(git_dir.join("index.lock"), "").unwrap();
+    std::fs::create_dir(git_dir.join("index.lock")).unwrap();
     let second = w.task_for_windows(&team, "Windows paths").await;
     let e = start(second).await.unwrap_err().to_string();
     assert!(e.contains("could not be set up here"), "{e}");
