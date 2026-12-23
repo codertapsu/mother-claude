@@ -1591,7 +1591,7 @@ async fn idle(state: &AppState, owner: &str, now: i64) -> bool {
         return true;
     };
     let sessions = state.sessions().await;
-    !sessions.iter().any(|s| {
+    !sessions.iter().filter(|s| s.is_claude()).any(|s| {
         let account = s
             .account
             .as_ref()
@@ -1623,7 +1623,7 @@ pub fn start(state: &AppState) {
         if settings.pull_on_launch
             && settings.folder.is_some()
             && passphrase(&st).is_some()
-            && !st.sessions().await.iter().any(|s| s.live)
+            && !st.sessions().await.iter().any(|s| s.live && s.is_claude())
         {
             for id in set_owner_ids(&st) {
                 if let Err(e) = pull(&st, &id, None, false, false).await {

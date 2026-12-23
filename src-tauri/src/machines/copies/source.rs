@@ -465,6 +465,7 @@ pub async fn marked_now(state: &AppState) -> BTreeMap<String, (Vec<String>, Orig
             .iter()
             .filter(|s| {
                 !explicit.contains_key(&s.id)
+                    && s.is_claude()
                     && crate::claude::ids::is_session_id(&s.id)
                     && (s.live || s.last_activity_at.is_some_and(|t| now - t < RECENT_MS))
             })

@@ -105,6 +105,7 @@ async fn put_session(
     Body(body): Body<SessionCopies>,
 ) -> ApiResult<Json<Value>> {
     crate::claude::ids::require_session_id(&id)?;
+    crate::chatgpt::claude_only(&state, &id, "ChatGPT keeps it, not this computer's files.")?;
     m::using(&state)?;
     lease::require_here(&state, &id)?;
     if state.find_session(&id).await.is_none() && state.index.transcript_path(&id).is_none() {

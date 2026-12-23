@@ -100,7 +100,7 @@ fn clip(s: &str, max: usize) -> String {
 /// Whether the session has Mother Claude's tools: owned sessions get them
 /// inline while the server is on; any other was seen listing them.
 fn has_tools(state: &AppState, s: &SessionSummary) -> bool {
-    state.mcp.enabled() && (s.owned || state.mcp.session_seen(&s.id).is_some())
+    state.mcp.enabled() && s.is_claude() && (s.owned || state.mcp.session_seen(&s.id).is_some())
 }
 
 /// How a message reaches it, if one can.

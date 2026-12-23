@@ -825,6 +825,7 @@ impl SessionSummary {
             (self.ultracode == Some(UltracodeState::On)).then_some("ultracode"),
             (self.fast == Some(true)).then_some("fast"),
             thinking_off.then_some("thinking off"),
+            (!self.is_claude()).then_some("chatgpt"),
             Some(self.id.as_str()),
         ];
         texts

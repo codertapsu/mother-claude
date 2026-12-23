@@ -4,7 +4,7 @@
 //! when Codex ends, Mother Claude restarts or the ChatGPT app has the
 //! conversation open.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use mother_claude_lib::chatgpt::{self, threads};
@@ -196,6 +196,7 @@ async fn a_conversation_starts_answers_and_shows_like_a_session() {
     );
     for (find, n) in [
         ("q=write+a+post", 1),
+        ("q=ChatGPT", 1),
         ("surface=chatgpt", 1),
         ("surface=mother-claude", 0),
     ] {
@@ -888,6 +889,35 @@ async fn stopping_one_lets_it_go_and_a_message_takes_it_up_again() {
 }
 
 #[tokio::test]
+async fn a_scheduled_prompt_reaches_it_even_closed() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("hello").await;
+    t.done(&id).await;
+    let hour = chrono::Utc::now().timestamp_millis() + 3_600_000;
+    let (code, v) = t
+        .api(
+            Method::POST,
+            &format!("/sessions/{id}/schedules"),
+            json!({ "prompt": "the nightly post", "repeat": { "kind": "once", "at": hour } }),
+        )
+        .await;
+    assert_eq!(code, StatusCode::CREATED, "{v}");
+    t.api(Method::POST, &format!("/sessions/{id}/stop"), json!({}))
+        .await;
+    assert_eq!(t.session(&id).await["scheduled"]["count"], 1);
+    let run = format!("/sessions/{id}/schedules/{}/run", v["id"].as_str().unwrap());
+    let (code, v) = t.api(Method::POST, &run, json!({})).await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    assert_eq!(v["last"]["outcome"], "sent", "{v}");
+    let s = t
+        .when(&id, "it answers", |s| {
+            s["lastMessage"] == "You said: the nightly post"
+        })
+        .await;
+    assert_eq!(s["live"], true);
+}
+
+#[tokio::test]
 async fn it_starts_only_where_the_caller_may_work() {
     let t = Test::on(json!({})).await;
     let r = t
@@ -912,4 +942,27 @@ async fn it_starts_only_where_the_caller_may_work() {
         assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
     }
     assert_eq!(t.calls("thread/start"), 0);
+}
+
+#[tokio::test]
+async fn what_is_for_claudes_sessions_only_says_so() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("hello").await;
+    t.done(&id).await;
+    for (path, body) in [
+        ("pause", json!({})),
+        ("account", json!({ "account": "default" })),
+        ("take-over", json!({})),
+        ("thinking", json!({ "enabled": true })),
+        ("ultracode", json!({ "enabled": true })),
+        ("move", json!({ "to": "6c229c70ddb9ad261a5e15885f45f62a" })),
+    ] {
+        let (code, v) = t
+            .api(Method::POST, &format!("/sessions/{id}/{path}"), body)
+            .await;
+        assert_eq!(code, StatusCode::CONFLICT, "{path}: {v}");
+    }
+    // It is as it was.
+    assert_eq!(t.session(&id).await["status"], "idle");
+    assert!(!Path::new(&t.st.home.projects_dir()).exists());
 }

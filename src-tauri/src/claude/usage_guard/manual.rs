@@ -284,6 +284,9 @@ fn channel_word(c: ControlChannel) -> &'static str {
 
 /// Why `s` cannot be paused by hand now, if it cannot.
 async fn refusal(state: &AppState, s: &SessionSummary, f: &Facts) -> Option<String> {
+    if !s.is_claude() {
+        return Some("It is a ChatGPT conversation: interrupt it instead.".into());
+    }
     if let Some(l) = &s.lives_on {
         return Some(format!("It runs on {} now: pause it there.", l.name));
     }

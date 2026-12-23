@@ -21,15 +21,23 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::Body;
+use crate::claude::model::SessionSummary;
 use crate::claude::reveal::Target;
 use crate::claude::{disk, ids};
 use crate::server::auth::{Authed, DesktopOnly};
 use crate::server::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
+/// Claude's sessions: ChatGPT's conversations are not on disk here.
+async fn claudes(state: &AppState) -> Vec<SessionSummary> {
+    let mut all = state.sessions().await;
+    all.retain(SessionSummary::is_claude);
+    all
+}
+
 /// `GET /api/data/projects`.
 pub async fn projects(Authed(_ctx): Authed, State(state): State<AppState>) -> impl IntoResponse {
-    let summaries = state.sessions().await;
+    let summaries = claudes(&state).await;
     let st = state.clone();
     let rows = tokio::task::spawn_blocking(move || disk::projects(&st, &summaries))
         .await
@@ -78,7 +86,7 @@ pub async fn reveal_project(
             "That account has no conversations of that folder.",
         )
     };
-    let summaries = state.sessions().await;
+    let summaries = claudes(&state).await;
     let st = state.clone();
     let folder = tokio::task::spawn_blocking(move || {
         disk::project_folder(&st, &summaries, &body.account, &body.cwd)

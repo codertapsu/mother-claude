@@ -38,7 +38,7 @@ use crate::claude::model::{
 use crate::claude::owned::{self, Caller, ContinueRequest, SpawnRequest};
 use crate::claude::tmux;
 use crate::pending::{self, Decision, RespondBody};
-use crate::server::auth::{require_dangerous, Authed, DangerousOk, SidecarOnly};
+use crate::server::auth::{require_dangerous, Authed, SidecarOnly};
 use crate::server::context::ClientContext;
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::{hooks, ws};
@@ -839,6 +839,7 @@ pub async fn take_over(
     Body(body): Body<TakeOverBody>,
 ) -> ApiResult<Response> {
     crate::claude::ids::require_session_id(&id)?;
+    crate::chatgpt::claude_only(&state, &id, "just write to it.")?;
     let mode = state.live.launch_flags(&id).and_then(|f| f.permission_mode);
     if owned::is_dangerous_mode(mode.as_deref()) {
         require_dangerous(&ctx, "Taking over a session without permission prompts")?;
@@ -873,6 +874,11 @@ pub async fn switch_account(
     Body(body): Body<crate::claude::switch::SwitchBody>,
 ) -> ApiResult<Response> {
     use crate::claude::switch::{self, Outcome};
+    crate::chatgpt::claude_only(
+        &state,
+        &id,
+        "it runs on your ChatGPT plan, not on a Claude account.",
+    )?;
     let from = crate::claude::summaries::session_account(&state, &id);
     let outcome = switch::switch(&state, &ctx, &id, &body).await?;
     let to = match &outcome {
@@ -1018,12 +1024,19 @@ pub async fn respawn(
     run_lifecycle(&state, "respawn", &id).await
 }
 
-/// `POST /api/sessions/{id}/rm` (L).
+/// `POST /api/sessions/{id}/rm` (L; a ChatGPT conversation: anyone's, since
+/// it only leaves the list here and ChatGPT keeps it).
 pub async fn rm(
-    DangerousOk(_ctx): DangerousOk,
+    Authed(ctx): Authed,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> ApiResult<Json<Value>> {
+    if state.chatgpt.threads.has(&id) {
+        crate::chatgpt::threads::stop(&state, &id).await?;
+        crate::chatgpt::threads::forget(&state, &id).await;
+        return Ok(ok());
+    }
+    require_dangerous(&ctx, "Removing a session")?;
     crate::claude::switch::drop_waiting(&state, &id).await?;
     let owned_here = if crate::bridge::close_thread(&state, &id).await {
         true

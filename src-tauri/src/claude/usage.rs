@@ -1203,7 +1203,7 @@ async fn activity_since(
 ) -> (bool, Vec<String>) {
     let snap = state.snapshot.read().await;
     let mine = |s: &&crate::claude::model::SessionSummary| {
-        s.account.as_ref().map_or(DEFAULT_ID, |a| a.id.as_str()) == account
+        s.is_claude() && s.account.as_ref().map_or(DEFAULT_ID, |a| a.id.as_str()) == account
     };
     let active = snap.sessions.iter().filter(mine).any(|s| {
         (s.live

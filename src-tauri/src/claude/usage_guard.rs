@@ -1604,7 +1604,7 @@ async fn pause(state: &AppState, settings: &GuardSettings, account: &str, w: &Pl
         let snap = state.snapshot.read().await;
         snap.sessions
             .iter()
-            .filter(|s| s.live && s.lives_on.is_none() && pause.covers(s))
+            .filter(|s| s.is_claude() && s.live && s.lives_on.is_none() && pause.covers(s))
             .filter(|s| s.owned || settings.include_elsewhere)
             .cloned()
             .collect()
@@ -1918,7 +1918,7 @@ async fn watch_sessions(state: &AppState, settings: &GuardSettings) {
         let snap = state.snapshot.read().await;
         snap.sessions
             .iter()
-            .filter(|s| s.live && s.lives_on.is_none())
+            .filter(|s| s.is_claude() && s.live && s.lives_on.is_none())
             .filter(|s| active.iter().any(|p| watched(p, s)))
             .cloned()
             .collect()

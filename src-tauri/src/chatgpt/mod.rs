@@ -38,6 +38,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use self::install::{Candidate, Found, Install, Place, Platform};
 use self::rpc::{Asked, RpcError};
+use crate::server::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
 /// What Mother Claude keeps (0600, in the app data dir).
@@ -250,6 +251,18 @@ pub fn publish(state: &AppState, what: &str) {
     state.broadcast(crate::server::ws::ServerEvent::ChatGpt {
         what: what.to_string(),
     });
+}
+
+/// `409` for one of ChatGPT's conversations: `what` is something only
+/// Claude's sessions have.
+pub fn claude_only(state: &AppState, id: &str, what: &str) -> ApiResult<()> {
+    if state.chatgpt.threads.has(id) {
+        return Err(ApiError::conflict(
+            "not_supported",
+            format!("This is a ChatGPT conversation: {what}"),
+        ));
+    }
+    Ok(())
 }
 
 /// What a child of ours does not inherit.

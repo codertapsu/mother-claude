@@ -1062,13 +1062,21 @@ pub fn peer_route_grant(method: &axum::http::Method, path: &str) -> Option<Grant
             _,
         ) => Grant::View,
         (["sessions", _, "media", _, _, _], true, _) => Grant::View,
+        // A ChatGPT conversation's pictures (docs/CHATGPT.md): shown, saved
+        // into its project there; whether ChatGPT is there, and its models.
+        (["sessions", _, "pictures", _, _, _], true, _) => Grant::View,
+        (["sessions", _, "pictures", _, _, _, "save"], _, true) if *method == Method::POST => {
+            Grant::Control
+        }
+        (["chatgpt"] | ["chatgpt", "models"], true, _) => Grant::View,
         (["sessions", _, "tasks", _, "output"], true, _) => Grant::View,
         (["agents" | "projects" | "defaults" | "inbox" | "usage" | "schedules"], true, _) => {
             Grant::View
         }
         (
             ["sessions", _, "message" | "uploads" | "interrupt" | "model" | "mode" | "effort" | "ultracode"
-            | "thinking" | "rename" | "respond" | "continue" | "stop" | "respawn" | "keys"],
+            | "thinking" | "rename" | "respond" | "continue" | "stop" | "respawn" | "keys"
+            | "access"],
             _,
             true,
         ) if *method == Method::POST => Grant::Control,

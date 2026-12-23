@@ -368,6 +368,11 @@ struct Checked {
     ask: wire::Ask,
 }
 
+/// A ChatGPT conversation is Codex's: it does not move.
+fn stays(state: &AppState, session: &str) -> ApiResult<()> {
+    crate::chatgpt::claude_only(state, session, "it stays on this computer.")
+}
+
 /// `POST /api/sessions/{id}/move/preflight`: nothing is written anywhere.
 pub async fn preflight(
     state: &AppState,
@@ -375,6 +380,7 @@ pub async fn preflight(
     session: &str,
     body: &MoveBody,
 ) -> ApiResult<Preflight> {
+    stays(state, session)?;
     if body.take_over.unwrap_or(false) {
         return Err(invalid(
             "A take over has no preflight: it only moves the lease here.",
@@ -933,6 +939,7 @@ pub async fn start(
     session: &str,
     body: &MoveBody,
 ) -> ApiResult<(StatusCode, Value)> {
+    stays(state, session)?;
     if body.take_over.unwrap_or(false) {
         return take_over(state, ctx, session, body).await;
     }
