@@ -159,7 +159,8 @@ fn default_plugin_state(state: &AppState) -> Option<String> {
     state.plugin.summary().map(str::to_string)
 }
 
-/// Live sessions per account in the current snapshot.
+/// Live sessions per account in the current snapshot (Claude's: a ChatGPT
+/// conversation runs under none of them).
 pub async fn live_counts(state: &AppState) -> HashMap<String, u32> {
     let mut out = HashMap::new();
     for s in state
@@ -168,7 +169,7 @@ pub async fn live_counts(state: &AppState) -> HashMap<String, u32> {
         .await
         .sessions
         .iter()
-        .filter(|s| s.live)
+        .filter(|s| s.live && s.is_claude())
     {
         let id = s
             .account

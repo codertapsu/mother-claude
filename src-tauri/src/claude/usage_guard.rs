@@ -356,8 +356,10 @@ impl Pause {
     pub fn covers(&self, s: &SessionSummary) -> bool {
         match self.kind {
             PauseKind::Manual => self.session.as_deref() == Some(s.id.as_str()),
+            // A limit of Claude's plan says nothing about ChatGPT's.
             PauseKind::Limit => {
-                account_of(s) == self.account
+                s.is_claude()
+                    && account_of(s) == self.account
                     && model_matches(self.model.as_deref(), s.model.as_ref())
             }
         }

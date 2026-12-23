@@ -190,6 +190,10 @@ async fn a_conversation_starts_answers_and_shows_like_a_session() {
     assert!(ours.is_some(), "Mother Claude's tools (together.rs)");
     assert_eq!(servers, json!({ "node_repl": { "enabled": false } }));
 
+    // None of Claude's accounts runs it.
+    let counts = mother_claude_lib::claude::accounts::view::live_counts(&t.st).await;
+    assert!(counts.is_empty(), "{counts:?}");
+
     // It is in the list beside Claude's.
     let (_, v) = t.api(Method::GET, "/sessions", json!({})).await;
     let row = &v["sessions"][0];

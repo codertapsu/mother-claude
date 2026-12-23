@@ -350,6 +350,12 @@ fn a_pause_covers_its_account_and_model() {
         ..Default::default()
     };
     assert!(default.covers(&SessionSummary::default()));
+    // Claude's plan says nothing about ChatGPT's.
+    let chatgpt = SessionSummary {
+        assistant: Some(crate::claude::model::Assistant::ChatGpt),
+        ..Default::default()
+    };
+    assert!(!default.covers(&chatgpt));
 }
 
 #[test]
