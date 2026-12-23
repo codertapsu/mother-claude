@@ -700,16 +700,27 @@ fn rememberable(item: &PendingItem) -> bool {
 }
 
 /// Mother Claude's own tools a session finds, reads, messages, asks and
-/// starts other sessions with (`mcp::sessions`), by the name Claude Code
-/// asks about them.
+/// starts other sessions with, or has ChatGPT make a picture with
+/// (`mcp::sessions`), by the name Claude Code asks about them.
 pub fn is_session_tool(tool: &str) -> bool {
-    tool.strip_prefix(crate::mcp::plugin::TOOL_PREFIX)
-        .is_some_and(|t| {
-            matches!(
-                t,
-                "session_list" | "session_read" | "session_send" | "session_ask" | "session_start"
-            )
-        })
+    always_crosses(tool)
+        || tool
+            .strip_prefix(crate::mcp::plugin::TOOL_PREFIX)
+            .is_some_and(|t| {
+                matches!(
+                    t,
+                    "session_list"
+                        | "session_read"
+                        | "session_send"
+                        | "session_ask"
+                        | "session_start"
+                )
+            })
+}
+
+/// The one of them whose every call goes from Claude to ChatGPT.
+fn always_crosses(tool: &str) -> bool {
+    tool.strip_prefix(crate::mcp::plugin::TOOL_PREFIX) == Some("image_create")
 }
 
 /// Claude Code's own prompt for one of Mother Claude's session tools, as a
@@ -720,7 +731,8 @@ pub fn session_tool_ask<'a>(item: &'a PendingItem, project: Option<&'a str>) -> 
     if item.kind != PendingKind::Permission || !tool_source(item.source) {
         return None;
     }
-    if !is_session_tool(item.tool_name.as_deref()?) {
+    let tool = item.tool_name.as_deref()?;
+    if !is_session_tool(tool) {
         return None;
     }
     Some(Ask {
@@ -729,6 +741,7 @@ pub fn session_tool_ask<'a>(item: &'a PendingItem, project: Option<&'a str>) -> 
         folder: project,
         project,
         any_target: true,
+        crossing: always_crosses(tool),
         ..Default::default()
     })
 }
@@ -835,6 +848,7 @@ pub fn tool_offer(
                 .as_deref()
                 .map(crate::machines::setup::folders::name_of),
             project,
+            crossing: always_crosses(tool),
             blocked: item
                 .dangerous
                 .then(|| "Dangerous actions always ask: this one can't be remembered.".to_string()),

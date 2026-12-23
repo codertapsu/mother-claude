@@ -20,14 +20,12 @@ import { IconComponent } from './icon.component';
         <p class="leaves"><mc-icon name="info" [size]="14" /> {{ leaves() }}</p>
       }
       <dl class="kv">
-        @if (v.action !== 'start' && v.action !== 'list') {
+        @if (v.session) {
           <dt>{{ 'Session' | t }}</dt>
           <dd>
             {{ v.sessionName }}
             <span class="muted small">{{ v.live ? ('running' | t) : ('not running' | t) }}</span>
-            @if (v.session) {
-              <span class="mono muted small block">{{ v.session }}</span>
-            }
+            <span class="mono muted small block">{{ v.session }}</span>
           </dd>
         }
         @if (v.sessionProject) {
@@ -55,6 +53,15 @@ import { IconComponent } from './icon.component';
             <dd>
               {{ 'Its last {n} messages' | t: { n: v.last ?? 10 } }}
               <span class="muted small block">{{ 'Nothing is sent to it.' | t }}</span>
+            </dd>
+          }
+          @case ('picture') {
+            <dt>{{ 'Picture' | t }}</dt>
+            <dd>
+              <pre class="msg">{{ v.message }}</pre>
+              <span class="muted small block">{{
+                'Saved in the folder above, never over a file. It uses your ChatGPT plan.' | t
+              }}</span>
             </dd>
           }
           @case ('start') {

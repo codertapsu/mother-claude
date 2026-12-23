@@ -303,6 +303,27 @@ describe('PendingCardComponent: a session working with another', () => {
       expect(text(el.querySelector('.leaves'))).toBe(leaves);
       fixture.destroy();
     });
+    // A picture: what it shows and where it goes, no session.
+    const picture = render(
+      send({
+        id: 'req-picture',
+        toolName: 'image_create',
+        title: 'Make a picture with ChatGPT',
+        input: {
+          action: 'picture',
+          assistant: 'chatgpt',
+          here: true,
+          folder: '/Users/me/dev/app/pictures',
+          message: 'A rocket over Hanoi\n\nIt is shown: logo.png',
+        },
+      }),
+    ).el;
+    expect(text(picture.querySelector('.title'))).toBe('Have ChatGPT make a picture?');
+    expect(text(picture.querySelector('.leaves'))).toBe('It goes to ChatGPT (OpenAI).');
+    expect(body(picture)).toContain('/Users/me/dev/app/pictures');
+    expect(body(picture)).toContain('It is shown: logo.png');
+    expect(body(picture)).toContain('It uses your ChatGPT plan');
+
     // The list names no session, and what is in them is asked about apart.
     const { el } = render(
       send({ id: 'req-list', input: { action: 'list', fromAssistant: 'chatgpt' } }),
@@ -335,6 +356,7 @@ describe('PendingCardComponent: a session working with another', () => {
       expect(pendingTitle('Ask the ChatGPT conversation “Launch”')).toBe(
         'Hỏi cuộc trò chuyện ChatGPT “Launch”?',
       );
+      expect(pendingTitle('Make a picture with ChatGPT')).toBe('Để ChatGPT tạo một hình ảnh?');
       expect(pendingTitle('See which sessions you have')).toBe(
         'Cho ChatGPT xem bạn có những phiên nào?',
       );

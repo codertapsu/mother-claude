@@ -21,6 +21,7 @@
 pub mod account;
 pub mod approvals;
 pub mod bring;
+pub mod draw;
 pub mod events;
 pub mod images;
 pub mod install;
@@ -97,6 +98,8 @@ pub struct ChatGpt {
     pub threads: threads::Threads,
     /// Their way to Mother Claude's own tools.
     pub tools: tools::Tools,
+    /// Pictures being made for Claude's sessions.
+    pub drawing: draw::Drawing,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -143,7 +146,7 @@ impl ChatGpt {
 
     /// Codex must keep running.
     pub fn is_needed(&self) -> bool {
-        self.account.is_signing_in() || self.threads.any_open()
+        self.account.is_signing_in() || self.threads.any_open() || self.drawing.any()
     }
 
     /// Where Codex is and which one (`fresh`: look again now).
@@ -287,6 +290,7 @@ async fn told(state: &AppState, method: &str, params: Value) {
     match method.split('/').next().unwrap_or("") {
         "account" => account::told(state, method, &params),
         "serverRequest" => approvals::resolved(state, &params).await,
+        _ if state.chatgpt.drawing.told(method, &params) => {}
         _ => threads::told(state, method, &params).await,
     }
 }
@@ -299,5 +303,6 @@ async fn asked(state: &AppState, asked: Asked, method: &str, params: Value) {
 /// Codex ended, with its last words when it had any.
 async fn ended(state: &AppState, why: Option<String>) {
     account::ended(state, why.as_deref());
+    state.chatgpt.drawing.clear();
     threads::codex_ended(state, why.as_deref()).await;
 }

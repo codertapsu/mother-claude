@@ -5,7 +5,7 @@
 
 import { tr } from './i18n/i18n';
 
-export type SessionTalkAction = 'list' | 'read' | 'send' | 'ask' | 'start';
+export type SessionTalkAction = 'list' | 'read' | 'send' | 'ask' | 'start' | 'picture';
 
 /** What the card shows (`PendingItem.input` of a `session` card). */
 export interface SessionTalkInput {
@@ -37,7 +37,7 @@ export interface SessionTalkInput {
   fromChatGpt: boolean;
 }
 
-const ACTIONS: readonly SessionTalkAction[] = ['list', 'read', 'send', 'ask', 'start'];
+const ACTIONS: readonly SessionTalkAction[] = ['list', 'read', 'send', 'ask', 'start', 'picture'];
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 /** A session card's input (null: not one). */
@@ -75,6 +75,8 @@ export function sessionTalkHeading(v: SessionTalkInput): string {
   switch (v.action) {
     case 'list':
       return tr('Show ChatGPT which sessions you have?');
+    case 'picture':
+      return tr('Have ChatGPT make a picture?');
     case 'read':
       return v.here
         ? tr('Read {session}?', { session })
@@ -119,6 +121,9 @@ export function sessionTalkLeaves(v: SessionTalkInput): string {
 export function sessionTalkTitle(title: string): string | null {
   if (title === 'See which sessions you have') {
     return sessionTalkHeading({ ...EMPTY, action: 'list' });
+  }
+  if (title === 'Make a picture with ChatGPT') {
+    return sessionTalkHeading({ ...EMPTY, action: 'picture' });
   }
   const m = /^(Read|Message|Ask) the (session|ChatGPT conversation) “(.*)”(?: on (.+))?$/s.exec(
     title,
@@ -190,6 +195,8 @@ export function sessionTalkDetail(detail: string): string {
     return tr('“{from}” wants to read its last {n} messages.', { from: read[1], n: +read[2] });
   const send = /^“(.*)” sends: (.*)$/s.exec(detail);
   if (send) return tr('“{from}” sends: {text}', { from: send[1], text: send[2] });
+  const picture = /^“(.*)” asks for: (.*)$/s.exec(detail);
+  if (picture) return tr('“{from}” asks for: {text}', { from: picture[1], text: picture[2] });
   const ask = /^“(.*)” asks, and waits for the answer: (.*)$/s.exec(detail);
   if (ask)
     return tr('“{from}” asks, and waits for the answer: {text}', { from: ask[1], text: ask[2] });

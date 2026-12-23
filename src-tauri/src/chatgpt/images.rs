@@ -43,7 +43,7 @@ fn no_picture() -> ApiError {
 }
 
 /// Codex's folder of generated pictures.
-fn made_in(state: &AppState) -> Option<PathBuf> {
+pub(super) fn made_in(state: &AppState) -> Option<PathBuf> {
     Some(state.chatgpt.rpc.home()?.join("generated_images"))
 }
 
@@ -79,20 +79,24 @@ pub async fn read(
         .and_then(|e| e.get("item"))
         .cloned()
         .ok_or_else(no_picture)?;
-    let prompt = found
-        .get("revisedPrompt")
-        .and_then(Value::as_str)
-        .map(str::to_string);
     let root = made_in(state);
-    let bytes = tokio::task::spawn_blocking(move || bytes_of(&found, n, root.as_deref()))
+    tokio::task::spawn_blocking(move || picture_from(&found, n, root.as_deref()))
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?
-        .ok_or_else(no_picture)?;
-    let media_type = sniff_image(&bytes).ok_or_else(no_picture)?;
-    Ok(Bytes {
+        .ok_or_else(no_picture)
+}
+
+/// Picture `n` of an item as Codex sent it.
+pub(super) fn picture_from(item: &Value, n: usize, root: Option<&Path>) -> Option<Bytes> {
+    let bytes = bytes_of(item, n, root)?;
+    let media_type = sniff_image(&bytes)?;
+    Some(Bytes {
         bytes,
         media_type,
-        prompt,
+        prompt: item
+            .get("revisedPrompt")
+            .and_then(Value::as_str)
+            .map(str::to_string),
     })
 }
 
@@ -217,6 +221,23 @@ pub fn slug(text: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
+fn invalid_folder(why: &str) -> ApiError {
+    ApiError::unprocessable("invalid_folder", why.to_string())
+}
+
+/// `folder` names one inside the project (not whether a link leads out of
+/// it: [`write_into`]).
+pub fn inside(folder: &str) -> ApiResult<()> {
+    let ok = Path::new(folder).components().all(|c| {
+        matches!(
+            c,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    });
+    ok.then_some(())
+        .ok_or_else(|| invalid_folder("Name a folder inside the project."))
+}
+
 /// Write a picture into `<project>/<folder>`, under a name nothing has yet.
 pub fn write_into(
     project: &Path,
@@ -227,17 +248,8 @@ pub fn write_into(
     reserved: &[PathBuf],
 ) -> ApiResult<Saved> {
     use std::io::Write;
-    let refused = |m: &str| ApiError::unprocessable("invalid_folder", m.to_string());
+    inside(folder)?;
     let relative = Path::new(folder);
-    let inside = relative.components().all(|c| {
-        matches!(
-            c,
-            std::path::Component::Normal(_) | std::path::Component::CurDir
-        )
-    });
-    if !inside {
-        return Err(refused("Name a folder inside the project."));
-    }
     let failed = |e: std::io::Error| ApiError::internal(format!("Could not save the picture: {e}"));
     let dir = project.join(relative);
     std::fs::create_dir_all(&dir).map_err(failed)?;
@@ -245,7 +257,7 @@ pub fn write_into(
     let real = crate::claude::paths::canonicalize(&dir).map_err(failed)?;
     let root = crate::claude::paths::canonicalize(project).map_err(failed)?;
     if !real.starts_with(&root) {
-        return Err(refused("That folder leads out of the project."));
+        return Err(invalid_folder("That folder leads out of the project."));
     }
     let ending = match media_type {
         "image/jpeg" => "jpg",

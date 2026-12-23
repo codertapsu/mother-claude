@@ -40,6 +40,8 @@ pub(crate) enum Action {
     Send,
     Ask,
     Start,
+    /// Have ChatGPT make a picture (`image_create`).
+    Picture,
 }
 
 impl Action {
@@ -51,6 +53,7 @@ impl Action {
             Action::Send => "session_send",
             Action::Ask => "session_ask",
             Action::Start => "session_start",
+            Action::Picture => "image_create",
         }
     }
 
@@ -61,6 +64,7 @@ impl Action {
             Action::Send => "send",
             Action::Ask => "ask",
             Action::Start => "start",
+            Action::Picture => "picture",
         }
     }
 }
@@ -131,7 +135,7 @@ impl<'a> Card<'a> {
             (Action::Read, false) | (Action::Send, true) => {
                 "What ChatGPT says goes to Claude (Anthropic)."
             }
-            (_, false) => "It goes to ChatGPT (OpenAI).",
+            (Action::Picture, _) | (_, false) => "It goes to ChatGPT (OpenAI).",
         })
     }
 }
@@ -169,6 +173,7 @@ pub(crate) fn title(c: &Card) -> String {
     let name = c.target.map(|t| clip(&t.name, 60)).unwrap_or_default();
     let who = noun(c.to);
     match c.action {
+        Action::Picture => "Make a picture with ChatGPT".to_string(),
         Action::List => "See which sessions you have".to_string(),
         Action::Read => format!("Read the {who} “{name}”{on}"),
         Action::Send => format!("Message the {who} “{name}”{on}"),
@@ -198,6 +203,7 @@ fn detail(c: &Card) -> String {
             c.last.unwrap_or(super::READ_DEFAULT)
         ),
         Action::Send => format!("“{from}” sends: {said}"),
+        Action::Picture => format!("“{from}” asks for: {said}"),
         Action::Ask => format!("“{from}” asks, and waits for the answer: {said}"),
         Action::Start => format!(
             "“{from}” starts it in {} with: {said}",
@@ -314,6 +320,7 @@ pub(crate) async fn approve(state: &AppState, c: Card<'_>) -> Result<Allowed, To
         Action::Send => "this message",
         Action::Ask => "this question",
         Action::Start => "starting that session",
+        Action::Picture => "this picture",
     };
     let (guard, rx) = pending::raise(state, item(&c)).await;
     let id = guard.id().to_string();

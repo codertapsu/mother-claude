@@ -20,6 +20,9 @@
 //! * `session_start {folder? | project?, computer?, assistant?, prompt,
 //!   model?, wait?, timeout_s?}` — a new session Mother Claude runs, Claude's
 //!   or ChatGPT's, here or on a paired computer.
+//! * `image_create {prompt, references?, folder?, name?}` — a picture from
+//!   ChatGPT, saved into the calling Claude session's folder
+//!   ([`picture`]); listed only while ChatGPT is turned on.
 //!
 //! **Approvals.** Reading, messaging, asking and starting each raise a card
 //! (`PendingSource::Session`, on the calling session) unless a permission
@@ -50,6 +53,7 @@
 
 mod approve;
 mod format;
+mod picture;
 mod talk;
 mod target;
 #[cfg(test)]
@@ -79,6 +83,10 @@ const LIST_MAX: usize = 100;
 const TALK_LIMIT: Duration = Duration::from_secs(12 * 60);
 /// A call that waits for an approval, then for an answer.
 const ASK_LIMIT: Duration = Duration::from_secs(42 * 60);
+/// A call that waits for an approval, then for a picture.
+const PICTURE_LIMIT: Duration = Duration::from_secs(16 * 60);
+/// `image_create`: offered only while ChatGPT is turned on.
+pub const IMAGE_TOOL: &str = "image_create";
 /// Turn ends kept (the newest).
 const TURNS_KEPT: usize = 256;
 
@@ -171,6 +179,11 @@ pub fn crosses(item: &PendingItem) -> bool {
     who("assistant") != who("fromAssistant")
 }
 
+/// Whether a tool is in the list a session asks for now.
+pub fn listed(state: &AppState, tool: &str) -> bool {
+    tool != IMAGE_TOOL || state.chatgpt.is_on()
+}
+
 // ─── the tools ─────────────────────────────────────────────────────────────────
 
 fn def(name: &str, title: &str, description: &str, schema: Value, a: ToolAnnotations) -> ToolDef {
@@ -254,6 +267,21 @@ fn assistant_arg(args: &Value) -> Result<Option<Assistant>, ToolError> {
             "assistant is \"claude\" or \"chatgpt\".",
         )),
     }
+}
+
+/// A list of at most `max` texts, empty when absent.
+fn list_arg(args: &Value, key: &str, max: usize) -> Result<Vec<String>, ToolError> {
+    let bad = || ToolError::invalid(format!("{key} is a list of at most {max} texts."));
+    let list = match args.get(key) {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(v) => v.as_array().ok_or_else(bad)?,
+    };
+    if list.len() > max {
+        return Err(bad());
+    }
+    list.iter()
+        .map(|v| v.as_str().map(str::to_string).ok_or_else(bad))
+        .collect()
 }
 
 /// `timeout_s`: 1 to [`ASK_MAX_SECS`], else the default.
@@ -531,6 +559,53 @@ pub(crate) fn register(r: &mut Registry) {
             )
             .await
             .map(ToolOutput::json)
+        },
+    );
+
+    r.add_with_limit(
+        def(
+            IMAGE_TOOL,
+            "Make a picture with ChatGPT",
+            "Have ChatGPT make a picture from a description and save it into this session's \
+             folder, on the user's own ChatGPT plan. Describe what it shows, its style, the exact \
+             words in it and its shape (square, portrait, landscape). references: pictures in the \
+             project to start from or to keep the look of, such as a logo or a screenshot. \
+             Answers the file's path. A picture takes from ten seconds to a few minutes and uses \
+             the plan as much as several answers do: ask for what is needed, and change the \
+             description rather than repeat it. The description and the references go to OpenAI: \
+             the user approves that unless a permission covers it.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "prompt": { "type": "string", "description": "What to draw." },
+                    "references": { "type": "array", "items": { "type": "string" }, "maxItems": picture::REFERENCES_MAX, "description": "Pictures to show ChatGPT: files of this project (PNG, JPEG, GIF or WebP, 5 MB each at most)." },
+                    "folder": { "type": "string", "description": "Where to save it, inside this session's folder (default pictures)." },
+                    "name": { "type": "string", "description": "Its file name without the ending (default: from the description). Never over a file that is there." }
+                },
+                "required": ["prompt"],
+                "additionalProperties": false
+            }),
+            ToolAnnotations {
+                read_only_hint: Some(false),
+                destructive_hint: Some(false),
+                open_world_hint: Some(true),
+                ..Default::default()
+            },
+        ),
+        Some(PICTURE_LIMIT),
+        |ctx: ToolCtx, args: Value| async move {
+            let prompt = message_arg(&args, "prompt")?;
+            let references = list_arg(&args, "references", picture::REFERENCES_MAX)?;
+            let me = target::me(&ctx.state, &ctx.caller).await?;
+            let asked = picture::Args {
+                prompt,
+                references,
+                folder: text(&args, "folder"),
+                name: text(&args, "name"),
+            };
+            picture::create(&ctx.state, &me, &ctx.caller, asked)
+                .await
+                .map(ToolOutput::json)
         },
     );
 }

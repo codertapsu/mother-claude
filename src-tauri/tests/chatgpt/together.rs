@@ -72,9 +72,18 @@ impl Test {
 
     /// The session [`CLAUDE`] calls a tool.
     fn claude_calls(&self, tool: &'static str, args: Value) -> tokio::task::JoinHandle<Value> {
+        self.claude_calls_in(&std::env::temp_dir(), tool, args)
+    }
+
+    fn claude_calls_in(
+        &self,
+        cwd: &Path,
+        tool: &'static str,
+        args: Value,
+    ) -> tokio::task::JoinHandle<Value> {
         let st = self.st.clone();
+        let cwd = cwd.to_string_lossy().into_owned();
         tokio::spawn(async move {
-            let cwd = std::env::temp_dir().to_string_lossy().into_owned();
             st.mark_owned(CLAUDE, &cwd, 1).await;
             let caller = mcp::Caller {
                 session_id: Some(CLAUDE.into()),
@@ -600,4 +609,100 @@ async fn it_works_in_the_persons_browser_by_the_same_rules() {
         ),
         (&json!(id), &json!("ChatGPT"), &json!(true), &json!(true))
     );
+}
+
+#[tokio::test]
+async fn a_claude_session_gets_a_picture_into_its_folder() {
+    let t = Test::on(json!({ "config": { "mcp_servers": { "github": {} } } })).await;
+    let dir = folder();
+    std::fs::write(dir.join("logo.png"), b"\x89PNG\r\n\x1a\n logo").unwrap();
+    std::fs::write(dir.join("notes.png"), "words").unwrap();
+    let draw = |args: Value| t.claude_calls_in(&dir, "image_create", args);
+    let refused = |out: &Value| {
+        assert_eq!(out["isError"], true, "{out}");
+        out["content"][0]["text"].as_str().unwrap().to_string()
+    };
+
+    // What cannot be is said before anybody is asked.
+    for (args, code) in [
+        (
+            json!({ "prompt": "x", "folder": "../out" }),
+            "invalid_folder",
+        ),
+        (
+            json!({ "prompt": "x", "references": ["notes.png"] }),
+            "invalid_reference",
+        ),
+        (
+            json!({ "prompt": "x", "references": ["/etc/hosts"] }),
+            "upload_refused",
+        ),
+        (json!({ "prompt": " " }), "invalid_arguments"),
+    ] {
+        let why = refused(&draw(args).await.unwrap());
+        assert!(why.contains(&format!("({code})")), "{code}: {why}");
+    }
+
+    let args = json!({ "prompt": "[picture A rocket] over the sea", "name": "Launch day",
+                       "references": ["logo.png"], "folder": "social/post" });
+    let call = draw(args.clone());
+    let card = t.asked(CLAUDE).await;
+    assert_eq!(card["title"], "Make a picture with ChatGPT");
+    assert_eq!(card["toolName"], "image_create");
+    assert_eq!(card["input"]["action"], "picture");
+    let says = card["input"]["message"].as_str().unwrap();
+    assert!(says.ends_with("It is shown: logo.png"), "{says}");
+    assert_eq!(t.calls("thread/start"), 0, "nothing left yet");
+    let remember = json!({ "decision": "allow", "remember": { "scope": "session" } });
+    t.respond(CLAUDE, &card, remember).await;
+    let v = call.await.unwrap()["structuredContent"].clone();
+    assert_eq!(v["file"], "social/post/launch-day.png", "{v}");
+    assert_eq!(v["madeFrom"], "A rocket");
+    let saved = std::fs::read(v["path"].as_str().unwrap()).unwrap();
+    assert!(saved.starts_with(b"\x89PNG"));
+
+    // Made in a conversation that is kept nowhere, sees nothing and brings
+    // nothing of the person's.
+    let p = t.last_call("thread/start");
+    assert_eq!(
+        (&p["ephemeral"], &p["sandbox"], &p["approvalPolicy"]),
+        (&json!(true), &json!("read-only"), &json!("never"))
+    );
+    assert_eq!(p["config"]["mcp_servers"]["github"]["enabled"], false);
+    assert!(p["config"]["mcp_servers"].get("mother_claude").is_none());
+    let sent = t.last_call("turn/start");
+    assert!(sent["input"][1]["url"]
+        .as_str()
+        .unwrap()
+        .starts_with("data:image/png;base64,"));
+    let (_, list) = t.api(Method::GET, "/sessions?scope=all", json!({})).await;
+    assert!(
+        !list.to_string().contains("\"assistant\":\"chatgpt\""),
+        "no session of it: {list}"
+    );
+
+    // Remembered: the next asks nobody, and is never written over the first.
+    let v = draw(args).await.unwrap()["structuredContent"].clone();
+    assert_eq!(v["file"], "social/post/launch-day-2.png", "{v}");
+    assert!(!t.st.chatgpt.is_needed(), "Codex may end again");
+
+    // None made: why, in ChatGPT's words.
+    let out = draw(json!({ "prompt": "[say I can't draw that.]" }))
+        .await
+        .unwrap();
+    let why = refused(&out);
+    assert!(
+        why.contains("ChatGPT made no picture: I can't draw that."),
+        "{why}"
+    );
+    let out = draw(json!({ "prompt": "[nopicture]" })).await.unwrap();
+    assert!(refused(&out).contains("(chatgpt_limit)"), "{out}");
+
+    // It is there only while ChatGPT is turned on, and never for ChatGPT.
+    assert!(mcp::sessions::listed(&t.st, "image_create"));
+    assert!(!chatgpt::tools::offers("image_create"));
+    chatgpt::set_enabled(&t.st, false).await.unwrap();
+    assert!(!mcp::sessions::listed(&t.st, "image_create"));
+    let out = draw(json!({ "prompt": "x" })).await.unwrap();
+    assert!(refused(&out).contains("(chatgpt_off)"), "{out}");
 }

@@ -1050,14 +1050,17 @@ async fn chatgpt_there(state: &AppState, place: &Place) -> Result<(), ToolError>
     if on {
         return Ok(());
     }
-    Err(ToolError::new(
+    Err(chatgpt_off(&place.name(state)))
+}
+
+pub(super) fn chatgpt_off(computer: &str) -> ToolError {
+    ToolError::new(
         "chatgpt_off",
         format!(
-            "ChatGPT is not turned on in Mother Claude on {}: the user turns it on there, on the \
-             Accounts page.",
-            place.name(state)
+            "ChatGPT is not turned on in Mother Claude on {computer}: the user turns it on there, \
+             on the Accounts page."
         ),
-    ))
+    )
 }
 
 /// Starts a session here in `folder`, which the rules for somebody not at

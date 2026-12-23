@@ -689,7 +689,7 @@ impl Exchange {
         let registry = self.state.mcp.registry();
         let tools: Vec<Value> = registry
             .list()
-            .filter(|d| caller.may_use(&d.name))
+            .filter(|d| caller.may_use(&d.name) && super::sessions::listed(&self.state, &d.name))
             .filter_map(|d| serde_json::to_value(d).ok())
             .map(|t| jsonrpc::adapt_tool(t, self.version))
             .collect();

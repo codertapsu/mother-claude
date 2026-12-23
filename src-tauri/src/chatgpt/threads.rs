@@ -64,7 +64,7 @@ const DELTA_GAP: Duration = Duration::from_millis(50);
 
 /// The ChatGPT app's own ways into the browser and the computer: its
 /// plugins, and the servers it adds to Codex's settings.
-const OWN_HANDS: [&str; 3] = [
+pub(super) const OWN_HANDS: [&str; 3] = [
     "browser@openai-bundled",
     "computer-use@openai-bundled",
     "unified-computer-use@openai-bundled",
@@ -771,7 +771,7 @@ async fn open_new(
 }
 
 /// The conversation an answer is about.
-fn thread_id(answer: &Value) -> ApiResult<String> {
+pub(super) fn thread_id(answer: &Value) -> ApiResult<String> {
     answer
         .get("thread")
         .and_then(|t| t.get("id"))
@@ -890,7 +890,7 @@ async fn release(state: &AppState, id: &str) {
 
 // ───────────────────────────────── sending ─────────────────────────────────
 
-fn input_of(text: &str, images: &[ImageInput]) -> Vec<Value> {
+pub(super) fn input_of(text: &str, images: &[ImageInput]) -> Vec<Value> {
     let mut input = Vec::new();
     if !text.trim().is_empty() {
         input.push(json!({ "type": "text", "text": text, "text_elements": [] }));
