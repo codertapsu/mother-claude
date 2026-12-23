@@ -3,7 +3,8 @@
 //! in the session list.
 //!
 //! * **The conversation is Codex's.** Mother Claude keeps which ones are its
-//!   own and how they are set (`chatgpt.json`).
+//!   own and how they are set (`chatgpt.json`); what was said is read from
+//!   Codex ([`super::transcript`]).
 //! * **Open in Codex only while it is used**: the first message resumes one,
 //!   and it is let go ([`RELEASE_AFTER`] without a turn), since
 //!   Codex lets one process write a conversation: the ChatGPT app can then
@@ -29,10 +30,13 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::routes::rpc_error;
 use super::rpc::RpcError;
+use super::{events, transcript};
+use crate::claude::activity::tool_activity;
 use crate::claude::model::{
     Access, Activity, ActivityKind, Assistant, AttachCap, ContextFill, ControlCaps, ControlChannel,
     Delivery, ImageInput, LastError, MessageCap, MessageReceipt, ModelInfo, PendingPreview,
-    SessionDetail, SessionStatus, SessionSummary, Surface, Todo, TodoStatus, TodoSummary, Usage,
+    SessionDetail, SessionStatus, SessionSummary, StreamFrame, StreamKind, Surface, Todo,
+    TodoStatus, TodoSummary, UiEvent, UiKind, UiRole, Usage,
 };
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::ws;
@@ -51,6 +55,8 @@ const KEEP: usize = 1000;
 pub const TEXT_MAX: usize = 1024 * 1024;
 /// The longest name.
 const NAME_MAX: usize = 120;
+/// Live text goes out in pieces at least this far apart.
+const DELTA_GAP: Duration = Duration::from_millis(50);
 
 /// The ChatGPT app's own ways into the browser and the computer: its
 /// plugins, and the servers it adds to Codex's settings.
@@ -144,6 +150,13 @@ struct Turn {
     started_at: i64,
 }
 
+/// Live text on its way out.
+#[derive(Debug)]
+struct Delta {
+    frame: StreamFrame,
+    since: Instant,
+}
+
 /// One conversation.
 #[derive(Debug, Default)]
 struct Conversation {
@@ -160,10 +173,14 @@ struct Conversation {
     context: Option<ContextFill>,
     todos: Vec<Todo>,
     error: Option<LastError>,
+    delta: Option<Delta>,
+    log: Option<transcript::Log>,
     /// Nothing happened in it since.
     quiet_since: Option<Instant>,
     /// Sends to it, one at a time.
     gate: Arc<AsyncMutex<()>>,
+    /// Reads of its history, one at a time.
+    reading: Arc<AsyncMutex<()>>,
 }
 
 /// The conversations (`state.chatgpt.threads`).
@@ -220,6 +237,23 @@ impl Threads {
     /// Some conversation is open in Codex: it must keep running.
     pub fn any_open(&self) -> bool {
         lock(&self.all).values().any(|c| c.open_in.is_some())
+    }
+
+    pub(super) fn cwd_of(&self, id: &str) -> Option<String> {
+        self.with(id, |c| c.kept.cwd.clone())
+    }
+
+    /// Its history here, for [`transcript`].
+    pub(super) fn with_log<R>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&mut Option<transcript::Log>) -> R,
+    ) -> Option<R> {
+        self.with(id, |c| f(&mut c.log))
+    }
+
+    pub(super) fn reading(&self, id: &str) -> Option<Arc<AsyncMutex<()>>> {
+        self.with(id, |c| c.reading.clone())
     }
 
     pub fn todos(&self, id: &str) -> Vec<Todo> {
@@ -509,6 +543,7 @@ pub async fn start(state: &AppState, req: Start) -> ApiResult<String> {
         Conversation {
             kept,
             open_in: Some(process),
+            log: Some(transcript::Log::new()),
             quiet_since: Some(Instant::now()),
             ..Conversation::default()
         },
@@ -812,7 +847,16 @@ pub async fn told(state: &AppState, method: &str, params: &Value) {
         return;
     }
     let id = thread;
+    if !matches!(
+        method,
+        "item/agentMessage/delta" | "item/reasoning/summaryTextDelta" | "item/plan/delta"
+    ) {
+        flush_delta(state, id);
+    }
     match method {
+        "item/agentMessage/delta" => delta(state, id, StreamKind::Text, params),
+        "item/reasoning/summaryTextDelta" => delta(state, id, StreamKind::Thinking, params),
+        "item/plan/delta" => delta(state, id, StreamKind::Text, params),
         "turn/started" => {
             if let Some(turn) = turn_id(params) {
                 begin(state, id, turn);
@@ -820,6 +864,7 @@ pub async fn told(state: &AppState, method: &str, params: &Value) {
             }
         }
         "turn/completed" => turn_ended(state, id, params).await,
+        "item/started" => item_started(state, id, params).await,
         "item/completed" => item_ended(state, id, params),
         "turn/plan/updated" => {
             let todos = todos_of(params);
@@ -858,6 +903,16 @@ pub async fn told(state: &AppState, method: &str, params: &Value) {
             });
             publish(state, id).await;
         }
+        "model/rerouted" => {
+            let to = params.get("toModel").and_then(Value::as_str).unwrap_or("");
+            say(
+                state,
+                id,
+                "rerouted",
+                UiKind::Notice,
+                format!("Answered by {to} this time."),
+            );
+        }
         "thread/closed" => {
             state.chatgpt.threads.with(id, |c| {
                 c.open_in = None;
@@ -876,21 +931,160 @@ fn turn_id(params: &Value) -> Option<&str> {
         .and_then(Value::as_str)
 }
 
-/// Codex finished an item: a message of the person or its own counts.
-fn item_ended(state: &AppState, id: &str, params: &Value) {
-    let text = |k: &str| {
-        params
-            .get("item")
-            .and_then(|i| i.get(k))
-            .and_then(Value::as_str)
+/// Live text: gathered for a moment, then sent to who watches.
+fn delta(state: &AppState, id: &str, kind: StreamKind, params: &Value) {
+    let (Some(item), Some(text)) = (
+        params.get("itemId").and_then(Value::as_str),
+        params.get("delta").and_then(Value::as_str),
+    ) else {
+        return;
     };
-    let kind = text("type").unwrap_or("");
-    let said = (kind == "agentMessage")
-        .then(|| text("text"))
+    let writing = kind == StreamKind::Text;
+    let mut out = Vec::new();
+    let changed = state.chatgpt.threads.with(id, |c| {
+        let same = c
+            .delta
+            .as_ref()
+            .is_some_and(|d| d.frame.kind == kind && d.frame.message_id.as_deref() == Some(item));
+        if !same {
+            out.extend(c.delta.take().map(|d| d.frame));
+            c.delta = Some(Delta {
+                frame: StreamFrame {
+                    kind,
+                    message_id: Some(item.to_string()),
+                    index: Some(0),
+                    delta: Some(String::new()),
+                    ..StreamFrame::default()
+                },
+                since: Instant::now(),
+            });
+        }
+        if let Some(d) = &mut c.delta {
+            if let Some(t) = &mut d.frame.delta {
+                t.push_str(text);
+            }
+            if d.since.elapsed() >= DELTA_GAP {
+                out.extend(c.delta.take().map(|d| d.frame));
+            }
+        }
+        let doing = if writing {
+            (ActivityKind::Thinking, "Writing")
+        } else {
+            (ActivityKind::Thinking, "Thinking")
+        };
+        let now = c.activity.as_ref().map(|a| (a.kind, a.label.as_str()));
+        if now == Some(doing) {
+            false
+        } else {
+            c.activity = Some(since_now(Activity::new(doing.0, doing.1)));
+            true
+        }
+    });
+    for frame in out {
+        ws::publish_stream(state, id, frame);
+    }
+    if changed == Some(true) {
+        let (state, id) = (state.clone(), id.to_string());
+        tokio::spawn(async move { publish(&state, &id).await });
+    }
+}
+
+fn flush_delta(state: &AppState, id: &str) {
+    let frame = state
+        .chatgpt
+        .threads
+        .with(id, |c| c.delta.take().map(|d| d.frame))
+        .flatten();
+    if let Some(frame) = frame {
+        ws::publish_stream(state, id, frame);
+    }
+}
+
+/// What an item that began means for "what is it doing", and the tool a live
+/// row names.
+fn doing(item: &Value) -> Option<(Activity, Option<Value>)> {
+    let text = |k: &str| {
+        item.get(k)
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+    };
+    let tool = |name: &str, summary: &str| {
+        let summary = clip(first_line(summary), 200);
+        (
+            tool_activity(name, Some(&summary)),
+            Some(json!({ "id": events::id_of(item), "name": name, "summary": summary })),
+        )
+    };
+    Some(match events::kind_of(item) {
+        "reasoning" => (Activity::new(ActivityKind::Thinking, "Thinking"), None),
+        "agentMessage" | "plan" => (Activity::new(ActivityKind::Thinking, "Writing"), None),
+        "commandExecution" => tool(
+            "Bash",
+            &events::plain_command(text("command").unwrap_or("")),
+        ),
+        "fileChange" => {
+            let path = item
+                .get("changes")
+                .and_then(Value::as_array)
+                .and_then(|c| c.first())
+                .and_then(|c| c.get("path"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            tool("Edit", path)
+        }
+        "mcpToolCall" => tool(&events::tool_name(item), ""),
+        "dynamicToolCall" => tool(text("tool").unwrap_or("Tool"), ""),
+        "webSearch" => tool("WebSearch", text("query").unwrap_or("")),
+        "imageGeneration" => {
+            let (mut a, live) = tool("ImageGeneration", "");
+            a.label = "Making a picture".into();
+            (a, live)
+        }
+        "collabAgentToolCall" => tool("Agent", text("prompt").unwrap_or("")),
+        "contextCompaction" => (Activity::new(ActivityKind::Compacting, "Compacting"), None),
+        _ => return None,
+    })
+}
+
+async fn item_started(state: &AppState, id: &str, params: &Value) {
+    let item = params.get("item").unwrap_or(&Value::Null);
+    let Some(item_id) = events::id_of(item) else {
+        return;
+    };
+    let doing = doing(item);
+    let live = doing.as_ref().and_then(|(_, tool)| tool.clone());
+    if let Some((activity, _)) = doing {
+        state
+            .chatgpt
+            .threads
+            .with(id, |c| c.activity = Some(since_now(activity)));
+    }
+    if let Some(tool) = live {
+        ws::publish_stream(
+            state,
+            id,
+            StreamFrame {
+                kind: StreamKind::Tool,
+                message_id: Some(item_id.to_string()),
+                index: Some(0),
+                tool: Some(tool),
+                ..StreamFrame::default()
+            },
+        );
+    }
+    publish(state, id).await;
+}
+
+fn item_ended(state: &AppState, id: &str, params: &Value) {
+    let item = params.get("item").unwrap_or(&Value::Null);
+    let cwd = state.chatgpt.threads.cwd_of(id);
+    let shown = events::events_of(item, cwd.as_deref());
+    let said = (events::kind_of(item) == "agentMessage")
+        .then(|| item.get("text").and_then(Value::as_str))
         .flatten()
         .map(|t| clip(t, 240));
     state.chatgpt.threads.with(id, |c| {
-        if matches!(kind, "agentMessage" | "userMessage") {
+        if matches!(events::kind_of(item), "agentMessage" | "userMessage") {
             c.kept.messages += 1;
         }
         if said.is_some() {
@@ -899,6 +1093,25 @@ fn item_ended(state: &AppState, id: &str, params: &Value) {
         c.kept.active_at = now_ms();
         c.quiet_since = Some(Instant::now());
     });
+    transcript::append(state, id, shown);
+}
+
+/// A line of Mother Claude's own in the conversation (gone when its history
+/// is read again).
+fn say(state: &AppState, id: &str, what: &str, kind: UiKind, text: String) {
+    let now = now_ms();
+    transcript::append(
+        state,
+        id,
+        vec![UiEvent {
+            id: format!("mc-{what}-{now}"),
+            ts: Some(now),
+            role: UiRole::System,
+            kind,
+            text: Some(text),
+            ..UiEvent::default()
+        }],
+    );
 }
 
 fn note_usage(state: &AppState, id: &str, params: &Value) {
@@ -993,8 +1206,19 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
     let Some(ran) = ending else {
         return;
     };
+    // The bubble of an answer that was cut off goes.
+    ws::publish_stream(
+        state,
+        id,
+        StreamFrame {
+            kind: StreamKind::Status,
+            status: Some("turn_end".into()),
+            ..StreamFrame::default()
+        },
+    );
     if failed {
         let text = error.unwrap_or_else(|| "The turn failed.".into());
+        say(state, id, "error", UiKind::Error, text.clone());
         crate::server::push::on_session_failed(state, id, &text);
     } else {
         crate::server::push::on_turn_finished(state, id, ran.map_or(0, |(ms, _)| ms));
@@ -1030,6 +1254,7 @@ pub async fn codex_ended(state: &AppState, why: Option<&str>) {
                     at: now_ms(),
                 });
             });
+            say(state, &id, "error", UiKind::Error, text.clone());
             crate::server::push::on_session_failed(state, &id, &text);
             crate::pending::withdraw_session(state, &id, "process exited").await;
         }
@@ -1054,8 +1279,9 @@ pub fn start_sweeping(state: &AppState) {
     });
 }
 
-/// One round: conversations quiet for `after` are let go, and one quiet for a
-/// day is not in use any more.
+/// One round: conversations quiet for `after` are let go, their history here
+/// is dropped when nobody looks at it, and one quiet for a day is not in use
+/// any more.
 pub async fn sweep(state: &AppState, after: Duration) {
     let now = now_ms();
     let mut quiet = Vec::new();
@@ -1069,6 +1295,9 @@ pub async fn sweep(state: &AppState, after: Duration) {
             let long = c.quiet_since.is_none_or(|t| t.elapsed() >= after);
             if long && c.open_in.is_some() {
                 quiet.push(id.clone());
+            }
+            if long && c.log.is_some() && !state.hub.is_subscribed(id, None) {
+                c.log = None;
             }
             if c.kept.open && now - c.kept.active_at >= CLOSE_AFTER_MS {
                 c.kept.open = false;
@@ -1201,6 +1430,22 @@ mod tests {
         ])));
         assert_eq!(threads.kept(), [kept()]);
         assert!(Threads::load(None).kept().is_empty());
+    }
+
+    #[test]
+    fn what_it_is_doing_has_words() {
+        let label = |item: Value| doing(&item).map(|(a, _)| (a.label, a.detail));
+        assert_eq!(
+            label(json!({ "type": "commandExecution", "id": "e", "command": "/bin/zsh -lc 'ls'" })),
+            Some(("Running Bash".into(), Some("ls".into())))
+        );
+        assert_eq!(
+            label(json!({ "type": "imageGeneration", "id": "e" }))
+                .unwrap()
+                .0,
+            "Making a picture"
+        );
+        assert_eq!(label(json!({ "type": "userMessage", "id": "u" })), None);
     }
 
     #[test]

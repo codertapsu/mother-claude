@@ -272,6 +272,25 @@ pub async fn transcript(
         return Err(ApiError::no_such_session(&id));
     }
     let agent = q.agent.clone().filter(|a| !a.is_empty());
+    if state.chatgpt.threads.has(&id) {
+        // Codex's, read through it (docs/CHATGPT.md).
+        let before = cursor(q.before.as_deref(), "before")?;
+        let after = cursor(q.after.as_deref(), "after")?;
+        let mut page = crate::chatgpt::transcript::page(
+            &state,
+            &id,
+            crate::chatgpt::transcript::Asked {
+                before,
+                after,
+                limit: q.limit.unwrap_or(150),
+            },
+        )
+        .await?;
+        if after.is_none() {
+            state.timeline.merge_into(&id, &mut page, before.is_none());
+        }
+        return Ok(Json(page).into_response());
+    }
     let Some(path) = transcript_file(&state, &id, agent.as_deref()).await? else {
         return Ok(Json(TranscriptPage {
             tail: "0".into(),

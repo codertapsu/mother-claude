@@ -19,10 +19,12 @@
 //!   ([`ChatGpt::use_program`], `tests/fixtures/fake-codex.py`).
 
 pub mod account;
+pub mod events;
 pub mod install;
 pub mod routes;
 pub mod rpc;
 pub mod threads;
+pub mod transcript;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};

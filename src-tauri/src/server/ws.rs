@@ -1512,6 +1512,25 @@ const MAX_SUBS_PER_CLIENT: usize = 64;
 /// `sub{since}`: send everything written after the client's cursor, capped
 /// (2 MB / 300 events); beyond the cap send `transcriptReset`.
 async fn replay(state: &AppState, out: &OutQueue, session: &str, agent: Option<&str>, since: u64) {
+    if state.chatgpt.threads.has(session) {
+        // Codex's, read through it (docs/CHATGPT.md).
+        if let Some(page) = crate::chatgpt::transcript::replay(state, session, since).await {
+            out.push_event(&if page.reset == Some(true) {
+                ServerEvent::TranscriptReset {
+                    session: session.to_string(),
+                    agent: None,
+                }
+            } else {
+                ServerEvent::Transcript {
+                    session: session.to_string(),
+                    agent: None,
+                    events: page.events,
+                    tail: page.tail,
+                }
+            });
+        }
+        return;
+    }
     // Paths come from the index (discovered on disk), never from the ids.
     let path = match agent {
         Some(a) => state.index.subagent_path(session, a),

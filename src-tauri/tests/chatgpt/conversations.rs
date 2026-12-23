@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use mother_claude_lib::server::ws::ServerEvent;
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
@@ -66,6 +67,34 @@ impl Test {
         .await
     }
 
+    async fn events(&self, id: &str) -> Vec<Value> {
+        let (code, v) = self
+            .api(
+                Method::GET,
+                &format!("/sessions/{id}/transcript"),
+                json!({}),
+            )
+            .await;
+        assert_eq!(code, StatusCode::OK, "{v}");
+        v["events"].as_array().unwrap().clone()
+    }
+
+    /// `kind: text` of each event of these kinds.
+    async fn lines(&self, id: &str, kinds: &[&str]) -> Vec<String> {
+        self.events(id)
+            .await
+            .iter()
+            .filter(|e| kinds.contains(&e["kind"].as_str().unwrap()))
+            .map(|e| {
+                format!(
+                    "{}: {}",
+                    e["kind"].as_str().unwrap(),
+                    e["text"].as_str().unwrap_or("")
+                )
+            })
+            .collect()
+    }
+
     /// The params Codex was last called `method` with.
     fn last_call(&self, method: &str) -> Value {
         self.fake
@@ -100,6 +129,11 @@ async fn a_conversation_starts_answers_and_shows_like_a_session() {
     assert_eq!(s["messageCount"], 2);
     assert_eq!(s["context"]["window"], 272000);
     assert_eq!(s["usage"]["cacheRead"], 9000);
+
+    let events = t.events(&id).await;
+    let kinds: Vec<_> = events.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["prompt", "thinking", "text"]);
+    assert_eq!(events[0]["text"], "[think] Write a post");
 
     // It asks the person, may write in its folder only, brings no hands of
     // its own, and leaves the person's Codex settings alone.
@@ -141,12 +175,80 @@ async fn a_conversation_starts_answers_and_shows_like_a_session() {
 }
 
 #[tokio::test]
+async fn who_watches_sees_it_written() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("hello").await;
+    t.done(&id).await;
+    let (_, page) = t
+        .api(
+            Method::GET,
+            &format!("/sessions/{id}/transcript"),
+            json!({}),
+        )
+        .await;
+    let tail = page["tail"].as_str().unwrap().to_string();
+
+    let mut bus = t.st.bus.subscribe();
+    t.send(&id, "[free ls] and again").await;
+    t.done(&id).await;
+    let frames: Vec<Value> = std::iter::from_fn(|| bus.try_recv().ok())
+        .filter(|e| {
+            matches!(
+                &**e,
+                ServerEvent::Stream { .. } | ServerEvent::Transcript { .. }
+            )
+        })
+        .map(|e| serde_json::to_value(&*e).unwrap())
+        .collect();
+    let live: String = frames
+        .iter()
+        .filter(|f| f["t"] == "stream" && f["kind"] == "text")
+        .map(|f| f["delta"].as_str().unwrap())
+        .collect();
+    assert_eq!(live, "You said: [free ls] and again");
+    assert!(frames
+        .iter()
+        .any(|f| f["kind"] == "tool" && f["tool"]["summary"] == "ls"));
+    // Each append has the cursor the next one goes on from.
+    let appended: Vec<&Value> = frames.iter().filter(|f| f["t"] == "transcript").collect();
+    let kinds: Vec<&str> = appended
+        .iter()
+        .flat_map(|f| f["events"].as_array().unwrap())
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["prompt", "tool", "result", "text"]);
+
+    let (_, after) = t
+        .api(
+            Method::GET,
+            &format!("/sessions/{id}/transcript?after={tail}"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(after["events"].as_array().unwrap().len(), 4);
+    assert_eq!(after["tail"], appended.last().unwrap()["tail"]);
+    // A cursor of another reading starts over.
+    let (_, after) = t
+        .api(
+            Method::GET,
+            &format!("/sessions/{id}/transcript?after=12"),
+            json!({}),
+        )
+        .await;
+    assert_eq!(after["reset"], true);
+}
+
+#[tokio::test]
 async fn a_turn_that_fails_says_why() {
     let t = Test::on(json!({})).await;
     let id = t.talk("[fail You have reached your limit.]").await;
     let s = t.done(&id).await;
     assert_eq!(s["lastError"]["text"], "You have reached your limit.");
     assert_eq!(s["lastError"]["kind"], "usageLimitExceeded");
+    assert_eq!(
+        t.lines(&id, &["error"]).await,
+        ["error: You have reached your limit."]
+    );
     // The next turn that works clears it.
     t.send(&id, "again").await;
     let s = t.done(&id).await;
