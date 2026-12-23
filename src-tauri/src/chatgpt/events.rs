@@ -615,8 +615,12 @@ pub fn plain_command(command: &str) -> String {
     }
 }
 
-/// A command line's words, its quotes read as a POSIX shell does; none when
-/// a quote stays open.
+/// What a backslash outside quotes keeps a shell from reading. Before
+/// anything else it is shown: a path as Windows writes it.
+const ESCAPED: &str = "'\"\\$`&|;<>()[]{}*?#~! \t\n";
+
+/// A command line's words, its quotes read as a POSIX shell does: Codex
+/// writes them so on Windows too. None when a quote stays open.
 fn words_of(line: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut word: Option<String> = None;
@@ -651,9 +655,12 @@ fn words_of(line: &str) -> Vec<String> {
                     }
                 }
             }
-            '\\' if cfg!(not(windows)) => {
-                if let Some(c) = chars.next() {
-                    word.get_or_insert_with(String::new).push(c);
+            '\\' => {
+                let w = word.get_or_insert_with(String::new);
+                match chars.next() {
+                    Some(c) if ESCAPED.contains(c) => w.push(c),
+                    Some(c) => w.extend(['\\', c]),
+                    None => w.push('\\'),
                 }
             }
             c if c.is_whitespace() => words.extend(word.take()),
@@ -737,6 +744,19 @@ mod tests {
             ("/bin/bash -lc 'echo '\\''hi'\\'''", "echo 'hi'"),
             ("bash -c \"echo \\\"hi\\\"\"", "echo \"hi\""),
             ("pwsh.exe -NoProfile -Command Get-Date", "Get-Date"),
+            // As Codex writes them on Windows, and with nothing in quotes.
+            (
+                r#""C:\\Program Files\\PowerShell\\7\\pwsh.exe" -Command "Get-Item 'C:\\a b'""#,
+                r"Get-Item 'C:\a b'",
+            ),
+            (
+                r#"pwsh -Command 'Set-Content "$env:TEMP'"\\it's.txt\" x""#,
+                r#"Set-Content "$env:TEMP\it's.txt" x"#,
+            ),
+            (
+                r"pwsh -c Get-Item C:\work\..\a.txt",
+                r"Get-Item C:\work\..\a.txt",
+            ),
             ("git status", "git status"),
             ("zsh script.sh", "zsh script.sh"),
             ("/bin/zsh -lc 'open", "/bin/zsh -lc 'open"),
@@ -799,7 +819,8 @@ mod tests {
                 "diff": "@@ -1 +1 @@\n-x\n+y\n\nMoved to: b/c.txt" }] }),
         );
         let result = e[1].result.as_ref().unwrap();
-        assert_eq!(result.text.as_deref(), Some("Moved to /work/b/c.txt."));
+        let says = result.text.as_deref().unwrap().replace('\\', "/");
+        assert_eq!(says, "Moved to /work/b/c.txt.");
         let patch = result.patch.as_ref().unwrap();
         assert_eq!(patch.hunks[0]["lines"], json!(["-x", "+y"]));
     }

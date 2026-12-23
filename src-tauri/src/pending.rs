@@ -1559,10 +1559,12 @@ mod tests {
 
     #[test]
     fn a_command_is_judged_in_the_folder_it_runs_in() {
+        // A whole path has its drive on Windows.
+        let drive = if cfg!(windows) { "C:" } else { "" };
         let of = |source, tool: &str, cwd: Option<&str>| {
             let mut input = json!({ "command": "git push" });
             if let Some(cwd) = cwd {
-                input["cwd"] = json!(cwd);
+                input["cwd"] = json!(format!("{drive}{cwd}"));
             }
             let item = PendingItem {
                 source,
@@ -1570,7 +1572,8 @@ mod tests {
                 input: Some(input),
                 ..PendingItem::default()
             };
-            place_of(&item, Some("/work/app".into())).unwrap()
+            let place = place_of(&item, Some(format!("{drive}/work/app"))).unwrap();
+            place.strip_prefix(drive).unwrap().to_string()
         };
         let at = |source, cwd| of(source, "Bash", cwd);
         let gpt = PendingSource::ChatGpt;

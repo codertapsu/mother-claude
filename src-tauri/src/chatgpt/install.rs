@@ -285,6 +285,8 @@ mod tests {
         }
     }
 
+    // A `PATH` is split as the computer the test runs on does it.
+    #[cfg(unix)]
     #[test]
     fn a_mac_has_it_in_the_app_first_then_on_the_path() {
         let env = env_of(&[("PATH", "/usr/bin:/opt/homebrew/bin:relative")]);

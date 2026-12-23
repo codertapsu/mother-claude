@@ -742,6 +742,11 @@ mod tests {
         }
     }
 
+    /// A path (or what names some) as a Mac writes it, on Windows too.
+    fn plain(s: &str) -> String {
+        s.replace('\\', "/")
+    }
+
     fn change(changes: Value, params: Value) -> Option<PendingItem> {
         let running = json!({ "changes": changes });
         let method = "item/fileChange/requestApproval";
@@ -776,14 +781,14 @@ mod tests {
         };
         let item = to("bin/run.sh");
         assert_eq!(item.title, "ChatGPT wants to change a file");
-        assert_eq!(
-            item.detail.as_deref(),
-            Some("/work/run.sh → /work/bin/run.sh")
-        );
+        let says = plain(item.detail.as_deref().unwrap());
+        assert_eq!(says, "/work/run.sh → /work/bin/run.sh");
         assert!(!item.dangerous);
         let input = item.input.unwrap();
-        assert_eq!(input["files"], json!(["/work/run.sh", "/work/bin/run.sh"]));
-        assert_eq!(input["changes"][0]["to"], "/work/bin/run.sh");
+        let named = |v: &Value| plain(v.as_str().unwrap());
+        assert_eq!(input["files"][0], "/work/run.sh");
+        assert_eq!(named(&input["files"][1]), "/work/bin/run.sh");
+        assert_eq!(named(&input["changes"][0]["to"]), "/work/bin/run.sh");
         assert!(to("/work/.git/hooks/pre-commit").dangerous);
         assert!(to(".git/hooks/pre-commit").dangerous, "from its folder");
     }
@@ -863,7 +868,7 @@ mod tests {
         ]);
         let (item, reply) = ask(known.clone());
         let says = "change files in /other, /work/out; read /data/**; but not /other/keys";
-        assert_eq!(item.detail.as_deref(), Some(says));
+        assert_eq!(plain(item.detail.as_deref().unwrap()), says);
         assert!(!item.dangerous);
         assert_eq!(
             reply_of(&reply, &Decision::allow())["permissions"],
