@@ -1,0 +1,369 @@
+//! The pictures of a ChatGPT conversation: the ones it made and the ones it
+//! was shown, served from Codex, and saved into the project when a person
+//! says so (docs/CHATGPT.md).
+//!
+//! A picture is named by its item and its place in it, never by a path: the
+//! item is asked of Codex, and a file it names is read only inside the
+//! folder Codex saves its pictures in.
+
+use std::path::{Path, PathBuf};
+
+use axum::extract::{Path as UrlPath, State};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use super::events::{self, Picture};
+use super::routes::rpc_error;
+use crate::claude::ids;
+use crate::claude::uievents::sniff_image;
+use crate::server::auth::Authed;
+use crate::server::error::{ApiError, ApiResult};
+use crate::server::routes::{data::locked_down, Body};
+use crate::state::AppState;
+
+/// The largest picture served.
+const BYTES_MAX: usize = 40 * 1024 * 1024;
+/// Where one is saved in a project unless asked otherwise.
+const SAVE_FOLDER: &str = "pictures";
+
+/// One picture, read.
+#[derive(Debug)]
+pub struct Bytes {
+    pub bytes: Vec<u8>,
+    pub media_type: &'static str,
+    /// What it was asked for with, when it was made.
+    pub prompt: Option<String>,
+}
+
+fn no_picture() -> ApiError {
+    ApiError::not_found("no_picture", "This picture is not available any more.")
+}
+
+/// Codex's folder of generated pictures.
+fn made_in(state: &AppState) -> Option<PathBuf> {
+    Some(state.chatgpt.rpc.home()?.join("generated_images"))
+}
+
+/// Read picture `n` of an item.
+pub async fn read(
+    state: &AppState,
+    id: &str,
+    turn: &str,
+    item: &str,
+    n: usize,
+) -> ApiResult<Bytes> {
+    ids::require_session_id(id)?;
+    if !ids::is_simple_id(turn) || !ids::is_simple_id(item) || n > 64 {
+        return Err(no_picture());
+    }
+    if !state.chatgpt.threads.has(id) {
+        return Err(ApiError::no_such_session(id));
+    }
+    let answer = state
+        .chatgpt
+        .rpc
+        .call(
+            state,
+            "thread/items/read",
+            json!({ "threadId": id, "turnId": turn, "itemIds": [item] }),
+        )
+        .await
+        .map_err(rpc_error)?;
+    let found = answer
+        .get("data")
+        .and_then(Value::as_array)
+        .and_then(|d| d.first())
+        .and_then(|e| e.get("item"))
+        .cloned()
+        .ok_or_else(no_picture)?;
+    let prompt = found
+        .get("revisedPrompt")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let root = made_in(state);
+    let bytes = tokio::task::spawn_blocking(move || bytes_of(&found, n, root.as_deref()))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+        .ok_or_else(no_picture)?;
+    let media_type = sniff_image(&bytes).ok_or_else(no_picture)?;
+    Ok(Bytes {
+        bytes,
+        media_type,
+        prompt,
+    })
+}
+
+/// The bytes of picture `n`: its file inside `root`, else what the item
+/// carries.
+fn bytes_of(item: &Value, n: usize, root: Option<&Path>) -> Option<Vec<u8>> {
+    let from_file = |path: &str| {
+        let real = ids::under_root(root?, Path::new(path))?;
+        let size = std::fs::metadata(&real).ok()?.len();
+        (size <= BYTES_MAX as u64)
+            .then(|| std::fs::read(&real).ok())
+            .flatten()
+    };
+    let from_text = |data: &str| {
+        (data.len() <= BYTES_MAX / 3 * 4 + 8)
+            .then(|| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(data.trim())
+                    .ok()
+            })
+            .flatten()
+    };
+    match events::picture_at(item, n)? {
+        Picture::Data(d) => from_text(&d),
+        Picture::File(p) => from_file(&p).or_else(|| {
+            // Its file is gone: the conversation still has it.
+            item.get("result")
+                .and_then(Value::as_str)
+                .and_then(from_text)
+        }),
+    }
+}
+
+/// `GET /api/sessions/{id}/pictures/{turn}/{item}/{n}`.
+pub async fn get(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    UrlPath((id, turn, item, n)): UrlPath<(String, String, String, usize)>,
+) -> ApiResult<Response> {
+    let picture = read(&state, &id, &turn, &item, n).await?;
+    Ok(locked_down(
+        picture.bytes.into_response(),
+        picture.media_type,
+    ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct SaveBody {
+    /// Inside the project (default `pictures`).
+    pub folder: Option<String>,
+    /// Without its ending (default: from what it was asked for with).
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Saved {
+    pub path: String,
+    /// Relative to the project.
+    pub file: String,
+}
+
+/// `POST /api/sessions/{id}/pictures/{turn}/{item}/{n}/save`: put it into
+/// the conversation's folder, never over a file.
+pub async fn save(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+    UrlPath((id, turn, item, n)): UrlPath<(String, String, String, usize)>,
+    Body(body): Body<SaveBody>,
+) -> ApiResult<Json<Saved>> {
+    let picture = read(&state, &id, &turn, &item, n).await?;
+    let cwd = state
+        .chatgpt
+        .threads
+        .cwd_of(&id)
+        .ok_or_else(|| ApiError::no_such_session(&id))?;
+    let folder = body.folder.unwrap_or_else(|| SAVE_FOLDER.into());
+    let name = body
+        .name
+        .as_deref()
+        .map(slug)
+        .filter(|n| !n.is_empty())
+        .or_else(|| {
+            picture
+                .prompt
+                .as_deref()
+                .map(slug)
+                .filter(|n| !n.is_empty())
+        })
+        .unwrap_or_else(|| "picture".into());
+    let reserved = crate::orchestration::projects::reserved(&state);
+    let saved = tokio::task::spawn_blocking(move || {
+        write_into(
+            Path::new(&cwd),
+            &folder,
+            &name,
+            &picture.bytes,
+            picture.media_type,
+            &reserved,
+        )
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))??;
+    Ok(Json(saved))
+}
+
+/// A file name from words: `A flat blue circle, no text` →
+/// `a-flat-blue-circle-no-text`.
+pub fn slug(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+        if out.chars().count() >= 48 {
+            break;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Write a picture into `<project>/<folder>`, under a name nothing has yet.
+pub fn write_into(
+    project: &Path,
+    folder: &str,
+    name: &str,
+    bytes: &[u8],
+    media_type: &str,
+    reserved: &[PathBuf],
+) -> ApiResult<Saved> {
+    use std::io::Write;
+    let refused = |m: &str| ApiError::unprocessable("invalid_folder", m.to_string());
+    let relative = Path::new(folder);
+    let inside = relative.components().all(|c| {
+        matches!(
+            c,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    });
+    if !inside {
+        return Err(refused("Name a folder inside the project."));
+    }
+    let failed = |e: std::io::Error| ApiError::internal(format!("Could not save the picture: {e}"));
+    let dir = project.join(relative);
+    std::fs::create_dir_all(&dir).map_err(failed)?;
+    // Where it leads: a link out of the project is not inside it.
+    let real = crate::claude::paths::canonicalize(&dir).map_err(failed)?;
+    let root = crate::claude::paths::canonicalize(project).map_err(failed)?;
+    if !real.starts_with(&root) {
+        return Err(refused("That folder leads out of the project."));
+    }
+    let ending = match media_type {
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "png",
+    };
+    for n in 1..1000 {
+        let file = if n == 1 {
+            format!("{name}.{ending}")
+        } else {
+            format!("{name}-{n}.{ending}")
+        };
+        let path = real.join(&file);
+        crate::user_file::check_place(&path, reserved)
+            .map_err(|e| ApiError::unprocessable("invalid_folder", e))?;
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut f) => {
+                f.write_all(bytes).map_err(failed)?;
+                return Ok(Saved {
+                    path: path.to_string_lossy().into_owned(),
+                    file: relative.join(&file).to_string_lossy().replace('\\', "/"),
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(failed(e)),
+        }
+    }
+    Err(ApiError::conflict(
+        "name_taken",
+        "Too many pictures have this name.",
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n rest";
+
+    #[test]
+    fn a_file_is_read_only_where_codex_saves_its_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("generated_images");
+        std::fs::create_dir_all(root.join("t")).unwrap();
+        let good = root.join("t/a.png");
+        std::fs::write(&good, PNG).unwrap();
+        let secret = dir.path().join("auth.json");
+        std::fs::write(&secret, "secret").unwrap();
+        let item = |path: &Path| json!({ "type": "imageGeneration", "id": "x", "savedPath": path.to_str().unwrap() });
+        assert_eq!(bytes_of(&item(&good), 0, Some(&root)).unwrap(), PNG);
+        assert_eq!(bytes_of(&item(&secret), 0, Some(&root)), None);
+        assert_eq!(
+            bytes_of(&item(&root.join("../auth.json")), 0, Some(&root)),
+            None
+        );
+        assert_eq!(bytes_of(&item(&good), 0, None), None);
+        // A file that is gone: what the conversation carries.
+        let mut gone = item(&root.join("t/gone.png"));
+        gone["result"] = json!(base64::engine::general_purpose::STANDARD.encode(PNG));
+        assert_eq!(bytes_of(&gone, 0, Some(&root)).unwrap(), PNG);
+    }
+
+    #[test]
+    fn a_picture_is_saved_beside_the_others_never_over_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let save =
+            |folder: &str| write_into(dir.path(), folder, "blue-circle", PNG, "image/png", &[]);
+        assert_eq!(save("pictures").unwrap().file, "pictures/blue-circle.png");
+        assert_eq!(save("pictures").unwrap().file, "pictures/blue-circle-2.png");
+        assert_eq!(
+            save("social/post").unwrap().file,
+            "social/post/blue-circle.png"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("pictures/blue-circle-2.png")).unwrap(),
+            PNG
+        );
+        for out in ["../x", "/etc", "a/../../x"] {
+            assert!(save(out).is_err(), "{out}");
+        }
+        let kept = write_into(
+            dir.path(),
+            "pictures",
+            "x",
+            PNG,
+            "image/png",
+            &[crate::claude::paths::canonicalize(dir.path()).unwrap()],
+        );
+        assert!(kept.is_err(), "nor into a folder that is not for files");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_leads_out_of_the_project_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("p");
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::os::unix::fs::symlink(&out, project.join("link")).unwrap();
+        assert!(write_into(&project, "link", "x", PNG, "image/png", &[]).is_err());
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn names_come_from_words() {
+        assert_eq!(
+            slug("A flat blue circle, no text!"),
+            "a-flat-blue-circle-no-text"
+        );
+        assert_eq!(slug("Ảnh ngày hội ✓"), "ảnh-ngày-hội");
+        assert_eq!(slug("../../etc/passwd"), "etc-passwd");
+        assert_eq!(slug("—"), "");
+        assert!(slug(&"long word ".repeat(30)).chars().count() <= 48);
+    }
+}

@@ -570,6 +570,78 @@ async fn full_access_asks_nobody_and_needs_the_right_to_give_it() {
 }
 
 #[tokio::test]
+async fn pictures_show_and_are_saved_into_the_project() {
+    let t = Test::on(json!({})).await;
+    let cwd = folder();
+    let id = t
+        .talk_with(json!({ "cwd": cwd, "prompt": "[picture A blue circle] [nopicture] ready" }))
+        .await;
+    t.done(&id).await;
+    let events = t.events(&id).await;
+    let tools: Vec<&str> = events
+        .iter()
+        .filter_map(|e| e["tool"]["name"].as_str())
+        .collect();
+    assert_eq!(tools, ["ImageGeneration", "ImageGeneration"]);
+    let pictures: Vec<&Value> = events.iter().filter(|e| e["kind"] == "image").collect();
+    assert_eq!(
+        pictures.len(),
+        1,
+        "the one that was refused shows why instead"
+    );
+    assert!(events.iter().any(|e| e["result"]["text"]
+        .as_str()
+        .is_some_and(|t| t.contains("limit for pictures"))));
+    let shown = pictures[0]["image"]["ref"].as_str().unwrap().to_string();
+
+    let get = |path: String| {
+        let (http, base, token) = (t.http.clone(), t.base.clone(), t.st.auth.token.clone());
+        async move {
+            http.get(format!("{base}{path}"))
+                .bearer_auth(token)
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let r = get(shown.clone()).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    assert_eq!(r.headers()["content-type"], "image/png");
+    assert_eq!(r.headers()["x-content-type-options"], "nosniff");
+    assert!(r.bytes().await.unwrap().starts_with(b"\x89PNG"));
+    // Without a token there is none, nor for another item.
+    let r = t
+        .http
+        .get(format!("{}{shown}", t.base))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    let other = shown.replace("exec-", "exex-");
+    assert_eq!(get(other).await.status(), StatusCode::NOT_FOUND);
+
+    let save = shown.strip_prefix("/api").unwrap().to_string() + "/save";
+    let (code, v) = t.api(Method::POST, &save, json!({})).await;
+    assert_eq!(
+        (code, &v["file"]),
+        (StatusCode::OK, &json!("pictures/a-blue-circle.png"))
+    );
+    let (_, v) = t
+        .api(
+            Method::POST,
+            &save,
+            json!({ "folder": "social", "name": "Launch day" }),
+        )
+        .await;
+    assert_eq!(v["file"], "social/launch-day.png");
+    assert!(cwd.join("social/launch-day.png").is_file());
+    let (code, _) = t
+        .api(Method::POST, &save, json!({ "folder": "../out" }))
+        .await;
+    assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
 async fn its_settings_hold_from_the_next_turn() {
     let t = Test::on(json!({})).await;
     let id = t.talk("hello").await;
@@ -676,7 +748,7 @@ async fn a_restart_of_mother_claude_keeps_the_conversations() {
     };
     let t = Test::with(json!({}), auth()).await;
     chatgpt::set_enabled(&t.st, true).await.unwrap();
-    let id = t.talk("[think] remember me").await;
+    let id = t.talk("[picture A sun] remember me").await;
     t.done(&id).await;
     t.api(
         Method::POST,
@@ -690,7 +762,9 @@ async fn a_restart_of_mother_claude_keeps_the_conversations() {
         serde_json::from_slice(&std::fs::read(dir.join(chatgpt::FILE)).unwrap()).unwrap();
     assert_eq!(kept["conversations"][0]["name"], "Kept");
     assert!(
-        !kept.to_string().contains("You said: [think] remember me [")
+        !kept
+            .to_string()
+            .contains("You said: [picture A sun] remember me [")
             && kept["conversations"][0].get("items").is_none(),
         "what was said stays with Codex: {kept}"
     );
@@ -703,19 +777,19 @@ async fn a_restart_of_mother_claude_keeps_the_conversations() {
         .await;
     assert_eq!(s["live"], true);
     assert_eq!(t.fake.starts(), 1, "listing it starts nothing");
-    // Its history is read from Codex.
+    // Its history is read from Codex, the picture with it.
     let kinds: Vec<String> = again
         .events(&id)
         .await
         .iter()
         .map(|e| e["kind"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(kinds, ["prompt", "thinking", "text"]);
+    assert_eq!(kinds, ["prompt", "tool", "result", "image", "text"]);
     assert_eq!(t.fake.starts(), 2);
     again.send(&id, "still there?").await;
     let s = again.done(&id).await;
     assert_eq!(s["lastMessage"], "You said: still there?");
-    assert_eq!(again.events(&id).await.len(), 5);
+    assert_eq!(again.events(&id).await.len(), 7);
 }
 
 /// Another Codex with the same data, as the ChatGPT app's is.

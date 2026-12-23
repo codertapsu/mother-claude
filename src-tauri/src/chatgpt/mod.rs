@@ -21,6 +21,7 @@
 pub mod account;
 pub mod approvals;
 pub mod events;
+pub mod images;
 pub mod install;
 pub mod models;
 pub mod routes;

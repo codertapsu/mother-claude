@@ -9,7 +9,7 @@
 
 use serde_json::{json, Value};
 
-use crate::claude::model::{UiEvent, UiKind, UiPatch, UiPlan, UiResult, UiRole, UiTool};
+use crate::claude::model::{UiEvent, UiImage, UiKind, UiPatch, UiPlan, UiResult, UiRole, UiTool};
 use crate::claude::uievents::{tool_summary_in, truncate_bytes, RESULT_TEXT_MAX};
 
 /// Patch lines shown per change.
@@ -35,9 +35,14 @@ pub fn kind_of(item: &Value) -> &str {
     item.get("type").and_then(Value::as_str).unwrap_or("")
 }
 
+/// Where a picture of a conversation is served.
+fn picture_ref(session: &str, turn: &str, item: &str, n: usize) -> String {
+    format!("/api/sessions/{session}/pictures/{turn}/{item}/{n}")
+}
+
 /// One item, done, as events. `cwd`: the conversation's folder, for paths
 /// inside it.
-pub fn events_of(item: &Value, cwd: Option<&str>) -> Vec<UiEvent> {
+pub fn events_of(session: &str, turn: &str, item: &Value, cwd: Option<&str>) -> Vec<UiEvent> {
     let Some(id) = id_of(item) else {
         return Vec::new();
     };
@@ -82,10 +87,23 @@ pub fn events_of(item: &Value, cwd: Option<&str>) -> Vec<UiEvent> {
             let mut out = Vec::new();
             let content = item.get("content").and_then(Value::as_array);
             for (n, part) in content.into_iter().flatten().enumerate() {
-                if let Some(text) = text_of(part, "text") {
-                    let mut e = event(n, UiRole::User, UiKind::Prompt);
-                    e.text = Some(truncate_bytes(text, TEXT_MAX).0);
-                    out.push(e);
+                match part.get("type").and_then(Value::as_str) {
+                    Some("text") => {
+                        if let Some(text) = text_of(part, "text") {
+                            let mut e = event(n, UiRole::User, UiKind::Prompt);
+                            e.text = Some(truncate_bytes(text, TEXT_MAX).0);
+                            out.push(e);
+                        }
+                    }
+                    Some("image" | "localImage") => {
+                        let mut e = event(n, UiRole::User, UiKind::Image);
+                        e.image = Some(UiImage {
+                            media_type: "image/png".into(),
+                            reference: picture_ref(session, turn, id, n),
+                        });
+                        out.push(e);
+                    }
+                    _ => {}
                 }
             }
             out
@@ -166,7 +184,7 @@ pub fn events_of(item: &Value, cwd: Option<&str>) -> Vec<UiEvent> {
                 .map(str::to_string)
                 .unwrap_or_else(|| content_text(result.and_then(|r| r.get("content"))));
             let (text, cut) = truncate_bytes(&text, RESULT_TEXT_MAX);
-            call(
+            let mut out = call(
                 &name,
                 item.get("arguments").cloned().unwrap_or(Value::Null),
                 UiResult {
@@ -175,7 +193,16 @@ pub fn events_of(item: &Value, cwd: Option<&str>) -> Vec<UiEvent> {
                     truncated: cut.then_some(true),
                     ..UiResult::default()
                 },
-            )
+            );
+            for (n, _) in pictures_of(item).iter().enumerate() {
+                let mut e = event(2 + n, UiRole::Assistant, UiKind::Image);
+                e.image = Some(UiImage {
+                    media_type: "image/png".into(),
+                    reference: picture_ref(session, turn, id, n),
+                });
+                out.push(e);
+            }
+            out
         }
         "dynamicToolCall" => {
             let (text, cut) =
@@ -238,8 +265,10 @@ pub fn events_of(item: &Value, cwd: Option<&str>) -> Vec<UiEvent> {
                     .unwrap_or("The picture could not be made.")
                     .to_string()
             });
+            // Its bytes may be left out of a long history: they are asked
+            // for when the picture is shown.
             let made = why.is_none() && !failed;
-            call(
+            let mut out = call(
                 "ImageGeneration",
                 json!({ "prompt": prompt }),
                 UiResult {
@@ -251,7 +280,16 @@ pub fn events_of(item: &Value, cwd: Option<&str>) -> Vec<UiEvent> {
                     }),
                     ..UiResult::default()
                 },
-            )
+            );
+            if made {
+                let mut e = event(2, UiRole::Assistant, UiKind::Image);
+                e.image = Some(UiImage {
+                    media_type: "image/png".into(),
+                    reference: picture_ref(session, turn, id, 0),
+                });
+                out.push(e);
+            }
+            out
         }
         "imageView" => {
             let path = text_of(item, "path").unwrap_or("");
@@ -447,6 +485,63 @@ fn content_text(content: Option<&Value>) -> String {
         .join("\n")
 }
 
+/// A picture of an item, where its bytes are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Picture {
+    /// Inline, base64 (without a `data:` prefix).
+    Data(String),
+    /// A file on this computer.
+    File(String),
+}
+
+fn inline(data: &str) -> Option<Picture> {
+    let data = data.split_once(";base64,").map_or(data, |(_, d)| d);
+    (!data.is_empty() && !data.starts_with("http")).then(|| Picture::Data(data.to_string()))
+}
+
+/// The pictures of an item, in the order the events name them. A person's
+/// message counts every part of it (its text too), as its events do: a part
+/// that is no picture is left out of the list but keeps its place through
+/// [`picture_at`].
+pub fn pictures_of(item: &Value) -> Vec<Picture> {
+    match kind_of(item) {
+        "userMessage" => {
+            let parts = item
+                .get("content")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            (0..parts).filter_map(|n| picture_at(item, n)).collect()
+        }
+        _ => (0..32).map_while(|n| picture_at(item, n)).collect(),
+    }
+}
+
+/// The picture `n` of an item, as its event's reference counts.
+pub fn picture_at(item: &Value, n: usize) -> Option<Picture> {
+    match kind_of(item) {
+        "userMessage" => {
+            let part = item.get("content")?.as_array()?.get(n)?;
+            match part.get("type").and_then(Value::as_str)? {
+                "image" => inline(text_of(part, "url")?),
+                "localImage" => Some(Picture::File(text_of(part, "path")?.to_string())),
+                _ => None,
+            }
+        }
+        "imageGeneration" if n == 0 => text_of(item, "savedPath")
+            .map(|p| Picture::File(p.to_string()))
+            .or_else(|| inline(text_of(item, "result")?)),
+        "mcpToolCall" => item
+            .get("result")?
+            .get("content")?
+            .as_array()?
+            .iter()
+            .filter(|c| c.get("type").and_then(Value::as_str) == Some("image"))
+            .nth(n)
+            .and_then(|c| inline(text_of(c, "data")?)),
+        _ => None,
+    }
+}
+
 /// A command without the shell Codex runs it in: `/bin/zsh -lc 'ls -la'` →
 /// `ls -la`. Anything else stays as it is.
 pub fn plain_command(command: &str) -> String {
@@ -530,12 +625,14 @@ fn words_of(line: &str) -> Vec<String> {
 mod tests {
     use super::*;
 
+    const S: &str = "01a2a2ff-6ce1-7232-b145-765a21c1fc48";
+
     fn kinds(events: &[UiEvent]) -> Vec<UiKind> {
         events.iter().map(|e| e.kind).collect()
     }
 
     fn events(item: Value) -> Vec<UiEvent> {
-        events_of(&item, Some("/work"))
+        events_of(S, "turn-1", &item, Some("/work"))
     }
 
     #[test]
@@ -551,9 +648,15 @@ mod tests {
 
         let e = events(json!({ "type": "userMessage", "id": "u1", "content": [
             { "type": "text", "text": "Look", "text_elements": [] },
+            { "type": "image", "url": "data:image/png;base64,AAAA" },
             { "type": "mention", "name": "x", "path": "y" },
+            { "type": "localImage", "path": "/tmp/a.png" },
         ] }));
-        assert_eq!(kinds(&e), [UiKind::Prompt]);
+        assert_eq!(kinds(&e), [UiKind::Prompt, UiKind::Image, UiKind::Image]);
+        assert_eq!(
+            e[2].image.as_ref().unwrap().reference,
+            format!("/api/sessions/{S}/pictures/turn-1/u1/3")
+        );
     }
 
     #[test]
@@ -648,8 +751,11 @@ mod tests {
             "revisedPrompt": "A blue circle", "failure": null, "savedPath": "/c/generated_images/t/x.png",
             "result": "aGVsbG8=" }),
         );
-        assert_eq!(kinds(&e), [UiKind::Tool, UiKind::Result]);
-        assert!(!e[1].result.as_ref().unwrap().is_error);
+        assert_eq!(kinds(&e), [UiKind::Tool, UiKind::Result, UiKind::Image]);
+        assert_eq!(
+            e[2].image.as_ref().unwrap().reference,
+            format!("/api/sessions/{S}/pictures/turn-1/exec-5/0")
+        );
         let e = events(
             json!({ "type": "imageGeneration", "id": "exec-6", "status": "failed",
             "failure": { "message": "Not this one." }, "result": "" }),
@@ -670,6 +776,26 @@ mod tests {
             .as_ref()
             .unwrap()
             .contains("limit for pictures"));
+    }
+
+    #[test]
+    fn pictures_are_found_where_their_events_say() {
+        let item = json!({ "type": "userMessage", "id": "u", "content": [
+            { "type": "text", "text": "a" },
+            { "type": "image", "url": "data:image/png;base64,QUJD" },
+            { "type": "image", "url": "https://example.com/x.png" },
+        ] });
+        assert_eq!(picture_at(&item, 0), None);
+        assert_eq!(picture_at(&item, 1), Some(Picture::Data("QUJD".into())));
+        // Never fetched from elsewhere.
+        assert_eq!(picture_at(&item, 2), None);
+        assert_eq!(pictures_of(&item).len(), 1);
+        let item = json!({ "type": "imageGeneration", "id": "g", "result": "QUJD" });
+        assert_eq!(picture_at(&item, 0), Some(Picture::Data("QUJD".into())));
+        assert_eq!(picture_at(&item, 1), None);
+        let item = json!({ "type": "mcpToolCall", "id": "m", "result": { "content": [
+            { "type": "text", "text": "x" }, { "type": "image", "data": "QUJD", "mimeType": "image/png" } ] } });
+        assert_eq!(pictures_of(&item), [Picture::Data("QUJD".into())]);
     }
 
     #[test]

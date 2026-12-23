@@ -46,6 +46,14 @@ pub fn router() -> Router<AppState> {
         .route("/chatgpt/sign-in/open", post(open_sign_in))
         .route("/chatgpt/models", get(get_models))
         .route("/sessions/{id}/access", post(post_access))
+        .route(
+            "/sessions/{id}/pictures/{turn}/{item}/{n}",
+            get(super::images::get),
+        )
+        .route(
+            "/sessions/{id}/pictures/{turn}/{item}/{n}/save",
+            post(super::images::save),
+        )
 }
 
 /// How ChatGPT stands on this computer.

@@ -220,10 +220,11 @@ async fn read(state: &AppState, id: &str) -> Result<Vec<UiEvent>, RpcError> {
             .unwrap_or_default();
         items += page.len();
         for entry in &page {
+            let turn = entry.get("turnId").and_then(Value::as_str).unwrap_or("");
             let Some(item) = entry.get("item") else {
                 continue;
             };
-            newest_first.push(events::events_of(item, cwd.as_deref()));
+            newest_first.push(events::events_of(id, turn, item, cwd.as_deref()));
         }
         cursor = answer
             .get("nextCursor")

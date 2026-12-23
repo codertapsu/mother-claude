@@ -1591,8 +1591,9 @@ fn item_ended(state: &AppState, id: &str, params: &Value) {
         return;
     };
     took(state, id, item);
+    let turn = params.get("turnId").and_then(Value::as_str).unwrap_or("");
     let cwd = state.chatgpt.threads.cwd_of(id);
-    let shown = events::events_of(item, cwd.as_deref());
+    let shown = events::events_of(id, turn, item, cwd.as_deref());
     let said = (events::kind_of(item) == "agentMessage")
         .then(|| item.get("text").and_then(Value::as_str))
         .flatten()
