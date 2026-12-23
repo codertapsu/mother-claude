@@ -144,8 +144,10 @@ a rotating key and an undocumented protocol).
 
 ## Teams of sessions
 
-([docs/TEAMS.md](docs/TEAMS.md); `src-tauri/src/orchestration/`; what is
-being built next and where it stands: [docs/PLAN-TEAMS.md](docs/PLAN-TEAMS.md).)
+([docs/TEAMS.md](docs/TEAMS.md); `src-tauri/src/orchestration/`; how each
+part was planned, what changed on the way and what was left for later:
+[docs/PLAN-TEAMS.md](docs/PLAN-TEAMS.md), then
+[-3](docs/PLAN-TEAMS-3.md) and [-4](docs/PLAN-TEAMS-4.md).)
 A team is a workflow template applied to a project (its **home folder**: the
 lead works there, and the board, the label and the outcome ids are keyed by
 it), the other folders the template names (`Template.folders`, bound in

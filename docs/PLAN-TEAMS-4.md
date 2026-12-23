@@ -1,10 +1,11 @@
 # Teams 4: one application, several teams, every system
 
-**Status: approved on 2026-12-23, grounded in v0.21.0 (main at `03e97797`). Work in progress:
-the [Progress](#progress) section says where it stands.** This is the plan the work follows.
-When the implementation has to depart from it, the departure and its reason are written
-under [Changes to this plan](#changes-to-this-plan) in the same commit; nothing departs from
-it silently. What ships is described in [TEAMS.md](TEAMS.md), which each milestone updates.
+**Status: approved on 2026-12-23, grounded in v0.21.0 (main at `03e97797`), and built: M0 to M5
+are on main. The release, v0.22.0, and the end-to-end runs are still to come: the
+[Progress](#progress) section says where they stand.** This is the plan the work followed.
+Where the implementation had to depart from it, the departure and its reason were written
+under [Changes to this plan](#changes-to-this-plan) in the same commit. What ships is
+described in [TEAMS.md](TEAMS.md), which each milestone updated.
 The plan before it, Teams 3, is [PLAN-TEAMS-3.md](PLAN-TEAMS-3.md).
 
 ## Context
@@ -509,11 +510,11 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 1. `feat(teams): three templates for one application on every system`
 - [x] 2. `feat(ui): examples and How it works for several teams`
 - [x] 3. `docs(help): several teams, every system`
-- [ ] 4. `docs(teams): Teams 4 is done`
+- [x] 4. `docs(teams): Teams 4 is done`
 
 ### The release
 
-- [ ] The Windows suite on the Windows desktop
+- [x] The Windows suite on the Windows desktop (2026-12-23; the five suites that start the Unix fake CLI run on the Mac only)
 - [ ] Released on both computers: v0.22.0
 - [ ] End to end, M1 to M4
 
