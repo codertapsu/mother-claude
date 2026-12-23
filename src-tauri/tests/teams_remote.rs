@@ -5001,6 +5001,43 @@ async fn a_check_names_its_computer_which_is_confirmed_with_its_command() {
     );
 }
 
+/// *Mac and Windows delivery* as it ships, started on a Mac beside a Windows
+/// computer: each command is confirmed with the computer it runs on, and
+/// the Windows roles work there, their finished tasks checked as any.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_mac_and_windows_built_in_starts_on_both() {
+    let w = world_with(true).await;
+    let start = |accept: Value| {
+        // (Its hellos name the system this test runs on.)
+        let windows = |f: &mut machines::store::MachinesFile| {
+            f.peer_mut(&w.b.id()).expect("paired").os = "windows".into();
+        };
+        w.a.st.machines.store_write(windows);
+        let body = json!({ "project": w.r.a.to_string_lossy(),
+                           "template": "mac-windows-delivery", "acceptCommand": accept });
+        w.a.call("POST", "/teams", Some(body))
+    };
+    let (s, e) = start(Value::Null).await;
+    assert_eq!(
+        (s, &e["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("confirm_command")),
+        "{e}"
+    );
+    let commands = e["error"]["commands"].as_array().unwrap();
+    let on = |c: &Value| c["computer"].as_str().unwrap_or_default().to_string();
+    let computers: Vec<String> = commands.iter().map(on).collect();
+    assert_eq!(computers, ["", "WIN-BOX", "MAC-LEAD", "WIN-BOX"], "{e}");
+    assert!(commands.iter().all(|c| c["cmd"] == "npm install-test"));
+    let (s, v) = start(e["error"]["sha256"].clone()).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let team = w.a.st.teams.get(v["id"].as_str().unwrap()).unwrap();
+    let gated = team.gate_rule().unwrap().roles;
+    for role in ["developer-1", "developer-2", "windows-developer"] {
+        assert!(gated.iter().any(|r| r == role), "{role}: {gated:?}");
+    }
+}
+
 // ── checks on other computers (docs/TEAMS.md "Checks on other computers") ──
 
 /// A team whose `windows` role works on WIN-BOX, each of its finished tasks

@@ -2,8 +2,8 @@
 //! changed by the user (a duplicate is theirs to edit).
 
 use super::{
-    handoff, Approvals, Approver, Example, FinishStep, FolderSlot, GateRunner, Integration, Review,
-    RoleDef, Stage, Template, OTHER_CLASS,
+    handoff, Approvals, Approver, Check, Example, FinishStep, FolderSlot, GateRunner, Integration,
+    Review, RoleDef, Stage, Template, OTHER_CLASS,
 };
 
 /// What every coding worker's charter ends with.
@@ -1008,7 +1008,7 @@ fn across_computers() -> Template {
         examples: vec![
             example(
                 "A command-line tool that works on Windows too",
-                "Machines on, with a paired Windows computer that gave this one its Run \
+                "A Windows computer paired on the Computers page, which gave this one its Run \
                  permission. Start the team on the tool's project, and leave the folder On \
                  another computer empty.",
                 include_str!("briefs/across-computers.md"),
@@ -1018,10 +1018,10 @@ fn across_computers() -> Template {
             ),
             example(
                 "A service on the other computer, and the app here",
-                "Machines on, with the other computer paired and its Run and Control \
-                 permissions given to this one, and the service's folder trusted by Claude Code \
-                 there. Start the team on the app's project, then choose that computer and the \
-                 service's folder for On another computer.",
+                "The other computer paired on the Computers page, its Run and Control permissions \
+                 given to this one, and the service's folder trusted by Claude Code there. Start \
+                 the team on the app's project, then choose that computer and the service's \
+                 folder for On another computer.",
                 include_str!("briefs/across-computers-2.md"),
                 "The /health route committed in the service's folder on the other computer, the \
                  status dot in the app here, the app's tests run on both computers, and a report \
@@ -1055,6 +1055,452 @@ fn across_computers() -> Template {
         },
         idle_stop_minutes: Some(30),
         approvals: asks_user(),
+        ..Default::default()
+    }
+}
+
+/// What the testers of a built-in are told, after what they try and where:
+/// they give a verdict at a goal's final review.
+const TESTER_HABITS: &str = "You fix nothing and change no file of the project. Build it the way \
+it ships, run its automated tests, then start it and go through what the goal's brief promises, \
+one by one: say what you did and what you saw. Try what people get wrong too: an empty field, a \
+file that is not there, closing it halfway. Pass only what you saw work. What needs a person (a \
+password, a system permission, something only eyes can judge) goes in cannotVerify, with what to \
+check by hand. A failure is a finding: the steps, what should happen, what happened, the exact \
+message. Stop everything you started before you finish.";
+
+/// A role of a built-in that writes code anywhere in the project.
+fn coder(id: &str, title: &str, description: &str, charter: &str) -> RoleDef {
+    let mut r = role(
+        id,
+        title,
+        description,
+        &format!("{charter} {WORKER_HABITS}"),
+        "sonnet",
+        "medium",
+        "acceptEdits",
+        &[],
+    );
+    r.budget_usd = Some(5.0);
+    r.classes = classes(&["implement", "test", "fix", "ops"]);
+    r
+}
+
+/// A [`coder`] that is one of a kind: they share a queue, each in a worktree
+/// of its own.
+fn developer(n: u8, description: &str, charter: &str) -> RoleDef {
+    RoleDef {
+        kind: Some("developer".into()),
+        worktree: true,
+        ..coder(
+            &format!("developer-{n}"),
+            &format!("Developer {n}"),
+            description,
+            charter,
+        )
+    }
+}
+
+/// A built-in's tester: it tries a goal's whole change at its final review,
+/// on its system, and changes nothing.
+fn tester(id: &str, title: &str, description: &str, tries: &str, effort: &str) -> RoleDef {
+    let mut r = role(
+        id,
+        title,
+        description,
+        &format!("{tries} {TESTER_HABITS}"),
+        "sonnet",
+        effort,
+        "default",
+        &[],
+    );
+    r.read_only = true;
+    r.worktree = true;
+    r.budget_usd = Some(5.0);
+    r.classes = classes(&["review", "test"]);
+    r
+}
+
+/// A stage of a goal's final review alone.
+fn final_stage(id: &str, by: &str, focus: &str) -> Stage {
+    Stage {
+        id: id.into(),
+        by: by.into(),
+        focus: focus.into(),
+        final_only: true,
+        ..Default::default()
+    }
+}
+
+/// [`reviewer_then_lead`] with `more` between the two, for a goal's final
+/// review alone.
+fn reviewed_and_tried(more: Vec<Stage>) -> Option<Review> {
+    let mut review = reviewer_then_lead()?;
+    let last = review.stages.len() - 1;
+    review.stages.splice(last..last, more);
+    Some(review)
+}
+
+/// The tests of a project that uses npm, with what they need installed
+/// first: work that comes from another computer or another team is checked
+/// in a folder that starts without it. One command, as Windows PowerShell
+/// has no `&&`.
+const INSTALL_AND_TEST: &str = "npm install-test";
+
+/// A check that runs them, on a computer of `os` when it names one (this one
+/// when it is of that system).
+fn npm_check(id: &str, title: &str, os: Option<&str>) -> Check {
+    Check {
+        id: id.into(),
+        title: title.into(),
+        cmd: INSTALL_AND_TEST.into(),
+        machine: os.map(|o| format!("os:{o}")),
+        ..Default::default()
+    }
+}
+
+/// The same on a goal's whole change.
+fn whole_check(id: &str, title: &str, os: Option<&str>) -> Check {
+    Check {
+        whole: true,
+        ..npm_check(id, title, os)
+    }
+}
+
+/// One application for macOS and Windows: built on both, every finished
+/// task checked on both, and a goal's whole change checked and tried on
+/// each before it is merged.
+fn mac_windows_delivery() -> Template {
+    let lead = lead(
+        "lead",
+        "Lead",
+        "Writes the spec and the plan, and merges what passed on both systems.",
+        "You deliver one application that has to work on macOS and on Windows. The developers \
+         and the Mac tester work on this computer, the Windows developer and the Windows tester \
+         on your user's Windows computer, each on the team's newest merged code.\n\n\
+         - Write a spec before any code: agree the design with your user, then commit it under \
+         specs/. For each feature it says what both systems share, what differs on each, and how \
+         each system shows that it works.\n\
+         - Put what differs behind one interface and decide that interface in the spec, so that \
+         both sides are built at the same time. Shared code and the macOS side are the \
+         developers' (kind \"developer\"); what only Windows can build, run or show is the \
+         Windows developer's.\n\
+         - Every finished task is checked on both systems, and at a goal's final review a tester \
+         on each tries the whole as a user would. They go through the goal's brief: list there \
+         what a user sees working on each system, one by one. Write no tasks for the testers.\n\
+         - What works on one system and fails on the other comes back with that system's output. \
+         The fix is a task for whoever owns the code that is wrong; one in shared code is a \
+         developer's.\n\
+         - Installers: your user names the files in the two checks on the whole (Change the \
+         team), and Mother Claude brings them back from each computer. Sign, publish or upload \
+         only what the brief asks for, and only once your user said yes.\n\
+         - Your report says for each system what was checked and tried, at which commit, and \
+         what nobody could check.",
+        &["specs/**", "docs/**", "*.md", ".gitignore"],
+        &["plan", "architecture", "review"],
+    );
+    let build = "Builds the shared code and the macOS side, test first, in its own worktree.";
+    let built = "You build the application's shared code and its macOS side, one task at a time: \
+                 first a test that fails, then the code that makes it pass. Keep to the \
+                 interfaces the spec sets: the Windows side is built against them at the same \
+                 time. Shared code runs on Windows too: build paths with the language's own \
+                 functions, accept either line ending, and keep shell commands, file locations \
+                 and whatever only macOS has behind the interface the spec names.";
+    let mut windows = coder(
+        "windows-developer",
+        "Windows developer",
+        "Builds the Windows side on a Windows computer, and fixes what fails only there.",
+        "You build the application's Windows side and fix what fails only there, on a Windows \
+         computer: first a test that fails there, then the code that makes it pass. Mind what is \
+         different: drive letters, backslashes and long paths, line endings, PowerShell and cmd, \
+         %APPDATA% and the registry, files that stay locked while a program has them open, \
+         windows, notifications and the installer. Keep to the interfaces the spec sets. Change \
+         shared code only when the fix belongs there, keep it working on macOS, and say so in \
+         your summary. Stop everything you started before you finish: Windows keeps its files \
+         locked.",
+    );
+    windows.machine = Some("os:windows".into());
+    let mac_tester = tester(
+        "mac-tester",
+        "Mac tester",
+        "Builds a goal's whole change on this Mac and tries it as a user would.",
+        "You try the application on a Mac the way its users will, at a goal's final review.",
+        "medium",
+    );
+    let mut windows_tester = tester(
+        "windows-tester",
+        "Windows tester",
+        "Builds a goal's whole change on a Windows computer and tries it as a user would.",
+        "You try the application on a Windows computer the way its users will, at a goal's final \
+         review.",
+        "medium",
+    );
+    windows_tester.worktree = false;
+    windows_tester.machine = Some("os:windows".into());
+    let reviewer = reviewer(
+        "Reads each change before it is merged, for both systems; changes nothing.",
+        "You review each developer's change against the spec and its task before it is merged. \
+         You change nothing. The application runs on macOS and on Windows: look for what works on \
+         one and breaks on the other, such as a path built by hand, a line ending, a shell \
+         command, two file names that differ only in case, or a system call without its \
+         counterpart. What only a run can show goes in cannotVerify.",
+    );
+    let tries = "Build it the way it ships, start it, and go through what the brief promises on \
+                 this system, one by one.";
+    Template {
+        id: "mac-windows-delivery".into(),
+        name: "Mac and Windows delivery".into(),
+        description: "One application for macOS and Windows, started on the Mac. Two developers \
+                      build the shared code and the macOS side, another the Windows side on your \
+                      paired Windows computer. Every finished task is checked on both systems \
+                      (npm), and at the end a tester on each tries the whole."
+            .into(),
+        category: category("software"),
+        examples: vec![
+            example(
+                "A small app that works on both systems",
+                "A Windows computer paired on the Computers page, which gave this Mac its Run \
+                 permission. The project is a git repository, cloned on that computer too. \
+                 Node.js 20 or later on both. Before the team starts you confirm the npm command \
+                 for each computer.",
+                include_str!("briefs/mac-windows-delivery.md"),
+                "The spec and the app with its tests on main, checked and tried on the Mac and on \
+                 Windows at the same commit, and a report that says what passed on each. The \
+                 clipboard and the accented letters are where the two usually differ.",
+            ),
+            example(
+                "Your own application: a brief to fill in",
+                "The project on both computers, with what it needs to build installed on each. \
+                 Replace everything between < and >. The checks run npm install-test, so commit \
+                 the package-lock.json; if your project does not use npm, duplicate the template \
+                 and change their command. Name the installers in the two checks on the whole if \
+                 you want them back.",
+                include_str!("briefs/mac-windows-delivery-2.md"),
+                "The goal's work on main, checked and tried on both systems, with a report for \
+                 each and the installers its checks made.",
+            ),
+        ],
+        roles: vec![
+            lead,
+            developer(1, build, built),
+            developer(2, build, built),
+            windows,
+            reviewer,
+            mac_tester,
+            windows_tester,
+        ],
+        integration: Integration {
+            branch: Some("team".into()),
+            merge_by: Some("lead".into()),
+            gate: Some(INSTALL_AND_TEST.into()),
+            gate_runner: Some(GateRunner::Auto),
+            checks: vec![
+                npm_check("windows", "On Windows", Some("windows")),
+                whole_check(
+                    "whole-mac",
+                    "Everything together, on the Mac",
+                    Some("macos"),
+                ),
+                whole_check(
+                    "whole-windows",
+                    "Everything together, on Windows",
+                    Some("windows"),
+                ),
+            ],
+            review: Some(true),
+            finish: Some(FinishStep::Merge),
+            target: Some("main".into()),
+            ..Default::default()
+        },
+        idle_stop_minutes: Some(30),
+        approvals: asks_user(),
+        review: reviewed_and_tried(vec![
+            final_stage("mac", "mac-tester", tries),
+            final_stage("windows", "windows-tester", tries),
+        ]),
+        ..Default::default()
+    }
+}
+
+/// The team that leads an application several teams build: it settles what
+/// the parts share, gives each team its part, and puts the whole together.
+fn several_teams() -> Template {
+    let lead = lead(
+        "lead",
+        "Lead",
+        "Cuts the application into parts, gives each team its own, and merges the whole.",
+        "You lead an application that several teams build. Each has a part of it — a module of \
+         this repository, or a mini-app with a repository of its own — and a lead and a board. \
+         You decide the parts, what they share, their order and what is merged; the teams build \
+         their parts as they see fit. How to lead them, step by step, is a checklist to read \
+         before you plan: the skill mother-claude:team-leading, else team_playbook \
+         {\"step\": \"leading\"}.\n\n\
+         - Read the brief and the code, then cut the application where the least crosses the \
+         lines: every file has one owner. A part with several features of its own to plan, build \
+         and test is a team; what one or two roles can do stays with yours. Tell your user which \
+         teams you want and why, then ask for each with team_propose_team (template \
+         \"module-team\", the files it owns): every team costs a lead and a final review.\n\
+         - What the parts agree on comes first: the interfaces, types and data between them, \
+         under contracts/, by your contracts role, reviewed and merged before a team builds on \
+         it. Only this team changes those files.\n\
+         - Give each team one result at a time, in order, with what you will check yourself. \
+         Answer its plans and questions soon: it waits for you.\n\
+         - Judge what a team hands over by its fit with the rest, merge one at a time, and never \
+         repair another team's code: what is wrong there goes back to it.\n\
+         - Your report is about the application, not team by team.",
+        &["specs/**", "docs/**", "*.md"],
+        &["plan", "architecture", "review"],
+    );
+    let contracts = RoleDef {
+        effort: Some("high".into()),
+        worktree: true,
+        classes: classes(&["architecture", "implement", "test", "fix"]),
+        ..coder(
+            "contracts",
+            "Contracts and shell",
+            "Writes what the parts agree on, and the shell that holds them together.",
+            "You write what the application's parts agree on, and the code that belongs to none \
+             of them. The contracts are files under contracts/: for each interface what goes in, \
+             what comes out, what happens on an error, with an example and, where the language \
+             has them, the types. The shell is the frame the parts plug into: how it starts, how \
+             a person moves between the parts, the code they share. Several teams build on what \
+             you write at the same time: keep it small, and change it only when your task says \
+             so.",
+        )
+    };
+    let reviewer = reviewer(
+        "Reads this team's changes and what the teams hand over; changes nothing.",
+        "You review what comes into the application: this team's own changes, and what the other \
+         teams hand over. You change nothing. Their own reviewers judged the code; you look at \
+         the fit: the contracts kept, nothing outside a team's part changed, nothing broken that \
+         another part relies on.",
+    );
+    let tester = tester(
+        "tester",
+        "Tester",
+        "Tries the whole application as a user would, once every part is in.",
+        "You try the whole application the way its users will, at a goal's final review. Go from \
+         one part to the next: where two parts meet is where it breaks.",
+        "high",
+    );
+    Template {
+        id: "several-teams".into(),
+        name: "Several teams, one application".into(),
+        description: "The team that leads an application too large for one: a super app, or a \
+                      repository with several large modules. It writes what the parts agree on, \
+                      asks you for a team for each, merges their work, and has the whole checked \
+                      and tried. Up to about three modules, one team is cheaper and quicker."
+            .into(),
+        category: category("software"),
+        examples: vec![
+            example(
+                "One repository, a team for each module",
+                "Start it on a new project: New project… on the start sheet makes an empty git \
+                 repository. Node.js 20 or later on this computer. The lead asks you for two \
+                 teams: start each from its line under Needs you, in a copy of the project.",
+                include_str!("briefs/several-teams.md"),
+                "The contracts and the shell first, then the two modules built at the same time \
+                 in copies of the repository, handed over, reviewed and merged here. The whole \
+                 is checked and tried before you give the last verdict.",
+            ),
+            example(
+                "A super app of mini-apps, a repository each",
+                "Three git repositories on this computer: the shell, and one for each mini-app \
+                 (New project… makes an empty one). Start this team on the shell. When the lead \
+                 asks for the Pay and the Ride team, start each in its own folder, and say where \
+                 it belongs: apps/pay and apps/ride.",
+                include_str!("briefs/several-teams-2.md"),
+                "The contract and the page here, a mini-app in each of the other repositories, \
+                 and the checks run on the three put together, with the version of each mini-app \
+                 the lead accepted.",
+            ),
+        ],
+        roles: vec![lead, contracts, reviewer, tester],
+        shared: vec!["contracts/**".into()],
+        integration: Integration {
+            branch: Some("team".into()),
+            merge_by: Some("lead".into()),
+            gate: Some(INSTALL_AND_TEST.into()),
+            gate_runner: Some(GateRunner::Auto),
+            checks: vec![whole_check("whole", "The whole application", None)],
+            review: Some(true),
+            finish: Some(FinishStep::Merge),
+            target: Some("main".into()),
+            ..Default::default()
+        },
+        idle_stop_minutes: Some(30),
+        approvals: asks_user(),
+        review: reviewed_and_tried(vec![final_stage(
+            "together",
+            "tester",
+            "Do the parts work together? Start the whole application and go through what the \
+             brief promises, one by one, from one part to the next.",
+        )]),
+        ..Default::default()
+    }
+}
+
+/// A team with one part of an application: a module, or a mini-app. Started
+/// for the team that leads it, it takes its goals from there.
+fn module_team() -> Template {
+    let lead = lead(
+        "lead",
+        "Lead",
+        "Plans its part of the application, accepts the work and hands it over.",
+        "You lead one part of an application: a module, or a mini-app. Your team knows it best \
+         and decides how it is built. Split each goal into small tasks for the developers (kind \
+         \"developer\"), each with the files it touches and the check that proves it. Keep to \
+         what the application's parts agreed on (contracts/), and read it again whenever it \
+         changed: your part is judged by how it fits. Report what your part offers now, and what \
+         another part must know to use it.",
+        &["docs/**", "*.md"],
+        &["plan", "architecture", "review"],
+    );
+    let builds = "Builds the team's part, test first, in its own worktree.";
+    let built = "You build one part of a larger application, one task at a time: first a test \
+                 that fails, then the code that makes it pass, then the checks the task names. \
+                 Other parts use yours through what the contracts say: keep to them to the \
+                 letter.";
+    let reviewer = reviewer(
+        "Reads the developers' changes against the task and the contracts; changes nothing.",
+        "You review the developers' changes against their tasks and against what the \
+         application's parts agreed on (contracts/), before the lead accepts them. You change \
+         nothing.",
+    );
+    Template {
+        id: "module-team".into(),
+        name: "Module team".into(),
+        description: "A team for one part of an application: a module, or a mini-app with a \
+                      repository of its own. Two developers share one queue, each in its own \
+                      worktree, and a reviewer reads their changes. Started for the team that \
+                      leads the application, it gets its goals from there."
+            .into(),
+        category: category("software"),
+        examples: vec![example(
+            "One module, on its own",
+            "Started for another team, leave the brief empty: the lead of that team gives it its \
+             goals. This one tries it alone, on a project whose tests run with npm test, or on a \
+             new one. Node.js 20 or later on this computer.",
+            include_str!("briefs/module-team.md"),
+            "src/tags with its tests and a page that says how to use it: each piece built test \
+             first by one of the two developers, read by the reviewer, accepted by the lead.",
+        )],
+        roles: vec![
+            lead,
+            developer(1, builds, built),
+            developer(2, builds, built),
+            reviewer,
+        ],
+        // No branch: a copy has the one its application's team works on.
+        integration: Integration {
+            merge_by: Some("lead".into()),
+            gate: Some("npm test".into()),
+            review: Some(true),
+            ..Default::default()
+        },
+        idle_stop_minutes: Some(30),
+        approvals: asks_user(),
+        review: reviewer_then_lead(),
         ..Default::default()
     }
 }
@@ -1997,6 +2443,9 @@ pub fn builtins() -> Vec<Template> {
         bug_fixing(),
         several_projects(),
         across_computers(),
+        mac_windows_delivery(),
+        several_teams(),
+        module_team(),
         // Writing and content
         content_production(),
         documentation(),

@@ -29,7 +29,7 @@ Everything marked **verified** was checked against Claude Code 2.1.319 on
 
 | | What it is | Where it lives |
 |---|---|---|
-| Template | Roles and how their work comes together; data, not code | `<app data dir>/workflows/<id>.json` (0600), plus twenty built-ins |
+| Template | Roles and how their work comes together; data, not code | `<app data dir>/workflows/<id>.json` (0600), plus twenty-three built-ins |
 | Team | A template applied to a project folder (its **home folder**), the other folders the template names (*Several folders*), an account (a role may have its own: *An account per role*) and per-role overrides; a folder is in one team at a time | `<app data dir>/teams.json` (0600) |
 | Role | A template's role: charter, model, effort, permission mode, worktree, path globs, read-only, budget, autostart | inside the team (a snapshot of the template as started) |
 | Role session | The role's Claude Code session: an **owned** one Mother Claude launched, or a **foreign** live session that took the role | the usual session store; named `<project>/<role>` |
@@ -155,9 +155,9 @@ a warning). A `machine` no
 paired computer matches is a warning on the template and a refusal when a
 team starts with it (`422 machine_unknown`).
 
-Built-ins (fixed; duplicate one to change it), twenty, under the four
-headings Teams › Templates and *Start a team* list them by (`category`,
-below):
+Built-ins (fixed; duplicate one to change it), twenty-three, under the
+four headings Teams › Templates and *Start a team* list them by
+(`category`, below):
 
 * **Software**: **Software delivery** (lead, frontend and backend in
   worktrees, read-only scout, reviewer), **Spec-driven delivery** (a lead
@@ -166,19 +166,39 @@ below):
   reviewer), **End-to-end delivery** (the same team taken all the way:
   Mother Claude runs the gate, `npm test`, on each finished task, the
   reviewer reviews it, the lead merges it into the team's branch `team`
-  and, once a goal's final review approved it, `team` into `main` — the
-  only built-in whose gate runs unasked, so starting it needs the
+  and, once a goal's final review approved it, `team` into `main` — one of
+  the three built-ins whose checks run unasked, so starting it needs the
   dangerous right and the command confirmed: *The gate*), **Bug fixing**
   (a triage lead who reproduces and ranks the bugs, two fixers of the kind
   `fixer` in worktrees of their own, a failing test first, and a
   reviewer), **Several projects** (the folders `api` and, if there is
   one, `library` beside the home folder, the app: a worker in each, in a
   worktree there, and a lead and a reviewer who see all three; the flow is
-  library → API → app) and **Across your computers** (a builder in a
+  library → API → app), **Across your computers** (a builder in a
   worktree here, a role that builds and tests the change on a Windows
   computer, `machine: "os:windows"`, and, if you name it, a worker in a
   folder of another computer, the optional folder `there`, working in
-  place: *A role on another computer*).
+  place: *A role on another computer*), **Mac and Windows delivery**, and
+  the two for an application of several teams (*Teams that work for a
+  team*), **Several teams, one application** and **Module team**.
+  * **Mac and Windows delivery** is started on the Mac, with a paired
+    Windows computer that has the project and gave its *Run*: two
+    developers of the kind `developer` here in worktrees of their own, a
+    Windows developer there (`os:windows`), a read-only reviewer, and a
+    read-only tester on each system. Mother Claude checks every finished
+    task on both (*Checks on other computers*) and a goal's whole change on
+    both; at its final review each tester then builds it and tries it as a
+    user would (stages with `finalOnly`), and `team` is merged into `main`.
+  * **Several teams, one application** leads the others: a lead, a role
+    that writes what the parts agree on (`contracts/**`, the template's
+    `shared` files) and the shell that holds them, a reviewer, and a tester
+    of the whole at a goal's final review. It names no teams: its lead cuts
+    the application into parts and asks you for each team
+    (`team_propose_team`).
+  * **Module team** is what such a team is started from: a lead, two
+    developers in worktrees and a reviewer. It names no branch: its work
+    comes together on the one that is checked out, which a copy has from
+    its project.
 * **Writing & content**: **Content production** (planner, scriptwriter,
   designer, producer, QA, publisher), **Documentation** (editor,
   read-only librarian, writer in a worktree), **Marketing campaign**
@@ -216,15 +236,17 @@ and set your project's. Each built-in asks you to approve a goal's plan
 and to give the last verdict in its final review (`"approvals": {"plan":
 "user", "finish": "user"}`, *Goals*, *Finishing a goal*); a team's start
 may leave either to the team instead. Software delivery, Spec-driven
-delivery, Bug fixing and Several projects review in two stages (*Review
-stages*): first their reviewer — read-only, asking first (`default`), on
-Opus at high effort, never a weaker model or less effort than the roles
-it reviews — for the tasks of class `implement`, `test`, `fix` and
-`other` (a task the classifier could not tell), then the lead for every
-task; End-to-end delivery in one, its reviewer's, for every task. A
-goal's final review goes through the same stages. A template of yours
-whose id a built-in has taken since you saved it goes on under the first
-free `<id>-2`, `<id>-3`…, its file renamed with it.
+delivery, Bug fixing, Several projects, Mac and Windows delivery, Several
+teams and Module team review in two stages (*Review stages*): first their
+reviewer — read-only, asking first (`default`), on Opus at high effort,
+never a weaker model or less effort than the roles it reviews — for the
+tasks of class `implement`, `test`, `fix` and `other` (a task the
+classifier could not tell), then the lead for every task; End-to-end
+delivery in one, its reviewer's, for every task. A goal's final review
+goes through the same stages, with the testers' between the two in Mac and
+Windows delivery and Several teams. A template of yours whose id a
+built-in has taken since you saved it goes on under the first free
+`<id>-2`, `<id>-3`…, its file renamed with it.
 
 **What a template is for, and examples.** `category` names one of
 `software`, `content`, `research`, `business` (another id is listed under
@@ -2086,7 +2108,7 @@ computer's name or id, or a system — `os:windows`, `os:macos`, `os:linux`.
 None: this computer, as the gate.
 
 ```json
-{"id": "windows", "title": "The tests on Windows", "cmd": "npm test",
+{"id": "windows", "title": "The tests on Windows", "cmd": "npm install-test",
  "machine": "os:windows"}
 ```
 
@@ -2115,6 +2137,11 @@ None: this computer, as the gate.
   The command is in that computer's shell (PowerShell on Windows). That
   computer needs a copy of the project, and must have given this one *Run*.
   It takes at most 120 minutes: what a computer gives a run of another one.
+  The folder starts without what git ignores, so **the command installs what
+  it needs** (`npm install-test`, not `npm test`); so does the gate of a team
+  whose work comes from other computers or other teams, which is checked in a
+  folder of Mother Claude's own as well. Several commands in one line are
+  written for that computer's shell: Windows PowerShell has no `&&`.
 * **A run has a lane for each computer.** What runs here runs in turn, as
   ever; what runs on DESKTOP-PC runs in turn there, meanwhile: one at a time
   on each computer, all on the run's one commit. The first step that does

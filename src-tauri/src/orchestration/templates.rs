@@ -962,21 +962,29 @@ mod tests {
         );
     }
 
+    /// The built-ins that go the whole way: Mother Claude runs their checks,
+    /// which their start confirms, and their lead merges what you approved.
+    const WHOLE_WAY: [&str; 3] = [
+        "end-to-end-delivery",
+        "mac-windows-delivery",
+        "several-teams",
+    ];
+
     #[test]
     fn every_builtin_is_valid_and_safe() {
         let all = builtins();
-        assert_eq!(all.len(), 20);
+        assert_eq!(all.len(), 23);
         for t in &all {
             let r = validate(t);
             assert!(r.ok(), "{}: {:?}", t.id, r.errors);
             assert!(r.warnings.is_empty(), "{}: {:?}", t.id, r.warnings);
             assert!(t.lead().is_some(), "{}", t.id);
             assert!(!t.needs_dangerous(), "{}: built-ins never bypass", t.id);
-            // The lead runs the gate, but in the one built-in that shows
-            // the whole way: its start asks for the command, confirmed.
+            // The lead runs the gate, but in the ones that go the whole
+            // way: their start asks for the commands, confirmed.
             assert_eq!(
                 t.runs_unasked(),
-                t.id == "end-to-end-delivery",
+                WHOLE_WAY.contains(&t.id.as_str()),
                 "{}: the lead runs the gate",
                 t.id
             );
@@ -1028,6 +1036,9 @@ mod tests {
                 "bug-fixing",
                 "several-projects",
                 "across-computers",
+                "mac-windows-delivery",
+                "several-teams",
+                "module-team",
                 "content-production",
                 "documentation",
                 "marketing-campaign",
@@ -1114,6 +1125,69 @@ mod tests {
         );
         assert_eq!(across.role("remote").unwrap().folder_slot(), Some("there"));
         assert!(across.folder("there").unwrap().optional);
+        // Mac and Windows delivery: each finished task is checked on both,
+        // the whole too, and a tester on each tries only the whole.
+        let both = builtin("mac-windows-delivery");
+        let there: Vec<&str> = both
+            .roles
+            .iter()
+            .filter(|r| r.machine_spec() == Some("os:windows"))
+            .map(|r| r.id.as_str())
+            .collect();
+        assert_eq!(there, ["windows-developer", "windows-tester"]);
+        let checks: Vec<(&str, Option<&str>, bool)> = both
+            .integration
+            .checks
+            .iter()
+            .map(|c| (c.id.as_str(), c.machine_spec(), c.whole))
+            .collect();
+        assert_eq!(
+            checks,
+            [
+                ("windows", Some("os:windows"), false),
+                ("whole-mac", Some("os:macos"), true),
+                ("whole-windows", Some("os:windows"), true),
+            ]
+        );
+        let stages: Vec<(&str, bool)> = both
+            .stages()
+            .iter()
+            .map(|s| (s.by.as_str(), s.final_only))
+            .collect();
+        assert_eq!(
+            stages,
+            [
+                ("reviewer", false),
+                ("mac-tester", true),
+                ("windows-tester", true),
+                ("lead", false),
+            ]
+        );
+        // What Mother Claude runs installs first: work that comes from
+        // another computer or another team is checked where nothing is.
+        for id in ["mac-windows-delivery", "several-teams"] {
+            let t = builtin(id);
+            assert_eq!(t.gate_command(), Some("npm install-test"), "{id}");
+            assert!(
+                t.integration
+                    .checks
+                    .iter()
+                    .all(|c| c.cmd == "npm install-test"),
+                "{id}"
+            );
+        }
+        // Several teams: what the parts agree on is known to all of them,
+        // and the whole is checked and tried.
+        let lead = builtin("several-teams");
+        assert_eq!(lead.shared, ["contracts/**"]);
+        assert!(lead.teams.is_empty(), "its lead asks for the ones it needs");
+        assert!(lead.integration.checks.iter().any(|c| c.whole));
+        assert!(lead.stages().iter().any(|s| s.final_only));
+        // A module team works on the branch that is checked out, which a
+        // copy takes from the application, and merges into no other.
+        let module = builtin("module-team");
+        assert_eq!(module.team_branch(), None);
+        assert_eq!(module.finish_step(), FinishStep::Keep);
         // A checker that recomputes writes its own scripts, nowhere else.
         let checker = builtin("data-analysis").role("checker").unwrap().clone();
         assert!(!checker.read_only && checker.mode() == "default");
@@ -1143,8 +1217,10 @@ mod tests {
                     .collect(),
             };
             assert!(!reviewers.is_empty(), "{}: {}", t.id, stage.id);
+            // (A role that changes nothing leaves no work to review.)
             let reviewed = t.roles.iter().filter(|r| {
                 !r.lead
+                    && !r.read_only
                     && !reviewers.iter().any(|x| x.id == r.id)
                     && (stage.classes.is_empty() || r.classes.iter().any(|c| stage.covers(Some(c))))
             });
@@ -2410,10 +2486,10 @@ mod tests {
         assert_eq!(back["integration"]["gateRunner"], "auto");
         assert_eq!(back["integration"]["gateMinutes"], 45);
         assert_eq!(back["integration"]["future"], true);
-        // The built-ins leave the gate with the lead, but End-to-end
-        // delivery, whose start confirms the command; none says how long.
+        // The built-ins leave the gate with the lead, but the ones that go
+        // the whole way, whose start confirms it; none says how long.
         for b in builtins() {
-            let auto = b.id == "end-to-end-delivery";
+            let auto = WHOLE_WAY.contains(&b.id.as_str());
             assert_eq!(b.runs_unasked(), auto, "{}", b.id);
             assert_eq!(b.gate_minutes(), DEFAULT_GATE_MINUTES);
             let v = serde_json::to_value(&b).unwrap();
@@ -2476,6 +2552,24 @@ mod tests {
             "{:?}",
             r.warnings
         );
+        // Work brought back from another computer too, once a check names
+        // one; before that the lead runs it on that work.
+        let mut away = shared.clone();
+        away.roles[3].machine = Some("os:windows".into());
+        let r = validate(&away);
+        assert!(
+            r.warnings[0].message.ends_with("for the tasks of docs."),
+            "{:?}",
+            r.warnings
+        );
+        away.integration.checks = vec![Check {
+            id: "windows".into(),
+            title: "On Windows".into(),
+            cmd: "npm test".into(),
+            machine: Some("os:windows".into()),
+            ..Default::default()
+        }];
+        assert_eq!(validate(&away), Report::default());
         shared.roles[1].worktree = false;
         let r = validate(&shared);
         assert!(r.ok(), "{:?}", r.errors);
@@ -2486,6 +2580,42 @@ mod tests {
             "{:?}",
             r.warnings
         );
+    }
+
+    #[test]
+    fn a_read_only_role_needs_a_worktree_only_to_try_what_it_reviews() {
+        let mut t = parse(
+            &json!({
+                "id": "tried",
+                "name": "Tried",
+                "roles": [
+                    {"id": "lead", "title": "Lead", "lead": true},
+                    {"id": "dev", "title": "Dev", "worktree": true},
+                    {"id": "tester", "title": "Tester", "readOnly": true, "worktree": true}
+                ]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let warned = |t: &Template| -> Vec<String> {
+            let r = validate(t);
+            assert!(r.ok(), "{:?}", r.errors);
+            r.warnings.into_iter().map(|i| i.path).collect()
+        };
+        assert_eq!(warned(&t), ["roles[2].worktree"]);
+        // A stage that names it, or its kind: it builds and runs the work.
+        for by in ["tester", "testers"] {
+            t.roles[2].kind = (by == "testers").then(|| by.to_string());
+            t.review = Some(Review {
+                stages: vec![Stage {
+                    id: "tried".into(),
+                    by: by.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            assert_eq!(warned(&t), [""; 0], "{by}");
+        }
     }
 
     #[test]
@@ -2522,11 +2652,11 @@ mod tests {
         let future: Template = serde_json::from_value(v).unwrap();
         assert_eq!(future.finish_step(), FinishStep::Keep);
         // The built-ins keep the work on the team's branch once you gave
-        // the final verdict, but End-to-end delivery, which merges it.
+        // the final verdict, but the ones that go the whole way merge it.
         for b in builtins() {
-            let step = match b.id.as_str() {
-                "end-to-end-delivery" => FinishStep::Merge,
-                _ => FinishStep::Keep,
+            let step = match WHOLE_WAY.contains(&b.id.as_str()) {
+                true => FinishStep::Merge,
+                false => FinishStep::Keep,
             };
             assert_eq!(b.finish_step(), step, "{}", b.id);
             assert!(b.finish_by_user(), "{}", b.id);

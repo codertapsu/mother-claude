@@ -7447,6 +7447,92 @@ async fn a_lead_asks_for_a_team_and_only_the_user_starts_it() {
     );
 }
 
+/// *Several teams, one application* and *Module team* as they ship: what the
+/// first runs is confirmed, its lead asks for a team from the second, the
+/// user starts it in a copy, and a task for it is planned there under the
+/// leading lead, whose review the finished work goes to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_built_ins_for_several_teams_work_together() {
+    use mother_claude_lib::orchestration::board::Goal;
+    use mother_claude_lib::orchestration::templates::FinishStep;
+    use mother_claude_lib::orchestration::{delegation, links};
+    let f = boot().await;
+    let desk = f.desktop();
+    repository(&f.project);
+    git(&f.project, &["switch", "-q", "-c", "team"]);
+    let mut start = json!({ "project": f.project(), "template": "several-teams",
+                            "brief": "Build a daybook." });
+    let (s, e) = f.call("POST", "/teams", &desk, Some(start.clone())).await;
+    assert_eq!(
+        (s, &e["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("confirm_command"))
+    );
+    start["acceptCommand"] = e["error"]["sha256"].clone();
+    let (s, v) = f.call("POST", "/teams", &desk, Some(start)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let app = v["id"].as_str().unwrap().to_string();
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&app, "lead").expect("the leading lead");
+    let here = |name: &'static str, args: Value| f.tool(Some(&lead), name, args);
+
+    // ── asked for, and started in a copy: on the branch it has ──
+    let ask = json!({ "id": "tasks", "title": "Tasks", "description": "What is to be done.",
+                      "template": "module-team", "owns": ["src/tasks/**"],
+                      "why": "It has three features of its own." });
+    assert_eq!(json_of(&here("team_propose_team", ask).await)["request"], 1);
+    let made = json!({ "project": f.project(), "name": "shop-tasks" });
+    let (s, v) = f.call("POST", "/teams/copies", &desk, Some(made)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let copy = PathBuf::from(v["path"].as_str().unwrap());
+    let body = json!({ "project": copy, "template": "module-team",
+                       "ledBy": { "team": app, "request": 1 } });
+    let (s, v) = f.call("POST", "/teams", &desk, Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let tasks = f.st.teams.get(v["id"].as_str().unwrap()).unwrap();
+    std::fs::create_dir_all(copy.join("src/tasks")).unwrap();
+    let tip = commit_in(&copy, &[("src/tasks/a.txt", "a\n")], "a task");
+    assert_eq!(git(&copy, &["branch", "--show-current"]), "team");
+    assert_eq!(
+        delegation::branch_tip(&f.st, &tasks).await.as_deref(),
+        Some(&*tip)
+    );
+
+    // ── its part, once the user approved the application's plan: a goal
+    //    there, whose plan the leading lead approves ──
+    let part = json!({ "title": "Tasks", "goal": "Add, list and finish a task.",
+                       "team": "shop-tasks", "goalId": 1 });
+    json_of(&here("task_create", part).await);
+    json_of(&here("team_goal", json!({ "id": 1, "status": "active" })).await);
+    let yes = json!({ "status": "active" });
+    let (s, v) = f
+        .call("PATCH", &format!("/teams/{app}/goals/1"), &desk, Some(yes))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let goal = || -> Option<Goal> {
+        let boards = &f.st.teams.boards;
+        boards.read(&tasks.project, |b| b.goal(1).cloned())
+    };
+    tick_until(&f.st, "its lead has the goal", || {
+        goal().is_some() && f.role_session(&tasks.id, "lead").is_some()
+    })
+    .await;
+    let theirs = f.role_session(&tasks.id, "lead").unwrap();
+    let there = |name: &'static str, args: Value| tool_in(&f, &copy, &theirs, name, args);
+    let add = json!({ "title": "Add", "goal": "Add a task.", "kind": "developer", "goalId": 1 });
+    json_of(&there("task_create", add).await);
+    json_of(&there("team_goal", json!({ "id": 1, "status": "active" })).await);
+    assert_eq!(goal().unwrap().status.as_str(), "planning");
+    let approve = json!({ "team": "shop-tasks", "id": 1, "status": "active" });
+    json_of(&here("team_goal", approve).await);
+    let g = goal().unwrap();
+    assert_eq!(g.status.as_str(), "active");
+    // Its own review, without a last verdict of the user's, then this team's.
+    let stages = tasks.review_rule().final_stages_for(&g);
+    let stages: Vec<&str> = stages.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(stages, ["reviewer", "lead"]);
+    assert_eq!(links::finish_of(&tasks, &g), FinishStep::HandOver);
+}
+
 /// Goals: the brief is goal 1, the lead hears of each open goal once — in
 /// its first message, or while it runs — and the board's work is for them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

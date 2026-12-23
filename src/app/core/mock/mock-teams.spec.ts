@@ -57,6 +57,9 @@ describe('MockTeams', () => {
       'bug-fixing',
       'several-projects',
       'across-computers',
+      'mac-windows-delivery',
+      'several-teams',
+      'module-team',
       'content-production',
       'documentation',
       'marketing-campaign',
@@ -77,7 +80,7 @@ describe('MockTeams', () => {
     // Built-ins with the server's flows (arranged by the editor), yours
     // placed by it.
     expect(builtin.map((t) => t.flow?.length ?? 0)).toEqual([
-      2, 0, 0, 0, 3, 2, 5, 1, 4, 2, 1, 3, 2, 3, 1, 2, 4, 3, 4, 3,
+      2, 0, 0, 0, 3, 2, 0, 0, 0, 5, 1, 4, 2, 1, 3, 2, 3, 1, 2, 4, 3, 4, 3,
     ]);
     const content = builtin.find((t) => t.id === 'content-production');
     expect(content?.flow?.[0]).toEqual({
@@ -705,6 +708,17 @@ describe('MockTeams', () => {
     const v = await call('/team-templates/validate', 'POST', staged);
     expect(v.body.ok).toBe(true);
     expect(v.body.warnings).toHaveLength(3);
+    // What a role on another computer brings back is checked only once a
+    // check names a computer.
+    const away: Partial<TeamTemplate> = {
+      ...staged,
+      roles: [roles[0], { ...roles[1], machine: 'os:windows' }, roles[2]],
+      integration: { gate: 'npm test', gateRunner: 'auto' },
+    };
+    expect(templateWarnings(away).map((i) => i.path)).toEqual(['integration.gateRunner']);
+    const checks = [{ id: 'windows', title: 'Windows', cmd: 'npm test', machine: 'os:windows' }];
+    away.integration = { ...away.integration, checks };
+    expect(templateWarnings(away)).toEqual([]);
   });
 
   it('reports a flow that names no role, a role to itself, twice, a long note', async () => {

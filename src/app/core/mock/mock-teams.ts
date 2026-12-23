@@ -645,8 +645,11 @@ export function templateWarnings(t: Partial<TeamTemplate>): TemplateIssue[] {
   }
   const i = t.integration ?? {};
   if (i.gateRunner === 'auto' && checkCommands(i).length) {
-    const shared = roles.filter((r) => !r.lead && !r.worktree && !r.readOnly).map((r) => r.id);
-    if (roles.every((r) => r.lead || !r.worktree)) {
+    // Once a check names a computer, what roles elsewhere bring back too.
+    const everywhere = (i.checks ?? []).some((c) => !!c.machine?.trim());
+    const gated = (r: RoleDef) => !!r.worktree || (everywhere && !!r.machine?.trim());
+    const shared = roles.filter((r) => !r.lead && !r.readOnly && !gated(r)).map((r) => r.id);
+    if (roles.every((r) => r.lead || !gated(r))) {
       out.push({
         path: 'integration.gateRunner',
         message:

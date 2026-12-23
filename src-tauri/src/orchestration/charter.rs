@@ -1062,6 +1062,13 @@ impl Charter<'_> {
             true => format!(" {FIRST_COMMANDS}"),
             false => String::new(),
         };
+        if role.read_only {
+            return format!(
+                "- You work in a git worktree of your own (branch worktree-{}): what you build and \
+                 run stays there. Commit, push and merge nothing.{first}\n",
+                role.id
+            );
+        }
         format!(
             "- You work in a git worktree of your own (branch worktree-{}). Commit your work \
              there{before}; never push, and never merge into {branch}: the lead integrates.{first}\n",
@@ -1838,11 +1845,12 @@ fn whole_words(t: &super::templates::Template, on: &CheckComputers) -> Option<St
     (!words.is_empty()).then(|| words.join(", then "))
 }
 
-/// The computer a check runs on, after its command: " on DESKTOP-PC";
-/// nothing for this one.
+/// The computer a check runs on, after its command: " on DESKTOP-PC", " here"
+/// beside one that runs elsewhere; nothing when they all run on this one.
 fn on_computer(c: &super::templates::Check, on: &CheckComputers) -> String {
     match on.get(&c.id).filter(|x| x.machine.is_some()) {
         Some(x) => format!(" on {}", x.name),
+        None if on.values().any(|x| x.machine.is_some()) => " here".into(),
         None => String::new(),
     }
 }
@@ -1893,6 +1901,7 @@ fn computer_words(spec: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::orchestration::computers::CheckComputer;
     use crate::orchestration::teams::{label_of, Starter, TeamFolder};
     use crate::orchestration::templates::{self, FolderSlot, Template};
     use std::collections::BTreeMap;
@@ -1926,10 +1935,23 @@ mod tests {
     }
 
     /// A team of `template` with each folder it names where a start puts
-    /// it, `/w/shop-<slot>`.
+    /// it, `/w/shop-<slot>`, and each check that names a computer on the one
+    /// a start finds: this Mac, or the Windows computer beside it.
     fn started(template: Template) -> Team {
         let slots: Vec<String> = template.folders.iter().map(|f| f.id.clone()).collect();
         let mut team = team_of(template);
+        for c in &team.template.integration.checks {
+            let Some(spec) = c.machine_spec() else {
+                continue;
+            };
+            let windows = spec == "os:windows";
+            let on = CheckComputer {
+                machine: windows.then(|| "mc_windows".to_string()),
+                name: if windows { "DESKTOP-PC" } else { "MacBook" }.into(),
+                ..Default::default()
+            };
+            team.check_machines.insert(c.id.clone(), on);
+        }
         for id in slots {
             let path = format!("/w/shop-{id}");
             team.folders.insert(

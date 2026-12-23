@@ -506,7 +506,7 @@ that turned into several commits, or was done differently, says so here and unde
 
 ### M5 — Ready to use, and the release
 
-- [ ] 1. `feat(teams): three templates for one application on every system`
+- [x] 1. `feat(teams): three templates for one application on every system`
 - [ ] 2. `feat(ui): examples and How it works for several teams`
 - [ ] 3. `docs(help): several teams, every system`
 - [ ] 4. `docs(teams): Teams 4 is done`
@@ -539,4 +539,5 @@ that turned into several commits, or was done differently, says so here and unde
 | M3.10 | (new) | The leading lead hears of every team that starts to work for its own, asked for or not, with the name it gives work by: else it would learn of a team only by looking |
 | M3.11 | `PLUGIN_VERSION` | Unchanged: it carries the app's version, and the skills are written into the app's own copy of the plugin at each start. Leading other teams has a checklist of its own (`leading`), as the planning one had no room left for it |
 | M4.5 | One commit from the accepted versions, each at its place | The place is the team's own (`LedBy.mount`, from its template or its start), so a team no template names has one too. A mini-app nothing was accepted of yet goes in as it was before its first goal, and one nobody started is named as missing. All the checks on the whole run, whatever files they name, since nobody reads what changed in the other repositories |
+| M5.1 | *Mac and Windows delivery*, *Several teams, one application*, *Module team* | The first two install before they test (`npm install-test`): work that comes from another computer or another team is checked in a folder that starts without dependencies. The leading template names no teams, so its lead cuts the application for the brief it gets and asks you for each. The module team names no branch: a copy has the one its application's team works on. A read-only role that a review stage names may have a worktree without a warning, as the testers build there, and the check of a template no longer says that the lead runs the gate for roles elsewhere once a check names a computer |
 | M5.1 | (new) | A goal the leading team gave no longer waits for your last verdict in the team that does it, whatever that team's template says, unless the link asks you: you give the one on the whole application, as the plan has it, and every other built-in template can be a module's team too |

@@ -13,7 +13,7 @@ const ids = (t: TeamTemplate) => teamJourney(t).stations.map((s) => s.id);
 
 describe('teamJourney', () => {
   it('walks every built-in from the brief to the finish, each beat at one of its stations', () => {
-    expect(builtins.length).toBe(20);
+    expect(builtins.length).toBe(23);
     for (const t of builtins) {
       const j = teamJourney(t);
       const at = j.stations.map((s) => s.id);

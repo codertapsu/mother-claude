@@ -323,7 +323,11 @@ pub fn validate(t: &Template) -> Report {
                 "The lead usually integrates in the main checkout, not a worktree.",
             );
         }
-        if role.read_only && role.worktree {
+        // (One that reviews may build and run there what it reviews.)
+        let kind = role.kind_name();
+        let mut stages = t.stages().iter().map(|s| s.by.as_str());
+        let reviews = stages.any(|by| by == role.id || kind == Some(by));
+        if role.read_only && role.worktree && !reviews {
             r.warn(at("worktree"), "A read-only role needs no worktree.");
         }
         if let Some(b) = role.budget_usd {
@@ -666,15 +670,18 @@ pub(super) fn validate_gate(t: &Template, r: &mut Report) {
         );
         return;
     }
-    // Mother Claude runs it in a role's own worktree only; a role that
-    // changes nothing has no work to gate.
+    // Mother Claude runs it in a role's own worktree and, once a check names
+    // a computer, on what the roles on other computers bring back; a role
+    // that changes nothing has no work to gate.
+    let everywhere = t.checks().iter().any(|c| c.machine_spec().is_some());
+    let gated = |x: &RoleDef| x.worktree || everywhere && x.machine_spec().is_some();
     let shared: Vec<&str> = t
         .roles
         .iter()
-        .filter(|x| !x.lead && !x.worktree && !x.read_only)
+        .filter(|x| !x.lead && !x.read_only && !gated(x))
         .map(|x| x.id.as_str())
         .collect();
-    if t.roles.iter().all(|x| x.lead || !x.worktree) {
+    if t.roles.iter().all(|x| x.lead || !gated(x)) {
         r.warn(
             "integration.gateRunner",
             "No role works in a worktree of its own: Mother Claude runs the gate only there, so \
