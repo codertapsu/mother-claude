@@ -7,6 +7,7 @@ Mother Claude app on this computer; nothing goes through the internet on its
 way, and it does nothing on a site until you let it.
 
 - [Install it](#install-it)
+- [Update it](#update-it)
 - [Pair it with Mother Claude](#pair-it-with-mother-claude)
 - [Work on a page with a session you already have](#work-on-a-page-with-a-session-you-already-have)
 - [What you see while a session works](#what-you-see-while-a-session-works)
@@ -42,6 +43,21 @@ installed. That is expected for side-loaded extensions.
 
 Each browser is paired separately: install it in Edge and in Chrome, and both
 show up in Mother Claude. A session can then work in both at once.
+
+## Update it
+
+A side-loaded extension does not update itself. The notes of each Mother
+Claude release say which version of the extension it brings; yours is on its
+card on the browser's extensions page.
+
+1. Download the new `mother-claude-chrome-<version>.zip` and unzip it.
+2. Put its files into the folder you loaded the extension from, in place of
+   the old ones.
+3. On the extensions page, press the reload arrow on Mother Claude's card.
+
+The pairing stays. Do not remove the extension first: that forgets the
+pairing, and the browser needs a new code. Update it while no session works
+in the browser: a reload ends what they do there.
 
 ## Pair it with Mother Claude
 

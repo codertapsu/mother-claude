@@ -1,8 +1,9 @@
 # ChatGPT in Mother Claude
 
 **Status: approved on 2026-12-23, grounded in v0.22.0 (main at `7e9e0a00`), built without its
-team role (M4) and its video tool (M5). The [Progress](#progress) section says what came out of
-each step.** This is the plan the work follows. Where
+team role (M4) and its video tool (M5), and released as v0.23.0 on 2026-12-24. The
+[Progress](#progress) section says what came out of each step.** This is the plan the work
+followed. Where
 the implementation has to depart from it, the departure and its reason are written under
 [Changes to this plan](#changes-to-this-plan) in the same commit. What ships is described in
 [CHATGPT.md](CHATGPT.md), which each milestone updates.
