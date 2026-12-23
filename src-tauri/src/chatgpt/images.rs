@@ -238,7 +238,26 @@ pub fn inside(folder: &str) -> ApiResult<()> {
         .ok_or_else(|| invalid_folder("Name a folder inside the project."))
 }
 
+/// Where `dir` leads, whether it is there or not: the links of the part that
+/// is there followed, the rest as it is written.
+fn leads_to(dir: &Path) -> std::io::Result<PathBuf> {
+    let mut there = dir;
+    let mut rest = Vec::new();
+    loop {
+        match (std::fs::symlink_metadata(there), there.parent()) {
+            (Err(e), Some(up)) if e.kind() == std::io::ErrorKind::NotFound => {
+                rest.extend(there.file_name());
+                there = up;
+            }
+            _ => break,
+        }
+    }
+    let real = crate::claude::paths::canonicalize(there)?;
+    Ok(rest.into_iter().rev().fold(real, |at, part| at.join(part)))
+}
+
 /// Write a picture into `<project>/<folder>`, under a name nothing has yet.
+/// Nothing is made before it is known where that leads.
 pub fn write_into(
     project: &Path,
     folder: &str,
@@ -252,13 +271,20 @@ pub fn write_into(
     let relative = Path::new(folder);
     let failed = |e: std::io::Error| ApiError::internal(format!("Could not save the picture: {e}"));
     let dir = project.join(relative);
-    std::fs::create_dir_all(&dir).map_err(failed)?;
-    // Where it leads: a link out of the project is not inside it.
-    let real = crate::claude::paths::canonicalize(&dir).map_err(failed)?;
     let root = crate::claude::paths::canonicalize(project).map_err(failed)?;
-    if !real.starts_with(&root) {
-        return Err(invalid_folder("That folder leads out of the project."));
-    }
+    // A link out of the project is not inside it.
+    let place = || -> ApiResult<PathBuf> {
+        let real = leads_to(&dir).map_err(failed)?;
+        if !real.starts_with(&root) {
+            return Err(invalid_folder("That folder leads out of the project."));
+        }
+        crate::user_file::check_place(&real.join(name), reserved)
+            .map_err(|e| ApiError::unprocessable("invalid_folder", e))?;
+        Ok(real)
+    };
+    place()?;
+    std::fs::create_dir_all(&dir).map_err(failed)?;
+    let real = place()?;
     let ending = match media_type {
         "image/jpeg" => "jpg",
         "image/gif" => "gif",
@@ -272,8 +298,6 @@ pub fn write_into(
             format!("{name}-{n}.{ending}")
         };
         let path = real.join(&file);
-        crate::user_file::check_place(&path, reserved)
-            .map_err(|e| ApiError::unprocessable("invalid_folder", e))?;
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -352,6 +376,13 @@ mod tests {
             &[crate::claude::paths::canonicalize(dir.path()).unwrap()],
         );
         assert!(kept.is_err(), "nor into a folder that is not for files");
+        // Refused before anything is made there.
+        let config = dir.path().join("config");
+        std::fs::create_dir(&config).unwrap();
+        let reserved = [crate::claude::paths::canonicalize(&config).unwrap()];
+        let into = |folder: &str| write_into(dir.path(), folder, "x", PNG, "image/png", &reserved);
+        assert!(into("config/skills/art").is_err());
+        assert_eq!(std::fs::read_dir(&config).unwrap().count(), 0);
     }
 
     #[cfg(unix)]
@@ -363,8 +394,16 @@ mod tests {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::create_dir_all(&out).unwrap();
         std::os::unix::fs::symlink(&out, project.join("link")).unwrap();
-        assert!(write_into(&project, "link", "x", PNG, "image/png", &[]).is_err());
-        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+        for folder in ["link", "link/new/deeper"] {
+            assert!(write_into(&project, folder, "x", PNG, "image/png", &[]).is_err());
+        }
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0, "nothing made");
+        // One that leads elsewhere inside it is.
+        std::fs::create_dir(project.join("art")).unwrap();
+        std::os::unix::fs::symlink("art", project.join("inside")).unwrap();
+        let saved = write_into(&project, "inside/new", "x", PNG, "image/png", &[]).unwrap();
+        assert!(Path::new(&saved.path).is_file());
+        assert!(project.join("art/new/x.png").is_file());
     }
 
     #[test]
