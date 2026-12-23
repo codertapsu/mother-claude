@@ -13,6 +13,7 @@ const IDS = [
   'backup',
   'browser',
   'teams',
+  'teams-apps',
   'capacity',
   'claude-code-tools',
   'plugins',

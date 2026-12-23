@@ -843,7 +843,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Nhấn **Bắt đầu nhóm**.',
         ],
         points: [
-          'Các mẫu có sẵn. **Phần mềm**: Software delivery (phát triển phần mềm), Spec-driven delivery (phát triển theo đặc tả), End-to-end delivery (từ đặc tả đến khi gộp), Bug fixing (sửa lỗi), Several projects (nhiều dự án) và Across your computers (trên các máy tính của bạn). **Viết & nội dung**: Content production (sản xuất nội dung), Documentation (tài liệu), Marketing campaign (chiến dịch tiếp thị), Long-form writing (viết dài), Translation & localization (dịch và bản địa hóa) và Course & training material (khóa học và tài liệu đào tạo). **Nghiên cứu & dữ liệu**: Research & analysis (nghiên cứu và phân tích) và Data analysis & report (phân tích dữ liệu và báo cáo). **Kinh doanh & vận hành**: Browser operations (thao tác trình duyệt), Support knowledge base (kho kiến thức hỗ trợ), Proposal & RFP response (đề xuất và hồ sơ dự thầu), Policy & contract review (rà soát chính sách và hợp đồng), Hiring kit (bộ tài liệu tuyển dụng) và Event planning (lên kế hoạch sự kiện).',
+          'Các mẫu có sẵn. **Phần mềm**: Software delivery (phát triển phần mềm), Spec-driven delivery (phát triển theo đặc tả), End-to-end delivery (từ đặc tả đến khi gộp), Bug fixing (sửa lỗi), Several projects (nhiều dự án), Across your computers (trên các máy tính của bạn), Mac and Windows delivery (ứng dụng cho Mac và Windows), Several teams, one application (nhiều nhóm, một ứng dụng) và Module team (nhóm làm một phần). **Viết & nội dung**: Content production (sản xuất nội dung), Documentation (tài liệu), Marketing campaign (chiến dịch tiếp thị), Long-form writing (viết dài), Translation & localization (dịch và bản địa hóa) và Course & training material (khóa học và tài liệu đào tạo). **Nghiên cứu & dữ liệu**: Research & analysis (nghiên cứu và phân tích) và Data analysis & report (phân tích dữ liệu và báo cáo). **Kinh doanh & vận hành**: Browser operations (thao tác trình duyệt), Support knowledge base (kho kiến thức hỗ trợ), Proposal & RFP response (đề xuất và hồ sơ dự thầu), Policy & contract review (rà soát chính sách và hợp đồng), Hiring kit (bộ tài liệu tuyển dụng) và Event planning (lên kế hoạch sự kiện).',
           'Ngoài nhóm Phần mềm, một mẫu làm việc trong bất kỳ thư mục nào: hãy tạo một thư mục bằng **Dự án mới…** cho kế hoạch và công việc. Các vai trò chỉ làm trên tệp của mình, và vai trò kiểm tra công việc không thay đổi gì.',
           'Khi mẫu để Mother Claude chạy cổng kiểm tra, **Bắt đầu nhóm** trước hết hiện lệnh của nó, lệnh này sẽ chạy mà không hỏi ai trên mã mà một vai trò vừa viết: chỉ nhấn **Cho chạy lệnh và bắt đầu nhóm** nếu bạn tin lệnh đó. Việc này cần ứng dụng máy tính hoặc một thiết bị bạn đã cho phép thao tác nguy hiểm, và **Tiếp tục** cũng hỏi như vậy.',
           'Mỗi thư mục chỉ thuộc một nhóm tại một thời điểm. Vai trò có worktree riêng cần thư mục của nó là một kho git.',
@@ -1056,6 +1056,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         ],
         points: [
           'Lệnh chạy ở đó trong một thư mục riêng của Mother Claude, với đúng mã nguồn cần kiểm tra: thư mục dự án trên máy đó không bao giờ bị động đến.',
+          'Thư mục đó ban đầu không có những gì git bỏ qua, nên lệnh phải tự cài những gì nó cần trước: chẳng hạn `npm install-test`, lệnh này cài xong mới chạy các bài kiểm thử.',
           'Một lần trượt trả tác vụ về cho vai trò của nó kèm kết quả in ra trên máy đó. Trang của tác vụ và của mục tiêu hiện từng máy cùng các lệnh kiểm tra của nó, và **Nhật ký**.',
           'Một máy tính đang tắt không bao giờ làm một lệnh kiểm tra bị trượt. Các lệnh của nó chờ, nói rõ vì sao, và tự chạy tiếp khi máy trở lại. Sau mười phút, chúng nằm trong **Cần bạn**, và điện thoại của bạn nhận một thông báo (**Lỗi**).',
           '**Tiếp tục mà không có** máy đó khi bạn không muốn chờ. Đó không phải là đạt: mục tiêu ghi lại vĩnh viễn rằng nó chưa được kiểm tra ở đó và ai đã quyết định, và lần xem xét cuối đọc được điều đó. Không phiên nào quyết định được việc này.',
@@ -1213,6 +1214,9 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         tips: [
           'Một nhóm sẽ rẻ hơn khi mỗi vai trò có thể phụ trách một mô-đun, tới khoảng ba mô-đun: mỗi nhóm thêm vào là thêm một trưởng nhóm và một lần xem xét cuối. Nhiều nhóm có lợi khi mỗi mô-đun có các tính năng riêng cần lập kế hoạch, xây dựng và kiểm thử cùng lúc.',
         ],
+        links: [
+          { label: 'Xem Làm một ứng dụng với một hoặc nhiều nhóm', path: '/help/teams-apps' },
+        ],
       },
       {
         heading: 'Xem và điều khiển toàn bộ ứng dụng',
@@ -1318,6 +1322,138 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Một phiên có thể đề xuất một mẫu: hãy mô tả nhóm bạn cần cho bất kỳ phiên nào. Những gì nó soạn hiện ở **Do các phiên của bạn đề xuất**, kèm lý do; **Đọc toàn bộ** hiện nó như **Nhập…**, bỏ ra các máy tính và tài khoản, và **Lưu** biến nó thành một mẫu của bạn. **Bỏ qua** gỡ nó đi. Không có gì bắt đầu cho đến khi bạn bắt đầu một nhóm từ mẫu này.',
         ],
         links: [{ label: 'Mở Mẫu quy trình', path: '/teams/templates' }],
+      },
+    ],
+  },
+  'teams-apps': {
+    id: 'teams-apps',
+    title: 'Làm một ứng dụng với một hoặc nhiều nhóm',
+    icon: 'monitor',
+    group: 'teams',
+    summary:
+      'Cách tổ chức nào hợp với ứng dụng cho Mac và Windows, ứng dụng có các mô-đun lớn hay siêu ứng dụng, theo từng bước.',
+    intro:
+      'Ba mẫu có sẵn đưa một ứng dụng từ bản yêu cầu đến kết quả đã được kiểm tra và gộp: **Mac and Windows delivery**, **Several teams, one application** và **Module team**. Hãy chọn cách tổ chức hợp với ứng dụng của bạn, rồi làm theo các bước.',
+    keywords: [
+      'máy mac',
+      'máy windows',
+      'cả hai hệ điều hành',
+      'đa nền tảng',
+      'mô-đun',
+      'ứng dụng nhỏ',
+      'siêu ứng dụng',
+      'nhiều nhóm',
+      'bộ cài đặt',
+      'người kiểm thử',
+      'bàn giao',
+      'từ đầu đến cuối',
+    ],
+    sections: [
+      {
+        heading: 'Chọn cách tổ chức',
+        terms: [
+          {
+            term: 'Một nhóm, trên máy Mac và máy Windows',
+            text: 'Ứng dụng phải chạy trên cả hai hệ điều hành, và một nhóm đủ sức làm: tới khoảng ba mô-đun, hoặc các mô-đun dùng chung phần lớn mã nguồn. Hãy bắt đầu **Mac and Windows delivery**.',
+          },
+          {
+            term: 'Mỗi mô-đun một nhóm',
+            text: 'Một kho mã có nhiều mô-đun, mỗi mô-đun có những tính năng riêng cần lập kế hoạch, xây dựng và kiểm thử cùng lúc. **Several teams, one application** dẫn dắt, và mỗi mô-đun có một **Module team**.',
+          },
+          {
+            term: 'Mỗi ứng dụng nhỏ một nhóm',
+            text: 'Một siêu ứng dụng mà mỗi ứng dụng nhỏ có kho mã riêng. Vẫn hai mẫu đó, mỗi nhóm làm trong kho mã của mình.',
+          },
+        ],
+        tips: [
+          'Chưa chắc? Hãy bắt đầu với một nhóm. Trưởng nhóm có thể đề nghị bạn thêm một nhóm khi một phần việc hóa ra quá lớn.',
+        ],
+        notes: [
+          'Mỗi nhóm thêm vào là thêm một trưởng nhóm và một lần xem xét cuối, nên nhiều nhóm tốn kém hơn và chạm giới hạn của gói sớm hơn.',
+        ],
+      },
+      {
+        heading: 'Một nhóm, trên Mac và Windows',
+        intro:
+          'Hai lập trình viên và một người kiểm thử làm việc trên máy Mac, một lập trình viên và một người kiểm thử trên máy Windows. Mother Claude kiểm tra mọi tác vụ đã xong trên cả hai máy. Cuối cùng, người kiểm thử trên mỗi máy dùng thử toàn bộ ứng dụng trước khi bạn đưa ra kết luận.',
+        steps: [
+          'Đặt dự án trên cả hai máy tính, cùng những gì cần để xây dựng nó: với các ví dụ là Node.js.',
+          'Ghép nối hai máy trong **Máy tính**. Trên máy Windows, cấp cho máy Mac quyền **Chạy**.',
+          'Trên máy Mac, mở **Nhóm › Mẫu quy trình** và nhấn **Bắt đầu…** ở **Mac and Windows delivery**.',
+          'Chọn dự án. Viết yêu cầu hoặc bắt đầu từ một ví dụ, và liệt kê những gì người dùng phải thấy hoạt động trên mỗi hệ điều hành: những người kiểm thử làm theo danh sách đó.',
+          'Nhấn **Bắt đầu nhóm**. Đọc các lệnh, mỗi lệnh nằm cạnh máy tính mà nó chạy trên đó, rồi nhấn **Cho chạy lệnh và bắt đầu nhóm**.',
+          'Duyệt kế hoạch khi trưởng nhóm đề nghị.',
+          'Ở lần xem xét cuối của mục tiêu, đọc những gì đã được kiểm tra và dùng thử trên mỗi hệ điều hành, rồi đưa ra kết luận.',
+        ],
+        points: [
+          'Những gì trượt trên một hệ điều hành quay về vai trò của nó, kèm kết quả in ra trên máy đó.',
+          'Khi máy Windows đang tắt, các lệnh kiểm tra và các vai trò trên máy đó chờ. Bạn có thể tiếp tục mà không có các lệnh kiểm tra ấy, và mục tiêu sẽ ghi lại vĩnh viễn điều đó.',
+          'Để nhận về các bộ cài đặt, nhấn **Thay đổi nhóm**, mở **Gộp**, và ở hai lệnh kiểm tra trên toàn bộ thay đổi, ghi tên chúng vào **Tệp cần mang về**, ví dụ `dist/*.dmg` và `dist/*.exe`.',
+          'Các lệnh kiểm tra chạy `npm install-test`: cài những gì dự án cần rồi chạy các bài kiểm thử của nó. Với dự án không dùng npm, hãy nhân bản mẫu và đổi lệnh.',
+        ],
+        links: [
+          { label: 'Xem Ghép nối các máy tính của bạn', path: '/help/machines-pair' },
+          {
+            label: 'Xem Kiểm tra trên các máy tính khác của bạn',
+            path: '/help/teams',
+            fragment: 'checks-on-your-other-computers',
+          },
+        ],
+      },
+      {
+        heading: 'Mỗi mô-đun một nhóm',
+        steps: [
+          'Bắt đầu **Several teams, one application** trên dự án. Nếu là dự án mới, nhấn **Dự án mới…** trước.',
+          'Trong yêu cầu, cho biết ứng dụng làm gì, gồm những phần nào nếu bạn đã biết, và thế nào là xong. Ví dụ đầu tiên là một mẫu tham khảo.',
+          'Duyệt kế hoạch. Trưởng nhóm cho viết và gộp trước những gì các mô-đun dùng chung.',
+          'Khi trưởng nhóm đề nghị một nhóm, nhấn **Bắt đầu hoặc từ chối** trên dòng của nó ở **Cần bạn**. Đọc nhóm sẽ phụ trách những tệp nào, rồi nhấn **Bắt đầu nhóm này…**.',
+          'Các mục đã được điền sẵn: một **Module team** trong một bản sao của dự án. Nhấn **Bắt đầu nhóm**. Làm tương tự cho từng mô-đun.',
+          'Theo dõi các nhóm ở **Ứng dụng** trên trang của nhóm dẫn dắt, và cuối cùng đưa ra kết luận về toàn bộ.',
+        ],
+        points: [
+          'Bạn duyệt kế hoạch của ứng dụng. Trưởng nhóm dẫn dắt duyệt kế hoạch của các nhóm mô-đun, xem xét những gì họ bàn giao và gộp lại.',
+          'Để kiểm tra toàn bộ cả trên Windows, nhấn **Thay đổi nhóm** ở nhóm dẫn dắt, mở **Gộp**, và thêm một lệnh kiểm tra trên **một máy Windows bất kỳ**, chạy **Trên toàn bộ thay đổi của một mục tiêu, trước bước xem xét cuối**.',
+          'Mọi nhóm dùng chung các chỗ của máy tính này: ba phiên vai trò cùng lúc, trừ khi bạn tăng **Giới hạn của bạn** trong **Nhóm › Công suất › Cài đặt**.',
+        ],
+        links: [
+          {
+            label: 'Xem Nhiều nhóm, một ứng dụng',
+            path: '/help/teams',
+            fragment: 'several-teams-one-application',
+          },
+          { label: 'Xem Công suất, định tuyến và ngân sách', path: '/help/capacity' },
+        ],
+      },
+      {
+        heading: 'Mỗi ứng dụng nhỏ một nhóm',
+        steps: [
+          'Chuẩn bị một kho mã cho phần khung, tức ứng dụng mở các ứng dụng nhỏ, và một kho mã cho mỗi ứng dụng nhỏ. **Dự án mới…** tạo một kho trống.',
+          'Bắt đầu **Several teams, one application** trên phần khung. Ví dụ thứ hai là một bản yêu cầu tham khảo.',
+          'Duyệt kế hoạch. Trưởng nhóm cho viết quy ước chung trước: mỗi ứng dụng nhỏ cung cấp những gì, và phần khung mở nó ra sao.',
+          'Khi trưởng nhóm đề nghị một nhóm, nhấn **Bắt đầu hoặc từ chối**, rồi **Bắt đầu nhóm này…**. Chọn **Trong thư mục tôi chọn: một kho mã riêng**, rồi chọn thư mục của ứng dụng nhỏ đó.',
+          'Ở **Vị trí của nhóm trong toàn bộ ứng dụng**, ghi chỗ của nó trong phần khung, ví dụ `apps/pay`.',
+          'Nhấn **Bắt đầu nhóm**, và làm tương tự cho từng ứng dụng nhỏ.',
+        ],
+        points: [
+          'Để kiểm tra toàn bộ, Mother Claude đặt phiên bản đã được chấp nhận của mỗi ứng dụng nhỏ vào đúng chỗ, trong một thư mục riêng của nó. Các kho mã của bạn vẫn nguyên như cũ.',
+          'Mỗi ứng dụng nhỏ được hoàn tất trong kho mã của mình, sau khi trưởng nhóm dẫn dắt đã duyệt kết quả ở đó.',
+        ],
+        links: [
+          {
+            label: 'Xem Kiểm tra chung các ứng dụng nhỏ có kho mã riêng',
+            path: '/help/teams',
+            fragment: 'check-mini-apps-with-repositories-of-their-own-together',
+          },
+        ],
+      },
+      {
+        heading: 'Cần những gì',
+        points: [
+          '**Phần của bạn**: bạn bắt đầu từng nhóm, xác nhận các lệnh mà mỗi máy tính được chạy, duyệt kế hoạch của ứng dụng và đưa ra kết luận cuối. **Cần bạn** cho biết khi có việc khác chờ bạn.',
+          '**Chỗ trên ổ đĩa**: mỗi bản sao của dự án, và worktree của mỗi vai trò, tự cài các gói phụ thuộc của mình. **Bắt đầu một nhóm** cho biết một bản sao chiếm bao nhiêu.',
+          '**Chi phí**: **Hoạt động và chi phí** trên trang của một nhóm cho biết mỗi mục tiêu tốn bao nhiêu, và **Ứng dụng** cho biết mọi nhóm của ứng dụng đã làm gì.',
+          '**Phát hành**: Mother Claude không bao giờ ký, phát hành hay tải lên thứ gì của bạn. Trưởng nhóm được dặn phải hỏi bạn trước.',
+        ],
       },
     ],
   },

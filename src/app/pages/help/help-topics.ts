@@ -3615,7 +3615,7 @@ const TOPICS: HelpTopicSource[] = [
           'Press **Start the team**.',
         ],
         points: [
-          'Built-in templates. **Software**: Software delivery, Spec-driven delivery, End-to-end delivery, Bug fixing, Several projects and Across your computers. **Writing & content**: Content production, Documentation, Marketing campaign, Long-form writing, Translation & localization, and Course & training material. **Research & data**: Research & analysis, and Data analysis & report. **Business & operations**: Browser operations, Support knowledge base, Proposal & RFP response, Policy & contract review, Hiring kit and Event planning.',
+          'Built-in templates. **Software**: Software delivery, Spec-driven delivery, End-to-end delivery, Bug fixing, Several projects, Across your computers, Mac and Windows delivery, Several teams, one application, and Module team. **Writing & content**: Content production, Documentation, Marketing campaign, Long-form writing, Translation & localization, and Course & training material. **Research & data**: Research & analysis, and Data analysis & report. **Business & operations**: Browser operations, Support knowledge base, Proposal & RFP response, Policy & contract review, Hiring kit and Event planning.',
           'Outside Software, a template works in any folder: make one with **New project…** for the plan and the work. Its roles keep to their own files, and a role that checks the work changes nothing.',
           'When the template has Mother Claude run its gate, **Start the team** first shows the command, which then runs unasked on code a role just wrote: press **Run it and start the team** only if you trust it. It takes the desktop or a device allowed dangerous actions, and **Resume** asks the same.',
           'A folder is in one team at a time. Roles with their own worktree need their folder to be a git repository.',
@@ -3828,6 +3828,7 @@ const TOPICS: HelpTopicSource[] = [
         ],
         points: [
           "It runs in a folder of Mother Claude's own there, at the code under test: the project's folder on that computer is never touched.",
+          'That folder starts without what git ignores, so the command installs what it needs first: `npm install-test`, for instance, which then runs the tests.',
           "A failure sends the task back to its role with that computer's output. The task's sheet, and the goal's, shows each computer with its checks, and **Its log**.",
           'A computer that is off never fails a check. Its checks wait, say why, and go on by themselves once it is back. After ten minutes they are under **Needs you**, and your phone gets a notification (**Failures**).',
           '**Go on without** that computer when you do not want to wait. That is no pass: the goal keeps for good that it was not checked there and who decided so, and its final review reads it. No session can decide it.',
@@ -3985,6 +3986,7 @@ const TOPICS: HelpTopicSource[] = [
         tips: [
           'One team is cheaper while a role can own a module, up to about three of them: every team adds a lead and a final review. Several pay off once each module has features of its own to plan, build and test at the same time.',
         ],
+        links: [{ label: 'See Build an app with one team or several', path: '/help/teams-apps' }],
       },
       {
         heading: 'See and steer the whole application',
@@ -4090,6 +4092,141 @@ const TOPICS: HelpTopicSource[] = [
           'A session can propose a template: describe the team you need to any session. What it drafts appears under **Proposed by your sessions**, with why; **Read it whole** shows it as **Import…** does, its computers and accounts left out, and **Save** makes it one of your templates. **Dismiss** removes it. Nothing starts until you start a team from it.',
         ],
         links: [{ label: 'Open Templates', path: '/teams/templates' }],
+      },
+    ],
+  },
+  {
+    id: 'teams-apps',
+    title: 'Build an app with one team or several',
+    icon: 'monitor',
+    group: 'teams',
+    summary:
+      'Which setup fits an app for Mac and Windows, one with large modules or a super app, each step by step.',
+    intro:
+      'Three built-in templates take an application from a brief to a checked and merged result: **Mac and Windows delivery**, **Several teams, one application** and **Module team**. Choose the setup that fits yours, then follow its steps.',
+    keywords: [
+      'mac',
+      'macos',
+      'windows',
+      'both systems',
+      'cross-platform',
+      'module',
+      'mini-app',
+      'super app',
+      'several teams',
+      'monorepo',
+      'installer',
+      'tester',
+      'contracts',
+      'delivery',
+      'end to end',
+    ],
+    sections: [
+      {
+        heading: 'Which setup fits',
+        terms: [
+          {
+            term: 'One team, on a Mac and a Windows computer',
+            text: 'The app must work on both systems, and one team can hold it: up to about three modules, or modules that share most of their code. Start **Mac and Windows delivery**.',
+          },
+          {
+            term: 'A team for each module',
+            text: 'One repository, with modules that each have features of their own to plan, build and test at the same time. **Several teams, one application** leads, and each module gets a **Module team**.',
+          },
+          {
+            term: 'A team for each mini-app',
+            text: 'A super app whose mini-apps have repositories of their own. The same two templates, each team in its own repository.',
+          },
+        ],
+        tips: [
+          'Not sure? Start with one team. Its lead can ask you for another when a part turns out too large.',
+        ],
+        notes: [
+          "Every team adds a lead and a final review, so several teams cost more and reach your plan's limits sooner.",
+        ],
+      },
+      {
+        heading: 'One team, on Mac and Windows',
+        intro:
+          'Two developers and a tester work on the Mac, a developer and a tester on the Windows computer. Mother Claude checks every finished task on both. At the end a tester on each tries the whole, before you give your verdict.',
+        steps: [
+          'Put the project on both computers, with what it needs to build: Node.js for the examples.',
+          'Pair the two in **Computers**. On the Windows computer, give the Mac the **Run** permission.',
+          'On the Mac, open **Teams › Templates** and press **Start…** on **Mac and Windows delivery**.',
+          'Choose the project. Write the brief or start from an example, and list what a user should see working on each system: the testers go through that list.',
+          'Press **Start the team**. Read the commands, each beside the computer it runs on, and press **Run it and start the team**.',
+          'Approve the plan when the lead asks.',
+          "At the goal's final review, read what was checked and tried on each system, and give your verdict.",
+        ],
+        points: [
+          "What fails on one system goes back to its role with that system's output.",
+          'While the Windows computer is off, its checks and its roles wait. You may go on without its checks, and the goal then says so for good.',
+          'To get installers back, press **Change the team**, open **Merge**, and on the two checks of the whole change name them under **Files to bring back**, such as `dist/*.dmg` and `dist/*.exe`.',
+          'The checks run `npm install-test`, which installs what the project needs and then runs its tests. For a project without npm, duplicate the template and change the command.',
+        ],
+        links: [
+          { label: 'See Pair your computers', path: '/help/machines-pair' },
+          {
+            label: 'See Checks on your other computers',
+            path: '/help/teams',
+            fragment: 'checks-on-your-other-computers',
+          },
+        ],
+      },
+      {
+        heading: 'A team for each module',
+        steps: [
+          'Start **Several teams, one application** on the project. For a new one, press **New project…** first.',
+          'In the brief, say what the app does, its parts if you know them, and what done looks like. The first example shows one.',
+          'Approve the plan. The lead has what the modules share written and merged first.',
+          'When the lead asks for a team, press **Start or decline** on its line under **Needs you**. Read which files it would own, then press **Start this team…**.',
+          'The sheet is filled in: a **Module team** in a copy of the project. Press **Start the team**. Do the same for each module.',
+          "Follow them under **The application** on the leading team's page, and give your verdict on the whole at the end.",
+        ],
+        points: [
+          'You approve the plan of the application. The leading lead approves the plans of the module teams, reviews what they hand over and merges it.',
+          'To check the whole on Windows too, press **Change the team** on the leading team, open **Merge**, and add a check on **any Windows computer** that runs **On a goal’s whole change, before its final review**.',
+          "All teams share this computer's places: three role sessions at a time, unless you raise **Your limit** in **Teams › Capacity › Settings**.",
+        ],
+        links: [
+          {
+            label: 'See Several teams, one application',
+            path: '/help/teams',
+            fragment: 'several-teams-one-application',
+          },
+          { label: 'See Capacity, routing and budgets', path: '/help/capacity' },
+        ],
+      },
+      {
+        heading: 'A team for each mini-app',
+        steps: [
+          'Have a repository for the shell, the app that opens the mini-apps, and one for each mini-app. **New project…** makes an empty one.',
+          'Start **Several teams, one application** on the shell. The second example shows a brief.',
+          'Approve the plan. The lead has the contract written first: what every mini-app offers, and how the shell opens it.',
+          'When the lead asks for a team, press **Start or decline**, then **Start this team…**. Choose **In a folder I choose: a repository of its own**, then the folder of that mini-app.',
+          'Under **Where it belongs in the whole application**, write its place in the shell, such as `apps/pay`.',
+          'Press **Start the team**, and do the same for each mini-app.',
+        ],
+        points: [
+          'To check the whole, Mother Claude puts the accepted version of every mini-app in its place, in a folder of its own. Your repositories stay as they are.',
+          'Each mini-app is finished in its own repository, once the leading lead approved its work there.',
+        ],
+        links: [
+          {
+            label: 'See Check mini-apps with repositories of their own together',
+            path: '/help/teams',
+            fragment: 'check-mini-apps-with-repositories-of-their-own-together',
+          },
+        ],
+      },
+      {
+        heading: 'What it takes',
+        points: [
+          "**Your part**: you start each team, confirm the commands each computer may run, approve the application's plan and give its final verdict. **Needs you** says when something else waits for you.",
+          "**Room on the disk**: a copy of the project, and every role's worktree, installs its own dependencies. **Start a team** says how much a copy takes.",
+          "**Cost**: **Activity and cost** on a team's page shows what each goal cost, and **The application** what all its teams did.",
+          '**Publishing**: Mother Claude never signs, publishes or uploads anything of yours. The lead is told to ask you first.',
+        ],
       },
     ],
   },

@@ -103,7 +103,7 @@ describe('HelpComponent', () => {
       'new-session',
       'sessions-together',
     ]);
-    expect(idsOf('teams')).toEqual(['teams', 'capacity']);
+    expect(idsOf('teams')).toEqual(['teams', 'teams-apps', 'capacity']);
     expect(idsOf('data')).toEqual(['accounts', 'move-data', 'backup']);
     expect(idsOf('settings')).toEqual([
       'settings',
