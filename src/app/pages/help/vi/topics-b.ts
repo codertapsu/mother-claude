@@ -1215,18 +1215,42 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         ],
       },
       {
+        heading: 'Xem và điều khiển toàn bộ ứng dụng',
+        intro:
+          'Trên trang của nhóm dẫn dắt, **Ứng dụng** liệt kê mọi nhóm của ứng dụng: các mục tiêu, tiến độ từng mục tiêu, ai đang làm và chi phí.',
+        points: [
+          'Mỗi mục tiêu cho biết đang đến lượt ai: trước hết là bạn, rồi đến điều một trưởng nhóm phải quyết định, rồi đến việc đang làm. Bên dưới là các tác vụ chờ được giao cho nhóm đó, và chúng đang chờ gì.',
+          '**Cần bạn** trên trang đó có mọi điều các nhóm đang chờ bạn, mỗi mục kèm tên nhóm. Mục của nhóm khác mở trên trang của nhóm đó.',
+          '**Tạm dừng tất cả**, **Tiếp tục tất cả** và **Dừng tất cả** áp dụng cho mọi nhóm cùng lúc. Nhóm bạn đã tạm dừng riêng vẫn tạm dừng khi các nhóm khác tiếp tục.',
+          'Các trưởng nhóm viết cho nhau, và không ai khác viết sang nhóm khác. Tin nhắn có trong luồng trao đổi của cả hai nhóm.',
+          'Nêu tên các tệp mà các nhóm thống nhất với nhau, ví dụ `contracts/**`, ở **Tệp các nhóm dùng chung (mỗi dòng một mục)**: trong mẫu, hoặc bằng **Thay đổi nhóm** khi nhóm đang chạy. Khi nhóm dẫn dắt thay đổi một tệp như vậy, mỗi nhóm đang làm việc được báo, và kết quả bàn giao mà thiếu thay đổi đó sẽ ghi rõ.',
+        ],
+      },
+      {
+        heading: 'Kiểm tra chung các ứng dụng nhỏ có kho mã riêng',
+        intro:
+          'Mỗi ứng dụng nhỏ có thể qua các kiểm tra của riêng nó mà vẫn không khớp với những phần khác. Vì vậy các kiểm tra trên toàn bộ một mục tiêu của nhóm dẫn dắt chạy trên ứng dụng được ghép lại.',
+        points: [
+          'Mother Claude đặt phiên bản của mỗi ứng dụng nhỏ mà trưởng nhóm dẫn dắt đã chấp nhận vào thư mục của nó, trong một thư mục của riêng Mother Claude. Không kho mã nào của bạn bị thay đổi.',
+          'Ứng dụng nhỏ chưa có gì được chấp nhận được đưa vào như trước khi nhóm của nó làm việc. Ứng dụng chưa ai bắt đầu, hoặc chưa ai cho biết vị trí, thì không được đưa vào.',
+          'Trong các kiểm tra của một mục tiêu, **Đã chạy trên ứng dụng được ghép lại từ các phần** liệt kê phiên bản của từng phần đã được dùng.',
+          'Trên máy tính khác, các kiểm tra chạy theo cùng cách. Chỉ dự án của nhóm dẫn dắt cần có ở đó.',
+        ],
+      },
+      {
         heading: 'Bắt đầu một nhóm làm việc cho nhóm khác',
         steps: [
-          'Trên trang của nhóm dẫn dắt, ở **Các nhóm làm việc cho nhóm này**, nhấn **Bắt đầu** cạnh một phần mà mẫu của nhóm nêu tên. Hoặc nhấn **Bắt đầu một nhóm** ở thẻ bất kỳ, và chọn nhóm dẫn dắt ở **Làm việc cho một nhóm khác**.',
+          'Trên trang của nhóm dẫn dắt, ở **Ứng dụng**, nhấn **Bắt đầu** cạnh một phần mà mẫu của nhóm nêu tên. Hoặc nhấn **Bắt đầu một nhóm** ở thẻ bất kỳ, và chọn nhóm dẫn dắt ở **Làm việc cho một nhóm khác**.',
           'Ở **Nơi nhóm làm việc**, chọn một bản sao dự án của nhóm dẫn dắt (chỉ tạo được trên ứng dụng máy tính), hoặc một thư mục của bạn nếu nhóm có kho mã riêng.',
           'Với bản sao, kiểm tra **Tên của bản sao** và thư mục của nó. Các dòng bên dưới cho biết nó cần bao nhiêu chỗ và những gì không được mang theo.',
           'Ở **Những gì nhóm phụ trách ở đó (mỗi dòng một mục)**, liệt kê các tệp mà vai trò của nhóm được thay đổi, ví dụ `src/pay/**`.',
+          'Nếu nhóm có kho mã riêng, cho biết ở **Vị trí của nhóm trong toàn bộ ứng dụng** nó nằm tại thư mục nào, ví dụ `apps/pay`.',
           'Ở **Kế hoạch và câu hỏi của nhóm**, chọn ai trả lời: trưởng nhóm dẫn dắt, hoặc **Hỏi tôi**.',
           'Chọn các mục còn lại rồi nhấn **Bắt đầu nhóm**. Mother Claude tạo bản sao trước.',
         ],
         points: [
           'Bản sao là một bản clone git trên máy này, không có remote, nên không gì bị đẩy đi nhầm từ đó. Những gì git bỏ qua, như các gói phụ thuộc, không được sao chép, trừ các tệp mà `.worktreeinclude` nêu tên. Các quyền và ngân sách theo ngày bạn đã đặt cho dự án cũng áp dụng trong các bản sao của nó.',
-          'Trên trang của nhóm, thẻ cho biết nhóm làm việc cho ai cũng cho biết nhóm phụ trách những gì và ai trả lời nhóm. **Thay đổi** cho bạn đổi cả hai ngay khi nhóm đang chạy.',
+          'Trên trang của nhóm, thẻ cho biết nhóm làm việc cho ai cũng cho biết nhóm phụ trách những gì, kho mã riêng của nhóm nằm ở đâu và ai trả lời nhóm. **Thay đổi** cho bạn đổi các mục đó ngay khi nhóm đang chạy.',
           'Khi bạn dừng hay gỡ một nhóm, hoặc hủy một tác vụ hay mục tiêu, trước hết bạn thấy nhóm khác đang chờ những gì. Khi nhóm dẫn dắt đã dừng, bạn trả lời thay cho trưởng nhóm đó. Khi nó bị gỡ, mỗi nhóm còn lại trở thành một nhóm độc lập.',
           'Gỡ một nhóm thì bản sao của nó vẫn ở nguyên chỗ cũ.',
         ],

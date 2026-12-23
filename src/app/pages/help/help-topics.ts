@@ -3987,18 +3987,42 @@ const TOPICS: HelpTopicSource[] = [
         ],
       },
       {
+        heading: 'See and steer the whole application',
+        intro:
+          "On the leading team's page, **The application** lists every team of it: its goals, how far each is, who is at work and what it cost.",
+        points: [
+          'Each goal says whose move it is: yours first, then what a lead has to decide, then the work under way. Below are the tasks that wait to go to that team, and what they wait for.',
+          "**Needs you** on that page has what any of the teams waits for, each with its team. What another team waits for opens on that team's page.",
+          '**Pause all**, **Continue all** and **Stop all** act on every team at once. A team you paused by itself stays paused when the others go on.',
+          "The leads write to each other, and nobody else writes across teams. A message is in both teams' threads.",
+          'Name the files the teams agree on, such as `contracts/**`, under **Files they share (one per line)**: in the template, or with **Change the team** while it runs. When the leading team changes one, each team at work hears of it, and work handed over without the change says so.',
+        ],
+      },
+      {
+        heading: 'Check mini-apps with repositories of their own together',
+        intro:
+          'Each mini-app can pass its own checks and still not fit the others. The checks on a whole goal of the leading team therefore run on the application put together.',
+        points: [
+          "Mother Claude puts the version of each mini-app that the leading lead accepted at its folder, in a folder of Mother Claude's own. None of your repositories changes.",
+          'A mini-app nothing was accepted of yet goes in as it was before its work. One nobody started, or whose place nobody said, is left out.',
+          'On the checks of a goal, **It ran on the application put together** lists which version of each part it had.',
+          "On another computer it runs the same way. Only the leading team's project has to be there.",
+        ],
+      },
+      {
         heading: 'Start a team that works for another',
         steps: [
-          "On the leading team's page, under **Teams that work for it**, press **Start it** beside a part its template names. Or press **Start a team** on any tab, and choose the team that leads it under **Works for another team**.",
+          "On the leading team's page, under **The application**, press **Start it** beside a part its template names. Or press **Start a team** on any tab, and choose the team that leads it under **Works for another team**.",
           "Under **Where it works**, choose a copy of the leading team's project (made on the desktop only), or a folder of yours for a team with a repository of its own.",
           'For a copy, check **Name of the copy** and its folder. The lines below say how much room it takes, and what stays behind.',
           'Under **What it owns there (one per line)**, list the files its roles may change, such as `src/pay/**`.',
+          'For a repository of its own, say under **Where it belongs in the whole application** at which folder, such as `apps/pay`.',
           'Under **Its plans and questions**, choose who answers: the leading lead, or **Ask me**.',
           'Choose the rest and press **Start the team**. Mother Claude makes the copy first.',
         ],
         points: [
           'A copy is a git clone on this computer without a remote, so nothing is pushed from it by mistake. What git ignores, such as dependencies, is not copied, except the files `.worktreeinclude` names. The permissions and the daily budget you gave the project hold in its copies.',
-          "On the team's page, the card that says whom it works for shows what it owns and who answers it. **Change** changes both while it runs.",
+          "On the team's page, the card that says whom it works for shows what it owns, where its own repository belongs and who answers it. **Change** changes them while it runs.",
           'Stopping or removing a team, or cancelling a task or a goal, first shows what another team waits for. While the leading team is stopped, its answers are yours to give. Removed, it leaves each of the others a team of its own.',
           'Removing a team leaves its copy where it is.',
         ],

@@ -502,7 +502,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 4. `feat(teams): pause, go on and stop an application`
 - [x] 5. `feat(teams): check an application put together from its repositories`
 - [x] 6. `feat(ui): the application's page`
-- [ ] 7. `docs(teams): one application in view`
+- [x] 7. `docs(teams): one application in view`
 
 ### M5 — Ready to use, and the release
 

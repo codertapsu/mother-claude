@@ -772,6 +772,15 @@ records, and never stored.
   you*), each with its team; `total` and `pending`: what all of it cost, and
   how many ends' usage is still being read. Every dollar is an estimate.
 
+**On the leading team's page** *The application* shows it
+(`team-application.component.ts`): a card for every team, the leading one
+first, with its goals, whose move each is, what comes next for it and what
+that waits for, then the parts its template names that nobody has started
+(*Start it*); and *Pause all*, *Continue all* and *Stop all*. *Needs you* on
+that page is the application's: what another of its teams waits for is a
+link to that team's page. It is read again shortly after one of its teams
+changed. A phone shows and does all of it.
+
 ### Pausing and stopping an application
 
 Every team of an application pauses, goes on or stops at once, asked for by
@@ -2974,9 +2983,11 @@ desktop or a phone, without stopping it:
 | add, change or remove a role; change who approves, the review stages, the gate, the finish step | *Change the team* (the template's editor, on the team) | *Changing a running team* |
 | answer a role the lead asks for | *Needs you* › *Grant or decline* | *A role the lead asks for* |
 | start or decline a team the lead asks for | *Needs you* › *Start or decline* | *A team the lead asks for* |
-| start a team that works for this one | *Teams that work for it* › *Start it*, or *Start a team* › *Works for another team* | *Teams that work for a team* |
-| change what a team owns, and who answers its plans | *Works for …* › *Change*, on that team's page | *Teams that work for a team* |
-| go between the teams of an application | the links in *Teams that work for it*, on a task for a team and on a goal that is one | *Teams that work for a team* |
+| start a team that works for this one | *The application* › *Start it*, or *Start a team* › *Works for another team* | *Teams that work for a team* |
+| change what a team owns, who answers its plans, and where its own repository belongs | *Works for …* › *Change*, on that team's page | *Teams that work for a team* |
+| see every team of an application, and go between them | *The application*, on the leading team's page; the links on a task for a team and on a goal that is one | *One application in view* |
+| pause, continue or stop all of them | *Pause all*, *Continue all*, *Stop all* | *Pausing and stopping an application* |
+| name the files its teams share | *Change the team* › *Files they share* | *Shared files* |
 | see everything the teams wait for from you | *Needs you*, first on the Teams page and the team's page; the menu's count | *What needs you* |
 | stop the team's work for a while, at safe moments | *Pause the team*, then *Continue* | *Pausing a team* |
 | have a task filed on a schedule | *Routines* › *New routine* | *Routines* |
@@ -3226,7 +3237,9 @@ get none.
 **On the screens** (`pages/teams/team-needs`) *Needs you* comes first: on
 the Teams page every running team's, each with its team, before the teams
 themselves (each team's card counts its own: *2 need you*); on a team's
-page its own, above the roles. The menu's Teams item and the phone's Teams
+page its own, above the roles — and on the page of a team that leads
+others, what any team of the application waits for (*One application in
+view*). The menu's Teams item and the phone's Teams
 tab carry the count of them all. Each line has its kind, how long it has
 waited, what it is about, a sentence and one button. On the team page it
 answers in place: *Read the plan* and *Review the change* open the goal's
