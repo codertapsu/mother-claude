@@ -15,6 +15,7 @@ import {
 } from './debugger.ts';
 import {
   FILE_COUNT_FUNCTION,
+  SET_FILES_FUNCTION,
   UNMARK_FUNCTION,
   fileAccessOff,
   findMarkedExpression,
@@ -48,6 +49,9 @@ const num = (v: unknown): number | undefined =>
     : typeof v === 'string' && v.trim() && Number.isFinite(Number(v))
       ? Number(v)
       : undefined;
+
+/** How long a pressed button may take to open its file dialog. */
+const CHOOSER_WAIT_MS = 5000;
 
 /** Leave room in a result frame for everything around the image. */
 const MAX_IMAGE_BASE64 = MAX_FRAME_BYTES - 64 * 1024;
@@ -160,6 +164,7 @@ export class Commands {
       read: (c) => this.content(c),
       find: (c) => this.content(c),
       highlight: (c) => this.content(c),
+      inspect: (c) => this.content(c),
       scroll: (c) => this.content(c),
       click: (c) => this.mouse(c),
       dblclick: (c) => this.mouse(c),
@@ -168,7 +173,7 @@ export class Commands {
       fill: (c) => this.raced(c),
       select: (c) => this.raced(c),
       check: (c) => this.raced(c),
-      upload: (c) => (Array.isArray(c.params['paths']) ? this.uploadByPath(c) : this.raced(c)),
+      upload: (c) => this.upload(c),
       press: (c) => (c.params['trusted'] === true ? this.trustedPress(c) : this.raced(c)),
       wait: (c) => this.wait(c),
       screenshot: (c) => this.screenshot(c),
@@ -299,7 +304,97 @@ export class Commands {
     return this.call(c, c.action);
   }
 
-  // ------------------------------------------------------- upload by path
+  // --------------------------------------------------------------- upload
+
+  /** Into a file input, through a button that opens a file dialog, or dropped. */
+  private async upload(c: Cmd): Promise<Data> {
+    const target = { ref: c.params['ref'], selector: c.params['selector'] };
+    const plan = await this.call(c, 'uploadPlan', target);
+    if (plan['through'] === 'chooser') {
+      const tabId = this.tabId(c);
+      return this.raceDialog(tabId, this.uploadThroughChooser(c, tabId, target));
+    }
+    return Array.isArray(c.params['paths']) ? this.uploadByPath(c) : this.raced(c);
+  }
+
+  /**
+   * A button that opens the system's file dialog: pressed for real (a page
+   * may open one only then), the dialog kept shut, and its input handed the
+   * files. No input opens: the press did something else, and nothing is
+   * uploaded.
+   */
+  private async uploadThroughChooser(c: Cmd, tabId: number, target: Data): Promise<Data> {
+    const paths = uploadPaths(c.params['paths']);
+    const files = Array.isArray(c.params['files']) ? (c.params['files'] as unknown[]) : [];
+    const count = paths.length || files.length;
+    if (!count) throw new CommandError('unsupported', 'no files to upload');
+    if (paths.length && !(await fileSchemeAccess())) throw fileAccessOff();
+    await this.d.dbg.ensure(tabId, 'handing files to a button that opens a file dialog');
+    const chooser = await this.d.dbg.interceptFileChooser(tabId);
+    const waiting = new AbortController();
+    try {
+      await this.realClick(tabId, await this.call(c, 'pointOf', target));
+      const signal = AbortSignal.any([c.signal, waiting.signal]);
+      const opened = await Promise.race([
+        chooser.opened,
+        sleep(CHOOSER_WAIT_MS, signal).then(() => null),
+      ]);
+      if (!opened) {
+        throw new CommandError(
+          'unsupported',
+          'pressing it opened no file dialog, so no file was handed over: look at the page (browser_snapshot), and use the button or field that takes the files',
+        );
+      }
+      if (count > 1 && !opened.multiple)
+        throw new CommandError('unsupported', 'its file dialog takes one file at a time');
+      const { frameId, backendNodeId } = opened;
+      if (paths.length) {
+        await this.d.dbg
+          .send(tabId, 'DOM.setFileInputFiles', { files: paths, backendNodeId })
+          .catch((e: unknown) => {
+            throw /not allowed/i.test(messageOf(e)) ? fileAccessOff() : e;
+          });
+        return { files: count, byPath: true };
+      }
+      const world = await this.d.dbg.send<{ executionContextId?: number }>(
+        tabId,
+        'Page.createIsolatedWorld',
+        { frameId, worldName: 'mother-claude-upload' },
+      );
+      const input = await this.d.dbg.send<{ object?: { objectId?: string } }>(
+        tabId,
+        'DOM.resolveNode',
+        { backendNodeId, executionContextId: world.executionContextId },
+      );
+      const objectId = input.object?.objectId;
+      if (!objectId) throw new CommandError('stale_ref', 'the file input went away: try again');
+      const held = await this.d.dbg.send<{ result?: { value?: unknown } }>(
+        tabId,
+        'Runtime.callFunctionOn',
+        {
+          objectId,
+          functionDeclaration: SET_FILES_FUNCTION,
+          arguments: [{ value: files }],
+          returnByValue: true,
+        },
+      );
+      await this.d.dbg.send(tabId, 'Runtime.releaseObject', { objectId }).catch(() => undefined);
+      return { files: num(held.result?.value) ?? count };
+    } finally {
+      waiting.abort();
+      await chooser.stop();
+    }
+  }
+
+  /** One press of the real left button at a point `trustedPoint` gave. */
+  private async realClick(tabId: number, point: Data): Promise<void> {
+    const x = num(point['x']) ?? 0;
+    const y = num(point['y']) ?? 0;
+    const send = (p: Data): Promise<Data> => this.d.dbg.send(tabId, 'Input.dispatchMouseEvent', p);
+    await send({ type: 'mouseMoved', x, y, button: 'none', buttons: 0 });
+    await send({ type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
+    await send({ type: 'mouseReleased', x, y, button: 'left', buttons: 0, clickCount: 1 });
+  }
 
   /**
    * An upload too large for a frame: the desktop sends the files' paths
@@ -723,17 +818,34 @@ export class Commands {
   private async trustedType(c: Cmd): Promise<Data> {
     const tabId = this.tabId(c);
     await this.d.dbg.ensure(tabId, 'trusted typing');
-    await this.call(c, 'focusForKeys', { ...c.params, typing: true });
+    const text = str(c.params['text']) ?? '';
+    const field = await this.call(c, 'focusForKeys', { ...c.params, typing: true });
+    const chars = Array.from(text.replace(/\r\n?/g, '\n'));
+    // Each key goes to whatever has the focus: looked at before each.
+    const next = async (typed: number): Promise<void> => {
+      if (c.signal.aborted) throw abortReason(c.signal);
+      await this.call(c, 'keysLand', { typed, of: chars.length });
+      if (c.signal.aborted) throw abortReason(c.signal);
+    };
     const work = (async (): Promise<Data> => {
       const backspace = parseKey('Backspace');
-      if (c.params['clear'] === true && backspace) await this.keys(tabId, backspace.def, []);
-      for (const ch of Array.from(str(c.params['text']) ?? '')) {
-        if (c.signal.aborted) throw abortReason(c.signal);
-        const def = charKey(ch);
-        if (def.code) await this.keys(tabId, def, []);
+      if (field['selected'] === true && backspace) {
+        await next(0);
+        await this.keys(tabId, backspace.def, []);
+      }
+      for (const [i, ch] of chars.entries()) {
+        await next(i);
+        // A new line, never the *Enter* that sends a message or a comment;
+        // a field of one line makes it a space.
+        const def = charKey(ch === '\n' && field['one'] === true ? ' ' : ch);
+        const line = def.key === 'Enter' && field['lines'] === true;
+        if (def.code) await this.keys(tabId, def, line ? ['Shift'] : []);
         else await this.d.dbg.send(tabId, 'Input.insertText', { text: ch });
       }
+      const held = await this.call(c, 'typed', { text });
+      if (held['holds'] !== undefined) return held;
       if (c.params['submit'] === true) {
+        await next(chars.length);
         const enter = parseKey('Enter');
         if (enter) await this.keys(tabId, enter.def, []);
         return this.call(c, 'trustedDone', {}).catch(() => this.pageInfo(tabId));
@@ -755,6 +867,7 @@ export class Commands {
     await this.d.dbg.ensure(tabId, 'a trusted key press');
     await this.call(c, 'focusForKeys', { typing: !!spec.def.text });
     const work = (async (): Promise<Data> => {
+      if (c.signal.aborted) throw abortReason(c.signal);
       await this.keys(tabId, spec.def, spec.modifiers);
       return this.call(c, 'trustedDone', {}).catch(() => this.pageInfo(tabId));
     })();

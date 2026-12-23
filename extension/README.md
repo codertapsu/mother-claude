@@ -204,6 +204,21 @@ message}` when the action opened a JavaScript dialog (answer it with
   `tab.updated` carries `private`; a group gone with its window, removed by
   the extension or one of several is no Stop (docs/BROWSER-PROTOCOL.md,
   additions 22–26).
+- _(0.1.7)_ Text goes into rich editors the way they take it (`content/editors.ts`:
+  Lexical, Draft.js, ProseMirror, Quill, plain `contenteditable`): a line key by
+  key with a moment between two, several lines or a `fill` as a paste. Only the
+  element named is read, cleared and written: a page may keep a whole document in
+  one editor. A new line in a text never presses _Enter_ (Shift+Enter in a field
+  of several lines, a space in one of a single line): only `submit` does, and not
+  when the editor made something else of the text, which `type` and `fill` then
+  answer as `holds`. Before each key the focus and Stop are looked at: once it is
+  elsewhere, the rest is not typed and nothing is sent. Real keys (`trusted`) go
+  only to the element named. `inspect` tells what an action would land on, what
+  has the focus, what _Enter_ would press there and what the fields hold
+  (`content/inspect.ts`);
+  `hello.capabilities` carries `inspect: true`. `upload` to a button that opens
+  the system's file dialog keeps the dialog shut and hands its input the files
+  (`Page.setInterceptFileChooserDialog`, needs `debugger`).
 - `eval` needs the `debugger` permission (it runs through `Runtime.evaluate`:
   no `eval()` in extension code, and page CSP does not block it); an exception
   is `internal` with `data.exception`.

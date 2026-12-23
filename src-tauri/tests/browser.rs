@@ -1285,6 +1285,35 @@ async fn secret_fields_are_refused_and_their_forms_need_approval() {
 }
 
 #[tokio::test]
+async fn typing_says_what_an_editor_made_of_the_text() {
+    let (base, st) = boot().await;
+    let (mut ws, _, _) = paired(&base, &st).await;
+    set_mode(&st, "https://example.test", "act").await;
+    let typed = |more: Value| {
+        let mut args = json!({"ref": "e1", "text": "One\nTwo"});
+        for (k, v) in more.as_object().unwrap() {
+            args[k] = v.clone();
+        }
+        call(&st, SESSION, "browser_type", args)
+    };
+    let task = typed(json!({"trusted": true, "submit": true}));
+    open_lease_with_tab(&mut ws, "https://example.test/").await;
+    let cmd = answer(&mut ws, json!({"holds": "One Two"})).await;
+    assert_eq!(cmd["action"], "type");
+    assert_eq!(cmd["params"]["trusted"], true, "real key presses");
+    let text = text_of(&task.await.unwrap());
+    assert!(
+        text.contains("it now holds “One Two”") && text.contains("nothing was submitted"),
+        "{text}"
+    );
+    // One that took it as it is says nothing more.
+    let task = typed(json!({}));
+    let cmd = answer(&mut ws, json!({})).await;
+    assert_eq!(cmd["params"].get("trusted"), None);
+    assert_eq!(text_of(&task.await.unwrap()), "Typed into e1.");
+}
+
+#[tokio::test]
 async fn the_side_panel_sets_site_modes_within_limits() {
     let (base, st) = boot().await;
     let (mut ws, _, _) = paired(&base, &st).await;

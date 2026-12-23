@@ -1,5 +1,5 @@
 // The side panel: connection, pairing, approvals waiting for an answer, the
-// active tab and its site mode, connecting a Claude Code session that is
+// active tab and its site mode, connecting a session that is
 // already running to this tab (and telling it what to do), and the sessions
 // working in this browser with their Stop button.
 
@@ -551,7 +551,7 @@ function buildConnectCard(): void {
     h(
       'p',
       { class: 'help', style: 'margin-top:0' },
-      'Choose a Claude Code session that is already running. It keeps its conversation and context, and gets this tab in its own tab group.',
+      'Choose a session that is already running, Claude Code’s or ChatGPT’s. It keeps its conversation and context, and gets this tab in its own tab group.',
     ),
     filterBox,
     pickerBox,
@@ -629,7 +629,7 @@ function renderPicker(): void {
       h(
         'p',
         { class: 'empty' },
-        'No Claude Code session is running on this computer. Start one in VS Code, a terminal or Mother Claude, then press Refresh.',
+        'No session is running on this computer. Start one in VS Code, a terminal or Mother Claude, then press Refresh.',
       ),
     );
   } else if (chosen && !choosing) {

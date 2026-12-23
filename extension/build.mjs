@@ -73,7 +73,8 @@ function manifestFor(t) {
     // fixture hosts and the optional APIs. Everything else is the real manifest
     // (the debugger is required there too, and granted on the options page).
     m.name = 'Mother Claude (e2e)';
-    m.host_permissions = ['http://127.0.0.1/*', 'http://localhost/*'];
+    // A social site's name, which the tests' browser resolves to the fixtures.
+    m.host_permissions = ['http://127.0.0.1/*', 'http://localhost/*', 'http://chat.zalo.me/*'];
     m.permissions = [...m.permissions, ...m.optional_permissions];
     m.optional_permissions = [];
   }

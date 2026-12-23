@@ -225,8 +225,8 @@ What the desktop does around commands *(added detail)*:
 | `read` | `{"mode":"text"\|"markdown"\|"html","selector"?,"maxChars"?:40000}` | `{"content","url","title","truncated"}` |
 | `find` | `{"text"?,"role"?,"name"?,"selector"?,"limit"?:20}` | `{"matches":[{"ref","role","name","text"}]}` |
 | `click` / `hover` / `dblclick` | `{"ref"\|"selector","button"?:"left","trusted"?:false}` | `{"snapshot"?}` (a fresh snapshot of what changed, when cheap) |
-| `type` | `{"ref","text","clear"?:false,"submit"?:false}` | `{}` |
-| `fill` | `{"fields":[{"ref","value"}],"submit"?:false}` | `{"filled":n}` |
+| `type` | `{"ref","text","clear"?:false,"submit"?:false,"trusted"?:false}` | `{}`; *(0.1.7)* `{"holds"}`: a rich editor made something else of the text, and holds this (nothing was submitted then). A new line in `text` never presses *Enter*: only `submit` does. `trusted`: real key presses, needs `debugger` |
+| `fill` | `{"fields":[{"ref","value"}],"submit"?:false}` | `{"filled":n,"holds"?}` |
 | `select` | `{"ref","values":["…"]}` | `{}` |
 | `check` | `{"ref","checked":true}` | `{}` |
 | `press` | `{"key":"Enter","modifiers"?:["Shift"]}` | `{}` |
@@ -236,7 +236,8 @@ What the desktop does around commands *(added detail)*:
 | `eval` | `{"expression","awaitPromise"?:true}` | `{"value"}` (JSON-serializable; the desktop gates this as dangerous) |
 | `console` | `{"since"?:<ms>,"level"?}` | `{"messages":[{"level","text","at"}]}` (needs `debugger`) |
 | `dialog` | `{"accept":true,"text"?}` | `{}` |
-| `upload` | `{"ref","files":[{"name","mimeType","data":"<base64>"}]}` · by path *(0.1.5)*: `{"ref","paths":[{"path","name","mimeType","size"}]}` | `{"files":n}` (bytes: the desktop reads the files, up to 5 MiB in all; by path, `"byPath":true`: for a larger upload the desktop checks the files and sends only absolute paths, the extension marks the file input, finds it from an isolated world and sets the files with `DOM.setFileInputFiles`, and Chrome reads them itself; needs `debugger` and Chrome's "Allow access to file URLs" for the extension, else `file_access_off`; a file input only) |
+| `upload` | `{"ref","files":[{"name","mimeType","data":"<base64>"}]}` · by path *(0.1.5)*: `{"ref","paths":[{"path","name","mimeType","size"}]}` | `{"files":n}` (bytes: the desktop reads the files, up to 5 MiB in all; by path, `"byPath":true`: for a larger upload the desktop checks the files and sends only absolute paths, the extension marks the file input, finds it from an isolated world and sets the files with `DOM.setFileInputFiles`, and Chrome reads them itself; needs `debugger` and Chrome's "Allow access to file URLs" for the extension, else `file_access_off`; a file input only). *(0.1.7)* `ref` may be a button that opens the system's file dialog: it is pressed for real with the dialog kept shut, and its input gets the files (needs `debugger`; `unsupported` when no dialog opens) |
+| `inspect` *(0.1.7)* | `{"ref"\|"selector"?,"trusted"?:false}` | `{"on"?,"focus"?,"editors","lang","url","title"}` (reads only). `on`: the element an action on `ref` lands on, `{"role","name","editable"?,"lines"?,"submits"?,"press"?,"within"?:[…]}`: `submits` is the button *Enter* presses from a field of one line, `press` says that a press sets it off whatever its role, and `within` is what a click sets off around it (with `trusted`: at the point the real mouse hits); `focus`: the element with the focus, the same way; `editors`: `[{"text","name"?,"focused"?,"one"?}]`, the text areas and rich editors a person sees and the fields of one line that hold something (`one`), those for secrets and for searches left out; `lang`: the page's language |
 | `highlight` | `{"ref","ms"?:800}` | `{}` (shows the user what is about to be touched) |
 | `drag` *(added)* | `{"ref"\|"selector","toRef"\|"toSelector","trusted"?:false}` | `{"html5","dropped"?,"snapshot"?,"url","title"}` (HTML drag-and-drop events when the source is draggable, else pointer events; `trusted`: the real mouse, needs `debugger`) |
 | `network` *(added)* | `{"filter"?,"type"?,"failed"?,"since"?,"limit"?:50}` · `{"requestId","body"?:false}` · `{"clear":true}` | a list `{"requests":[{"id","method","url","type","at","status"?,"mimeType"?,"size"?,"ms"?,"failed"?,"fromCache"?,"redirects"?,"frames"?}],"total","recordingSince","note"?}`; one request `{"request":{… ,"requestHeaders","responseHeaders","postData"?,"frames"?},"body"?:{"text"\|"base64","size","truncated"?}\|{"unavailable"}}` (needs `debugger`; the last 500 requests per tab, across page loads) |
@@ -455,3 +456,17 @@ Several windows, private windows, several browsers (both sides, extension
     which one is current and the session's tab ids apart across browsers
     (above). Nothing changes for the extension: it sees one lease of the
     session and its own tab ids.
+
+Rich editors, file dialogs, and what an action lands on (both sides,
+extension 0.1.7):
+
+27. `hello`'s `capabilities` add `inspect: true`: the command `inspect` (the
+    table above), which reads only.
+28. `type` and `fill` may answer `holds`. A new line in a text is typed as
+    Shift+Enter in a field of several lines, and as a space in one of a single
+    line, so a text of several lines is never sent or posted in pieces. Only
+    the element named is read, cleared and written, also inside a larger
+    editor. `type` answers `unsupported`, with how much was typed and nothing
+    sent, when the focus leaves the field meanwhile, and with `trusted` when
+    the element named does not take the focus.
+29. `upload` takes a button that opens the system's file dialog.

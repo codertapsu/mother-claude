@@ -109,6 +109,15 @@ site in each, or several pages of one — and name the tab in any tool
 background tabs. Each tab runs one action at a time; actions in different
 tabs run side by side, and each site keeps its own mode.
 
+**Rich editors.** Facebook, Notion, Slack and many others write in an editor
+of their own instead of a plain field. Extension 0.1.7 types a line there key
+by key and pastes a longer text; when the editor made something else of it,
+the session is told what it holds. A new line in a text never presses
+*Enter*, which on many pages would send it: only `submit` does. Only the part
+that was named is read, cleared and written, since a page may keep a whole
+document in one editor. When a menu or a dialog takes the focus, or you press
+Stop, the rest is not typed and nothing is sent.
+
 **Beyond the page.** What a person would look at in the browser's developer
 tools, sessions can too:
 
@@ -312,6 +321,9 @@ you allowed uploads to that site for good); the card says how much.
   to file URLs** on for it (chrome://extensions → Mother Claude → Details;
   Chrome restarts the extension when you change it). The page uploads at
   its own pace afterwards, and the session follows its progress.
+- **A button that opens the file dialog** (*Add photo/video*) works as well,
+  with extension 0.1.7 and its **Debugger** permission: the extension presses
+  it, keeps the system's dialog shut and gives the page the files.
 
 ## 9. What is recorded
 

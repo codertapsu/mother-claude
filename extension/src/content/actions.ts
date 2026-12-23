@@ -22,6 +22,18 @@ import {
   tag,
   windowOf,
 } from './dom.ts';
+import {
+  drawn,
+  editingHost,
+  editorText,
+  focusBack,
+  hasFocus,
+  hasText,
+  pasteInto,
+  placeCaret,
+  sameText,
+  yieldToPage,
+} from './editors.ts';
 import { CommandError } from '../shared/errors.ts';
 import { charKey, type KeyDef, type KeySpec } from '../shared/keys.ts';
 import { UPLOAD_MARK, isUploadToken } from '../shared/upload.ts';
@@ -75,7 +87,7 @@ export function toTopPoint(el: Element, p: Point): Point {
 }
 
 /** The topmost element at a point, looking inside shadow roots. */
-function hitTest(doc: Document, p: Point): Element | null {
+export function hitTest(doc: Document, p: Point): Element | null {
   let hit = doc.elementFromPoint(p.x, p.y);
   for (let i = 0; hit && i < 16; i++) {
     const root = shadowRootOf(hit);
@@ -384,11 +396,11 @@ function editable(el: Element): boolean {
   return isContentEditable(el);
 }
 
-function focusElement(el: Element): void {
+export function focusElement(el: Element): void {
   (el as HTMLElement).focus?.({ preventScroll: true });
 }
 
-function caretToEnd(el: Element): void {
+export function caretToEnd(el: Element): void {
   if (isTextEntry(el)) {
     try {
       const n = el.value.length;
@@ -496,45 +508,205 @@ function assertEditable(el: Element, what: string): void {
   if (!editable(el)) throw new CommandError('unsupported', `${what} is disabled or read-only`);
 }
 
-/** Type text key by key: keydown, keypress, the insertion, keyup. */
+/**
+ * One character: keydown, keypress, the insertion, keyup. A new line in a
+ * field of several is typed as Shift+Enter: *Enter* alone sends a message or
+ * posts a comment on many pages, and only `submit` presses it.
+ */
+function typeChar(el: Element, ch: string): void {
+  const def = charKey(ch);
+  const line = def.key === 'Enter' && !(isTextEntry(el) && el.localName === 'input');
+  const spec: KeySpec | undefined = line ? { def, modifiers: ['Shift'] } : undefined;
+  if (keyEvent(el, 'keydown', def, spec)) {
+    const go = keyEvent(el, 'keypress', def, spec);
+    if (line) {
+      if (!execCommand(el, 'insertLineBreak')) insertText(el, '\n');
+    } else if (go && def.key !== 'Enter') insertText(el, ch);
+  }
+  keyEvent(el, 'keyup', def, spec);
+}
+
+/** What a field of one line makes of several, as when they are pasted. */
+export function oneLine(text: string): string {
+  return text.replace(/\r\n|\r|\n/g, ' ');
+}
+
+/** Type text key by key. */
 export function type(el: Element, text: string, opts: { clear?: boolean; what: string }): void {
   if (isInput(el) && DIRECT_VALUE_TYPES.has(inputType(el))) {
     const current = opts.clear ? '' : el.value;
     fillField(el, current + text, opts.what);
     return;
   }
+  // *Enter* would send its form.
+  if (isInput(el)) text = oneLine(text);
   assertEditable(el, opts.what);
   focusElement(el);
   caretToEnd(el);
   if (opts.clear) clearField(el);
-  for (const ch of Array.from(text)) {
-    const def = charKey(ch);
-    if (!keyEvent(el, 'keydown', def)) {
-      keyEvent(el, 'keyup', def);
-      continue;
-    }
-    if (def.key === 'Enter') {
-      if (isTextEntry(el) && el.localName === 'input') {
-        keyEvent(el, 'keypress', def);
-      } else {
-        keyEvent(el, 'keypress', def);
-        if (!execCommand(el, 'insertLineBreak')) insertText(el, '\n');
-      }
-    } else if (keyEvent(el, 'keypress', def)) {
-      insertText(el, ch);
-    }
-    keyEvent(el, 'keyup', def);
-  }
+  for (const ch of Array.from(text)) typeChar(el, ch);
   if (isTextEntry(el)) fire(el, 'change');
+}
+
+/** A line up to this long is typed key by key, a longer text is pasted. */
+const KEYS_MAX = 500;
+
+/** Draft.js reads keys twice when a page's script sends them, and breaks. */
+function takesNoKeys(host: HTMLElement): boolean {
+  return host.matches('.public-DraftEditor-content') || !!host.querySelector('[data-contents]');
+}
+
+/** The user pressed Stop. */
+export function halted(stop: AbortSignal): void {
+  if (stop.aborted) throw new CommandError('stopped', 'the user stopped this session');
+}
+
+/** What has the focus, in words; nothing for the page itself. */
+export function focusName(doc: Document): string {
+  const at = deepActiveElement(doc);
+  return at && (at !== at.ownerDocument.body || isContentEditable(at)) ? describe(at) : '';
+}
+
+/** Why the rest of a text is not typed. */
+export function focusLeft(doc: Document, typed: number, of: number): CommandError {
+  const at = focusName(doc);
+  const where = at ? ` to ${at}` : '';
+  return new CommandError(
+    'unsupported',
+    `the focus left the field${where} after ${typed} of ${of} characters (a menu or a dialog may have opened): the rest was not typed, and nothing was sent. Look at the page (browser_snapshot)`,
+  );
+}
+
+interface Writing {
+  clear: boolean;
+  paste: boolean;
+  stop: AbortSignal;
+}
+
+/**
+ * Write into a rich editor (`editors.ts`): a line key by key, so what a page
+ * offers while one types comes up; several lines, or a whole value (`paste`),
+ * as a paste. What the editor holds afterwards when that is something else,
+ * null when it is what was asked for.
+ *
+ * `host` has the focus and hears the events; `part` is what was named. A page
+ * may keep a whole document in one editor: only that part of it is read,
+ * cleared and written.
+ */
+async function writeRich(
+  host: HTMLElement,
+  part: HTMLElement,
+  text: string,
+  { clear, paste, stop }: Writing,
+): Promise<string | null> {
+  focusElement(host);
+  const was = editorText(part);
+  const want = clear ? text : was + text;
+  const chars = Array.from(text);
+  const goOn = (typed: number): void => {
+    halted(stop);
+    if (!hasFocus(host)) throw focusLeft(host.ownerDocument, typed, chars.length);
+  };
+  const other = async (patient = false): Promise<string | null> => {
+    const now = await drawn(part, want, patient);
+    if (part.isConnected) return sameText(now, want) ? null : now;
+    // The page drew that part anew, somewhere in the editor.
+    const all = editorText(host);
+    return hasText(all, want) ? null : all;
+  };
+  await placeCaret(part, clear);
+  goOn(0);
+  if (!text) {
+    if (clear && was) execCommand(host, 'delete');
+    return other();
+  }
+  let pasted = false;
+  if (paste || text.length > KEYS_MAX || /[\r\n]/.test(text) || takesNoKeys(host)) {
+    pasted = pasteInto(part, text);
+    if (!pasted) {
+      // The page left the paste alone, as a plain editable box does, or looks
+      // at it later.
+      await focusBack(host);
+      await placeCaret(part, clear);
+      let typed = 0;
+      for (const [i, line] of text.split(/\r\n|\r|\n/).entries()) {
+        goOn(typed);
+        if (i > 0) typeChar(host, '\n');
+        if (line) insertText(host, line);
+        typed += line.length + 1;
+        await yieldToPage();
+      }
+    }
+    const now = await other(pasted);
+    // Taken in its own way, or as asked; one the page cancelled and dropped
+    // is typed.
+    if (now === null || !pasted || !sameText(now, was)) return now;
+    await placeCaret(part, clear);
+    goOn(0);
+  }
+  if (clear && was) {
+    execCommand(host, 'delete');
+    await drawn(part, '');
+  }
+  for (const [i, ch] of chars.entries()) {
+    goOn(i);
+    typeChar(host, ch);
+    await yieldToPage();
+  }
+  const now = await other();
+  if (now === null || pasted || !(clear || !was.trim())) return now;
+  // The editor lost keys on the way, and nothing else was in it.
+  await placeCaret(part, true);
+  goOn(0);
+  return pasteInto(part, text) ? other(true) : now;
+}
+
+/** The rich editor `el` is, or is in. */
+export function richEditor(el: Element): HTMLElement | null {
+  return isTextEntry(el) ? null : editingHost(el);
+}
+
+/** Type into any field; what a rich editor holds when it is not what was typed. */
+export async function typeInto(
+  el: Element,
+  text: string,
+  opts: { clear?: boolean; what: string; stop: AbortSignal },
+): Promise<string | null> {
+  const host = richEditor(el);
+  if (host && isHtml(el))
+    return writeRich(host, el, text, { clear: !!opts.clear, paste: false, stop: opts.stop });
+  type(el, text, opts);
+  return null;
+}
+
+/** Set any field's whole value; what a rich editor holds when it is not that. */
+export async function fillInto(
+  el: Element,
+  value: string,
+  what: string,
+  stop: AbortSignal,
+): Promise<string | null> {
+  const host = richEditor(el);
+  if (host && isHtml(el)) return writeRich(host, el, value, { clear: true, paste: true, stop });
+  fillField(el, value, what);
+  return null;
+}
+
+/** The button *Enter* presses in a field's form. */
+export function defaultButton(el: Element): HTMLElement | null {
+  const form = (el as HTMLInputElement).form ?? el.closest('form');
+  return (
+    form?.querySelector<HTMLElement>(
+      'button:not([type]), button[type="submit"], input[type="submit"], input[type="image"]',
+    ) ?? null
+  );
 }
 
 /** Submit the field's form the way pressing Enter would. */
 export function submitFrom(el: Element): boolean {
   const form = (el as HTMLInputElement).form ?? el.closest('form');
   if (!form) return false;
-  const button = form.querySelector<HTMLElement>(
-    'button:not([type]), button[type="submit"], input[type="submit"], input[type="image"]',
-  );
+  const button = defaultButton(el);
   if (button && !isDisabled(button)) {
     click(button);
     return true;
@@ -698,7 +870,7 @@ function moveFocus(doc: Document, from: Element | null, back: boolean): void {
   next?.focus();
 }
 
-function isActivatable(el: Element): boolean {
+export function isActivatable(el: Element): boolean {
   const t = tag(el);
   if (t === 'button' || t === 'summary') return true;
   if (t === 'a' && el.hasAttribute('href')) return true;
@@ -914,6 +1086,19 @@ function fileInputFor(el: Element): HTMLInputElement | null {
   if (inside) return inside;
   const root = shadowRootOf(el);
   return root?.querySelector<HTMLInputElement>('input[type="file"]') ?? null;
+}
+
+/** Roles whose press may open the system's file dialog. */
+const OPENS_DIALOG = new Set(['button', 'link', 'menuitem', 'option', 'tab']);
+
+/**
+ * How files get into `el`: a file input takes them, a button that opens the
+ * system's file dialog is pressed for it (`chooser`, the service worker's
+ * debugger keeps the dialog shut), anything else has them dropped on it.
+ */
+export function uploadThrough(el: Element): 'input' | 'chooser' | 'drop' {
+  if (fileInputFor(el)) return 'input';
+  return isActivatable(el) || OPENS_DIALOG.has(roleOf(el) ?? '') ? 'chooser' : 'drop';
 }
 
 /**

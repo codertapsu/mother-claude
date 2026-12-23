@@ -6,29 +6,47 @@ import { CommandError, type ErrorShape } from '../shared/errors.ts';
 import { parseKey } from '../shared/keys.ts';
 import {
   type Button,
+  ariaChecked,
+  caretToEnd,
   click,
   drag,
-  fillField,
+  fillInto,
+  focusElement,
+  focusLeft,
+  focusName,
+  halted,
   highlight,
   hover,
+  isActivatable,
   isOurs,
   markFileInput,
   press,
   pressEnterOn,
+  richEditor,
   scroll,
   scrollIntoViewIfNeeded,
   selectOptions,
   setChecked,
-  ariaChecked,
   toTopPoint,
   trustedPoint,
-  type as typeText,
+  typeInto,
   upload,
   type UploadFile,
+  uploadThrough,
 } from './actions.ts';
 import { ChangeTracker, deltaSnapshot } from './delta.ts';
-import { deepActiveElement, deepQueryAll } from './dom.ts';
+import {
+  containsDeep,
+  deepActiveElement,
+  deepQueryAll,
+  isContentEditable,
+  isHtml,
+  isTextArea,
+  isTextEntry,
+} from './dom.ts';
+import { drawn, editorText, hasFocus, hasText, placeCaret, sameText } from './editors.ts';
 import { find } from './find.ts';
+import { inspect } from './inspect.ts';
 import { read, type ReadMode } from './read.ts';
 import { isSecretField } from './redact.ts';
 import { RefRegistry } from './refs.ts';
@@ -69,6 +87,10 @@ const refs = new RefRegistry();
 let interactiveOnlyDeltas = false;
 let nonce: string | null = null;
 let pending: ChangeTracker | null = null;
+/** The part of a rich editor real keys go to now, and what it held before. */
+let typing: { host: HTMLElement; part: HTMLElement; before: string } | null = null;
+/** What had the focus as they began. */
+let keysTo: Element | null = null;
 /** Aborted by `cancel` (Stop, a closed lease): ends the waits in progress. */
 let cancellation = new AbortController();
 
@@ -120,6 +142,14 @@ function assertSecretAllowed(el: Element, what: string, ctx: CallContext): void 
   if (!isSecretField(el)) return;
   const refusal = secretRefusal(what, ctx);
   if (refusal) throw refusal;
+}
+
+/** The longest text a result says an editor holds. */
+const HOLDS_MAX = 2000;
+
+/** What a rich editor made of a text, when it is not that text. */
+function holdsNow(holds: string | null): { holds?: string } {
+  return holds === null ? {} : { holds: holds.slice(0, HOLDS_MAX) };
 }
 
 function page(): { url: string; title: string } {
@@ -277,14 +307,17 @@ const methods: Record<string, Method> = {
     const { el, what } = target(p);
     assertSecretAllowed(el, what, ctx);
     const text = str(p['text']) ?? '';
+    const stop = cancellation.signal;
     scrollIntoViewIfNeeded(el);
-    typeText(el, text, { clear: p['clear'] === true, what });
-    if (p['submit'] === true) {
+    const holds = await typeInto(el, text, { clear: p['clear'] === true, what, stop });
+    halted(stop);
+    // Something else than asked for is not sent on.
+    if (p['submit'] === true && holds === null) {
       const tracker = new ChangeTracker(document, isOurs);
       pressEnterOn(el);
       return settled(tracker, ctx);
     }
-    return {};
+    return holdsNow(holds);
   },
 
   async fill(p, ctx) {
@@ -301,14 +334,19 @@ const methods: Record<string, Method> = {
       return { ...t, value: String(value) };
     });
     for (const f of resolved) actionable(f.el, f.what);
-    for (const f of resolved) fillField(f.el, f.value, f.what);
+    const stop = cancellation.signal;
+    let holds: string | null = null;
+    for (const f of resolved) {
+      holds = (await fillInto(f.el, f.value, f.what, stop)) ?? holds;
+      halted(stop);
+    }
     const last = resolved[resolved.length - 1];
-    if (p['submit'] === true && last) {
+    if (p['submit'] === true && last && holds === null) {
       const tracker = new ChangeTracker(document, isOurs);
       pressEnterOn(last.el);
       return settled(tracker, ctx, { filled: resolved.length });
     }
-    return { filled: resolved.length };
+    return { filled: resolved.length, ...holdsNow(holds) };
   },
 
   select(p) {
@@ -393,6 +431,19 @@ const methods: Record<string, Method> = {
     return {};
   },
 
+  /** What `ref` is, what has the focus and what the editors hold. */
+  inspect(p) {
+    const on = str(p['ref']) || str(p['selector']) ? target(p).el : null;
+    return { ...inspect(document, on, p['trusted'] === true), ...page() };
+  },
+
+  /** How files get into it (see `uploadThrough`). */
+  uploadPlan(p) {
+    const { el, what } = target(p);
+    actionable(el, what);
+    return { through: uploadThrough(el) };
+  },
+
   upload(p) {
     const { el, what } = target(p);
     const files = Array.isArray(p['files']) ? (p['files'] as UploadFile[]) : [];
@@ -427,22 +478,86 @@ const methods: Record<string, Method> = {
     return settled(tracker, ctx);
   },
 
-  /** Before trusted typing: focus the field and say whether it is a secret. */
-  focusForKeys(p, ctx) {
+  /**
+   * Before real keys: focus the field, its text selected (`clear`) or the
+   * caret at its end, unless it is a secret. They go to whatever has the
+   * focus: that is the element named (or the editor around it), or nothing is
+   * typed. Answers whether it takes several `lines` or only `one`, and whether
+   * there is something to clear (`selected`).
+   */
+  async focusForKeys(p, ctx) {
+    typing = null;
+    const clear = p['clear'] === true;
+    let selected = false;
     if (str(p['ref']) || str(p['selector'])) {
       const { el, what } = target(p);
       assertSecretAllowed(el, what, ctx);
-      (el as HTMLElement).focus?.();
-      if (p['clear'] === true && 'select' in el && typeof el.select === 'function') {
+      // Space or Enter would press it.
+      if (p['typing'] === true && isActivatable(el))
+        throw new CommandError('unsupported', `${what} is not a text field: click it instead`);
+      const host = richEditor(el);
+      focusElement(host ?? el);
+      if (host && isHtml(el)) {
+        const was = editorText(el);
+        typing = { host, part: el, before: clear ? '' : was };
+        selected = clear && !!was;
+        await placeCaret(el, clear);
+      } else if (!clear) caretToEnd(el);
+      else if ('select' in el && typeof el.select === 'function') {
         (el as HTMLInputElement).select();
+        selected = true;
       }
-    } else {
-      const focused = deepActiveElement(document);
-      if (focused && p['typing'] === true) assertSecretAllowed(focused, 'the focused field', ctx);
+      const at = deepActiveElement(document);
+      const there =
+        !!at && (containsDeep(el, at) || (isContentEditable(at) && containsDeep(at, el)));
+      if (p['typing'] === true && (!there || isActivatable(at))) {
+        const has = focusName(document);
+        throw new CommandError(
+          'unsupported',
+          `${what} does not take the focus, so keys would go ${has ? `to ${has}` : 'to the page itself'}: name the field that takes the text`,
+        );
+      }
     }
+    const at = deepActiveElement(document);
+    if (at && p['typing'] === true) assertSecretAllowed(at, 'the focused field', ctx);
+    keysTo = at;
     pending?.stop();
     pending = new ChangeTracker(document, isOurs);
+    const lines = !!at && (isTextArea(at) || (!isTextEntry(at) && !!richEditor(at)));
+    return { lines, one: !!at && !lines && isTextEntry(at), selected };
+  },
+
+  /**
+   * Between them: they still go where the first one went, or into the next
+   * field of its form (a date in three parts).
+   */
+  keysLand(p, ctx) {
+    const at = deepActiveElement(document);
+    const same = !!at && !!keysTo && (at === keysTo || hasFocus(keysTo));
+    const next =
+      !!at &&
+      isTextEntry(at) &&
+      !isTextArea(at) &&
+      !!keysTo &&
+      isTextEntry(keysTo) &&
+      !!at.form &&
+      at.form === keysTo.form;
+    if (!same && !next)
+      throw focusLeft(document, num(p['typed'], 0), num(p['of'], num(p['typed'], 0)));
+    if (at) assertSecretAllowed(at, 'the focused field', ctx);
     return {};
+  },
+
+  /** After them: what a rich editor holds when it is not what was typed. */
+  async typed(p) {
+    const at = typing;
+    typing = null;
+    if (!at) return {};
+    const want = at.before + (str(p['text']) ?? '');
+    const now = await drawn(at.part, want);
+    if (at.part.isConnected) return holdsNow(sameText(now, want) ? null : now);
+    const all = editorText(at.host);
+    return holdsNow(hasText(all, want) ? null : all);
   },
 
   /** The element's box for a clipped screenshot, in top-viewport CSS px. */

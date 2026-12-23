@@ -120,6 +120,14 @@ function headerMap(v: unknown): Record<string, string> | undefined {
   return out;
 }
 
+/** A file dialog the page wanted to open (`interceptFileChooser`). */
+export interface FileChooser {
+  frameId: string;
+  /** Its file input, for `DOM.*`. */
+  backendNodeId: number;
+  multiple: boolean;
+}
+
 type Params = Record<string, unknown>;
 
 function consoleLevel(type: string): ConsoleMessage['level'] {
@@ -169,6 +177,8 @@ export class DebuggerManager {
   >();
   /** Each tab's requests, oldest first, and since when it records them. */
   private readonly logs = new Map<number, { records: Map<string, NetRecord>; since: number }>();
+  /** Who waits for a tab's next file dialog. */
+  private readonly choosers = new Map<number, (c: FileChooser) => void>();
   private listening = false;
   private readonly dialogs: Dialogs;
   /** Called when the user cancels the debugging bar (the side panel says why). */
@@ -278,6 +288,23 @@ export class DebuggerManager {
       if (/not attached|detached/i.test(msg)) this.attached.delete(tabId);
       throw new CommandError('debugger_unavailable', `${method}: ${msg}`);
     }
+  }
+
+  /** Until `stop`, the tab's file dialogs stay shut; the first is told. */
+  async interceptFileChooser(
+    tabId: number,
+  ): Promise<{ opened: Promise<FileChooser>; stop(): Promise<void> }> {
+    const set = (enabled: boolean): Promise<unknown> =>
+      this.send(tabId, 'Page.setInterceptFileChooserDialog', { enabled });
+    await set(true);
+    const opened = new Promise<FileChooser>((resolve) => this.choosers.set(tabId, resolve));
+    return {
+      opened,
+      stop: async () => {
+        this.choosers.delete(tabId);
+        await set(false).catch(() => undefined);
+      },
+    };
   }
 
   /** Start recording the tab's requests (once: a log already there stays). */
@@ -556,6 +583,15 @@ export class DebuggerManager {
         break;
       case 'Page.javascriptDialogClosed':
         this.dialogs.closed(tabId);
+        break;
+      case 'Page.fileChooserOpened':
+        if (typeof p['backendNodeId'] === 'number') {
+          this.choosers.get(tabId)?.({
+            frameId: String(p['frameId'] ?? ''),
+            backendNodeId: p['backendNodeId'],
+            multiple: p['mode'] === 'selectMultiple',
+          });
+        }
         break;
       case 'Network.requestWillBeSent':
       case 'Network.responseReceived':

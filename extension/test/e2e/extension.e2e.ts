@@ -256,6 +256,7 @@ describe(
       assert.equal(caps['fileAccess'], true, 'file access on (the launch switch)');
       assert.equal(caps['windows'], true, 'a lease spans windows (0.1.6)');
       assert.equal(caps['privateWindows'], true, 'allowed in incognito (the load option)');
+      assert.equal(caps['inspect'], true, 'it tells what a click lands on (0.1.7)');
       assert.ok((hello['granted'] as string[]).includes('debugger'), JSON.stringify(hello));
       assert.ok(desktop.origins.every((o) => o === `chrome-extension://${EXPECTED_ID}`));
       const status = await ui(options.sessionId, { op: 'status' });
@@ -732,6 +733,245 @@ describe(
       };
     });
 
+    /** Opens the editors page anew; the ref of what a line of its snapshot names. */
+    async function editors(query = ''): Promise<(pattern: RegExp) => string> {
+      const url = `${fixtures.base}/editors.html${query}`;
+      ok(await cmd('navigate', { url }), 'navigate editors');
+      const snap = String(ok(await cmd('snapshot'), 'snapshot')['snapshot']);
+      return (pattern) => refOf(snap, pattern);
+    }
+
+    const LINES = 'Màu sắc đã có mặt! 🎨\n\nLabels for every task\n#shop';
+
+    /** Runs a script in the page; what it gives. */
+    async function run<T>(expression: string): Promise<T> {
+      return ok(await cmd('eval', { expression }), expression)['value'] as T;
+    }
+    const value = (selector: string): Promise<string> =>
+      run(`document.querySelector(${JSON.stringify(selector)}).value`);
+    /** The text of each block of an editor. */
+    const lines = (selector: string): Promise<string[]> =>
+      run(
+        `[...document.querySelector(${JSON.stringify(selector)}).children].map((c) => c.textContent)`,
+      );
+
+    for (const trusted of [false, true]) {
+      const how = trusted ? 'real keys' : 'events';
+      it(`writes into an editor that keeps the text itself, with ${how}`, async () => {
+        const ref = await editors();
+        const post = ref(/textbox "Post"/);
+        const write = async (text: string, clear = false): Promise<void> => {
+          const r = ok(await cmd('type', { ref: post, text, clear, trusted }), `type ${text}`);
+          assert.equal(r['holds'], undefined, JSON.stringify(r));
+        };
+        await write('One ');
+        await write('line');
+        assert.equal(await text('#post-out'), '"One line"');
+        await write(LINES, true);
+        assert.equal(await text('#post-out'), JSON.stringify(LINES));
+        await write('Tiếng Việt', true);
+        assert.equal(await text('#post-out'), '"Tiếng Việt"');
+      });
+
+      it(`never presses Enter for a new line, with ${how}: only submit does`, async () => {
+        const ref = await editors();
+        const comment = ref(/textbox "Comment"/);
+        ok(await cmd('type', { ref: comment, text: 'First\nSecond', trusted }), 'two lines');
+        assert.equal(await text('#sent'), '[]');
+        assert.equal(await text('#comment-out'), '"First\\nSecond"');
+        ok(await cmd('type', { ref: comment, text: '!', trusted, submit: true }), 'and send');
+        assert.equal(await text('#sent'), '["First\\nSecond!"]');
+        // Real keys go into a field, never onto a button they would press.
+        const publish = ref(/button "Publish"/);
+        fails(await cmd('type', { ref: publish, text: ' ', trusted }), 'unsupported', 'a button');
+        assert.equal(await text('#published'), '0');
+        // A field of one line makes a space of it, as of a pasted one: *Enter*
+        // would send its form.
+        const title = ref(/textbox "Title"/);
+        ok(await cmd('type', { ref: title, text: 'Red\nand blue', trusted }), 'one line');
+        assert.equal(await value('#title'), 'Red and blue');
+        assert.equal(await text('#posted'), '0');
+      });
+
+      it(`writes only the part of a document it names, with ${how}`, async () => {
+        const ref = await editors();
+        const type = async (name: RegExp, text: string, clear: boolean): Promise<void> => {
+          const r = ok(await cmd('type', { ref: ref(name), text, clear, trusted }), `${name}`);
+          assert.equal(r['holds'], undefined, JSON.stringify(r));
+        };
+        await type(/textbox "Second"/, 'New', true);
+        assert.deepEqual(await lines('#doc'), ['One', 'New', '', 'Four']);
+        await type(/textbox "Second"/, 'er', false);
+        // Nothing to clear: the block before it stays as it is.
+        await type(/textbox "Empty"/, 'Three', true);
+        assert.deepEqual(await lines('#doc'), ['One', 'Newer', 'Three', 'Four']);
+        const last = { selector: '#last', text: 'Five', clear: true, trusted };
+        ok(await cmd('type', last), 'one without a role');
+        assert.deepEqual(await lines('#doc'), ['One', 'Newer', 'Three', 'Five']);
+      });
+
+      it(`types no further once the focus is elsewhere, with ${how}`, async () => {
+        const ref = await editors();
+        const mention = { ref: ref(/textbox "Mention"/), trusted, submit: true };
+        const typing = await cmd('type', { ...mention, text: 'Hi @anna' });
+        const left = fails(typing, 'unsupported', 'the focus went');
+        assert.match(left.error?.message ?? '', /left the field to textbox "Who" after 4 of 8/);
+        assert.equal(await text('#mention'), 'Hi @');
+        assert.equal(await value('#who'), '');
+      });
+    }
+
+    it('sends real keys to the element named, never to what had the focus', async () => {
+      const ref = await editors();
+      const heading = { selector: '#plain', text: ' x ', trusted: true };
+      await run(`document.getElementById('publish').focus()`);
+      const no = fails(await cmd('type', heading), 'unsupported', 'a button has the focus');
+      assert.match(no.error?.message ?? '', /does not take the focus/);
+      await run(`document.activeElement.blur()`);
+      fails(await cmd('type', heading), 'unsupported', 'nothing has the focus');
+      assert.equal(await text('#published'), '0');
+      // Another field that has it is said, not written into.
+      const title = ref(/textbox "Title"/);
+      ok(await cmd('click', { ref: title }), 'click');
+      const other = fails(await cmd('type', heading), 'unsupported', 'a field has the focus');
+      assert.match(other.error?.message ?? '', /would go to textbox "Title"/);
+      await run(`document.getElementById('who').disabled = true`);
+      const off = { selector: '#who', text: 'x', clear: true, trusted: true, submit: true };
+      fails(await cmd('type', off), 'unsupported', 'a field that is off');
+      assert.deepEqual([await value('#title'), await text('#posted')], ['', '0']);
+    });
+
+    for (const trusted of [false, true]) {
+      it(`writes into a frame that is one editor, with ${trusted ? 'real keys' : 'events'}`, async () => {
+        await editors();
+        await run(`frames[0].document.body.contentEditable = 'true'`);
+        const body = 'body[contenteditable="true"]';
+        const r = ok(await cmd('type', { selector: body, text: 'One\nTwo', trusted }), 'type');
+        assert.equal(r['holds'], undefined, JSON.stringify(r));
+        // A new line, no new paragraph: *Enter* was not pressed.
+        const inside = await run<string>(`frames[0].document.body.innerHTML`);
+        assert.match(inside, /^One<br>Two(<br>)?$/);
+      });
+    }
+
+    it('waits for an editor that takes its time to draw what was pasted', async () => {
+      const ref = await editors();
+      const slow = ref(/textbox "Slow"/);
+      const r = ok(await cmd('type', { ref: slow, text: 'One\nTwo' }), 'type');
+      assert.equal(r['holds'], undefined, JSON.stringify(r));
+      assert.deepEqual(await lines('#slow'), ['One', 'Two']);
+    });
+
+    it('waits for an editor that looks at a paste later, and has the focus elsewhere then', async () => {
+      const ref = await editors();
+      const later = ref(/textbox "Later"/);
+      const fill = async (value: string): Promise<void> => {
+        const r = ok(await cmd('fill', { fields: [{ ref: later, value }] }), value);
+        assert.equal(r['holds'], undefined, JSON.stringify(r));
+      };
+      await fill('One\nTwo');
+      await fill('Three');
+      assert.equal(await text('#later'), 'Three');
+      assert.equal(await run(`document.getElementById('clip').textContent`), '');
+    });
+
+    it('fills such an editor too, and says what one holds that changed the text', async () => {
+      const ref = await editors();
+      const filled = ok(
+        await cmd('fill', {
+          fields: [
+            { ref: ref(/textbox "Post"/), value: LINES },
+            { ref: ref(/textbox "Comment"/), value: 'Hello' },
+          ],
+        }),
+        'fill',
+      );
+      assert.deepEqual([filled['filled'], filled['holds']], [2, undefined]);
+      assert.equal(await text('#post-out'), JSON.stringify(LINES));
+      assert.equal(await text('#comment-out'), '"Hello"');
+      const short = ok(
+        await cmd('type', { ref: ref(/textbox "Short"/), text: 'Too long' }),
+        'one that keeps five characters',
+      );
+      assert.equal(short['holds'], 'Too l');
+    });
+
+    it('tells what a click lands on, what has the focus and what the editors hold', async () => {
+      const ref = await editors('?secret');
+      ok(await cmd('type', { ref: ref(/textbox "Post"/), text: LINES }), 'type');
+      const look = async (params: Record<string, unknown>): Promise<Record<string, unknown>> =>
+        ok(await cmd('inspect', params), 'inspect');
+      ok(await cmd('type', { ref: ref(/textbox "Title"/), text: 'Labels' }), 'a title');
+      ok(await cmd('click', { ref: ref(/textbox "Post"/) }), 'back to the post');
+      const seen = await look({ ref: ref(/button "Publish"/) });
+      assert.deepEqual(seen['on'], { role: 'button', name: 'Publish', press: true });
+      assert.deepEqual(seen['focus'], {
+        role: 'textbox',
+        name: 'Post',
+        editable: true,
+        lines: true,
+      });
+      const held = seen['editors'] as { text: string; name?: string }[];
+      assert.deepEqual(held.slice(0, 3), [
+        { text: LINES, name: 'Post', focused: true },
+        { text: '', name: 'Comment' },
+        { text: '', name: 'Short' },
+      ]);
+      // A field of one line, when something is in it; never the secret.
+      assert.deepEqual(held.at(-1), { text: 'Labels', name: 'Title', one: true });
+      assert.ok(!JSON.stringify(held).includes('secret-value'));
+      assert.ok(!held.some((e) => e.name === 'Who'));
+      assert.equal(seen['lang'], 'vi');
+      assert.equal(seen['url'], `${fixtures.base}/editors.html?secret`);
+      // The word in the button is the button; so is, for the real mouse, the
+      // box it fills.
+      const button = [{ role: 'button', name: 'Publish', press: true }];
+      const word = (await look({ selector: '#word' }))['on'] as Record<string, unknown>;
+      assert.deepEqual(word['within'], button);
+      const bar = async (trusted: boolean): Promise<unknown> =>
+        ((await look({ selector: '#bar', trusted }))['on'] as Record<string, unknown>)['within'];
+      assert.deepEqual([await bar(false), await bar(true)], [undefined, button]);
+      assert.equal((await look({}))['on'], undefined);
+      // What *Enter* in a field presses, and a bare box with the hand over it.
+      const title = (await look({ ref: ref(/textbox "Title"/) }))['on'] as Record<string, unknown>;
+      assert.deepEqual(title['submits'], { role: 'button', name: 'Post it', press: true });
+      const icon = (await look({ selector: '#icon i' }))['on'] as Record<string, unknown>;
+      assert.deepEqual(icon['within'], [{ role: 'div', name: '', press: true }]);
+    });
+
+    it('hands files to a button that opens the file dialog, which stays shut', async () => {
+      const ref = await editors();
+      const file = (name: string, data: string): Record<string, string> => ({
+        name,
+        mimeType: 'text/plain',
+        data: Buffer.from(data).toString('base64'),
+      });
+      const two = [file('a.txt', 'one'), file('b.txt', 'hai')];
+      const photos = ref(/button "Add photos"/);
+      assert.equal(ok(await cmd('upload', { ref: photos, files: two }), 'two files')['files'], 2);
+      await sleep(100);
+      assert.equal(await text('#files'), 'a.txt text/plain one | b.txt text/plain hai');
+      const dir = mkdtempSync(join(tmpdir(), 'mc-ext-e2e-upload-'));
+      try {
+        const path = join(dir, 'clip.txt');
+        writeFileSync(path, 'by path');
+        const r = ok(await cmd('upload', { ref: photos, paths: [{ path }] }), 'by path');
+        assert.deepEqual([r['files'], r['byPath']], [1, true]);
+        await sleep(200);
+        assert.equal(await text('#files'), 'clip.txt text/plain by path');
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+      const cover = ref(/button "Add a cover"/);
+      fails(await cmd('upload', { ref: cover, files: two }), 'unsupported', 'two into one');
+      const idle = await cmd('upload', { ref: ref(/button "Nothing opens"/), files: two });
+      assert.match(
+        fails(idle, 'unsupported', 'no dialog').error?.message ?? '',
+        /opened no file dialog/,
+      );
+      assert.equal(await text('#files'), 'clip.txt text/plain by path');
+    });
+
     it('navigates and waits for a quiet network', async () => {
       const start = Date.now();
       const r = ok(
@@ -1161,13 +1401,15 @@ describe(
         if (!ready) await sleep(100);
       }
       assert.ok(ready, 'the session shows in the side panel');
+      const press = (): Promise<unknown> =>
+        browser.evaluate(
+          panel.sessionId,
+          `document.querySelector('[data-key="lease-${LEASE}"]').click()`,
+        );
       const waiting = cmd('wait', { for: 'selector', value: '#never' }, { timeoutMs: 20_000 });
       await sleep(300);
       const pressed = Date.now();
-      await browser.evaluate(
-        panel.sessionId,
-        `document.querySelector('[data-key="lease-${LEASE}"]').click()`,
-      );
+      await press();
       const revoked = await desktop.event(
         'lease.revoked',
         (f) => f['lease'] === LEASE,
@@ -1192,23 +1434,43 @@ describe(
         `new Promise((r) => setTimeout(() => r({ text: ${button}.textContent, disabled: ${button}.disabled }), 150))`,
       );
       assert.deepEqual(early, { text: 'Resume', disabled: true });
-      let enabled = false;
-      for (let i = 0; i < 40 && !enabled; i++) {
-        enabled = await browser.evaluate<boolean>(
-          panel.sessionId,
-          `${button}.textContent === 'Resume' && !${button}.disabled`,
-        );
-        if (!enabled) await sleep(100);
-      }
-      assert.ok(enabled, 'Resume becomes available');
-      const resumeAt = Date.now();
-      await browser.evaluate(panel.sessionId, `${button}.click()`);
-      await desktop.event('lease.resumed', (f) => f['lease'] === LEASE, 5000, resumeAt - 1);
+      const resume = async (): Promise<void> => {
+        let enabled = false;
+        for (let i = 0; i < 40 && !enabled; i++) {
+          enabled = await browser.evaluate<boolean>(
+            panel.sessionId,
+            `${button}.textContent === 'Resume' && !${button}.disabled`,
+          );
+          if (!enabled) await sleep(100);
+        }
+        assert.ok(enabled, 'Resume becomes available');
+        const resumeAt = Date.now();
+        await press();
+        await desktop.event('lease.resumed', (f) => f['lease'] === LEASE, 5000, resumeAt - 1);
+      };
+      await resume();
       // The stopped wait no longer holds the tab: the next command runs at once.
       const next = await cmd('snapshot');
       ok(next, 'snapshot after Resume');
       assert.ok(next.ms < 1000, `the next command took ${next.ms} ms`);
       (report['stop'] as Record<string, unknown>)['nextCommandAfterResumeMs'] = Math.round(next.ms);
+      // Nor does a text go on being typed, or get sent.
+      const comment = (await editors())(/textbox "Comment"/);
+      const long = 'x'.repeat(3000);
+      const typing = cmd(
+        'type',
+        { ref: comment, text: long, trusted: true, submit: true },
+        { timeoutMs: 30_000 },
+      );
+      await sleep(300);
+      await press();
+      fails(await typing, 'stopped', 'the text');
+      await sleep(300);
+      await resume();
+      const typed = (await text('#comment-out')).length;
+      assert.ok(typed > 10 && typed < long.length, `${typed} characters`);
+      assert.equal(await text('#sent'), '[]');
+      ok(await cmd('navigate', { url: `${fixtures.base}/form.html` }), 'back to the form');
       await browser.send('Target.closeTarget', { targetId: panel.targetId });
     });
 
@@ -1402,21 +1664,14 @@ describe(
     });
 
     it('keeps the connection alive with a ping every 20 s', async () => {
-      // The socket opened again at the worker restart: its first ping is due 20 s later.
-      const ping = await desktop.waitFor((f: Frame) => f.type === 'ping', 25_000);
+      // The connection of now: a ping is due every 20 s from its hello.
+      const at = (f: Frame): number => f['at'] as number;
+      const hello = Math.max(...desktop.received.filter((f) => f.type === 'hello').map(at));
+      const ping = await desktop.waitFor((f) => f.type === 'ping' && at(f) > hello, 25_000);
       assert.equal(typeof ping.id, 'string');
-      const next = await desktop
-        .waitFor(
-          (f: Frame) =>
-            f.type === 'ping' && f.id !== ping.id && (f['at'] as number) > (ping['at'] as number),
-          25_000,
-        )
-        .catch(() => null);
-      if (next) {
-        const gap = (next['at'] as number) - (ping['at'] as number);
-        assert.ok(gap >= 19_000 && gap <= 21_500, `pings ${gap} ms apart`);
-        report['pingIntervalMs'] = gap;
-      }
+      const gap = at(ping) - hello;
+      assert.ok(gap >= 19_000 && gap <= 22_000, `a ping ${gap} ms after hello`);
+      report['pingIntervalMs'] = gap;
     });
 
     it('connects a running session to the tab you are on, and tells it what to do', async () => {
@@ -1461,8 +1716,9 @@ describe(
         `chrome.tabs.create({ url: ${JSON.stringify(`${fixtures.base}/form.html`)}, active: true }).then((t) => t.id)`,
       );
       for (let i = 0; i < 50; i++) {
-        const done = await sw<string>(`chrome.tabs.get(${tabId}).then((t) => t.status)`);
-        if (done === 'complete') break;
+        // A new tab is "complete" for a moment before it goes to its page.
+        const at = await sw<string>(`chrome.tabs.get(${tabId}).then((t) => t.status + t.url)`);
+        if (/^complete.*form\.html$/.test(at)) break;
         await sleep(100);
       }
       const panel = await extensionPage('sidepanel.html');

@@ -81,10 +81,13 @@ export class Browser {
       '--disable-background-timer-throttling',
       '--disable-backgrounding-occluded-windows',
       '--disable-renderer-backgrounding',
-      '--disable-features=Translate,OptimizationHints,MediaRouter,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater',
+      '--disable-features=Translate,HttpsUpgrades,OptimizationHints,MediaRouter,DialMediaRouteProvider,AutofillServerCommunication,CertificateTransparencyComponentUpdater',
       // "Allow access to file URLs" on for the test build: an upload by path
       // (DOM.setFileInputFiles) needs it, and a person would turn it on.
       '--disable-extensions-file-access-check',
+      // A social site's name for the fixtures (`Fixtures.social`), never the
+      // site itself.
+      '--host-resolver-rules=MAP chat.zalo.me 127.0.0.1',
       // Never the real Keychain or password store.
       '--use-mock-keychain',
       '--password-store=basic',
@@ -200,6 +203,12 @@ export class Browser {
       new Promise<number>((r) => setTimeout(() => r(-1), 3000)),
     ]);
     if (id >= 0) this.contexts.set(sessionId, id);
+    // A worker that is still starting has a context without `chrome` yet.
+    for (let i = 0; i < 100; i++) {
+      const there = `typeof chrome === 'undefined' ? '' : typeof chrome.storage`;
+      if ((await this.evaluate<string>(sessionId, there).catch(() => '')) === 'object') break;
+      await new Promise((r) => setTimeout(r, 50));
+    }
     return sessionId;
   }
 

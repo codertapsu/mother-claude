@@ -63,6 +63,25 @@ export function findMarkedExpression(token: string): string {
 /** Removes the mark again (called on the element, with the token). */
 export const UNMARK_FUNCTION = `function (token) { if (this.getAttribute(${JSON.stringify(UPLOAD_MARK)}) === token) this.removeAttribute(${JSON.stringify(UPLOAD_MARK)}); }`;
 
+/**
+ * Puts files into the input the page's file dialog was for (called on the
+ * element, from a world of ours, with `[{name, mimeType, data}]`): a page may
+ * keep that input out of its document, where no script of ours finds it.
+ */
+export const SET_FILES_FUNCTION = `function (files) {
+  const all = new DataTransfer();
+  for (const f of files) {
+    const raw = atob(f.data);
+    const bytes = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+    all.items.add(new File([bytes], f.name || 'file', { type: f.mimeType || 'application/octet-stream' }));
+  }
+  this.files = all.files;
+  this.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+  this.dispatchEvent(new Event('change', { bubbles: true }));
+  return this.files.length;
+}`;
+
 /** How many files the input holds now (called on the element). */
 export const FILE_COUNT_FUNCTION = 'function () { return this.files ? this.files.length : 0; }';
 

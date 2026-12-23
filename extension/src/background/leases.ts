@@ -1,4 +1,4 @@
-// Leases: one Claude Code session's right to act in this browser, shown as
+// Leases: one session's right to act in this browser, shown as
 // tab groups (colored, titled after the session): one in each window the
 // session works in, private (incognito, InPrivate) windows too. A session
 // acts only in its groups' tabs; a tab the user drags into a group joins the
@@ -45,7 +45,7 @@ export function colorFor(lease: string): TabGroupColor {
 }
 
 export function groupTitle(rec: LeaseRecord): string {
-  const t = rec.session.title.trim() || 'Claude Code';
+  const t = rec.session.title.trim() || 'A session';
   return t.length > TITLE_MAX ? `${t.slice(0, TITLE_MAX - 1)}…` : t;
 }
 

@@ -148,6 +148,7 @@ export const ACTION_NEEDS: Record<string, ActionNeed> = {
   screenshot: 'observe',
   console: 'observe',
   highlight: 'observe',
+  inspect: 'observe',
   scroll: 'observe',
   network: 'observe',
   cookies: 'observe',

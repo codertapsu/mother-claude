@@ -7,8 +7,7 @@ async function show(): Promise<void> {
   if (!lease) return;
   const res = await request({ op: 'leaseInfo', lease });
   if (!res.ok) return;
-  const title =
-    typeof res['title'] === 'string' && res['title'] ? res['title'] : 'A Claude Code session';
+  const title = typeof res['title'] === 'string' && res['title'] ? res['title'] : 'A session';
   byId('title').textContent = title;
   document.title = `${title} — waiting for its first page`;
   byId('stopped').hidden = res['stopped'] !== true;

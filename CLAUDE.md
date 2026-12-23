@@ -1261,6 +1261,11 @@ the `browser_*` tools are `extension::mcp`). Invariants:
   raises a `crate::pending` item (`source: browser`, always dangerous); the
   extension's own checks are only defence in depth. A standing grant is a
   dangerous setting (audited, revocable); the Stop rule has none.
+- **Typing goes where it was meant** (extension 0.1.7): it reads, clears and
+  writes only the part of an editor that was named (a page may keep a whole
+  document in one), real keys go only to the element named, and it stops,
+  unsent, as soon as the focus is elsewhere or the user pressed Stop. A line
+  break is never the *Enter* that sends.
 - **Secrets never come from a model.** Typing into a password, card,
   one-time-code or other secret field is refused outright (by the desktop
   from the last snapshot, by the extension through `refuseSecret`), and

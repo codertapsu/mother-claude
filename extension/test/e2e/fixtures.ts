@@ -178,6 +178,10 @@ export class Fixtures {
   get other(): string {
     return `http://localhost:${this.port}`;
   }
+  /** The same pages under a social site's name (`browser.ts` maps it here). */
+  get social(): string {
+    return `http://chat.zalo.me:${this.port}`;
+  }
   get v6(): string {
     return `http://[::1]:${this.v6Port}`;
   }

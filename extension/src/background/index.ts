@@ -205,7 +205,7 @@ async function status(): Promise<UiStatus> {
       return {
         lease: rec.lease,
         session: rec.session.id,
-        title: rec.session.title || 'Claude Code',
+        title: rec.session.title || 'A session',
         color: rec.color,
         tabs: await leaseTabCount(rec),
         activity: now?.text ?? null,
@@ -381,10 +381,10 @@ function sessionsOf(raw: unknown): UiSession[] {
     return [
       {
         id,
-        name: str(o['name']) || 'Claude Code',
+        name: str(o['name']) || 'A session',
         project: str(o['project']),
         cwd: str(o['cwd']),
-        surface: str(o['surface']) || 'Claude Code',
+        surface: str(o['surface']) || 'Session',
         status: str(o['status']) || 'idle',
         lastActivityAt: typeof o['lastActivityAt'] === 'number' ? o['lastActivityAt'] : null,
         owned: o['owned'] === true,

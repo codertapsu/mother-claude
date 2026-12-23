@@ -196,5 +196,7 @@ export async function capabilities(): Promise<Record<string, boolean>> {
     // `lease.open` and `tabs.open`.
     windows: true,
     privateWindows: await privateAllowed(),
+    // 0.1.7: `inspect`, and text into rich editors as they take it.
+    inspect: true,
   };
 }

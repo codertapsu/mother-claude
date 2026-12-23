@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <title>Editors</title>
+    <style>
+      [contenteditable] {
+        min-height: 40px;
+        margin: 8px;
+        padding: 4px;
+        border: 1px solid #999;
+        white-space: pre-wrap;
+      }
+      p {
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div id="post" role="textbox" aria-label="Post" contenteditable="true"></div>
+      <p>Holds: <output id="post-out"></output></p>
+      <div id="comment" role="textbox" aria-label="Comment" contenteditable="true"></div>
+      <p>Holds: <output id="comment-out"></output></p>
+      <p>Sent: <output id="sent">[]</output></p>
+      <div id="short" role="textbox" aria-label="Short" contenteditable="true"></div>
+      <textarea id="api_token" aria-label="Your API token">secret-value</textarea>
+      <button id="photos">Add photos</button>
+      <button id="cover">Add a cover</button>
+      <p>Files: <output id="files"></output></p>
+      <button id="idle">Nothing opens</button>
+      <section id="bar" style="width: 200px; height: 40px">
+        <div id="publish" role="button" tabindex="0" style="width: 200px; height: 40px">
+          <div><span id="word">Publish</span></div>
+        </div>
+      </section>
+      <p>Published: <output id="published">0</output></p>
+      <!-- A whole document in one editor, a block for each paragraph. -->
+      <div id="doc" role="textbox" aria-label="Page" contenteditable="true">
+        <div id="first" role="textbox" aria-label="First" contenteditable="true">One</div>
+        <div id="second" role="textbox" aria-label="Second" contenteditable="true">Two</div>
+        <div id="empty" role="textbox" aria-label="Empty" contenteditable="true"></div>
+        <p id="last">Four</p>
+      </div>
+      <!-- "@" opens a list that takes the focus. -->
+      <div id="mention" role="textbox" aria-label="Mention" contenteditable="true"></div>
+      <input id="who" aria-label="Who" />
+      <!-- Draws what is pasted only after a while. -->
+      <div id="slow" role="textbox" aria-label="Slow" contenteditable="true"></div>
+      <!-- Looks at what is pasted a moment later, in a box of its own that has
+           the focus until then, as Quill 1 does. -->
+      <div id="later" role="textbox" aria-label="Later" contenteditable="true"></div>
+      <div id="clip" contenteditable="true" aria-hidden="true"></div>
+      <form id="quick">
+        <input id="title" aria-label="Title" />
+        <button>Post it</button>
+      </form>
+      <p>Posted: <output id="posted">0</output></p>
+      <div id="icon" style="width: 24px; height: 24px; cursor: pointer"><i>&nbsp;</i></div>
+      <h2 id="plain">A heading</h2>
+      <iframe
+        srcdoc="<body role='textbox' aria-label='Framed'></body>"
+        style="width: 300px; height: 60px"
+      ></iframe>
+    </main>
+    <script>
+      // A page with a secret field has rules of its own: only when asked for.
+      if (location.search !== '?secret') document.getElementById('api_token').remove();
+      // An editor that keeps the text itself, as Lexical, Draft.js and their
+      // like do: it takes each input over, draws it a moment later and loses
+      // what comes before it has; it knows the caret from `selectionchange`.
+      class Editor {
+        constructor(el, { send, max, wait } = {}) {
+          Object.assign(this, { el, send, max, wait, text: '', from: 0, to: 0, drawing: false });
+          this.draw();
+          document.addEventListener('selectionchange', () => this.hear());
+          el.addEventListener('beforeinput', (e) => {
+            e.preventDefault();
+            if (e.inputType === 'insertText') this.put(e.data ?? '');
+            else if (/^insert(LineBreak|Paragraph)$/.test(e.inputType)) this.put('\n');
+            else if (/^delete/.test(e.inputType)) this.erase();
+          });
+          // What a script inserts is in the page before anybody is asked.
+          el.addEventListener('input', () => {
+            if (this.drawing) return;
+            const all = [...el.children].map((p) => p.textContent).join('\n');
+            const added = all.length - this.text.length;
+            this.keep(all, this.from + Math.max(0, added));
+          });
+          el.addEventListener('paste', (e) => {
+            e.preventDefault();
+            this.put(e.clipboardData.getData('text/plain'));
+          });
+          el.addEventListener('keydown', (e) => {
+            if (e.key !== 'Enter' || e.shiftKey || !this.send) return;
+            e.preventDefault();
+            this.send(this.text);
+            [this.from, this.to] = [0, this.text.length];
+            this.put('');
+          });
+        }
+        erase() {
+          if (this.from === this.to) this.from = Math.max(0, this.from - 1);
+          this.put('');
+        }
+        put(text) {
+          if (this.drawing) return;
+          const all = this.text.slice(0, this.from) + text + this.text.slice(this.to);
+          this.keep(all, this.from + text.length);
+        }
+        keep(all, caret) {
+          this.text = this.max ? all.slice(0, this.max) : all;
+          this.from = this.to = Math.min(caret, this.text.length);
+          this.drawing = true;
+          const draw = () => {
+            this.draw();
+            this.drawing = false;
+          };
+          if (this.wait) setTimeout(draw, this.wait);
+          else queueMicrotask(draw);
+        }
+        draw() {
+          this.el.replaceChildren(
+            ...this.text.split('\n').map((line) => {
+              const p = document.createElement('p');
+              p.append(line ? document.createTextNode(line) : document.createElement('br'));
+              return p;
+            }),
+          );
+          const out = document.getElementById(`${this.el.id}-out`);
+          if (out) out.textContent = JSON.stringify(this.text);
+          if (document.activeElement !== this.el) return;
+          let left = this.from;
+          for (const p of this.el.children) {
+            const length = p.textContent.length;
+            if (left <= length) {
+              getSelection().collapse(p.firstChild.nodeType === 3 ? p.firstChild : p, left);
+              return;
+            }
+            left -= length + 1;
+          }
+        }
+        offset(node, at) {
+          const r = document.createRange();
+          r.setStart(this.el, 0);
+          r.setEnd(node, at);
+          const lines = r.cloneContents().children.length;
+          return r.toString().length + Math.max(0, lines - 1);
+        }
+        hear() {
+          const s = getSelection();
+          if (!s.rangeCount || !this.el.contains(s.anchorNode)) return;
+          const r = s.getRangeAt(0);
+          this.from = this.offset(r.startContainer, r.startOffset);
+          this.to = this.offset(r.endContainer, r.endOffset);
+        }
+      }
+      const sent = [];
+      new Editor(document.getElementById('post'));
+      new Editor(document.getElementById('short'), { max: 5 });
+      new Editor(document.getElementById('slow'), { wait: 400 });
+      document.getElementById('mention').addEventListener('input', (e) => {
+        if (e.target.textContent.endsWith('@')) document.getElementById('who').focus();
+      });
+      const later = document.getElementById('later');
+      later.addEventListener('paste', () => {
+        const chosen = getSelection().getRangeAt(0).cloneRange();
+        document.getElementById('clip').focus();
+        setTimeout(() => {
+          chosen.deleteContents();
+          later.focus();
+        }, 1);
+      });
+      let posted = 0;
+      document.getElementById('quick').addEventListener('submit', (e) => {
+        e.preventDefault();
+        document.getElementById('posted').textContent = String(++posted);
+      });
+      new Editor(document.getElementById('comment'), {
+        send: (text) => {
+          sent.push(text);
+          document.getElementById('sent').textContent = JSON.stringify(sent);
+        },
+      });
+      // Its file input is never in the page, as on many sites.
+      const picks = (id, multiple) =>
+        document.getElementById(id).addEventListener('click', () => {
+          const input = document.createElement('input');
+          input.type = 'file';
+          input.multiple = multiple;
+          input.addEventListener('change', async () => {
+            const files = await Promise.all(
+              [...input.files].map(async (f) => `${f.name} ${f.type} ${await f.text()}`),
+            );
+            document.getElementById('files').textContent = files.join(' | ');
+          });
+          input.click();
+        });
+      picks('photos', true);
+      picks('cover', false);
+      let published = 0;
+      const publish = document.getElementById('publish');
+      const go = () => (document.getElementById('published').textContent = String(++published));
+      publish.addEventListener('click', go);
+      publish.addEventListener('keydown', (e) => {
+        if (e.key === ' ' || e.key === 'Enter') go();
+      });
+    </script>
+  </body>
+</html>

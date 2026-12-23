@@ -10,7 +10,7 @@ export type ConnectionStateName =
 
 export interface UiLease {
   lease: string;
-  /** The Claude Code session working in the lease's tab group. */
+  /** The session working in the lease's tab group. */
   session: string;
   title: string;
   color: TabGroupColor;
@@ -65,7 +65,7 @@ export interface TabInfo {
   sensitive: boolean;
 }
 
-/** A Claude Code session on this computer, as the desktop lists it. */
+/** A session on this computer, as the desktop lists it. */
 export interface UiSession {
   id: string;
   name: string;
@@ -108,7 +108,7 @@ export type UiRequest =
   /** Grant or remove the debugger: Chrome holds it from install, this is the user's say (env.ts). */
   | { op: 'setDebugger'; granted: boolean }
   | { op: 'leaseInfo'; lease: string }
-  /** The live Claude Code sessions on this computer (from the desktop). */
+  /** The live sessions on this computer (from the desktop). */
   | { op: 'sessions' }
   /** Connect a session to this browser with this tab; tell it `message` if given. */
   | { op: 'connect'; session: string; tabId: number; message?: string }

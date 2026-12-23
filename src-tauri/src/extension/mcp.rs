@@ -279,6 +279,12 @@ fn acted(what: String, done: &Done) -> ToolOutput {
         };
         text.push_str(&redact::text(&line));
     }
+    if let Some(holds) = done.data.get("holds").and_then(Value::as_str) {
+        text.push_str(&redact::text(&format!(
+            "\nThe editor made something else of it: it now holds “{holds}”. Look at it before \
+             you go on (browser_snapshot); nothing was submitted."
+        )));
+    }
     if let Some(delta) = done.data.get("snapshot").and_then(Value::as_str) {
         let (delta, cut) = clip_text(&redact::snapshot(delta), SNAPSHOT_MAX_CHARS / 4);
         text.push_str("\nWhat changed:\n");
@@ -510,7 +516,9 @@ pub fn register(r: &mut Registry) {
             "browser_type",
             "Type text",
             "Type text into a field by ref. clear: true empties it first; submit: true presses \
-             Enter after. Never for passwords, card numbers or one-time codes: those fields are \
+             Enter after (a new line in the text never does). trusted: true sends real key \
+             presses (for sites that ignore scripted typing; needs the extension's debugger \
+             permission). Never for passwords, card numbers or one-time codes: those fields are \
              refused (ask the user to type them). Typing on a page with such fields waits for \
              the user's approval."
                 .into(),
@@ -520,6 +528,7 @@ pub fn register(r: &mut Registry) {
                     "text": {"type": "string"},
                     "clear": {"type": "boolean"},
                     "submit": {"type": "boolean"},
+                    "trusted": {"type": "boolean"},
                     "tabId": tab_prop()
                 }),
                 &["ref", "text"],
@@ -744,7 +753,9 @@ pub fn register(r: &mut Registry) {
         def(
             "browser_upload",
             "Upload files",
-            "Attach files from this computer to a file input by ref. paths: files in this \
+            "Attach files from this computer to a file input by ref, or to a button that opens \
+             the file dialog (“Add photo”: don't click it, no session can use that dialog; \
+             extension 0.1.7 and its debugger permission). paths: files in this \
              session's project folder (or a folder the user approved), at most 10. Up to 5 MiB \
              in all they go to the page directly (a drop zone works too); a larger upload \
              (videos: each file up to 4 GiB) goes into a file input by path and Chrome reads \
@@ -755,7 +766,7 @@ pub fn register(r: &mut Registry) {
                 .into(),
             object(
                 json!({
-                    "ref": ref_prop("the file input"),
+                    "ref": ref_prop("the file input, or the button that opens the file dialog"),
                     "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 10},
                     "tabId": tab_prop()
                 }),
@@ -1295,7 +1306,7 @@ async fn type_text(ctx: ToolCtx, args: Value) -> Result<ToolOutput, ToolError> {
         ));
     }
     let mut params = json!({ "ref": r, "text": text });
-    for key in ["clear", "submit"] {
+    for key in ["clear", "submit", "trusted"] {
         if let Some(b) = bool_arg(&args, key)? {
             params[key] = json!(b);
         }

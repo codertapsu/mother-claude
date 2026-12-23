@@ -260,6 +260,10 @@ export function isBlock(el: Element): boolean {
   return BLOCK_TAGS.has(tag(el));
 }
 
+function isEditableBody(doc: Document): boolean {
+  return !!doc.body && isContentEditable(doc.body);
+}
+
 /** The deepest focused element, through shadow roots and same-origin frames. */
 export function deepActiveElement(doc: Document): Element | null {
   let active: Element | null = doc.activeElement;
@@ -271,7 +275,8 @@ export function deepActiveElement(doc: Document): Element | null {
     }
     if (isIframe(active)) {
       const inner = frameDocument(active);
-      if (inner?.activeElement && inner.activeElement !== inner.body) {
+      // A whole frame may be one editor: its body has the focus then.
+      if (inner?.activeElement && (inner.activeElement !== inner.body || isEditableBody(inner))) {
         active = inner.activeElement;
         continue;
       }
