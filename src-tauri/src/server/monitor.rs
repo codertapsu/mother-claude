@@ -286,7 +286,7 @@ async fn gather_ctx(state: &AppState) -> BuildCtx {
         .sessions()
         .await
         .into_iter()
-        .filter(|s| s.owned)
+        .filter(|s| s.owned && s.is_claude())
         .map(|s| (s.id.clone(), s))
         .collect();
     BuildCtx {
@@ -483,6 +483,8 @@ async fn run_cycle(state: &AppState, cycle: &mut Cycle, trigger: Trigger) {
             &ctx.bridge_ids,
             trigger.sweep && !first,
         );
+        // ChatGPT's conversations, beside Claude's sessions.
+        summaries.extend(crate::chatgpt::threads::summaries(&state));
         (summaries, appends, agents_changed, live)
     })
     .await;

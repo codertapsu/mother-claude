@@ -24,8 +24,8 @@ use super::account::{self, Account, SignInError, SignInView};
 use super::install::{Found, Place, MIN_VERSION};
 use super::rpc::RpcError;
 use crate::claude::browser::Browser;
-use crate::claude::model::PlanUsage;
-use crate::server::auth::{Authed, DesktopOnly};
+use crate::claude::model::{Access, PlanUsage};
+use crate::server::auth::{require_dangerous, Authed, DesktopOnly};
 use crate::server::context::ClientContext;
 use crate::server::devices::audit::AuditEntry;
 use crate::server::error::{ApiError, ApiResult};
@@ -234,4 +234,12 @@ pub async fn cancel_sign_in(
     let view = account::cancel(&state).await.map_err(sign_in_error)?;
     audit(&state, &ctx, "chatgpt.sign_in.cancel", json!({}));
     Ok(Json(json!({ "signIn": view })))
+}
+
+/// 403 unless the caller may let ChatGPT do everything unasked.
+pub fn gate_access(ctx: &ClientContext, access: Access) -> ApiResult<()> {
+    if access == Access::Full {
+        require_dangerous(ctx, "Full access for ChatGPT, without asking,")?;
+    }
+    Ok(())
 }

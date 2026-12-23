@@ -12,12 +12,25 @@ FAKE_CODEX_DIR (tests/chatgpt.rs `Fake`), so tests can run side by side:
   `account/rateLimits/read`); `login`: `ok`, `fail`, `wait` or `badLink`;
   `refuse`: {method: message}; `silent`: [methods it never answers];
   `crash`: the method it ends at; `startError`: ends at once with this.
+  `config`: more of the person's settings (`config/read`).
 * `log.jsonl`: `{"start": {argv, env, cwd}}`, then each line it read
   (`{"in": …}`) and wrote (`{"out": …}`).
-* `home/`: its CODEX_HOME.
+* `home/`: its CODEX_HOME: conversations (`threads/<id>.json`), who writes
+  them (`writers/<id>`: a pid) and pictures (`generated_images/`).
+
+A turn does what the message says in square brackets, in order, and then
+answers: `[think]`, `[run <command>]` (asks first), `[free <command>]` (does
+not), `[net <host>]`, `[patch <path>,…]`, `[askpatch <path>,…]`, `[access <dir>]`,
+`[ask]`, `[app]`, `[plan]`, `[search <words>]`, `[picture <words>]`,
+`[nopicture]`, `[wait]` (until it is steered or interrupted), `[busy]` (takes
+no steer), `[fail <why>]`, `[crash]`, `[agent <command>]` (an agent's thread
+asks), `[say <text>]` (the answer; else "You said: …").
 """
+import base64
 import json
 import os
+import queue
+import re
 import sys
 import threading
 import time
@@ -95,6 +108,44 @@ def tell(method, params):
     out({"method": method, "params": params, "emittedAtMs": int(time.time() * 1000)})
 
 
+def now_ms():
+    return int(time.time() * 1000)
+
+
+def new_id():
+    """A UUIDv7, as Codex names conversations and turns."""
+    ms = now_ms()
+    r = uuid.uuid4().hex
+    return f"{ms >> 16:08x}-{ms & 0xffff:04x}-7{r[:3]}-8{r[3:6]}-{r[6:18]}"
+
+
+# A 1x1 PNG.
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
+
+MODELS = [
+    {
+        "id": name,
+        "model": name,
+        "displayName": label,
+        "description": about,
+        "hidden": hidden,
+        "supportedReasoningEfforts": [
+            {"reasoningEffort": e, "description": e.capitalize()} for e in efforts
+        ],
+        "defaultReasoningEffort": "low",
+        "inputModalities": ["text", "image"],
+        "isDefault": default,
+    }
+    for name, label, about, efforts, default, hidden in (
+        ("gpt-6.3-astra", "GPT-6.3-Astra", "Most capable.", ("low", "high", "ultra"), True, False),
+        ("gpt-6-luna", "GPT-6-Luna", "Fast.", ("low", "high"), False, False),
+        ("gpt-old", "GPT-Old", "Gone.", ("low",), False, True),
+    )
+]
+
+
 class Refused(Exception):
     def __init__(self, message, code=-32600):
         super().__init__(message)
@@ -107,11 +158,703 @@ def die(why):
     os._exit(1)
 
 
+class Thread:
+    """A conversation, written to `threads/<id>.json` after each change."""
+
+    def __init__(self, server, data):
+        self.server = server
+        self.data = data
+        self.turn = None
+
+    @property
+    def id(self):
+        return self.data["id"]
+
+    def path(self):
+        return os.path.join(HOME, "threads", self.id + ".json")
+
+    def save(self):
+        os.makedirs(os.path.join(HOME, "threads"), exist_ok=True)
+        with open(self.path() + ".new", "w", encoding="utf-8") as f:
+            json.dump(self.data, f)
+        os.replace(self.path() + ".new", self.path())
+
+    # One process writes a conversation.
+    def writer(self):
+        return os.path.join(HOME, "writers", self.id)
+
+    def take_writer(self):
+        os.makedirs(os.path.join(HOME, "writers"), exist_ok=True)
+        try:
+            with open(self.writer(), encoding="utf-8") as f:
+                pid = int(f.read())
+            if pid != os.getpid():
+                os.kill(pid, 0)
+                raise Refused(f"thread {self.id} already has an active writer")
+        except (FileNotFoundError, ProcessLookupError, ValueError):
+            pass
+        with open(self.writer(), "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+
+    def drop_writer(self):
+        try:
+            os.remove(self.writer())
+        except FileNotFoundError:
+            pass
+
+    def view(self):
+        d = self.data
+        active = self.turn is not None
+        return {
+            "id": self.id,
+            "sessionId": self.id,
+            "environments": None,
+            "extra": None,
+            "forkedFromId": d.get("forkedFrom"),
+            "attachedToThreadId": None,
+            "parentThreadId": None,
+            "preview": d.get("preview", ""),
+            "ephemeral": False,
+            "section": None,
+            "sectionEnteredAt": None,
+            "projectId": None,
+            "historyMode": "paginated",
+            "modelProvider": "openai",
+            "model": d["model"],
+            "reasoningEffort": d["effort"],
+            "createdAt": d["createdAt"],
+            "updatedAt": d["updatedAt"],
+            "recencyAt": d["updatedAt"],
+            "status": {"type": "active", "activeFlags": []} if active else {"type": "idle"},
+            "path": self.path(),
+            "cwd": d["cwd"],
+            "cliVersion": VERSION,
+            "originator": "mother_claude",
+            "source": "vscode",
+            "canAcceptDirectInput": True,
+            "threadSource": "user",
+            "agentNickname": None,
+            "agentRole": None,
+            "gitInfo": None,
+            "name": d.get("name"),
+            "daybreakEnabled": None,
+            "daybreakProgramPropagationEnrolled": None,
+            "turns": [],
+        }
+
+    def opened(self):
+        """What `thread/start`, `resume` and `fork` answer."""
+        d = self.data
+        return {
+            "thread": self.view(),
+            "model": d["model"],
+            "modelProvider": "openai",
+            "serviceTier": None,
+            "disabledPluginIds": [],
+            "cwd": d["cwd"],
+            "runtimeWorkspaceRoots": [d["cwd"]],
+            "instructionSources": [],
+            "approvalPolicy": d["approvalPolicy"],
+            "approvalsReviewer": d["approvalsReviewer"],
+            "sandbox": d["sandboxPolicy"],
+            "activePermissionProfile": None,
+            "reasoningEffort": d["effort"],
+            "multiAgentMode": "explicitRequestOnly",
+        }
+
+
+class Interrupted(Exception):
+    pass
+
+
+class Turn:
+    """One turn, played on a thread of its own."""
+
+    def __init__(self, thread, given):
+        self.t = thread
+        self.id = new_id()
+        self.stop = threading.Event()
+        self.steers = queue.Queue()
+        # From its first moment, not only once the step begins.
+        self.steerable = "[busy]" not in json.dumps(given.get("input"))
+        self.over = False
+        self.given = given
+        self.started = now_ms()
+
+    def view(self, status, error=None, items=None):
+        done = status != "inProgress"
+        return {
+            "id": self.id,
+            "clientTurnId": None,
+            "rootTurnId": self.id,
+            "items": items or [],
+            "itemsView": "summary" if done else "notLoaded",
+            "status": status,
+            "error": error,
+            "startedAt": self.started // 1000,
+            "completedAt": now_ms() // 1000 if done else None,
+            "durationMs": now_ms() - self.started if done else None,
+        }
+
+    def tell(self, method, **params):
+        tell(method, {"threadId": self.t.id, "turnId": self.id, **params})
+
+    def pause(self, seconds=0.02):
+        if self.stop.wait(seconds):
+            raise Interrupted()
+
+    def begin(self, item):
+        item.setdefault("startedAtMs", now_ms())
+        self.tell("item/started", item=item, startedAtMs=item["startedAtMs"])
+        return item
+
+    def end(self, item):
+        item["completedAtMs"] = now_ms()
+        self.t.data["items"].append(
+            {
+                "turnId": self.id,
+                "item": item,
+                "startedAtMs": item["startedAtMs"],
+                "completedAtMs": item["completedAtMs"],
+            }
+        )
+        self.t.save()
+        self.tell(
+            "item/completed", item=item, completedAtMs=item["completedAtMs"], contentTokenCount=None
+        )
+        return item
+
+    def user_message(self, given):
+        item = {
+            "type": "userMessage",
+            "id": new_id(),
+            "clientId": given.get("clientUserMessageId"),
+            "content": given["input"],
+        }
+        self.begin(item)
+        self.end(item)
+
+    def message(self, text, phase="final_answer"):
+        item = {
+            "type": "agentMessage",
+            "moderation": None,
+            "id": "msg_" + uuid.uuid4().hex,
+            "text": "",
+            "phase": phase,
+            "memoryCitation": None,
+            "delivery": None,
+            "questions": None,
+            "fileEnvironment": None,
+        }
+        self.begin(dict(item))
+        for word in re.findall(r"\S+\s*", text):
+            self.pause(0.005)
+            self.tell("item/agentMessage/delta", itemId=item["id"], delta=word)
+        item["text"] = text
+        item["startedAtMs"] = now_ms()
+        return self.end(item)
+
+    def ask(self, method, **params):
+        """Ask Mother Claude, and wait for the answer or the interrupt."""
+        call, box = self.t.server.asks(
+            method, {"threadId": self.t.id, "turnId": self.id, **params}
+        )
+        while True:
+            try:
+                answer = box.get(timeout=0.02)
+                self.tell_resolved(call)
+                return answer
+            except queue.Empty:
+                if self.stop.is_set():
+                    self.tell_resolved(call)
+                    raise Interrupted() from None
+
+    def tell_resolved(self, call):
+        tell("serverRequest/resolved", {"threadId": self.t.id, "requestId": call})
+
+    def command(self, command, ask=False, host=None, thread=None):
+        item = {
+            "type": "commandExecution",
+            "id": "exec-" + str(uuid.uuid4()),
+            "pluginId": None,
+            "scriptPath": None,
+            "command": f"/bin/zsh -lc '{command}'",
+            "cwd": self.t.data["cwd"],
+            "processId": None,
+            "source": "unifiedExecStartup",
+            "status": "inProgress",
+            "commandActions": [{"type": "unknown", "command": command}],
+            "aggregatedOutput": None,
+            "exitCode": None,
+            "durationMs": None,
+        }
+        self.begin(dict(item))
+        allowed = True
+        if ask and self.t.data["approvalPolicy"] != "never":
+            more = {}
+            if host:
+                more["networkApprovalContext"] = {"host": host, "protocol": "https"}
+            if thread:
+                more["threadId"] = thread
+            answer = self.ask(
+                "item/commandExecution/requestApproval",
+                **{
+                    "kind": "command",
+                    "itemId": item["id"],
+                    "startedAtMs": now_ms(),
+                    "environmentId": "local",
+                    "reason": None if host else "It needs the network.",
+                    "command": item["command"],
+                    "cwd": item["cwd"],
+                    "commandActions": item["commandActions"],
+                    "proposedExecpolicyAmendment": command.split(),
+                    "availableDecisions": ["accept", "cancel"],
+                    **more,
+                },
+            )
+            decision = answer.get("result", {}).get("decision")
+            if decision == "cancel":
+                raise Interrupted()
+            allowed = decision == "accept"
+        item["startedAtMs"] = now_ms()
+        item.update(
+            {"status": "completed", "aggregatedOutput": f"ran {command}\n", "exitCode": 0, "durationMs": 5}
+            if allowed
+            else {"status": "declined"}
+        )
+        self.end(item)
+
+    def patch(self, path, ask=False):
+        item = {
+            "type": "fileChange",
+            "id": "exec-" + str(uuid.uuid4()),
+            "changes": [
+                {"path": p, "kind": {"type": "add"}, "diff": "hello\n"} for p in path.split(",")
+            ],
+            "status": "inProgress",
+        }
+        self.begin(dict(item))
+        status = "completed"
+        if ask:
+            answer = self.ask(
+                "item/fileChange/requestApproval",
+                itemId=item["id"],
+                startedAtMs=now_ms(),
+                reason=None,
+                grantRoot=None,
+            )
+            if answer.get("result", {}).get("decision") != "accept":
+                status = "declined"
+        item["startedAtMs"] = now_ms()
+        self.end({**item, "status": status})
+
+    def picture(self, words):
+        item = {
+            "type": "imageGeneration",
+            "id": "exec-" + str(uuid.uuid4()),
+            "status": "in_progress",
+            "revisedPrompt": None,
+            "failure": None,
+            "generationId": None,
+            "result": "",
+        }
+        self.begin(dict(item))
+        self.pause()
+        item["startedAtMs"] = now_ms()
+        if words is None:
+            failure = {"type": "usageLimitExceeded", "limitId": "images", "resetsAt": None}
+            self.end({**item, "status": "failed", "failure": failure})
+            return
+        folder = os.path.join(HOME, "generated_images", self.t.id)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, item["id"] + ".png")
+        with open(path, "wb") as f:
+            f.write(PNG)
+        self.end(
+            {
+                **item,
+                "status": "completed",
+                "revisedPrompt": words,
+                "transparentBackground": False,
+                "savedPath": path,
+                "result": base64.b64encode(PNG).decode(),
+            }
+        )
+
+    def step(self, what, rest):
+        t = self.t
+        if what == "think":
+            item = {"type": "reasoning", "id": "rs_" + uuid.uuid4().hex, "summary": [], "content": []}
+            self.begin(dict(item))
+            self.tell(
+                "item/reasoning/summaryTextDelta",
+                itemId=item["id"],
+                delta="Thinking about it.",
+                summaryIndex=0,
+            )
+            self.end({**item, "summary": ["Thinking about it."], "startedAtMs": now_ms()})
+        elif what == "run":
+            self.command(rest, ask=True)
+        elif what == "free":
+            self.command(rest)
+        elif what == "net":
+            self.command("curl " + rest, ask=True, host=rest)
+        elif what in ("patch", "askpatch"):
+            self.patch(rest, ask=what == "askpatch")
+        elif what == "access":
+            asked = {"network": None, "fileSystem": {"read": None, "write": [rest]}}
+            answer = self.ask(
+                "item/permissions/requestApproval",
+                itemId="exec-access",
+                environmentId=None,
+                startedAtMs=now_ms(),
+                cwd=t.data["cwd"],
+                reason=None,
+                permissions=asked,
+            )
+            granted = answer.get("result", {}).get("permissions")
+            self.message(f"Access: {json.dumps(granted, sort_keys=True)}", phase="commentary")
+        elif what == "ask":
+            answer = self.ask(
+                "item/tool/requestUserInput",
+                itemId="exec-ask",
+                isBlocking=True,
+                autoResolutionMs=None,
+                questions=[
+                    {
+                        "id": "tone",
+                        "header": "Tone",
+                        "question": "Which tone?",
+                        "isOther": True,
+                        "isSecret": False,
+                        "options": [
+                            {"label": "Warm", "description": "Friendly"},
+                            {"label": "Formal", "description": "To the point"},
+                        ],
+                    }
+                ],
+            )
+            said = answer.get("result", {}).get("answers", {}).get("tone", {}).get("answers")
+            self.message(f"The tone is {said}.", phase="commentary")
+        elif what == "app":
+            answer = self.ask(
+                "mcpServer/elicitation/request",
+                serverName="codex_apps",
+                environmentId=None,
+                mode="form",
+                message="Create the issue?",
+                requestedSchema={"type": "object", "properties": {}},
+                _meta={
+                    "codex_approval_kind": "mcp_tool_call",
+                    "tool_name": "issue_create",
+                    "connector_name": "GitHub",
+                    "tool_params": {"title": "x"},
+                },
+            )
+            self.message(f"The app: {answer.get('result', {}).get('action')}.", phase="commentary")
+        elif what == "plan":
+            self.tell(
+                "turn/plan/updated",
+                explanation=None,
+                plan=[
+                    {"step": "Read the facts", "status": "completed"},
+                    {"step": "Write", "status": "inProgress"},
+                ],
+            )
+        elif what == "search":
+            item = {"type": "webSearch", "id": "ws_1", "query": rest, "action": None, "results": None}
+            self.begin(dict(item))
+            found = [{"title": "A page", "url": "https://example.com/a"}]
+            self.end({**item, "results": found, "startedAtMs": now_ms()})
+        elif what in ("picture", "nopicture"):
+            self.picture(rest if what == "picture" else None)
+        elif what in ("wait", "busy"):
+            self.steerable = what == "wait"
+            until = time.time() + 20
+            while time.time() < until:
+                self.pause()
+                if not self.steers.empty():
+                    break
+                if not self.steerable and os.path.exists(os.path.join(DIR, "go-on")):
+                    break
+            self.steerable = True
+        elif what == "agent":
+            agent = new_id()
+            view = {**t.view(), "id": agent, "parentThreadId": t.id}
+            tell("thread/started", {"thread": view})
+            self.command(rest, ask=True, thread=agent)
+        elif what == "fail":
+            raise RuntimeError(rest)
+        elif what == "crash":
+            die("the fake ends in a turn")
+
+    def take_steers(self):
+        """What it was told meanwhile: it goes on with the last."""
+        while not self.steers.empty():
+            self.given = self.steers.get()
+            self.user_message(self.given)
+
+    def play(self):
+        t = self.t
+        status, error, last = "completed", None, None
+        tell("thread/status/changed", {"threadId": t.id, "status": {"type": "active", "activeFlags": []}})
+        tell("turn/started", {"threadId": t.id, "turn": self.view("inProgress")})
+        try:
+            self.user_message(self.given)
+            while True:
+                text = "\n".join(p["text"] for p in self.given["input"] if p["type"] == "text")
+                said = None
+                for what, rest in re.findall(r"\[(\w+)\s*([^\]]*)\]", text):
+                    self.pause(0.005)
+                    if what == "say":
+                        said = rest
+                    else:
+                        self.step(what, rest)
+                last = self.message(said or f"You said: {text}")
+                with t.server.lock:
+                    # From here on it takes nothing more.
+                    self.over = self.steers.empty()
+                if self.over:
+                    break
+                self.take_steers()
+        except Interrupted:
+            status = "interrupted"
+        except RuntimeError as e:
+            status = "failed"
+            error = {
+                "message": str(e),
+                "codexErrorInfo": "usageLimitExceeded",
+                "additionalDetails": None,
+                "misalignment": None,
+            }
+        d = t.data
+        d["updatedAt"] = now_ms() // 1000
+        used = {
+            "totalTokens": 14000,
+            "inputTokens": 13000,
+            "cachedInputTokens": 9000,
+            "cacheWriteInputTokens": 0,
+            "outputTokens": 1000,
+            "reasoningOutputTokens": 100,
+        }
+        t.save()
+        self.tell(
+            "thread/tokenUsage/updated",
+            tokenUsage={"total": used, "last": used, "modelContextWindow": 272000},
+        )
+        tell("account/rateLimits/updated", {"rateLimits": limit(13)})
+        with t.server.lock:
+            t.turn = None
+        tell("thread/status/changed", {"threadId": t.id, "status": {"type": "idle"}})
+        tell(
+            "turn/completed",
+            {"threadId": t.id, "turn": self.view(status, error, [last] if last else [])},
+        )
+
+
 class Server:
     def __init__(self):
         self.account = OPTIONS.get("account", ACCOUNT)
         self.ready = False
         self.logins = {}
+        self.lock = threading.RLock()
+        self.threads = {}
+        self.waiting = {}
+        self.questions = 0
+
+    def asks(self, method, params):
+        with self.lock:
+            call, self.questions = self.questions, self.questions + 1
+            box = self.waiting[call] = queue.Queue()
+        out({"id": call, "method": method, "params": params})
+        return call, box
+
+    # ── conversations ──
+
+    def config_read(self, _p):
+        config = {
+            "model": "gpt-6.3-astra",
+            "model_reasoning_effort": "high",
+            "mcp_servers": {"node_repl": {"command": "x"}, "github": {"command": "y"}},
+            "plugins": {},
+            "projects": {},
+            **OPTIONS.get("config", {}),
+        }
+        return {"config": config, "origins": {}, "layers": None}
+
+    def model_list(self, _p):
+        return {"data": MODELS, "nextCursor": None}
+
+    @staticmethod
+    def apply(data, p):
+        kinds = {
+            "read-only": {"type": "readOnly", "networkAccess": False},
+            "workspace-write": {
+                "type": "workspaceWrite",
+                "writableRoots": [],
+                "networkAccess": False,
+                "excludeTmpdirEnvVar": False,
+                "excludeSlashTmp": False,
+            },
+            "danger-full-access": {"type": "dangerFullAccess"},
+        }
+        if p.get("sandbox"):
+            data["sandboxPolicy"] = kinds[p["sandbox"]]
+        for key in ("cwd", "model", "approvalPolicy", "approvalsReviewer", "sandboxPolicy", "effort"):
+            if p.get(key):
+                data[key] = p[key]
+        effort = (p.get("config") or {}).get("model_reasoning_effort")
+        if effort:
+            data["effort"] = effort
+
+    def thread_start(self, p):
+        now = now_ms() // 1000
+        data = {
+            "id": new_id(),
+            "items": [],
+            "model": "gpt-6.3-astra",
+            "effort": "high",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "auto_review",
+            "sandboxPolicy": None,
+            "createdAt": now,
+            "updatedAt": now,
+        }
+        self.apply(data, p)
+        thread = Thread(self, data)
+        thread.take_writer()
+        self.threads[thread.id] = thread
+        self.after = lambda: tell("thread/started", {"thread": thread.view()})
+        return thread.opened()
+
+    def stored(self, thread_id):
+        """A conversation as it is written down (nothing is, before a turn)."""
+        if not re.fullmatch(r"[0-9a-f-]{36}", str(thread_id)):
+            raise Refused("invalid thread id")
+        try:
+            with open(os.path.join(HOME, "threads", thread_id + ".json"), encoding="utf-8") as f:
+                return Thread(self, json.load(f))
+        except FileNotFoundError:
+            raise Refused(f"no rollout found for thread id {thread_id}") from None
+
+    def known(self, p):
+        return self.threads.get(p["threadId"]) or self.stored(p["threadId"])
+
+    def loaded(self, p):
+        thread = self.threads.get(p["threadId"])
+        if thread is None:
+            raise Refused(f"thread not found: {p['threadId']}")
+        return thread
+
+    def thread_resume(self, p):
+        thread = self.threads.get(p["threadId"])
+        if thread is None:
+            thread = self.stored(p["threadId"])
+            thread.take_writer()
+            self.threads[thread.id] = thread
+        self.apply(thread.data, p)
+        return thread.opened()
+
+    def thread_fork(self, p):
+        old = self.known(p)
+        data = json.loads(json.dumps(old.data))
+        data.update({"id": new_id(), "forkedFrom": old.id, "name": None})
+        self.apply(data, p)
+        thread = Thread(self, data)
+        thread.take_writer()
+        thread.save()
+        self.threads[thread.id] = thread
+        return thread.opened()
+
+    def thread_read(self, p):
+        return {"thread": self.known(p).view()}
+
+    def thread_list(self, p):
+        found = []
+        folder = os.path.join(HOME, "threads")
+        for name in os.listdir(folder) if os.path.isdir(folder) else []:
+            if name.endswith(".json"):
+                view = self.stored(name[:-5]).view()
+                text = f"{view['name'] or ''} {view['preview']}".lower()
+                if (p.get("searchTerm") or "").lower() in text:
+                    found.append(view)
+        found.sort(key=lambda v: -v["updatedAt"])
+        return {"data": found, "nextCursor": None, "backwardsCursor": None}
+
+    def thread_unsubscribe(self, p):
+        thread = self.threads.pop(p["threadId"], None)
+        if thread is None:
+            return {"status": "notLoaded"}
+        thread.drop_writer()
+        self.after = lambda: tell("thread/closed", {"threadId": thread.id})
+        return {"status": "unsubscribed"}
+
+    def thread_name(self, p):
+        thread = self.known(p)
+        thread.data["name"] = p["name"]
+        if thread.data["items"]:
+            thread.save()
+        self.after = lambda: tell(
+            "thread/name/updated", {"threadId": thread.id, "threadName": p["name"]}
+        )
+        return {}
+
+    def items_list(self, p):
+        thread = self.known(p)
+        items = list(thread.data["items"])
+        if not items and thread.id not in self.threads:
+            raise Refused(f"no rollout found for thread id {thread.id}")
+        if p.get("sortDirection") == "desc":
+            items.reverse()
+        start = int(p.get("cursor") or 0)
+        limit = p.get("limit") or 50
+        page = json.loads(json.dumps(items[start : start + limit]))
+        if p.get("deferImages"):
+            for entry in page:
+                if entry["item"]["type"] == "imageGeneration":
+                    entry["item"]["result"] = ""
+        more = start + limit < len(items)
+        return {"data": page, "nextCursor": str(start + limit) if more else None, "backwardsCursor": None}
+
+    def items_read(self, p):
+        found = [
+            e
+            for e in self.known(p).data["items"]
+            if e["turnId"] == p["turnId"] and e["item"]["id"] in p["itemIds"]
+        ]
+        return {"data": found}
+
+    def turn_start(self, p):
+        thread = self.loaded(p)
+        self.apply(thread.data, p)
+        if thread.turn is not None:
+            return self.turn_steer({**p, "expectedTurnId": thread.turn.id})
+        text = " ".join(i.get("text", "") for i in p["input"])
+        thread.data.setdefault("preview", text)
+        turn = thread.turn = Turn(thread, p)
+        self.after = lambda: threading.Thread(target=turn.play, daemon=True).start()
+        return {"turn": turn.view("inProgress")}
+
+    def turn_steer(self, p):
+        turn = self.loaded(p).turn
+        if turn is None or turn.over:
+            raise Refused("no active turn to steer")
+        if turn.id != p["expectedTurnId"]:
+            raise Refused(f"expected active turn id {p['expectedTurnId']} but found {turn.id}")
+        if not turn.steerable:
+            raise Refused("cannot steer a compact turn")
+        turn.steers.put(p)
+        return {"turnId": turn.id}
+
+    def turn_interrupt(self, p):
+        turn = self.loaded(p).turn
+        if turn is None or turn.id != p["turnId"]:
+            raise Refused("no active turn to interrupt")
+        turn.stop.set()
+        return {}
+
+    def nothing(self, _p):
+        return {}
 
     # ── the account ──
 
@@ -173,6 +916,21 @@ class Server:
     # ── the loop ──
 
     METHODS = {
+        "config/read": config_read,
+        "model/list": model_list,
+        "thread/start": thread_start,
+        "thread/resume": thread_resume,
+        "thread/fork": thread_fork,
+        "thread/read": thread_read,
+        "thread/list": thread_list,
+        "thread/unsubscribe": thread_unsubscribe,
+        "thread/name/set": thread_name,
+        "thread/items/list": items_list,
+        "thread/items/read": items_read,
+        "thread/backgroundTerminals/clean": nothing,
+        "turn/start": turn_start,
+        "turn/steer": turn_steer,
+        "turn/interrupt": turn_interrupt,
         "account/read": account_read,
         "account/rateLimits/read": rate_limits,
         "account/login/start": login_start,
@@ -202,6 +960,10 @@ class Server:
     def take(self, message):
         method, call = message.get("method"), message.get("id")
         if method is None:
+            # An answer to one of our questions.
+            box = self.waiting.pop(call, None)
+            if box is not None:
+                box.put(message)
             return
         if call is None:
             if method == "initialized":
@@ -211,8 +973,13 @@ class Server:
             die(f"the fake ends at {method}")
         if method in OPTIONS.get("silent", []):
             return
+        self.after = None
         try:
-            out({"id": call, "result": self.answer(method, message.get("params") or {})})
+            with self.lock:
+                result = self.answer(method, message.get("params") or {})
+            out({"id": call, "result": result})
+            if self.after:
+                self.after()
         except Refused as e:
             out({"id": call, "error": {"code": e.code, "message": str(e)}})
 
@@ -256,6 +1023,8 @@ def main():
         log({"in": message})
         server.take(message)
     # Its input closed: it is asked to end.
+    for thread in server.threads.values():
+        thread.drop_writer()
     os._exit(0)
 
 

@@ -87,6 +87,11 @@ pub struct SpawnRequest {
     /// The account to run under (default: the project's, else the default
     /// for new sessions; docs/ACCOUNTS.md §5.4).
     pub account: Option<String>,
+    /// `chatgpt`: a ChatGPT conversation instead (docs/CHATGPT.md); the
+    /// Claude settings above are then not looked at.
+    pub assistant: Option<super::model::Assistant>,
+    /// What a ChatGPT conversation may do.
+    pub access: Option<super::model::Access>,
 }
 
 /// `POST /api/sessions/{id}/continue` body.

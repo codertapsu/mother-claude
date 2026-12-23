@@ -10,7 +10,9 @@
 //!   [`super::asked`]. Neither may wait for a call of this module (the
 //!   reader that would bring its answer waits for them): they start a task.
 //! * **Each call belongs to its process.** When that one ends, its calls
-//!   fail with its last words; the next call starts another.
+//!   fail with its last words; the next call starts another. What a
+//!   conversation is open in is that process ([`Rpc::call_at`],
+//!   [`Rpc::call_in`]).
 //!
 //! What Codex says is never logged: it carries conversations.
 
@@ -21,6 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use futures_util::future::BoxFuture;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::ChildStdin;
@@ -243,6 +246,14 @@ impl Rpc {
             .and_then(|r| r.pid)
     }
 
+    /// Which process runs now.
+    pub fn process(&self) -> Option<u64> {
+        lock(&self.current)
+            .as_ref()
+            .filter(|r| r.alive())
+            .map(|r| r.generation)
+    }
+
     /// The folder Codex keeps its data in, as the running one said.
     pub fn home(&self) -> Option<PathBuf> {
         lock(&self.current)
@@ -270,6 +281,37 @@ impl Rpc {
     ) -> Result<Value, RpcError> {
         let running = self.ensure(state).await?;
         running.call(self.next_id(), method, params, limit).await
+    }
+
+    /// [`Rpc::call`], and which process answered.
+    pub async fn call_at(
+        &self,
+        state: &AppState,
+        method: &str,
+        params: Value,
+    ) -> Result<(u64, Value), RpcError> {
+        let running = self.ensure(state).await?;
+        let answer = running
+            .call(self.next_id(), method, params, CALL_TIMEOUT)
+            .await?;
+        Ok((running.generation, answer))
+    }
+
+    /// Ask `process`, which has the conversation open. [`RpcError::Gone`]
+    /// when another runs by now, or none.
+    pub async fn call_in(
+        &self,
+        process: u64,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
+        let running = lock(&self.current)
+            .clone()
+            .filter(|r| r.alive() && r.generation == process)
+            .ok_or(RpcError::Gone(None))?;
+        running
+            .call(self.next_id(), method, params, CALL_TIMEOUT)
+            .await
     }
 
     /// Answer a question it asked. `false`: the process that asked has ended.
@@ -312,17 +354,20 @@ impl Rpc {
         self.ids.fetch_add(1, Ordering::Relaxed) + 1
     }
 
-    /// The running process, or a new one.
-    async fn ensure(&self, state: &AppState) -> Result<Arc<Running>, RpcError> {
-        let mut slot = self.running.lock().await;
-        if let Some(r) = slot.as_ref().filter(|r| r.alive()) {
-            return Ok(r.clone());
-        }
-        slot.take();
-        let install = state.chatgpt.usable().await?;
-        let running = self.start(state, &install).await?;
-        *slot = Some(running.clone());
-        Ok(running)
+    /// The running process, or a new one. A type of its own: what the reader
+    /// of a process does can ask for one again.
+    fn ensure<'a>(&'a self, state: &'a AppState) -> BoxFuture<'a, Result<Arc<Running>, RpcError>> {
+        Box::pin(async move {
+            let mut slot = self.running.lock().await;
+            if let Some(r) = slot.as_ref().filter(|r| r.alive()) {
+                return Ok(r.clone());
+            }
+            slot.take();
+            let install = state.chatgpt.usable().await?;
+            let running = self.start(state, &install).await?;
+            *slot = Some(running.clone());
+            Ok(running)
+        })
     }
 
     async fn start(&self, state: &AppState, install: &Install) -> Result<Arc<Running>, RpcError> {
@@ -499,6 +544,9 @@ fn command(install: &Install, folder: &Path) -> tokio::process::Command {
     if install.place == Place::App {
         cmd.args(["--enable", "secret_auth_storage"]);
     }
+    // A conversation let go here is free for the ChatGPT app at once (Codex
+    // keeps it half an hour otherwise).
+    cmd.args(["-c", "thread_unload_delay_secs=2"]);
     cmd.current_dir(folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -665,13 +713,12 @@ mod tests {
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
         };
+        let same = ["app-server", "--forced-login-method", "chatgpt"];
+        let quick = ["-c", "thread_unload_delay_secs=2"];
+        assert_eq!(args(Place::Command), [&same[..], &quick].concat());
         assert_eq!(
-            args(Place::Command),
-            ["app-server", "--forced-login-method", "chatgpt"]
-        );
-        assert_eq!(
-            args(Place::App)[3..],
-            ["--enable".to_string(), "secret_auth_storage".into()]
+            args(Place::App),
+            [&same[..], &["--enable", "secret_auth_storage"], &quick].concat()
         );
     }
 

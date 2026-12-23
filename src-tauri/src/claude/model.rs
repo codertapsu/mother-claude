@@ -47,6 +47,9 @@ pub enum Surface {
     Jetbrains,
     Background,
     MotherClaude,
+    /// A ChatGPT conversation Mother Claude runs (docs/CHATGPT.md).
+    #[serde(rename = "chatgpt")]
+    ChatGpt,
     Sdk,
     #[default]
     Unknown,
@@ -422,12 +425,38 @@ pub struct ThinkingInfo {
     pub budget: Option<u32>,
 }
 
+/// Whose session it is, when it is not Claude's (docs/CHATGPT.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Assistant {
+    #[serde(rename = "chatgpt")]
+    ChatGpt,
+}
+
+/// What a ChatGPT conversation may do on this computer (`chatgpt::threads`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Access {
+    /// Look at its folder and change nothing; it asks for more.
+    Read,
+    /// Work in its folder; it asks for more.
+    #[default]
+    Folder,
+    /// Everything, asking nobody.
+    Full,
+}
+
 /// One row of the session list (design §4.1).
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SessionSummary {
     pub id: String,
     pub name: String,
+    /// Absent: Claude's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assistant: Option<Assistant>,
+    /// A ChatGPT conversation's: what it may do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<Access>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub project_name: String,
@@ -741,6 +770,12 @@ pub struct AccountRef {
 }
 
 impl SessionSummary {
+    /// Claude's own: what reads Claude Code's files, accounts and limits is
+    /// for these only.
+    pub fn is_claude(&self) -> bool {
+        self.assistant.is_none()
+    }
+
     /// Whether the session is in the `active` scope: live, waiting on a human,
     /// or active within the last 24 h.
     pub fn in_active_scope(&self, now_ms: i64) -> bool {

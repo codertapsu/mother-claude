@@ -450,6 +450,8 @@ pub fn run() {
                 // A plan-usage helper mid-read exits cleanly (its pidfile
                 // goes with it) instead of being killed with the runtime.
                 claude::usage::shutdown(&exit_state);
+                // What changed of the ChatGPT conversations a moment ago.
+                exit_state.chatgpt.save_now();
             }
         });
 }

@@ -54,6 +54,7 @@ fn surface_text(s: Surface) -> &'static str {
         Surface::Jetbrains => "JetBrains",
         Surface::Background => "Background",
         Surface::MotherClaude => "Mother Claude",
+        Surface::ChatGpt => "ChatGPT",
         Surface::Sdk => "SDK",
         Surface::Unknown => "Claude Code",
     }

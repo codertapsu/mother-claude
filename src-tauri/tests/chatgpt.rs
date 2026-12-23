@@ -1,12 +1,15 @@
 //! ChatGPT in Mother Claude (`chatgpt/`, docs/CHATGPT.md) against a FAKE
 //! `codex app-server` (`tests/fixtures/fake-codex.py`): finding it, turning
 //! it on, the account and its limits, signing in, and what happens when
-//! Codex ends, refuses, stays silent or says something unknown.
+//! Codex ends, refuses, stays silent or says something unknown; and the
+//! conversations (`chatgpt/conversations.rs`).
 //!
 //! Nothing here looks for the ChatGPT installed on this computer, touches
 //! `~/.codex` or opens a browser.
 #![cfg(unix)]
 
+#[path = "chatgpt/conversations.rs"]
+mod conversations;
 #[path = "support/kept.rs"]
 mod kept;
 
@@ -281,7 +284,13 @@ async fn it_uses_the_plan_and_never_a_key() {
     assert!(!env.contains_key("MOTHER_CLAUDE_OWNED"));
     assert_eq!(
         start["argv"],
-        json!(["app-server", "--forced-login-method", "chatgpt"])
+        json!([
+            "app-server",
+            "--forced-login-method",
+            "chatgpt",
+            "-c",
+            "thread_unload_delay_secs=2"
+        ])
     );
     let hello = &t.fake.log("in")[0];
     assert_eq!(hello["method"], "initialize");

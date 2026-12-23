@@ -1094,6 +1094,8 @@ pub fn build_one(state: &AppState, id: &str, ctx: &BuildCtx) -> Option<SessionSu
     let mut summary = SessionSummary {
         id: id.to_string(),
         name,
+        assistant: None,
+        access: None,
         title,
         project_name: project,
         cwd,

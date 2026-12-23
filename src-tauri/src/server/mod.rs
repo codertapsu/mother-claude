@@ -171,6 +171,8 @@ pub async fn serve(state: AppState) -> anyhow::Result<()> {
     crate::claude::usage_guard::start(&state);
     // Scheduled prompts: the app's own timer (`claude::schedule`).
     crate::claude::schedule::start(&state);
+    // ChatGPT conversations nobody uses are let go.
+    crate::chatgpt::threads::start_sweeping(&state);
     crate::claude::backup::ops::start(&state);
     crate::orchestration::scheduler::start(&state);
     crate::extension::start(&state);

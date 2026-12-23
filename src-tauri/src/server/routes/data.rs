@@ -209,6 +209,9 @@ pub async fn get_session(
     Path(id): Path<String>,
 ) -> ApiResult<Response> {
     let summary = session_or_404(&state, &id).await?;
+    if !summary.is_claude() {
+        return Ok(Json(crate::chatgpt::threads::detail(&state, summary)).into_response());
+    }
     Ok(Json(claude::summaries::detail(&state, summary).await).into_response())
 }
 

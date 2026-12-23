@@ -32,8 +32,8 @@ use serde_json::{json, Value};
 use super::foreign;
 use super::Body;
 use crate::claude::model::{
-    ControlChannel, Delivery, ImageInput, MessageReceipt, NoticeLevel, PendingItem, PendingKind,
-    PendingSource, Question, QuestionOption, QueueStatus, SessionSummary,
+    Access, Assistant, ControlChannel, Delivery, ImageInput, MessageReceipt, NoticeLevel,
+    PendingItem, PendingKind, PendingSource, Question, QuestionOption, QueueStatus, SessionSummary,
 };
 use crate::claude::owned::{self, Caller, ContinueRequest, SpawnRequest};
 use crate::claude::tmux;
@@ -49,6 +49,8 @@ use crate::state::AppState;
 pub enum Route {
     /// A conversation of the HTTP bridge's Agent SDK host.
     Bridge,
+    /// A ChatGPT conversation (docs/CHATGPT.md).
+    ChatGpt,
     /// A child Mother Claude holds a live control handle for.
     Owned,
     /// A foreign session in a tmux pane.
@@ -65,6 +67,9 @@ pub enum Route {
 pub async fn route_for(state: &AppState, id: &str) -> ApiResult<Route> {
     if state.bridge.thread(id).await.is_some() {
         return Ok(Route::Bridge);
+    }
+    if state.chatgpt.threads.has(id) {
+        return Ok(Route::ChatGpt);
     }
     // Restarting with other settings: not even its new process takes
     // anything before the restart is done (one that ends before it took its
@@ -144,11 +149,52 @@ pub async fn spawn(
     if req.cwd.trim().is_empty() {
         return Err(ApiError::unprocessable("invalid_cwd", "`cwd` is required."));
     }
+    if req.assistant == Some(Assistant::ChatGpt) {
+        let id = spawn_chatgpt(&state, &ctx, req).await?;
+        return Ok((StatusCode::CREATED, Json(json!({ "id": id }))).into_response());
+    }
     if owned::is_dangerous_mode(req.permission_mode.as_deref()) {
         require_dangerous(&ctx, "Starting a session without permission prompts")?;
     }
     let id = owned::spawn_as(&state, Caller::of(&ctx), req).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))).into_response())
+}
+
+/// `POST /api/sessions {assistant: "chatgpt"}`: a ChatGPT conversation, in
+/// a folder the same rules as for Claude's sessions let the caller use.
+async fn spawn_chatgpt(
+    state: &AppState,
+    ctx: &ClientContext,
+    req: SpawnRequest,
+) -> ApiResult<String> {
+    use crate::chatgpt::{routes::gate_access, threads};
+    let access = req.access.unwrap_or_default();
+    gate_access(ctx, access)?;
+    let cwd = owned::launch_cwd(&state.home, &req.cwd, Caller::of(ctx))?;
+    let given = |v: Option<String>| v.filter(|v| !v.trim().is_empty());
+    let id = threads::start(
+        state,
+        threads::Start {
+            cwd,
+            prompt: req.prompt.unwrap_or_default(),
+            images: req.images,
+            model: given(req.model)
+                .as_deref()
+                .map(owned::validate_model)
+                .transpose()?,
+            effort: given(req.effort)
+                .as_deref()
+                .map(threads::check_effort)
+                .transpose()?,
+            access,
+            name: None,
+        },
+    )
+    .await?;
+    if access == Access::Full {
+        ctx.note_dangerous("a ChatGPT conversation with full access");
+    }
+    Ok(id)
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -197,7 +243,7 @@ pub async fn message(
         }
     }
     let route = route_for(&state, &id).await?;
-    if !body.images.is_empty() && !matches!(route, Route::Owned) {
+    if !body.images.is_empty() && !matches!(route, Route::Owned | Route::ChatGpt) {
         return Err(ApiError::unprocessable(
             "images_not_supported",
             "Images can only be sent to sessions Mother Claude owns.",
@@ -247,6 +293,7 @@ async fn deliver_on(
         // Nothing reaches it: refused before a pause lets go of what it holds.
         Route::None(s) => return Err(no_channel(s)),
         Route::Owned => return deliver_owned(state, ctx, id, text, images).await,
+        Route::ChatGpt => return crate::chatgpt::threads::send(state, id, text, images).await,
         _ => {}
     }
     // Someone chose to go on with it: a usage pause leaves it alone now (one
@@ -264,6 +311,7 @@ async fn deliver_on(
         }
         // Answered above, as is `Route::None`.
         Route::Owned => return owned::send_as(state, ctx.may_dangerous(), id, text, images).await,
+        Route::ChatGpt => return crate::chatgpt::threads::send(state, id, text, images).await,
         Route::Tmux(s) => match tmux::send_text_as(state, ctx, &s, text).await {
             Ok(()) => Delivery::Relayed,
             // The pane cannot be reached from here (custom socket, tmux gone)

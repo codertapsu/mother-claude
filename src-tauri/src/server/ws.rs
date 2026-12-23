@@ -430,6 +430,13 @@ pub async fn upsert_session(state: &AppState, summary: SessionSummary) {
     diff_and_broadcast(state, &mut snap, Some(&id));
 }
 
+/// Take one session out of the list, for everyone.
+pub async fn remove_session(state: &AppState, id: &str) {
+    let mut snap = state.snapshot.write().await;
+    snap.sessions.retain(|s| s.id != id);
+    diff_and_broadcast(state, &mut snap, Some(id));
+}
+
 /// Mutate one session in place and broadcast it if it changed. Returns false
 /// when the session is not in the snapshot.
 pub async fn patch_session<F>(state: &AppState, id: &str, f: F) -> bool

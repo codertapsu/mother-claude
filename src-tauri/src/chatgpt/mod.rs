@@ -22,6 +22,7 @@ pub mod account;
 pub mod install;
 pub mod routes;
 pub mod rpc;
+pub mod threads;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,6 +37,8 @@ use crate::state::AppState;
 
 /// What Mother Claude keeps (0600, in the app data dir).
 pub const FILE: &str = "chatgpt.json";
+/// A change is written after this long, with the ones that follow it.
+const SAVE_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
 /// Where Codex is, is looked up again after this long.
 const FOUND_FOR_MS: i64 = 5 * 60_000;
 
@@ -77,8 +80,12 @@ pub struct ChatGpt {
     found: Mutex<Option<(i64, Found)>>,
     /// One look at a time.
     looking: AsyncMutex<()>,
+    /// What is kept changed and waits to be written.
+    unsaved: AtomicBool,
     pub rpc: rpc::Rpc,
     pub account: account::AccountState,
+    /// The conversations Mother Claude runs.
+    pub threads: threads::Threads,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -102,6 +109,7 @@ impl ChatGpt {
         Self {
             enabled: AtomicBool::new(enabled),
             path,
+            threads: threads::Threads::load(kept.as_ref().and_then(|v| v.get("conversations"))),
             ..Self::default()
         }
     }
@@ -124,7 +132,7 @@ impl ChatGpt {
 
     /// Codex must keep running.
     pub fn is_needed(&self) -> bool {
-        self.account.is_signing_in()
+        self.account.is_signing_in() || self.threads.any_open()
     }
 
     /// Where Codex is and which one (`fresh`: look again now).
@@ -177,12 +185,39 @@ impl ChatGpt {
     }
 
     fn save(&self) -> std::io::Result<()> {
+        self.unsaved.store(false, Ordering::SeqCst);
         match &self.path {
             Some(p) => crate::persist::write_json_private(
                 p,
-                &json!({ "enabled": self.enabled.load(Ordering::SeqCst) }),
+                &json!({
+                    "enabled": self.enabled.load(Ordering::SeqCst),
+                    "conversations": self.threads.kept(),
+                }),
             ),
             None => Ok(()),
+        }
+    }
+
+    /// Write what changed in a moment: a turn changes much at once.
+    pub(crate) fn save_soon(&self, state: &AppState) {
+        if self.path.is_none() || self.unsaved.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let state = std::sync::Arc::downgrade(state);
+        tokio::spawn(async move {
+            tokio::time::sleep(SAVE_AFTER).await;
+            if let Some(state) = state.upgrade() {
+                state.chatgpt.save_now();
+            }
+        });
+    }
+
+    /// Write it now, when something waits (also as the app quits).
+    pub fn save_now(&self) {
+        if self.unsaved.load(Ordering::SeqCst) {
+            if let Err(e) = self.save() {
+                tracing::warn!(error = %e, "the ChatGPT conversations could not be saved");
+            }
         }
     }
 }
@@ -224,8 +259,9 @@ pub(crate) fn scrub(cmd: &mut tokio::process::Command) {
 /// Codex tells something. In order, one at a time: this must not wait for a
 /// call to Codex.
 async fn told(state: &AppState, method: &str, params: Value) {
-    if method.starts_with("account/") {
-        account::told(state, method, &params);
+    match method.split('/').next().unwrap_or("") {
+        "account" => account::told(state, method, &params),
+        _ => threads::told(state, method, &params).await,
     }
 }
 
@@ -242,4 +278,5 @@ async fn asked(state: &AppState, asked: Asked, method: &str, _params: Value) {
 /// Codex ended, with its last words when it had any.
 async fn ended(state: &AppState, why: Option<String>) {
     account::ended(state, why.as_deref());
+    threads::codex_ended(state, why.as_deref()).await;
 }
