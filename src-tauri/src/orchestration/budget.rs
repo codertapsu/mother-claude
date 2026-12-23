@@ -686,31 +686,38 @@ mod tests {
             cost_usd: today * 2.0,
             live: true,
         };
-        s.insert("a", ss("/Users/me/app", "default", 1.5));
+        // A folder of this computer, as its system writes one.
+        let here = |p: &str| match cfg!(windows) {
+            true => format!("C:\\Users\\me\\{}", p.replace('/', "\\")),
+            false => format!("/Users/me/{p}"),
+        };
+        let app = here("app");
+        s.insert("a", ss(&app, "default", 1.5));
         s.insert(
             "b",
-            ss("/Users/me/app/.claude/worktrees/backend", "default", 2.0),
+            ss(&here("app/.claude/worktrees/backend"), "default", 2.0),
         );
-        s.insert("c", ss("/Users/me/app2", "acc_000000000001", 4.0));
+        s.insert("c", ss(&here("app2"), "acc_000000000001", 4.0));
         s.insert("d", ss("C:\\dev\\App", "default", 1.0));
-        assert_eq!(s.project_today("/Users/me/app"), 3.5);
-        assert_eq!(s.project_today("/Users/me/app/"), 3.5);
+        assert_eq!(s.project_today(&app), 3.5);
+        assert_eq!(s.project_today(&here("app/")), 3.5);
         assert_eq!(s.project_today("c:/dev/app"), 1.0);
         assert_eq!(s.account_today("default"), 4.5);
         assert_eq!(s.session_cost("c"), Some(8.0));
         // The copies of a project spend its budget, and are held to it.
-        crate::orchestration::copies::remember_for_test("/Users/me/app-pay", "/Users/me/app");
+        let copy = here("app-pay");
+        crate::orchestration::copies::remember_for_test(&copy, &app);
         s.insert(
             "e",
-            ss("/Users/me/app-pay/.claude/worktrees/dev", "default", 0.5),
+            ss(&here("app-pay/.claude/worktrees/dev"), "default", 0.5),
         );
-        assert_eq!(s.project_today("/Users/me/app"), 4.0);
-        assert_eq!(s.project_today("/Users/me/app-pay"), 4.0);
+        assert_eq!(s.project_today(&app), 4.0);
+        assert_eq!(s.project_today(&copy), 4.0);
         let mut limits = crate::orchestration::limits::Limits::default();
         limits.budgets.project_daily_usd = Some(9.0);
-        limits.budgets.projects.insert("/Users/me/app".into(), 5.0);
-        assert_eq!(limits.project_budget("/Users/me/app-pay"), Some(5.0));
-        assert_eq!(limits.project_budget("/Users/me/app2"), Some(9.0));
+        limits.budgets.projects.insert(app, 5.0);
+        assert_eq!(limits.project_budget(&copy), Some(5.0));
+        assert_eq!(limits.project_budget(&here("app2")), Some(9.0));
         assert_eq!(s.is_live("zzz"), None);
     }
 

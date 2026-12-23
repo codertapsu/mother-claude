@@ -551,7 +551,10 @@ mod tests {
         assert_eq!(plan.uncommitted, 2);
         assert_eq!(plan.carried.files, [(".env".to_string(), 6)]);
         assert_eq!(plan.ignored, (6 + 5 + 11, false), "{:?}", plan.ignored);
-        assert!(plan.history > 0 && plan.bytes > 0);
+        assert!(plan.bytes > 0);
+        // (Git for Windows counts the bytes of its files, not the room they
+        // take: less than a KiB here, which reads as none.)
+        assert!(plan.history > 0 || cfg!(windows));
 
         let dest = s.dir.join("shop-pay");
         let commit = make_copy(&s.git, &plan, &dest).unwrap();
