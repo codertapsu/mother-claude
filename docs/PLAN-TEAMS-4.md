@@ -496,7 +496,7 @@ that turned into several commits, or was done differently, says so here and unde
 
 ### M4 — One application in view
 
-- [ ] 1. `feat(teams): read an application at once`
+- [x] 1. `feat(teams): read an application at once`
 - [ ] 2. `feat(teams): the leads of an application write to each other`
 - [ ] 3. `feat(teams): tell the teams when shared files change`
 - [ ] 4. `feat(teams): pause, go on and stop an application`

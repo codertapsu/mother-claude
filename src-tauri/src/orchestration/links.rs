@@ -31,7 +31,7 @@ use super::board::{
     GoalChange, GoalChangeKind, GoalDraft, GoalFrom, GoalPatch, GoalRule, GoalStatus, HandOver,
     Reviewer, Task, TaskDraft, TaskReport, TaskStatus, VerdictDraft, VerdictKind, WaitKind,
 };
-use super::moves::Move;
+use super::moves::{Move, MoveKind};
 use super::routes::{audit, team_of};
 use super::teams::{self, Team, TeamView};
 use super::templates::{is_inside_relative, FinishStep};
@@ -496,16 +496,17 @@ pub fn moves_of(state: &AppState, leader: &Team) -> Vec<Move> {
         let boards = &state.teams.boards;
         for g in boards.read(&team.project, |b| b.goals_from(&leader.id)) {
             let named = named_goal(&team, &g);
-            let mut say = |what: String, since: i64| {
+            let mut say = |kind: MoveKind, what: String, since: i64| {
                 let task = g.from.as_ref().map(|f| f.task);
                 out.push(Move {
                     task,
-                    ..Move::to_lead(what, since)
+                    ..Move::to_lead(kind, what, since)
                 });
             };
             let read_it = verdict_from(&team, &g) == Some(Reviewer::Leading);
             if let Some(r) = g.review.as_ref().filter(|_| read_it) {
                 say(
+                    MoveKind::Review,
                     format!(
                         "Give your verdict on {named}, in its own repository: {}.",
                         review_calls(&team, &g)
@@ -518,6 +519,7 @@ pub fn moves_of(state: &AppState, leader: &Team) -> Vec<Move> {
             }
             if let Some(at) = g.asked_at {
                 say(
+                    MoveKind::Approve,
                     format!(
                         "Approve the plan of {named}, or send it back: read it with {}.",
                         read_call(&team, &g)
@@ -529,6 +531,7 @@ pub fn moves_of(state: &AppState, leader: &Team) -> Vec<Move> {
                 let n = g.open_questions().count();
                 let what = if n == 1 { "question" } else { "questions" };
                 say(
+                    MoveKind::Answer,
                     format!(
                         "Answer the {n} {what} on {named}, or pass them on to your user: {}.",
                         read_call(&team, &g)

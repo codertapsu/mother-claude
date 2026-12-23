@@ -20,6 +20,7 @@
 // Claude runs, pausing a team, routines, the playbooks, the MCP tools, the
 // routes and the WebSocket frame.
 pub mod activity;
+pub mod application;
 pub mod board;
 pub mod charter;
 pub mod computers;

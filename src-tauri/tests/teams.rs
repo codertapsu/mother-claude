@@ -5454,6 +5454,164 @@ async fn a_task_for_a_team_becomes_one_goal_there() {
     assert_eq!(goals(&last).len(), 2);
 }
 
+/// Every file under `dir` with what it holds.
+fn files_in(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        match e.path().is_dir() {
+            true => out.extend(files_in(&e.path())),
+            false => drop(out.insert(e.path(), std::fs::read(e.path()).unwrap_or_default())),
+        }
+    }
+    out
+}
+
+/// `GET /api/teams/{id}/application`: every team of it at once, whichever
+/// of them is asked, computed at that read (docs/TEAMS.md "One application
+/// in view").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_application_is_read_at_once() {
+    use mother_claude_lib::orchestration::board::{Actor, RoleRef, TaskPatch, TaskStatus};
+    let f = boot().await;
+    let (shop, pay, _copy) = two_teams(&f).await;
+    let desk = f.desktop();
+    let project = f.st.teams.get(&shop).unwrap().project;
+    let post = |path: String, body: Value| {
+        let (f, desk) = (&f, desk.clone());
+        async move {
+            let (s, v) = f.call("POST", &path, &desk, Some(body)).await;
+            assert_eq!(s, StatusCode::CREATED, "{v}");
+            v
+        }
+    };
+    let read = |id: &str| {
+        let (f, desk, path) = (&f, desk.clone(), format!("/teams/{id}/application"));
+        async move {
+            let (s, v) = f.call("GET", &path, &desk, None).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+            v
+        }
+    };
+    let goal = json!({ "title": "Checkout", "brief": "Pay for an order." });
+    let g = post(format!("/teams/{shop}/goals"), goal).await;
+    let id = g["id"].as_u64().unwrap();
+    for body in [
+        json!({ "title": "The contract", "goal": "Write it.", "role": "dev", "goalId": id }),
+        json!({ "title": "Pay", "goal": "Pay by card.", "team": "shop-pay", "dependsOn": [1],
+                "goalId": id }),
+    ] {
+        post(format!("/teams/{shop}/tasks"), body).await;
+    }
+    let approve = json!({ "status": "active" });
+    let path = format!("/teams/{shop}/goals/{id}");
+    let (s, v) = f.call("PATCH", &path, &desk, Some(approve)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    // ── what each waits for, and who does that ──
+    let before = files_in(&f.data);
+    let app = read(&shop).await;
+    assert_eq!(read(&pay).await, app, "the same from any of its teams");
+    assert_eq!(files_in(&f.data), before, "nothing is stored");
+    assert_eq!(app["lead"], json!(shop));
+    let (first, second) = (&app["teams"][0], &app["teams"][1]);
+    assert_eq!((&first["id"], &second["id"]), (&json!(shop), &json!(pay)));
+    assert_eq!(first["ledBy"], Value::Null, "{first}");
+    assert_eq!(second["ledBy"]["copy"], json!(true), "{second}");
+    assert_eq!(second["copyOf"], json!(project));
+    assert_eq!(
+        first["sessions"],
+        json!({ "roles": 2, "running": 0, "idle": 0, "waiting": 0 })
+    );
+    let at = &first["goals"][0];
+    assert_eq!(
+        (&at["id"], &at["done"], &at["tasks"]),
+        (&json!(id), &json!(0), &json!(2))
+    );
+    let next = &at["next"];
+    assert_eq!(
+        (&next["who"], &next["kind"], &next["task"]),
+        (&json!("motherClaude"), &json!("handOut"), &json!(1)),
+        "{at}"
+    );
+    assert_eq!(second["goals"], json!([]), "not its turn yet");
+    let given = &second["tasks"][0];
+    assert_eq!(
+        (&given["id"], &given["wait"]),
+        (&json!(2), &json!("deps")),
+        "{given}"
+    );
+    assert_eq!(
+        given["after"],
+        json!([{ "task": 1, "title": "The contract", "role": "dev" }])
+    );
+    assert_eq!(
+        (&app["needs"], &app["total"]["tasks"]),
+        (&json!([]), &json!(0))
+    );
+
+    // ── its turn: the goal it is there, and whose move each is ──
+    f.st.teams
+        .boards
+        .mutate_settled(&project, |b| {
+            let dev = RoleRef::new("dev", None);
+            b.assign(1, "s1", &dev, 1)?;
+            let done = TaskPatch {
+                status: Some(TaskStatus::Done),
+                ..Default::default()
+            };
+            b.update(1, done, &Actor::User("Mac".into()), &[dev], 2)
+        })
+        .unwrap();
+    launcher::tick(&f.st).await;
+    let app = read(&pay).await;
+    let (first, second) = (&app["teams"][0], &app["teams"][1]);
+    let next = &first["goals"][0]["next"];
+    assert_eq!(first["goals"][0]["done"], 1, "{first}");
+    assert_eq!(
+        (&next["who"], &next["kind"], &next["team"], &next["task"]),
+        (&json!("team"), &json!("work"), &json!(pay), &json!(2)),
+        "{next}"
+    );
+    let theirs = &second["goals"][0];
+    assert_eq!(
+        (&theirs["title"], &theirs["task"]),
+        (&json!("Pay"), &json!(2))
+    );
+    assert_eq!(
+        (&theirs["next"]["who"], &theirs["next"]["kind"]),
+        (&json!("lead"), &json!("plan")),
+        "{theirs}"
+    );
+    let given = &second["tasks"][0];
+    assert_eq!(
+        (&given["theirGoal"], &given["wait"]),
+        (&json!(1), &json!("team")),
+        "{given}"
+    );
+
+    // ── one list of what needs the user, each with its team ──
+    f.st.teams.update(&pay, |t| t.stopped = true);
+    let app = read(&shop).await;
+    let needs = app["needs"].as_array().unwrap();
+    let said: Vec<_> = needs.iter().map(|n| (&n["team"], &n["kind"])).collect();
+    assert_eq!(said, [(&json!(shop), &json!("teamStopped"))], "{app}");
+    assert_eq!(app["teams"][1]["stopped"], json!(true));
+
+    // ── a team on its own is one of one; none, none ──
+    f.st.teams.update(&pay, |t| t.led_by = None);
+    for id in [&shop, &pay] {
+        let app = read(id).await;
+        assert_eq!(
+            (app["lead"].as_str(), app["teams"].as_array().map(Vec::len)),
+            (Some(id.as_str()), Some(1))
+        );
+    }
+    let (s, _) = f
+        .call("GET", "/teams/tm_none/application", &desk, None)
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
 /// The plan and the questions of a goal the leading team gave are its lead's
 /// to answer, nobody else's of that team — or the user's, once that lead
 /// passes them on or the link says so (docs/TEAMS.md "Teams that work for a

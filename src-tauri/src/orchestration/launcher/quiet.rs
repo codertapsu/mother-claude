@@ -251,7 +251,7 @@ pub(super) fn end_stall(state: &AppState, team: &Team, role: &RoleDef) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::orchestration::moves::Who;
+    use crate::orchestration::moves::{MoveKind, Who};
 
     fn task(id: u64, title: &str) -> Task {
         Task {
@@ -305,6 +305,7 @@ mod tests {
     fn the_leads_reminder_names_its_moves_oldest_first_and_counts_the_rest() {
         let m = |n: i64| Move {
             who: Who::Lead,
+            kind: MoveKind::Work,
             role: None,
             team: None,
             what: format!("Move {n}."),

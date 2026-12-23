@@ -302,6 +302,22 @@ pub fn goals(
     (out, totals.finish(), pending)
 }
 
+/// What the work on several boards (`boards`, their keys) cost together,
+/// and how many ends' usage is still being read.
+pub fn boards(records: &[OutcomeRecord], boards: &[String]) -> (Row, u64) {
+    let mut total = Row::new("all", "all", "all");
+    let mut pending = 0;
+    let of_one = |r: &&OutcomeRecord| {
+        let task = r.outcome.task_id.as_str();
+        boards.iter().any(|b| task_on(task, b).is_some())
+    };
+    for r in records.iter().filter(of_one) {
+        total.add(r);
+        pending += u64::from(!r.joined);
+    }
+    (total.finish(), pending)
+}
+
 /// The ends of `board`'s tasks `ids`, by task, their total, and how many
 /// ends' usage is still being read: what a routine's tasks cost. Shown,
 /// never a stop.

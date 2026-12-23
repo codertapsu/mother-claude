@@ -739,6 +739,35 @@ nowhere else; both teams' views name it (`ledBy`, `leads`). `PATCH
 holds the sessions here to it at once, the lead is told, and each role's
 charter says so from its next start.
 
+## One application in view
+
+The teams of an application — the one that leads it and those that work for
+it — are read at once with `GET /api/teams/{id}/application`
+(`orchestration::application`), the same whichever of them `id` is. A team
+without a link is an application of one. It is computed at each read, from
+the boards (one at a time), each team's own view and the scheduler's
+records, and never stored.
+
+* `lead`: the team that leads; `teams`: that one first, then the others by
+  when they were started. Each has its `ledBy` (what it owns, who answers
+  its plans), whether it is `stopped` or `paused`, its `sessions` (how many
+  of its roles run, sit idle or wait for a place), and what its work `cost`.
+* **Its goals** (`goals`, the ones that have not ended; `goalsDone` counts
+  the rest that are done): each with its tasks done of how many, what it
+  cost so far, the leading team's `task` it is, and **whose move it is**
+  (`next {who, kind, role?, team?, task?, since}`; `more`: how many moves
+  besides). Of several moves the one that says most: yours, else one
+  somebody has to decide (a plan, a verdict, a merge), else the work under
+  way; the oldest of them. `kind` is the move in a word (*Whose move it
+  is*), which a page says in its own language.
+* **What the leading team has for it** (`tasks`, those that have not ended):
+  the goal each is there (`theirGoal`), or what it waits for (`wait`) and
+  who does that — `after`: the tasks before it, each with its role or its
+  team, or the goals.
+* `needs`: what any of them waits for from you, in one list (*What needs
+  you*), each with its team; `total` and `pending`: what all of it cost, and
+  how many ends' usage is still being read. Every dollar is an estimate.
+
 ## How a team runs
 
 The launcher's loop (`orchestration::launcher::tick`, every 3 s and on every
@@ -887,6 +916,10 @@ team has none.
 While a task of a goal is open or waits to be merged, the goal's moves are
 its tasks'; a task that waits for its goal's plan or for other tasks moves
 when they do.
+Each has a kind besides its sentence (`MoveKind`: `plan`, `approve`,
+`answer`, `tasks`, `fix`, `work`, `handOut`, `checks`, `review`, `merge`,
+`finish`, `proposal`, `unblock`), for the page of an application (*One
+application in view*).
 `team_status` gives the caller its own, oldest first (`yourMoves`: `what`,
 a sentence to it naming the tool to use, `since`, and the `goal` or
 `task`): a lead back from a restart or a compaction reads them instead of
@@ -3341,6 +3374,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/routines` (`GET`, `POST`), `…/routines/preview` (`POST`), `…/routines/{id}` (`PATCH`, `DELETE`), `…/routines/{id}/run` (`POST`), `…/routines/{id}/history` (`GET`) | any authenticated caller, as the tasks; adding, changing and filing one need the dangerous right while the team has a role without permission prompts (`403 dangerous_blocked`); `422 invalid_routine` (times that never come, a task with a goal, twenty already), `422 invalid_task` (the board's own checks), `404 routine_not_found`, `409 routine_not_filed` with why (*Routines*) |
 | `…/activity` (`GET`, `?before=`, `?limit=`, `?kind=`), `…/costs` (`GET`) | any authenticated caller: what happened in the team, and what its goals cost, estimated (*Activity and cost*; `422 invalid_kind`) |
 | `…/messages` (`GET`, `POST`) | any authenticated caller reads the thread and writes in it; writing to a role without permission prompts needs the dangerous right — and, for a role on another computer, that computer's *Dangerous* permission for this one (`403 dangerous_blocked`; to every role it is left out); a role on a computer that carries no team messages is not written to (`422 invalid_message`; to every role it is left out) |
+| `…/application` (`GET`) | any authenticated caller: every team of the application `{id}` is in, at once (*One application in view*) |
 | `POST /api/teams/projects` | the desktop only (`DesktopOnly`): a new project folder |
 | `POST /api/teams/copies` | the desktop only: what a copy of a project would hold (`dryRun`), or the copy (*A copy of a project*) |
 | `…/link` (`PATCH {plans?, owns?}`) | `ManageData`: who answers a led team's plans, and what it owns (*Teams that work for a team*); `409 team_not_led`, `422 invalid_link` |

@@ -266,6 +266,7 @@ pub fn router() -> axum::Router<AppState> {
         )
         .route("/teams/{id}/activity", get(super::activity::activity))
         .route("/teams/{id}/costs", get(super::activity::costs))
+        .route("/teams/{id}/application", get(super::application::read))
 }
 
 fn now_ms() -> i64 {

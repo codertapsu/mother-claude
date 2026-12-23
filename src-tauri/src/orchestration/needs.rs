@@ -708,7 +708,7 @@ mod tests {
         FinalState, GateRun, GoalFrom, GoalReview, ReviewState, TaskStatus, Wait,
     };
     use crate::orchestration::links::LedBy;
-    use crate::orchestration::moves::Who;
+    use crate::orchestration::moves::{MoveKind, Who};
     use crate::orchestration::teams::{Decided, RoleRequest, RoleSlot};
     use crate::orchestration::templates::{self, RoleDef};
 
@@ -1067,6 +1067,7 @@ mod tests {
         let t = team();
         let move_ = |what: &str, goal, task, since| Move {
             who: Who::Lead,
+            kind: MoveKind::Plan,
             role: None,
             team: None,
             what: what.into(),

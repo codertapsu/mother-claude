@@ -29,11 +29,47 @@ pub enum Who {
     MotherClaude,
 }
 
+/// What a move is, in a word: a page says it in its own language, while
+/// [`Move::what`] is the sentence a session reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MoveKind {
+    /// Plan a goal: write its tasks, then set it active.
+    Plan,
+    /// Approve a goal's plan, or send it back.
+    Approve,
+    /// Answer what the lead asks about a goal, or what a task needs.
+    Answer,
+    /// Write the tasks a goal needs, or close it.
+    Tasks,
+    /// Write the fix tasks a review or a check asked for, or rule that none
+    /// is needed.
+    Fix,
+    /// Do a task, or a goal another team gave.
+    Work,
+    /// Hand a task to its role or its team.
+    HandOut,
+    /// Run the checks on work that is done.
+    Checks,
+    /// Give a verdict; Mother Claude's: open the review.
+    Review,
+    /// Merge a finished task's work.
+    Merge,
+    /// Take the finish step of an approved goal, then close it.
+    Finish,
+    /// Accept a proposed task, or decline it.
+    Proposal,
+    /// Clear what holds a task, or what a goal comes after.
+    Unblock,
+}
+
 /// One thing a team waits for, and whose it is.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Move {
     pub who: Who,
+    #[serde(skip)]
+    pub kind: MoveKind,
     /// The role whose move it is (`who: role`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
@@ -51,9 +87,10 @@ pub struct Move {
 }
 
 impl Move {
-    fn new(who: Who, what: String, since: i64) -> Self {
+    fn new(who: Who, kind: MoveKind, what: String, since: i64) -> Self {
         Self {
             who,
+            kind,
             role: None,
             team: None,
             what,
@@ -64,15 +101,16 @@ impl Move {
     }
 
     /// The lead's.
-    pub fn to_lead(what: String, since: i64) -> Self {
-        Self::new(Who::Lead, what, since)
+    pub fn to_lead(kind: MoveKind, what: String, since: i64) -> Self {
+        Self::new(Who::Lead, kind, what, since)
     }
 
     /// Whoever answers for goal `g`: the lead of the team that leads
     /// ([`super::links::asks_leader`]), or the user.
-    fn to_approver(team: &Team, g: &Goal, what: String, since: i64) -> Self {
+    fn to_approver(team: &Team, g: &Goal, kind: MoveKind, what: String, since: i64) -> Self {
         let leading = super::links::asks_leader(team, g);
-        let mut m = Self::new(if leading { Who::Team } else { Who::User }, what, since);
+        let who = if leading { Who::Team } else { Who::User };
+        let mut m = Self::new(who, kind, what, since);
         m.team = g.from.as_ref().filter(|_| leading).map(|f| f.team.clone());
         m
     }
@@ -151,6 +189,7 @@ pub fn of(team: &Team, board: &Board) -> Vec<Move> {
             out.push(
                 Move::new(
                     Who::Lead,
+                    MoveKind::Unblock,
                     format!(
                         "Goal {} {} comes after {}, which {which} cancelled: open {them} again, or \
                          change what it comes after (team_goal {{\"id\": {}, \"after\": […]}}).",
@@ -172,7 +211,7 @@ pub fn of(team: &Team, board: &Board) -> Vec<Move> {
                 n => format!("the lead's {n} questions"),
             };
             let what = format!("Answer {what} on goal {} {}.", g.id, titled(&g.title));
-            out.push(Move::to_approver(team, g, what, since).goal(g.id));
+            out.push(Move::to_approver(team, g, MoveKind::Answer, what, since).goal(g.id));
         }
     }
     for t in &board.tasks {
@@ -209,7 +248,7 @@ fn merge_move(team: &Team, board: &Board, t: &Task) -> Option<Move> {
     }
     let what = format!("Task {} {} is done. {words}", t.id, titled(&t.title));
     let since = t.merge.as_ref().map_or(t.updated_at, |m| m.at);
-    Some(Move::new(Who::Lead, what, since).task(t))
+    Some(Move::new(Who::Lead, MoveKind::Merge, what, since).task(t))
 }
 
 /// What goal `g` waits for itself, beyond its tasks' moves: its plan, its
@@ -223,6 +262,7 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
                 Some(at) => Move::to_approver(
                     team,
                     g,
+                    MoveKind::Approve,
                     format!("Approve the plan of goal {id} {title}, or send it back."),
                     at,
                 ),
@@ -236,6 +276,7 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
                     };
                     Move::new(
                         Who::Lead,
+                        MoveKind::Plan,
                         format!(
                             "Plan goal {id} {title}: write its tasks (task_create), then set it \
                          active{approval}."
@@ -266,6 +307,7 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
         return Some(
             Move::new(
                 Who::Lead,
+                MoveKind::Tasks,
                 format!(
                     "Goal {id} {title} has no tasks: write them (task_create), or close it with \
                      its report."
@@ -279,6 +321,7 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
         return Some(
             Move::new(
                 Who::Lead,
+                MoveKind::Tasks,
                 format!(
                     "None of goal {id} {title}'s tasks is done: write the tasks it still needs, \
                      or close it with its report."
@@ -294,6 +337,7 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
         return Some(
             Move::new(
                 Who::Lead,
+                MoveKind::Fix,
                 format!(
                     "The {from} team asked for changes on goal {id} {title}: write the fix tasks \
                      it needs (task_create with goalId {id}), or close it again with a ruling \
@@ -308,6 +352,7 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
         return Some(
             Move::new(
                 Who::MotherClaude,
+                MoveKind::Review,
                 format!("Open goal {id} {title}'s final review."),
                 ended,
             )
@@ -319,6 +364,7 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
         return Some(
             Move::new(
                 Who::Lead,
+                MoveKind::Finish,
                 format!("Goal {id} {title}'s work has ended. {finish}"),
                 ended,
             )
@@ -328,11 +374,13 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
     let m = match r.state {
         FinalState::Approved => Move::new(
             Who::Lead,
+            MoveKind::Finish,
             format!("Goal {id} {title} is approved. {finish}"),
             r.approved_at.unwrap_or(r.opened_at),
         ),
         FinalState::Changes if r.checks_failed() => Move::new(
             Who::Lead,
+            MoveKind::Fix,
             format!(
                 "The checks failed on goal {id} {title}'s whole change: write the fix tasks \
                  (task_create); the checks run again once they have ended."
@@ -344,6 +392,7 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
         ),
         FinalState::Changes => Move::new(
             Who::Lead,
+            MoveKind::Fix,
             format!(
                 "Goal {id} {title}'s final review asked for changes: write the fix tasks \
                  (task_create), or rule that none is needed (task_review {{\"goal\": {id}}}, \
@@ -353,6 +402,7 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
         ),
         FinalState::Open if r.checks_pending() => Move::new(
             Who::MotherClaude,
+            MoveKind::Checks,
             format!(
                 "Mother Claude runs {} on goal {id} {title}'s whole change; its final review \
                  opens once they pass.",
@@ -363,11 +413,13 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
         FinalState::Open => match r.at.reviewer {
             Reviewer::User => Move::new(
                 Who::User,
+                MoveKind::Review,
                 format!("Give your final verdict on goal {id} {title}'s whole change."),
                 r.opened_at,
             ),
             Reviewer::Lead => Move::new(
                 Who::Lead,
+                MoveKind::Review,
                 format!(
                     "Give your verdict on goal {id} {title}'s whole change at the {} stage \
                      (task_diff {{\"goal\": {id}}}, then task_review {{\"goal\": {id}}}){}.",
@@ -382,10 +434,10 @@ fn goal_move(team: &Team, board: &Board, g: &Goal, final_review: bool, due: bool
                 match super::links::leader_of(team, g) {
                     Some(l) => Move {
                         team: Some(l.team.clone()),
-                        ..Move::new(Who::Team, what, r.opened_at)
+                        ..Move::new(Who::Team, MoveKind::Review, what, r.opened_at)
                     },
                     // (Nobody leads this team any more.)
-                    None => Move::new(Who::User, what, r.opened_at),
+                    None => Move::new(Who::User, MoveKind::Review, what, r.opened_at),
                 }
             }
             // A role's or a kind's: its review task's move.
@@ -408,9 +460,10 @@ fn ruling(at: &ReviewState) -> &'static str {
 fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
     let id = t.id;
     let title = titled(&t.title);
-    let role_or_lead = |role: Option<&String>, what: String, since: i64| {
+    let role_or_lead = |role: Option<&String>, kind: MoveKind, what: String, since: i64| {
         let is_lead = role.is_some_and(|r| Some(r.as_str()) == lead);
-        let mut m = Move::new(if is_lead { Who::Lead } else { Who::Role }, what, since);
+        let who = if is_lead { Who::Lead } else { Who::Role };
+        let mut m = Move::new(who, kind, what, since);
         if !is_lead {
             m.role = role.cloned();
         }
@@ -423,6 +476,7 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
         let m = match w.kind {
             WaitKind::Proposal => Move::new(
                 Who::Lead,
+                MoveKind::Proposal,
                 format!(
                     "Accept task {id} {title}, which {} proposes, or decline it (task_update).",
                     t.proposed_by
@@ -446,6 +500,7 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
                 let who = if w.ask_user { Who::User } else { Who::Lead };
                 Move::new(
                     who,
+                    MoveKind::Answer,
                     format!("Task {id} {title} needs {what}{question}."),
                     t.updated_at,
                 )
@@ -459,11 +514,11 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
                     ),
                     None => format!("Hand task {id} {title} to the {} team.", team.label),
                 };
-                let who = match team.goal {
-                    Some(_) => Who::Team,
-                    None => Who::MotherClaude,
+                let (who, kind) = match team.goal {
+                    Some(_) => (Who::Team, MoveKind::Work),
+                    None => (Who::MotherClaude, MoveKind::HandOut),
                 };
-                let mut m = Move::new(who, what, t.updated_at);
+                let mut m = Move::new(who, kind, what, t.updated_at);
                 m.team = (who == Who::Team).then_some(team.id);
                 m
             }
@@ -476,6 +531,7 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
         return Some(
             Move::new(
                 Who::Lead,
+                MoveKind::Unblock,
                 format!("Task {id} {title} is blocked: {}.", titled(b)),
                 t.updated_at,
             )
@@ -498,8 +554,13 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
                      task_update."
                 ),
             };
+            let kind = match t.is_review() {
+                true => MoveKind::Review,
+                false => MoveKind::Work,
+            };
             Some(role_or_lead(
                 t.role.as_ref(),
+                kind,
                 what,
                 t.round_started_at.unwrap_or(t.updated_at),
             ))
@@ -509,6 +570,7 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
                 return Some(
                     Move::new(
                         Who::MotherClaude,
+                        MoveKind::Checks,
                         format!("Run the gate on task {id} {title}."),
                         t.updated_at,
                     )
@@ -520,6 +582,7 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
                 return Some(
                     Move::new(
                         Who::Lead,
+                        MoveKind::Review,
                         format!(
                             "Review task {id} {title}'s work: accept it or send it back \
                              (task_review {{\"id\": {id}}})."
@@ -532,6 +595,7 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
             let m = match s.reviewer {
                 Reviewer::User => Move::new(
                     Who::User,
+                    MoveKind::Review,
                     format!(
                         "Give your verdict on task {id} {title}'s work at the {} stage.",
                         s.stage
@@ -540,6 +604,7 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
                 ),
                 Reviewer::Lead => Move::new(
                     Who::Lead,
+                    MoveKind::Review,
                     format!(
                         "Give your verdict on task {id} {title}'s work at the {} stage \
                          (task_diff, then task_review {{\"id\": {id}}}){}.",
@@ -552,6 +617,7 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
                 // Mother Claude's while it has none.
                 Reviewer::Role | Reviewer::Kind if s.child.is_none() => Move::new(
                     Who::MotherClaude,
+                    MoveKind::Review,
                     format!("Open task {id} {title}'s review at the {} stage.", s.stage),
                     t.updated_at,
                 ),
@@ -562,6 +628,7 @@ fn task_move(t: &Task, lead: Option<&str>) -> Option<Move> {
         TaskStatus::Todo => Some(
             Move::new(
                 Who::MotherClaude,
+                MoveKind::HandOut,
                 format!(
                     "Hand task {id} {title} to {}.",
                     match (&t.role, &t.kind) {

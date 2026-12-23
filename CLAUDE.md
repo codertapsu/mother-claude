@@ -286,7 +286,9 @@ only once the person confirmed it** (`links::ends`, `409 confirm_links` with `li
 cancelled task or goal. While the leading team is stopped, what waits for its
 lead is the user's (`links::led_now`); once a team is gone, the tasks that
 wait for it fail and the teams it led are teams of their own
-(`links::settle_gone`, at each pass).
+(`links::settle_gone`, at each pass). **A whole application is read at once**
+(`orchestration::application`, `GET /api/teams/{id}/application`): computed
+from its boards, one at a time, at each read, never stored.
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and
