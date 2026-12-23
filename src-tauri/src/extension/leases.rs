@@ -1,4 +1,5 @@
-//! Leases: which Claude Code session acts in which browser tabs.
+//! Leases: which session (a Claude Code session, a ChatGPT conversation)
+//! acts in which browser tabs.
 //!
 //! One lease per calling session *and browser*, opened on the session's
 //! first browser tool call there (`lease.open`: the extension makes a tab

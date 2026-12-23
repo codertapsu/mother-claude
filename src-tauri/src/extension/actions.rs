@@ -112,9 +112,9 @@ pub struct Done {
 fn no_session() -> ToolError {
     ToolError::new(
         "no_session",
-        "Mother Claude could not tell which Claude Code session is calling, so it cannot give \
-         it a browser. Browser tools work in sessions that reach Mother Claude through its \
-         plugin, or that Mother Claude started.",
+        "Mother Claude could not tell which session is calling, so it cannot give it a browser. \
+         Browser tools work in sessions that reach Mother Claude through its plugin, or that \
+         Mother Claude started.",
     )
 }
 
@@ -174,8 +174,8 @@ fn mode_refusal(r: &Resolved, needs: SiteMode) -> ToolError {
         ToolError::new(
             "site_off",
             format!(
-                "Browsing {} is off for Claude Code sessions (site mode `off`). {how} Don't \
-                 try to reach it another way.",
+                "Browsing {} is off for sessions (site mode `off`). {how} Don't try to reach it \
+                 another way.",
                 r.origin
             ),
         )
@@ -183,8 +183,8 @@ fn mode_refusal(r: &Resolved, needs: SiteMode) -> ToolError {
         ToolError::new(
             "site_read_only",
             format!(
-                "{} is read-only for Claude Code sessions (site mode `{}`, this needs `{}`). \
-                 You may read it (snapshot, read, find, screenshot) but not act. {how}",
+                "{} is read-only for sessions (site mode `{}`, this needs `{}`). You may read it \
+                 (snapshot, read, find, screenshot) but not act. {how}",
                 r.origin,
                 r.mode.as_str(),
                 needs.as_str()
@@ -405,7 +405,8 @@ fn session_of(caller: &Caller) -> Result<String, ToolError> {
     }
 }
 
-/// The tab group's title: the session's name and project.
+/// The tab group's title: the session's name and project (a ChatGPT
+/// conversation's says so).
 pub async fn session_title(state: &AppState, session: &str) -> String {
     let short = || format!("Claude Code {}", &session[..session.len().min(8)]);
     let Some(s) = state.find_session(session).await else {
@@ -417,7 +418,9 @@ pub async fn session_title(state: &AppState, session: &str) -> String {
         .map(|n| n.trim().to_string())
         .find(|n| !n.is_empty() && n != session)
         .unwrap_or_else(short);
-    let title = if !s.project_name.is_empty() && s.project_name != name {
+    let title = if !s.is_claude() && name != "ChatGPT" {
+        format!("ChatGPT · {name}")
+    } else if !s.project_name.is_empty() && s.project_name != name {
         format!("{name} · {}", s.project_name)
     } else {
         name

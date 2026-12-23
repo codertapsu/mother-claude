@@ -301,7 +301,7 @@ fn core_tools(r: &mut Registry) {
             name: "mc_ping".into(),
             title: Some("Ping Mother Claude".into()),
             description: "Check that the Mother Claude desktop app is reachable. Returns its \
-                          version and which Claude Code session it sees calling."
+                          version and which session it sees calling."
                 .into(),
             input_schema: serde_json::json!({ "type": "object", "properties": {} }),
             annotations: Some(ToolAnnotations {

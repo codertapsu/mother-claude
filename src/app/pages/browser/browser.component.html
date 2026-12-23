@@ -226,6 +226,13 @@
           | t
       }}
     </p>
+    @if (chatgpt.view()?.enabled) {
+      <p class="muted small" data-note="chatgpt">
+        {{
+          'They hold for ChatGPT’s conversations too: what one reads on a site goes to OpenAI.' | t
+        }}
+      </p>
+    }
     <div class="card list sites">
       <div class="list-row site">
         <span class="grow">

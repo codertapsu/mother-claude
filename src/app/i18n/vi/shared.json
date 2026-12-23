@@ -421,6 +421,7 @@
   "Asked by a subagent": "Do một tác tử con hỏi",
   "subagent": "tác tử con",
   "A Claude Code session wants to do this in your browser": "Một phiên Claude Code muốn làm việc này trong trình duyệt của bạn",
+  "ChatGPT wants to do this in your browser": "ChatGPT muốn làm việc này trong trình duyệt của bạn",
   "in the browser": "trong trình duyệt",
   "Delivered through the hooks plugin; the first answer wins": "Được gửi qua plugin hooks; câu trả lời đến trước sẽ được dùng",
   "via hooks": "qua hooks",

@@ -5,6 +5,7 @@ import { Subscription, debounceTime } from 'rxjs';
 
 import { ApiService, errorMessage } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
+import { ChatGptService } from '../../core/chatgpt.service';
 import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import {
@@ -68,6 +69,7 @@ export class BrowserComponent {
   private realtime = inject(RealtimeService);
   private notices = inject(NoticeService);
   private clock = inject(NowService);
+  protected readonly chatgpt = inject(ChatGptService);
 
   protected readonly modes = SITE_MODES;
   protected readonly modeLabels = MODE_LABELS;
@@ -168,6 +170,7 @@ export class BrowserComponent {
 
   constructor() {
     void this.load();
+    this.chatgpt.ensureLoaded();
     this.sub = this.realtime.browser$.pipe(debounceTime(150)).subscribe(() => void this.load());
     this.sub.add(this.realtime.refetch$.subscribe(() => void this.load()));
     // An approval answered anywhere leaves the list.

@@ -447,8 +447,8 @@ fn pair(state: &AppState, origin: &str, tx: &mpsc::Sender<String>, id: Option<&s
         state,
         crate::claude::model::NoticeLevel::Info,
         format!(
-            "\"{}\" was paired with Mother Claude. Claude Code sessions can use it within the \
-             site modes you set (Browser).",
+            "\"{}\" was paired with Mother Claude. Your sessions can use it within the site \
+             modes you set (Browser).",
             view.name
         ),
     );

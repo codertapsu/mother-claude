@@ -1,7 +1,8 @@
 //! ChatGPT and Claude together (docs/CHATGPT.md): a ChatGPT conversation
 //! calls Mother Claude's own tools as itself, and nobody else does with its
-//! secret; the two ask each other, once a person allows it, against the fake
-//! Codex and the fake `claude`.
+//! secret; the two ask each other, once a person allows it; and it works in
+//! the person's browser by the rules Claude's sessions do. Against the fake
+//! Codex, the fake `claude` and a fake extension.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -13,6 +14,7 @@ use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 use super::{folder, Test};
+use crate::extension::{next_of, paired, send, set_mode};
 
 /// A Claude session that calls Mother Claude's tools.
 const CLAUDE: &str = "a0ee0000-1111-4222-8333-444455556666";
@@ -523,4 +525,79 @@ async fn once_remembered_the_two_talk_without_asking() {
     assert_eq!(code, StatusCode::OK);
     let v = ask().await.unwrap()["structuredContent"].clone();
     assert_eq!(v["answer"], "Fine.", "{v}");
+}
+
+#[tokio::test]
+async fn it_works_in_the_persons_browser_by_the_same_rules() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("Post it").await;
+    t.done(&id).await;
+    // The ChatGPT app's own browser stays off: this is its only one.
+    let config = t.last_call("thread/start")["config"].clone();
+    assert_eq!(
+        config["plugins"]["browser@openai-bundled"]["enabled"],
+        false
+    );
+    let none = t.calls_tool(&id, "browser_tabs {}").await;
+    let why = none["text"].as_str().unwrap();
+    assert!(why.contains("(no_browser)"), "{why}");
+
+    // A tab group of its own, that says whose it is; a site nobody opened is
+    // off for it too.
+    let (mut ws, _, _) = paired(&t.base, &t.st).await;
+    let go = r#"[mc browser_navigate {"url": "https://example.test/new"}]"#;
+    t.send(&id, go).await;
+    let open = next_of(&mut ws, "lease.open").await;
+    assert_eq!(open["session"]["id"], json!(id));
+    assert_eq!(open["session"]["title"], "ChatGPT · Post it");
+    send(
+        &mut ws,
+        json!({ "type": "lease.opened", "id": open["id"], "lease": open["lease"], "groupId": 5 }),
+    )
+    .await;
+    t.done(&id).await;
+    let events = t.events(&id).await;
+    let off = events.iter().rev().find(|e| e["kind"] == "result").unwrap();
+    assert_eq!(off["result"]["isError"], true);
+    let why = off["result"]["text"].as_str().unwrap();
+    assert!(why.contains("(site_off)"), "{why}");
+
+    // One that may be read.
+    set_mode(&t.st, "https://example.test", "read").await;
+    t.send(&id, "[mc browser_snapshot {}]").await;
+    for data in [
+        json!({ "tabs": [{ "tabId": 7, "url": "https://example.test/a", "title": "Example",
+                           "active": true, "inLease": true }] }),
+        json!({ "snapshot": "- main\n  - link \"Home\" [ref=e1]", "title": "Example",
+                "url": "https://example.test/a", "truncated": false, "nodes": 1 }),
+    ] {
+        let cmd = next_of(&mut ws, "command").await;
+        send(
+            &mut ws,
+            json!({ "type": "result", "id": cmd["id"], "ok": true, "data": data }),
+        )
+        .await;
+    }
+    let s = t.done(&id).await;
+    let events = t.events(&id).await;
+    let read = events.iter().rev().find(|e| e["kind"] == "result").unwrap();
+    let text = read["result"]["text"].as_str().unwrap();
+    assert!(text.contains("[ref=e1]"), "{text}");
+    // Its page and the list show its tabs, as Claude's do.
+    assert_eq!(s["browser"]["tabs"], 1, "{s:#}");
+    // The side panel can connect it, and tells it with its own tools' names.
+    let rows = {
+        send(&mut ws, json!({ "type": "sessions", "id": "s1" })).await;
+        next_of(&mut ws, "ok").await["data"]["sessions"].clone()
+    };
+    let row = &rows[0];
+    assert_eq!(
+        (
+            &row["id"],
+            &row["surface"],
+            &row["hasTools"],
+            &row["canTell"]
+        ),
+        (&json!(id), &json!("ChatGPT"), &json!(true), &json!(true))
+    );
 }

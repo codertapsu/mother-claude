@@ -2,6 +2,8 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
 import { BrowserOverview } from '../../core/browser';
+import { ChatGptView } from '../../core/chatgpt';
+import { ChatGptService } from '../../core/chatgpt.service';
 import { FakeBackend, asDesktop, flush, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { RealtimeService } from '../../core/realtime.service';
@@ -144,6 +146,15 @@ describe('BrowserComponent', () => {
     const also = el.querySelector<HTMLAnchorElement>('.approvals .also a');
     expect(text(also)).toBe('Also in the Inbox, with everything else waiting ›');
     expect(also?.getAttribute('href')).toBe('/inbox');
+  });
+
+  it('says that the sites hold for ChatGPT too, while it is used here', async () => {
+    let el = await render();
+    expect(el.querySelector('[data-note="chatgpt"]')).toBeNull();
+    fixture.destroy();
+    TestBed.inject(ChatGptService).view.set({ enabled: true } as ChatGptView);
+    el = await render();
+    expect(text(el.querySelector('[data-note="chatgpt"]'))).toContain('goes to OpenAI');
   });
 
   it('shows a session working in two browsers as one row, and which allow private windows', async () => {

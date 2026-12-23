@@ -38,7 +38,14 @@
       </span>
     }
     @if (!compact() && isBrowser()) {
-      <span class="tag" [title]="'A Claude Code session wants to do this in your browser' | t"
+      <span
+        class="tag"
+        [title]="
+          (assistant() === 'ChatGPT'
+            ? 'ChatGPT wants to do this in your browser'
+            : 'A Claude Code session wants to do this in your browser'
+          ) | t
+        "
         ><mc-icon name="globe" [size]="12" /> {{ 'in the browser' | t }}</span
       >
     }

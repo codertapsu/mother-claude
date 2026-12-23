@@ -552,6 +552,7 @@
   "No session is using the browser.": "Không có phiên nào đang dùng trình duyệt.",
   "Site modes": "Chế độ trang",
   "Off: sessions cannot open or see the site. Read: they may read it. Act: they may click, type and fill forms there — forms with passwords or cards, scripts and uploads still ask you first.": "Tắt: các phiên không mở hay thấy được trang. Đọc: các phiên được đọc trang. Thao tác: các phiên được nhấp, gõ và điền biểu mẫu trên trang — biểu mẫu có mật khẩu hoặc thẻ, script và việc tải tệp lên vẫn hỏi bạn trước.",
+  "They hold for ChatGPT’s conversations too: what one reads on a site goes to OpenAI.": "Chúng cũng áp dụng cho các cuộc trò chuyện ChatGPT: những gì ChatGPT đọc trên trang web sẽ được gửi cho OpenAI.",
   "Every other site": "Mọi trang khác",
   "Sessions may read it, not act": "Các phiên được đọc, không được thao tác",
   "Mode of every other site": "Chế độ của mọi trang khác",

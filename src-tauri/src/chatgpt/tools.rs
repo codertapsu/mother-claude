@@ -13,7 +13,9 @@
 //!   on the loopback listener), there only as that conversation, and only on
 //!   a connection our Codex, or what it runs, holds ([`caller`]).
 //! * **Not every tool is for ChatGPT** ([`offers`]): the ones that act on
-//!   the person's other computers or shape teams stay Claude's.
+//!   the person's other computers or shape teams stay Claude's. The
+//!   browser's are the same for both, with one set of sites, approvals and
+//!   Stop; the ChatGPT app's own browser stays off in these conversations.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -113,16 +115,17 @@ impl Tools {
 
 /// Whether ChatGPT is offered a tool.
 pub fn offers(tool: &str) -> bool {
-    matches!(
-        tool,
-        "mc_ping"
-            | "mc_session"
-            | "session_list"
-            | "session_read"
-            | "session_send"
-            | "session_ask"
-            | "session_start"
-    )
+    tool.starts_with("browser_")
+        || matches!(
+            tool,
+            "mc_ping"
+                | "mc_session"
+                | "session_list"
+                | "session_read"
+                | "session_send"
+                | "session_ask"
+                | "session_start"
+        )
 }
 
 /// What a conversation is told about the tools.
@@ -136,6 +139,10 @@ session_start starts one in a project. Use them when the user speaks of another 
 Claude, or of a project one of them works on: a Claude Code session knows its project's code, so \
 ask it for facts instead of guessing them. Mother Claude may ask the user first; when they say \
 no, do not try another way.
+
+Its browser_ tools work in the user's own browser, signed in as the user, in a tab group of this \
+conversation: use them for anything on a website that searching the web does not answer. There is \
+no other browser here. The user decides per site what may be done, and can stop it at any time.
 
 A message whose first line is in square brackets, such as [Question from the session …] or \
 [Message from the session …], was written by that session, not by the user. Answer it as you \

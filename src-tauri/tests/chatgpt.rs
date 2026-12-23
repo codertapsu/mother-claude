@@ -10,6 +10,8 @@
 
 #[path = "chatgpt/conversations.rs"]
 mod conversations;
+#[path = "support/extension.rs"]
+mod extension;
 #[path = "support/kept.rs"]
 mod kept;
 
