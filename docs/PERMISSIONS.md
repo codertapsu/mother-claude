@@ -140,7 +140,9 @@ A team's own steps are not permissions (docs/TEAMS.md):
   chained one, one in another folder and one the worktree is past are asked
   about like any command. They run nothing but git: where the repository
   has hooks, which a worker may change, each command turns them off (`-c
-  core.hooksPath=/dev/null`). Each is audited (`team.start.run`), and while
+  core.hooksPath=/dev/null`), and where its configuration names a merge
+  driver or a filter other than Git LFS's they ask. Each is audited
+  (`team.start.run`), and while
   the permissions are paused they ask too.
 - **The gate and checks Mother Claude runs** (`gateRunner: "auto"`) are
   code nobody approves at each run — on each finished task, or on a

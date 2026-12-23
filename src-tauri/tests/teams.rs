@@ -10554,7 +10554,14 @@ fn commit_in(wt: &Path, files: &[(&str, &str)], message: &str) -> String {
 /// starts from: each command its packet opened with, on its own.
 fn bring_up(wt: &Path, task: &Value) {
     for c in task["start"]["commands"].as_array().into_iter().flatten() {
-        let args: Vec<&str> = c.as_str().unwrap().split(' ').collect();
+        // (A message is in quotes, as a shell reads it.)
+        let mut args = Vec::new();
+        for (n, part) in c.as_str().unwrap().split('"').enumerate() {
+            match n % 2 {
+                0 => args.extend(part.split(' ').filter(|w| !w.is_empty())),
+                _ => args.push(part),
+            }
+        }
         assert_eq!(args[0], "git", "{c}");
         git(wt, &args[1..]);
     }
@@ -15869,8 +15876,10 @@ async fn each_task_starts_from_the_teams_newest_code() {
     assert!(
         packet.contains(&format!(
             "run these in order, each by itself, as its own Bash call — exactly as written:\n    \
-             git stash push\n    git branch {kept}\n    git reset --hard {main}\nWhat it holds \
-             of other work is kept in the stash and on that branch: it is not part of this task."
+             git add --update\n    git commit --no-gpg-sign -m \"Kept by Mother Claude: not \
+             committed when the next task began\"\n    git branch {kept}\n    git reset --hard \
+             {main}\nWhat it holds of other work is kept on that branch, what nobody had \
+             committed too: it is not part of this task."
         )),
         "{packet}"
     );
@@ -15885,7 +15894,10 @@ async fn each_task_starts_from_the_teams_newest_code() {
                 .ends_with(&format!("which is kept on {kept}"))));
     bring_up(&wt, &task(signup));
     assert!(!wt.join("src/app/idea.ts").exists());
-    assert_eq!(git(&wt, &["rev-parse", &kept]), half);
+    assert_eq!(git(&wt, &["rev-parse", &format!("{kept}^")]), half);
+    let loose = git(&wt, &["show", &format!("{kept}:src/app/idea.ts")]);
+    assert_eq!(loose, "more", "what nobody had committed");
+    assert_eq!(git(&f.project, &["stash", "list"]), "");
     let c = commit_in(&wt, &[("src/app/signup.ts", "up\n")], "sign up");
     json_of(&done(dev.clone(), signup).await);
 

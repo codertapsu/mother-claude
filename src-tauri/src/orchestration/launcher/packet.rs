@@ -177,14 +177,14 @@ pub fn first_words(task: &Task) -> Option<String> {
         start.commands.iter().any(does)
     };
     let mut notes = Vec::new();
-    if has("stash") || has("branch") {
-        let kept = match (has("stash"), has("branch")) {
-            (true, true) => "in the stash and on that branch",
-            (true, false) => "in the stash",
-            _ => "on that branch",
+    if has("branch") {
+        let loose = match has("commit") {
+            true => ", what nobody had committed too",
+            false => "",
         };
         notes.push(format!(
-            "What it holds of other work is kept {kept}: it is not part of this task."
+            "What it holds of other work is kept on that branch{loose}: it is not part of this \
+             task."
         ));
     }
     if has("merge --no-edit") {
@@ -990,13 +990,15 @@ mod tests {
         assert!(first_words(&back)
             .unwrap()
             .starts_with("First, bring your worktree to this task's work so far (0123456789ab)."));
-        // Uncommitted changes of other work alone.
-        assert!(first_words(&starting(&["git stash push"]))
+        // Other work, some of it not committed.
+        let aside = ["git add --update", "git commit -m x", "git branch kept"];
+        assert!(first_words(&starting(&aside[2..]))
             .unwrap()
-            .ends_with(
-                "\n    git stash push\nWhat it holds of other work is kept in the stash: it is \
-                 not part of this task."
-            ));
+            .ends_with("is kept on that branch: it is not part of this task."));
+        assert!(first_words(&starting(&aside)).unwrap().ends_with(
+            "\n    git branch kept\nWhat it holds of other work is kept on that branch, what \
+             nobody had committed too: it is not part of this task."
+        ));
         // A merge under way there comes first, and no command is exact.
         let mut busy = starting(&[]);
         busy.start.as_mut().unwrap().busy = true;

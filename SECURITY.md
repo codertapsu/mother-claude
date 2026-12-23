@@ -485,7 +485,8 @@ This is what a team adds.
   session that holds the task, in its own worktree, each in its turn, and
   only while they drop nothing. Anything else about them asks as any command
   does. They run with the repository's hooks off, since a role may change
-  those, and each is audited (`team.start.run`).
+  those, and ask where its configuration names another program git would run
+  (a merge driver, a filter). Each is audited (`team.start.run`).
 - **No card inside a team** for a message, a plan or a verdict: they are
   states on the team's board. Every message names its writer, and a role's
   words cannot pass for Mother Claude's or yours. A role without permission

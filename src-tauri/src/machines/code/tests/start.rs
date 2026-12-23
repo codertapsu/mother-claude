@@ -16,6 +16,22 @@ struct Team {
 
 const KEEP: &str = "mother-claude/kept/dev-8";
 
+/// What commits what nobody had committed there.
+const LOOSE: &str = "git commit --no-gpg-sign -m \"Kept by Mother Claude: not committed when the \
+                     next task began\"";
+
+/// A command's words, as a shell reads them.
+fn words(command: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (n, part) in command.split('"').enumerate() {
+        match n % 2 {
+            0 => out.extend(part.split(' ').filter(|w| !w.is_empty()).map(String::from)),
+            _ => out.push(part.to_string()),
+        }
+    }
+    out
+}
+
 impl Team {
     fn new() -> Self {
         let w = World::new();
@@ -62,7 +78,8 @@ impl Team {
     /// Each command as its own call, the way the role runs it.
     fn run(&self, steps: &Steps) {
         for c in &steps.commands {
-            let args: Vec<&str> = c.split(' ').collect();
+            let args = words(c);
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
             assert_eq!(args[0], "git", "{c}");
             self.git(&self.dev, &args[1..]);
         }
@@ -142,12 +159,17 @@ fn work_that_was_not_taken_is_kept_on_a_branch_and_left() {
     let done = t.commit(&t.dev, "form.ts", "task 7, done\n");
     let dropped = t.commit(&t.dev, "idea.ts", "cancelled\n");
     put(&t.dev, "a.txt", "half a change\n");
+    // The user's own stash, which every worktree of the repository shares.
+    put(&t.w.src, "b.txt", "the user's\n");
+    t.git(&t.w.src, &["stash", "push", "-q"]);
+    let stashed = t.git(&t.w.src, &["stash", "list"]);
     // Nothing of it stands: the worktree starts at the team's code.
     let steps = t.ask(Bring::Clean, &old, &[]);
     assert_eq!(
         steps.commands,
         [
-            "git stash push".to_string(),
+            "git add --update".to_string(),
+            LOOSE.to_string(),
             format!("git branch {KEEP}"),
             format!("git reset --hard {old}"),
         ]
@@ -159,7 +181,8 @@ fn work_that_was_not_taken_is_kept_on_a_branch_and_left() {
     assert_eq!(
         steps.commands,
         [
-            "git stash push".to_string(),
+            "git add --update".to_string(),
+            LOOSE.to_string(),
             format!("git branch {KEEP}"),
             format!("git reset --hard {done}"),
             format!("git merge --no-edit {new}"),
@@ -168,8 +191,11 @@ fn work_that_was_not_taken_is_kept_on_a_branch_and_left() {
     t.run(&steps);
     assert!(t.has("form.ts") && t.has("plan.md") && !t.has("idea.ts"));
     assert_eq!(t.git(&t.dev, &["status", "--porcelain"]), "");
-    assert_eq!(t.git(&t.dev, &["rev-parse", KEEP]), dropped, "kept");
-    assert!(t.git(&t.dev, &["stash", "list"]).contains("stash@{0}"));
+    let kept = |rev: &str| t.git(&t.dev, &["rev-parse", &format!("{KEEP}{rev}")]);
+    assert_eq!(kept("^"), dropped, "kept, what nobody had committed on top");
+    let half = t.git(&t.dev, &["show", &format!("{KEEP}:a.txt")]);
+    assert_eq!(half, "half a change");
+    assert_eq!(t.git(&t.dev, &["stash", "list"]), stashed, "nothing on it");
     // Another time, another name; a branch that holds it already is enough.
     let again = t.commit(&t.dev, "more.ts", "again\n");
     let steps = t.ask(Bring::Clean, &new, &[&done]);
@@ -177,6 +203,116 @@ fn work_that_was_not_taken_is_kept_on_a_branch_and_left() {
     t.git(&t.w.src, &["branch", "elsewhere", &again]);
     let steps = t.ask(Bring::Clean, &new, &[&done]);
     assert_eq!(steps.commands[0], format!("git reset --hard {done}"));
+}
+
+#[test]
+fn a_file_git_does_not_know_is_never_written_over() {
+    let t = Team::new();
+    let old = t.head();
+    // The role's own, never added, where the team's newest code has one too:
+    // as a file, below a folder that is a file here, and as a folder here.
+    put(&t.dev, "form.ts", "the role's\n");
+    put(&t.dev, "tools", "a file here\n");
+    put(&t.dev, "docs/plan/notes.md", "a folder here\n");
+    put(&t.dev, "scratch.txt", "in nobody's way\n");
+    t.newer("form.ts");
+    t.newer("docs/plan");
+    let new = t.newer("tools/run.sh");
+    let steps = t.ask(Bring::Clean, &new, &[]);
+    assert_eq!(
+        steps.commands,
+        [
+            "git add --all".to_string(),
+            LOOSE.to_string(),
+            format!("git branch {KEEP}"),
+            format!("git reset --hard {new}"),
+        ]
+    );
+    t.run(&steps);
+    assert_eq!(t.head(), new);
+    let read = |file: &str| std::fs::read_to_string(t.dev.join(file)).unwrap();
+    for file in ["form.ts", "docs/plan", "tools/run.sh"] {
+        assert_eq!(read(file).trim(), "the team's", "{file}");
+    }
+    for (file, text) in [
+        ("form.ts", "the role's"),
+        ("tools", "a file here"),
+        ("docs/plan/notes.md", "a folder here"),
+        ("scratch.txt", "in nobody's way"),
+    ] {
+        let kept = t.git(&t.dev, &["show", &format!("{KEEP}:{file}")]);
+        assert_eq!(kept, text, "{file}");
+    }
+    // Where none is in the way, what git does not know stays as it is.
+    t.git(&t.dev, &["reset", "-q", "--hard", &old]);
+    put(&t.dev, "scratch.txt", "in nobody's way\n");
+    let steps = t.ask(Bring::Clean, &new, &[]);
+    assert_eq!(steps.commands, [format!("git merge --ff-only {new}")]);
+    // One git ignores is no work, and cannot be committed: a reset over it
+    // is asked about.
+    put(&t.dev, ".git-local-ignore", "");
+    let exclude = PathBuf::from(t.git(&t.dev, &["rev-parse", "--git-path", "info/exclude"]));
+    let exclude = t.dev.join(exclude);
+    std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+    std::fs::write(exclude, "form.ts\nscratch.txt\n.git-local-ignore\n").unwrap();
+    t.commit(&t.dev, "idea.ts", "cancelled\n");
+    put(&t.dev, "form.ts", "made here\n");
+    let steps = t.ask(Bring::Clean, &new, &[]);
+    assert_eq!(
+        steps.commands,
+        [
+            format!("git branch {KEEP}-2"),
+            format!("git reset --hard {new}")
+        ]
+    );
+    let from = steps.from.clone();
+    let may = |command: &str| {
+        may_run(
+            &runner(),
+            &t.dev,
+            &t.dev,
+            &from,
+            &new,
+            &steps.commands,
+            command,
+        )
+        .unwrap()
+    };
+    assert!(may(&steps.commands[0]));
+    t.git(&t.dev, &["branch", &format!("{KEEP}-2")]);
+    assert!(!may(&steps.commands[1]), "it would write over form.ts");
+    std::fs::remove_file(t.dev.join("form.ts")).unwrap();
+    assert!(may(&steps.commands[1]));
+}
+
+#[test]
+fn a_program_the_configuration_names_is_asked_about() {
+    let t = Team::new();
+    let old = t.head();
+    let new = t.newer("plan.md");
+    let steps = t.ask(Bring::Clean, &new, &[]);
+    let may = || {
+        let c = &steps.commands;
+        may_run(&runner(), &t.dev, &t.dev, &old, &new, c, &c[0]).unwrap()
+    };
+    assert!(may());
+    let config = |args: &[&str]| t.git(&t.dev, &[&["config"], args].concat());
+    // Git LFS's own filter, and git's own monitor, are git's.
+    config(&["filter.lfs.smudge", "git-lfs smudge -- %f"]);
+    config(&["filter.lfs.process", "git-lfs filter-process"]);
+    config(&["core.fsmonitor", "false"]);
+    assert!(may());
+    for (key, program) in [
+        ("merge.ours.driver", "./tools/merge.sh %O %A %B"),
+        ("filter.strip.clean", "./tools/strip.sh"),
+        ("filter.lfs.clean", "./tools/lfs.sh %f"),
+        ("core.fsmonitor", "./tools/watch.sh"),
+    ] {
+        config(&[key, program]);
+        assert!(!may(), "{key}");
+        config(&["--unset-all", key]);
+        assert!(may(), "{key}");
+    }
 }
 
 #[test]
@@ -289,7 +425,7 @@ fn exactly_a_tasks_own_commands_may_run_in_their_turn_and_place() {
     put(&t.dev, "a.txt", "half a change\n");
     let new = t.newer("plan.md");
     let steps = t.ask(Bring::Clean, &new, &[]);
-    let [stash, branch, reset] = steps.commands.as_slice() else {
+    let [add, commit, branch, reset] = steps.commands.as_slice() else {
         panic!("{steps:?}");
     };
     let may = |command: &str, cwd: &Path| {
@@ -304,27 +440,32 @@ fn exactly_a_tasks_own_commands_may_run_in_their_turn_and_place() {
         )
         .expect("read")
     };
-    // Its reset waits for what it leaves to be kept.
-    assert!(may(stash, &t.dev) && may(branch, &t.dev));
+    // Its reset waits for what it leaves to be kept, and the branch for
+    // what nobody had committed.
+    assert!(may(add, &t.dev) && may(commit, &t.dev));
+    assert!(!may(branch, &t.dev), "it would keep only a part");
     assert!(!may(reset, &t.dev), "changes there, and no branch yet");
     // From a folder inside it as well; never in another checkout.
     std::fs::create_dir_all(t.dev.join("deep/er")).unwrap();
-    assert!(may(stash, &t.dev.join("deep/er")));
-    assert!(!may(stash, &t.w.src), "the user's own checkout");
+    assert!(may(add, &t.dev.join("deep/er")));
+    assert!(!may(add, &t.w.src), "the user's own checkout");
     // To the letter: another commit, one chained on, one with an option.
     for no in [
         format!("git reset --hard {}", steps.from),
         format!("{branch} && rm -rf x"),
         format!("{branch}\n"),
         format!("{branch} "),
-        "git stash push -u".to_string(),
-        "git stash".to_string(),
+        "git add --all".to_string(),
+        "git commit --no-gpg-sign -m \"another\"".to_string(),
         "rm -rf x".to_string(),
     ] {
         assert!(!may(&no, &t.dev), "{no}");
     }
-    t.git(&t.dev, &["stash", "push"]);
+    t.git(&t.dev, &["add", "--update"]);
+    t.git(&t.dev, &["commit", "-q", "-m", "kept"]);
+    assert!(!may(add, &t.dev) && !may(commit, &t.dev), "once");
     assert!(!may(reset, &t.dev), "its commit is on no branch yet");
+    assert!(may(branch, &t.dev));
     t.git(&t.dev, &["branch", KEEP]);
     assert!(may(reset, &t.dev));
     put(&t.dev, "b.txt", "written since\n");

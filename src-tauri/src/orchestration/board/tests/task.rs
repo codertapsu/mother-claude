@@ -1467,7 +1467,8 @@ fn a_task_keeps_the_code_it_starts_from_through_its_hand_outs() {
     assert_eq!(t.work.as_ref().unwrap().base.as_deref(), Some(&*old));
     // What is kept apart is in its history; it reads as written.
     let set_aside = [
-        "git stash push",
+        "git add --update",
+        "git commit -m x",
         "git branch mother-claude/kept/frontend-1",
         "git reset --hard bbbb",
     ];

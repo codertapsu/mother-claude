@@ -5,13 +5,17 @@
 //!
 //! Nothing of the role's is ever lost by one: finished work that is not
 //! merged yet stays under what comes in, and work that was not taken is
-//! kept on a branch before the worktree leaves it.
+//! kept on a branch before the worktree leaves it — what nobody committed
+//! too, as a commit of its own there: never on the stash, which every
+//! worktree of the repository shares, the user's checkout among them.
 //!
 //! Mother Claude lets its role run exactly these without a permission card
 //! ([`may_run`]), so they run nothing but git: in a repository with hooks —
 //! which its own files may hold, and a worker may change — each of them
-//! turns the hooks off ([`NO_HOOKS`]).
+//! turns the hooks off ([`NO_HOOKS`]), and where its configuration has git
+//! run other programs ([`has_programs`]) they are asked about as any.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use super::apply::same_place;
@@ -54,6 +58,34 @@ fn has_hooks(op: &GitOp, info: &RepoInfo) -> Result<bool, CodeError> {
         Err(_) => false,
     };
     Ok(hooks)
+}
+
+/// Whether the repository's configuration has git run a program as it
+/// writes files or merges: a merge driver, a filter other than Git LFS's, a
+/// monitor of its files. What one does may be in a file a worker changed.
+fn has_programs(op: &GitOp, top: &Path) -> Result<bool, CodeError> {
+    let set = op
+        .cmd(top)
+        .args(["config", "-z", "--get-regexp"])
+        .arg(r"^(merge\..*\.driver|filter\..*\.(clean|smudge|process)|core\.fsmonitor)$")
+        .output()?;
+    let program = |entry: &[u8]| {
+        let entry = String::from_utf8_lossy(entry);
+        let (key, value) = entry.split_once('\n').unwrap_or((&entry, ""));
+        let value = value.trim();
+        match key {
+            // (On or off: git's own.)
+            "core.fsmonitor" => !matches!(
+                value.to_ascii_lowercase().as_str(),
+                "" | "true" | "false" | "yes" | "no" | "on" | "off" | "1" | "0"
+            ),
+            k if k.starts_with("filter.lfs.") => {
+                !value.is_empty() && !value.starts_with("git-lfs ")
+            }
+            _ => !value.is_empty(),
+        }
+    };
+    Ok(set.stdout.split(|b| *b == 0).any(program))
 }
 
 /// The command that brings `target` into the work at `folder`, keeping all
@@ -104,24 +136,112 @@ pub fn may_run(
             .filter_map(|c| verb_of(c))
             .find_map(|c| c.strip_prefix(what))
     };
+    let writes = ["add ", "reset ", "merge "]
+        .iter()
+        .any(|v| does.starts_with(v));
+    if writes && has_programs(&op, &info.top)? {
+        return Ok(false);
+    }
     if does.starts_with("merge ") {
         // After the reset it follows, else wherever the work is: a merge
         // drops nothing.
         let there = given("reset --hard ").is_none_or(|on| on == head);
         return Ok(there && !is_ancestor(&op, &info.top, tip, &head)?);
     }
-    if head != from {
+    // What nobody had committed is a commit on top, once that one ran.
+    let committed = given("commit ").is_some();
+    let on_top = || op.rev(&info.top, &format!("{head}^1^{{commit}}"));
+    let in_turn = match committed && !does.starts_with("add ") && !does.starts_with("commit ") {
+        true => head != from && on_top()?.as_deref() == Some(from),
+        false => head == from,
+    };
+    if !in_turn {
         return Ok(false);
     }
-    if does.starts_with("reset ") {
+    if let Some(on) = does.strip_prefix("reset --hard ") {
         let kept = match given("branch ") {
-            Some(name) => op.rev(&info.top, &format!("refs/heads/{name}"))? == Some(head),
+            Some(name) => op.rev(&info.top, &format!("refs/heads/{name}"))? == Some(head.clone()),
             None => true,
         };
-        return Ok(kept && tracked_changes(&op, &info.top)?.is_empty());
+        return Ok(kept
+            && tracked_changes(&op, &info.top)?.is_empty()
+            && in_the_way(&op, &info.top, &head, on)?.is_empty());
     }
     Ok(true)
 }
+
+/// The files in the worktree at `top` that git does not know there and the
+/// commit `on` has, or has a folder for: a reset writes over them without a
+/// word. `head` is the commit checked out.
+fn in_the_way(op: &GitOp, top: &Path, head: &str, on: &str) -> Result<Vec<String>, CodeError> {
+    let changed = |filter: &str| -> Result<BTreeSet<String>, CodeError> {
+        let out = op
+            .cmd(top)
+            .args(["diff-tree", "-r", "-z", "--name-only", "--no-renames"])
+            .args([filter, head, on])
+            .raw()?;
+        Ok(names(&out).collect())
+    };
+    let (comes, goes) = (changed("--diff-filter=A")?, changed("--diff-filter=D")?);
+    // (Where a file's case alone changes, the one there is the one that goes.)
+    let known: BTreeSet<String> = goes.iter().map(|p| p.to_lowercase()).collect();
+    let there = |rel: &str| {
+        let at = top.join(native(rel));
+        let found = std::fs::symlink_metadata(at).ok()?;
+        (!known.contains(&rel.to_lowercase())).then_some(found)
+    };
+    let mut out = BTreeSet::new();
+    for path in &comes {
+        // A file where one of its folders is to be.
+        let mut up = path.as_str();
+        while let Some((folder, _)) = up.rsplit_once('/') {
+            if there(folder).is_some_and(|m| !m.is_dir()) {
+                out.insert(folder.to_string());
+            }
+            up = folder;
+        }
+        match there(path) {
+            Some(m) if m.is_dir() => {
+                let inside = op
+                    .cmd(top)
+                    .args(["ls-files", "--others", "-z", "--"])
+                    .arg(format!(":(literal){path}"))
+                    .raw()?;
+                out.extend(names(&inside));
+            }
+            Some(_) => {
+                out.insert(path.clone());
+            }
+            None => {}
+        }
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// The names in what git printed with `-z`.
+fn names(out: &[u8]) -> impl Iterator<Item = String> + '_ {
+    out.split(|b| *b == 0)
+        .filter(|n| !n.is_empty())
+        .map(|n| String::from_utf8_lossy(n).into_owned())
+}
+
+/// Of `files`, whether git would add any: one it does not ignore.
+fn any_kept_by_git(op: &GitOp, top: &Path, files: &[String]) -> Result<bool, CodeError> {
+    if files.is_empty() {
+        return Ok(false);
+    }
+    let input: String = files.iter().map(|f| format!("{f}\0")).collect();
+    let ignored = op
+        .cmd(top)
+        .args(["check-ignore", "-z", "--stdin"])
+        .input(input)
+        .output()?;
+    let ignored: BTreeSet<String> = names(&ignored.stdout).collect();
+    Ok(files.iter().any(|f| !ignored.contains(f)))
+}
+
+/// What the commit of what nobody had committed says.
+const KEPT_AS: &str = "Kept by Mother Claude: not committed when the next task began";
 
 /// What [`bring_up`] is asked.
 #[derive(Clone, Debug)]
@@ -207,46 +327,56 @@ pub fn bring_up(
             steps.busy = Some(what);
             return Ok(Some(steps));
         }
-        if !tracked_changes(&op, top)?.is_empty() {
-            steps.commands.push(format!("{run}stash push"));
+    }
+    // Where it is set before the team's code comes in: at its own finished
+    // work that stays (the last of it), else at that code.
+    let forward = head != target && holds(target, &head)?;
+    let mut stays: Option<&String> = None;
+    if head != target && !forward && req.how != Bring::Exact {
+        for c in req.standing {
+            if holds(&head, c)? && !holds(target, c)? {
+                let later = match stays {
+                    Some(s) => holds(c, s)?,
+                    None => true,
+                };
+                if later {
+                    stays = Some(c);
+                }
+            }
         }
     }
-    let on = match req.how {
-        _ if head == target => target.to_string(),
-        Bring::Clean | Bring::Held if holds(target, &head)? => {
-            steps
-                .commands
-                .push(format!("{run}merge --ff-only {target}"));
-            target.to_string()
-        }
-        _ => {
-            // Its own finished work that stays: the last of it.
-            let mut stays: Option<&String> = None;
-            for c in req.standing.iter().filter(|_| req.how != Bring::Exact) {
-                if holds(&head, c)? && !holds(target, c)? {
-                    let later = match stays {
-                        Some(s) => holds(c, s)?,
-                        None => true,
-                    };
-                    if later {
-                        stays = Some(c);
-                    }
-                }
-            }
-            let on = stays.map_or(target, String::as_str);
-            if on != head {
-                let kept = req.unmade
-                    || holds(on, &head)?
-                    || on_another_branch(&op, top, &head, info.sym.as_deref())?;
-                if !kept {
-                    let name = free_name(&op, top, req.keep_as)?;
-                    steps.commands.push(format!("{run}branch {name}"));
-                }
-                steps.commands.push(format!("{run}reset --hard {on}"));
-            }
-            on.to_string()
-        }
+    let on = stays.map_or(target, String::as_str).to_string();
+    // What nobody committed there: files changed, and ones git does not know
+    // that what comes in has as well.
+    let changed = !req.unmade && !tracked_changes(&op, top)?.is_empty();
+    let covered = !req.unmade && {
+        let mut files = in_the_way(&op, top, &head, &on)?;
+        files.extend(in_the_way(&op, top, &head, target)?);
+        any_kept_by_git(&op, top, &files)?
     };
+    let loose = changed || covered;
+    if loose {
+        let what = if covered { "--all" } else { "--update" };
+        steps.commands.push(format!("{run}add {what}"));
+        steps
+            .commands
+            .push(format!("{run}commit --no-gpg-sign -m \"{KEPT_AS}\""));
+    }
+    if forward && !loose && req.how != Bring::Exact {
+        steps
+            .commands
+            .push(format!("{run}merge --ff-only {target}"));
+    } else if loose || on != head {
+        let kept = !loose
+            && (req.unmade
+                || holds(&on, &head)?
+                || on_another_branch(&op, top, &head, info.sym.as_deref())?);
+        if !kept {
+            let name = free_name(&op, top, req.keep_as)?;
+            steps.commands.push(format!("{run}branch {name}"));
+        }
+        steps.commands.push(format!("{run}reset --hard {on}"));
+    }
     if holds(&on, target)? {
         steps.base = Some(on);
     } else {

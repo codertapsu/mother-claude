@@ -18,9 +18,9 @@ review it and be managed is [PLAN-TEAMS.md](PLAN-TEAMS.md): its progress,
 what changed on the way, and what it leaves for later (*Not in this
 plan*). What came next — work that never stalls unseen, questions on a
 goal, goals in order, deliverables, checks that fit the change and a team
-that learns — is [PLAN-TEAMS-3.md](PLAN-TEAMS-3.md), and after that — the
-same code everywhere, checks on every system and several teams on one
-application — [PLAN-TEAMS-4.md](PLAN-TEAMS-4.md).
+that learns — is [PLAN-TEAMS-3.md](PLAN-TEAMS-3.md). What is being built
+now — the same code everywhere, checks on every system and several teams
+on one application — is [PLAN-TEAMS-4.md](PLAN-TEAMS-4.md).
 
 Everything marked **verified** was checked against Claude Code 2.1.319 on
 2026-11-06 (the spike, at the end of this document).
@@ -1618,11 +1618,12 @@ that bring it there, which the role runs itself, each by itself:
 | nothing of its own besides | `git merge --ff-only <commit>` |
 | finished work of its own that is not merged yet (in review, or done) | `git merge --no-edit <commit>`: that work stays under it |
 | work that was not taken (a cancelled or failed task, commits outside any) | `git branch mother-claude/kept/<role>-<task>`, unless another branch holds it, then `git reset --hard` to the code, or to its finished work and the merge above |
-| tracked files changed and not committed | `git stash push` first |
+| files changed and not committed, or ones git does not know that the code has too | `git add` and `git commit` first, then as above: that commit is on the kept branch as well |
 | for a **review** or a test of somebody's task: anything but the commit under review | `git reset --hard` to that commit (its own commits kept as above); a goal's final review: where that round's change ends |
 
 So nothing of the role's is lost, and nothing that was turned down slips
-into its next change. The task keeps the commit, where the worktree was and
+into its next change. Nothing goes on git's stash, which every worktree of
+the repository shares: yours would be next to it. The task keeps the commit, where the worktree was and
 the commands (`start`: `tip`, `from`, `commands`; on its sheet, *The code
 it starts from*), and its history says what was kept apart and where. A
 worktree in the middle of a merge or a rebase gets no command (`busy`): its
@@ -1632,11 +1633,14 @@ role ends that first.
 them, and the guard's callback (*The guard*) lets them run — to the letter,
 in that worktree, by the session that holds the task, each in its turn and
 only while it drops nothing (a reset waits until what it leaves is on its
-branch, and never runs over changes nobody committed); another commit, a
+branch, and never runs over changes nobody committed or files git does not
+know); another commit, a
 chained command, another folder or a later try is asked about like any
 command ([PERMISSIONS.md](PERMISSIONS.md), *Teams*). In a repository with
-hooks each turns them off (`git -c core.hooksPath=/dev/null …`): what runs
-unasked is git alone, never a script a worker may have changed.
+hooks each turns them off (`git -c core.hooksPath=/dev/null …`), and where
+its configuration names a merge driver, a filter other than Git LFS's or a
+file monitor they are asked about too: what runs unasked is git alone,
+never a script a worker may have changed.
 
 * **A finish without that code is refused** (`behind`): *Your work does not
   hold the code this task starts from … Bring it in: git merge --no-edit
