@@ -46,9 +46,11 @@ import {
   waitLine,
   waitsForBoard,
 } from '../../core/teams';
+import { LinksAsk } from '../../core/team-links';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { DeliverableViewComponent } from './deliverable-view.component';
+import { LinksAskComponent } from './links-ask.component';
 import { TaskGateComponent } from './task-gate.component';
 import { TaskReviewComponent, verdictIsYours } from './task-review.component';
 import { WorkDiffComponent } from './work-diff.component';
@@ -74,6 +76,7 @@ const KIND = 'kind:';
   imports: [
     DeliverableViewComponent,
     FormsModule,
+    LinksAskComponent,
     RouterLink,
     SheetComponent,
     TaskGateComponent,
@@ -92,6 +95,8 @@ const KIND = 'kind:';
               <span class="badge">{{ t.role }}</span>
             } @else if (t.kind) {
               <span class="badge">{{ 'any {kind}' | t: { kind: t.kind } }}</span>
+            } @else if (t.team) {
+              <span class="badge">{{ 'team {name}' | t: { name: t.team.label } }}</span>
             }
             @if (t.class) {
               <span class="badge">{{ t.class }}</span>
@@ -126,6 +131,14 @@ const KIND = 'kind:';
               <button class="link" type="button" (click)="openGoal.emit(g.id)">
                 <span class="faint">#{{ g.id }}</span> {{ g.title }}
               </button>
+            </div>
+          }
+          @if (t.team; as x) {
+            <div class="small for-team">
+              {{ 'For the {team} team' | t: { team: x.label } }} ·
+              <a [routerLink]="['/teams', x.id]" [queryParams]="x.goal ? { goal: x.goal } : {}">{{
+                x.goal ? ('its goal #{id} there' | t: { id: x.goal }) : ('Open that team' | t)
+              }}</a>
             </div>
           }
           @if (t.proposedBy) {
@@ -473,21 +486,23 @@ const KIND = 'kind:';
                 }
               </select>
             </label>
-            <label class="field">
-              <span class="field-label">{{ 'Role' | t }}</span>
-              <select
-                [disabled]="busy() || ended() || review()"
-                [ngModel]="roleValue(t)"
-                (ngModelChange)="reassign($event)"
-              >
-                @for (r of team().roles; track r.id) {
-                  <option [value]="r.id">{{ r.title }}</option>
-                }
-                @for (k of kinds(); track k) {
-                  <option [value]="kindValue(k)">{{ 'Any {kind}' | t: { kind: k } }}</option>
-                }
-              </select>
-            </label>
+            @if (!t.team) {
+              <label class="field">
+                <span class="field-label">{{ 'Role' | t }}</span>
+                <select
+                  [disabled]="busy() || ended() || review()"
+                  [ngModel]="roleValue(t)"
+                  (ngModelChange)="reassign($event)"
+                >
+                  @for (r of team().roles; track r.id) {
+                    <option [value]="r.id">{{ r.title }}</option>
+                  }
+                  @for (k of kinds(); track k) {
+                    <option [value]="kindValue(k)">{{ 'Any {kind}' | t: { kind: k } }}</option>
+                  }
+                </select>
+              </label>
+            }
             <label class="field">
               <span class="field-label">{{ 'Builds on (task numbers)' | t }}</span>
               <input
@@ -504,13 +519,24 @@ const KIND = 'kind:';
               }
             </label>
           </div>
-          <label class="field">
-            <span class="field-label">{{
-              needsAnswer() ? ('Your answer' | t) : ('Note to the session' | t)
-            }}</span>
-            <textarea rows="2" [ngModel]="note()" (ngModelChange)="note.set($event)"></textarea>
-          </label>
-          @if (t.status === 'review' && !verdictHere()) {
+          @if (!t.team || t.status === 'review') {
+            <label class="field">
+              <span class="field-label">{{
+                needsAnswer()
+                  ? ('Your answer' | t)
+                  : t.team
+                    ? ('What to change (to send it back)' | t)
+                    : ('Note to the session' | t)
+              }}</span>
+              <textarea
+                name="note"
+                rows="2"
+                [ngModel]="note()"
+                (ngModelChange)="note.set($event)"
+              ></textarea>
+            </label>
+          }
+          @if (t.status === 'review' && !verdictHere() && !t.team) {
             <label class="check small">
               <input
                 type="checkbox"
@@ -523,15 +549,18 @@ const KIND = 'kind:';
           @if (error()) {
             <p class="notice error" role="alert">{{ error() }}</p>
           }
+          <mc-links-ask [ask]="ending" [busy]="busy()" />
           <div class="row actions">
-            <button
-              class="btn small"
-              type="button"
-              [disabled]="busy() || !note().trim()"
-              (click)="addNote()"
-            >
-              {{ 'Add note' | t }}
-            </button>
+            @if (!t.team) {
+              <button
+                class="btn small"
+                type="button"
+                [disabled]="busy() || !note().trim()"
+                (click)="addNote()"
+              >
+                {{ 'Add note' | t }}
+              </button>
+            }
             @if (needsAnswer()) {
               <button
                 class="btn small primary"
@@ -768,6 +797,8 @@ export class TaskSheetComponent {
   protected readonly escalate = signal(false);
   protected readonly busy = signal(false);
   protected readonly error = signal('');
+  /** What cancelling it asks first when another team works on it. */
+  protected readonly ending = new LinksAsk();
 
   protected readonly heading = computed(() => {
     const t = this.task();
@@ -901,6 +932,7 @@ export class TaskSheetComponent {
       if (this.open()) {
         this.error.set('');
         this.escalate.set(false);
+        this.ending.clear();
       }
     });
   }
@@ -1074,7 +1106,8 @@ export class TaskSheetComponent {
     try {
       this.changed.emit(await this.api.updateTeamTask(this.team().id, t.id, patch));
     } catch (e) {
-      this.error.set(describeError(e).text);
+      const again = () => void this.patch({ ...patch, confirmLinks: true });
+      if (!this.ending.asked(e, 'task', again)) this.error.set(describeError(e).text);
     } finally {
       this.busy.set(false);
     }
@@ -1130,7 +1163,9 @@ export class TaskSheetComponent {
   }
 
   protected async cancel(): Promise<void> {
-    if (!confirm(tr('Cancel this task? Its session is told to stop working on it.'))) return;
+    // (Another team's work on it is asked about by itself.)
+    const ask = tr('Cancel this task? Its session is told to stop working on it.');
+    if (!this.task()?.team && !confirm(ask)) return;
     await this.patch({ status: 'cancelled' });
   }
 }

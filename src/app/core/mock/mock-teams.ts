@@ -88,7 +88,9 @@ import {
   verdictProblem,
   waitsForBoard,
 } from '../teams';
+import type { StartLink } from '../team-links';
 import BUILTIN_TEMPLATES from './builtin-templates.json';
+import { MockLinks } from './mock-links';
 
 const M = 60_000;
 
@@ -738,8 +740,20 @@ export class MockTeams {
   /** Teams whose board changed since their view last went out. */
   private readonly stale = new Set<string>();
 
+  /** What is between the teams that work for one another. */
+  private readonly links = new MockLinks({
+    teams: this.teams,
+    tasks: this.tasks,
+    goals: this.goals,
+    desktop: () => this.host.desktop,
+    exists: (path) => this.exists(path),
+    make: (path) => void this.made.add(path),
+    update: (team, f) => this.update(team, f),
+  });
+
   constructor(private readonly host: TeamsHost) {
     this.seed(Date.now());
+    this.seedLinked(Date.now());
     for (const own of [newsletter(), appAndApi()]) this.user.set(own.id, own);
   }
 
@@ -806,6 +820,7 @@ export class MockTeams {
     }
     if (path === '/teams' && method === 'POST') return this.start(b);
     if (path === '/teams/projects' && method === 'POST') return this.newProject(b);
+    if (path === '/teams/copies' && method === 'POST') return this.links.copy(b);
     if (path === '/teams/events' && method === 'GET')
       return json({ events: [...this.events].reverse() });
     if (path === '/teams/needs' && method === 'GET') {
@@ -820,23 +835,30 @@ export class MockTeams {
     if (!rest && method === 'GET') return json(team);
     if (!rest && method === 'DELETE') {
       if (!team.stopped) return fail(409, 'team_running', 'Stop the team before removing it.');
+      const linked = this.links.confirm(team, 'remove', q?.get('confirmLinks') === 'true');
+      if (linked) return linked;
       this.teams.delete(team.id);
+      this.unlink(team);
       this.threads.delete(team.id);
       this.teamEvents.delete(team.id);
       this.host.broadcast({ t: 'teams', removed: team.id });
       return new Response(null, { status: 204 });
     }
+    const between = this.links.route(team, rest, method, b);
+    if (between) return between;
     if (rest === 'stop' && method === 'POST') {
+      const linked = this.links.confirm(team, 'stop', b['confirmLinks'] === true);
+      if (linked) return linked;
       if (!team.stopped) this.noteTeam(team, 'stop');
-      return json(
-        this.update(team, (t) => {
-          t.stopped = true;
-          for (const r of t.roles) {
-            if (r.state !== 'notStarted') r.state = r.sessionId ? 'stopped' : 'notStarted';
-            r.waitReasons = undefined;
-          }
-        }),
-      );
+      const view = this.update(team, (t) => {
+        t.stopped = true;
+        for (const r of t.roles) {
+          if (r.state !== 'notStarted') r.state = r.sessionId ? 'stopped' : 'notStarted';
+          r.waitReasons = undefined;
+        }
+      });
+      this.linkedChanged(view);
+      return json(view);
     }
     if (rest === 'resume' && method === 'POST') {
       const unconfirmed = this.confirmGate(
@@ -847,7 +869,9 @@ export class MockTeams {
       if (unconfirmed) return unconfirmed;
       if (runsGateUnasked(team)) this.gateSha.set(team.id, commandsSha(team));
       if (team.stopped) this.noteTeam(team, 'resume');
-      return json(this.update(team, (t) => (t.stopped = false)));
+      const view = this.update(team, (t) => (t.stopped = false));
+      this.linkedChanged(view);
+      return json(view);
     }
     if (rest === 'pause' && method === 'POST') return this.pauseTeam(team, b);
     if (rest === 'unpause' && method === 'POST') return this.unpauseTeam(team);
@@ -917,7 +941,12 @@ export class MockTeams {
       const task = (this.tasks.get(team.id) ?? []).find((t) => t.id === Number(km[1]));
       if (!task) return fail(404, 'task_not_found', `No task ${km[1]} on this board.`);
       if (method === 'GET') return json(task);
-      if (method === 'PATCH') return this.patchTask(team, task, b as TaskPatch);
+      if (method === 'PATCH') {
+        const linked =
+          b['status'] === 'cancelled' &&
+          this.links.confirm(team, { task: task.id }, b['confirmLinks'] === true);
+        return linked || this.patchTask(team, task, b as TaskPatch);
+      }
     }
     if (rest === 'goals' && method === 'GET') {
       return json({
@@ -970,7 +999,12 @@ export class MockTeams {
       if (gm[2] === 'gate/skip' && method === 'POST') return this.goalGateSkip(team, goal, b);
       if (gm[2] === 'gate' && method === 'DELETE') return this.goalGateCancel(team, goal);
       if (!gm[2] && method === 'GET') return json(this.shownGoal(team, goal));
-      if (!gm[2] && method === 'PATCH') return this.patchGoal(team, goal, b);
+      if (!gm[2] && method === 'PATCH') {
+        const linked =
+          b['status'] === 'cancelled' &&
+          this.links.confirm(team, { goal: goal.id }, b['confirmLinks'] === true);
+        return linked || this.patchGoal(team, goal, b);
+      }
     }
     if (rest === 'decisions' && method === 'GET') {
       const goal = Number(q?.get('goal') ?? NaN);
@@ -1192,6 +1226,8 @@ export class MockTeams {
     }
     const template = [...builtins(), ...this.user.values()].find((t) => t.id === b['template']);
     if (!template) return fail(404, 'template_not_found', 'No such template.');
+    const link = this.links.check(b['ledBy'], project);
+    if (link instanceof Response) return link;
     const overrides = (b['overrides'] ?? {}) as Record<
       string,
       Partial<RoleDef> & { account?: string }
@@ -1287,6 +1323,8 @@ export class MockTeams {
         : {}),
       counts: {},
       ...(typeof b['brief'] === 'string' && b['brief'] ? { brief: b['brief'] } : {}),
+      ...(link ? { ledBy: link } : {}),
+      ...(this.links.copyOf(project) ? { copyOf: this.links.copyOf(project) } : {}),
     };
     this.teams.set(team.id, team);
     this.tasks.set(team.id, []);
@@ -1330,6 +1368,8 @@ export class MockTeams {
       brief ? [this.newGoal(1, brief.split('\n')[0].slice(0, 120), brief, 'planning', now)] : [],
     );
     if (brief) team.briefGoal = 1;
+    this.links.joined(team, b['ledBy'] as StartLink | undefined, template.teams);
+    this.links.view(team);
     this.host.broadcast({ t: 'teams', team });
     // The lead comes up a moment later.
     setTimeout(() => {
@@ -1872,6 +1912,7 @@ export class MockTeams {
     }
     const open = (this.requests.get(t.id) ?? []).filter((q) => !q.decided);
     t.roleRequests = open.length ? structuredClone(open) : undefined;
+    this.links.view(t);
     const needs = this.needsOf(t);
     t.needs = needs.length ? needs : undefined;
     t.checkMachines = placesOf(t);
@@ -1885,7 +1926,9 @@ export class MockTeams {
     const out: TeamNeed[] = [];
     for (const g of this.goals.get(t.id) ?? []) {
       if (goalEnded(g)) continue;
-      if (g.status === 'planning' && g.askedAt) {
+      // What the leading lead answers is no need of yours.
+      const theirs = this.links.asksLeader(t, g);
+      if (g.status === 'planning' && g.askedAt && !theirs) {
         out.push({
           kind: 'plan',
           since: g.askedAt,
@@ -1894,7 +1937,7 @@ export class MockTeams {
           goal: g.id,
         });
       }
-      const asks = openQuestions(g);
+      const asks = theirs ? [] : openQuestions(g);
       if (asks.length) {
         const more = asks.length > 1 ? ` (and ${asks.length - 1} more)` : '';
         out.push({
@@ -1915,6 +1958,7 @@ export class MockTeams {
         });
       }
     }
+    out.push(...this.links.needs(t));
     const tasks = (this.tasks.get(t.id) ?? []).filter((k) => !taskEnded(k));
     for (const k of tasks) {
       const at = k.status === 'review' ? k.review : undefined;
@@ -2352,6 +2396,11 @@ export class MockTeams {
     if (kind && !team.roles.some((r) => r.kind === kind)) {
       return fail(422, 'invalid_task', `No role of the kind "${kind}" in this team.`);
     }
+    const named = typeof b['team'] === 'string' ? b['team'] : '';
+    const led = (team.leads ?? []).find((l) => l.label === named || l.team === named);
+    if (named && !led) {
+      return fail(422, 'invalid_task', `No team "${named}" works for this one.`);
+    }
     const goalId = typeof b['goalId'] === 'number' && b['goalId'] > 0 ? b['goalId'] : undefined;
     const deps = Array.isArray(b['dependsOn']) ? (b['dependsOn'] as number[]) : [];
     const problem = this.goalProblem(team, goalId) ?? this.depsProblem(team, deps);
@@ -2370,6 +2419,7 @@ export class MockTeams {
       acceptance: (b['acceptance'] as string[] | undefined) ?? [],
       role,
       ...(kind ? { kind } : {}),
+      ...(led ? { team: { id: led.team, label: led.label } } : {}),
       ...(goalId !== undefined ? { goalId } : {}),
       ...(deps.length ? { dependsOn: [...deps] } : {}),
       class: typeof b['class'] === 'string' ? b['class'] : undefined,
@@ -3678,7 +3728,10 @@ export class MockTeams {
       if (ended(x.status)) over.push(d);
     }
     if (on.length) return { kind: 'deps', on, ...(over.length ? { ended: over } : {}) };
-    return merges.length ? { kind: 'merge', on: merges } : undefined;
+    if (merges.length) return { kind: 'merge', on: merges };
+    if (!t.team) return undefined;
+    const goal = t.team.goal;
+    return { kind: 'team', team: t.team.label, ...(goal === undefined ? {} : { on: [goal] }) };
   }
 
   /** Whether `t`'s finished work waits to be merged, as the server settles
@@ -4222,6 +4275,55 @@ export class MockTeams {
   }
 
   // ───────────────────────────────────────────────────────────── the demo
+
+  /** The demo's application of several teams (`MockLinks.seed`). */
+  private seedLinked(now: number): void {
+    const view = (label: string, id: string, title: string) =>
+      this.roleView(label, { id, title }, 'notStarted');
+    for (const s of this.links.seed(now, view)) {
+      this.teams.set(s.team.id, s.team);
+      this.goals.set(s.team.id, s.goals);
+      this.tasks.set(s.team.id, s.tasks);
+      this.nextTask.set(s.team.id, Math.max(...s.tasks.map((t) => t.id)) + 1);
+      this.made.add(s.team.project);
+    }
+    for (const t of [...this.teams.values()]) this.recount(t);
+  }
+
+  /** `team` was stopped, or runs again: what the teams linked to it wait
+   * for is another's now (`links::views_changed`). */
+  private linkedChanged(team: TeamView): void {
+    for (const t of [...this.teams.values()]) {
+      if (t.id === team.ledBy?.team || t.ledBy?.team === team.id) this.update(t, () => undefined);
+    }
+  }
+
+  /** A team is gone: the ones it led are teams of their own, and the tasks
+   * that waited for it fail (`links::settle_gone`). */
+  private unlink(gone: TeamView): void {
+    const now = Date.now();
+    for (const t of [...this.teams.values()]) {
+      const tasks = this.tasks.get(t.id) ?? [];
+      const waits = tasks.filter((k) => k.team?.id === gone.id && k.status === 'todo');
+      for (const k of waits) {
+        this.withTask(t, k.id, (x) => {
+          x.status = 'failed';
+          x.endedAt = now;
+          x.wait = undefined;
+          x.blocked = undefined;
+          x.result = {
+            summary: `The ${gone.label} team is gone: it works for this one no more.`,
+          };
+        });
+      }
+      const led = t.ledBy?.team === gone.id;
+      if (led || waits.length || t.leads?.some((l) => l.team === gone.id)) {
+        this.update(this.teams.get(t.id) ?? t, (x) => {
+          if (led) x.ledBy = undefined;
+        });
+      }
+    }
+  }
 
   private seed(now: number): void {
     const project = '/Users/marcus/dev/storefront';
@@ -5108,6 +5210,10 @@ function waitText(w: TaskWait): string {
         : `Waits for ${named(w.on ?? [])} to be done.`;
     case 'merge':
       return `Waits for the work of ${named(w.on ?? [])} to be merged.`;
+    case 'team':
+      return w.on?.length
+        ? `With the ${w.team} team: its goal ${w.on[0]}.`
+        : `Goes to the ${w.team} team next.`;
     case 'proposal':
       return 'Proposed: waits for the lead or the user to accept it.';
     default:

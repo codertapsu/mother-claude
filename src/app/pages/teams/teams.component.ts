@@ -8,12 +8,12 @@ import { TPipe } from '../../core/i18n/t.pipe';
 import { RealtimeService } from '../../core/realtime.service';
 import { TeamNeedsService } from '../../core/team-needs.service';
 import {
-  ROLE_STATE_LABELS,
   ROLE_STATE_TONE,
   RoleView,
   TeamView,
   openCount,
   roleComputer,
+  roleStateWords,
   upsertTeam,
 } from '../../core/teams';
 import { EmptyStateComponent } from '../../shared/empty-state.component';
@@ -64,6 +64,13 @@ import { TeamsHeadComponent } from './teams-head.component';
                     n === 1 ? ('1 needs you' | t) : ('{n} need you' | t: { n })
                   }}</span>
                 }
+                @if (t.ledBy; as l) {
+                  <span class="badge">{{ 'works for {team}' | t: { team: l.label } }}</span>
+                } @else if (t.leads?.length; as n) {
+                  <span class="badge accent">{{
+                    n === 1 ? ('leads 1 team' | t) : ('leads {n} teams' | t: { n })
+                  }}</span>
+                }
                 <span class="spacer"></span>
                 <span class="muted small">{{ t.templateName }}</span>
               </div>
@@ -71,7 +78,7 @@ import { TeamsHeadComponent } from './teams-head.component';
               <div class="row roles">
                 @for (r of t.roles; track r.id) {
                   <span class="badge" [class]="'badge ' + tone(r.state)" [title]="r.sessionName">
-                    {{ r.title }} · {{ label(r.state) }}
+                    {{ r.title }} · {{ label(r) }}
                     @if (r.machine) {
                       · {{ 'on {computer}' | t: { computer: computerOf(r) } }}
                     }
@@ -161,8 +168,8 @@ export class TeamsComponent {
     });
   }
 
-  protected label(state: TeamView['roles'][number]['state']): string {
-    return tr(ROLE_STATE_LABELS[state] ?? state);
+  protected label(r: RoleView): string {
+    return roleStateWords(r);
   }
 
   protected tone(state: TeamView['roles'][number]['state']): string {

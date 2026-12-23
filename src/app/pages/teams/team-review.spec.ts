@@ -143,6 +143,7 @@ describe('TeamComponent: reviews, the gate and what a task changed', () => {
         provide: ActivatedRoute,
         useValue: {
           snapshot: { paramMap: convertToParamMap({ id: team.id }) },
+          paramMap: of(convertToParamMap({ id: team.id })),
           queryParamMap: of(convertToParamMap({})),
         },
       },

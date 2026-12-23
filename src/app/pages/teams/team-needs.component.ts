@@ -19,6 +19,8 @@ const ACTIONS: Readonly<Record<NeedKind, string>> = {
   review: 'Review it',
   finalReview: 'Review the change',
   roleRequest: 'Grant or decline',
+  teamRequest: 'Start or decline',
+  teamStopped: 'Open that team',
   question: 'Answer it',
   roleWaits: 'Capacity',
   roleFailed: 'Start it again',
@@ -34,6 +36,8 @@ const TONES: Readonly<Record<NeedKind, string>> = {
   review: 'accent',
   finalReview: 'accent',
   roleRequest: 'accent',
+  teamRequest: 'accent',
+  teamStopped: 'warn',
   question: 'warn',
   roleWaits: 'warn',
   roleFailed: 'danger',
@@ -75,7 +79,7 @@ const TONES: Readonly<Record<NeedKind, string>> = {
               <strong class="title">{{ n.title }}</strong>
               <span class="small detail">{{ n.detail }}</span>
               <div class="row acts">
-                @if (links() || onCapacity(n)) {
+                @if (links() || onCapacity(n) || n.kind === 'teamStopped') {
                   <a
                     class="btn small"
                     name="answer"

@@ -7,6 +7,16 @@ import { tr } from './i18n/i18n';
 import type { ReportRow } from './capacity';
 import type { SessionSummary } from './models';
 import type { RoutineView, TemplateRoutine } from './routines';
+import type {
+  ForTeam,
+  GoalFrom,
+  StartLink,
+  TeamLink,
+  TeamName,
+  TeamRequest,
+  TeamSlot,
+  TeamSlotView,
+} from './team-links';
 import { pathWithin, samePath } from './paths';
 
 /** Where a task is on the board. */
@@ -99,6 +109,13 @@ export const ROLE_STATE_LABELS: Readonly<Record<RoleState, string>> = {
   idle: 'Idle',
   stopped: 'Stopped',
 };
+
+/** A role's state on its badge: a lead that stopped as it had nothing to do
+ * rests, and comes back by itself. */
+export function roleStateWords(r: Pick<RoleView, 'state' | 'rests'>): string {
+  if (r.rests && r.state === 'stopped') return tr('Rests');
+  return tr(ROLE_STATE_LABELS[r.state] ?? r.state);
+}
 
 /** The badge class of a role state. */
 export const ROLE_STATE_TONE: Readonly<Record<RoleState, string>> = {
@@ -223,7 +240,7 @@ export const MAX_FILE_GLOBS = 20;
 export const GATE_CHECK = 'gate';
 
 /** A goal's finish step (`templates::FinishStep`). */
-export type FinishStep = 'keep' | 'merge' | 'pr';
+export type FinishStep = 'keep' | 'merge' | 'pr' | 'handOver';
 
 /** One stage of a template's review: who reviews a worker's finished task
  * there, and what they look at. Never the role that did the work. */
@@ -355,6 +372,8 @@ export interface TeamTemplate {
   roles: RoleDef[];
   integration?: Integration;
   idleStopMinutes?: number;
+  /** The teams that work for its team, each started by you (at most 8). */
+  teams?: TeamSlot[];
   /** The folders it needs besides the home folder (at most 8). */
   folders?: FolderSlot[];
   flow?: Handoff[];
@@ -684,11 +703,15 @@ export function acceptanceOf(t: TeamTask): AcceptanceItem[] {
 export interface TaskWait {
   /** `goal` (its goal's plan is not approved yet), `after` (its goal comes
    * after goals that are not done), `deps` (tasks it builds on are not
-   * done), `merge` (their work is not merged yet), `proposal` (a worker
-   * proposed it), `need`; another kind a newer version wrote. */
+   * done), `merge` (their work is not merged yet), `team` (another team
+   * does it), `proposal` (a worker proposed it), `need`; another kind a
+   * newer version wrote. */
   kind: string;
-  /** The goal, the goals or the tasks it waits for. */
+  /** The goal, the goals or the tasks it waits for; for a team, its goal
+   * there. */
   on?: number[];
+  /** That team's label. */
+  team?: string;
   /** Of those goals or tasks, the ones that ended without being done. */
   ended?: number[];
   /** What the holder needs (`TASK_NEEDS`). */
@@ -879,8 +902,13 @@ export interface TeamGoal {
   planRef?: string;
   /** What came of it. */
   report?: string;
-  /** Its plan waits for the user's approval since then. */
+  /** Its plan waits for an approval since then: yours, or the leading
+   * lead's (`asksLeader`). */
   askedAt?: number;
+  /** The task of the team this one works for that it is. */
+  from?: GoalFrom;
+  /** That team's lead left what it waits for to you. */
+  forUser?: boolean;
   /** The commit its work started from. */
   base?: string;
   /** While it plans: its plan's revision as it is now (its brief, its plan
@@ -926,6 +954,9 @@ export interface GoalPatch {
   planRev?: string;
   /** The goals it comes after: the whole list (`[]` for none). */
   after?: number[];
+  /** With `cancelled`: you saw what of other teams goes with it (`409
+   * confirm_links`). */
+  confirmLinks?: true;
 }
 
 /** What a role on another computer brought back for a task: the branch its
@@ -951,7 +982,7 @@ export interface RemoteWork {
 
 /** Who gives a task's verdict at its review stage (`board::Reviewer`): a
  * role, any role of a kind but the one that did the work, the lead, you. */
-export type Reviewer = 'role' | 'kind' | 'lead' | 'user';
+export type Reviewer = 'role' | 'kind' | 'lead' | 'user' | 'leading';
 
 /** Where a finished task's review is (`board::ReviewState`). */
 export interface ReviewState {
@@ -1296,6 +1327,8 @@ export interface TeamTask {
   role?: string;
   /** The kind of role it is for while it names no role. */
   kind?: string;
+  /** The team that works for this one it is for, and its goal there. */
+  team?: ForTeam;
   class?: string;
   /** The goal of the board it is for. */
   goalId?: number;
@@ -1409,6 +1442,8 @@ export interface RoleView {
   guardDenials: number;
   startedAt?: number;
   stoppedAt?: number;
+  /** The lead stopped as it had nothing to do: its next move starts it. */
+  rests?: boolean;
   /** It runs on another computer. */
   machine?: RoleMachine;
   /** The folder of the team it works in (one of `TeamView.folders`, by its
@@ -1481,6 +1516,16 @@ export interface TeamFolder {
 export interface TeamView {
   id: string;
   project: string;
+  /** Its project is a copy of this one, made for a team. */
+  copyOf?: string;
+  /** The team it works for. */
+  ledBy?: TeamLink;
+  /** The teams that work for it. */
+  leads?: TeamName[];
+  /** The teams its template names, each with the one that fills it. */
+  teamSlots?: TeamSlotView[];
+  /** The teams its lead asked for that wait for you, oldest first. */
+  teamRequests?: TeamRequest[];
   label: string;
   templateId: string;
   templateName: string;
@@ -1552,6 +1597,8 @@ export type NeedKind =
   | 'review'
   | 'finalReview'
   | 'roleRequest'
+  | 'teamRequest'
+  | 'teamStopped'
   | 'question'
   | 'roleWaits'
   | 'roleFailed'
@@ -1566,6 +1613,8 @@ export const NEED_LABELS: Readonly<Record<NeedKind, string>> = {
   review: 'Review',
   finalReview: 'Final review',
   roleRequest: 'Role asked for',
+  teamRequest: 'Team asked for',
+  teamStopped: 'Waits for a team',
   question: 'Question',
   roleWaits: 'Role waits',
   roleFailed: 'Role could not start',
@@ -1591,6 +1640,8 @@ export interface TeamNeed {
   /** The paired computer it is about (its id), and its name. */
   machine?: string;
   machineName?: string;
+  /** The other team it is about. */
+  waitsFor?: TeamName;
 }
 
 /** One of `GET /api/teams/needs`: a need and its team. */
@@ -1634,6 +1685,8 @@ export interface StartTeamBody {
   /** The SHA-256 of the gate command the person confirmed: a team whose
    * gate Mother Claude runs starts only with it (`409 confirm_command`). */
   acceptCommand?: string;
+  /** The team it works for, and what it owns there. */
+  ledBy?: StartLink;
   /** The template's routines the team keeps, by their places in it (from
    * 0); none when absent. */
   routines?: number[];
@@ -1709,6 +1762,8 @@ export interface TaskDraft {
   role?: string;
   /** For any role of this kind instead of one role. */
   kind?: string;
+  /** For a team that works for this one, by its label. */
+  team?: string;
   class?: string;
   priority?: number;
   files?: string[];
@@ -1740,6 +1795,9 @@ export interface TaskPatch {
   ruling?: Ruling;
   /** Its work is merged, or is not to be: said where git cannot tell. */
   merged?: true;
+  /** With `cancelled`: you saw which team works on it (`409
+   * confirm_links`). */
+  confirmLinks?: true;
 }
 
 /** `POST /api/teams/{id}/roles/{role}/start`. */
@@ -2096,7 +2154,7 @@ export function isProposal(t: TeamTask): boolean {
  * comes after, the tasks it builds on and the merge of their work): nobody
  * unblocks it by hand. */
 export function waitsForBoard(t: TeamTask): boolean {
-  return ['goal', 'after', 'deps', 'merge'].includes(t.wait?.kind ?? '');
+  return ['goal', 'after', 'deps', 'merge', 'team'].includes(t.wait?.kind ?? '');
 }
 
 /** Done, and its work waits for the lead to merge it into the team's code
@@ -2199,6 +2257,13 @@ export function waitLine(t: TeamTask, team?: TeamView): string {
       return tr('Waits for the lead to merge the work of {tasks}, which it builds on.', {
         tasks: tasksNamed(w.on ?? []),
       });
+    case 'team': {
+      const of = t.team?.label ?? w.team ?? '';
+      const goal = t.team?.goal ?? w.on?.[0];
+      return goal === undefined
+        ? tr('Goes to the {team} team next.', { team: of })
+        : tr('With the {team} team: its goal {goal}.', { team: of, goal });
+    }
     case 'proposal':
       return t.proposedBy
         ? tr('Proposed by {role}: it starts once you or the lead accept it.', {
@@ -2231,6 +2296,11 @@ export function reviewerWords(team: TeamView, s: ReviewState): string {
       return tr('any {kind}', { kind: s.by ?? '' });
     case 'lead':
       return tr('the lead');
+    case 'leading':
+      // (Yours, once nobody leads this team any more.)
+      return team.ledBy && !team.ledBy.gone
+        ? tr('the lead of the {team} team', { team: team.ledBy.label })
+        : tr('you');
     default:
       return tr('you');
   }
@@ -2452,6 +2522,8 @@ export function finishWords(i: Integration | undefined): string {
       return tr('The lead merges it into {target}.', { target });
     case 'pr':
       return tr('The lead pushes it and opens a pull request against {target}.', { target });
+    case 'handOver':
+      return tr('Mother Claude hands it to the team it is for, which reviews and merges it.');
     default: {
       const branch = i?.branch?.trim();
       return branch
@@ -2479,6 +2551,10 @@ export function finishedWords(f: GoalFinished): string {
       return tr('Closed without a merge into {target} that Mother Claude found.', { target });
     case 'pr':
       return tr('Closed without a pull request named.');
+    case 'handOver':
+      return commit
+        ? tr('Handed over at {commit}: the team it is for reviews and merges it.', { commit })
+        : tr('Handed over: the team it is for reviews and merges it.');
     default:
       return commit
         ? tr('Its work stays on the team’s branch at {commit}.', { commit })
@@ -2572,7 +2648,9 @@ export function withTeamNeeds(all: readonly TeamNeedOf[], team: TeamView): TeamN
 
 /** A need's identity in a list: what it is about. */
 export function needKey(n: TeamNeed & { team?: string }): string {
-  const about = [n.goal, n.task, n.role, n.request, n.machine].map((x) => x ?? '').join(':');
+  const about = [n.goal, n.task, n.role, n.request, n.machine, n.waitsFor?.team]
+    .map((x) => x ?? '')
+    .join(':');
   return `${n.team ?? ''}:${n.kind}:${about}:${n.title}`;
 }
 
@@ -2591,6 +2669,10 @@ export function needLink(n: TeamNeedOf): {
   query: Record<string, number | string>;
 } {
   if (needOnCapacity(n)) return { path: ['/teams', 'capacity'], query: {} };
+  // A team that is stopped is resumed on its own page.
+  if (n.kind === 'teamStopped' && n.waitsFor) {
+    return { path: ['/teams', n.waitsFor.team], query: {} };
+  }
   const query: Record<string, number | string> = {};
   if (n.kind === 'plan' || n.kind === 'finalReview') {
     if (n.goal !== undefined) query['goal'] = n.goal;
@@ -2599,6 +2681,8 @@ export function needLink(n: TeamNeedOf): {
     if (n.goal !== undefined) query['goal'] = n.goal;
   } else if (n.kind === 'roleRequest') {
     if (n.request !== undefined) query['request'] = n.request;
+  } else if (n.kind === 'teamRequest') {
+    if (n.request !== undefined) query['teamRequest'] = n.request;
   } else if (n.kind === 'stalled' && n.role !== undefined) {
     query['role'] = n.role;
   } else if (n.task !== undefined) {
@@ -2747,6 +2831,9 @@ export function roleStatusLine(r: RoleView): string {
   }
   if (r.lastError && (r.state === 'stopped' || r.state === 'notStarted')) {
     return `${label} · ${r.lastError}`;
+  }
+  if (r.rests && r.state === 'stopped') {
+    return tr('It had nothing to do: its next move starts it again.');
   }
   return label;
 }

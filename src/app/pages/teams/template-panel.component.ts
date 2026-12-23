@@ -40,6 +40,7 @@ import { IconComponent } from '../../shared/icon.component';
 import { RolePanelComponent } from './role-panel.component';
 import { TemplateEditor } from './template-editor';
 import { TemplateReviewPanelComponent } from './template-review-panel.component';
+import { TemplateTeamsComponent } from './template-teams.component';
 import {
   addCheck,
   addFolder,
@@ -86,7 +87,13 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
 @Component({
   selector: 'mc-template-panel',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, RolePanelComponent, TemplateReviewPanelComponent, TPipe],
+  imports: [
+    IconComponent,
+    RolePanelComponent,
+    TemplateReviewPanelComponent,
+    TemplateTeamsComponent,
+    TPipe,
+  ],
   template: `
     @switch (ed.selection()?.kind) {
       @case ('role') {
@@ -497,10 +504,13 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             <option value="pr" [selected]="finish() === 'pr'">
               {{ 'The lead opens a pull request' | t }}
             </option>
+            <option value="handOver" [selected]="finish() === 'handOver'">
+              {{ 'It goes to the team this one works for' | t }}
+            </option>
           </select>
           <span class="field-hint">{{ finishHint() }}</span>
         </label>
-        @if (finish() !== 'keep') {
+        @if (finish() === 'merge' || finish() === 'pr') {
           <label class="field">
             <span class="lbl">{{ 'Target branch' | t }}</span>
             <input
@@ -533,7 +543,10 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             [readOnly]="!ed.editable()"
             (change)="setIdle(value($event))"
           />
-          <span class="field-hint">{{ '0 never stops it. Its conversation is kept.' | t }}</span>
+          <span class="field-hint">{{
+            '0 never stops it, unless another team waits for its place. Its conversation is kept.'
+              | t
+          }}</span>
         </label>
       }
       @case ('handoff') {
@@ -802,6 +815,7 @@ const checked = (e: Event) => (e.target as HTMLInputElement).checked;
             </div>
           }
         </section>
+        <mc-template-teams />
         <p class="muted small">{{ summary() }}</p>
         <p class="muted small">
           {{
@@ -990,7 +1004,7 @@ export class TemplatePanelComponent {
   /** What the lead does with a goal's work once it is approved. */
   protected readonly finish = computed<FinishStep>(() => {
     const f = this.integ().finish;
-    return f === 'merge' || f === 'pr' ? f : 'keep';
+    return f === 'merge' || f === 'pr' || f === 'handOver' ? f : 'keep';
   });
   protected readonly finishHint = computed(() => {
     const words = finishWords(this.integ());
@@ -1225,7 +1239,9 @@ export class TemplatePanelComponent {
    * default, left out, and no target with it), merged or a pull request. */
   protected setFinish(v: string): void {
     this.integrate(
-      v === 'merge' || v === 'pr' ? { finish: v } : { finish: undefined, target: undefined },
+      v === 'merge' || v === 'pr'
+        ? { finish: v }
+        : { finish: v === 'handOver' ? v : undefined, target: undefined },
     );
   }
 

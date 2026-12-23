@@ -6,6 +6,7 @@ import { TPipe } from '../../core/i18n/t.pipe';
 import {
   PRIORITY_LABELS,
   TASK_CLASSES,
+  TaskDraft,
   TeamGoal,
   TeamTask,
   TeamView,
@@ -18,11 +19,13 @@ import {
 } from '../../core/teams';
 import { SheetComponent } from '../../shared/sheet.component';
 
-/** The role select's value for "any role of this kind". */
+/** The role select's value for "any role of this kind", and for a team that
+ * works for this one (by its label). */
 const KIND = 'kind:';
+const TEAM = 'team:';
 
 /** Write a task packet from the dashboard (the lead hears about it): for a
- * role or any role of a kind, for a goal, building on other tasks, with
+ * role, any role of a kind or a team that works for this one, for a goal, building on other tasks, with
  * the files it must deliver. */
 @Component({
   selector: 'mc-new-task-sheet',
@@ -90,7 +93,7 @@ const KIND = 'kind:';
         </label>
         <div class="grid">
           <label class="field">
-            <span class="field-label">{{ 'Role' | t }}</span>
+            <span class="field-label">{{ (led().length ? 'Role or team' : 'Role') | t }}</span>
             <select name="role" [ngModel]="role()" (ngModelChange)="role.set($event)">
               @for (r of team().roles; track r.id) {
                 <option [value]="r.id">{{ r.title }}</option>
@@ -98,7 +101,18 @@ const KIND = 'kind:';
               @for (k of kinds(); track k) {
                 <option [value]="kindValue(k)">{{ 'Any {kind}' | t: { kind: k } }}</option>
               }
+              @for (l of led(); track l.team) {
+                <option [value]="teamValue(l.label)">
+                  {{ 'The {team} team' | t: { team: l.label } }}
+                </option>
+              }
             </select>
+            @if (forTeam()) {
+              <span class="field-hint">{{
+                'It becomes a goal on that team’s board: its lead plans it, and its work comes back here for your team’s review.'
+                  | t
+              }}</span>
+            }
           </label>
           <label class="field">
             <span class="field-label">{{ 'Priority' | t }}</span>
@@ -128,26 +142,28 @@ const KIND = 'kind:';
             (ngModelChange)="files.set($event)"
           ></textarea>
         </label>
-        <label class="field">
-          <span class="field-label">{{ 'Deliverables (one per line)' | t }}</span>
-          <textarea
-            name="deliverables"
-            rows="2"
-            class="mono"
-            [attr.aria-invalid]="!!delivers().problem"
-            placeholder="docs/report.md"
-            [ngModel]="deliverables()"
-            (ngModelChange)="deliverables.set($event)"
-          ></textarea>
-          @if (delivers().problem) {
-            <span class="problem" role="alert">{{ delivers().problem }}</span>
-          } @else {
-            <span class="field-hint">{{
-              'Files its role must leave in its folder: Mother Claude checks each one when the task is finished, and you read them from the task.'
-                | t
-            }}</span>
-          }
-        </label>
+        @if (!forTeam()) {
+          <label class="field">
+            <span class="field-label">{{ 'Deliverables (one per line)' | t }}</span>
+            <textarea
+              name="deliverables"
+              rows="2"
+              class="mono"
+              [attr.aria-invalid]="!!delivers().problem"
+              placeholder="docs/report.md"
+              [ngModel]="deliverables()"
+              (ngModelChange)="deliverables.set($event)"
+            ></textarea>
+            @if (delivers().problem) {
+              <span class="problem" role="alert">{{ delivers().problem }}</span>
+            } @else {
+              <span class="field-hint">{{
+                'Files its role must leave in its folder: Mother Claude checks each one when the task is finished, and you read them from the task.'
+                  | t
+              }}</span>
+            }
+          </label>
+        }
         <label class="field">
           <span class="field-label">{{ 'Constraints (one per line)' | t }}</span>
           <textarea
@@ -210,7 +226,9 @@ export class NewTaskSheetComponent {
   protected readonly klass = signal('');
   protected readonly files = signal('');
   protected readonly deliverables = signal('');
-  protected readonly delivers = computed(() => parseDeliverables(this.deliverables()));
+  protected readonly delivers = computed(() =>
+    parseDeliverables(this.forTeam() ? '' : this.deliverables()),
+  );
   protected readonly constraints = signal('');
   /** The goal it is for, as the select has it ('' for none). */
   protected readonly goalId = signal('');
@@ -220,6 +238,10 @@ export class NewTaskSheetComponent {
     goalsInOrder(this.goals()).filter((g) => !goalEnded(g)),
   );
   protected readonly kinds = computed(() => teamKinds(this.team()));
+  /** The teams that work for this one. */
+  protected readonly led = computed(() => this.team().leads ?? []);
+  /** It is for one of them: that team says itself what its tasks deliver. */
+  protected readonly forTeam = computed(() => this.role().startsWith(TEAM));
   protected readonly busy = signal(false);
   protected readonly error = signal('');
 
@@ -229,7 +251,9 @@ export class NewTaskSheetComponent {
       const roles = this.team().roles;
       const kinds = teamKinds(this.team());
       const role = this.role();
-      if (!roles.some((r) => r.id === role) && !kinds.some((k) => this.kindValue(k) === role)) {
+      const team = this.led().some((l) => this.teamValue(l.label) === role);
+      const known = roles.some((r) => r.id === role) || team;
+      if (!known && !kinds.some((k) => this.kindValue(k) === role)) {
         this.role.set((roles.find((r) => !r.lead) ?? roles[0])?.id ?? '');
       }
       // A goal that ended (or went) is no choice any more.
@@ -244,25 +268,35 @@ export class NewTaskSheetComponent {
     return KIND + kind;
   }
 
+  protected teamValue(label: string): string {
+    return TEAM + label;
+  }
+
+  /** Whom it is for, as the draft names it. */
+  private whom(): Pick<TaskDraft, 'role' | 'kind' | 'team'> {
+    const role = this.role();
+    if (role.startsWith(KIND)) return { kind: role.slice(KIND.length) };
+    if (role.startsWith(TEAM)) return { team: role.slice(TEAM.length) };
+    return { role: role || undefined };
+  }
+
   protected async create(): Promise<void> {
     if (!this.title().trim() || this.busy() || this.depends().problem) return;
     if (this.delivers().problem) return;
     this.busy.set(true);
     this.error.set('');
     try {
-      const role = this.role();
       const deps = this.depends().ids;
+      const delivers = this.forTeam() ? [] : this.delivers().paths;
       const task = await this.api.createTeamTask(this.team().id, {
         title: this.title().trim(),
         goal: this.goal().trim(),
         acceptance: lines(this.acceptance()),
-        ...(role.startsWith(KIND)
-          ? { kind: role.slice(KIND.length) }
-          : { role: role || undefined }),
+        ...this.whom(),
         class: this.klass() || undefined,
         priority: this.priority(),
         files: lines(this.files()),
-        ...(this.delivers().paths.length ? { deliverables: this.delivers().paths } : {}),
+        ...(delivers.length ? { deliverables: delivers } : {}),
         constraints: lines(this.constraints()),
         ...(this.goalId() ? { goalId: Number(this.goalId()) } : {}),
         ...(deps.length ? { dependsOn: deps } : {}),

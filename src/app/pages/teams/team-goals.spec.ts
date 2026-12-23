@@ -135,6 +135,7 @@ describe('TeamComponent: questions, goals in order, deliverables', () => {
         provide: ActivatedRoute,
         useValue: {
           snapshot: { paramMap: convertToParamMap({ id: team.id }) },
+          paramMap: of(convertToParamMap({ id: team.id })),
           queryParamMap: of(convertToParamMap({})),
         },
       },

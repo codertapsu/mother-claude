@@ -11,7 +11,6 @@ import { sessionLink } from '../../core/session-links';
 import {
   QUIET_SHOWN_AFTER_MS,
   ROLE_PAUSED_LABELS,
-  ROLE_STATE_LABELS,
   ROLE_STATE_TONE,
   RoleView,
   SILENT_SHOWN_AFTER_MS,
@@ -20,6 +19,7 @@ import {
   TeamTask,
   TeamView,
   roleComputer,
+  roleStateWords,
   roleStatusLine,
   takeCandidates,
 } from '../../core/teams';
@@ -450,7 +450,7 @@ export class TeamRosterComponent {
   }
 
   protected stateLabel(r: RoleView): string {
-    return tr(ROLE_STATE_LABELS[r.state] ?? r.state);
+    return roleStateWords(r);
   }
 
   /** How a pause holds its session, as a badge. */

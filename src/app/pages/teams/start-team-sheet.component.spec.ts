@@ -12,6 +12,7 @@ import {
 import { MOCK_ACCOUNT_WORK, buildAccounts } from '../../core/mock/fixtures';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { TeamView, TemplateEntry } from '../../core/teams';
+import { ViewportService } from '../../core/viewport.service';
 import { PEER_ID, machinesView, peer } from '../machines/machines.testing';
 import { StartTeamSheetComponent } from './start-team-sheet.component';
 
@@ -186,6 +187,148 @@ describe('StartTeamSheetComponent', () => {
     });
   });
 
+  describe('for a team that works for another', () => {
+    const leader = {
+      id: 'tm_shop',
+      label: 'shop',
+      project: '/Users/me/dev/shop',
+      stopped: false,
+      teamSlots: [
+        {
+          id: 'pay',
+          title: 'Payments',
+          description: 'Cards.',
+          template: 'research',
+          owns: ['src/pay/**'],
+        },
+        { id: 'map', title: 'Map', template: 'app-and-api', mount: 'apps/map' },
+      ],
+    } as unknown as TeamView;
+    const led = { ...leader, id: 'tm_led', label: 'led', ledBy: { team: 'tm_shop' } };
+    const copy = {
+      project: leader.project,
+      path: '/Users/me/dev/shop-pay',
+      parent: '/Users/me/dev',
+      name: 'shop-pay',
+      exists: false,
+      branch: 'main',
+      files: 1204,
+      needsBytes: 40_000_000,
+      freeBytes: 90_000_000_000,
+      fits: true,
+      carried: ['.env'],
+      carriedCount: 1,
+      ignoredBytes: 700_000_000,
+      uncommitted: 1,
+    };
+    let starts: unknown[];
+    let copies: { dryRun?: boolean }[];
+
+    beforeEach(() => {
+      starts = [];
+      copies = [];
+      backend.routes.set('/teams', (method, body) => {
+        if (method === 'GET') return { status: 200, body: { teams: [leader, led] } };
+        starts.push(body);
+        return { status: 201, body: { id: 'tm_aaaaaaaaaaaa' } };
+      });
+      backend.routes.set('/teams/copies', (_m, body) => {
+        const asked = body as { dryRun?: boolean; name?: string };
+        copies.push(asked);
+        return asked.dryRun
+          ? { status: 200, body: { ...copy, exists: asked.name === 'taken' } }
+          : { status: 201, body: { path: copy.path, name: copy.name, copyOf: copy.project } };
+      });
+    });
+    /** Past the moment the copy's fields are left alone. */
+    const looked = async () => {
+      await new Promise((r) => setTimeout(r, 350));
+      await settle();
+    };
+
+    it('makes the copy as it starts, once for a start that is refused', async () => {
+      asDesktop();
+      await render();
+      // Only a team that works for none may lead one.
+      const leaders = [...el().querySelectorAll('select[name="led-by"] option')].map((o) =>
+        text(o),
+      );
+      expect(leaders).toEqual(['None: it works on its own', 'shop — /Users/me/dev/shop']);
+      expect(el().querySelector('select[name="project"]')).not.toBeNull();
+      await choose('led-by', 'shop');
+      await looked();
+      // Its first part nobody works on, with its template and its files, in
+      // a copy: no project to choose.
+      expect(text(el().querySelector('mc-start-link'))).toContain('Cards.');
+      expect((el().querySelector('[name="template"]') as HTMLSelectElement).value).toBe('research');
+      expect(el().querySelector('select[name="project"]')).toBeNull();
+      const facts = [...el().querySelectorAll('mc-start-link .facts li')].map((l) => text(l));
+      expect(facts).toEqual([
+        '1204 files of main, 38 MB; 84 GB is free there.',
+        'What git ignores there is not copied (668 MB): its roles install their own dependencies.',
+        'These ignored files come along (.worktreeinclude): .env',
+        'What nobody committed there stays behind.',
+      ]);
+      await type('input[name="copy-name"]', 'taken');
+      await looked();
+      expect(text(el())).toContain('exists already: give the copy another name');
+      expect(submit().disabled).toBe(true);
+      await type('input[name="copy-name"]', 'shop-pay');
+      await looked();
+      expect(submit().disabled).toBe(false);
+
+      // Refused after the copy was made: the next start uses it.
+      const made = () => copies.filter((c) => !c.dryRun);
+      const start = backend.routes.get('/teams');
+      backend.routes.set('/teams', (method) =>
+        method === 'GET'
+          ? { status: 200, body: { teams: [leader] } }
+          : { status: 409, body: { error: { code: 'too_many_teams', message: 'Too many.' } } },
+      );
+      submit().click();
+      await settle();
+      expect(text(el())).toContain('Too many.');
+      expect(text(el())).toContain('The copy is made: /Users/me/dev/shop-pay.');
+      backend.routes.set('/teams', start ?? (() => ({ status: 500, body: {} })));
+      submit().click();
+      await settle();
+      expect(made()).toEqual([
+        { project: leader.project, parent: '/Users/me/dev', name: 'shop-pay' },
+      ]);
+      expect(starts).toEqual([
+        {
+          project: copy.path,
+          template: 'research',
+          ledBy: { team: 'tm_shop', plans: 'lead', owns: ['src/pay/**'], slot: 'pay' },
+        },
+      ]);
+    });
+
+    it('starts in a folder you choose, and only the desktop makes a copy', async () => {
+      TestBed.inject(ViewportService).phone.set(true);
+      await render();
+      await choose('led-by', 'shop');
+      await choose('slot', 'Map');
+      const place = (v: string) => el().querySelector(`input[value="${v}"]`) as HTMLInputElement;
+      expect([place('copy').disabled, place('folder').checked]).toEqual([true, true]);
+      expect(text(el())).toContain('can make the copy.');
+      await choose('project', 'old');
+      (el().querySelector('input[name="link-plans"][value="user"]') as HTMLInputElement).click();
+      await choose('template', 'Research');
+      expect(submit().disabled).toBe(false);
+      submit().click();
+      await settle();
+      expect(copies).toEqual([]);
+      expect(starts).toEqual([
+        {
+          project: '/Users/me/old/thing',
+          template: 'research',
+          ledBy: { team: 'tm_shop', plans: 'user', owns: [], slot: 'map' },
+        },
+      ]);
+    });
+  });
+
   it('says where each check runs, and asks which computer when several fit', async () => {
     asDesktop();
     const everywhere: TemplateEntry = {
@@ -233,7 +376,8 @@ describe('StartTeamSheetComponent', () => {
       body: machinesView({ enabled: true, peers: [peer(), laptop] }),
     }));
     const asked: unknown[] = [];
-    backend.routes.set('/teams', (_m, body) => {
+    backend.routes.set('/teams', (method, body) => {
+      if (method === 'GET') return { status: 200, body: { teams: [] } };
       asked.push(body);
       const accepted = !!(body as { acceptCommand?: string }).acceptCommand;
       return accepted

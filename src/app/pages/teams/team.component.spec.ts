@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, ParamMap, convertToParamMap, provideRouter } from '@angular/router';
-import { BehaviorSubject } from 'rxjs';
+import { BehaviorSubject, of } from 'rxjs';
 
 import { FakeBackend, asDesktop, flush, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
@@ -145,6 +145,7 @@ describe('TeamComponent', () => {
         provide: ActivatedRoute,
         useValue: {
           snapshot: { paramMap: convertToParamMap({ id: team.id }) },
+          paramMap: of(convertToParamMap({ id: team.id })),
           queryParamMap: query,
         },
       },

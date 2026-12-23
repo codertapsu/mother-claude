@@ -175,6 +175,7 @@ describe('TeamComponent: the code a task starts from, and what waits for a merge
         provide: ActivatedRoute,
         useValue: {
           snapshot: { paramMap: convertToParamMap({ id: team.id }) },
+          paramMap: of(convertToParamMap({ id: team.id })),
           queryParamMap: of(convertToParamMap({})),
         },
       },

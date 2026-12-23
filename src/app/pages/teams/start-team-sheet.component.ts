@@ -8,6 +8,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 
@@ -52,6 +53,7 @@ import { TemplateRoutine } from '../../core/routines';
 import { repeatText } from '../../core/schedules';
 import { SheetComponent } from '../../shared/sheet.component';
 import { ChecksAskComponent } from './checks-ask.component';
+import { LinkPreset, StartLinkComponent } from './start-link.component';
 import { TeamJourneyComponent } from './team-journey.component';
 
 /** What *Start a team* opens with: a template, and a brief to give its
@@ -59,120 +61,139 @@ import { TeamJourneyComponent } from './team-journey.component';
 export interface StartPreset {
   template: string;
   brief?: string;
+  /** The team it is to work for. */
+  link?: LinkPreset;
 }
 
 /** Start a team: a template on a project — a known one, any folder of the
- * desktop, or a new one made here — the template's other folders (on this
+ * desktop, or a new one made here; for a team that works for another, a
+ * copy of that one's (`StartLinkComponent`) — the template's other folders (on this
  * computer or a paired one), an account, the lead's brief (one of the
  * template's examples, if you like) and per-role changes, an account per
  * role among them. *How this team works* walks a task through the team as
  * the choices made here run it. */
 @Component({
   selector: 'mc-start-team-sheet',
-  imports: [ChecksAskComponent, FormsModule, SheetComponent, TeamJourneyComponent, TPipe],
+  imports: [
+    ChecksAskComponent,
+    FormsModule,
+    SheetComponent,
+    StartLinkComponent,
+    TeamJourneyComponent,
+    TPipe,
+  ],
   template: `
     <mc-sheet [open]="open()" [title]="'Start a team' | t" (closed)="closed.emit()">
       <form class="stack form" (ngSubmit)="start()">
-        <label class="field">
-          <span class="field-label">{{ 'Project' | t }}</span>
-          <select name="project" [ngModel]="known()" (ngModelChange)="project.set($event)">
-            <option value="" disabled>{{ 'Choose a project…' | t }}</option>
-            @for (p of projects(); track p.path) {
-              <option [value]="p.path">{{ p.name }} — {{ p.path }}</option>
-            }
-          </select>
-          <span class="field-hint">{{
-            'A folder Claude Code has worked in (or trusted).' | t
-          }}</span>
-        </label>
-        @if (auth.isDesktop()) {
-          <div class="field">
-            <label class="field-label" for="team-project-path">{{
-              'Or any folder on this {computer}' | t: { computer: computer() }
-            }}</label>
-            <div class="path-row">
-              <input
-                id="team-project-path"
-                name="projectPath"
-                [placeholder]="example()"
-                spellcheck="false"
-                autocapitalize="off"
-                [ngModel]="project()"
-                (ngModelChange)="project.set($event)"
-              />
-              @if (picker.available()) {
-                <button class="btn" type="button" (click)="chooseProject()">
-                  {{ 'Choose…' | t }}
-                </button>
+        @if (leaders().length) {
+          <mc-start-link
+            [leaders]="leaders()"
+            [preset]="preset()?.link ?? null"
+            (template)="useTemplate($event)"
+          />
+        }
+        @if (!inCopy()) {
+          <label class="field">
+            <span class="field-label">{{ 'Project' | t }}</span>
+            <select name="project" [ngModel]="known()" (ngModelChange)="project.set($event)">
+              <option value="" disabled>{{ 'Choose a project…' | t }}</option>
+              @for (p of projects(); track p.path) {
+                <option [value]="p.path">{{ p.name }} — {{ p.path }}</option>
               }
-              <button
-                class="btn"
-                type="button"
-                [attr.aria-expanded]="newOpen()"
-                (click)="toggleNew()"
-              >
-                {{ 'New project…' | t }}
-              </button>
-            </div>
-            @if (made() && samePath(made(), project())) {
-              <span class="field-hint">{{
-                'Made {folder}: a git repository with a first, empty commit.'
-                  | t: { folder: made() }
-              }}</span>
-            }
-          </div>
-          @if (newOpen()) {
-            <fieldset class="box new-project">
-              <legend class="field-label">{{ 'New project' | t }}</legend>
-              <div class="field">
-                <label class="field-hint" for="team-new-parent">{{ 'In the folder' | t }}</label>
-                <div class="path-row">
-                  <input
-                    id="team-new-parent"
-                    name="newParent"
-                    [placeholder]="parentExample()"
-                    spellcheck="false"
-                    autocapitalize="off"
-                    [ngModel]="newParent()"
-                    (ngModelChange)="newParent.set($event)"
-                  />
-                  @if (picker.available()) {
-                    <button class="btn" type="button" (click)="chooseParent()">
-                      {{ 'Choose…' | t }}
-                    </button>
-                  }
-                </div>
-              </div>
-              <label class="field">
-                <span class="field-hint">{{ 'Name' | t }}</span>
+            </select>
+            <span class="field-hint">{{
+              'A folder Claude Code has worked in (or trusted).' | t
+            }}</span>
+          </label>
+          @if (auth.isDesktop()) {
+            <div class="field">
+              <label class="field-label" for="team-project-path">{{
+                'Or any folder on this {computer}' | t: { computer: computer() }
+              }}</label>
+              <div class="path-row">
                 <input
-                  name="newName"
+                  id="team-project-path"
+                  name="projectPath"
+                  [placeholder]="example()"
                   spellcheck="false"
                   autocapitalize="off"
-                  [maxlength]="nameMax"
-                  [ngModel]="newName()"
-                  (ngModelChange)="newName.set($event)"
+                  [ngModel]="project()"
+                  (ngModelChange)="project.set($event)"
                 />
-              </label>
-              @if (newProblem(); as why) {
-                <p class="field-hint problem">{{ why }}</p>
-              }
-              @if (makeError()) {
-                <p class="notice error" role="alert">{{ makeError() }}</p>
-              }
-              <p class="field-hint">
-                {{
-                  'Mother Claude makes the folder there: a git repository with a first, empty commit, which a role’s worktree starts from.'
-                    | t
-                }}
-              </p>
-              <div class="row">
-                <span class="spacer"></span>
-                <button class="btn" type="button" [disabled]="!canMake()" (click)="makeProject()">
-                  {{ making() ? ('Making…' | t) : ('Make the folder' | t) }}
+                @if (picker.available()) {
+                  <button class="btn" type="button" (click)="chooseProject()">
+                    {{ 'Choose…' | t }}
+                  </button>
+                }
+                <button
+                  class="btn"
+                  type="button"
+                  [attr.aria-expanded]="newOpen()"
+                  (click)="toggleNew()"
+                >
+                  {{ 'New project…' | t }}
                 </button>
               </div>
-            </fieldset>
+              @if (made() && samePath(made(), project())) {
+                <span class="field-hint">{{
+                  'Made {folder}: a git repository with a first, empty commit.'
+                    | t: { folder: made() }
+                }}</span>
+              }
+            </div>
+            @if (newOpen()) {
+              <fieldset class="box new-project">
+                <legend class="field-label">{{ 'New project' | t }}</legend>
+                <div class="field">
+                  <label class="field-hint" for="team-new-parent">{{ 'In the folder' | t }}</label>
+                  <div class="path-row">
+                    <input
+                      id="team-new-parent"
+                      name="newParent"
+                      [placeholder]="parentExample()"
+                      spellcheck="false"
+                      autocapitalize="off"
+                      [ngModel]="newParent()"
+                      (ngModelChange)="newParent.set($event)"
+                    />
+                    @if (picker.available()) {
+                      <button class="btn" type="button" (click)="chooseParent()">
+                        {{ 'Choose…' | t }}
+                      </button>
+                    }
+                  </div>
+                </div>
+                <label class="field">
+                  <span class="field-hint">{{ 'Name' | t }}</span>
+                  <input
+                    name="newName"
+                    spellcheck="false"
+                    autocapitalize="off"
+                    [maxlength]="nameMax"
+                    [ngModel]="newName()"
+                    (ngModelChange)="newName.set($event)"
+                  />
+                </label>
+                @if (newProblem(); as why) {
+                  <p class="field-hint problem">{{ why }}</p>
+                }
+                @if (makeError()) {
+                  <p class="notice error" role="alert">{{ makeError() }}</p>
+                }
+                <p class="field-hint">
+                  {{
+                    'Mother Claude makes the folder there: a git repository with a first, empty commit, which a role’s worktree starts from.'
+                      | t
+                  }}
+                </p>
+                <div class="row">
+                  <span class="spacer"></span>
+                  <button class="btn" type="button" [disabled]="!canMake()" (click)="makeProject()">
+                    {{ making() ? ('Making…' | t) : ('Make the folder' | t) }}
+                  </button>
+                </div>
+              </fieldset>
+            }
           }
         }
 
@@ -655,7 +676,13 @@ export interface StartPreset {
             <span class="spacer"></span>
             <button class="btn" type="button" (click)="closed.emit()">{{ 'Cancel' | t }}</button>
             <button class="btn primary" type="submit" [disabled]="!canStart()">
-              {{ busy() ? ('Starting…' | t) : ('Start the team' | t) }}
+              {{
+                copying()
+                  ? ('Making the copy…' | t)
+                  : busy()
+                    ? ('Starting…' | t)
+                    : ('Start the team' | t)
+              }}
             </button>
           </div>
         }
@@ -840,6 +867,13 @@ export class StartTeamSheetComponent {
   protected readonly made = signal('');
   protected readonly busy = signal(false);
   protected readonly error = signal('');
+  /** The running teams this one may work for: none that works for another
+   * itself. */
+  protected readonly leaders = signal<TeamView[]>([]);
+  private readonly linked = viewChild(StartLinkComponent);
+  /** It starts in a copy of the leading team's project, made as it does. */
+  protected readonly inCopy = computed(() => !!this.linked()?.inCopy());
+  protected readonly copying = signal(false);
   /** The paired computers a role may run on. */
   protected readonly peers = signal<PeerMachine[]>([]);
   /** This computer, once the list was read. */
@@ -944,7 +978,8 @@ export class StartTeamSheetComponent {
     () =>
       !this.busy() &&
       this.checkRows().every((c) => !!c.picked) &&
-      !!this.project().trim() &&
+      (this.linked()?.ready() ?? true) &&
+      (this.inCopy() || !!this.project().trim()) &&
       !!this.template() &&
       !this.missing().length &&
       !((this.dangerous() || this.gateUnasked()) && !this.auth.canDangerous()),
@@ -961,11 +996,7 @@ export class StartTeamSheetComponent {
       const preset = this.preset();
       if (!this.open() || !preset) return;
       untracked(() => {
-        if (preset.template !== this.templateId()) {
-          this.templateId.set(preset.template);
-          this.overrides.set({});
-          this.folders.set({});
-        }
+        this.useTemplate(preset.template);
         if (preset.brief !== undefined) this.brief.set(preset.brief);
       });
     });
@@ -978,10 +1009,29 @@ export class StartTeamSheetComponent {
       this.error.set('');
       void this.loadProjects();
       void this.loadPeers();
+      void this.loadLeaders();
       // The per-role accounts need the list: with only the Default nothing
       // sent it.
       untracked(() => void this.accounts.ensureLoaded());
     });
+  }
+
+  /** Start from template `id`: what was chosen for another one goes. */
+  protected useTemplate(id: string): void {
+    if (id === this.templateId() || !id) return;
+    this.templateId.set(id);
+    this.overrides.set({});
+    this.folders.set({});
+  }
+
+  private async loadLeaders(): Promise<void> {
+    try {
+      const { teams } = await this.api.getTeams();
+      this.leaders.set(teams.filter((t) => !t.stopped && !t.ledBy));
+    } catch {
+      // The teams could not be read: it starts on its own.
+      this.leaders.set([]);
+    }
   }
 
   /** An example's brief in the brief, after asking before it replaces
@@ -1205,6 +1255,16 @@ export class StartTeamSheetComponent {
     return this.template()?.roles.find((r) => r.id === id)?.title ?? id;
   }
 
+  /** The copy the team works in, made now unless it was. */
+  private async copyFor(link: StartLinkComponent): Promise<string> {
+    this.copying.set(true);
+    try {
+      return await link.prepare();
+    } finally {
+      this.copying.set(false);
+    }
+  }
+
   /** Start the team; `accept`: the SHA-256 of the commands the person
    * confirmed. */
   protected async start(accept?: string): Promise<void> {
@@ -1231,9 +1291,13 @@ export class StartTeamSheetComponent {
     const answer = this.asks.answer(accept);
     const checkMachines = { ...chosen, ...answer.checkMachines };
     try {
+      const link = this.linked();
+      const project = link?.inCopy() ? await this.copyFor(link) : this.project().trim();
+      const ledBy = link?.link();
       const team = await this.api.startTeam({
-        project: this.project().trim(),
+        project,
         template: t.id,
+        ...(ledBy ? { ledBy } : {}),
         ...(this.account() ? { account: this.account() } : {}),
         ...(Object.keys(overrides).length ? { overrides } : {}),
         ...(Object.keys(folders).length ? { folders } : {}),

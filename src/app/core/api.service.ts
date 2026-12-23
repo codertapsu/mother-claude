@@ -174,6 +174,7 @@ import type {
   WorkDiff,
 } from './teams';
 import type { ChecksAnswer } from './team-checks';
+import type { CopyBody, CopyPreview, LinkPlans, ProjectCopy, TeamRequest } from './team-links';
 import {
   AccountDefaults,
   AccountPatch,
@@ -1691,8 +1692,44 @@ export class ApiService {
     return this.post<NewProject>('/teams/projects', body);
   }
 
-  stopTeam(id: string): Promise<TeamView> {
-    return this.post<TeamView>(`/teams/${enc(id)}/stop`, {});
+  /** What a copy of a project for a team would hold and take (the desktop
+   * only). */
+  previewCopy(body: CopyBody): Promise<CopyPreview> {
+    return this.post<CopyPreview>('/teams/copies', { ...body, dryRun: true });
+  }
+
+  /** Make a copy of a project for a team: a local clone of the branch that
+   * is checked out, without a remote (the desktop only). */
+  makeCopy(body: CopyBody): Promise<ProjectCopy> {
+    return this.post<ProjectCopy>('/teams/copies', body);
+  }
+
+  /** Who answers the plans of a team that works for another, and what it
+   * owns. */
+  changeTeamLink(id: string, body: { plans?: LinkPlans; owns?: string[] }): Promise<TeamView> {
+    return this.req<TeamView>(`/teams/${enc(id)}/link`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    });
+  }
+
+  /** The teams a lead asked for, open and decided, newest first. */
+  teamRequests(id: string): Promise<{ requests: TeamRequest[] }> {
+    return this.req<{ requests: TeamRequest[] }>(`/teams/${enc(id)}/team-requests`);
+  }
+
+  /** Decline a team the lead asked for (starting it is what grants it). */
+  declineTeamRequest(id: string, request: number, reason?: string): Promise<TeamView> {
+    return this.post<TeamView>(`/teams/${enc(id)}/team-requests/${request}`, {
+      allow: false,
+      ...(reason ? { reason } : {}),
+    });
+  }
+
+  /** Stop a team; `409 confirm_links` while another team waits for it, or
+   * works for it, until `confirmLinks`. */
+  stopTeam(id: string, confirmLinks = false): Promise<TeamView> {
+    return this.post<TeamView>(`/teams/${enc(id)}/stop`, confirmLinks ? { confirmLinks } : {});
   }
 
   /** Start a stopped team again; one whose gate Mother Claude runs needs the
@@ -1784,8 +1821,10 @@ export class ApiService {
     return normalizeTeamCosts(await this.req<unknown>(`/teams/${enc(team)}/costs`));
   }
 
-  async removeTeam(id: string): Promise<void> {
-    await this.req<unknown>(`/teams/${enc(id)}`, { method: 'DELETE' });
+  /** Forget a stopped team; `409 confirm_links` as for a stop. */
+  async removeTeam(id: string, confirmLinks = false): Promise<void> {
+    const q = confirmLinks ? '?confirmLinks=true' : '';
+    await this.req<unknown>(`/teams/${enc(id)}${q}`, { method: 'DELETE' });
   }
 
   /** The team's template as it runs now: what a change starts from. */

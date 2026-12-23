@@ -6383,6 +6383,8 @@ async fn what_another_team_waits_for_ends_only_once_that_is_confirmed() {
          this team runs again.",
     )
     .await;
+    // The page of the leading team shows what that means there.
+    assert!(f.st.teams.views_to_send().contains(&shop));
     wait_for("the leading lead hears it", || {
         lead_heard("The user stopped the shop-pay team: your task 3 waits until it runs again.")
     })

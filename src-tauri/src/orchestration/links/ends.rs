@@ -284,9 +284,21 @@ pub fn needs_of(state: &AppState, leader: &Team) -> Vec<Need> {
     out
 }
 
+/// `team` was stopped, or runs again: who answers for the goals of the teams
+/// linked to it, and what needs the user there, may be another's now.
+fn views_changed(state: &AppState, team: &Team) {
+    if let Some(l) = &team.led_by {
+        state.teams.view_changed(&l.team);
+    }
+    for led in led_teams(state, &team.id) {
+        state.teams.view_changed(&led.id);
+    }
+}
+
 /// The leading lead hears that the user stopped `team`, or lets it go on:
 /// what of its board that is. Only while its session runs.
 pub async fn tell_leader(state: &AppState, team: &Team, stopped: bool) {
+    views_changed(state, team);
     let asked = asked_of_it(state, team);
     let leader = team.led_by.as_ref().and_then(|l| state.teams.get(&l.team));
     let (Some(leader), false) = (leader, asked.is_empty()) else {

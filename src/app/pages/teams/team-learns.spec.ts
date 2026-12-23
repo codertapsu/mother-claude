@@ -166,6 +166,7 @@ describe('TeamComponent: how a goal went, the lead’s suggestions', () => {
         provide: ActivatedRoute,
         useValue: {
           snapshot: { paramMap: convertToParamMap({ id: team.id }) },
+          paramMap: of(convertToParamMap({ id: team.id })),
           queryParamMap: of(convertToParamMap({})),
         },
       },

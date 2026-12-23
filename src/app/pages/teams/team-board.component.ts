@@ -25,7 +25,9 @@ import {
   orderLine,
   reviewerWords,
   unmerged,
+  waitLine,
 } from '../../core/teams';
+import { asksLeader } from '../../core/team-links';
 import { ViewportService } from '../../core/viewport.service';
 import { IconComponent } from '../../shared/icon.component';
 import { GoalSheetComponent, goalStatusLabel, goalTone } from './goal-sheet.component';
@@ -120,6 +122,11 @@ interface Chip {
                   <span class="muted small">{{ 'No tasks yet' | t }}</span>
                 }
               }
+              @if (g.from; as from) {
+                <span class="badge" [title]="'It is a task of the team this one works for' | t">{{
+                  '{team} #{task}' | t: { team: from.label, task: from.task }
+                }}</span>
+              }
               @if (afterChip(g); as c) {
                 <span [class]="'badge after ' + c.tone" [attr.title]="c.title ?? null">{{
                   c.text
@@ -195,6 +202,8 @@ interface Chip {
               <span class="badge">{{ task.role }}</span>
             } @else if (task.kind) {
               <span class="badge">{{ 'any {kind}' | t: { kind: task.kind } }}</span>
+            } @else if (task.team) {
+              <span class="badge">{{ 'team {name}' | t: { name: task.team.label } }}</span>
             }
             <span class="badge" [class.warn]="task.priority <= 1">P{{ task.priority }}</span>
             @for (c of chips(task); track $index) {
@@ -467,11 +476,11 @@ export class TeamBoardComponent {
   }
 
   protected goalBadgeTone(g: TeamGoal): string {
-    return goalTone(g);
+    return goalTone(g, this.team());
   }
 
   protected goalStatusLabel(g: TeamGoal): string {
-    return goalStatusLabel(g);
+    return goalStatusLabel(g, this.team());
   }
 
   protected statusLabel(s: TaskStatus): string {
@@ -512,6 +521,14 @@ export class TeamBoardComponent {
     } else if (w?.kind === 'merge') {
       const list = (w.on ?? []).map((d) => `#${d}`).join(', ');
       out.push({ text: tr('waits for the merge of {tasks}', { tasks: list }), tone: '' });
+    } else if (w?.kind === 'team') {
+      const goal = t.team?.goal;
+      out.push({
+        text:
+          goal === undefined ? tr('goes to that team next') : tr('their goal #{id}', { id: goal }),
+        tone: goal === undefined ? '' : 'working',
+        title: waitLine(t, this.team()),
+      });
     } else if (w?.kind === 'need') {
       out.push({
         text: w.askUser ? tr('needs you') : tr('needs {need}', { need: needWords(w.need) }),
@@ -575,7 +592,7 @@ export class TeamBoardComponent {
 
   /** How many of the lead's questions on an open goal wait for you. */
   protected questionsOf(g: TeamGoal): number {
-    return goalEnded(g) ? 0 : openQuestions(g).length;
+    return goalEnded(g) || asksLeader(this.team(), g) ? 0 : openQuestions(g).length;
   }
 
   /** The open review of a task: under its card. */

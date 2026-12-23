@@ -98,12 +98,95 @@ describe('MockTeams', () => {
     expect(appAndApi.folders?.map((f) => f.id)).toEqual(['api', 'docs']);
     expect(appAndApi.roles.find((r) => r.id === 'backend')?.folder).toBe('api');
     const teams = (await call('/teams')).body.teams as TeamView[];
-    expect(teams.length).toBe(1);
+    expect(teams.map((t) => t.label)).toEqual(['storefront', 'superapp-pay', 'superapp']);
     const states = teams[0].roles.map((r) => r.state);
     expect(states).toEqual(['idle', 'running', 'waiting', 'stopped', 'running']);
     expect(teams[0].roles[2].waitReasons?.length).toBe(2);
     const tasks = (await call(`/teams/${teams[0].id}/tasks`)).body.tasks as TeamTask[];
     expect(new Set(tasks.map((t) => t.status)).size).toBeGreaterThan(4);
+  });
+
+  it('has an application of several teams, linked as the server links them', async () => {
+    const team = async (id: string) => (await call(`/teams/${id}`)).body as TeamView;
+    const [app, pay] = ['tm_demo00000002', 'tm_demo00000003'];
+    const shop = await team(app);
+    expect(shop.leads).toEqual([{ team: pay, label: 'superapp-pay' }]);
+    expect(shop.teamSlots?.map((s) => [s.id, s.started?.label])).toEqual([
+      ['pay', 'superapp-pay'],
+      ['map', undefined],
+    ]);
+    expect((await team(pay)).ledBy).toMatchObject({ team: app, copy: true, plans: 'lead' });
+    // Its plan waits for the leading lead, until the link leaves it to you.
+    expect((await team(pay)).needs).toBeUndefined();
+    const link = await call(`/teams/${pay}/link`, 'PATCH', { plans: 'user' });
+    expect(link.body.needs[0]).toMatchObject({ kind: 'plan', goal: 2 });
+
+    // What another team waits for ends once you confirmed it.
+    const refused = async (path: string, method: string, body?: unknown) => {
+      const r = await call(path, method, body);
+      expect([r.status, r.body.error.code]).toEqual([409, 'confirm_links']);
+      return r.body.error.links[0];
+    };
+    const cancel = { status: 'cancelled' };
+    expect(await refused(`/teams/${app}/tasks/3`, 'PATCH', cancel)).toMatchObject({
+      leads: false,
+      goal: 2,
+      openTasks: 1,
+    });
+    expect(await refused(`/teams/${pay}/goals/2`, 'PATCH', cancel)).toMatchObject({
+      leads: true,
+      task: 3,
+    });
+    await refused(`/teams/${pay}/stop`, 'POST', {});
+    const stopped = await call(`/teams/${pay}/stop`, 'POST', { confirmLinks: true });
+    expect(stopped.body.stopped).toBe(true);
+    expect((await team(app)).needs?.map((n) => n.kind)).toEqual(['teamRequest', 'teamStopped']);
+    expect((await call(`/teams/${pay}`, 'DELETE')).status).toBe(409);
+    const sure = new URLSearchParams({ confirmLinks: 'true' });
+    expect(mock.route(`/teams/${pay}`, 'DELETE', undefined, sure)?.status).toBe(204);
+    const tasks = (await call(`/teams/${app}/tasks`)).body.tasks as TeamTask[];
+    expect(tasks.find((t) => t.id === 3)?.status).toBe('failed');
+    expect((await team(app)).leads).toBeUndefined();
+  });
+
+  it('starts the team a lead asks for in a copy, and declines one', async () => {
+    const app = 'tm_demo00000002';
+    const body = { project: '/Users/marcus/dev/superapp', name: 'superapp-chat' };
+    const seen = await call('/teams/copies', 'POST', { ...body, dryRun: true });
+    expect(seen.body).toMatchObject({ exists: false, fits: true, branch: 'main' });
+    desktop = false;
+    expect((await call('/teams/copies', 'POST', body)).status).toBe(403);
+    desktop = true;
+    const copy = await call('/teams/copies', 'POST', body);
+    expect(copy.status).toBe(201);
+    const ledBy = { team: app, request: 1 };
+    const started = await call('/teams', 'POST', {
+      project: copy.body.path,
+      template: 'research',
+      ledBy,
+    });
+    expect(started.status).toBe(201);
+    expect(started.body.copyOf).toBe(body.project);
+    expect(started.body.ledBy).toMatchObject({ slot: 'chat', owns: ['src/chat/**'], copy: true });
+    const shop = (await call(`/teams/${app}`)).body as TeamView;
+    expect(shop.teamRequests).toBeUndefined();
+    expect(shop.leads?.length).toBe(2);
+    const again = await call(`/teams/${app}/team-requests/1`, 'POST', { allow: false });
+    expect(again.body.error.code).toBe('request_decided');
+    // One that works for another leads none.
+    const deeper = await call('/teams', 'POST', {
+      project: '/Users/marcus/dev/shop',
+      template: 'research',
+      ledBy: { team: started.body.id },
+    });
+    expect(deeper.body.error.code).toBe('team_is_led');
+    // A task for it waits for it.
+    const made = await call(`/teams/${app}/tasks`, 'POST', {
+      title: 'Chat',
+      team: 'superapp-chat',
+    });
+    expect(made.body.wait).toEqual({ kind: 'team', team: 'superapp-chat' });
+    expect(made.body.blocked).toBe('Goes to the superapp-chat team next.');
   });
 
   it('starts a team with the server refusals', async () => {
@@ -823,11 +906,13 @@ describe('MockTeams', () => {
   it('lists what needs you and answers a role the lead asks for, as the server does', async () => {
     const id = ((await call('/teams')).body.teams as TeamView[])[0].id;
     const needs = (await call('/teams/needs')).body.needs as TeamNeedOf[];
-    // Oldest first: a question passed on to you, a lead that sits quiet
+    // Oldest first: a team the lead of the demo's application asks for, a
+    // question passed on to you, a lead that sits quiet
     // though reminded of the proposal it is to answer, a final review at
     // your stage, checks that wait for a computer that is off, a role that
     // waits for room, the plan that waits for you, the lead's questions on
     // a goal, a role the lead asks for.
+    expect(needs.shift()).toMatchObject({ kind: 'teamRequest', label: 'superapp', request: 1 });
     expect(needs.map((n) => n.kind)).toEqual([
       'question',
       'stalled',
@@ -880,7 +965,8 @@ describe('MockTeams', () => {
     expect(last?.needs?.map((n) => n.kind)).not.toContain('plan');
     // A stopped team needs nothing.
     await call(`/teams/${id}/stop`, 'POST');
-    expect((await call('/teams/needs')).body.needs).toEqual([]);
+    const left = (await call('/teams/needs')).body.needs as TeamNeedOf[];
+    expect(left.filter((n) => n.team === id)).toEqual([]);
   });
 
   it('pauses a team after what works is confirmed, and lets it go on', async () => {

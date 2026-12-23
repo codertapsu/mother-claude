@@ -9,6 +9,7 @@ import {
   signal,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 
 import { ApiService, describeError } from '../../core/api.service';
 import { tr } from '../../core/i18n/i18n';
@@ -41,32 +42,37 @@ import {
   tasksNamed,
   unmerged,
 } from '../../core/teams';
+import { LinksAsk, asksLeader, atLeadingTeam } from '../../core/team-links';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { GoalQuestionsComponent } from './goal-questions.component';
 import { GoalRetroComponent } from './goal-retro.component';
 import { GoalPackagesComponent } from './goal-packages.component';
 import { GoalSuggestionsComponent } from './goal-suggestions.component';
+import { LinksAskComponent } from './links-ask.component';
 import { TaskGateComponent } from './task-gate.component';
 import { VerdictFormComponent, movedOn } from './verdict-form.component';
 import { VerdictListComponent } from './verdict-list.component';
 import { WorkDiffComponent } from './work-diff.component';
 
-/** Whether a goal's final review waits for your verdict: at your stage. */
-function waitsForYou(g: TeamGoal): boolean {
-  return g.status === 'active' && g.review?.state === 'open' && g.review.at.reviewer === 'user';
+/** Whether a goal's final review waits for your verdict: at your stage, or
+ * at the leading team's once nobody leads this one. */
+function waitsForYou(g: TeamGoal, team: TeamView): boolean {
+  if (g.status !== 'active' || g.review?.state !== 'open') return false;
+  const at = g.review.at;
+  return at.reviewer === 'user' || (at.reviewer === 'leading' && !atLeadingTeam(team, at));
 }
 
 /** The tone of a goal's status badge. */
-export function goalTone(g: TeamGoal): string {
+export function goalTone(g: TeamGoal, team: TeamView): string {
   switch (g.status) {
     case 'active':
-      if (waitsForYou(g)) return 'warn';
+      if (waitsForYou(g, team)) return 'warn';
       return g.review?.state === 'approved' ? 'ok' : 'working';
     case 'done':
       return 'ok';
     case 'planning':
-      return g.askedAt ? 'warn' : 'info';
+      return g.askedAt && !asksLeader(team, g) ? 'warn' : 'info';
     default:
       return '';
   }
@@ -74,10 +80,17 @@ export function goalTone(g: TeamGoal): string {
 
 /** A goal's status in the user's words: what waits for them says so, and
  * where its final review is. */
-export function goalStatusLabel(g: TeamGoal): string {
-  if (g.status === 'planning' && g.askedAt) return tr('Waits for your approval');
+export function goalStatusLabel(g: TeamGoal, team: TeamView): string {
+  if (g.status === 'planning' && g.askedAt) {
+    return asksLeader(team, g)
+      ? tr('Waits for the approval of {team}', { team: g.from?.label ?? '' })
+      : tr('Waits for your approval');
+  }
   if (g.status === 'active' && g.review) {
-    if (waitsForYou(g)) return tr('Waits for your final verdict');
+    if (waitsForYou(g, team)) return tr('Waits for your final verdict');
+    if (g.review.state === 'open' && atLeadingTeam(team, g.review.at)) {
+      return tr('{team} reviews it', { team: g.from?.label ?? '' });
+    }
     if (g.review.state === 'approved') return tr('Approved: the lead finishes it');
     if (g.review.state === 'open' && gatePending(g.review.gate)) {
       return tr('Mother Claude runs its checks');
@@ -109,6 +122,8 @@ export function goalStatusLabel(g: TeamGoal): string {
     GoalQuestionsComponent,
     GoalRetroComponent,
     GoalSuggestionsComponent,
+    LinksAskComponent,
+    RouterLink,
     SheetComponent,
     TaskGateComponent,
     TimeAgoComponent,
@@ -127,7 +142,33 @@ export function goalStatusLabel(g: TeamGoal): string {
               >{{ 'by {who}' | t: { who: g.createdBy } }} · <mc-time [ms]="g.createdAt"
             /></span>
           </div>
-          @if (questionsWaiting()) {
+          @if (g.from; as from) {
+            <p class="small from">
+              {{ 'A task of the {team} team, which leads this one' | t: { team: from.label } }} ·
+              <a [routerLink]="['/teams', from.team]" [queryParams]="{ task: from.task }">{{
+                'its task #{id} there' | t: { id: from.task }
+              }}</a>
+            </p>
+            @if (from.asked; as asked) {
+              <div class="notice warn came-back">
+                <strong>{{
+                  'It came back: {team} asks for changes' | t: { team: from.label }
+                }}</strong>
+                <p class="brief small">{{ asked.text }}</p>
+              </div>
+            }
+          }
+          @if (theirs() && (questionsWaiting() || asked())) {
+            <p class="notice ask theirs">
+              {{
+                asked()
+                  ? ('Its plan waits for the lead of {team}. You may answer in its place.'
+                    | t: { team: g.from?.label ?? '' })
+                  : ('The lead asks {team} about this goal. You may answer in its place.'
+                    | t: { team: g.from?.label ?? '' })
+              }}
+            </p>
+          } @else if (questionsWaiting()) {
             <p class="notice warn ask">
               {{
                 questionsWaiting() === 1
@@ -137,20 +178,23 @@ export function goalStatusLabel(g: TeamGoal): string {
               }}
             </p>
           }
-          @if (asked()) {
+          @if (asked() && !theirs()) {
             <p class="notice warn ask">
               {{
                 'The lead asks you to approve this plan: its tasks wait until you do, or until you send it back with what to change.'
                   | t
               }}
             </p>
-          } @else if (g.status === 'planning') {
+          } @else if (g.status === 'planning' && !asked()) {
             <p class="muted small">
               {{
-                byUser()
-                  ? ('The lead plans it: once its tasks are written, it asks you to approve the plan.'
+                g.from && team().ledBy
+                  ? ('The lead plans it: once its tasks are written, it asks for the plan’s approval.'
                     | t)
-                  : ('The lead plans it, and sets it going once its tasks are written.' | t)
+                  : byUser()
+                    ? ('The lead plans it: once its tasks are written, it asks you to approve the plan.'
+                      | t)
+                    : ('The lead plans it, and sets it going once its tasks are written.' | t)
               }}
             </p>
           }
@@ -501,6 +545,7 @@ export function goalStatusLabel(g: TeamGoal): string {
           @if (error()) {
             <p class="notice error" role="alert">{{ error() }}</p>
           }
+          <mc-links-ask [ask]="ending" [busy]="busy()" />
           @if (!ended()) {
             <div class="row actions">
               <button class="btn small danger" type="button" [disabled]="busy()" (click)="cancel()">
@@ -674,6 +719,14 @@ export class GoalSheetComponent {
     return g?.status === 'planning' && !!g.askedAt;
   });
   protected readonly byUser = computed(() => this.team().approvals?.plan === 'user');
+  /** What it waits for is the leading lead's to answer; you may as well. */
+  protected readonly theirs = computed(() => {
+    const g = this.goal();
+    return !!g && asksLeader(this.team(), g);
+  });
+  /** What cancelling it asks first when another team waits for it, or works
+   * on a task of it. */
+  protected readonly ending = new LinksAsk();
   protected readonly tasks = computed(() => {
     const id = this.goal()?.id;
     return this.allTasks()
@@ -747,7 +800,11 @@ export class GoalSheetComponent {
       : '';
   });
   /** What the lead does once the final review approved the goal. */
-  protected readonly finishStep = computed(() => finishWords(this.team().integration));
+  protected readonly finishStep = computed(() => {
+    const l = this.team().ledBy;
+    const handsOver = !!this.goal()?.from?.code && !!l && !l.gone;
+    return finishWords(handsOver ? { finish: 'handOver' } : this.team().integration);
+  });
   /** How many of the lead's questions wait for your answer. */
   protected readonly questionsWaiting = computed(() => {
     const g = this.goal();
@@ -870,7 +927,9 @@ export class GoalSheetComponent {
       void this.loadDecisions(g.id, g.updatedAt);
     });
     effect(() => {
-      if (this.open()) this.error.set('');
+      if (!this.open()) return;
+      this.error.set('');
+      this.ending.clear();
     });
   }
 
@@ -893,11 +952,11 @@ export class GoalSheetComponent {
   }
 
   protected tone(g: TeamGoal): string {
-    return goalTone(g);
+    return goalTone(g, this.team());
   }
 
   protected statusLabel(g: TeamGoal): string {
-    return goalStatusLabel(g);
+    return goalStatusLabel(g, this.team());
   }
 
   protected finishedText(f: GoalFinished): string {
@@ -936,7 +995,8 @@ export class GoalSheetComponent {
       this.changed.emit(await this.api.updateTeamGoal(this.team().id, g.id, patch));
       return true;
     } catch (e) {
-      this.error.set(describeError(e).text);
+      const again = () => void this.patch({ ...patch, confirmLinks: true });
+      if (!this.ending.asked(e, 'goal', again)) this.error.set(describeError(e).text);
       return false;
     } finally {
       this.busy.set(false);

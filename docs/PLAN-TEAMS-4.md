@@ -491,7 +491,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 9. `feat(teams): stop, remove or cancel across linked teams`
 - [x] 10. `feat(teams): a template names its teams, and a lead may ask for one`
 - [x] 11. `feat(teams): charters and playbooks for leading and handing over`
-- [ ] 12. `feat(ui): leading teams, copies and hand-overs`
+- [x] 12. `feat(ui): leading teams, copies and hand-overs`
 - [ ] 13. `docs(teams): teams that work for a team`
 
 ### M4 — One application in view

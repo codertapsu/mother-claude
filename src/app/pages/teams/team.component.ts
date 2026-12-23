@@ -24,6 +24,7 @@ import {
   TeamNeedOf,
   TeamTask,
   TeamView,
+  TemplateEntry,
   checkName,
   goalsInOrder,
   needsOfTeam,
@@ -32,16 +33,21 @@ import {
   upsertTask,
 } from '../../core/teams';
 import { ChecksAsk } from '../../core/team-checks';
+import { LinksAsk, TeamRequest, TeamSlotView } from '../../core/team-links';
 import { IconComponent } from '../../shared/icon.component';
 import { PageHeadComponent, PageState } from '../../shared/page-head.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { ChecksAskComponent } from './checks-ask.component';
+import { LinksAskComponent } from './links-ask.component';
 import { RoleRequestSheetComponent } from './role-request-sheet.component';
+import { StartPreset, StartTeamSheetComponent } from './start-team-sheet.component';
 import { TeamActivityComponent } from './team-activity.component';
 import { TeamBoardComponent } from './team-board.component';
+import { TeamLinksComponent } from './team-links.component';
 import { TeamNeedsComponent } from './team-needs.component';
 import { RoleToPause, TeamPauseSheetComponent, rolesToPause } from './team-pause-sheet.component';
 import { RoleTaken, TeamRosterComponent } from './team-roster.component';
+import { TeamRequestSheetComponent } from './team-request-sheet.component';
 import { TeamRoutinesComponent } from './team-routines.component';
 import { TeamThreadComponent } from './team-thread.component';
 import { TemplateSheetComponent } from './template-sheet.component';
@@ -53,6 +59,7 @@ interface Wanted {
   goal?: number;
   task?: number;
   request?: number;
+  teamRequest?: number;
   role?: string;
 }
 
@@ -65,9 +72,10 @@ function wantedOf(q: ParamMap): Wanted | null {
     goal: n('goal'),
     task: n('task'),
     request: n('request'),
+    teamRequest: n('teamRequest'),
     role: q.get('role') || undefined,
   };
-  return (w.goal ?? w.task ?? w.request ?? w.role) ? w : null;
+  return (w.goal ?? w.task ?? w.request ?? w.teamRequest ?? w.role) ? w : null;
 }
 
 /** One team: its head (pause, continue, stop, resume, remove), its brief,
@@ -87,6 +95,10 @@ function wantedOf(q: ParamMap): Wanted | null {
     IconComponent,
     PageHeadComponent,
     RoleRequestSheetComponent,
+    LinksAskComponent,
+    StartTeamSheetComponent,
+    TeamLinksComponent,
+    TeamRequestSheetComponent,
     TPipe,
     TeamActivityComponent,
     TeamNeedsComponent,
@@ -108,7 +120,10 @@ function wantedOf(q: ParamMap): Wanted | null {
           [heading]="t.label"
           [named]="true"
           [state]="stoppedState()"
-          [lede]="'{template}, in {project}' | t: { template: t.templateName, project: t.project }"
+          [lede]="
+            (t.copyOf ? '{template}, in {project}, a copy of {of}' : '{template}, in {project}')
+              | t: { template: t.templateName, project: t.project, of: t.copyOf ?? '' }
+          "
           help="teams"
         >
           @if (t.stopped) {
@@ -188,6 +203,7 @@ function wantedOf(q: ParamMap): Wanted | null {
             }
           </div>
         }
+        <mc-links-ask class="confirm" [ask]="ending" [busy]="busy()" />
         @if (t.brief) {
           <details class="brief">
             <summary class="muted small">{{ "The lead's brief" | t }}</summary>
@@ -233,6 +249,11 @@ function wantedOf(q: ParamMap): Wanted | null {
           [busy]="busy()"
           (act)="answer($event)"
           (gateToLead)="gateToLead()"
+        />
+        <mc-team-links
+          [team]="t"
+          (changedTeam)="team.set($event)"
+          (start)="startLinked({ slot: $event })"
         />
         <mc-team-roster
           [team]="t"
@@ -286,6 +307,23 @@ function wantedOf(q: ParamMap): Wanted | null {
           (answered)="requestAnswered($event)"
           (closed)="requestId.set(null)"
         />
+        <mc-team-request-sheet
+          [team]="t"
+          [request]="teamRequest()"
+          [open]="teamRequestId() !== null"
+          (answered)="teamRequestAnswered($event)"
+          (start)="startLinked({ request: $event })"
+          (closed)="teamRequestId.set(null)"
+        />
+        @if (starting(); as s) {
+          <mc-start-team-sheet
+            [open]="true"
+            [templates]="templates()"
+            [preset]="s"
+            (closed)="starting.set(null)"
+            (started)="linkedStarted($event)"
+          />
+        }
         <mc-team-pause-sheet
           [roles]="pauseAsk()"
           [busy]="busy()"
@@ -358,7 +396,8 @@ export class TeamComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly board = viewChild(TeamBoardComponent);
 
-  private readonly id = this.route.snapshot.paramMap.get('id') ?? '';
+  /** The team shown: the page goes on to another one it links to. */
+  private readonly id = signal(this.route.snapshot.paramMap.get('id') ?? '');
   protected readonly team = signal<TeamView | null>(null);
   protected readonly tasks = signal<TeamTask[]>([]);
   /** The board's goals, in its order. */
@@ -405,6 +444,18 @@ export class TeamComponent {
   protected readonly request = computed(
     () => this.team()?.roleRequests?.find((r) => r.id === this.requestId()) ?? null,
   );
+  /** The team request whose sheet is open (null: none), and that request
+   * while it is open. */
+  protected readonly teamRequestId = signal<number | null>(null);
+  protected readonly teamRequest = computed(
+    () => this.team()?.teamRequests?.find((r) => r.id === this.teamRequestId()) ?? null,
+  );
+  /** What a stop or a removal asks first when another team is linked to
+   * this one. */
+  protected readonly ending = new LinksAsk();
+  /** *Start a team* for one that works for this one; null: closed. */
+  protected readonly starting = signal<StartPreset | null>(null);
+  protected readonly templates = signal<TemplateEntry[]>([]);
   /** What confirming the checks as they are asks first (settings that
    * change nothing else). */
   protected readonly confirming = new ChecksAsk();
@@ -414,21 +465,41 @@ export class TeamComponent {
   constructor() {
     void this.load();
     const destroy = inject(DestroyRef);
+    this.route.paramMap.pipe(takeUntilDestroyed(destroy)).subscribe((p) => {
+      const id = p.get('id') ?? '';
+      if (id !== this.id()) this.show(id);
+    });
     this.realtime.teams$.pipe(takeUntilDestroyed(destroy)).subscribe((f) => {
-      if (f.team?.id === this.id) this.team.set(f.team);
-      if (f.task && f.teamId === this.id) {
+      if (f.team?.id === this.id()) this.team.set(f.team);
+      if (f.task && f.teamId === this.id()) {
         const task = f.task;
         this.tasks.update((list) => upsertTask(list, task));
       }
-      if (f.goal && f.teamId === this.id) this.goalChanged(f.goal);
-      if (f.message && f.teamId === this.id) this.messageIn(f.message);
-      if (f.removed === this.id) void this.router.navigate(['/teams']);
+      if (f.goal && f.teamId === this.id()) this.goalChanged(f.goal);
+      if (f.message && f.teamId === this.id()) this.messageIn(f.message);
+      if (f.removed === this.id()) void this.router.navigate(['/teams']);
     });
     this.realtime.refetch$.pipe(takeUntilDestroyed(destroy)).subscribe(() => void this.load());
     this.route.queryParamMap.pipe(takeUntilDestroyed(destroy)).subscribe((q) => {
       this.wanted = wantedOf(q);
       this.openWanted();
     });
+  }
+
+  /** Another team's page: nothing of the one before stays. */
+  private show(id: string): void {
+    this.id.set(id);
+    this.team.set(null);
+    this.tasks.set([]);
+    this.goals.set([]);
+    this.messages.set([]);
+    this.requestId.set(null);
+    this.teamRequestId.set(null);
+    this.changing.set(null);
+    this.pauseAsk.set(null);
+    this.starting.set(null);
+    for (const ask of [this.resuming, this.confirming, this.ending]) ask.clear();
+    void this.load();
   }
 
   /** Open what the address asked for, once the team (and its board) shows. */
@@ -441,6 +512,7 @@ export class TeamComponent {
         if (!w || !board) return;
         this.wanted = null;
         if (w.request !== undefined) this.requestId.set(w.request);
+        else if (w.teamRequest !== undefined) this.teamRequestId.set(w.teamRequest);
         else if (w.goal !== undefined) board.showGoal(w.goal);
         else if (w.task !== undefined) board.open(w.task);
         else if (w.role !== undefined) this.showRole(w.role);
@@ -465,18 +537,20 @@ export class TeamComponent {
 
   protected async load(): Promise<void> {
     this.loading.set(true);
+    const id = this.id();
     try {
       const [team, tasks, goals, thread] = await Promise.all([
-        this.api.getTeam(this.id),
-        this.api.getTeamTasks(this.id),
-        this.api.getTeamGoals(this.id),
+        this.api.getTeam(this.id()),
+        this.api.getTeamTasks(this.id()),
+        this.api.getTeamGoals(this.id()),
         // A thread that cannot be read says so in its place, and leaves the
         // team and its board.
-        this.api.getTeamMessages(this.id).then(
+        this.api.getTeamMessages(this.id()).then(
           (r) => ({ messages: r.messages, error: '' }),
           (e: unknown) => ({ messages: [] as TeamMessage[], error: describeError(e).text }),
         ),
       ]);
+      if (id !== this.id()) return;
       this.team.set(team);
       this.tasks.set(tasks.tasks);
       this.goals.set(goalsInOrder(goals.goals));
@@ -485,9 +559,9 @@ export class TeamComponent {
       this.error.set('');
       this.openWanted();
     } catch (e) {
-      this.error.set(describeError(e).text);
+      if (id === this.id()) this.error.set(describeError(e).text);
     } finally {
-      this.loading.set(false);
+      if (id === this.id()) this.loading.set(false);
     }
   }
 
@@ -517,7 +591,19 @@ export class TeamComponent {
     if (!confirm(tr('Stop every role session of this team? Their conversations are kept.'))) {
       return;
     }
-    void this.act(() => this.api.stopTeam(this.id));
+    this.stopIt(false);
+  }
+
+  /** Stop it; `links`: you saw which other team that touches. */
+  private stopIt(links: boolean): void {
+    void this.act(async () => {
+      try {
+        return await this.api.stopTeam(this.id(), links);
+      } catch (e) {
+        if (!this.ending.asked(e, 'stop', () => this.stopIt(true))) throw e;
+        return undefined;
+      }
+    });
   }
 
   /** Resume the team; `accept`: the SHA-256 of the commands the person
@@ -525,7 +611,7 @@ export class TeamComponent {
   protected resume(accept?: string): void {
     void this.act(async () => {
       try {
-        const view = await this.api.resumeTeam(this.id, this.resuming.answer(accept));
+        const view = await this.api.resumeTeam(this.id(), this.resuming.answer(accept));
         this.resuming.clear();
         return view;
       } catch (e) {
@@ -539,7 +625,7 @@ export class TeamComponent {
   protected pause(): void {
     void this.act(async () => {
       try {
-        return await this.api.pauseTeam(this.id, {});
+        return await this.api.pauseTeam(this.id(), {});
       } catch (e) {
         const ask = rolesToPause(e);
         if (!ask) throw e;
@@ -552,7 +638,7 @@ export class TeamComponent {
   /** The person saw what works: pause once each step is done, or `now`. */
   protected confirmPause(now: boolean): void {
     void this.act(async () => {
-      const view = await this.api.pauseTeam(this.id, { now, confirmed: true });
+      const view = await this.api.pauseTeam(this.id(), { now, confirmed: true });
       this.pauseAsk.set(null);
       return view;
     });
@@ -560,25 +646,59 @@ export class TeamComponent {
 
   /** Paused, still finishing steps: stop them now. */
   protected pauseNow(): void {
-    void this.act(() => this.api.pauseTeam(this.id, { now: true, confirmed: true }));
+    void this.act(() => this.api.pauseTeam(this.id(), { now: true, confirmed: true }));
   }
 
   /** The paused team goes on. */
   protected goOn(): void {
-    void this.act(() => this.api.unpauseTeam(this.id));
+    void this.act(() => this.api.unpauseTeam(this.id()));
   }
 
   protected remove(): void {
     if (!confirm(tr('Remove this team? Its board stays with the project.'))) return;
+    this.removeIt(false);
+  }
+
+  private removeIt(links: boolean): void {
     void this.act(async () => {
-      await this.api.removeTeam(this.id);
-      await this.router.navigate(['/teams']);
+      try {
+        await this.api.removeTeam(this.id(), links);
+        await this.router.navigate(['/teams']);
+      } catch (e) {
+        if (!this.ending.asked(e, 'remove', () => this.removeIt(true))) throw e;
+      }
     });
+  }
+
+  /** Start a team that works for this one: a part its template names, or
+   * the one its lead asked for. */
+  protected startLinked(part: { slot?: TeamSlotView; request?: TeamRequest }): void {
+    const slot = part.request?.slot ?? part.slot;
+    this.teamRequestId.set(null);
+    this.starting.set({
+      template: slot?.template ?? '',
+      link: { team: this.id(), ...part },
+    });
+    if (!this.templates().length) void this.loadTemplates();
+  }
+
+  private async loadTemplates(): Promise<void> {
+    try {
+      this.templates.set((await this.api.getTeamTemplates()).templates);
+    } catch (e) {
+      this.error.set(tr('Could not load the templates: {error}', { error: describeError(e).text }));
+    }
+  }
+
+  /** It runs: its page opens. */
+  protected linkedStarted(team: TeamView): void {
+    this.starting.set(null);
+    void this.router.navigate(['/teams', team.id]);
   }
 
   protected startRole(r: RoleView): void {
     void this.act(async () => {
-      const out = await this.api.startTeamRole(this.id, r.id);
+      const out = await this.api.startTeamRole(this.id(), r.id);
       if (out.state === 'waiting') {
         this.error.set(
           tr('The {role} role waits: {reasons}', {
@@ -587,16 +707,16 @@ export class TeamComponent {
           }),
         );
       }
-      return this.api.getTeam(this.id);
+      return this.api.getTeam(this.id());
     });
   }
 
   protected stopRole(r: RoleView): void {
-    void this.act(() => this.api.stopTeamRole(this.id, r.id));
+    void this.act(() => this.api.stopTeamRole(this.id(), r.id));
   }
 
   protected release(r: RoleView): void {
-    void this.act(() => this.api.releaseTeamRole(this.id, r.id));
+    void this.act(() => this.api.releaseTeamRole(this.id(), r.id));
   }
 
   /** Change the team: its roles and settings, `role` shown first. */
@@ -606,7 +726,7 @@ export class TeamComponent {
 
   /** Give a role to a running session (the roster asked the person). */
   protected take({ role, sessionId }: RoleTaken): void {
-    void this.act(() => this.api.takeTeamRole(this.id, role.id, sessionId));
+    void this.act(() => this.api.takeTeamRole(this.id(), role.id, sessionId));
   }
 
   /** A message of the thread: written here, new, or it reached a role. */
@@ -634,6 +754,9 @@ export class TeamComponent {
         return;
       case 'roleRequest':
         if (n.request !== undefined) this.requestId.set(n.request);
+        return;
+      case 'teamRequest':
+        if (n.request !== undefined) this.teamRequestId.set(n.request);
         return;
       case 'roleFailed': {
         const role = this.team()?.roles.find((r) => r.id === n.role);
@@ -665,7 +788,11 @@ export class TeamComponent {
   protected confirmGate(accept?: string): void {
     void this.act(async () => {
       try {
-        const view = await this.api.changeTeamSettings(this.id, {}, this.confirming.answer(accept));
+        const view = await this.api.changeTeamSettings(
+          this.id(),
+          {},
+          this.confirming.answer(accept),
+        );
         this.confirming.clear();
         return view;
       } catch (e) {
@@ -678,12 +805,18 @@ export class TeamComponent {
   /** The lead runs the gate again, as before Mother Claude did. */
   protected gateToLead(): void {
     void this.act(async () => {
-      const view = await this.api.changeTeamSettings(this.id, {
+      const view = await this.api.changeTeamSettings(this.id(), {
         integration: { gateRunner: null, gateMinutes: null },
       });
       this.confirming.clear();
       return view;
     });
+  }
+
+  /** A team request declined: the team as it is now. */
+  protected teamRequestAnswered(view: TeamView): void {
+    this.team.set(view);
+    this.teamRequestId.set(null);
   }
 
   /** A role request answered: the team as it is now. */

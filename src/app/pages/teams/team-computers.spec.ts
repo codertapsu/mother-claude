@@ -112,6 +112,7 @@ describe('TeamComponent: checks on other computers', () => {
         provide: ActivatedRoute,
         useValue: {
           snapshot: { paramMap: convertToParamMap({ id: team.id }) },
+          paramMap: of(convertToParamMap({ id: team.id })),
           queryParamMap: of(convertToParamMap({})),
         },
       },

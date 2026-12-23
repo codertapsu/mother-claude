@@ -33,6 +33,7 @@ import {
   TemplateReview,
   checksOf,
 } from '../../core/teams';
+import { teamIssues } from './template-teams';
 
 /** The grid nodes snap to. */
 export const GRID = 16;
@@ -1146,6 +1147,7 @@ export function localIssues(t: TeamTemplate): TemplateIssue[] {
   }
   stageIssues(t, add);
   folderIssues(t, add);
+  teamIssues(t, add);
   return out;
 }
 
