@@ -47,6 +47,9 @@ principal is the paired key the connection authenticated (see
 | device token `mcd_…`                                                    | paired phones and browsers                        | any ingress                         | Device                                                                                                                                                   |
 | hook token `mch_…`                                                      | the foreign-control plugin                        | only local, only `/hooks/*`         | Hook                                                                                                                                                     |
 | sidecar token `mcs_…`                                                   | the Path A sidecar (per run)                      | only local, only its callback route | Sidecar                                                                                                                                                  |
+| MCP token `mcm_…` — new on every launch, a 0600 file                    | Claude Code's sessions, through the plugin        | only local, only `/mcp`             | the session whose process holds the connection ([MCP.md](docs/MCP.md)); never a route, never dangerous by itself                                         |
+| ChatGPT token `mcg_…` — one for each conversation, kept in memory       | the Codex Mother Claude runs                      | only local, only `/mcp`             | that conversation, only on a connection that Codex holds ([ChatGPT](#chatgpt-beside-claude))                                                             |
+| browser token `mcx_…` — pinned to the extension's id                    | a paired browser                                  | only local, only `/ws/browser`      | Extension: its own channel ([BROWSER.md](docs/BROWSER.md)); never the HTTP routes                                                                        |
 | machine key — Ed25519, kept in the OS secret store                      | your other computers, once paired                 | only on the Machines transport      | Peer: the peer routes, with the grants this computer gave it ([Machines](#machines-your-other-computers))                                                |
 
 Tokens travel as `Authorization: Bearer`. `?token=` is accepted only from a
@@ -512,6 +515,47 @@ This is what a team adds.
   empty hooks folder. An application of several repositories is put together
   in a repository of its own that borrows their objects and writes nothing
   to them.
+
+## ChatGPT beside Claude
+
+Mother Claude can use the ChatGPT on this computer
+([CHATGPT.md](docs/CHATGPT.md)): it runs Codex, the program the ChatGPT app
+brings, as a child process and speaks to it over its own pipe.
+
+- **Off until the desktop turns it on** (_Accounts › Use ChatGPT_). Until
+  then nothing of Codex runs and nothing goes to OpenAI. From then on, what a
+  conversation reads goes there: files of its folder, web pages, and what
+  your other sessions tell it.
+- **Your own sign-in, never a key.** Codex keeps the sign-in; Mother Claude
+  neither reads that file nor writes into Codex's folder. The child gets no
+  OpenAI API key, none of Claude's tokens and none of ours, and a link to
+  sign in with is opened only when it is `https` on `openai.com`,
+  `chatgpt.com` or a subdomain.
+- **On this computer only.** No API server, not the Claude API and not a
+  Linux server reaches it, nor do their conversations through Mother
+  Claude's tools. A paired phone or computer drives its conversations as it
+  does Claude's, with the same grants.
+- **What it may do** is Codex's own sandbox: read only, its folder, or full
+  access. Full access takes the dangerous right and counts everywhere as a
+  session without permission prompts. A turn keeps the access it began with,
+  and the right of whoever writes is checked as the message goes in, not
+  only when it is sent.
+- **Its questions are cards like Claude's**, under the same rules about
+  [dangerous actions](#dangerous-actions). A card names the command and where
+  it runs, or every file, a moved one at both ends. More access is asked each
+  time. A question this version does not know, or that nobody answers, is
+  refused.
+- **Mother Claude's tools** reach it by a secret of each conversation's own
+  that opens `/mcp` and nothing else. It has the session and browser tools,
+  by the same cards, site rules and Stop. It cannot run commands on your
+  other computers and takes no part in teams.
+- **What goes between Claude and ChatGPT is asked**: the card says whose
+  words go to which company, and a saved permission covers it only when it
+  says so. ChatGPT asks before it sees which sessions there are, and gets
+  their names, never their folders.
+- **What this does not protect against**: the sandbox is Codex's, and Mother
+  Claude relies on it. What went to OpenAI is there under your ChatGPT
+  account's own data settings; Mother Claude cannot take it back.
 
 ## Machines (your other computers)
 

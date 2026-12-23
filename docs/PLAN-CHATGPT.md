@@ -1,7 +1,8 @@
 # ChatGPT in Mother Claude
 
-**Status: approved on 2026-12-23, grounded in v0.22.0 (main at `7e9e0a00`), being built. The
-[Progress](#progress) section says where it stands.** This is the plan the work follows. Where
+**Status: approved on 2026-12-23, grounded in v0.22.0 (main at `7e9e0a00`), built without its
+team role (M4) and its video tool (M5). The [Progress](#progress) section says what came out of
+each step.** This is the plan the work follows. Where
 the implementation has to depart from it, the departure and its reason are written under
 [Changes to this plan](#changes-to-this-plan) in the same commit. What ships is described in
 [CHATGPT.md](CHATGPT.md), which each milestone updates.
@@ -366,14 +367,16 @@ its card.
   found a session of Claude's, asked it what is new and wrote from the answer, answered a
   Claude session that asked it, and made a picture for one, in about 20 seconds.
 - **M3** (2026-12-23): done as changed, in two commits.
-- **M4** and **M5**: not begun. Both came from the same example, so the person says first which
-  of their parts they want.
+- **M4** and **M5**: left out, the person's decision (2026-12-24). See
+  [Changes to this plan](#changes-to-this-plan).
 - **The review of M6** (2026-12-24): three readers who had not written it went through everything
   since v0.22.0. What they found is fixed, each with a test. The ones that mattered most:
   a phone without the right to dangerous actions could write into a turn that still ran with
   full access; a moved file's destination and the folder a command runs in were not on the card;
   a text meant for one paragraph could replace a whole document kept in one editor; real keys
-  could reach a button that had the focus; and an agent's questions were refused unasked.
+  could reach a button that had the focus; and an agent's questions were refused unasked. A
+  fourth reader went through the fixes. The full test suite then ran on a Windows PC as well: a
+  command's quotes were read another way there, and some tests only held on a Mac.
 
 ## Changes to this plan
 
@@ -382,6 +385,9 @@ its card.
   with the person's permission: before anything is published, commented or sent on a social
   site, the browser's own approval card asks and shows what is written there. No store of posts,
   no tools for them and no page.
+- **No team role for ChatGPT and no video tool** (M4, M5): both came from the same example. A
+  role of a team can already ask ChatGPT for a text or a picture through the session tools, and
+  a session can put a clip together with `ffmpeg` where it is installed. Both stay possible.
 - **The extension needs a change after all** (M3): text goes into a rich text editor with real
   key events, or as a paste, and is read back; and a button that opens the system's file dialog
   is given the files through the browser instead. Found by the sixth fact, before anything was

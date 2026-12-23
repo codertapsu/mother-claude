@@ -1179,9 +1179,10 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
 
 ## ChatGPT beside Claude (docs/CHATGPT.md)
 
-`src-tauri/src/chatgpt/`; being built after
-[docs/PLAN-CHATGPT.md](docs/PLAN-CHATGPT.md). It speaks to Codex, the program
-the ChatGPT app brings (`codex app-server`, JSON lines). Invariants:
+`src-tauri/src/chatgpt/`; how it was planned, what changed on the way and
+what was left out: [docs/PLAN-CHATGPT.md](docs/PLAN-CHATGPT.md). It speaks to
+Codex, the program the ChatGPT app brings (`codex app-server`, JSON lines).
+Invariants:
 
 - **All of Codex's protocol lives in that module**, as Claude Code's files
   live in `claude/`; what a newer Codex adds is passed over, a question it
