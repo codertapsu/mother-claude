@@ -1187,12 +1187,36 @@ the ChatGPT app brings (`codex app-server`, JSON lines). Invariants:
   back to the ChatGPT app.
 - **The reader never waits for a call** (`rpc.rs`): what `told` and `asked`
   have to ask Codex, they ask in a task of their own.
+- **Its conversations are sessions** (`threads.rs`; `SessionSummary.assistant:
+  chatgpt`, absent for Claude's, whose answers stay as they were): in the
+  same snapshot, sent to, interrupted, stopped and continued through the same
+  routes (`Route::ChatGpt`). What reads Claude Code's files, accounts, plan
+  or processes asks `SessionSummary::is_claude` first, and an action only
+  Claude's sessions have answers `chatgpt::claude_only` (`409`).
+- **The conversation is Codex's**: `chatgpt.json` keeps which ones are ours
+  and how they are set, never what was said; that is asked of Codex
+  (`transcript.rs`), never read from its files. One process writes one: ours
+  is let go 10 minutes after its last turn (`RELEASE_AFTER`), and `409
+  chatgpt_open_elsewhere` offers a copy.
+- **What it may do** (`Access`: read, its folder, full) is Codex's sandbox;
+  `full` needs the dangerous right and shows as `bypassPermissions`, so every
+  gate for a session without prompts holds. Each conversation is told: the
+  person reviews (`approvalsReviewer: user`), the ChatGPT app's own browser
+  and computer control stay off, its folder is not trusted (Codex would trust
+  it for good by itself).
+- **Its questions are cards** (`approvals.rs`, `PendingSource::ChatGpt`),
+  through the one door: the card names the command or every file, never only
+  ChatGPT's reason. A saved permission for files covers a change of several
+  only when it covers each (`rules::others_of`); an ask for more access
+  (`approvals::ACCESS`) is never remembered. A question it does not know, or
+  nobody answers, is refused.
 - Its sign-in link opens through `claude/browser.rs` too
   (`Link::parse_openai`: `openai.com`, `chatgpt.com`).
 - **Tests never start the real one**: Codex is looked for only once `lib.rs`
   called `chatgpt.enable_for_real()`; they name `fake-codex.py`
   (`chatgpt.use_program`), whose messages follow the schema `codex app-server
-  generate-json-schema` writes.
+  generate-json-schema --experimental` writes. `tests/chatgpt/live.rs` is the
+  one that does, `#[ignore]`d: it uses a little of the person's plan.
 
 ## The browser extension (docs/BROWSER.md)
 

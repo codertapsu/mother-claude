@@ -16,6 +16,7 @@ const IDS = [
   'approvals',
   'permissions',
   'new-session',
+  'chatgpt',
   'sessions-together',
   'phone',
   'internet',

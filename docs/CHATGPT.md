@@ -50,8 +50,10 @@ has not been tried on a PC with ChatGPT yet.
 One `codex app-server` for the whole computer, JSON lines over its own pipe
 (`chatgpt/rpc.rs`). The first thing that needs it starts it (about 0.2 s), and
 it ends when nothing has needed it for 90 seconds, when ChatGPT is turned off
-or with Mother Claude. Codex lets **one process write a conversation**, so
-ending ours is what lets the ChatGPT app go on with one.
+or with Mother Claude. Codex lets **one process write a conversation**: ours
+lets go of one nobody uses (`thread/unsubscribe`, with
+`thread_unload_delay_secs=2` on our start line so it is free a moment later),
+and the ChatGPT app can go on with it.
 
 - An answer that does not come in time, a refusal and a Codex that ended are
   three different errors, the last two in Codex's own words.
@@ -85,10 +87,101 @@ app out too.
 what:"status"}`. The changes are audited (`chatgpt.enabled`,
 `chatgpt.sign_in`, …), without the account's email.
 
+## Conversations
+
+A ChatGPT conversation is a session like the others: the same list, page,
+cards and phone, `assistant: "chatgpt"` and `surface: "chatgpt"` in its
+summary (both absent, and nothing else different, for Claude's). It runs
+through the session routes, which send what is about one to
+`chatgpt::threads` (`Route::ChatGpt`).
+
+**What is kept where.** The conversation is Codex's (`~/.codex`), so it is in
+the ChatGPT app too. Mother Claude keeps which ones are its own, with their
+folder, name, model, effort and access, in `<app data dir>/chatgpt.json`
+(0600), and reads what was said from Codex when somebody looks
+(`thread/items/list`, `chatgpt/transcript.rs`), never from its files.
+
+**Sending** (`chatgpt/threads.rs`). A message starts a turn; one sent while a
+turn runs goes into that turn at once (`turn/steer`), shows as waiting until
+Codex says it took it, and starts the next turn if an interrupt left it
+behind. *Send now* is that interrupt. A turn that takes no message (it
+summarizes earlier ones) gets it afterwards, and it can be taken back until
+then. Nothing is lost and nothing is sent twice.
+
+**What it may do** is Codex's own sandbox:
+
+| Access | Codex's sandbox | Beyond it |
+|---|---|---|
+| `read` | read only | it asks |
+| `folder` (the default) | writes in its folder and the temporary ones, no network | it asks |
+| `full` | none | it never asks: the dangerous right to choose, and shown and treated as a session without permission prompts everywhere |
+
+Model, effort and access can be changed at any time and hold from the next
+turn. For each conversation Mother Claude also tells Codex:
+
+- the **person** answers its questions (`approvalsReviewer: user`), never
+  Codex's own automatic reviewer;
+- the ChatGPT app's own **browser and computer control stay off**;
+- its folder is **not trusted**: Codex would otherwise mark it trusted for
+  good as soon as a conversation that may write starts there, and load that
+  project's own settings and hooks from then on. The person's Codex settings
+  stay as they are.
+
+**Its questions are cards** (`chatgpt/approvals.rs`, `source: "chatgpt"`): a
+command, a change of files with every file's diff, a site, more access for one
+answer, a question of its own, an app's tool. The card names the command or
+the files, never only the reason ChatGPT gives. The rules about dangerous
+actions and the saved permissions apply as to Claude's, with two differences:
+a permission for files covers a change of several only when it covers **each**
+of them, and an ask for **more access** is always asked. A question nobody
+answers, or that this build does not know, is refused.
+
+**Pictures** (`chatgpt/images.rs`) come from Codex's image tool, on the plan.
+Each is served from the file Codex names (only inside its own folder of
+pictures) or from the conversation itself, only PNG, JPEG, GIF or WebP by its
+first bytes. *Save to the project* writes it into `pictures/` of the
+conversation's folder, never through a link and never over a file.
+
+**Letting go.** Mother Claude lets go of a conversation 10 minutes after its
+last turn, or at once with *Close it here*. After a day without a message it
+leaves the running ones. While another program has it open, it can be read
+here, and writing answers `409 chatgpt_open_elsewhere`: *Go on in a copy*.
+
+**From the ChatGPT app.** *New session* › *Go on with a conversation from the
+ChatGPT app…* lists the app's own, asked for each time, never kept. One
+brought in stays the same conversation in both.
+
+What there is only for Claude's sessions answers so (`409`): permission mode,
+ultracode, thinking, a pause, another account, moving or copying it to another
+computer. The usage guard, backups and the deleting of data leave these
+conversations alone; Claude's plan is not theirs.
+
+| Route | Who | Does |
+|---|---|---|
+| `POST /api/sessions {assistant: "chatgpt", cwd, prompt?, images?, model?, effort?, access?}` | as for Claude's | start one, in a folder the same rules allow |
+| `GET /api/chatgpt/models` | anyone signed in | the models of this plan, with their efforts |
+| `POST /api/sessions/{id}/access {access}` | anyone signed in (`full`: the dangerous right) | what it may do |
+| `POST /api/sessions/{id}/continue {fork: true}` | as for Claude's | go on in a copy |
+| `POST /api/sessions/{id}/rm` | anyone signed in | out of the list here; ChatGPT keeps it |
+| `GET /api/sessions/{id}/pictures/{turn}/{item}/{n}` · `POST …/save {folder?, name?}` | anyone signed in | a picture; into the project |
+| `GET /api/chatgpt/conversations?q=&after=` | anyone signed in, never another computer | the ChatGPT app's own |
+| `POST /api/chatgpt/conversations/{id}/bring {access?, folder?}` | the same | go on with one here (`409 folder_elsewhere` when its folder is not here) |
+
+A paired computer sees and drives them as it does Claude's sessions (`view`,
+`control`), and may start one where the other computer gives it `control`.
+
 ## Tests
 
 No test starts the real Codex: it is looked for only once `lib.rs` called
 `chatgpt.enable_for_real()`, and the tests name `tests/fixtures/fake-codex.py`
 (`chatgpt.use_program`), which plays the app-server. Its messages follow the
-schema the real one writes (`codex app-server generate-json-schema --out
-<dir>`).
+schema the real one writes (`codex app-server generate-json-schema
+--experimental --out <dir>`).
+
+One test is for the real one and runs only when asked for, after an update of
+the ChatGPT app or of what we say to it. It takes a few short turns of the
+lightest model and one picture of the plan, and deletes its conversations:
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml --test chatgpt -- --ignored --nocapture
+```

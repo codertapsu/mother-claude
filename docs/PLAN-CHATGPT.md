@@ -352,7 +352,13 @@ its card.
 | 5 | Whether the plan has *Sound* | **It does** (Plus): a three-second sound took 15 s and came as a WAV file |
 | 6 | Business Suite accepts a text and an uploaded picture from the extension | **Not with the extension of today.** Its editor rebuilds itself while text goes in: typing kept the first letter, filling the last line, and *Publish* could be pressed on both. Its picture button opens the system's file dialog, with no file field on the page. See [Changes to this plan](#changes-to-this-plan) |
 
-- **M0**: being built.
+- **M0** (2026-12-23): done, seven commits: the six planned and a fix of an old fault the tests
+  met on the way (a moved session asked for many times at once was started more than once).
+- **M1** (2026-12-23): done, the ten commits planned. Tried once with the real ChatGPT: a
+  conversation that takes a message in the middle of a turn, is told no for something outside
+  its folder, makes a picture that is saved into the project, is interrupted, goes on after
+  Codex ended, and goes on in a copy.
+- **M2**: being built.
 
 ## Changes to this plan
 
@@ -367,3 +373,12 @@ its card.
   folder by itself when a conversation that may write starts there, and loads that project's own
   settings and hooks from then on. Mother Claude starts it as untrusted, for that conversation
   only, so the person's Codex settings stay as they are.
+- **A message sent while ChatGPT works goes into that turn at once**, and *Send now* interrupts the
+  turn (M1). The plan had it the other way round: *Send now* as the message into the turn. Codex
+  takes a message at its next step by itself, so waiting for a button would only have been slower.
+- **Interrupting and steering were built before the approval cards** (M1), not after them: the
+  cards' tests interrupt a turn that waits for an answer.
+- **What a ChatGPT conversation is not allowed asks for every file it names** (M1): one of Codex's
+  questions can be about several files, or about folders and the network together, which Claude's
+  never are. A saved permission has to cover each file, and an ask for more access is never
+  remembered.

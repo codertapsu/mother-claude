@@ -1145,8 +1145,12 @@ const TOPICS: HelpTopicSource[] = [
         tips: [
           'Images can be PNG, JPEG, GIF or WebP: up to 10, 5 MB each.',
           '**Custom…** under **Model** takes any model id.',
+          'If the ChatGPT app is on this computer, **Assistant** chooses between Claude and ChatGPT.',
         ],
-        links: [{ label: 'Open New session', path: '/new' }],
+        links: [
+          { label: 'Open New session', path: '/new' },
+          { label: 'Talk to ChatGPT', path: '/help/chatgpt' },
+        ],
       },
       {
         heading: 'Which account it runs under',
@@ -1162,6 +1166,97 @@ const TOPICS: HelpTopicSource[] = [
           'Pick one of the recent projects: typing any folder is for the desktop app.',
           'A new session starts only in a folder Claude Code already trusts on your computer (opened there once). Otherwise you see `untrusted_cwd`: open the folder in Claude Code on the computer once.',
           '**Bypass permissions** can be chosen only in the desktop app, or on a device allowed dangerous actions.',
+        ],
+      },
+    ],
+  },
+  {
+    id: 'chatgpt',
+    title: 'Talk to ChatGPT',
+    icon: 'sparkle',
+    group: 'sessions',
+    summary:
+      'Use the ChatGPT on this computer beside Claude: for writing, pictures or another opinion.',
+    intro:
+      'With the ChatGPT app installed and signed in, you can talk to ChatGPT here. Its conversations are in the same list as your Claude sessions, ask you in the same cards and work from your phone. They use your own ChatGPT plan, and what ChatGPT reads goes to OpenAI, as in its app.',
+    keywords: ['openai', 'gpt', 'codex', 'image', 'picture', 'draw', 'write', 'post', 'assistant'],
+    sections: [
+      {
+        heading: 'Turn it on',
+        steps: [
+          'Install the ChatGPT app from chatgpt.com/download and sign in to it.',
+          'In the desktop app, open **Accounts** and press **Use ChatGPT** under **ChatGPT**.',
+          "If nobody is signed in, press **Sign in**: ChatGPT's own page opens in your browser.",
+        ],
+        points: [
+          'It uses your ChatGPT plan, never an API key. **Accounts** › **Usage** shows how much of its 5 hours and its week is used. The ChatGPT app uses the same plan, and pictures use more of it than text.',
+          'There is no sign-out here: it would sign the ChatGPT app out too.',
+        ],
+        links: [{ label: 'Open Accounts', path: '/accounts' }],
+      },
+      {
+        heading: 'Start a conversation',
+        steps: [
+          'Press **New session** and choose **ChatGPT** under **Assistant**.',
+          'Pick a project. ChatGPT works in that folder.',
+          'Under **Options**, choose a **Model**, an **Effort** and **What ChatGPT may do**, or leave them as they are.',
+          'Write the first prompt and press **Start session**.',
+        ],
+        tips: [
+          'A message you send while ChatGPT works goes into the same answer. **Send now** stops what it is doing and starts with your message.',
+          'You can schedule a prompt for it, as for a Claude session.',
+        ],
+        links: [{ label: 'Open New session', path: '/new' }],
+      },
+      {
+        heading: 'What it may do',
+        terms: [
+          {
+            term: 'Read only',
+            text: 'It reads the folder and changes nothing. It asks before it does more.',
+          },
+          {
+            term: 'Work in this folder',
+            text: 'It changes files in the folder. It asks before anything outside it, and before it uses the network.',
+          },
+          {
+            term: 'Full access',
+            text: 'It does everything without asking. Only the desktop app, or a device allowed dangerous actions, can choose it.',
+          },
+        ],
+        points: [
+          'It asks in a card, as Claude does: with the command, or with every file and its changes. **Allow for…** and your saved permissions work the same.',
+          'Change it above the message box whenever you like. It holds from the next answer on.',
+          "ChatGPT's own control of your browser and your computer stays off in these conversations.",
+        ],
+        links: [
+          { label: 'How approvals work', path: '/help/approvals' },
+          { label: 'How permissions work', path: '/help/permissions' },
+        ],
+      },
+      {
+        heading: 'Pictures',
+        points: [
+          'Ask for a picture in your own words. It appears in the conversation; press it to see it at full size.',
+          '**Save to the project** puts it into the folder `pictures` of the project. It never replaces a file.',
+          'You can send ChatGPT pictures too: attach them to a message.',
+        ],
+      },
+      {
+        heading: 'Together with the ChatGPT app',
+        points: [
+          'A conversation started here is in the ChatGPT app too. It stays there when you **Take it out of this list**.',
+          'To go on here with one from the app: **New session**, **ChatGPT**, **Go on with a conversation from the ChatGPT app…**.',
+          'Only one of the two can write in a conversation at a time. Mother Claude lets go of it 10 minutes after the last answer, or at once with **Close it here** in its menu.',
+          'If the app has it open, **Go on in a copy** continues it here, and the first one stays as it is.',
+        ],
+      },
+      {
+        heading: 'What is different from a Claude session',
+        points: [
+          'There are no slash commands, plugins, ultracode or pause. **Interrupt** stops it.',
+          'It stays on the computer it was started on: Mother Claude does not move it, copy it to another computer or back it up.',
+          'It is never reachable through the HTTP API.',
         ],
       },
     ],

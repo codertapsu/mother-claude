@@ -1144,8 +1144,12 @@ const TOPICS: HelpTopicSource[] = [
         tips: [
           'Ảnh có thể là PNG, JPEG, GIF hoặc WebP: tối đa 10 ảnh, mỗi ảnh 5 MB.',
           '**Tùy chỉnh…** trong **Mô hình** nhận bất kỳ id mô hình nào.',
+          'Nếu máy tính này có ứng dụng ChatGPT, mục **Trợ lý** cho bạn chọn Claude hoặc ChatGPT.',
         ],
-        links: [{ label: 'Mở trang Phiên mới', path: '/new' }],
+        links: [
+          { label: 'Mở trang Phiên mới', path: '/new' },
+          { label: 'Trò chuyện với ChatGPT', path: '/help/chatgpt' },
+        ],
       },
       {
         heading: 'Phiên chạy bằng tài khoản nào',
@@ -1161,6 +1165,97 @@ const TOPICS: HelpTopicSource[] = [
           'Chọn một trong các dự án gần đây: gõ thư mục bất kỳ chỉ làm được trên ứng dụng máy tính.',
           'Phiên mới chỉ bắt đầu được trong thư mục mà Claude Code đã tin cậy trên máy tính của bạn (đã mở ở đó một lần). Nếu không, bạn sẽ thấy `untrusted_cwd`: hãy mở thư mục đó trong Claude Code trên máy tính một lần.',
           'Chỉ chọn được **Bỏ qua quyền** trong ứng dụng máy tính, hoặc trên thiết bị được phép thực hiện thao tác nguy hiểm.',
+        ],
+      },
+    ],
+  },
+  {
+    id: 'chatgpt',
+    title: 'Trò chuyện với ChatGPT',
+    icon: 'sparkle',
+    group: 'sessions',
+    summary:
+      'Dùng ChatGPT trên máy tính này bên cạnh Claude: để viết nội dung, tạo hình ảnh hoặc hỏi thêm một ý kiến.',
+    intro:
+      'Khi ứng dụng ChatGPT đã được cài và đăng nhập, bạn có thể trò chuyện với ChatGPT ngay tại đây. Các cuộc trò chuyện nằm chung danh sách với phiên Claude, hỏi bạn bằng cùng loại thẻ và dùng được từ điện thoại. Chúng dùng gói ChatGPT của chính bạn, và những gì ChatGPT đọc sẽ được gửi tới OpenAI, giống như trong ứng dụng của nó.',
+    keywords: ['hình ảnh', 'vẽ', 'viết', 'bài đăng', 'trợ lý'],
+    sections: [
+      {
+        heading: 'Bật ChatGPT',
+        steps: [
+          'Cài ứng dụng ChatGPT từ chatgpt.com/download và đăng nhập.',
+          'Trong ứng dụng máy tính, mở **Tài khoản** và nhấn **Dùng ChatGPT** ở mục **ChatGPT**.',
+          'Nếu chưa ai đăng nhập, nhấn **Đăng nhập**: trang của chính ChatGPT sẽ mở trong trình duyệt.',
+        ],
+        points: [
+          'Mother Claude dùng gói ChatGPT của bạn, không bao giờ dùng khóa API. **Tài khoản** › **Mức dùng** cho biết đã dùng bao nhiêu trong hạn mức 5 giờ và hằng tuần. Ứng dụng ChatGPT dùng chung gói này, và hình ảnh tốn nhiều hơn văn bản.',
+          'Ở đây không có nút đăng xuất: làm vậy sẽ đăng xuất cả ứng dụng ChatGPT.',
+        ],
+        links: [{ label: 'Mở Tài khoản', path: '/accounts' }],
+      },
+      {
+        heading: 'Bắt đầu một cuộc trò chuyện',
+        steps: [
+          'Nhấn **Phiên mới** và chọn **ChatGPT** ở mục **Trợ lý**.',
+          'Chọn một dự án. ChatGPT làm việc trong thư mục đó.',
+          'Ở **Tùy chọn**, chọn **Mô hình**, **Mức nỗ lực** và **ChatGPT được làm gì**, hoặc để nguyên.',
+          'Viết lời nhắc đầu tiên rồi nhấn **Bắt đầu phiên**.',
+        ],
+        tips: [
+          'Tin nhắn bạn gửi khi ChatGPT đang làm sẽ được đưa vào chính câu trả lời đó. **Gửi ngay** dừng việc nó đang làm và bắt đầu với tin nhắn của bạn.',
+          'Bạn có thể hẹn giờ gửi lời nhắc cho nó, giống như với phiên Claude.',
+        ],
+        links: [{ label: 'Mở Phiên mới', path: '/new' }],
+      },
+      {
+        heading: 'ChatGPT được làm gì',
+        terms: [
+          {
+            term: 'Chỉ đọc',
+            text: 'Nó đọc thư mục và không sửa gì. Muốn làm hơn, nó sẽ hỏi trước.',
+          },
+          {
+            term: 'Làm việc trong thư mục này',
+            text: 'Nó sửa tệp trong thư mục. Nó hỏi trước khi làm gì bên ngoài và trước khi dùng mạng.',
+          },
+          {
+            term: 'Không giới hạn',
+            text: 'Nó làm mọi thứ mà không hỏi. Chỉ ứng dụng máy tính, hoặc thiết bị được phép thực hiện thao tác nguy hiểm, mới chọn được.',
+          },
+        ],
+        points: [
+          'Nó hỏi bằng thẻ như Claude: kèm câu lệnh, hoặc kèm từng tệp với các thay đổi. **Cho phép và ghi nhớ…** cùng các quyền đã lưu của bạn hoạt động như nhau.',
+          'Bạn đổi được bất cứ lúc nào ở phía trên ô nhập tin nhắn. Thay đổi có hiệu lực từ câu trả lời kế tiếp.',
+          'Khả năng tự điều khiển trình duyệt và máy tính của chính ChatGPT luôn tắt trong các cuộc trò chuyện này.',
+        ],
+        links: [
+          { label: 'Cách duyệt yêu cầu', path: '/help/approvals' },
+          { label: 'Cách quyền hoạt động', path: '/help/permissions' },
+        ],
+      },
+      {
+        heading: 'Hình ảnh',
+        points: [
+          'Cứ mô tả hình ảnh bạn muốn bằng lời. Hình sẽ hiện trong cuộc trò chuyện; nhấn vào để xem ở kích thước đầy đủ.',
+          '**Lưu vào dự án** đặt hình vào thư mục `pictures` của dự án. Không bao giờ ghi đè lên tệp có sẵn.',
+          'Bạn cũng có thể gửi hình cho ChatGPT: đính kèm vào tin nhắn.',
+        ],
+      },
+      {
+        heading: 'Dùng cùng ứng dụng ChatGPT',
+        points: [
+          'Cuộc trò chuyện bắt đầu ở đây cũng có trong ứng dụng ChatGPT. Nó vẫn ở đó khi bạn chọn **Bỏ khỏi danh sách này**.',
+          'Để tiếp tục ở đây một cuộc trò chuyện từ ứng dụng: **Phiên mới**, **ChatGPT**, **Tiếp tục một cuộc trò chuyện từ ứng dụng ChatGPT…**.',
+          'Mỗi lúc chỉ một trong hai bên viết được vào một cuộc trò chuyện. Mother Claude nhả ra 10 phút sau câu trả lời cuối, hoặc ngay lập tức khi bạn chọn **Đóng ở đây** trong menu.',
+          'Nếu ứng dụng đang mở cuộc trò chuyện đó, **Tiếp tục trong một bản sao** sẽ tiếp tục ở đây, còn cuộc ban đầu giữ nguyên.',
+        ],
+      },
+      {
+        heading: 'Khác gì với phiên Claude',
+        points: [
+          'Không có lệnh gạch chéo, plugin, ultracode hay tạm dừng. **Ngắt** sẽ dừng nó.',
+          'Nó ở lại máy tính nơi nó bắt đầu: Mother Claude không chuyển, không sao chép sang máy khác và không sao lưu nó.',
+          'Không bao giờ truy cập được nó qua HTTP API.',
         ],
       },
     ],

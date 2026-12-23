@@ -101,6 +101,7 @@ describe('HelpComponent', () => {
       'approvals',
       'permissions',
       'new-session',
+      'chatgpt',
       'sessions-together',
     ]);
     expect(idsOf('teams')).toEqual(['teams', 'teams-apps', 'capacity']);
