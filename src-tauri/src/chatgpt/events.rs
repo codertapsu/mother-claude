@@ -322,6 +322,14 @@ pub fn events_of(session: &str, turn: &str, item: &Value, cwd: Option<&str>) -> 
     }
 }
 
+/// The file of a picture this item made, as Codex saved it.
+pub fn made_at(item: &Value) -> Option<&str> {
+    let good = kind_of(item) == "imageGeneration"
+        && item.get("failure").is_none_or(Value::is_null)
+        && item.get("status").and_then(Value::as_str) != Some("failed");
+    good.then(|| text_of(item, "savedPath")).flatten()
+}
+
 /// The events of one file's change: the call and its patch.
 fn change_events(
     item: &str,

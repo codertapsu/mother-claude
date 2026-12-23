@@ -195,9 +195,10 @@ struct Conversation {
     delta: Option<Delta>,
     /// Items that began and have not ended, by id (approvals name them).
     running: HashMap<String, Value>,
-    /// The last message of the turn that runs: its answer to a session that
-    /// asked (`mcp::sessions`).
+    /// The last message of the turn that runs, and the pictures made in it:
+    /// its answer to a session that asked (`mcp::sessions`).
     said: Option<String>,
+    made: Vec<String>,
     log: Option<transcript::Log>,
     /// Nothing happened in it since.
     quiet_since: Option<Instant>,
@@ -939,7 +940,9 @@ pub async fn send(
         k.active_at = now_ms();
         if !text.trim().is_empty() {
             k.last_prompt = Some(clip(text, 240));
-            k.first_prompt.get_or_insert_with(|| clip(text, 240));
+            // What names it: not the line on which session asked.
+            k.first_prompt
+                .get_or_insert_with(|| clip(crate::mcp::sessions::words_of(text), 240));
         }
         c.quiet_since = Some(Instant::now());
     });
@@ -1101,6 +1104,7 @@ fn begin(state: &AppState, id: &str, turn: &str) {
         });
         c.error = None;
         c.said = None;
+        c.made.clear();
         c.activity = Some(since_now(Activity::new(ActivityKind::Thinking, "Thinking")));
     });
 }
@@ -1646,6 +1650,7 @@ fn item_ended(state: &AppState, id: &str, params: &Value) {
             c.kept.last_message = Some(clip(said, 240));
             c.said = Some(said.to_string());
         }
+        c.made.extend(events::made_at(item).map(str::to_string));
         c.kept.active_at = now_ms();
         c.quiet_since = Some(Instant::now());
     });
@@ -1763,9 +1768,10 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
             ran.map(|t| (t.started.elapsed().as_millis() as u64, t.started_at)),
             !c.waiting.is_empty(),
             c.said.take(),
+            std::mem::take(&mut c.made),
         )
     });
-    let Some((ran, left, said)) = ending else {
+    let Some((ran, left, said, made)) = ending else {
         return;
     };
     // A session that asked it something hears how it ended.
@@ -1775,7 +1781,7 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
         _ => said,
     };
     let good = !failed && status != Some("interrupted");
-    crate::mcp::sessions::turn_ended(state, id, answer.as_deref(), !good, left);
+    crate::mcp::sessions::chatgpt_turn_ended(state, id, answer.as_deref(), made, !good, left);
     // The bubble of an answer that was cut off goes.
     ws::publish_stream(
         state,
@@ -1832,7 +1838,14 @@ pub async fn codex_ended(state: &AppState, why: Option<&str>) {
                 });
             });
             say(state, &id, "error", UiKind::Error, text.clone());
-            crate::mcp::sessions::turn_ended(state, &id, Some(&text), true, false);
+            crate::mcp::sessions::chatgpt_turn_ended(
+                state,
+                &id,
+                Some(&text),
+                Vec::new(),
+                true,
+                false,
+            );
             crate::server::push::on_session_failed(state, &id, &text);
             crate::pending::withdraw_session(state, &id, "process exited").await;
         }

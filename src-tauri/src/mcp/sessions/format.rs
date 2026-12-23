@@ -71,6 +71,25 @@ pub(crate) fn message(me: &Me, kind: Kind, text: &str) -> String {
     format!("{}\n\n{}", attribution(me, kind), text.trim())
 }
 
+/// What such a text says, without its first line; any other text as it is.
+pub(crate) fn words_of(text: &str) -> &str {
+    let ours = [
+        "[Message from the ",
+        "[Question from the ",
+        "[Started by the ",
+    ];
+    match text.split_once("]\n\n") {
+        Some((line, words))
+            if ours.iter().any(|o| line.starts_with(o))
+                && !line.contains('\n')
+                && line.contains(" through Mother Claude — ") =>
+        {
+            words
+        }
+        _ => text,
+    }
+}
+
 /// One entry of a read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Line {
@@ -121,6 +140,7 @@ fn line(e: &UiEvent, tools: bool) -> Option<Line> {
             ),
         ),
         (UiKind::Error, _) => (true, format!("[error{when}] {}", text?)),
+        (UiKind::Image, UiRole::Assistant) => (false, format!("[it made a picture{when}]")),
         (UiKind::Compact, _) => (false, format!("[the conversation was compacted{when}]")),
         (UiKind::Tool, _) if tools => {
             let t = e.tool.as_ref()?;
@@ -243,6 +263,14 @@ pub(crate) fn answer_of(events: &[UiEvent]) -> Option<String> {
         return None;
     }
     Some(keep_end(&texts.join("\n\n"), ANSWER_MAX))
+}
+
+/// How many pictures it made in `events`.
+pub(crate) fn pictures_in(events: &[UiEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| e.agent_id.is_none() && e.kind == UiKind::Image && e.role != UiRole::User)
+        .count()
 }
 
 /// `s`, or its last `n` characters after `…`.

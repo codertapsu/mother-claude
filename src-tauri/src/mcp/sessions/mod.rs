@@ -17,8 +17,9 @@
 //! * `session_ask {session, computer?, question, timeout_s?, start_if_ended?}`
 //!   — the same, then waits for that session's turn to end and answers what
 //!   it said (on a timeout, what is known so far).
-//! * `session_start {folder? | project?, computer?, prompt, model?, wait?,
-//!   timeout_s?}` — a new owned session here or on a paired computer.
+//! * `session_start {folder? | project?, computer?, assistant?, prompt,
+//!   model?, wait?, timeout_s?}` — a new session Mother Claude runs, Claude's
+//!   or ChatGPT's, here or on a paired computer.
 //!
 //! **Approvals.** Reading, messaging, asking and starting each raise a card
 //! (`PendingSource::Session`, on the calling session) unless a permission
@@ -61,7 +62,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::{Registry, ToolAnnotations, ToolCtx, ToolDef, ToolError, ToolOutput};
-use crate::claude::model::PendingItem;
+use crate::claude::model::{Assistant, PendingItem};
 use crate::state::AppState;
 
 /// How long an approval waits for someone to answer.
@@ -91,6 +92,8 @@ pub(crate) struct TurnEnd {
     pub count: u64,
     /// The turn's last message.
     pub text: Option<String>,
+    /// The pictures ChatGPT made in it: their files here.
+    pub pictures: Vec<String>,
     pub is_error: bool,
     /// Messages still queued started the next turn at once.
     pub more: bool,
@@ -114,15 +117,14 @@ impl Turns {
         self.lock().get(id).cloned().unwrap_or_default()
     }
 
-    fn note(&self, id: &str, text: Option<&str>, is_error: bool, more: bool) {
+    fn note(&self, id: &str, end: TurnEnd) {
         let mut m = self.lock();
-        let at = crate::claude::registry::now_ms();
         let e = m.entry(id.to_string()).or_default();
-        e.count += 1;
-        e.text = text.map(str::to_string);
-        e.is_error = is_error;
-        e.more = more;
-        e.at = at;
+        *e = TurnEnd {
+            count: e.count + 1,
+            at: crate::claude::registry::now_ms(),
+            ..end
+        };
         if m.len() > TURNS_KEPT {
             if let Some(oldest) = m.iter().min_by_key(|(_, t)| t.at).map(|(k, _)| k.clone()) {
                 m.remove(&oldest);
@@ -131,11 +133,35 @@ impl Turns {
     }
 }
 
-/// A turn ended (`claude::control`: an owned session's `result`;
-/// `chatgpt::threads`): `more` when messages that wait start the next one at
-/// once.
+/// An owned session's turn ended (`claude::control`, its stream's
+/// `result`): `more` when queued messages start the next one at once.
 pub fn turn_ended(state: &AppState, id: &str, text: Option<&str>, is_error: bool, more: bool) {
-    state.mcp.turns().note(id, text, is_error, more);
+    chatgpt_turn_ended(state, id, text, Vec::new(), is_error, more);
+}
+
+/// A ChatGPT conversation's turn ended (`chatgpt::threads`), with the
+/// pictures it made.
+pub fn chatgpt_turn_ended(
+    state: &AppState,
+    id: &str,
+    text: Option<&str>,
+    pictures: Vec<String>,
+    is_error: bool,
+    more: bool,
+) {
+    let end = TurnEnd {
+        text: text.map(str::to_string),
+        pictures,
+        is_error,
+        more,
+        ..Default::default()
+    };
+    state.mcp.turns().note(id, end);
+}
+
+/// What a message says, without the line on which session it comes from.
+pub fn words_of(text: &str) -> &str {
+    format::words_of(text)
 }
 
 /// Whether a card of these tools ([`approve::item`]) is between Claude and
@@ -217,6 +243,17 @@ fn message_arg(args: &Value, key: &str) -> Result<String, ToolError> {
         )));
     }
     Ok(m)
+}
+
+/// `assistant`: Claude Code (the default, `None`) or ChatGPT.
+fn assistant_arg(args: &Value) -> Result<Option<Assistant>, ToolError> {
+    match text(args, "assistant").as_deref() {
+        None | Some("claude") => Ok(None),
+        Some("chatgpt") => Ok(Some(Assistant::ChatGpt)),
+        Some(_) => Err(ToolError::invalid(
+            "assistant is \"claude\" or \"chatgpt\".",
+        )),
+    }
 }
 
 /// `timeout_s`: 1 to [`ASK_MAX_SECS`], else the default.
@@ -392,7 +429,8 @@ pub(crate) fn register(r: &mut Registry) {
             "Ask another session (a Claude Code session or a ChatGPT conversation, here or on a \
              paired computer) something and wait for its answer: the question goes to it as a \
              message saying it comes from this session, and when that session's turn ends its \
-             reply is returned. Waits up to timeout_s (default 300, at most 1800); on a timeout \
+             reply is returned, with the files of any pictures ChatGPT made (pictures). Waits up \
+             to timeout_s (default 300, at most 1800); on a timeout \
              it says what it knows and session_read shows the answer later. A session that ended \
              is continued with the question unless start_if_ended is false. Asks the user's \
              approval in Mother Claude unless a permission covers it.",
@@ -439,9 +477,11 @@ pub(crate) fn register(r: &mut Registry) {
         def(
             "session_start",
             "Start a session in a project",
-            "Start a new Claude Code session that Mother Claude runs, in a project folder here \
-             or on a paired computer, with a first message (saying it comes from this session). \
-             Name the folder (an absolute path on that computer) or the project (its folder's \
+            "Start a new session that Mother Claude runs, in a project folder here or on a \
+             paired computer, with a first message (saying it comes from this session): a Claude \
+             Code session, or with assistant: \"chatgpt\" a ChatGPT conversation, for writing, \
+             pictures or a second opinion; it can change files in that folder only. Name the \
+             folder (an absolute path on that computer) or the project (its folder's \
              name; session_list with projects: true lists them). The folder must be one Claude \
              Code was used in there. wait: true waits for its first turn to end and returns its \
              answer (up to timeout_s). Asks the user's approval in Mother Claude unless a \
@@ -452,8 +492,9 @@ pub(crate) fn register(r: &mut Registry) {
                     "folder": { "type": "string", "description": "The project folder, an absolute path on that computer." },
                     "project": { "type": "string", "description": "Or the project's name (its folder's name)." },
                     "computer": { "type": "string", "description": "Where: this one (\"here\", the default) or a paired computer's name." },
+                    "assistant": { "type": "string", "enum": ["claude", "chatgpt"], "description": "Who answers in it (default claude)." },
                     "prompt": { "type": "string", "description": "Its first message." },
-                    "model": { "type": "string", "description": "A model id or alias (default: Claude Code's)." },
+                    "model": { "type": "string", "description": "A model id or alias of that assistant (default: the one the user set)." },
                     "wait": { "type": "boolean", "description": "Wait for its first answer (default false)." },
                     "timeout_s": { "type": "integer", "minimum": 1, "maximum": ASK_MAX_SECS, "description": "With wait: how long (default 300)." }
                 },
@@ -470,6 +511,7 @@ pub(crate) fn register(r: &mut Registry) {
         Some(ASK_LIMIT),
         |ctx: ToolCtx, args: Value| async move {
             let prompt = message_arg(&args, "prompt")?;
+            let assistant = assistant_arg(&args)?;
             let wait = flag(&args, "wait").unwrap_or(false);
             let timeout = timeout_arg(&args)?;
             let me = target::me(&ctx.state, &ctx.caller).await?;
@@ -480,6 +522,7 @@ pub(crate) fn register(r: &mut Registry) {
                     folder: text(&args, "folder"),
                     project: text(&args, "project"),
                     computer: text(&args, "computer"),
+                    assistant,
                     prompt,
                     model: text(&args, "model"),
                     wait,

@@ -18,7 +18,7 @@ use super::approve::{self, Action, Allowed, Card};
 use super::format::{self, Kind};
 use super::target::{self, Me, Place, Reach, Target, CALL};
 use crate::chatgpt;
-use crate::claude::model::{Assistant, Delivery, TranscriptPage, UiEvent};
+use crate::claude::model::{Access, Assistant, Delivery, TranscriptPage, UiEvent};
 use crate::claude::owned::{self, ContinueRequest, SpawnRequest};
 use crate::claude::uievents;
 use crate::machines::grants::Grant;
@@ -687,6 +687,8 @@ async fn mark(state: &AppState, t: &Target) -> Mark {
 struct Answer {
     finished: bool,
     text: Option<String>,
+    /// Pictures it made, on this computer: their files.
+    pictures: Vec<String>,
     status: Option<Status>,
     note: Option<String>,
 }
@@ -700,6 +702,7 @@ impl Answer {
         approve::strip_nulls(json!({
             "finished": self.finished,
             "answer": self.text,
+            "pictures": Some(self.pictures).filter(|p| !p.is_empty()),
             "status": status,
             "waitingFor": waiting_for,
             "waitedSeconds": waited.as_secs(),
@@ -714,6 +717,7 @@ async fn wait_owned(state: &AppState, id: &str, base: u64, deadline: Instant) ->
     loop {
         let end = state.mcp.turns().get(id);
         if end.count > base && !end.more {
+            let silent = end.pictures.is_empty();
             let (text, note) = match (end.is_error, end.text) {
                 (true, t) => (
                     None,
@@ -727,12 +731,13 @@ async fn wait_owned(state: &AppState, id: &str, base: u64, deadline: Instant) ->
                 }
                 _ => (
                     None,
-                    Some("It finished its turn without writing an answer.".to_string()),
+                    silent.then(|| "It finished its turn without writing an answer.".to_string()),
                 ),
             };
             return Answer {
                 finished: true,
                 text,
+                pictures: end.pictures,
                 status: status_of(state, &Place::Here, id).await,
                 note,
             };
@@ -769,6 +774,7 @@ async fn timed_out(state: &AppState, place: &Place, id: &str, partial: Option<St
         finished: false,
         text: partial,
         status,
+        pictures: Vec::new(),
         note: Some(format!(
             "{doing} session_read shows its answer later; session_ask can wait longer."
         )),
@@ -821,14 +827,21 @@ async fn wait_transcript(
         seen_busy |= busy;
         let answer = format::answer_of(&said);
         if (seen_busy || answer.is_some()) && !busy && !waiting {
-            let note = answer
-                .is_none()
-                .then(|| "It finished its turn without writing an answer.".to_string());
+            let note = match (format::pictures_in(&said), &answer) {
+                (0, None) => Some("It finished its turn without writing an answer.".to_string()),
+                (0, Some(_)) => None,
+                (n, _) => Some(format!(
+                    "It made {n} {}: in its conversation on {}.",
+                    if n == 1 { "picture" } else { "pictures" },
+                    place.name(state)
+                )),
+            };
             return Answer {
                 finished: true,
                 text: answer,
                 status,
                 note,
+                ..Default::default()
             };
         }
         if Instant::now() >= deadline {
@@ -922,6 +935,8 @@ pub(crate) struct StartArgs {
     pub folder: Option<String>,
     pub project: Option<String>,
     pub computer: Option<String>,
+    /// Whose session (absent: Claude's).
+    pub assistant: Option<Assistant>,
     pub prompt: String,
     pub model: Option<String>,
     pub wait: bool,
@@ -1009,6 +1024,83 @@ async fn folder_for(
     ))
 }
 
+/// Whether ChatGPT can take a conversation there, or why not. An older Mother
+/// Claude has no ChatGPT, and would start a Claude session instead.
+async fn chatgpt_there(state: &AppState, place: &Place) -> Result<(), ToolError> {
+    let on = match place {
+        Place::Here => state.chatgpt.is_on(),
+        Place::Peer { id, name } => {
+            let (s, v) =
+                target::peer_call(state, id, "GET", "/api/chatgpt", None, false, CALL).await?;
+            if s == 404 {
+                return Err(ToolError::new(
+                    "update_needed",
+                    format!(
+                        "The Mother Claude on {name} has no ChatGPT yet: ask the user to update \
+                         it there."
+                    ),
+                ));
+            }
+            if !(200..300).contains(&s) {
+                return Err(target::refused(state, id, s, &v));
+            }
+            v.get("enabled").and_then(Value::as_bool) == Some(true)
+        }
+    };
+    if on {
+        return Ok(());
+    }
+    Err(ToolError::new(
+        "chatgpt_off",
+        format!(
+            "ChatGPT is not turned on in Mother Claude on {}: the user turns it on there, on the \
+             Accounts page.",
+            place.name(state)
+        ),
+    ))
+}
+
+/// Starts a session here in `folder`, which the rules for somebody not at
+/// the desktop let it use.
+async fn start_here(
+    state: &AppState,
+    folder: &str,
+    text: String,
+    a: &StartArgs,
+) -> Result<String, ToolError> {
+    let caller = owned::Caller {
+        may_dangerous: false,
+        desktop: false,
+    };
+    let started = match a.assistant {
+        Some(Assistant::ChatGpt) => {
+            let start = chatgpt::threads::Start {
+                cwd: owned::launch_cwd(&state.home, folder, caller).map_err(api_err)?,
+                prompt: text,
+                model: a
+                    .model
+                    .as_deref()
+                    .map(owned::validate_model)
+                    .transpose()
+                    .map_err(api_err)?,
+                access: Access::Folder,
+                ..Default::default()
+            };
+            chatgpt::threads::start(state, start).await
+        }
+        None => {
+            let spawn = SpawnRequest {
+                cwd: folder.to_string(),
+                prompt: Some(text),
+                model: a.model.clone(),
+                ..Default::default()
+            };
+            owned::spawn_as(state, caller, spawn).await
+        }
+    };
+    started.map_err(api_err)
+}
+
 /// `session_start`.
 pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Value, ToolError> {
     let place = match a.computer.as_deref() {
@@ -1020,6 +1112,9 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
             return Err(ToolError::new("not_allowed", why));
         }
     }
+    if a.assistant.is_some() {
+        chatgpt_there(state, &place).await?;
+    }
     let folder = folder_for(state, me, &place, a.folder.as_deref(), a.project.as_deref()).await?;
     let computer = place.name(state);
     let project_name = crate::machines::setup::folders::name_of(&folder);
@@ -1029,7 +1124,7 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
             action: Action::Start,
             me,
             target: None,
-            to: None,
+            to: a.assistant,
             computer: computer.clone(),
             machine: place.machine().map(str::to_string),
             folder: Some(folder.clone()),
@@ -1043,25 +1138,14 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
     .await?;
     let text = format::message(me, Kind::Start, &a.prompt);
     let id = match &place {
-        Place::Here => owned::spawn_as(
-            state,
-            owned::Caller {
-                may_dangerous: false,
-                desktop: false,
-            },
-            SpawnRequest {
-                cwd: folder.clone(),
-                prompt: Some(text),
-                model: a.model.clone(),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(api_err)?,
+        Place::Here => start_here(state, &folder, text, &a).await?,
         Place::Peer { id: machine, .. } => {
             let mut body = json!({ "cwd": folder, "prompt": text });
             if let Some(m) = &a.model {
                 body["model"] = json!(m);
+            }
+            if let Some(assistant) = a.assistant {
+                body["assistant"] = json!(assistant);
             }
             let (s, v) = target::peer_call(
                 state,
@@ -1092,11 +1176,12 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
         Some(&id),
         place.machine(),
         Some(&a.prompt),
-        json!({ "folder": folder, "rule": allowed.rule }),
+        json!({ "folder": folder, "assistant": a.assistant, "rule": allowed.rule }),
     );
     let mut out = approve::strip_nulls(json!({
         "started": true,
         "session": id,
+        "assistant": a.assistant,
         "computer": computer,
         "folder": folder,
         "approvedBy": allowed.by,

@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use mother_claude_lib::chatgpt;
 use mother_claude_lib::claude::owned;
 use mother_claude_lib::mcp::{self, ToolCtx};
 use reqwest::{Method, StatusCode};
@@ -58,6 +59,13 @@ impl Test {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         panic!("the Claude session does not answer");
+    }
+
+    /// Claude Code was used in `dir`, as its own settings say.
+    fn trust(&self, dir: &Path) {
+        let mut v = json!({ "projects": {} });
+        v["projects"][dir.to_str().unwrap()] = json!({ "hasTrustDialogAccepted": true });
+        std::fs::write(self.st.home.claude_json(), v.to_string()).unwrap();
     }
 
     /// The session [`CLAUDE`] calls a tool.
@@ -405,4 +413,65 @@ async fn a_closed_conversation_goes_on_with_a_message_unless_it_may_not() {
     assert_eq!(v["delivered"], "started", "{v}");
     assert_eq!(v["session"], json!(id), "the same conversation");
     t.done(&id).await;
+}
+
+#[tokio::test]
+async fn a_claude_session_starts_a_conversation_and_gets_its_pictures() {
+    let t = Test::on(json!({})).await;
+    let dir = folder();
+    // Somebody not at the desktop starts only where Claude Code was used.
+    t.trust(&dir);
+    let start = |assistant: &str| {
+        let words = "Draw the launch picture. [picture A rocket] [say Here it is.]";
+        t.claude_calls(
+            "session_start",
+            json!({ "folder": dir, "assistant": assistant, "prompt": words,
+                    "wait": true, "timeout_s": 20 }),
+        )
+    };
+    let out = start("gemini").await.unwrap();
+    assert!(out["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("(invalid_arguments)"));
+
+    let call = start("chatgpt");
+    let card = t.asked(CLAUDE).await;
+    assert_eq!(card["toolName"], "session_start");
+    assert_eq!(card["input"]["assistant"], "chatgpt");
+    let title = card["title"].as_str().unwrap();
+    assert!(
+        title.starts_with("Start a ChatGPT conversation in "),
+        "{title}"
+    );
+    t.respond(CLAUDE, &card, json!({ "decision": "allow" }))
+        .await;
+    let v = call.await.unwrap()["structuredContent"].clone();
+    assert_eq!(
+        (&v["assistant"], &v["finished"], &v["answer"]),
+        (&json!("chatgpt"), &json!(true), &json!("Here it is.")),
+        "{v}"
+    );
+    let picture = v["pictures"][0].as_str().unwrap();
+    assert!(Path::new(picture).is_file(), "{picture}");
+    let id = v["session"].as_str().unwrap();
+    let s = t.session(id).await;
+    assert_eq!(
+        (&s["assistant"], &s["access"]),
+        (&json!("chatgpt"), &json!("folder"))
+    );
+    // Named by what it was asked, not by who asked.
+    assert!(
+        s["name"]
+            .as_str()
+            .unwrap()
+            .starts_with("Draw the launch picture."),
+        "{s}"
+    );
+
+    // Off: said before anybody is asked.
+    chatgpt::set_enabled(&t.st, false).await.unwrap();
+    let out = start("chatgpt").await.unwrap();
+    let why = out["content"][0]["text"].as_str().unwrap();
+    assert!(why.contains("(chatgpt_off)"), "{why}");
 }
