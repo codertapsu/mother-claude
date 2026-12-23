@@ -499,11 +499,19 @@ export class SessionContext {
     );
   }
 
-  /** What a ChatGPT conversation may do. */
+  /** What a ChatGPT conversation may do: from its next turn on, and it says
+   * so while one runs. */
   setAccess(access: ChatGptAccess, label: string): Promise<boolean> {
+    const status = this.session()?.status;
+    const runs = status === 'working' || status === 'waiting' || status === 'starting';
     return this.run(
       () => this.api.setAccess(this.id(), access),
-      tr('Access: {what}', { what: tr(label) }),
+      runs
+        ? tr(
+            'Access: {what}, from its next answer. The one it is working on keeps what it had: interrupt it to change that now.',
+            { what: tr(label) },
+          )
+        : tr('Access: {what}', { what: tr(label) }),
       tr('Access'),
     );
   }

@@ -23,26 +23,30 @@ import { relativeTime } from '../../shared/util';
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [CopyButtonComponent, IconComponent, PlanMeterComponent, TPipe],
   template: `
-    @if (view(); as v) {
+    @if (shown(); as v) {
       <h2>ChatGPT</h2>
       <section class="card" aria-label="ChatGPT" [attr.data-state]="v.state">
         @switch (v.state) {
           @case ('missing') {
             <p>
               {{
-                'ChatGPT is not on this {computer}. With its app installed and signed in, you can talk to it here and let it work with your Claude sessions.'
-                  | t: { computer: computer() }
+                (windows()
+                  ? 'ChatGPT is not on this {computer}. On Windows it is found by Codex, OpenAI’s command-line program: install that and sign in to it, then you can talk to ChatGPT here and let it work with your Claude sessions.'
+                  : 'ChatGPT is not on this {computer}. With its app installed and signed in, you can talk to it here and let it work with your Claude sessions.'
+                ) | t: { computer: computer() }
               }}
             </p>
             <div class="row">
-              <a
-                class="btn small"
-                href="https://chatgpt.com/download"
-                target="_blank"
-                rel="noopener"
-              >
-                <mc-icon name="external" [size]="14" /> {{ 'Get the ChatGPT app' | t }}
-              </a>
+              @if (!windows()) {
+                <a
+                  class="btn small"
+                  href="https://chatgpt.com/download"
+                  target="_blank"
+                  rel="noopener"
+                >
+                  <mc-icon name="external" [size]="14" /> {{ 'Get the ChatGPT app' | t }}
+                </a>
+              }
               <button class="btn small" type="button" [disabled]="busy()" (click)="look()">
                 {{ 'Look for it again' | t }}
               </button>
@@ -270,9 +274,17 @@ import { relativeTime } from '../../shared/util';
 export class ChatGptCardComponent {
   private readonly chatgpt = inject(ChatGptService);
   private readonly clock = inject(NowService);
-  protected readonly isDesktop = inject(AuthService).isDesktop;
+  private readonly auth = inject(AuthService);
+  protected readonly isDesktop = this.auth.isDesktop;
+  /** The ChatGPT app keeps its Codex to itself there (docs/CHATGPT.md). */
+  protected readonly windows = computed(() => this.auth.hostOs() === 'windows');
 
   protected readonly view = this.chatgpt.view;
+  /** Nothing where it never is: a server without a desktop. */
+  protected readonly shown = computed(() => {
+    const v = this.view();
+    return v?.state === 'missing' && this.auth.hostOs() === 'linux' ? null : v;
+  });
   protected readonly busy = signal(false);
   protected readonly error = signal('');
   protected readonly computer = computed(() => computerNoun());

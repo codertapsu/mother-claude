@@ -2,6 +2,7 @@ import { Component } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap, provideRouter } from '@angular/router';
 
+import { ChatGptService } from '../../core/chatgpt.service';
 import { FolderChoiceService } from '../../core/folder-choice.service';
 import {
   FakeBackend,
@@ -20,6 +21,13 @@ class BlankComponent {}
 
 const text = (el: Element | null | undefined) =>
   (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+
+/** Type the first message. */
+function write(el: HTMLElement, words: string): void {
+  const box = el.querySelector('textarea')!;
+  box.value = words;
+  box.dispatchEvent(new Event('input'));
+}
 
 describe('NewSessionComponent with ChatGPT', () => {
   let backend: FakeBackend;
@@ -74,12 +82,60 @@ describe('NewSessionComponent with ChatGPT', () => {
 
   it('is as before where ChatGPT is not', async () => {
     state = 'missing';
-    setUp({ assistant: 'chatgpt' });
+    setUp();
     const el = await render();
     expect(heads(el)).toEqual(['Project', 'Account', 'Options']);
     start(el).click();
     await flush();
     expect('assistant' in (backend.bodyOf('POST /sessions') as object)).toBe(false);
+  });
+
+  it('never starts Claude in place of a ChatGPT that is not there', async () => {
+    state = 'missing';
+    setUp({ assistant: 'chatgpt' });
+    const el = await render();
+    expect(text(el.querySelector('mc-chatgpt-card'))).toContain('ChatGPT is not on this');
+    write(el, 'A post, please');
+    fixture.detectChanges();
+    expect(start(el).disabled).toBe(true);
+    // Claude is a choice to make.
+    [...el.querySelectorAll<HTMLButtonElement>('.who')][0].click();
+    fixture.detectChanges();
+    expect(start(el).disabled).toBe(false);
+  });
+
+  it('keeps what was chosen for each while you look at the other', async () => {
+    setUp({ assistant: 'chatgpt' });
+    const el = await render();
+    const access = () =>
+      [...el.querySelectorAll('mc-chatgpt-options select')].pop() as HTMLSelectElement;
+    access().value = 'read';
+    access().dispatchEvent(new Event('change'));
+    const who = [...el.querySelectorAll<HTMLButtonElement>('.who')];
+    who[0].click();
+    fixture.detectChanges();
+    expect(el.querySelector<HTMLElement>('mc-chatgpt-options')!.hidden).toBe(true);
+    who[1].click();
+    fixture.detectChanges();
+    expect(el.querySelector<HTMLElement>('mc-launch-options')!.hidden).toBe(true);
+    expect(access().value).toBe('read');
+  });
+
+  it('asks for the models again once ChatGPT is ready', async () => {
+    state = 'off';
+    setUp({ assistant: 'chatgpt' });
+    const models = backend.routes.get('/chatgpt/models')!;
+    backend.routes.set('/chatgpt/models', () => ({ status: 409, body: {} }));
+    const el = await render();
+    const options = () => el.querySelector<HTMLSelectElement>('mc-chatgpt-options select')!.options;
+    expect(options()).toHaveLength(1);
+    backend.routes.set('/chatgpt/models', models);
+    state = 'ready';
+    await TestBed.inject(ChatGptService).load();
+    fixture.detectChanges();
+    await flush();
+    fixture.detectChanges();
+    expect(options()).toHaveLength(2);
   });
 
   it('starts a ChatGPT conversation with its own options', async () => {
@@ -91,9 +147,11 @@ describe('NewSessionComponent with ChatGPT', () => {
     await flush();
     fixture.detectChanges();
     expect(heads(el)).toEqual(['Assistant', 'Project', 'Options']);
-    expect(el.querySelector('textarea')?.placeholder).toBe(
-      'Describe what ChatGPT should do… (optional)',
-    );
+    // It begins with a message: nothing starts without one.
+    expect(start(el).disabled).toBe(true);
+    write(el, 'Write a post');
+    fixture.detectChanges();
+    expect(start(el).disabled).toBe(false);
     const [model, effort, access] = [...el.querySelectorAll('mc-chatgpt-options select')] as [
       HTMLSelectElement,
       HTMLSelectElement,
@@ -112,6 +170,7 @@ describe('NewSessionComponent with ChatGPT', () => {
     await flush();
     expect(backend.bodyOf('POST /sessions')).toEqual({
       cwd: '/Users/me/dev/site',
+      prompt: 'Write a post',
       assistant: 'chatgpt',
       effort: 'low',
       access: 'read',

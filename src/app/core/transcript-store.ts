@@ -115,6 +115,12 @@ export class TranscriptStore {
         agent: this.opts.agentId,
       });
       if (this.destroyed) return;
+      if (page.reset) {
+        // The conversation was read anew: our place in it is gone. Start
+        // over from its end; what is older pages in from there.
+        await this.refresh(true);
+        return;
+      }
       const older = (page.events ?? []).filter((e) => this.accepts(e) && !this.ids.has(e.id));
       for (const e of older) this.ids.add(e.id);
       if (older.length) this.eventsS.update((prev) => [...older, ...prev]);

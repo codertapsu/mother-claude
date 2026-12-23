@@ -1183,7 +1183,7 @@ const TOPICS: HelpTopicSource[] = [
       {
         heading: 'Bật ChatGPT',
         steps: [
-          'Cài ứng dụng ChatGPT từ chatgpt.com/download và đăng nhập.',
+          'Cài ứng dụng ChatGPT từ chatgpt.com/download và đăng nhập. Trên Windows, hãy cài Codex, chương trình dòng lệnh của OpenAI, và đăng nhập vào đó.',
           'Trong ứng dụng máy tính, mở **Tài khoản** và nhấn **Dùng ChatGPT** ở mục **ChatGPT**.',
           'Nếu chưa ai đăng nhập, nhấn **Đăng nhập**: trang của chính ChatGPT sẽ mở trong trình duyệt.',
         ],

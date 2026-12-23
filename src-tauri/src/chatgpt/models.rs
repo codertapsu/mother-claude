@@ -57,6 +57,27 @@ impl Models {
             .collect()
     }
 
+    /// Whether a model takes an effort, as far as it is known here.
+    pub fn takes(&self, model: &str, effort: &str) -> bool {
+        lock(&self.known)
+            .1
+            .iter()
+            .find(|m| m.id == model)
+            .is_none_or(|m| m.efforts.is_empty() || m.efforts.iter().any(|e| e.id == effort))
+    }
+
+    /// The effort a model uses when none is chosen.
+    pub fn usual_effort(&self, model: &str) -> Option<String> {
+        let known = lock(&self.known);
+        let usual = known
+            .1
+            .iter()
+            .find(|m| m.id == model)?
+            .default_effort
+            .clone();
+        Some(usual).filter(|e| !e.is_empty())
+    }
+
     pub fn clear(&self) {
         *lock(&self.known) = (0, Vec::new());
     }

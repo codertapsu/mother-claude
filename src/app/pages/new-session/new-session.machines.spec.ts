@@ -92,6 +92,28 @@ describe('NewSessionComponent on another computer', () => {
     expect(TestBed.inject(Router).url).toBe(`/session/r-new/on/${PEER_ID}`);
   });
 
+  it('says that a computer has no ChatGPT, instead of starting Claude there', async () => {
+    pairedMachines();
+    const at = (state: string) => () => ({
+      status: 200,
+      body: { enabled: state === 'ready', state, minVersion: '0.180.0', refreshing: false },
+    });
+    backend.routes.set('/chatgpt', at('ready'));
+    backend.routes.set(`${PROXY}/chatgpt`, at('missing'));
+    const el = await render();
+    [...el.querySelectorAll<HTMLButtonElement>('.who')][1].click();
+    const box = el.querySelector('textarea')!;
+    box.value = 'Write a post';
+    box.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+    wheres(el)
+      .find((w) => text(w) === 'DESKTOP-PC')!
+      .click();
+    await settle();
+    expect(text(el)).toContain('ChatGPT is not on DESKTOP-PC: choose Claude, or another computer.');
+    expect(startButton(el).disabled).toBe(true);
+  });
+
   it('says what the other computer refused', async () => {
     pairedMachines();
     backend.routes.set(`${PROXY}/sessions`, () => ({

@@ -5,7 +5,7 @@ import { DEFAULT_ACCOUNT } from '../../core/accounts';
 import { AccountsService } from '../../core/accounts.service';
 import { ApiService } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
-import { chatGptPlan } from '../../core/chatgpt';
+import { chatGptPlan, isChatGpt } from '../../core/chatgpt';
 import { ChatGptService } from '../../core/chatgpt.service';
 import { RateLimitNote, normalizeCapacity, rateLimitText } from '../../core/capacity';
 import { computerNoun, tr } from '../../core/i18n/i18n';
@@ -295,7 +295,7 @@ export class UsagePageComponent {
   private readonly running = computed(() => {
     const out = new Map<string, number>();
     for (const s of this.realtime.sessions()) {
-      if (!s.live) continue;
+      if (!s.live || isChatGpt(s)) continue;
       const id = s.account?.id ?? DEFAULT_ACCOUNT;
       out.set(id, (out.get(id) ?? 0) + 1);
     }

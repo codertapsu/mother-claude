@@ -155,7 +155,13 @@ pub async fn list_sessions(
         .filter(|s| passes(s, &q, search.as_deref(), only_default))
         .collect();
     let body = if given(&q.view) == Some("ids") {
-        let ids: Vec<&str> = sessions.iter().map(|s| s.id.as_str()).collect();
+        // What *Select all* moves or deletes: Claude Code's files, never a
+        // ChatGPT conversation.
+        let ids: Vec<&str> = sessions
+            .iter()
+            .filter(|s| s.is_claude())
+            .map(|s| s.id.as_str())
+            .collect();
         json!({ "ids": ids })
     } else {
         let limit = q.limit.unwrap_or(if all { 50 } else { usize::MAX }).max(1);

@@ -626,6 +626,14 @@ fn config_for(own: &Value, kept: &Kept, ours: Option<Value>) -> Value {
 
 /// Start a conversation, with its first message when it has one; its id.
 pub async fn start(state: &AppState, req: Start) -> ApiResult<String> {
+    // Codex writes a conversation down with its first turn: one nobody said
+    // anything in is gone as soon as it is let go.
+    if req.prompt.trim().is_empty() && req.images.is_empty() {
+        return Err(ApiError::unprocessable(
+            "message_needed",
+            "A ChatGPT conversation begins with a message: say what you want first.",
+        ));
+    }
     let now = now_ms();
     let mut kept = Kept {
         cwd: req.cwd,
@@ -673,12 +681,10 @@ pub async fn start(state: &AppState, req: Start) -> ApiResult<String> {
     }
     state.chatgpt.save_soon(state);
     publish(state, &id).await;
-    if !req.prompt.trim().is_empty() || !req.images.is_empty() {
-        if let Err(e) = send(state, &id, &req.prompt, &req.images).await {
-            // Nothing was said in it: nobody misses it.
-            forget(state, &id).await;
-            return Err(e);
-        }
+    if let Err(e) = send(state, &id, &req.prompt, &req.images).await {
+        // Nothing was said in it: nobody misses it.
+        forget(state, &id).await;
+        return Err(e);
     }
     Ok(id)
 }
@@ -1293,7 +1299,17 @@ pub async fn reopen(state: &AppState, id: &str) -> ApiResult<()> {
 /// The model, the effort and what it may do hold from its next turn on.
 pub async fn set_model(state: &AppState, id: &str, model: &str) -> ApiResult<()> {
     let model = crate::claude::owned::validate_model(model)?;
+    let models = &state.chatgpt.models;
     change(state, id, |c| {
+        // Another model may not take the effort chosen: its own usual one,
+        // said, since Codex would keep the last it was told.
+        if c.kept
+            .effort
+            .as_deref()
+            .is_some_and(|e| !models.takes(&model, e))
+        {
+            c.kept.effort = models.usual_effort(&model);
+        }
         c.model = Some(model.clone());
         c.kept.model = Some(model);
     })

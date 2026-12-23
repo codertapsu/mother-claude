@@ -90,11 +90,20 @@ impl Log {
         fresh
     }
 
-    /// The last `limit` events, or the ones before a cursor.
+    /// The last `limit` events, or the ones before a cursor; *start over* for
+    /// a cursor of another reading.
     fn page(&self, before: Option<u64>, limit: usize) -> TranscriptPage {
-        let end = before
-            .map(|c| self.place(c).unwrap_or(0))
-            .unwrap_or(self.events.len());
+        let end = match before.map(|c| self.place(c)) {
+            None => self.events.len(),
+            Some(Some(at)) => at,
+            Some(None) => {
+                return TranscriptPage {
+                    tail: self.cursor(self.events.len()),
+                    reset: Some(true),
+                    ..TranscriptPage::default()
+                }
+            }
+        };
         let start = end.saturating_sub(limit.clamp(1, EVENTS_MAX));
         TranscriptPage {
             events: self.events[start..end].to_vec(),
@@ -327,7 +336,8 @@ mod tests {
         let log = log_of(3);
         let after = log.after(old);
         assert_eq!((after.events.len(), after.reset), (0, Some(true)));
-        assert!(log.page(Some(old), 5).events.is_empty());
+        let older = log.page(Some(old), 5);
+        assert_eq!((older.events.len(), older.reset), (0, Some(true)));
         // Nor does one that asks for too much at once get it.
         let long = log_of(EVENTS_MAX + 5);
         let start = long.reading * PLACES;

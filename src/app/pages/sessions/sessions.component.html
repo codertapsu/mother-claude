@@ -206,7 +206,7 @@
           <mc-session-card
             data-nav-item
             [session]="s"
-            [selectable]="selecting() && !s.machine"
+            [selectable]="selecting() && canPick(s)"
             [selected]="picked().has(s.id)"
             [machine]="tagOf(s)"
             (toggled)="flip(s.id)"
@@ -229,7 +229,7 @@
             <mc-session-card
               data-nav-item
               [session]="s"
-              [selectable]="selecting()"
+              [selectable]="selecting() && canPick(s)"
               [selected]="picked().has(s.id)"
               (toggled)="flip(s.id)"
             />

@@ -5,6 +5,7 @@ import { ActivatedRoute, RouterLink } from '@angular/router';
 import { DEFAULT_ACCOUNT } from '../../core/accounts';
 import { AccountsService } from '../../core/accounts.service';
 import { ApiService, errorMessage } from '../../core/api.service';
+import { isChatGpt } from '../../core/chatgpt';
 import { sessionGroups } from '../../core/delete-data';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
@@ -485,6 +486,12 @@ export class SessionsComponent {
     return this.remote.tagOf(s);
   }
 
+  /** Select is for moving and deleting: not another computer's sessions
+   * (their data is there), nor ChatGPT's conversations (ChatGPT keeps them). */
+  protected canPick(s: SessionSummary): boolean {
+    return !s.machine && !isChatGpt(s);
+  }
+
   toggleSelecting(): void {
     const on = !this.selecting();
     this.selecting.set(on);
@@ -505,12 +512,11 @@ export class SessionsComponent {
    * server cannot be asked, the cards shown are selected and the bar says so. */
   async selectAll(): Promise<void> {
     if (this.selectingAll()) return;
-    // Another computer's sessions are never selected (their data is there).
     const shown = [
       ...this.groups().flatMap((g) => g.items),
       ...(this.historyOpen() ? this.historyVisible() : []),
     ]
-      .filter((s) => !s.machine)
+      .filter((s) => this.canPick(s))
       .map((s) => s.id);
     this.selectingAll.set(true);
     this.selectAllError.set('');

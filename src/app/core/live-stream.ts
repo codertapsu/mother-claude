@@ -102,6 +102,12 @@ export class LiveStream {
   }
 
   private apply(f: StreamFrame): void {
+    // The whole turn is over (ChatGPT's): what was being written and never
+    // came as an event was cut off.
+    if (f.kind === 'status' && f.status === 'turn_end' && !f.messageId) {
+      this.clear();
+      return;
+    }
     const key = f.messageId || 'current';
     // A status on its own (no text yet) is not worth a bubble.
     if (

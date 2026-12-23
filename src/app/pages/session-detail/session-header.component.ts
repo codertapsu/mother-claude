@@ -279,11 +279,13 @@ import { SessionContext } from './session-context';
             </button>
           }
           @if (ctx.chatGpt()) {
-            <button class="item" type="button" data-act="forget" (click)="takeOut()">
-              <mc-icon name="xCircle" [size]="18" />
-              <span>{{ 'Take it out of this list' | t }}</span>
-              <span class="note">{{ 'ChatGPT keeps it' | t }}</span>
-            </button>
+            @if (!machine) {
+              <button class="item" type="button" data-act="forget" (click)="takeOut()">
+                <mc-icon name="xCircle" [size]="18" />
+                <span>{{ 'Take it out of this list' | t }}</span>
+                <span class="note">{{ 'ChatGPT keeps it' | t }}</span>
+              </button>
+            }
           } @else if (machine; as m) {
             <p class="item static elsewhere">
               <mc-icon name="monitor" [size]="18" />

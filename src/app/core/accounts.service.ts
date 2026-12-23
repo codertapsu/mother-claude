@@ -17,6 +17,7 @@ import {
   PlanUsage,
   PlanWindow,
 } from './models';
+import { isChatGpt } from './chatgpt';
 import { NowService } from './now.service';
 import { limitName, limitWindow } from './plan-usage';
 import { RealtimeService } from './realtime.service';
@@ -60,7 +61,7 @@ export class AccountsService {
   readonly liveCounts = computed(() => {
     const out = new Map<string, number>();
     for (const s of this.realtime.sessions()) {
-      if (!s.live) continue;
+      if (!s.live || isChatGpt(s)) continue;
       const id = s.account?.id ?? DEFAULT_ACCOUNT;
       out.set(id, (out.get(id) ?? 0) + 1);
     }

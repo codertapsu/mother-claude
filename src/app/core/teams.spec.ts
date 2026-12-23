@@ -372,6 +372,8 @@ describe('teams helpers', () => {
       // not find its conversation.
       session('ours-inside', { cwd: '/w/shop/packages' }),
       session('api-conversation', { control: { limits: api } } as Partial<SessionSummary>),
+      // ChatGPT takes no role.
+      session('chatgpt', { assistant: 'chatgpt' }),
       session('ended', { live: false }),
       session('on-the-pc', { machine: 'm-desktop' }),
       session('holds-the-lead'),

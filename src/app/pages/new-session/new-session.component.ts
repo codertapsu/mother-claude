@@ -93,7 +93,7 @@ interface Where {
         help="new-session"
       />
 
-      @if (chatGptThere()) {
+      @if (chatGptThere() || chatGpt()) {
         <section class="card">
           <h2 class="first">{{ 'Assistant' | t }}</h2>
           <div class="wheres" role="radiogroup" [attr.aria-label]="'Assistant' | t">
@@ -133,7 +133,14 @@ interface Where {
         <!-- Turned off, signed out: what it needs, where it is changed. -->
         @if (target(); as t) {
           <p class="notice warn small">
-            {{ 'ChatGPT is not ready on {name}: see Accounts there.' | t: { name: t.name } }}
+            {{
+              (chatGptAsking()
+                ? 'Asking {name} about ChatGPT…'
+                : chatGptThere()
+                  ? 'ChatGPT is not ready on {name}: see Accounts there.'
+                  : 'ChatGPT is not on {name}: choose Claude, or another computer.'
+              ) | t: { name: t.name }
+            }}
           </p>
         } @else {
           <mc-chatgpt-card />
@@ -261,22 +268,25 @@ interface Where {
 
       <section class="card">
         <h2 class="first">{{ 'Options' | t }}</h2>
-        @if (chatGpt()) {
-          <mc-chatgpt-options [service]="chatGptService()" />
-        } @else {
-          <mc-launch-options />
+        <!-- Kept while the other one shows: what was chosen stays chosen. -->
+        @if (chatGptSeen()) {
+          <mc-chatgpt-options [service]="chatGptService()" [hidden]="!chatGpt()" />
         }
+        <mc-launch-options [hidden]="chatGpt()" />
       </section>
 
       <section class="card">
         <label class="field">
-          <span class="field-label">{{ 'First prompt' | t }}</span>
+          <span class="field-label">{{ (chatGpt() ? 'First message' : 'First prompt') | t }}</span>
           <textarea
             rows="5"
             [ngModel]="prompt()"
             (ngModelChange)="prompt.set($event)"
             [placeholder]="
-              'Describe what {assistant} should do… (optional)' | t: { assistant: assistant() }
+              chatGpt()
+                ? ('What do you want ChatGPT to do? The conversation begins with it.' | t)
+                : ('Describe what {assistant} should do… (optional)'
+                  | t: { assistant: assistant() })
             "
           ></textarea>
         </label>
@@ -321,7 +331,7 @@ interface Where {
         <button
           class="btn primary"
           type="button"
-          [disabled]="starting() || !cwd().trim() || (chatGpt() && !chatGptReady())"
+          [disabled]="starting() || !cwd().trim() || (chatGpt() && !chatGptCanStart())"
           (click)="start()"
         >
           <mc-icon name="send" [size]="16" />
@@ -586,8 +596,23 @@ export class NewSessionComponent {
   private readonly picked = signal(
     inject(ActivatedRoute).snapshot.queryParamMap.get('assistant') ?? 'claude',
   );
-  /** It is a ChatGPT conversation that starts. */
-  protected readonly chatGpt = computed(() => this.picked() === 'chatgpt' && this.chatGptThere());
+  /** It is a ChatGPT conversation that starts: also while it cannot, which
+   * the page says instead of starting Claude in its place. */
+  protected readonly chatGpt = computed(() => this.picked() === 'chatgpt');
+  /** Whether ChatGPT is there is still being asked. */
+  protected readonly chatGptAsking = computed(() => {
+    const state = this.chatGptService().view()?.state;
+    return !state || state === 'checking';
+  });
+  /** It was chosen at least once: its options stay from then on. */
+  protected readonly chatGptSeen = linkedSignal<boolean, boolean>({
+    source: this.chatGpt,
+    computation: (now, before) => now || !!before?.value,
+  });
+  /** A ChatGPT conversation begins with a message. */
+  protected readonly chatGptCanStart = computed(
+    () => this.chatGptReady() && (!!this.prompt().trim() || this.images().length > 0),
+  );
   protected readonly assistant = computed(() => (this.chatGpt() ? 'ChatGPT' : 'Claude'));
   /** The sheet of the ChatGPT app's conversations is open. */
   protected readonly bringing = signal(false);

@@ -3,6 +3,7 @@
 // the pure helpers the Teams pages share. The label tables stay English and
 // are translated where they are read (docs/I18N.md).
 
+import { isChatGpt } from './chatgpt';
 import { tr } from './i18n/i18n';
 import type { ReportRow } from './capacity';
 import type { SessionSummary } from './models';
@@ -2819,7 +2820,7 @@ export function takeCandidates(
   const holds = new Set(team.roles.map((r) => r.sessionId).filter(Boolean));
   const restartable = !role.worktree && !role.machine;
   for (const s of sessions) {
-    if (!s.live || s.machine || holds.has(s.id)) continue;
+    if (!s.live || s.machine || holds.has(s.id) || isChatGpt(s)) continue;
     if (!s.owned) {
       if (pathWithin(s.cwd, folder)) out.elsewhere.push(s);
     } else if (restartable && samePath(s.cwd, folder) && !apiConversation(s)) {

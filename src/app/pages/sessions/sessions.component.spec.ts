@@ -306,6 +306,25 @@ describe('SessionsComponent accounts', () => {
     expect(text(el.querySelector('.selcount'))).toBe('0 selected');
   });
 
+  it('selects no conversation of ChatGPT: it is moved and deleted there', async () => {
+    serveAccounts(backend, buildAccounts(Date.now(), false));
+    backend.routes.set('/backup', () => ({ status: 200, body: { settings: { folder: null } } }));
+    store([card('a', undefined), card('b', undefined, { assistant: 'chatgpt' })]);
+    const el = await render();
+    const button = (label: string) =>
+      [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) => text(b).startsWith(label));
+    button('Select')?.click();
+    fixture.detectChanges();
+    expect(el.querySelectorAll('mc-session-card').length).toBe(2);
+    expect(el.querySelectorAll('mc-session-card .pick input').length).toBe(1);
+    backend.routes.set('/sessions', () => ({ status: 500, body: {} }));
+    button('Select all')?.click();
+    fixture.detectChanges();
+    await flush();
+    fixture.detectChanges();
+    expect(text(el.querySelector('.selcount'))).toBe('1 selected');
+  });
+
   it('selects every session the search matches, earlier ones not read yet too', async () => {
     serveAccounts(backend, buildAccounts(Date.now(), false));
     backend.routes.set('/backup', () => ({ status: 200, body: { settings: { folder: null } } }));

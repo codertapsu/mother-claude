@@ -1184,7 +1184,7 @@ const TOPICS: HelpTopicSource[] = [
       {
         heading: 'Turn it on',
         steps: [
-          'Install the ChatGPT app from chatgpt.com/download and sign in to it.',
+          'Install the ChatGPT app from chatgpt.com/download and sign in to it. On Windows, install Codex, OpenAI’s command-line program, and sign in to that instead.',
           'In the desktop app, open **Accounts** and press **Use ChatGPT** under **ChatGPT**.',
           "If nobody is signed in, press **Sign in**: ChatGPT's own page opens in your browser.",
         ],

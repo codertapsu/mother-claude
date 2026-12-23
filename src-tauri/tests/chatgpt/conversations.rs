@@ -197,6 +197,9 @@ async fn a_conversation_starts_answers_and_shows_like_a_session() {
         (&row["id"], &row["assistant"]),
         (&json!(id), &json!("chatgpt"))
     );
+    // *Select all* is for Claude Code's files.
+    let (_, v) = t.api(Method::GET, "/sessions?view=ids", json!({})).await;
+    assert_eq!(v["ids"], json!([]));
     for (find, n) in [
         ("q=write+a+post", 1),
         ("q=ChatGPT", 1),
@@ -701,6 +704,25 @@ async fn its_settings_hold_from_the_next_turn() {
     t.send(&id, "once more").await;
     let s = t.done(&id).await;
     assert_eq!(s["model"]["label"], "GPT-6-Luna");
+
+    // An effort the next model does not have is not asked of it.
+    for (path, body) in [
+        ("model", json!({ "model": "gpt-6.3-astra" })),
+        ("effort", json!({ "effort": "ultra" })),
+        ("model", json!({ "model": "gpt-6-luna" })),
+    ] {
+        let path = format!("/sessions/{id}/{path}");
+        let (code, _) = t.api(Method::POST, &path, body).await;
+        assert_eq!(code, StatusCode::OK);
+    }
+    t.send(&id, "and again").await;
+    t.done(&id).await;
+    let p = t.last_call("turn/start");
+    assert_eq!(
+        (&p["model"], &p["effort"]),
+        (&json!("gpt-6-luna"), &json!("low")),
+        "its usual one"
+    );
 }
 
 #[tokio::test]

@@ -128,12 +128,17 @@ export class ChatGptOptionsComponent {
   constructor() {
     // Another computer's models are its own: what was chosen may not be one.
     effect(() => {
-      const service = this.service();
+      this.service();
       untracked(() => {
         this.model.set('');
         this.effort.set('');
-        void service.ensureModels();
       });
+    });
+    // They are there once ChatGPT is turned on and signed in.
+    effect(() => {
+      const service = this.service();
+      service.ready();
+      untracked(() => void service.ensureModels());
     });
   }
 

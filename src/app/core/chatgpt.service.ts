@@ -4,6 +4,10 @@ import { ApiService } from './api.service';
 import { ChatGptBrowser, ChatGptModel, ChatGptView } from './chatgpt';
 import { RealtimeService } from './realtime.service';
 
+/** While the account is being read, it is asked again this soon, this often. */
+const LOOK_AGAIN_MS = 1500;
+const LOOKS = 20;
+
 /**
  * ChatGPT on the computer this dashboard shows (`GET /api/chatgpt`): loaded
  * on first use, refetched on each `{t:'chatgpt'}` frame about it and after a
@@ -31,6 +35,8 @@ export class ChatGptService {
   private loading: Promise<void> | null = null;
   private asking: Promise<void> | null = null;
   private again = false;
+  /** Looked again while the account was still being read. */
+  private looks = 0;
 
   constructor() {
     this.realtime.chatgpt$.subscribe((f) => {
@@ -103,7 +109,15 @@ export class ChatGptService {
 
   private async fetch(): Promise<void> {
     try {
-      this.view.set(await this.api.getChatGpt());
+      const view = await this.api.getChatGpt();
+      this.view.set(view);
+      // The account is read behind this answer. A frame says when it is
+      // there, but not another computer's, and not while Limited.
+      if (view.state !== 'checking') this.looks = 0;
+      else if (this.looks < LOOKS) {
+        this.looks++;
+        setTimeout(() => void this.load(), LOOK_AGAIN_MS);
+      }
     } catch {
       // An older server without ChatGPT, or offline: nothing to show.
     }
