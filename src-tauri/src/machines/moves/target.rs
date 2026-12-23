@@ -1387,6 +1387,8 @@ async fn code_back(git: &code::GitRunner, folder: &str, code_dir: &Path, applied
 /// a copy, which forks under its own id). A resume that fails leaves it
 /// placed here and says why; trying again sends nothing twice.
 pub(super) async fn resume_landed(state: &AppState, id: &str, may_dangerous: bool) {
+    // Read under the lock: whoever waited for it finds the move resumed.
+    let _one = state.machines.moves.resuming.lock().await;
     let Some(rec) = load(state, id) else { return };
     if rec.role != Role::In || !matches!(rec.state, MoveState::Landed | MoveState::Committed) {
         return;

@@ -728,6 +728,20 @@ async fn placed_but_not_started_is_tried_again_without_sending_twice() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_asked_to_start_many_times_at_once_starts_once() {
+    let w = world().await;
+    w.t.st.machines.fail_move_at(Some("resume"));
+    let rec = move_session(&w.s, to_t(&w, json!({ "code": "none" }))).await;
+    assert_eq!(rec["state"], "committed", "{rec:#}");
+    // The lease reaches it by a hello and by the source's own message, and a
+    // person tries again: all in the same moment.
+    let path = format!("/moves/{}/retry", rec["id"].as_str().unwrap());
+    let asked = (0..12).map(|_| w.t.call("POST", &path, None));
+    futures_util::future::join_all(asked).await;
+    assert_eq!(w.t.st.machines.recorded_resumes().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_session_that_went_on_on_both_keeps_both_as_a_conflict_copy() {
     let w = world().await;
     let rec = move_session(&w.s, to_t(&w, json!({ "code": "none" }))).await;

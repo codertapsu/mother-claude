@@ -563,6 +563,9 @@ pub struct Moves {
     write: Mutex<()>,
     /// One landing (or undo) at a time on this machine.
     pub(crate) landing: tokio::sync::Mutex<()>,
+    /// One landed session started at a time: its lease can reach this
+    /// machine by two ways at once, and only the first starts it.
+    resuming: tokio::sync::Mutex<()>,
     /// One chunk written at a time (a retried chunk never races the one
     /// still being written).
     pub(crate) chunks: tokio::sync::Mutex<()>,
