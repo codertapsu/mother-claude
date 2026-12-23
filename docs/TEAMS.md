@@ -714,8 +714,8 @@ application, in the leading team — unless the link leaves its plans to you
   whatever its template says. Its lead closes the goal with a report, and
   Mother Claude brings the approved commit into the application's
   repository as a branch, `mother-claude/<team>-<task>` (`…-2` and so on
-  when somebody has that one checked out; no checkout and no other branch
-  there changes). From there it is a worker's finished task
+  when somebody has that one checked out or put commits of their own on it;
+  no checkout and no other branch there changes). From there it is a worker's finished task
   (`Board::handed_over`): the leading team's checks run on that commit, in
   a folder of Mother Claude's own; its review stages read it (`task_diff
   {id}`: what it brings since the two histories parted); and once it is

@@ -10,6 +10,7 @@ use super::check::{is_oid, valid_branch};
 use super::copy::share_objects;
 use super::git::{GitOp, GitRunner};
 use super::repo::{repo_info, RepoInfo};
+use super::task::is_ancestor;
 use super::types::CodeError;
 
 /// Where a copy keeps the application's newest code.
@@ -19,16 +20,17 @@ const SHARE_REFS: &str = "refs/mother-claude/share";
 
 /// `commit` of the repository at `from`, with its history, in the one at
 /// `to` as `name` ([`APPLICATION_REF`], or a branch): fetched there, its Git
-/// LFS files with it. Neither one's checkout, index or other refs change,
-/// and what `name` was before is replaced: whether it may be is the
-/// caller's to know. A branch somebody has checked out there is left as it
-/// is ([`CodeError::Invalid`]).
+/// LFS files with it. Neither one's checkout, index or other refs change. A
+/// branch goes forward only, or on from `last`, the commit it was given
+/// before: one that somebody has checked out there, or put commits of their
+/// own on, is left as it is ([`CodeError::Invalid`]).
 pub fn share_commit(
     git: &GitRunner,
     from: &Path,
     commit: &str,
     to: &Path,
     name: &str,
+    last: Option<&str>,
 ) -> Result<(), CodeError> {
     let bad = |what: &'static str, value: &str| CodeError::Invalid {
         what,
@@ -50,14 +52,28 @@ pub fn share_commit(
     if op.rev(&from.top, &whole)?.as_deref() != Some(commit) {
         return Err(bad("commit (not in this repository)", commit));
     }
-    if op.rev(&to.top, &whole)?.as_deref() == Some(commit) {
-        op.git(&to.top, &["update-ref", name, commit])?;
-    } else {
-        fetch(&op, &from, commit, &to, name)?;
+    let before = op.rev(&to.top, &format!("{name}^{{commit}}"))?;
+    if let Some(there) = before.as_deref().filter(|_| name != APPLICATION_REF) {
+        // (Commits of somebody's own are not in the repository it is from.)
+        let ours = there == commit
+            || last == Some(there)
+            || op.rev(&from.top, &format!("{there}^{{commit}}"))?.is_some()
+                && is_ancestor(&op, &from.top, there, commit)?;
+        if !ours {
+            return Err(bad("branch (it has commits of its own there)", name));
+        }
     }
-    if op.rev(&to.top, &format!("{name}^{{commit}}"))?.as_deref() != Some(commit) {
+    if op.rev(&to.top, &whole)?.as_deref() != Some(commit) {
+        fetch(&op, &from, commit, &to)?;
+    }
+    if op.rev(&to.top, &whole)?.as_deref() != Some(commit) {
         return Err(CodeError::FetchMismatch);
     }
+    // From what it was as this read it: nobody's commit of this moment goes.
+    op.cmd(&to.top)
+        .args(["update-ref", name, commit])
+        .arg(before.as_deref().unwrap_or(""))
+        .raw()?;
     share_objects(&op, &from, commit, &to)
 }
 
@@ -131,14 +147,10 @@ pub fn line_since(
     Ok(line)
 }
 
-/// The commit is named there for the fetch: an older git gives no other.
-fn fetch(
-    op: &GitOp,
-    from: &RepoInfo,
-    commit: &str,
-    to: &RepoInfo,
-    name: &str,
-) -> Result<(), CodeError> {
+/// `commit` of the repository at `from` in the one at `to`, with its
+/// history: on no ref of either. (It is named for the fetch: an older git
+/// gives no other commit.)
+fn fetch(op: &GitOp, from: &RepoInfo, commit: &str, to: &RepoInfo) -> Result<(), CodeError> {
     let there = format!("{SHARE_REFS}/{}", uuid::Uuid::new_v4().simple());
     op.git(&from.top, &["update-ref", &there, commit])?;
     let fetched = op
@@ -146,7 +158,7 @@ fn fetch(
         .args(["fetch", "-q", "--no-tags", "--no-recurse-submodules"])
         .arg("--no-write-fetch-head")
         .arg(&from.top)
-        .arg(format!("+{there}:{name}"))
+        .arg(&there)
         .text();
     let gone = op.git(&from.top, &["update-ref", "-d", &there]);
     fetched?;
@@ -240,7 +252,7 @@ mod tests {
             )
         };
         let before = (seen(&shop), seen(&pay));
-        share_commit(&git, &shop, &new, &pay, APPLICATION_REF).unwrap();
+        share_commit(&git, &shop, &new, &pay, APPLICATION_REF, None).unwrap();
         let at = |dir: &Path, r: &str| op.git(dir, &["rev-parse", r]).unwrap();
         assert_eq!(at(&pay, APPLICATION_REF), new);
         assert_eq!(seen(&shop), before.0, "nothing of it stays there");
@@ -249,14 +261,14 @@ mod tests {
         assert_eq!((&status, &head), (&was, &start));
         assert_eq!(refs, format!("{refs_before}\n{APPLICATION_REF}"));
         // Again, and once it moved: the same call.
-        share_commit(&git, &shop, &new, &pay, APPLICATION_REF).unwrap();
+        share_commit(&git, &shop, &new, &pay, APPLICATION_REF, None).unwrap();
         let newer = commit(&op, &shop, "more.md");
-        share_commit(&git, &shop, &newer, &pay, APPLICATION_REF).unwrap();
+        share_commit(&git, &shop, &newer, &pay, APPLICATION_REF, None).unwrap();
         assert_eq!(at(&pay, APPLICATION_REF), newer);
         // And back, as a branch.
         let work = commit(&op, &pay, "pay.ts");
         let branch = "refs/heads/mother-claude/shop-pay-7";
-        share_commit(&git, &pay, &work, &shop, branch).unwrap();
+        share_commit(&git, &pay, &work, &shop, branch, None).unwrap();
         assert_eq!(at(&shop, branch), work);
         assert_eq!(at(&shop, "HEAD"), newer);
         // Where the two part: the copy never took the newer commits in.
@@ -274,17 +286,39 @@ mod tests {
             ],
         )
         .unwrap();
-        assert!(share_commit(&git, &pay, &new, &shop, branch).is_err());
+        assert!(share_commit(&git, &pay, &new, &shop, branch, None).is_err());
         let own = op.git(&shop, &["symbolic-ref", "HEAD"]).unwrap();
-        assert!(share_commit(&git, &pay, &new, &shop, &own).is_err());
+        assert!(share_commit(&git, &pay, &new, &shop, &own, None).is_err());
         assert_eq!(at(&shop, branch), work);
+        op.git(&shop, &["worktree", "remove", "../read"]).unwrap();
+        // It goes forward, and on from what was handed over last when that
+        // team wrote its history anew.
+        let give = |commit: &str, last: Option<&str>| {
+            share_commit(&git, &pay, commit, &shop, branch, last)
+        };
+        let next = commit(&op, &pay, "refund.ts");
+        give(&next, None).unwrap();
+        op.git(&pay, &["commit", "-q", "--amend", "-m", "said better"])
+            .unwrap();
+        let amended = at(&pay, "HEAD");
+        assert!(give(&amended, None).is_err());
+        give(&amended, Some(&next)).unwrap();
+        assert_eq!(at(&shop, branch), amended);
+        // Never over what somebody committed on it there.
+        op.git(&shop, &["switch", "-q", "mother-claude/shop-pay-7"])
+            .unwrap();
+        let theirs = commit(&op, &shop, "a-fix-here.ts");
+        op.git(&shop, &["switch", "-q", "-"]).unwrap();
+        let last = commit(&op, &pay, "tax.ts");
+        assert!(give(&last, Some(&amended)).is_err());
+        assert_eq!(at(&shop, branch), theirs);
         // Only a commit it has, to a name that is one.
         let gone = "0".repeat(40);
-        assert!(share_commit(&git, &shop, &gone, &pay, APPLICATION_REF).is_err());
-        assert!(share_commit(&git, &shop, "HEAD", &pay, APPLICATION_REF).is_err());
+        assert!(share_commit(&git, &shop, &gone, &pay, APPLICATION_REF, None).is_err());
+        assert!(share_commit(&git, &shop, "HEAD", &pay, APPLICATION_REF, None).is_err());
         for bad in ["refs/heads/../x", "--upload-pack=x", "refs/tags/v1"] {
             assert!(
-                share_commit(&git, &shop, &newer, &pay, bad).is_err(),
+                share_commit(&git, &shop, &newer, &pay, bad, None).is_err(),
                 "{bad}"
             );
         }

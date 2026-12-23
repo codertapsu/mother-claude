@@ -941,7 +941,7 @@ async fn bring_code(
     let commit = tip.clone();
     tokio::task::spawn_blocking(move || {
         let name = code::APPLICATION_REF;
-        code::share_commit(&git, from.as_ref(), &commit, to.as_ref(), name)
+        code::share_commit(&git, from.as_ref(), &commit, to.as_ref(), name, None)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1057,7 +1057,8 @@ async fn hand_over(
 
 /// `commit` of `team`'s copy in the application's repository, as a branch
 /// for `task` (`mother-claude/<team>-<task>`): its name, and where what it
-/// brings starts.
+/// brings starts. A branch somebody has checked out, or put a commit of
+/// their own on, is left alone, for the next name.
 async fn land(
     state: &AppState,
     leader: &Team,
@@ -1075,8 +1076,10 @@ async fn land(
     let (from, to) = (team.project.clone(), leader.project.clone());
     let name = format!("mother-claude/{}-{}", team.label, task.id);
     let commit = commit.to_string();
+    // What it handed over last.
+    let handed = task.work.as_ref().and_then(|w| w.head.clone());
     let landed = tokio::task::spawn_blocking(move || {
-        // A branch somebody has checked out is left alone: the next name.
+        let handed = handed.as_deref();
         let mut last = None;
         for n in 1..=9 {
             let name = match n {
@@ -1084,7 +1087,7 @@ async fn land(
                 n => format!("{name}-{n}"),
             };
             let full = format!("refs/heads/{name}");
-            match code::share_commit(&git, from.as_ref(), &commit, to.as_ref(), &full) {
+            match code::share_commit(&git, from.as_ref(), &commit, to.as_ref(), &full, handed) {
                 Ok(()) => {
                     let base = code::merge_base(&git, to.as_ref(), &tip, &commit)?;
                     return Ok((name, base.unwrap_or(tip)));
