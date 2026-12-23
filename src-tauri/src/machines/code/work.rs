@@ -166,15 +166,50 @@ pub fn reset_work_tree(
 /// nothing.
 pub fn half_done(git: &GitRunner, folder: &Path) -> Result<Option<&'static str>, CodeError> {
     let op = git.begin()?;
-    let info = repo_info(&op, folder)?;
-    Ok(match busy(&info).as_deref() {
-        Some("MERGE_HEAD") => Some("a merge"),
+    under_way(&op, &repo_info(&op, folder)?)
+}
+
+/// [`half_done`], in a repository read already. (A rebase picks commits, and
+/// so may look like a cherry-pick too.)
+fn under_way(op: &GitOp, info: &RepoInfo) -> Result<Option<&'static str>, CodeError> {
+    let rebase = |d: &str| info.git_dir.join(d).is_dir();
+    if rebase("rebase-merge") || rebase("rebase-apply") {
+        return Ok(Some("a rebase"));
+    }
+    Ok(match busy(info).as_deref() {
         Some("CHERRY_PICK_HEAD") => Some("a cherry-pick"),
         Some("REVERT_HEAD") => Some("a revert"),
         Some("BISECT_LOG") => Some("a bisect"),
-        Some(_) => Some("a rebase"),
-        None => unmerged(&op, &info.top)?.then_some("a merge"),
+        Some(_) => Some("a merge"),
+        None => unmerged(op, &info.top)?.then_some("a merge"),
     })
+}
+
+/// End what is half done in the worktree `folder`, one of ours whose work is
+/// taken as it stands: a rebase goes back to the commits it began with, a
+/// bisect to where it came from, and of a merge, a cherry-pick or a revert
+/// the files stay as they are, conflicts and all. What it was, if anything.
+pub fn end_half_done(git: &GitRunner, folder: &Path) -> Result<Option<&'static str>, CodeError> {
+    let op = git.begin()?;
+    let info = repo_info(&op, folder)?;
+    let Some(what) = under_way(&op, &info)? else {
+        return Ok(None);
+    };
+    let patches = info.git_dir.join("rebase-apply").join("applying").exists();
+    let back: Option<[&str; 2]> = match what {
+        "a rebase" if patches => Some(["am", "--abort"]),
+        "a rebase" => Some(["rebase", "--abort"]),
+        "a bisect" => Some(["bisect", "reset"]),
+        _ => None,
+    };
+    if let Some(back) = back {
+        // (Files in its way: it stays where it is.)
+        if !op.cmd(folder).args(back).output()?.success {
+            forget_half_done(&op, folder)?;
+        }
+    }
+    op.cmd(folder).args(["reset", "-q"]).raw()?;
+    Ok(Some(what))
 }
 
 /// How long a lock another git may still hold is waited for.

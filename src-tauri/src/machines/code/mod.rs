@@ -94,6 +94,6 @@ pub use task::{
 pub use types::*;
 pub use verify::verify;
 pub use work::{
-    checkouts, commit_of, fetch_snapshot, half_done, head_of, remove_work_tree, reset_work_tree,
-    top_of, Fetched, WorkTree,
+    checkouts, commit_of, end_half_done, fetch_snapshot, half_done, head_of, remove_work_tree,
+    reset_work_tree, top_of, Fetched, WorkTree,
 };

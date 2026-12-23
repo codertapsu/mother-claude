@@ -1677,8 +1677,12 @@ Mother Claude sets it itself, at every hand-out (`roles::lead::renew`,
   later.
 * **What it did for a task it lost** — cancelled, or given to another role
   half way — comes back first, as that task's own branch (the commits and
-  what was not committed), and only then does the worktree leave it. What a
-  review leaves there (a test's output) is nobody's work, and goes.
+  what was not committed), and only then does the worktree leave it. A
+  rebase it left half done goes back to the commits it began with first, and
+  of a merge the files come as they are, conflicts and all. What a review
+  leaves there (a test's output) is nobody's work, and goes; what a role
+  that may change files did after one, for a message of yours, comes back on
+  the role's own branch (`mother-claude/<computer>/<team>/<role>`).
 * A computer that does not list `teamFreshCode` (before v0.22.0) gets the
   commit as its session starts, and hands a running one its next task on
   the code it has: its page in **Computers** asks for the update.

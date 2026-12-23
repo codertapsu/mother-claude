@@ -20,9 +20,10 @@ fn is_sha256(s: &str) -> bool {
 
 /// Whether the worktree holds nothing the lead has not got back: as its
 /// last result left it, or as the code it got ([`as_left`]) — or it was set
-/// for a review, which makes no work.
+/// for a review by a role that changes no files, which makes no work.
 pub(super) async fn unchanged(state: &AppState, r: &HostedRecord) -> bool {
-    r.for_review || as_left(state, r).await
+    let reads = r.spec.as_ref().is_some_and(|s| s.read_only);
+    (r.for_review && reads) || as_left(state, r).await
 }
 
 /// Whether the worktree is, file by file, as its last result left it, or as
@@ -525,11 +526,30 @@ async fn free(state: &AppState, r: &HostedRecord) -> ApiResult<()> {
 /// Work the role did for a task it no longer holds (it was cancelled, or
 /// went to another role half way), given back as that task's result before
 /// its worktree leaves it: nothing of it is lost, and the lead has it on
-/// that task's branch. How many results there are now.
+/// that task's branch — on the role's own when it did it after a review. How
+/// many results there are now.
 pub(super) async fn give_back(state: &AppState, h: &Arc<Hosted>) -> ApiResult<u32> {
     let r = h.record();
-    if !r.needs_code() && !unchanged(state, &r).await {
-        collect_now(state, h, r.set_for).await.map_err(|e| {
+    // (In place its folder is its computer's, and nothing is taken.)
+    if r.in_place.is_some() || r.needs_code() {
+        return Ok(r.results);
+    }
+    // A merge nobody finished or a rebase would hold up every later task.
+    let (git, folder) = (state.machines.moves.git(), PathBuf::from(&r.folder));
+    let ended = tokio::task::spawn_blocking(move || code::end_half_done(&git, &folder)).await;
+    match ended {
+        Ok(Ok(Some(what))) => {
+            tracing::info!(binding = %r.binding, what, "a role's half-done step is ended, its files as they are")
+        }
+        Ok(Ok(None)) => {}
+        Ok(Err(e)) => {
+            tracing::warn!(binding = %r.binding, error = %e, "what a role left half done could not be ended")
+        }
+        Err(e) => tracing::warn!(error = %e, "ending what a role left half done failed"),
+    }
+    if !unchanged(state, &r).await {
+        let task = r.set_for.filter(|_| !r.for_review);
+        collect_now(state, h, task).await.map_err(|e| {
             ApiError::unprocessable(
                 "role_failed",
                 format!("What the role had left in its worktree could not be kept: {e}"),

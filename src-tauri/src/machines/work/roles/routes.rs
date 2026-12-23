@@ -39,6 +39,7 @@ use serde_json::Value;
 
 use super::{host, lead};
 use crate::machines::work::target::running_peer;
+use crate::orchestration::launcher;
 use crate::server::auth::{Authed, ManageData};
 use crate::server::context::ClientContext;
 use crate::server::error::{ApiError, ApiResult};
@@ -215,7 +216,13 @@ async fn peer_code(
     Body(b): Body<host::CodeBody>,
 ) -> ApiResult<Json<Value>> {
     let from = running_peer(&state, &ctx)?;
-    host::code(&state, &from, &binding, b).await.map(Json)
+    // To its end, also when the connection breaks off: its session is closed
+    // to messages while its files change, and opened again after.
+    let st = state.clone();
+    launcher::to_the_end(async move { host::code(&st, &from, &binding, b).await })
+        .await
+        .unwrap_or_else(|| Err(ApiError::internal("Mother Claude is shutting down.")))
+        .map(Json)
 }
 
 async fn peer_status(

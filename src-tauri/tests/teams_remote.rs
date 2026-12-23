@@ -1449,6 +1449,87 @@ async fn a_reviewer_elsewhere_reads_the_commit_under_review() {
     assert!(!branches.contains("checker"), "{branches}");
 }
 
+/// Nothing a role elsewhere did is thrown away, however it left it: a task
+/// taken from it in the middle of a merge or a rebase, or changes it made
+/// after a review — and none of that holds up what comes next.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_a_role_elsewhere_left_behind_comes_back_before_its_next_task() {
+    let w = world_with(true).await;
+    // One that reviews and writes.
+    let mut t = reviewed_template("WIN-BOX");
+    t["roles"][2]["readOnly"] = json!(false);
+    let team = w.team_of(t).await;
+    let first = w.task_for_windows(&team, "Windows build").await;
+    let (session, folder) = w.windows_on(&team, first, 1).await;
+    let commit = |dir: &Path, path: &str, text: &str| {
+        put(dir, path, text);
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", path]);
+        git(dir, &["rev-parse", "HEAD"])
+    };
+    let cancel = |id: u64| {
+        let (a, path) = (&w.a, format!("/teams/{team}/tasks/{id}"));
+        async move {
+            let body = json!({ "status": "cancelled" });
+            let (s, v) = a.call("PATCH", &path, Some(body)).await;
+            assert_eq!(s, StatusCode::OK, "{v}");
+        }
+    };
+    let assignment = |id: u64| format!("[Mother Claude · assignment] Task {id}:");
+    let branch = |id: u64| format!("mother-claude/WIN-BOX/app/windows-{id}");
+
+    // ── a merge it never finished ──
+    let start = git(&folder, &["rev-parse", "HEAD"]);
+    let ours = commit(&folder, "a.txt", "one way\n");
+    git(&folder, &["checkout", "-q", "--detach", &start]);
+    let theirs = commit(&folder, "a.txt", "another way\n");
+    git(&folder, &["checkout", "-q", "--detach", &ours]);
+    assert!(!git_ok(&folder, &["merge", "-q", &theirs]), "a conflict");
+    cancel(first).await;
+    let second = w.task_for_windows(&team, "Windows paths").await;
+    w.told(&assignment(second)).await;
+    let half = git(&w.r.a, &["show", &format!("{}:a.txt", branch(first))]);
+    assert!(half.contains("one way") && half.contains("another way"));
+    assert_eq!(git(&folder, &["status", "--porcelain"]), "");
+
+    // ── a rebase it never finished: the commits it began with ──
+    let base = git(&folder, &["rev-parse", "HEAD"]);
+    commit(&folder, "a.txt", "mine\n");
+    let mine = commit(&folder, "later.txt", "later\n");
+    git(&folder, &["checkout", "-q", "--detach", &base]);
+    let onto = commit(&folder, "a.txt", "not mine\n");
+    git(&folder, &["checkout", "-q", "--detach", &mine]);
+    assert!(!git_ok(&folder, &["rebase", &onto]), "a conflict");
+    cancel(second).await;
+    let third = w.task_for_windows(&team, "Windows icons").await;
+    w.told(&assignment(third)).await;
+    assert_eq!(git(&w.r.a, &["rev-parse", &branch(second)]), mine);
+
+    // ── what a role that writes did after a review ──
+    commit(&folder, "icons.txt", "icons\n");
+    finish(&w.b, &session, third).await;
+    let review = w.told_at_start("checker").await;
+    let its = PathBuf::from(review["cwd"].as_str().unwrap());
+    let checker = review["session"].as_str().unwrap().to_string();
+    w.b.st.mark_owned(&checker, &its.to_string_lossy(), 2).await;
+    let ok = json!({ "id": third, "verdict": "approve" });
+    let r = w.b.tool(&checker, "task_review", ok).await;
+    assert!(!is_error(&r), "{}", text(&r));
+    put(&its, "asked-for.txt", "a word of yours, no task\n");
+    let (_, v) =
+        w.a.call(
+            "POST",
+            &format!("/teams/{team}/tasks"),
+            Some(json!({ "title": "Check the fonts", "goal": "Do.", "role": "checker" })),
+        )
+        .await;
+    let fourth = v["id"].as_u64().or(v["task"]["id"].as_u64()).unwrap();
+    w.told(&assignment(fourth)).await;
+    assert!(!its.join("asked-for.txt").exists());
+    let kept = "mother-claude/WIN-BOX/app/checker:asked-for.txt";
+    assert_eq!(git(&w.r.a, &["show", kept]), "a word of yours, no task");
+}
+
 /// What the lead does with a finished task's branch is its own business: one
 /// it turned down or merged as another commit holds nothing up, and work it
 /// has not merged yet is not lost. Each task starts at the lead's code as it
@@ -5067,6 +5148,36 @@ impl World {
         let (s, v) = self.a.call("POST", "/teams", Some(body)).await;
         assert_eq!(s, StatusCode::CREATED, "{v}");
         v["id"].as_str().unwrap().to_string()
+    }
+
+    /// The message starting with `start` a session on B got, the launcher's
+    /// loop running meanwhile.
+    async fn told(&self, start: &str) -> String {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            launcher::tick(&self.a.st).await;
+            let said = self.b.st.machines.recorded_role_messages();
+            let mut all = said.iter().filter_map(|m| m["text"].as_str());
+            if let Some(t) = all.find(|t| t.starts_with(start)) {
+                return t.to_string();
+            }
+            assert!(Instant::now() < deadline, "{start}: {said:?}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// The launch of `role` on B, once the loop started it.
+    async fn told_at_start(&self, role: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            launcher::tick(&self.a.st).await;
+            let spawns = self.b.st.machines.recorded_role_spawns();
+            if let Some(s) = spawns.iter().find(|s| s["role"] == role) {
+                return s.clone();
+            }
+            assert!(Instant::now() < deadline, "{role} did not start");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     /// The `windows` role's session for task `task`, the `n`th started on

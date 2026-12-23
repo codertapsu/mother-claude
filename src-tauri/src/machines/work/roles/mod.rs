@@ -707,8 +707,9 @@ pub struct HostedRecord {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub half_set: bool,
     /// The task it was last set for (by a lead that says so), and whether
-    /// that is a review: what one leaves in the worktree (a test's output) is
-    /// nobody's work, and is not given back.
+    /// that is a review: what a role that changes no files leaves of one in
+    /// the worktree (a test's output) is nobody's work, and is not given
+    /// back; what another one did after it is, as work of no task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set_for: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
