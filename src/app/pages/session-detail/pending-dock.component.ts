@@ -34,7 +34,7 @@ import { SessionContext } from './session-context';
       @if (collapsed()) {
         <button class="needs" type="button" (click)="expand()">
           <mc-icon name="hand" [size]="16" />
-          <span>{{ 'Claude needs you' | t }}</span>
+          <span>{{ '{assistant} needs you' | t: { assistant: ctx.assistant() } }}</span>
           <span class="spacer"></span>
           <span class="review">{{
             list().length > 1 ? ('Review ({n})' | t: { n: list().length }) : ('Review' | t)

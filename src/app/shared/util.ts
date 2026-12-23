@@ -11,6 +11,7 @@ import {
   ThinkingState,
   Usage,
 } from '../core/models';
+import { CHATGPT_ACCESS, chatGptEffort } from '../core/chatgpt';
 import { locale, tr } from '../core/i18n/i18n';
 import { tildePath } from '../core/paths';
 
@@ -179,6 +180,7 @@ const SURFACES: Record<Surface, string> = {
   // A `--bg` job ("Background" alone is the theme's background).
   background: 'Background||surface',
   'mother-claude': 'Mother Claude',
+  chatgpt: 'ChatGPT',
   sdk: 'SDK',
   unknown: 'Unknown',
 };
@@ -299,6 +301,12 @@ export const PERMISSION_MODES: ModeOption[] = [
   },
 ];
 
+/** What a ChatGPT conversation may do, in words ("Work in this folder"). */
+export function accessLabel(access: string | undefined): string {
+  const label = CHATGPT_ACCESS.find((a) => a.value === access)?.label;
+  return label ? tr(label) : '';
+}
+
 export function modeLabel(mode: string | undefined): string {
   if (!mode) return tr('Ask');
   if (mode === 'dontAsk') return tr("Don't ask");
@@ -319,8 +327,9 @@ export const EFFORT_LABELS: Record<string, string> = {
  * also a plan's name). */
 export function effortLabel(effort: string | undefined): string {
   if (!effort) return '';
-  const label = EFFORT_LABELS[effort];
-  return label ? tr(`${label}||effort`) : effort;
+  // ChatGPT's models have some of their own ("Minimal", "Ultra").
+  const label = EFFORT_LABELS[effort] ?? chatGptEffort(effort);
+  return label !== effort ? tr(`${label}||effort`) : effort;
 }
 
 /** Chip-sized effort labels (the list cards). */

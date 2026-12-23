@@ -146,6 +146,9 @@ import { SessionContext } from './session-context';
               [live]="s.live"
               [activity]="s.activity"
             />
+            @if (ctx.chatGpt()) {
+              <mc-chip class="gchip" tone="green">ChatGPT</mc-chip>
+            }
             @if (machine; as m) {
               <mc-chip class="mchip" icon="monitor" [attr.title]="m.name()">{{ m.name() }}</mc-chip>
             }
@@ -205,6 +208,13 @@ import { SessionContext } from './session-context';
               <button class="item" type="button" (click)="openContinueHere()">
                 <mc-icon name="play" [size]="18" />
                 <span>{{ continueHereLabel() }}</span>
+              </button>
+            }
+            @if (ctx.chatGpt()) {
+              <button class="item" type="button" data-act="copy" (click)="goOnInACopy()">
+                <mc-icon name="copy" [size]="18" />
+                <span>{{ 'Go on in a copy' | t }}</span>
+                <span class="note">{{ 'this one stays as it is' | t }}</span>
               </button>
             }
             @if (bringBackOffered()) {
@@ -268,7 +278,13 @@ import { SessionContext } from './session-context';
               <span>{{ 'Project settings…' | t }}</span>
             </button>
           }
-          @if (machine; as m) {
+          @if (ctx.chatGpt()) {
+            <button class="item" type="button" data-act="forget" (click)="takeOut()">
+              <mc-icon name="xCircle" [size]="18" />
+              <span>{{ 'Take it out of this list' | t }}</span>
+              <span class="note">{{ 'ChatGPT keeps it' | t }}</span>
+            </button>
+          } @else if (machine; as m) {
             <p class="item static elsewhere">
               <mc-icon name="monitor" [size]="18" />
               <span>{{
@@ -386,14 +402,27 @@ import { SessionContext } from './session-context';
             <mc-icon name="info" [size]="18" />
             <span>{{ 'Session info' | t }}</span>
           </button>
-          <div class="item static">
-            <mc-icon name="terminal" [size]="18" />
-            <span class="mono ellipsis">claude --resume {{ s.id.slice(0, 8) }}…</span>
-            <mc-copy-button [text]="'claude --resume ' + s.id" [label]="'Copy' | t" />
-          </div>
+          @if (ctx.chatGpt()) {
+            @if (s.control.lifecycle.stop) {
+              <button class="item" type="button" data-act="close" (click)="lifecycle('stop')">
+                <mc-icon name="stop" [size]="18" />
+                <span>{{ 'Close it here' | t }}</span>
+                <span class="note">{{ 'the ChatGPT app can write in it then' | t }}</span>
+              </button>
+            }
+          } @else {
+            <div class="item static">
+              <mc-icon name="terminal" [size]="18" />
+              <span class="mono ellipsis">claude --resume {{ s.id.slice(0, 8) }}…</span>
+              <mc-copy-button [text]="'claude --resume ' + s.id" [label]="'Copy' | t" />
+            </div>
+          }
 
           <!-- The process that runs it: a background job's. -->
-          @if (s.control.lifecycle.stop || s.control.lifecycle.respawn || rmOffered()) {
+          @if (
+            !ctx.chatGpt() &&
+            (s.control.lifecycle.stop || s.control.lifecycle.respawn || rmOffered())
+          ) {
             <h2 class="group">{{ 'Its process' | t }}</h2>
             <div class="lifecycle">
               @if (s.control.lifecycle.stop) {
@@ -598,6 +627,9 @@ import { SessionContext } from './session-context';
       .acct {
         flex: 0 0 auto;
         max-width: 45%;
+      }
+      .gchip {
+        flex: 0 0 auto;
       }
       .mchip {
         flex: 0 1 auto;
@@ -835,6 +867,7 @@ export class SessionHeaderComponent {
   /** The menu's Continue group has something in it. */
   protected readonly continueGroup = computed(
     () =>
+      this.ctx.chatGpt() ||
       this.continueHereOffered() ||
       this.bringBackOffered() ||
       this.switchOffered() ||
@@ -876,6 +909,7 @@ export class SessionHeaderComponent {
   protected readonly moveOffered = computed(
     () =>
       !!this.ctx.session() &&
+      !this.ctx.chatGpt() &&
       !this.machine &&
       anyTarget(this.accounts.list(), this.storage.list() ?? []),
   );
@@ -940,7 +974,8 @@ export class SessionHeaderComponent {
    * this computer's copy of one that moved away. */
   protected readonly bringBackOffered = computed(() => {
     const s = this.ctx.session();
-    if (!s || !this.computersMove() || !this.moves.selfId()) return false;
+    // ChatGPT keeps its conversations where they are.
+    if (!s || this.ctx.chatGpt() || !this.computersMove() || !this.moves.selfId()) return false;
     const at = this.livesAt();
     if (!at || at === this.moves.selfId()) return false;
     // Another computer's copy of a session that lives elsewhere moves from
@@ -958,7 +993,8 @@ export class SessionHeaderComponent {
   /** *Continue on another computer…*: from where it lives, to the others. */
   protected readonly computerMoveOffered = computed(() => {
     const s = this.ctx.session();
-    if (!s || !this.computersMove() || s.livesOn || this.moves.current(s.id)) return false;
+    if (!s || this.ctx.chatGpt() || !this.computersMove()) return false;
+    if (s.livesOn || this.moves.current(s.id)) return false;
     const at = this.machine?.id ?? null;
     const self = this.moves.selfId();
     return this.moves.peers().some((p) => p.id !== at && p.id !== self);
@@ -968,7 +1004,8 @@ export class SessionHeaderComponent {
    * while Machines is on here and a computer is paired. */
   protected readonly keepCopyOffered = computed(() => {
     const s = this.ctx.session();
-    return !!s && this.computersMove() && !s.livesOn && /^[0-9a-f-]{36}$/.test(s.id);
+    if (!s || this.ctx.chatGpt()) return false;
+    return this.computersMove() && !s.livesOn && /^[0-9a-f-]{36}$/.test(s.id);
   });
   protected readonly keepCopy = signal(false);
 
@@ -1046,6 +1083,19 @@ export class SessionHeaderComponent {
   protected continueHere(): void {
     this.continuing.set(false);
     void this.ctx.continueHere(this.overrides);
+  }
+
+  /** A ChatGPT conversation: a copy goes on, this one stays as it is. */
+  protected goOnInACopy(): void {
+    this.menu.set(false);
+    void this.ctx.copy();
+  }
+
+  /** A ChatGPT conversation out of Mother Claude's list: ChatGPT keeps it,
+   * and it can be brought in again (New session). */
+  protected takeOut(): void {
+    this.menu.set(false);
+    void this.ctx.lifecycle('rm');
   }
 
   protected openContinueOn(): void {

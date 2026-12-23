@@ -9,7 +9,10 @@ import {
 } from '@angular/core';
 
 import { ApiService } from '../core/api.service';
+import { tr } from '../core/i18n/i18n';
 import { TPipe } from '../core/i18n/t.pipe';
+import { NoticeService } from '../core/notice.service';
+import { IconComponent } from './icon.component';
 import { ImageViewerComponent } from './image-viewer.component';
 
 /**
@@ -17,12 +20,13 @@ import { ImageViewerComponent } from './image-viewer.component';
  * token, so it's fetched with auth when scrolled into view and shown from a
  * blob: URL (revoked on destroy). The thumbnail opens the image at full size
  * (`mc-image-viewer`, from the same blob: URL). `alt` is shown in the
- * language shown.
+ * language shown. One ChatGPT made (`saveable`) can be saved into the
+ * conversation's project.
  */
 @Component({
   selector: 'mc-media-image',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ImageViewerComponent, TPipe],
+  imports: [IconComponent, ImageViewerComponent, TPipe],
   template: `
     @if (src(); as s) {
       <button
@@ -37,6 +41,21 @@ import { ImageViewerComponent } from './image-viewer.component';
       </button>
       @if (viewing()) {
         <mc-image-viewer [src]="s" [alt]="alt() | t" (closed)="viewing.set(false)" />
+      }
+      @if (saveable()) {
+        <p class="save">
+          @if (saved(); as file) {
+            <span class="muted small" role="status">
+              <mc-icon name="check" [size]="14" />
+              {{ 'Saved in the project: {file}' | t: { file } }}
+            </span>
+          } @else {
+            <button class="btn small" type="button" [disabled]="saving()" (click)="save()">
+              <mc-icon name="download" [size]="14" />
+              {{ saving() ? ('Saving…' | t) : ('Save to the project' | t) }}
+            </button>
+          }
+        </p>
       }
     } @else if (failed()) {
       <span class="muted small">{{ 'Image unavailable' | t }}</span>
@@ -69,6 +88,15 @@ import { ImageViewerComponent } from './image-viewer.component';
       .open:hover img {
         border-color: var(--accent);
       }
+      .save {
+        margin: 0.35rem 0 0;
+      }
+      .save span {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        overflow-wrap: anywhere;
+      }
       .ph {
         display: block;
         width: 8rem;
@@ -81,12 +109,18 @@ import { ImageViewerComponent } from './image-viewer.component';
 })
 export class MediaImageComponent {
   private api = inject(ApiService);
+  private notices = inject(NoticeService);
   readonly ref = input.required<string>();
   readonly alt = input('Image from the conversation');
+  /** A picture ChatGPT made (docs/CHATGPT.md): offer *Save to the project*. */
+  readonly saveable = input(false);
   protected readonly src = signal<string | null>(null);
   protected readonly failed = signal(false);
   /** The image is open at full size. */
   protected readonly viewing = signal(false);
+  protected readonly saving = signal(false);
+  /** Where it was saved, in the project. */
+  protected readonly saved = signal('');
   private url: string | null = null;
   private destroyed = false;
   private readonly abort = new AbortController();
@@ -112,6 +146,19 @@ export class MediaImageComponent {
       this.abort.abort();
       if (this.url) URL.revokeObjectURL(this.url);
     });
+  }
+
+  /** Put it into the conversation's project, under a name nothing has. */
+  protected async save(): Promise<void> {
+    if (this.saving()) return;
+    this.saving.set(true);
+    try {
+      this.saved.set((await this.api.savePicture(this.ref())).file);
+    } catch (e) {
+      this.notices.error(e, undefined, tr('Could not save the picture'));
+    } finally {
+      this.saving.set(false);
+    }
   }
 
   private async load(): Promise<void> {

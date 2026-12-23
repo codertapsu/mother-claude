@@ -1,7 +1,17 @@
-import { ChangeDetectionStrategy, Component, computed, inject, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  signal,
+  untracked,
+} from '@angular/core';
 
 import { DEFAULT_ACCOUNT } from '../../core/accounts';
 import { ApiService } from '../../core/api.service';
+import { CHATGPT_ACCESS } from '../../core/chatgpt';
+import { ChatGptService } from '../../core/chatgpt.service';
 import {
   deleteErrorText,
   desktopOs,
@@ -24,6 +34,7 @@ import { CopyButtonComponent } from '../../shared/copy-button.component';
 import { CostComponent } from '../../shared/cost.component';
 import { IconComponent } from '../../shared/icon.component';
 import { MoveCardComponent } from '../../shared/move-card.component';
+import { PlanMeterComponent } from '../../shared/plan-meter.component';
 import { PlanUsageComponent } from '../../shared/plan-usage.component';
 import {
   fastText,
@@ -37,6 +48,7 @@ import { StatusPillComponent } from '../../shared/status-pill.component';
 import { SessionPluginsComponent } from './session-plugins.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 import {
+  accessLabel,
   channelLabel,
   effortLabel,
   effortSourceText,
@@ -57,7 +69,9 @@ import { SessionContext } from './session-context';
  * with it and why not (limits with their fixes); a running session's MCP
  * servers and plugins, with *Reconnect* and *Reload plugins* — the one
  * place for actions here, since they say why a tool is missing
- * (`mc-session-plugins`); its moves between computers. What can be done with it is the
+ * (`mc-session-plugins`); its moves between computers. A ChatGPT
+ * conversation has what it may do and ChatGPT's plan instead, and none of
+ * Claude Code's own settings, plugins and costs. What can be done with it is the
  * header's ⋮ menu (continue, rename, move, delete, the terminal view,
  * stop / restart / remove); keys go to the terminal from its view.
  */
@@ -73,6 +87,7 @@ import { SessionContext } from './session-context';
     CostComponent,
     IconComponent,
     MoveCardComponent,
+    PlanMeterComponent,
     PlanUsageComponent,
     SessionPluginsComponent,
     StatusPillComponent,
@@ -230,8 +245,16 @@ import { SessionContext } from './session-context';
           <dd>
             {{ s.model?.label || '—' }} <span class="mono muted small">{{ s.model?.id }}</span>
           </dd>
-          <dt>{{ 'Permission mode' | t }}</dt>
-          <dd>{{ mode(s.permissionMode) | t }}</dd>
+          @if (ctx.chatGpt()) {
+            <dt>{{ 'What ChatGPT may do' | t }}</dt>
+            <dd class="how-dd">
+              {{ access(s.access) }}
+              <span class="muted small"><span class="dot">· </span>{{ accessHint() }}</span>
+            </dd>
+          } @else {
+            <dt>{{ 'Permission mode' | t }}</dt>
+            <dd>{{ mode(s.permissionMode) | t }}</dd>
+          }
           <dt>{{ 'Effort' | t }}</dt>
           <dd class="how-dd">
             @if (s.effort) {
@@ -248,58 +271,60 @@ import { SessionContext } from './session-context';
               <span class="muted">{{ 'Not reported' | t }}</span>
             }
           </dd>
-          <dt>Ultracode</dt>
-          <dd class="how-dd">
-            @if (s.ultracode) {
-              {{ ultracodeLabel(s.ultracode) | t }}
-              @if (ultracodeHow()) {
-                <span class="muted small"><span class="dot">· </span>{{ ultracodeHow() }}</span>
-              }
-            } @else {
-              <span class="muted">{{ s.live ? ('Unknown' | t) : ('Not recorded' | t) }}</span>
-              @if (ultracodeUnknownHow()) {
-                <span class="muted small"
-                  ><span class="dot">· </span>{{ ultracodeUnknownHow() }}</span
-                >
-              }
-            }
-          </dd>
-          <dt>{{ 'Thinking' | t }}</dt>
-          <dd class="stack-dd">
-            <span>
-              @if (s.thinking) {
-                {{ thinkingSetting() }}
-              } @else if (thinkingSwitchable()) {
-                {{ "Claude Code's default" | t }}
-                <span class="muted">{{ '(not reported)' | t }}</span>
+          @if (!ctx.chatGpt()) {
+            <dt>Ultracode</dt>
+            <dd class="how-dd">
+              @if (s.ultracode) {
+                {{ ultracodeLabel(s.ultracode) | t }}
+                @if (ultracodeHow()) {
+                  <span class="muted small"><span class="dot">· </span>{{ ultracodeHow() }}</span>
+                }
               } @else {
-                <span class="muted">{{ 'Not reported' | t }}</span>
+                <span class="muted">{{ s.live ? ('Unknown' | t) : ('Not recorded' | t) }}</span>
+                @if (ultracodeUnknownHow()) {
+                  <span class="muted small"
+                    ><span class="dot">· </span>{{ ultracodeUnknownHow() }}</span
+                  >
+                }
               }
-            </span>
-            <span class="muted small">{{ thinkingUsed() }}</span>
-          </dd>
-          <dt>{{ 'Fast mode' | t }}</dt>
-          <dd class="how-dd">
-            @if (s.fast) {
-              {{ 'On' | t }}
-              <span class="muted small"><span class="dot">· </span>{{ fastHow() }}</span>
-            } @else {
-              <span class="muted">{{ 'Not seen' | t }}</span>
-            }
-          </dd>
-          <dt>{{ 'Cost' | t }}</dt>
-          <dd>
-            <mc-cost [usd]="s.costUsd" [final]="!!s.costFinal" />
-            <span class="muted small">{{
-              ' ' +
-                (s.costFinal
-                  ? ('(reported by Claude)' | t)
-                  : s.costEstimated
-                    ? ('(estimated: some requests ran in another speed tier or had no known price)'
-                      | t)
-                    : ('(estimated)' | t))
-            }}</span>
-          </dd>
+            </dd>
+            <dt>{{ 'Thinking' | t }}</dt>
+            <dd class="stack-dd">
+              <span>
+                @if (s.thinking) {
+                  {{ thinkingSetting() }}
+                } @else if (thinkingSwitchable()) {
+                  {{ "Claude Code's default" | t }}
+                  <span class="muted">{{ '(not reported)' | t }}</span>
+                } @else {
+                  <span class="muted">{{ 'Not reported' | t }}</span>
+                }
+              </span>
+              <span class="muted small">{{ thinkingUsed() }}</span>
+            </dd>
+            <dt>{{ 'Fast mode' | t }}</dt>
+            <dd class="how-dd">
+              @if (s.fast) {
+                {{ 'On' | t }}
+                <span class="muted small"><span class="dot">· </span>{{ fastHow() }}</span>
+              } @else {
+                <span class="muted">{{ 'Not seen' | t }}</span>
+              }
+            </dd>
+            <dt>{{ 'Cost' | t }}</dt>
+            <dd>
+              <mc-cost [usd]="s.costUsd" [final]="!!s.costFinal" />
+              <span class="muted small">{{
+                ' ' +
+                  (s.costFinal
+                    ? ('(reported by Claude)' | t)
+                    : s.costEstimated
+                      ? ('(estimated: some requests ran in another speed tier or had no known price)'
+                        | t)
+                      : ('(estimated)' | t))
+              }}</span>
+            </dd>
+          }
           <dt>{{ 'Input' | t }}</dt>
           <dd>{{ '{n} tokens' | t: { n: tokens(s.usage.input) } }}</dd>
           <dt>{{ 'Output' | t }}</dt>
@@ -321,7 +346,24 @@ import { SessionContext } from './session-context';
         </dl>
       </section>
 
-      @if (!machine && plan.availableOf(planAccount())) {
+      @if (ctx.chatGpt()) {
+        @if (chatGptPlan(); as p) {
+          <section class="card">
+            <h2 class="first">{{ 'Plan usage' | t }}</h2>
+            <p class="muted small plan-lede">
+              {{
+                'Your ChatGPT plan: the ChatGPT app uses it too, and pictures use more of it than text.'
+                  | t
+              }}
+            </p>
+            <div class="meters">
+              @for (w of p.windows; track w.key) {
+                <mc-plan-meter [window]="w" />
+              }
+            </div>
+          </section>
+        }
+      } @else if (!machine && plan.availableOf(planAccount())) {
         <section class="card">
           <h2 class="first">{{ 'Plan usage' | t }}</h2>
           <p class="muted small plan-lede">
@@ -343,7 +385,7 @@ import { SessionContext } from './session-context';
         <mc-cap-limits [session]="s" />
       </section>
 
-      @if (s.live) {
+      @if (s.live && !ctx.chatGpt()) {
         <mc-session-plugins />
       }
 
@@ -419,6 +461,11 @@ import { SessionContext } from './session-context';
       .plan-lede {
         margin: -0.25rem 0 0.85rem;
       }
+      .meters {
+        display: flex;
+        flex-direction: column;
+        gap: 0.6rem;
+      }
       .grow {
         flex: 1;
         min-width: 0;
@@ -434,6 +481,7 @@ export class InfoPanelComponent {
   private api = inject(ApiService);
   private clock = inject(NowService);
   private moves = inject(MovesService);
+  private chatGpt = inject(ChatGptService);
   protected readonly plan = inject(PlanUsageService);
   /** Its moves between computers (docs/PLAN-MACHINES.md §5.8), the latest
    * few. */
@@ -459,6 +507,22 @@ export class InfoPanelComponent {
   protected readonly effortHow = computed(() =>
     tr(effortSourceText(this.ctx.session()?.effortSource)),
   );
+  /** ChatGPT's plan on the computer this session runs on, once read. */
+  protected readonly chatGptPlan = computed(() => {
+    const usage = this.chatGpt.view()?.usage;
+    return usage?.available ? usage : null;
+  });
+  protected readonly access = accessLabel;
+  protected readonly accessHint = computed(() => {
+    const now = this.ctx.session()?.access;
+    return tr(CHATGPT_ACCESS.find((a) => a.value === now)?.hint ?? '');
+  });
+
+  constructor() {
+    effect(() => {
+      if (this.ctx.chatGpt()) untracked(() => this.chatGpt.ensureLoaded());
+    });
+  }
 
   /** Desktop: the transcript, selected in the file manager. */
   protected async reveal(): Promise<void> {

@@ -67,6 +67,7 @@
               [bubbles]="ctx.stream()?.bubbles() ?? []"
               [sessionId]="s.id"
               [cwd]="s.cwd"
+              [assistant]="ctx.assistant()"
               [relayVia]="relayVia()"
               [agentLinks]="agentLinks()"
               [running]="ctx.busy()"

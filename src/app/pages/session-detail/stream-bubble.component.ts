@@ -6,7 +6,7 @@ import { StreamBubble } from '../../core/live-stream';
 import { CodeCopyDirective } from '../../shared/code-copy.directive';
 import { IconComponent } from '../../shared/icon.component';
 import { renderMarkdown } from '../../shared/markdown';
-import { toolIcon } from './tool-icons';
+import { toolIcon, toolLabel } from './tool-icons';
 
 /**
  * An owned session's message while it is being written: thinking (folded to
@@ -31,7 +31,7 @@ import { toolIcon } from './tool-icons';
         @case ('tool') {
           <p class="tool">
             <mc-icon [name]="icon(b.tool?.name)" [size]="14" />
-            <strong>{{ b.tool?.name || ('Tool' | t) }}</strong>
+            <strong>{{ toolName(b.tool?.name) }}</strong>
             <span class="tsum">{{ b.tool?.summary || b.text }}</span>
             <span class="spin" aria-hidden="true"></span>
           </p>
@@ -120,8 +120,13 @@ import { toolIcon } from './tool-icons';
 })
 export class StreamBubbleComponent {
   readonly bubble = input.required<StreamBubble>();
+  /** Who writes, by name. */
+  readonly assistant = input('Claude');
 
-  protected readonly label = computed(() => tr('Claude is writing'));
+  protected readonly label = computed(() =>
+    tr('{assistant} is writing', { assistant: this.assistant() }),
+  );
+  protected readonly toolName = toolLabel;
   protected readonly blocks = computed(() =>
     this.bubble().blocks.map((b) => ({
       ...b,

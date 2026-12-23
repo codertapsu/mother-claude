@@ -82,7 +82,9 @@
     }
     @case ('image') {
       @if (e.image?.ref; as ref) {
-        <div class="image" [class.mine]="e.role === 'user'"><mc-media-image [ref]="ref" /></div>
+        <div class="image" [class.mine]="e.role === 'user'">
+          <mc-media-image [ref]="ref" [saveable]="made(e)" />
+        </div>
       }
     }
     @case ('todos') {

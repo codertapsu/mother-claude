@@ -51,6 +51,71 @@ describe('PendingCardComponent', () => {
 
   afterEach(() => setActiveMock(null));
 
+  it('shows every file ChatGPT wants to change, each with its diff', () => {
+    const hunk = (line: string) => [{ oldStart: 0, newStart: 1, lines: [line] }];
+    const fixture = TestBed.createComponent(PendingCardComponent);
+    fixture.componentRef.setInput('item', {
+      ...item,
+      source: 'chatgpt',
+      toolName: 'Edit',
+      title: 'ChatGPT wants to change 2 files',
+      input: {
+        file_path: '/w/a.md',
+        files: ['/w/a.md', '/w/b.md'],
+        changes: [
+          { path: '/w/a.md', hunks: hunk('+one') },
+          { path: '/w/b.md', hunks: hunk('-two') },
+        ],
+        description: 'They belong together.',
+      },
+    } satisfies PendingItem);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const said = el.textContent?.replace(/\s+/g, ' ') ?? '';
+    for (const there of ['/w/a.md', 'one', '/w/b.md', 'two', 'They belong together.'])
+      expect(said).toContain(there);
+    expect(el.querySelectorAll('mc-diff-view').length).toBe(2);
+  });
+
+  it('spells out the access ChatGPT asks for', () => {
+    const fixture = TestBed.createComponent(PendingCardComponent);
+    fixture.componentRef.setInput('item', {
+      ...item,
+      source: 'chatgpt',
+      toolName: 'Access',
+      title: 'ChatGPT asks for more access for this answer',
+      input: { write: ['/other'], read: ['/notes'], network: true, description: null },
+    } satisfies PendingItem);
+    fixture.detectChanges();
+    const said = (fixture.nativeElement as HTMLElement).textContent?.replace(/\s+/g, ' ') ?? '';
+    for (const there of ['Change files in /other', 'Read /notes', 'Use the network'])
+      expect(said).toContain(there);
+  });
+
+  it("names ChatGPT in its cards, in the reader's language", async () => {
+    try {
+      await useLanguage('vi');
+      expect(pendingTitle('ChatGPT wants to change 3 files')).toBe('ChatGPT muốn sửa 3 tệp');
+      expect(pendingTitle('ChatGPT wants to reach docs.rs')).toBe('ChatGPT muốn truy cập docs.rs');
+      expect(pendingTitle('ChatGPT wants to use GitHub')).toBe('ChatGPT muốn dùng GitHub');
+      expect(pendingTitle('Claude wants to use Bash')).toBe('Claude muốn dùng Bash');
+    } finally {
+      await useLanguage('en');
+    }
+    const fixture = TestBed.createComponent(PendingCardComponent);
+    fixture.componentRef.setInput('item', {
+      ...item,
+      source: 'chatgpt',
+      kind: 'question',
+      title: 'Which tone?',
+      questions: [{ question: 'Which tone?', options: [], multiSelect: false }],
+    } satisfies PendingItem);
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelector('.title')?.textContent).toContain(
+      'ChatGPT has a question',
+    );
+  });
+
   /** Deny with a note, and let the echo land before the HTTP response. */
   async function denyWithEchoFirst() {
     const fixture = TestBed.createComponent(PendingCardComponent);

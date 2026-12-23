@@ -13,6 +13,8 @@ import {
 
 import { RouterLink } from '@angular/router';
 
+import { CHATGPT_ACCESS, chatGptEfforts } from '../../core/chatgpt';
+import { ChatGptService } from '../../core/chatgpt.service';
 import { plural } from '../../core/data-jobs';
 import { DefaultsService, FALLBACK_EFFORTS } from '../../core/defaults.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
@@ -43,7 +45,13 @@ import {
   ultracodeUnknownTitle,
 } from '../../shared/session-settings';
 import { SheetComponent } from '../../shared/sheet.component';
-import { PERMISSION_MODES, effortLabel, modeLabel, switchPlace } from '../../shared/util';
+import {
+  PERMISSION_MODES,
+  accessLabel,
+  effortLabel,
+  modeLabel,
+  switchPlace,
+} from '../../shared/util';
 import { SessionBrowserComponent } from './session-browser.component';
 import { SessionSchedulesComponent } from './session-schedules.component';
 import { PickerKind, SessionContext } from './session-context';
@@ -84,6 +92,11 @@ interface Why {
  * run can be withdrawn from its sheet), fast mode, context, cost, branch,
  * PR, running agents, todos, queue and the last error. `part` splits it in
  * two for the Chat tab (`ChipsPart`).
+ *
+ * A ChatGPT conversation (docs/CHATGPT.md) has ChatGPT's own models and
+ * efforts, and what it may do on this computer where a Claude session has
+ * its permission mode; it has no ultracode or thinking switch. They change
+ * whether or not it is open: they hold from its next turn.
  */
 @Component({
   selector: 'mc-session-chips',
@@ -121,7 +134,7 @@ interface Why {
 
         @if (part() !== 'rest') {
           <!-- Model -->
-          @if (s.control.setModel && s.live) {
+          @if (s.control.setModel && settable()) {
             <label class="pick" [title]="'Model' | t">
               <mc-icon name="sparkle" [size]="13" />
               <span class="pv">{{ s.model?.label || ('Model' | t) }}</span>
@@ -142,8 +155,27 @@ interface Why {
             </button>
           }
 
-          <!-- Permission mode -->
-          @if (s.control.setMode !== 'none' && s.live) {
+          <!-- Permission mode; for ChatGPT, what it may do -->
+          @if (ctx.chatGpt()) {
+            <label class="pick" [class.danger]="s.access === 'full'" [title]="accessTitle()">
+              <mc-icon name="shield" [size]="13" />
+              <span class="pv">{{ access(s.access) }}</span>
+              <mc-icon name="chevronDown" [size]="12" />
+              <select
+                #modeSel
+                [attr.aria-label]="'What ChatGPT may do' | t"
+                [disabled]="!ctx.canAct()"
+                (change)="onAccess($event)"
+              >
+                <option value="" disabled [selected]="true">{{ access(s.access) }}</option>
+                @for (a of accesses; track a.value) {
+                  <option [value]="a.value" [disabled]="a.dangerous && !ctx.canDangerous()">
+                    {{ a.label | t }} — {{ a.hint | t }}
+                  </option>
+                }
+              </select>
+            </label>
+          } @else if (s.control.setMode !== 'none' && s.live) {
             <label
               class="pick"
               [class.danger]="s.permissionMode === 'bypassPermissions'"
@@ -180,7 +212,7 @@ interface Why {
           }
 
           <!-- Effort -->
-          @if (s.control.setEffort && s.live) {
+          @if (s.control.setEffort && settable()) {
             <label
               class="pick"
               [title]="'Effort: {how}' | t: { how: effortWhy() || ('not reported' | t) }"
@@ -506,6 +538,7 @@ export class SessionChipsComponent {
   readonly part = input<ChipsPart>('all');
   protected readonly ctx = inject(SessionContext);
   private defaults = inject(DefaultsService);
+  private chatGpt = inject(ChatGptService);
   private notices = inject(NoticeService);
   private clock = inject(NowService);
   private moves = inject(MovesService);
@@ -593,10 +626,26 @@ export class SessionChipsComponent {
     const s = this.ctx.session();
     return s ? tr('Fast mode: {how}', { how: fastText(s) }) : '';
   });
-  protected readonly models = computed(() => this.defaults.defaults()?.models ?? []);
+  protected readonly models = computed<{ value: string; label: string }[]>(() =>
+    this.ctx.chatGpt()
+      ? this.chatGpt.models().map((m) => ({ value: m.id, label: m.name }))
+      : (this.defaults.defaults()?.models ?? []),
+  );
   protected readonly efforts = computed(() => {
+    if (this.ctx.chatGpt()) {
+      return chatGptEfforts(this.chatGpt.models(), this.ctx.session()?.model?.id);
+    }
     const list = this.defaults.defaults()?.efforts;
     return list?.length ? list : FALLBACK_EFFORTS;
+  });
+  /** Its settings change here: while it runs — a ChatGPT conversation's
+   * always, for its next turn. */
+  protected readonly settable = computed(() => !!this.ctx.session()?.live || this.ctx.chatGpt());
+  protected readonly accesses = CHATGPT_ACCESS;
+  protected readonly access = accessLabel;
+  protected readonly accessTitle = computed(() => {
+    const hint = CHATGPT_ACCESS.find((a) => a.value === this.ctx.session()?.access)?.hint;
+    return hint ? `${tr('What ChatGPT may do')}: ${tr(hint)}` : tr('What ChatGPT may do');
   });
   protected readonly agentsText = computed(() => {
     const a = this.ctx.session()?.agents;
@@ -610,6 +659,9 @@ export class SessionChipsComponent {
 
   constructor() {
     void this.defaults.load();
+    effect(() => {
+      if (this.ctx.chatGpt()) untracked(() => void this.chatGpt.ensureModels());
+    });
     // `/model`, `/effort`, `/mode` from the composer open the picker here —
     // in the row that has the pickers (on the Chat tab, the one above the
     // message box; the `rest` row leaves the request to it).
@@ -798,6 +850,13 @@ export class SessionChipsComponent {
     const v = sel.value;
     sel.selectedIndex = 0;
     if (v) void this.ctx.setEffort(v);
+  }
+
+  protected onAccess(e: Event): void {
+    const sel = e.target as HTMLSelectElement;
+    const chosen = CHATGPT_ACCESS.find((a) => a.value === sel.value);
+    sel.selectedIndex = 0;
+    if (chosen) void this.ctx.setAccess(chosen.value, chosen.label);
   }
 
   protected onMode(e: Event): void {

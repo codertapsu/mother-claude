@@ -1,7 +1,7 @@
 import { Injectable, inject, signal } from '@angular/core';
 import { Router } from '@angular/router';
 
-import { ApiService } from './api.service';
+import { ApiError, ApiService } from './api.service';
 import { FolderChoiceService, folderQuestionOf } from './folder-choice.service';
 import { tr } from './i18n/i18n';
 import { ContinueBody, SessionSummary } from './models';
@@ -63,8 +63,30 @@ export class SessionActionsService {
       const folder = await this.folders.ask(question);
       return folder ? this.continueHere(s, { ...body, folder }) : null;
     }
+    if (!body.fork && this.offerCopy(s, res.error, body)) return null;
     this.notices.error(res.error, () => void this.continueHere(s, body), tr('Could not continue'));
     return null;
+  }
+
+  /**
+   * The ChatGPT app has this conversation open, and only one of the two can
+   * write in it (`409 chatgpt_open_elsewhere`): says so, and offers to go
+   * on in a copy with what was to be sent (`body`). False for any other
+   * error.
+   */
+  offerCopy(s: Pick<SessionSummary, 'id' | 'live'>, e: unknown, body: ContinueBody): boolean {
+    if (!(e instanceof ApiError) || e.code !== 'chatgpt_open_elsewhere') return false;
+    this.notices.warn(
+      tr('The ChatGPT app has this conversation open, and only one of the two can write in it.'),
+      {
+        title: tr('Not sent'),
+        action: {
+          label: tr('Go on in a copy'),
+          run: () => void this.continueHere(s, { ...body, fork: true }),
+        },
+      },
+    );
+    return true;
   }
 
   /**

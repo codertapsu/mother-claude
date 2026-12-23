@@ -17,6 +17,7 @@ import { Router, RouterLink } from '@angular/router';
 
 import { describeError } from '../core/api.service';
 import { AuthService } from '../core/auth.service';
+import { assistantName } from '../core/chatgpt';
 import { computerNoun, tr } from '../core/i18n/i18n';
 import { TPipe } from '../core/i18n/t.pipe';
 import { MachineContext } from '../core/machine-context';
@@ -431,7 +432,10 @@ export class PendingCardComponent {
         // The server titles a question with its own text, which the card
         // shows below: the heading says how many there are instead.
         const n = this.questionCount();
-        return n > 1 ? tr('Claude has {n} questions', { n }) : tr('Claude has a question');
+        const assistant = this.assistant();
+        return n > 1
+          ? tr('{assistant} has {n} questions', { assistant, n })
+          : tr('{assistant} has a question', { assistant });
       }
       case 'plan':
         return tr('Plan ready for review');
@@ -451,7 +455,12 @@ export class PendingCardComponent {
       }
     }
   });
-  /** How many questions Claude asks: the full item's, else the preview's count. */
+  /** Who asks, by name (a browser action's or a run's card is of either). */
+  protected readonly assistant = computed(() => {
+    const s = this.session();
+    return s || this.full()?.source !== 'chatgpt' ? assistantName(s) : 'ChatGPT';
+  });
+  /** How many questions are asked: the full item's, else the preview's count. */
   private readonly questionCount = computed(() => {
     const it = this.item();
     const preview = 'questionCount' in it ? (it.questionCount ?? 0) : 0;
@@ -812,9 +821,11 @@ const GENERIC_QUESTION = /^Claude has a question( for you)?\.?$/;
  * other title (a question's own text, the CLI's) shows as it came. */
 export function pendingTitle(title: string | undefined): string {
   const t = title?.trim() ?? '';
-  if (GENERIC_QUESTION.test(t)) return tr('Claude has a question');
-  const use = /^Claude wants to use (.+?)\.?$/.exec(t);
-  if (use) return tr('Claude wants to use {tool}', { tool: use[1] });
+  if (GENERIC_QUESTION.test(t)) return tr('{assistant} has a question', { assistant: 'Claude' });
+  const use = /^(Claude|ChatGPT) wants to use (.+?)\.?$/.exec(t);
+  if (use) return tr('{assistant} wants to use {tool}', { assistant: use[1], tool: use[2] });
+  const chatGpt = chatGptTitle(t);
+  if (chatGpt) return chatGpt;
   const allow = /^Allow (.+)\?$/.exec(t);
   if (allow) return tr('Allow {tool}?', { tool: allow[1] });
   const run = /^Run on (.+?): (.+)$/s.exec(t);
@@ -824,6 +835,24 @@ export function pendingTitle(title: string | undefined): string {
   const talk = sessionTalkTitle(t);
   if (talk) return talk;
   return title ?? '';
+}
+
+/** A ChatGPT conversation's title (`chatgpt::approvals`) in the language
+ * shown; '' for any other. */
+function chatGptTitle(t: string): string {
+  switch (t) {
+    case 'ChatGPT wants to run a command':
+      return tr('ChatGPT wants to run a command');
+    case 'ChatGPT wants to change a file':
+      return tr('ChatGPT wants to change a file');
+    case 'ChatGPT asks for more access for this answer':
+      return tr('ChatGPT asks for more access for this answer');
+  }
+  const files = /^ChatGPT wants to change (\d+) files$/.exec(t);
+  if (files) return tr('ChatGPT wants to change {n} files', { n: files[1] });
+  const site = /^ChatGPT wants to reach (.+)$/.exec(t);
+  if (site) return tr('ChatGPT wants to reach {site}', { site: site[1] });
+  return '';
 }
 
 /** A task approval's detail (`machines::work::tasks::source::approve`) in

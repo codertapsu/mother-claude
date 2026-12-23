@@ -233,6 +233,7 @@ export class ComposerComponent {
 
   protected readonly session = this.ctx.session;
   protected readonly caps = this.ctx.caps;
+  protected readonly assistant = this.ctx.assistant;
   protected readonly coarse = this.viewport.coarse;
   /** Why another computer's session takes nothing from here now (offline,
    * or it lets this computer watch only); '' otherwise. */
@@ -373,7 +374,9 @@ export class ComposerComponent {
       : tr('Paused: sending a message resumes it, and Claude is told what stopped.');
   });
   protected readonly placeholder = computed(() =>
-    this.mode() === 'resume' ? tr('Message to resume it here…') : tr('Message Claude…'),
+    this.mode() === 'resume'
+      ? tr('Message to resume it here…')
+      : tr('Message {assistant}…', { assistant: this.assistant() }),
   );
   protected readonly waitHint = computed(() => {
     const c = this.caps();
@@ -830,7 +833,9 @@ export class ComposerComponent {
           });
         if (res) {
           this.notices.success(
-            res.alreadyDecided ? res.text : tr('Denied, with your note to Claude.'),
+            res.alreadyDecided
+              ? res.text
+              : tr('Denied, with your note to {assistant}.', { assistant: this.assistant() }),
           );
           if (!res.alreadyDecided) this.cleared(sent);
         } else if (res === undefined) this.failed.set(true);
@@ -848,8 +853,12 @@ export class ComposerComponent {
       } else if (res.delivery === 'queued') {
         this.notices.info(
           this.steers()
-            ? tr('Sent: Claude reads it after its current step.')
-            : tr('Queued: Claude reads it when the current step ends.'),
+            ? tr('Sent: {assistant} reads it after its current step.', {
+                assistant: this.assistant(),
+              })
+            : tr('Queued: {assistant} reads it when the current step ends.', {
+                assistant: this.assistant(),
+              }),
         );
       } else if (res.delivery === 'relayed') {
         if (this.waitHint()) this.notices.info(this.waitHint());

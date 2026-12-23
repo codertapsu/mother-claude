@@ -1,13 +1,14 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 
 import { ApiService } from './api.service';
-import { ChatGptBrowser, ChatGptView } from './chatgpt';
+import { ChatGptBrowser, ChatGptModel, ChatGptView } from './chatgpt';
 import { RealtimeService } from './realtime.service';
 
 /**
  * ChatGPT on the computer this dashboard shows (`GET /api/chatgpt`): loaded
  * on first use, refetched on each `{t:'chatgpt'}` frame about it and after a
- * reconnect.
+ * reconnect. Another computer's scope has one of its own (`machine-scope.ts`):
+ * whether ChatGPT is there, and its models.
  */
 @Injectable({ providedIn: 'root' })
 export class ChatGptService {
@@ -23,8 +24,12 @@ export class ChatGptService {
     return !!state && state !== 'missing';
   });
 
+  /** What a conversation can run with (`ensureModels`); none until read. */
+  readonly models = signal<ChatGptModel[]>([]);
+
   private started = false;
   private loading: Promise<void> | null = null;
+  private asking: Promise<void> | null = null;
   private again = false;
 
   constructor() {
@@ -41,6 +46,17 @@ export class ChatGptService {
     if (this.started) return;
     this.started = true;
     void this.load();
+  }
+
+  /** Read the models once; a failure is asked again the next time. */
+  ensureModels(): Promise<void> {
+    if (this.models().length) return Promise.resolve();
+    this.asking ??= this.api
+      .getChatGptModels()
+      .then((models) => this.models.set(models))
+      .catch(() => undefined)
+      .finally(() => (this.asking = null));
+    return this.asking;
   }
 
   /** Desktop: *Use ChatGPT in Mother Claude*. */

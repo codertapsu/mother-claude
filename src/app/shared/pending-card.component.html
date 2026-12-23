@@ -433,8 +433,10 @@
               rows="3"
               [ngModel]="feedback()"
               (ngModelChange)="feedback.set($event)"
-              [placeholder]="'Tell Claude what to do instead (optional)' | t"
-              [attr.aria-label]="'Feedback for Claude' | t"
+              [placeholder]="
+                'Tell {assistant} what to do instead (optional)' | t: { assistant: assistant() }
+              "
+              [attr.aria-label]="'Feedback for {assistant}' | t: { assistant: assistant() }"
             ></textarea>
             <label class="check">
               <input

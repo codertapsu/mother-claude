@@ -15,6 +15,7 @@ import { accountCanRun } from '../../core/accounts';
 import { AccountsService } from '../../core/accounts.service';
 import { ApiError, ApiService, errorMessage } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
+import { ChatGptService } from '../../core/chatgpt.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { MachineScopes } from '../../core/machine-scope';
@@ -24,12 +25,15 @@ import { AccountView, ImageAttachment, ProjectInfo } from '../../core/models';
 import { HostOs, folderExample } from '../../core/paths';
 import { sessionLink } from '../../core/session-links';
 import { accountErrorText, cannotRunReason } from '../../shared/accounts';
+import { ChatGptOptionsComponent } from '../../shared/chatgpt-options.component';
 import { IconComponent } from '../../shared/icon.component';
 import { MAX_IMAGES, prepareImage } from '../../shared/images';
 import { LaunchOptionsComponent } from '../../shared/launch-options.component';
 import { PageHeadComponent } from '../../shared/page-head.component';
 import { RelativeTimePipe } from '../../shared/time.pipes';
 import { shortPath } from '../../shared/util';
+import { ChatGptCardComponent } from '../accounts/chatgpt-card.component';
+import { ChatGptAppSheetComponent } from './chatgpt-app-sheet.component';
 
 interface Attachment extends ImageAttachment {
   name: string;
@@ -59,10 +63,18 @@ interface Where {
  * computer it starts on (docs/PLAN-MACHINES.md §6.4; `?machine=<id>`
  * preselects one): its projects come from it, and the session starts there
  * under its own account for the folder — through this computer's proxy.
+ *
+ * Where ChatGPT is on that computer (docs/CHATGPT.md), *Assistant* picks
+ * who it is with (`?assistant=chatgpt` preselects ChatGPT): a ChatGPT
+ * conversation has ChatGPT's own options and no account. *Go on with a
+ * conversation from the ChatGPT app…* brings one of the app's in.
  */
 @Component({
   selector: 'mc-new-session',
   imports: [
+    ChatGptAppSheetComponent,
+    ChatGptCardComponent,
+    ChatGptOptionsComponent,
     FormsModule,
     IconComponent,
     LaunchOptionsComponent,
@@ -80,6 +92,53 @@ interface Where {
         "
         help="new-session"
       />
+
+      @if (chatGptThere()) {
+        <section class="card">
+          <h2 class="first">{{ 'Assistant' | t }}</h2>
+          <div class="wheres" role="radiogroup" [attr.aria-label]="'Assistant' | t">
+            <button
+              type="button"
+              role="radio"
+              class="where who"
+              [class.on]="!chatGpt()"
+              [attr.aria-checked]="!chatGpt()"
+              (click)="pickAssistant('claude')"
+            >
+              <span class="wname">Claude</span>
+              <span class="whint">{{ 'Your code, your tools, Claude Code' | t }}</span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              class="where who"
+              [class.on]="chatGpt()"
+              [attr.aria-checked]="chatGpt()"
+              (click)="pickAssistant('chatgpt')"
+            >
+              <span class="wname">ChatGPT</span>
+              <span class="whint">{{ 'Writing, pictures, a second opinion' | t }}</span>
+            </button>
+          </div>
+          @if (chatGpt() && chatGptReady() && !target()) {
+            <button class="btn ghost small bring" type="button" (click)="bringing.set(true)">
+              <mc-icon name="download" [size]="14" />
+              {{ 'Go on with a conversation from the ChatGPT app…' | t }}
+            </button>
+          }
+        </section>
+      }
+
+      @if (chatGpt() && !chatGptReady()) {
+        <!-- Turned off, signed out: what it needs, where it is changed. -->
+        @if (target(); as t) {
+          <p class="notice warn small">
+            {{ 'ChatGPT is not ready on {name}: see Accounts there.' | t: { name: t.name } }}
+          </p>
+        } @else {
+          <mc-chatgpt-card />
+        }
+      }
 
       @if (wheres().length) {
         <section class="card">
@@ -114,8 +173,10 @@ interface Where {
           @if (target(); as t) {
             <p class="field-hint">
               {{
-                'It starts on {name}, under its account for the folder, and you drive it from here.'
-                  | t: { name: t.name }
+                (chatGpt()
+                  ? 'It starts on {name}, on the ChatGPT plan there, and you drive it from here.'
+                  : 'It starts on {name}, under its account for the folder, and you drive it from here.'
+                ) | t: { name: t.name }
               }}
             </p>
           }
@@ -180,7 +241,7 @@ interface Where {
       </section>
 
       <!-- This computer's accounts: another computer runs it under its own. -->
-      @if (accounts.multi() && !target()) {
+      @if (accounts.multi() && !target() && !chatGpt()) {
         <section class="card">
           <h2 class="first">{{ 'Account' | t }}</h2>
           <label class="field">
@@ -200,7 +261,11 @@ interface Where {
 
       <section class="card">
         <h2 class="first">{{ 'Options' | t }}</h2>
-        <mc-launch-options />
+        @if (chatGpt()) {
+          <mc-chatgpt-options [service]="chatGptService()" />
+        } @else {
+          <mc-launch-options />
+        }
       </section>
 
       <section class="card">
@@ -210,7 +275,9 @@ interface Where {
             rows="5"
             [ngModel]="prompt()"
             (ngModelChange)="prompt.set($event)"
-            [placeholder]="'Describe what Claude should do… (optional)' | t"
+            [placeholder]="
+              'Describe what {assistant} should do… (optional)' | t: { assistant: assistant() }
+            "
           ></textarea>
         </label>
 
@@ -254,7 +321,7 @@ interface Where {
         <button
           class="btn primary"
           type="button"
-          [disabled]="starting() || !cwd().trim()"
+          [disabled]="starting() || !cwd().trim() || (chatGpt() && !chatGptReady())"
           (click)="start()"
         >
           <mc-icon name="send" [size]="16" />
@@ -271,10 +338,15 @@ interface Where {
         }
       </div>
     </div>
+    <mc-chatgpt-app-sheet [open]="bringing()" (closed)="bringing.set(false)" />
   `,
   styles: [
     `
       section.card {
+        margin-bottom: 0.75rem;
+      }
+      mc-chatgpt-card {
+        display: block;
         margin-bottom: 0.75rem;
       }
       h2.first {
@@ -369,6 +441,27 @@ interface Where {
       .where.on mc-icon {
         color: var(--accent-text);
       }
+      .who {
+        flex: 1 1 12rem;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.1rem;
+        text-align: left;
+      }
+      .wname {
+        font-weight: 600;
+      }
+      .whint {
+        font-size: 0.8rem;
+        color: var(--muted);
+      }
+      .bring {
+        margin-top: 0.6rem;
+        max-width: 100%;
+        height: auto;
+        text-align: left;
+        white-space: normal;
+      }
       .where:disabled {
         cursor: default;
         opacity: 0.6;
@@ -447,7 +540,9 @@ export class NewSessionComponent {
   private machines = inject(MachinesService);
   private scopes = inject(MachineScopes);
   protected readonly accounts = inject(AccountsService);
-  private readonly options = viewChild.required(LaunchOptionsComponent);
+  private readonly options = viewChild(LaunchOptionsComponent);
+  private readonly chatGptOptions = viewChild(ChatGptOptionsComponent);
+  private readonly ownChatGpt = inject(ChatGptService);
 
   protected readonly isDesktop = this.auth.isDesktop;
   protected readonly computer = computerNoun;
@@ -479,6 +574,23 @@ export class NewSessionComponent {
   protected readonly target = computed(
     () => this.wheres().find((w) => w.id === this.where() && w.ready) ?? null,
   );
+  /** ChatGPT where the session starts (docs/CHATGPT.md). */
+  protected readonly chatGptService = computed(() => {
+    const at = this.target();
+    return at ? this.scopes.get(at.id, ChatGptService) : this.ownChatGpt;
+  });
+  /** ChatGPT is on that computer, so there is a choice. */
+  protected readonly chatGptThere = computed(() => this.chatGptService().here());
+  protected readonly chatGptReady = computed(() => this.chatGptService().ready());
+  /** Who was chosen (`?assistant=chatgpt` chooses ChatGPT). */
+  private readonly picked = signal(
+    inject(ActivatedRoute).snapshot.queryParamMap.get('assistant') ?? 'claude',
+  );
+  /** It is a ChatGPT conversation that starts. */
+  protected readonly chatGpt = computed(() => this.picked() === 'chatgpt' && this.chatGptThere());
+  protected readonly assistant = computed(() => (this.chatGpt() ? 'ChatGPT' : 'Claude'));
+  /** The sheet of the ChatGPT app's conversations is open. */
+  protected readonly bringing = signal(false);
   /** An example folder in the desktop's own form (the other computer's). */
   protected readonly cwdPlaceholder = computed(() =>
     folderExample(this.target()?.os ?? this.auth.hostOs(), 'project'),
@@ -563,6 +675,16 @@ export class NewSessionComponent {
     });
     // A picker needs the accounts: with only the Default nothing sent them.
     void this.accounts.ensureLoaded();
+    // Whether ChatGPT is there, on whichever computer it starts.
+    effect(() => {
+      const chatGpt = this.chatGptService();
+      untracked(() => chatGpt.ensureLoaded());
+    });
+  }
+
+  protected pickAssistant(who: 'claude' | 'chatgpt'): void {
+    this.picked.set(who);
+    this.error.set('');
   }
 
   protected pickWhere(id: string): void {
@@ -621,8 +743,9 @@ export class NewSessionComponent {
   protected async start(): Promise<void> {
     const cwd = this.cwd().trim();
     if (!cwd || this.starting()) return;
+    const chatGpt = this.chatGpt();
     const opts = this.options();
-    if (opts.invalid()) {
+    if (!chatGpt && opts?.invalid()) {
       this.error.set(tr('Enter a custom model id, or pick a model from the list.'));
       return;
     }
@@ -632,14 +755,16 @@ export class NewSessionComponent {
     const machine = this.target()?.id ?? '';
     const api = machine ? this.scopes.api(machine) : this.api;
     // Only while several accounts exist: the request is unchanged otherwise.
-    const account = this.accounts.multi() && !machine ? this.account() : '';
+    const account = this.accounts.multi() && !machine && !chatGpt ? this.account() : '';
     try {
       const prompt = this.prompt().trim();
       const images = this.images().map(({ mediaType, data }) => ({ mediaType, data }));
       const res = await api.spawnSession({
         cwd,
         ...(prompt ? { prompt } : {}),
-        ...opts.value(),
+        ...(chatGpt
+          ? { assistant: 'chatgpt' as const, ...this.chatGptOptions()?.value() }
+          : opts?.value()),
         ...(images.length ? { images } : {}),
         ...(account ? { account } : {}),
       });

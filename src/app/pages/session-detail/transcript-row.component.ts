@@ -83,6 +83,11 @@ export class TranscriptRowComponent {
     if (e.kind === 'plan') return renderMarkdown(e.plan?.text ?? e.text ?? '');
     return '';
   });
+  /** A picture ChatGPT made: it can be saved into its project. */
+  protected made(e: UiEvent): boolean {
+    return e.role !== 'user' && !!e.image?.ref.includes('/pictures/');
+  }
+
   protected readonly planLong = computed(
     () => (this.ev()?.plan?.text ?? this.ev()?.text ?? '').split('\n').length > PLAN_FOLD_LINES,
   );

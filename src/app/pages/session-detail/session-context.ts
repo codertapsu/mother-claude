@@ -4,10 +4,12 @@ import { Subscription } from 'rxjs';
 
 import { ApiError, ApiService, describeError } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
+import { assistantName, isChatGpt } from '../../core/chatgpt';
 import { tr } from '../../core/i18n/i18n';
 import { LiveStream } from '../../core/live-stream';
 import {
   AgentInfo,
+  ChatGptAccess,
   CommandInfo,
   ContinueBody,
   ImageAttachment,
@@ -68,6 +70,10 @@ export class SessionContext {
     () => this.live() ?? this.detail() ?? undefined,
   );
   readonly caps = computed(() => this.session()?.control);
+  /** Who answers in it, by name; ChatGPT's conversations (docs/CHATGPT.md)
+   * have none of Claude Code's own settings and files. */
+  readonly assistant = computed(() => assistantName(this.session()));
+  readonly chatGpt = computed(() => isChatGpt(this.session()));
   readonly loading = signal(true);
   readonly loadError = signal('');
   /** The server said 404 (as opposed to not answering at all). */
@@ -106,7 +112,7 @@ export class SessionContext {
    * pause by hand holds it yet. */
   readonly pauseOffered = computed(() => {
     const s = this.session();
-    if (!s?.live || s.livesOn) return false;
+    if (!s?.live || s.livesOn || isChatGpt(s)) return false;
     const p = this.paused();
     if (p?.kind === 'manual') return false;
     const ch = s.control?.channel;
@@ -304,9 +310,18 @@ export class SessionContext {
       if (res?.delivery === 'queued' || res?.delivery === 'relayed') this.scheduleDetail();
       return res ?? { delivery: 'sent', messageId: '' };
     } catch (e) {
-      this.notices.error(e, undefined, tr('Not sent'));
+      const s = this.session();
+      const sending = { prompt: text, ...(images.length ? { images } : {}) };
+      if (!s || !this.actions.offerCopy(s, e, sending)) {
+        this.notices.error(e, undefined, tr('Not sent'));
+      }
       return null;
     }
+  }
+
+  /** Go on in a copy of a ChatGPT conversation: this one stays as it is. */
+  copy(): Promise<string | null> {
+    return this.continueHere({ fork: true });
   }
 
   /** Ended session: resume it here with this prompt. */
@@ -484,6 +499,15 @@ export class SessionContext {
     );
   }
 
+  /** What a ChatGPT conversation may do. */
+  setAccess(access: ChatGptAccess, label: string): Promise<boolean> {
+    return this.run(
+      () => this.api.setAccess(this.id(), access),
+      tr('Access: {what}', { what: tr(label) }),
+      tr('Access'),
+    );
+  }
+
   setUltracode(enabled: boolean): Promise<boolean> {
     return this.run(
       () => this.api.setUltracode(this.id(), enabled),
@@ -531,7 +555,7 @@ export class SessionContext {
   async sendNow(messageId: string): Promise<boolean> {
     const ok = await this.run(
       () => this.api.sendNow(this.id(), messageId),
-      tr('Sent now: Claude reads it right away.'),
+      tr('Sent now: {assistant} reads it right away.', { assistant: this.assistant() }),
       tr('Could not send it now'),
     );
     if (ok) void this.refreshDetail();

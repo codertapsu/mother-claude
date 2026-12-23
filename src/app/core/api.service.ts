@@ -87,7 +87,15 @@ import {
   normalizeSchedules,
 } from './schedules';
 import { PinsView, normalizePins } from './pins';
-import { ChatGptBrowser, ChatGptView, normalizeChatGpt } from './chatgpt';
+import {
+  ChatGptBrowser,
+  ChatGptConversations,
+  ChatGptModel,
+  ChatGptView,
+  normalizeChatGpt,
+  normalizeChatGptConversations,
+  normalizeChatGptModels,
+} from './chatgpt';
 import { RestartsView, normalizeRestarts } from './restarts';
 import { TeamApplication, normalizeApplication } from './application';
 import {
@@ -188,6 +196,7 @@ import {
   BridgeDefaults,
   BridgeStatus,
   CaptureView,
+  ChatGptAccess,
   CommandInfo,
   ContinueBody,
   DeviceInfo,
@@ -2582,6 +2591,41 @@ export class ApiService {
 
   async cancelChatGptSignIn(): Promise<void> {
     await this.req<unknown>('/chatgpt/sign-in', { method: 'DELETE' });
+  }
+
+  /** The models a ChatGPT conversation can run with. */
+  async getChatGptModels(): Promise<ChatGptModel[]> {
+    return normalizeChatGptModels(await this.req<unknown>('/chatgpt/models'));
+  }
+
+  /** The ChatGPT app's own conversations, the latest first; `after` is a
+   * page's `next`. */
+  async getChatGptConversations(q = '', after?: string): Promise<ChatGptConversations> {
+    return normalizeChatGptConversations(
+      await this.req<unknown>(
+        `/chatgpt/conversations${query({ q: q.trim() || undefined, after })}`,
+      ),
+    );
+  }
+
+  /** Go on here with one of them: it stays the same conversation, in the
+   * ChatGPT app too. `folder`: where it works when its own is not here. */
+  bringChatGptConversation(
+    id: string,
+    body: { access?: ChatGptAccess; folder?: string } = {},
+  ): Promise<{ id: string }> {
+    return this.post(`/chatgpt/conversations/${enc(id)}/bring`, body);
+  }
+
+  /** What a ChatGPT conversation may do (`full`: the dangerous right). */
+  async setAccess(id: string, access: ChatGptAccess): Promise<void> {
+    await this.post<unknown>(`/sessions/${enc(id)}/access`, { access });
+  }
+
+  /** Save a picture of a ChatGPT conversation (`UiEvent.image.ref`) into its
+   * project, never over a file: where it is now (`file`: in the project). */
+  savePicture(ref: string): Promise<{ path: string; file: string }> {
+    return this.post(`${ref.replace(/^\/api(?=\/)/, '')}/save`, {});
   }
 
   private chatGptView(raw: unknown): ChatGptView {

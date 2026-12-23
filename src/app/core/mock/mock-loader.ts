@@ -4,5 +4,5 @@ import type { MockBackend } from './mock-api';
  * mock-loader.prod.ts in production builds. */
 export async function loadMockBackend(): Promise<MockBackend | null> {
   const { createMockBackend } = await import('./mock-backend');
-  return createMockBackend();
+  return createMockBackend({ demo: true });
 }

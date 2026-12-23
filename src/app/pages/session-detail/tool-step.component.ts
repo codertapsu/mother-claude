@@ -8,7 +8,7 @@ import { hunksToRows } from '../../shared/diff';
 import { DiffViewComponent } from '../../shared/diff-view.component';
 import { IconComponent } from '../../shared/icon.component';
 import { ToolPreviewComponent } from '../../shared/tool-preview.component';
-import { toolIcon } from './tool-icons';
+import { toolIcon, toolLabel } from './tool-icons';
 import { ToolStep } from './transcript-rows';
 
 /**
@@ -32,7 +32,7 @@ import { ToolStep } from './transcript-rows';
       (click)="open.set(!open())"
     >
       <mc-icon class="ticon" [name]="icon()" [size]="14" />
-      <span class="tname">{{ t?.name || ('Tool' | t) }}</span>
+      <span class="tname">{{ toolName(t?.name) }}</span>
       <span class="tsum">{{ t?.summary }}</span>
       <span class="state" [attr.aria-label]="stateLabel()">
         @switch (state()) {
@@ -183,6 +183,7 @@ export class ToolStepComponent {
   readonly initiallyOpen = input(false);
 
   protected readonly open = signal(false);
+  protected readonly toolName = toolLabel;
   protected readonly icon = computed(() => toolIcon(this.step().tool.tool?.name));
   protected readonly state = computed<'running' | 'error' | 'done' | 'waiting'>(() => {
     const r = this.step().result;

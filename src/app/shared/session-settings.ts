@@ -1,3 +1,4 @@
+import { isChatGpt } from '../core/chatgpt';
 import { tr } from '../core/i18n/i18n';
 import { SessionSummary } from '../core/models';
 import {
@@ -22,6 +23,7 @@ import {
 
 type S = Pick<
   SessionSummary,
+  | 'assistant'
   | 'effort'
   | 'effortSource'
   | 'ultracode'
@@ -196,6 +198,8 @@ function thinkingUsed(s: S): string {
  * tokens spent thinking (`short`: the same without the word, for the
  * tightest layouts); null when there is nothing worth a chip. */
 export function thinkingChip(s: S): { text: string; short: string; title: string } | null {
+  // ChatGPT's conversations have no such setting: only an effort.
+  if (isChatGpt(s)) return null;
   const share = thinkingShare(s.usage);
   const setting = thinkingSettingText(s);
   const contradicted = thinkingOffContradicted(s);
@@ -223,6 +227,7 @@ export function thinkingChip(s: S): { text: string; short: string; title: string
  * known (and not contradicted), else how much thinking was used; '' when
  * there is nothing to say. */
 export function thinkingLabel(s: S): string {
+  if (isChatGpt(s)) return '';
   const t = s.thinking;
   if (t && !thinkingOffContradicted(s)) {
     return t.mode === 'off'

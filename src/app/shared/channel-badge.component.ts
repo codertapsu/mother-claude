@@ -1,5 +1,6 @@
 import { ChangeDetectionStrategy, Component, computed, input, signal } from '@angular/core';
 
+import { isChatGpt } from '../core/chatgpt';
 import { tr } from '../core/i18n/i18n';
 import { TPipe } from '../core/i18n/t.pipe';
 import { ControlCaps, SessionSummary, Surface } from '../core/models';
@@ -145,7 +146,11 @@ export class ChannelBadgeComponent {
   protected readonly surfaceText = computed(() => surfaceLabel(this.surface()));
   protected readonly channelText = computed(() => channelLabel(this.control().channel));
   protected readonly tone = computed(() => channelTone(this.control().channel));
-  protected readonly hint = computed(() => channelHint(this.control().channel));
+  protected readonly hint = computed(() =>
+    isChatGpt(this.session())
+      ? tr('Run by Mother Claude on your ChatGPT plan: full control from here.')
+      : channelHint(this.control().channel),
+  );
   protected readonly limits = computed(() => capLimits(this.control()));
   protected readonly sheetTitle = computed(() =>
     this.surfaceText() === this.channelText()
@@ -162,7 +167,7 @@ export class ChannelBadgeComponent {
     const yes = (b: boolean) => (b ? tr('yes||capability') : no);
     const attach = capAttach(c);
     const rename = capRename(c, s?.owned);
-    return [
+    const rows: CapRow[] = [
       {
         label: tr('Send messages'),
         ok: c.message !== 'none',
@@ -242,6 +247,25 @@ export class ChannelBadgeComponent {
             .join(' · ') || no,
       },
       { label: tr('Hooks connected'), ok: c.hooksActive, value: yes(c.hooksActive) },
+    ];
+    if (!isChatGpt(s)) return rows;
+    // Claude Code's own settings say nothing about ChatGPT's conversations.
+    const claudes = new Set([
+      tr('Switch permission mode'),
+      tr('Switch ultracode'),
+      tr('Switch thinking'),
+      tr('Slash commands'),
+      tr('Terminal view'),
+      tr('Send keys'),
+      tr('Stop background tasks'),
+      tr('Hooks connected'),
+      tr('Continue here'),
+      tr('Stop / restart / remove'),
+    ]);
+    return [
+      ...rows.filter((r) => !claudes.has(r.label)),
+      { label: tr('Change what it may do'), ok: true, value: yes(true) },
+      { label: tr('Go on in a copy'), ok: c.fork, value: yes(c.fork) },
     ];
   });
 }

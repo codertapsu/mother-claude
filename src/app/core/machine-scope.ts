@@ -12,6 +12,7 @@ import { ActivatedRoute } from '@angular/router';
 import { Observable, filter, map, merge } from 'rxjs';
 
 import { ApiError, ApiService, MachineApiError } from './api.service';
+import { ChatGptService } from './chatgpt.service';
 import { DefaultsService } from './defaults.service';
 import { computerNoun, tr } from './i18n/i18n';
 import { MachineContext } from './machine-context';
@@ -225,6 +226,7 @@ function scopeProviders(machine: string): Provider[] {
     { provide: PendingService, useClass: PendingService },
     { provide: SessionActionsService, useClass: SessionActionsService },
     { provide: DefaultsService, useClass: DefaultsService },
+    { provide: ChatGptService, useClass: ChatGptService },
   ];
 }
 
@@ -280,5 +282,6 @@ export function machineScopeProviders(): Provider[] {
     scoped(PendingService),
     scoped(SessionActionsService),
     scoped(DefaultsService),
+    scoped(ChatGptService),
   ];
 }

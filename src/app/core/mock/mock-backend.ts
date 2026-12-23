@@ -68,8 +68,10 @@ import { SessionFilters, sessionPasses } from '../../shared/session-search';
 const TOKEN = 'mock-token';
 const TICK_MS = 2500;
 
-export function createMockBackend(): MockBackend {
+/** `demo`: the page someone looks at, with everything there is to show. */
+export function createMockBackend({ demo = false } = {}): MockBackend {
   const backend = new FixtureBackend(mockRole());
+  if (demo) backend.showDemo();
   // Dev-only hook for screenshots and manual testing (e.g. from DevTools:
   // `__mcMock.resolveElsewhere('req-db-1')`).
   (window as unknown as { __mcMock?: FixtureBackend }).__mcMock = backend;
@@ -173,6 +175,10 @@ class FixtureBackend implements MockBackend {
   /** ChatGPT beside Claude (`/chatgpt*`). */
   private readonly chatgpt: MockChatGpt;
 
+  showDemo(): void {
+    this.chatgpt.showDemo();
+  }
+
   constructor(readonly role: MockRole) {
     const now = Date.now();
     this.fx = buildFixtures(now);
@@ -217,9 +223,19 @@ class FixtureBackend implements MockBackend {
     });
     this.mcp = new MockMcp(role === 'desktop', now);
     this.plugins = new MockPlugins(role === 'desktop', now);
-    this.chatgpt = new MockChatGpt(role === 'desktop', () =>
-      this.broadcast({ t: 'chatgpt', what: 'status' }),
-    );
+    this.chatgpt = new MockChatGpt(role === 'desktop', {
+      changed: () => this.broadcast({ t: 'chatgpt', what: 'status' }),
+      find: (id) => this.find(id),
+      patch: (id, change) => this.patch(id, change),
+      remove: (id) => this.removeSessions([id]),
+      add: (s, events, card) => {
+        this.fx.sessions.unshift(s);
+        this.fx.transcripts[s.id] = events;
+        if (card) this.fx.pendingItems.push(card);
+        this.seq += 1;
+        this.broadcast({ t: 'sessions', full: false, upsert: [s], seq: this.seq });
+      },
+    });
     this.claudeApi = new MockClaudeApi(role === 'desktop', now, (on) => {
       const next = { ...this.fx.bridge };
       delete next.autostart;
@@ -475,6 +491,8 @@ class FixtureBackend implements MockBackend {
       return json({ sessions: this.fx.sessions }, 200, { etag });
     }
     if (path === '/sessions' && method === 'POST') {
+      const spawn = body as Parameters<MockChatGpt['spawn']>[0] & { assistant?: string };
+      if (spawn.assistant === 'chatgpt') return json(this.chatgpt.spawn(spawn), 201);
       const refusal = this.accountRefusal((body as { account?: unknown }).account);
       return refusal ?? json(this.spawn(body), 201);
     }
@@ -526,7 +544,9 @@ class FixtureBackend implements MockBackend {
         return json(this.fx.planUsage);
       }
     }
-    const chatgpt = this.chatgpt.handle(path, method, body);
+    const chatgpt =
+      this.chatgpt.handle(path, method, body) ??
+      this.chatgpt.conversations(path, q.get('q') ?? '', method, body);
     if (chatgpt) return chatgpt;
     // *Start Mother Claude when you sign in, in the tray* (`autostart.rs`).
     if (path === '/app/autostart') {
@@ -568,6 +588,10 @@ class FixtureBackend implements MockBackend {
         return json({ error: { code: 'not_found', message: 'No such session.' } }, 404);
       }
       if (!sub && s) return json(this.detail(s));
+      if (s?.assistant === 'chatgpt') {
+        const own = this.chatgpt.sessionRoute(s, sub, method, body);
+        if (own) return own;
+      }
       if (sub === 'transcript') return json(this.transcript(id, q.get('agent') ?? undefined, q));
       if (sub === 'uploads' && method === 'POST') {
         const name = String((body as { name?: string }).name ?? 'file');
@@ -1494,7 +1518,8 @@ class FixtureBackend implements MockBackend {
         added: f.additions,
         removed: f.deletions,
       })),
-      files: this.del.filesOf(s),
+      // ChatGPT keeps its own.
+      files: s.assistant ? undefined : this.del.filesOf(s),
     };
   }
 

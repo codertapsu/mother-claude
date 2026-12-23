@@ -105,7 +105,7 @@ const ARRIVE_MAX = 3;
           />
         }
         @for (b of bubbles(); track b.messageId) {
-          <mc-stream-bubble [bubble]="b" />
+          <mc-stream-bubble [bubble]="b" [assistant]="assistant()" />
         }
       </div>
       @if (t.error()) {
@@ -229,6 +229,8 @@ export class TranscriptComponent {
   readonly bubbles = input<readonly StreamBubble[]>([]);
   readonly sessionId = input('');
   readonly cwd = input('');
+  /** Who answers, by name. */
+  readonly assistant = input('Claude');
   /** "via hook" / "via tmux" label for relayed messages. */
   readonly relayVia = input('');
   /** toolUseId → agent id, to link Agent calls to their transcripts. */

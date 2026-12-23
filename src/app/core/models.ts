@@ -23,8 +23,17 @@ export type Surface =
   | 'jetbrains'
   | 'background'
   | 'mother-claude'
+  /** A ChatGPT conversation, which Mother Claude runs (docs/CHATGPT.md). */
+  | 'chatgpt'
   | 'sdk'
   | 'unknown';
+
+/** Whose session it is, when it is not Claude's (docs/CHATGPT.md). */
+export type Assistant = 'chatgpt';
+
+/** What a ChatGPT conversation may do on its computer: look at its folder,
+ * work in it (it asks for more), or everything, asking nobody. */
+export type ChatGptAccess = 'read' | 'folder' | 'full';
 
 export type ActivityKind =
   | 'thinking'
@@ -214,6 +223,10 @@ export interface ThinkingState {
 export interface SessionSummary {
   id: string;
   name: string;
+  /** Absent: Claude's. */
+  assistant?: Assistant;
+  /** A ChatGPT conversation's: what it may do. */
+  access?: ChatGptAccess;
   title?: string;
   projectName: string;
   cwd: string;
@@ -517,7 +530,10 @@ export type PendingSource =
   | 'machine'
   /** A session asks to read, message, ask or start another session
    * (docs/MCP.md "Sessions working together"). */
-  | 'session';
+  | 'session'
+  /** What a ChatGPT conversation asks before it goes beyond what it may
+   * do (docs/CHATGPT.md). */
+  | 'chatgpt';
 
 export interface PendingItem {
   id: string;
@@ -1469,6 +1485,11 @@ export interface SpawnBody {
   /** The account to run under (default: the project's, else the default for
    * new sessions). Sent only while more than the Default exists. */
   account?: string;
+  /** `chatgpt`: a ChatGPT conversation instead (docs/CHATGPT.md), with
+   * `access` for what it may do; `permissionMode` and `account` are
+   * Claude's. */
+  assistant?: Assistant;
+  access?: ChatGptAccess;
 }
 
 export interface MessageBody {
@@ -1494,6 +1515,7 @@ export interface SendNowResult {
 export interface ContinueBody {
   fork?: boolean;
   prompt?: string;
+  images?: ImageAttachment[];
   model?: string;
   effort?: string;
   permissionMode?: PermissionMode;

@@ -1,3 +1,4 @@
+import { isChatGpt } from '../core/chatgpt';
 import { tr } from '../core/i18n/i18n';
 import { SessionsQuery, SessionSummary } from '../core/models';
 import { inAccount } from './accounts';
@@ -53,6 +54,7 @@ export function sessionMatches(s: SessionSummary, q: string): boolean {
     s.ultracode === 'on' ? 'ultracode' : '',
     s.fast ? 'fast' : '',
     s.fast ? tr('Fast') : '',
+    isChatGpt(s) ? 'chatgpt' : '',
     s.id,
   ]
     .filter(Boolean)

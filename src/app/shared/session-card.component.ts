@@ -9,6 +9,7 @@ import {
 } from '@angular/core';
 import { RouterLink } from '@angular/router';
 
+import { isChatGpt } from '../core/chatgpt';
 import { computerNoun, tr } from '../core/i18n/i18n';
 import { TPipe } from '../core/i18n/t.pipe';
 import { ListDetailService } from '../core/list-detail';
@@ -36,7 +37,15 @@ import { effortText, fastText, thinkingChip, ultracodeText } from './session-set
 import { StatusPillComponent } from './status-pill.component';
 import { TimeAgoComponent } from './time-ago.component';
 import { pausedDetail, pausedLabel } from './usage-paused';
-import { Tone, effortShortLabel, modeLabel, pastClock, sessionName, shortPath } from './util';
+import {
+  Tone,
+  accessLabel,
+  effortShortLabel,
+  modeLabel,
+  pastClock,
+  sessionName,
+  shortPath,
+} from './util';
 
 /** One part of the packed settings chip (the smallest screens). */
 interface PackedPart {
@@ -70,6 +79,9 @@ interface PackedPart {
  * the card is greyed, says since when, and offers no quick answers
  * (docs/PLAN-MACHINES.md §6.1). A session that moved to another computer
  * (`livesOn`) is shaded, with a chip saying where it lives now (§5.7).
+ *
+ * A ChatGPT conversation (docs/CHATGPT.md) says so where another names the
+ * app it runs in, and what it may do when that is not its folder only.
  *
  * A session with scheduled prompts (Help › Schedule a prompt) has a chip
  * saying when the next one sends ("Prompt in 2 h"), that one waits, or
@@ -239,7 +251,11 @@ interface PackedPart {
           <mc-chip icon="zap" tone="blue" [attr.title]="fast()">{{ 'Fast' | t }}</mc-chip>
         }
       }
-      @if (s.permissionMode && s.permissionMode !== 'default') {
+      @if (chatGpt()) {
+        @if (s.access && s.access !== 'folder') {
+          <mc-chip [tone]="s.access === 'full' ? 'red' : 'muted'">{{ access(s.access) }}</mc-chip>
+        }
+      } @else if (s.permissionMode && s.permissionMode !== 'default') {
         <mc-chip [tone]="s.permissionMode === 'bypassPermissions' ? 'red' : 'muted'">{{
           mode()
         }}</mc-chip>
@@ -675,6 +691,8 @@ export class SessionCardComponent {
     void this.restarts.dismiss(this.session(), this.onMachine());
   }
   protected readonly mode = computed(() => modeLabel(this.session().permissionMode));
+  protected readonly chatGpt = computed(() => isChatGpt(this.session()));
+  protected readonly access = accessLabel;
   protected readonly showActivity = computed(() => {
     const s = this.session();
     return s.live || s.status === 'working' || s.status === 'waiting';

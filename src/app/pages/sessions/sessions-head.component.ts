@@ -20,8 +20,7 @@ import { PageHeadComponent } from '../../shared/page-head.component';
     <mc-page-head
       [heading]="'Sessions' | t"
       [lede]="
-        'Every Claude Code session, whatever started it: what it is doing, and what it needs from you.'
-          | t
+        'Every session, whatever started it: what it is doing, and what it needs from you.' | t
       "
       help="sessions"
     >

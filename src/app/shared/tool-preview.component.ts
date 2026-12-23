@@ -2,7 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, input, signal } from '@an
 
 import { tr } from '../core/i18n/i18n';
 import { TPipe } from '../core/i18n/t.pipe';
-import { UnifiedRow, editToRows } from './diff';
+import { UnifiedRow, editToRows, hunksToRows } from './diff';
 import { DiffViewComponent } from './diff-view.component';
 import { IconComponent } from './icon.component';
 import { shortPath } from './util';
@@ -10,6 +10,8 @@ import { shortPath } from './util';
 type Preview =
   | { kind: 'bash'; command: string; description?: string; background?: boolean; timeout?: number }
   | { kind: 'edit'; path: string; edits: UnifiedRow[][]; replaceAll?: boolean }
+  | { kind: 'changes'; why?: string; files: { path: string; rows: UnifiedRow[] }[] }
+  | { kind: 'access'; why?: string; write: string[]; read: string[]; network: boolean }
   | { kind: 'write'; path: string; head: string; lines: number; shown: number }
   | { kind: 'read'; path: string; range?: string }
   | { kind: 'fetch'; url: string; host: string; prompt?: string }
@@ -34,6 +36,22 @@ function pretty(v: unknown): string {
   }
 }
 
+function strings(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x) : [];
+}
+
+/** Every file a card names (`files`), with its diff where it carries one
+ * (`changes`). */
+function changesOf(input: Record<string, unknown>): { path: string; rows: UnifiedRow[] }[] {
+  const changes = (Array.isArray(input['changes']) ? input['changes'] : []) as unknown[];
+  const rows = new Map<string, UnifiedRow[]>();
+  for (const c of changes) {
+    const r = (c && typeof c === 'object' ? c : {}) as Record<string, unknown>;
+    if (Array.isArray(r['hunks'])) rows.set(str(r['path']), hunksToRows(r['hunks']));
+  }
+  return strings(input['files']).map((path) => ({ path, rows: rows.get(path) ?? [] }));
+}
+
 /** Parse a tool call's input into what a human needs to decide on it. */
 export function buildPreview(name: string, raw: unknown): Preview {
   const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
@@ -51,6 +69,11 @@ export function buildPreview(name: string, raw: unknown): Preview {
         timeout: typeof input['timeout'] === 'number' ? input['timeout'] : undefined,
       };
     case 'Edit':
+      // Several files at once, each with its diff (ChatGPT asks so).
+      if (Array.isArray(input['files'])) {
+        const why = str(input['description']) || undefined;
+        return { kind: 'changes', why, files: changesOf(input) };
+      }
       return {
         kind: 'edit',
         path: str(input['file_path']),
@@ -118,6 +141,15 @@ export function buildPreview(name: string, raw: unknown): Preview {
         path: str(input['notebook_path']),
         source: str(input['new_source']),
       };
+    case 'Access':
+      // More access for one answer (ChatGPT's, `chatgpt::approvals`).
+      return {
+        kind: 'access',
+        why: str(input['description']) || undefined,
+        write: strings(input['write']),
+        read: strings(input['read']),
+        network: input['network'] === true,
+      };
     case 'Grep':
     case 'Glob':
       return {
@@ -168,6 +200,37 @@ export function buildPreview(name: string, raw: unknown): Preview {
           <p class="meta">
             <span>{{ 'replaces every occurrence' | t }}</span>
           </p>
+        }
+      }
+      @case ('changes') {
+        @if (p.why) {
+          <p class="desc">{{ p.why }}</p>
+        }
+        @for (f of p.files; track $index) {
+          <p class="path mono"><mc-icon name="edit" [size]="13" /> {{ short(f.path) }}</p>
+          @if (f.rows.length) {
+            <mc-diff-view class="diff" [rows]="f.rows" />
+          }
+        }
+      }
+      @case ('access') {
+        @if (p.why) {
+          <p class="desc">{{ p.why }}</p>
+        }
+        @for (path of p.write; track path) {
+          <p class="path">
+            <mc-icon name="edit" [size]="13" /> {{ 'Change files in' | t }}
+            <span class="mono">{{ short(path) }}</span>
+          </p>
+        }
+        @for (path of p.read; track path) {
+          <p class="path">
+            <mc-icon name="file" [size]="13" /> {{ 'Read' | t }}
+            <span class="mono">{{ short(path) }}</span>
+          </p>
+        }
+        @if (p.network) {
+          <p class="path"><mc-icon name="globe" [size]="13" /> {{ 'Use the network' | t }}</p>
         }
       }
       @case ('write') {

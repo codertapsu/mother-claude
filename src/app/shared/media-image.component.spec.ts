@@ -36,6 +36,40 @@ describe('MediaImageComponent', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it('saves a picture ChatGPT made into the project, once, and says where', async () => {
+    const save = vi.fn(async () => ({ path: '/w/pictures/sun.png', file: 'pictures/sun.png' }));
+    TestBed.configureTestingModule({
+      providers: [
+        {
+          provide: ApiService,
+          useValue: { fetchMedia: async () => new Blob(['x']), savePicture: save },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(MediaImageComponent);
+    const ref = '/api/sessions/s1/pictures/t/i/0';
+    fixture.componentRef.setInput('ref', ref);
+    const el = fixture.nativeElement as HTMLElement;
+    document.body.appendChild(el);
+    fixture.detectChanges();
+    const shown = async (ok: () => boolean) => {
+      for (let i = 0; i < 100 && !ok(); i++) {
+        await new Promise((r) => setTimeout(r, 10));
+        fixture.detectChanges();
+      }
+    };
+    await shown(() => !!el.querySelector('img'));
+    expect(el.querySelector('.save'), 'only where it is offered').toBeNull();
+    fixture.componentRef.setInput('saveable', true);
+    fixture.detectChanges();
+    el.querySelector<HTMLButtonElement>('.save button')?.click();
+    await shown(() => !el.querySelector('.save button'));
+    expect(save).toHaveBeenCalledExactlyOnceWith(ref);
+    expect(el.querySelector('.save')?.textContent).toContain('pictures/sun.png');
+    fixture.destroy();
+    el.remove();
+  });
+
   it('opens the image at full size from its thumbnail, and closes it again', async () => {
     const c = document.createElement('canvas');
     c.width = 40;

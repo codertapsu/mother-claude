@@ -1,4 +1,4 @@
-import { SignInBrowser, PlanUsage, PlanWindow } from './models';
+import { ChatGptAccess, PlanUsage, PlanWindow, SessionSummary, SignInBrowser } from './models';
 
 /**
  * ChatGPT on this computer (docs/CHATGPT.md): found or not, turned on or
@@ -52,6 +52,102 @@ export interface ChatGptFrame {
 
 /** The browsers its sign-in page may open in. */
 export type ChatGptBrowser = SignInBrowser;
+
+/** A model ChatGPT offers this person (`GET /api/chatgpt/models`). */
+export interface ChatGptModel {
+  id: string;
+  name: string;
+  description: string;
+  /** The efforts it takes, in OpenAI's words, the least first. */
+  efforts: { id: string; description: string }[];
+  defaultEffort: string;
+  /** The one Codex takes when none is named. */
+  isDefault: boolean;
+  /** It can look at pictures. */
+  seesPictures: boolean;
+}
+
+/** A conversation of the ChatGPT app (`GET /api/chatgpt/conversations`). */
+export interface ChatGptConversation {
+  id: string;
+  name: string;
+  cwd: string;
+  updatedAt: number;
+  /** It is in Mother Claude's list already. */
+  here: boolean;
+  /** Its folder is on this computer. */
+  folderHere: boolean;
+}
+
+export interface ChatGptConversations {
+  conversations: ChatGptConversation[];
+  /** There are more: `after` for the next page. */
+  next?: string;
+}
+
+/** The efforts a model takes, the least first: `id`'s, else (a model this
+ * list does not name) every one that a model here takes. */
+export function chatGptEfforts(models: readonly ChatGptModel[], id?: string): string[] {
+  const own = models.find((m) => m.id === id) ?? (id ? undefined : defaultChatGptModel(models));
+  if (own) return own.efforts.map((e) => e.id);
+  const all = new Set(models.flatMap((m) => m.efforts.map((e) => e.id)));
+  return Object.keys(EFFORTS)
+    .filter((e) => all.has(e))
+    .concat([...all].filter((e) => !EFFORTS[e]));
+}
+
+/** The model Codex takes when none is named. */
+export function defaultChatGptModel(models: readonly ChatGptModel[]): ChatGptModel | undefined {
+  return models.find((m) => m.isDefault) ?? models[0];
+}
+
+/** Whether a session is a ChatGPT conversation. */
+export function isChatGpt(s: Pick<SessionSummary, 'assistant'> | null | undefined): boolean {
+  return s?.assistant === 'chatgpt';
+}
+
+/** Who answers in a session, by name (never translated). */
+export function assistantName(s: Pick<SessionSummary, 'assistant'> | null | undefined): string {
+  return isChatGpt(s) ? 'ChatGPT' : 'Claude';
+}
+
+/** What a ChatGPT conversation may do. English: translated where they are
+ * read. */
+export const CHATGPT_ACCESS: readonly {
+  value: ChatGptAccess;
+  label: string;
+  hint: string;
+  dangerous?: boolean;
+}[] = [
+  { value: 'read', label: 'Read only', hint: 'Reads this folder, changes nothing' },
+  { value: 'folder', label: 'Work in this folder', hint: 'Asks before anything outside it' },
+  {
+    value: 'full',
+    label: 'Full access',
+    hint: 'Never asks (dangerous)',
+    dangerous: true,
+  },
+];
+
+/** The efforts OpenAI names, as words; one this build does not know shows
+ * as OpenAI names it. English: translated where they are read. */
+const EFFORTS: Record<string, string> = {
+  none: 'None',
+  minimal: 'Minimal',
+  low: 'Low',
+  medium: 'Medium',
+  high: 'High',
+  xhigh: 'Extra high',
+  max: 'Max',
+  ultra: 'Ultra',
+  persistent: 'Persistent',
+};
+
+/** An effort's English word (its key in the dictionaries, with
+ * `||effort`). */
+export function chatGptEffort(id: string): string {
+  return EFFORTS[id] ?? id;
+}
 
 const STATES: readonly ChatGptState[] = [
   'missing',
@@ -197,4 +293,55 @@ const PLANS: Record<string, string> = {
 export function chatGptPlan(plan: string | undefined): string {
   if (!plan) return '';
   return PLANS[plan] ?? plan.charAt(0).toUpperCase() + plan.slice(1).replace(/_/g, ' ');
+}
+
+/** `{models}` as this build reads them: one without an id is left out. */
+export function normalizeChatGptModels(raw: unknown): ChatGptModel[] {
+  const list = obj(raw)?.['models'];
+  return (Array.isArray(list) ? list : []).flatMap((m) => {
+    const r = obj(m);
+    const id = str(r?.['id']);
+    if (!r || !id) return [];
+    const efforts = Array.isArray(r['efforts']) ? r['efforts'] : [];
+    return [
+      {
+        id,
+        name: str(r['name']) ?? id,
+        description: str(r['description']) ?? '',
+        efforts: efforts.flatMap((e) => {
+          const effort = str(obj(e)?.['id']);
+          return effort ? [{ id: effort, description: str(obj(e)?.['description']) ?? '' }] : [];
+        }),
+        defaultEffort: str(r['defaultEffort']) ?? '',
+        isDefault: r['isDefault'] === true,
+        seesPictures: r['seesPictures'] !== false,
+      },
+    ];
+  });
+}
+
+/** `{conversations, next?}`: one without an id is left out. */
+export function normalizeChatGptConversations(raw: unknown): ChatGptConversations {
+  const r = obj(raw);
+  const list = r?.['conversations'];
+  const next = str(r?.['next']);
+  return {
+    conversations: (Array.isArray(list) ? list : []).flatMap((c) => {
+      const v = obj(c);
+      const id = str(v?.['id']);
+      if (!v || !id) return [];
+      const updatedAt = v['updatedAt'];
+      return [
+        {
+          id,
+          name: str(v['name']) ?? id.slice(0, 8),
+          cwd: str(v['cwd']) ?? '',
+          updatedAt: typeof updatedAt === 'number' ? updatedAt : 0,
+          here: v['here'] === true,
+          folderHere: v['folderHere'] === true,
+        },
+      ];
+    }),
+    ...(next ? { next } : {}),
+  };
 }
