@@ -159,6 +159,8 @@ A team's own steps are not permissions (docs/TEAMS.md):
   a mode that asks, a card, which **Allow for…** can remember — commands
   like `git merge` for the lead's session, or, with the dangerous right,
   for its project.
+- **A team the lead asks for** (`team_propose_team`) is one too, and only
+  starting that team grants it (docs/TEAMS.md).
 - **A role the lead asks for** (`team_propose_role`) is a state on the
   team, answered by you (or added at once where the team lets its lead
   add one), never a card; the lead can never ask for one without

@@ -28,7 +28,7 @@ pub struct StartBody {
     pub check_machines: BTreeMap<String, String>,
     /// The team it works for, who answers its plans, and what it owns
     /// (docs/TEAMS.md "Teams that work for a team").
-    pub led_by: Option<super::super::links::LedBy>,
+    pub led_by: Option<super::super::links::StartLink>,
 }
 
 /// Where a team's checks run, in the words of its confirmation: on each
@@ -725,6 +725,7 @@ pub async fn start_team(
         gate_sha256,
         check_machines,
         role_requests: Vec::new(),
+        team_requests: Vec::new(),
         paused: None,
         routines,
         led_by,
@@ -752,6 +753,9 @@ pub async fn start_team(
         &ctx,
         &format!("started a {} team on {}", team.template.name, team.label),
     );
+    // The team it works for hears of it, and its lead's request ends.
+    let request = body.led_by.as_ref().and_then(|l| l.request);
+    super::super::links::joined(&state, &team, request, &team.starter.label).await;
     if let Some(change) = brief_goal {
         super::super::delegation::on_goal_change(&state, &id, change).await;
     }

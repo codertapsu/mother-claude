@@ -1129,6 +1129,7 @@ mod tests {
             gate_sha256: None,
             check_machines: Default::default(),
             role_requests: Vec::new(),
+            team_requests: Vec::new(),
             paused: None,
             routines: Vec::new(),
             led_by: None,
@@ -1638,7 +1639,7 @@ mod tests {
         // The team tools by exact name, one comma-joined value.
         let allowed = &a[pos("--allowedTools") + 1];
         assert!(allowed.starts_with("mcp__plugin_mother-claude_mc__task_create,"));
-        assert_eq!(allowed.split(',').count(), 16);
+        assert_eq!(allowed.split(',').count(), 17);
         assert!(!allowed
             .split(',')
             .any(|t| t == "mcp__plugin_mother-claude_mc"));

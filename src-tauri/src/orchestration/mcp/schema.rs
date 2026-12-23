@@ -549,6 +549,35 @@ pub fn definitions() -> Vec<ToolDef> {
             annotations: writes(),
         },
         ToolDef {
+            name: "team_propose_team".into(),
+            title: Some("Ask for a team that works for yours".into()),
+            description: "Lead only, in a team that works for no other. Ask for a team of its \
+                own to do a part of the application: a module with several features, or a \
+                mini-app, too large for a role of yours. Name one of your user's templates, what \
+                the team is for, the files it owns, and why the work needs it now. One your \
+                team's template names already (team_roles, teamsNotStarted) takes only its id \
+                and why. It starts nothing: your user starts it — its folder, its account, its \
+                computers, a budget and running without permission prompts are theirs to choose — \
+                or declines, and you hear which. Then you give it work with task_create (team). \
+                At most 3 of your requests wait at once, and a team leads at most 8."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "id": { "type": "string", "description": "Its id: lower-case letters, digits and - (such as \"pay\")." },
+                    "why": { "type": "string", "description": "Why the work needs a team of its own now: your user reads it before deciding." },
+                    "title": { "type": "string", "description": "Its name, as people read it." },
+                    "description": { "type": "string", "description": "One line: its part of the work." },
+                    "template": { "type": "string", "description": "The id of the template it starts from; one that is not there is refused with the list." },
+                    "owns": { "type": "array", "items": { "type": "string" }, "description": "The files it may change: globs relative to the project. Two teams never own the same." },
+                    "mount": { "type": "string", "description": "Only for one with a repository of its own: the folder it belongs at in the whole application (such as apps/pay)." }
+                },
+                "required": ["id", "why"],
+                "additionalProperties": false
+            }),
+            annotations: writes(),
+        },
+        ToolDef {
             name: "team_send".into(),
             title: Some("Write to another role".into()),
             description: "Write a message to another role of your team: a question, an \

@@ -1592,7 +1592,12 @@ fn tool_list(lead: bool, send: bool, review: bool) -> String {
         tools.push("team_playbook");
     }
     if lead {
-        tools.extend(["team_goal", "team_request_role", "team_propose_role"]);
+        tools.extend([
+            "team_goal",
+            "team_request_role",
+            "team_propose_role",
+            "team_propose_team",
+        ]);
     }
     if send {
         tools.push("team_send");
@@ -1769,6 +1774,7 @@ mod tests {
             gate_sha256: None,
             check_machines: Default::default(),
             role_requests: Vec::new(),
+            team_requests: Vec::new(),
             paused: None,
             routines: Vec::new(),
             led_by: None,
@@ -2760,6 +2766,7 @@ mod tests {
             "team_goal",
             "team_request_role",
             "team_propose_role",
+            "team_propose_team",
             "session_summary",
         ];
         let expected: Vec<&str> = all

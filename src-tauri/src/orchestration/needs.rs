@@ -42,6 +42,8 @@ pub enum NeedKind {
     FinalReview,
     /// The lead asks for a role the team lacks.
     RoleRequest,
+    /// The lead asks for a team to work for this one.
+    TeamRequest,
     /// A task's holder needs what only they can give: the lead passed its
     /// question on, or it needs access — or the lead asks them about a goal
     /// ([`Goal::questions`]; the need names the goal, no task).
@@ -410,6 +412,21 @@ pub fn of(
         out.push(n);
     }
 
+    // The teams it asked for.
+    for r in team.open_team_requests() {
+        let mut n = Need::new(
+            NeedKind::TeamRequest,
+            Some(r.created_at),
+            &r.slot.title,
+            format!(
+                "The lead asks for a {} team ({}): start or decline it.",
+                r.slot.title, r.slot.id
+            ),
+        );
+        n.request = Some(r.id);
+        out.push(n);
+    }
+
     // Roles that stall the team.
     out.extend(roles.iter().filter_map(|r| stall(r, now)));
 
@@ -718,6 +735,7 @@ mod tests {
             gate_sha256: None,
             check_machines: Default::default(),
             role_requests: Vec::new(),
+            team_requests: Vec::new(),
             paused: None,
             routines: Vec::new(),
             led_by: None,

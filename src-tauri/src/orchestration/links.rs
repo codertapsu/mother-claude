@@ -44,8 +44,10 @@ use crate::server::routes::Body;
 use crate::state::AppState;
 
 mod ends;
+mod requests;
 
 pub use ends::*;
+pub use requests::*;
 
 /// The teams one team leads at most.
 pub const MAX_LED: usize = 8;
@@ -75,6 +77,26 @@ pub struct LedBy {
     /// of it (a repository of its own).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub owns: Vec<String>,
+    /// The team of the leading team's template it is
+    /// ([`super::templates::TeamSlot`]), or of its lead's request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot: Option<String>,
+}
+
+/// `ledBy` of a start (`POST /api/teams`).
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+pub struct StartLink {
+    /// The team it works for: its id.
+    pub team: String,
+    /// Absent: the lead of that team.
+    pub plans: Option<Plans>,
+    /// Absent: what the slot or the request says.
+    pub owns: Option<Vec<String>>,
+    /// The team of that team's template it is.
+    pub slot: Option<String>,
+    /// The request of that team's lead it is started from.
+    pub request: Option<u64>,
 }
 
 /// A team another one leads, or that leads it, as a view names it.
@@ -155,7 +177,7 @@ fn check_owns(owns: &[String]) -> ApiResult<Vec<String>> {
 
 /// Whether a team on `project` may work for the one `asked` names: the link
 /// as it is kept.
-pub fn check(state: &AppState, project: &str, asked: &LedBy) -> ApiResult<LedBy> {
+pub fn check(state: &AppState, project: &str, asked: &StartLink) -> ApiResult<LedBy> {
     let Some(leader) = state.teams.get(asked.team.trim()) else {
         return Err(ApiError::not_found(
             "team_not_found",
@@ -196,10 +218,36 @@ pub fn check(state: &AppState, project: &str, asked: &LedBy) -> ApiResult<LedBy>
             )));
         }
     }
+    // The team of that team's template, or of its lead's request, it is.
+    let slot = match (asked.request, asked.slot.as_deref().map(str::trim)) {
+        (Some(r), _) => Some(open_request(&leader, r)?.slot.clone()),
+        (None, None | Some("")) => None,
+        (None, Some(id)) => {
+            let found = leader.template.teams.iter().find(|s| s.id == id);
+            let Some(found) = found else {
+                return Err(bad(format!(
+                    "{} has no team {id:?} to start.",
+                    leader.label
+                )));
+            };
+            Some(found.clone())
+        }
+    };
+    let taken = slot.as_ref().and_then(|s| filled_by(&led, &s.id));
+    if let Some(t) = taken.filter(|t| !paths::same_path(&t.project, project)) {
+        return Err(ApiError::conflict(
+            "team_exists",
+            format!("{} is that team of {} already.", t.label, leader.label),
+        )
+        .with("team", t.id.clone()));
+    }
+    let owns = asked.owns.clone();
+    let owns = owns.or_else(|| slot.as_ref().map(|s| s.owns.clone()));
     Ok(LedBy {
         team: leader.id,
-        plans: asked.plans,
-        owns: check_owns(&asked.owns)?,
+        plans: asked.plans.unwrap_or_default(),
+        owns: check_owns(&owns.unwrap_or_default())?,
+        slot: slot.map(|s| s.id),
     })
 }
 
@@ -281,7 +329,7 @@ fn owns_notice(owns: &[String]) -> String {
 pub fn audited(link: Option<&LedBy>) -> Value {
     link.map_or(
         Value::Null,
-        |l| json!({ "team": l.team, "plans": l.plans, "owns": l.owns.len() }),
+        |l| json!({ "team": l.team, "plans": l.plans, "owns": l.owns.len(), "slot": l.slot }),
     )
 }
 

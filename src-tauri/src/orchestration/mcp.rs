@@ -2,15 +2,16 @@
 //! `task_create`, `task_list`, `task_get`, `task_claim`, `task_update`,
 //! `task_done`, `task_diff`, `task_review`, `team_roles`, `team_status`,
 //! `team_playbook`, `team_goal`, `team_request_role`, `team_propose_role`,
-//! `team_send` and `session_summary`.
+//! `team_propose_team`, `team_send` and `session_summary`.
 //!
 //! Who may call them is decided by the calling session
 //! ([`crate::mcp::Caller`]): it must be the lead or one of the role
 //! sessions of a team, and its working folder (when known) inside that
 //! team's project; anything else gets a `denied` result that says why.
 //! Writing tasks, setting goals, sending work back, `team_request_role`,
-//! asking for a role the team lacks (`team_propose_role`), writing to every
-//! role at once and `session_summary` (read-only) are the lead's.
+//! asking for a role the team lacks (`team_propose_role`) or a team to work
+//! for it (`team_propose_team`), writing to every role at once and
+//! `session_summary` (read-only) are the lead's.
 //!
 //! **A role on another computer** (docs/TEAMS.md "A role on another
 //! computer"): its session there calls the same tools, and that computer
@@ -1151,6 +1152,12 @@ async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOut
         });
         out["teams"] = json!(rows.collect::<Vec<_>>());
     }
+    // The ones its template names that nobody has started.
+    let missing = view.team_slots.iter().filter(|s| s.started.is_none());
+    let missing: Vec<&super::templates::TeamSlot> = missing.map(|s| &s.slot).collect();
+    if m.binding.lead && !missing.is_empty() {
+        out["teamsNotStarted"] = json!(missing);
+    }
     if let Some(by) = &view.led_by {
         out["worksFor"] = json!({ "team": by.label, "owns": by.by.owns });
     }
@@ -1221,6 +1228,17 @@ async fn team_status(state: &AppState, m: Member, args: Value) -> Result<ToolOut
             })
             .collect();
         out["roleRequests"] = json!(asked);
+    }
+    if m.binding.lead && !view.team_requests.is_empty() {
+        let asked = view.team_requests.iter().map(|r| {
+            json!({
+                "request": r.id,
+                "team": r.slot.id,
+                "title": r.slot.title,
+                "askedAt": r.created_at,
+            })
+        });
+        out["teamRequests"] = json!(asked.collect::<Vec<_>>());
     }
     // The open goals, then the last ones that ended.
     let goals: Vec<_> = state.teams.boards.read(&m.team.project, |b| b.goal_rows());
@@ -1895,6 +1913,97 @@ async fn team_propose_role(
     Ok(ToolOutput::json(out))
 }
 
+/// `team_propose_team`: the lead asks for a team that works for its own
+/// (docs/TEAMS.md "A team the lead asks for"). It starts nothing.
+async fn team_propose_team(
+    state: &AppState,
+    m: Member,
+    args: Value,
+) -> Result<ToolOutput, ToolError> {
+    lead_only(&m.binding, "Asking for a team")?;
+    for (key, what) in [
+        ("machine", "The computer a team works on"),
+        ("account", "The account a team runs under"),
+        ("project", "The folder a team works in"),
+        ("permissionMode", "Running without permission prompts"),
+        ("budgetUsd", "A team's budget"),
+    ] {
+        if args.get(key).is_some() {
+            return Err(ToolError::new(
+                "denied",
+                format!(
+                    "{what} is your user's to choose as they start it: ask without it, and say \
+                     in why what the team needs."
+                ),
+            ));
+        }
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Args {
+        id: String,
+        why: String,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        template: Option<String>,
+        #[serde(default)]
+        owns: Option<Vec<String>>,
+        #[serde(default)]
+        mount: Option<String>,
+    }
+    let a: Args = parse(args)?;
+    let why = a.why.trim();
+    if why.is_empty() || why.chars().count() > super::requests::WHY_MAX {
+        return Err(ToolError::invalid(format!(
+            "Say why the work needs this team now (why, at most {} characters): your user reads \
+             it before deciding.",
+            super::requests::WHY_MAX
+        )));
+    }
+    // One this team's template names has its words already.
+    let id = a.id.trim();
+    let named = m.team.template.teams.iter().find(|s| s.id == id).cloned();
+    let known = named.is_some();
+    let mut slot = named.unwrap_or_default();
+    slot.id = id.to_string();
+    let given = |x: Option<String>| x.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    if let Some(t) = given(a.title) {
+        slot.title = t;
+    }
+    if let Some(d) = given(a.description) {
+        slot.description = d;
+    }
+    if let Some(t) = given(a.template) {
+        slot.template = t;
+    }
+    if let Some(o) = a.owns {
+        slot.owns = o;
+    }
+    if let Some(f) = given(a.mount) {
+        slot.mount = Some(f);
+    }
+    if !known && (slot.title.is_empty() || slot.description.is_empty()) {
+        return Err(ToolError::invalid(
+            "Say what the team is called (title) and what its part of the work is (description, \
+             one line).",
+        ));
+    }
+    let asked = super::links::ask(state, &m.team, &m.binding.role, slot, why.to_string())
+        .await
+        .map_err(|e| ToolError::new(e.code, e.message))?;
+    Ok(ToolOutput::json(json!({
+        "request": asked.id,
+        "team": asked.slot.id,
+        "state": "asked",
+        "note": "Your user decides, and starts it themselves: you hear of it in a message that \
+                 starts with \"[Mother Claude · team]\", with the name to give it work by. Go on \
+                 with what there is meanwhile; team_status lists what you asked for.",
+    })))
+}
+
 async fn session_summary(
     state: &AppState,
     m: Member,
@@ -2079,6 +2188,7 @@ async fn dispatch(
         "team_goal" => team_goal(state, m, args).await,
         "team_request_role" => team_request_role(state, m, args).await,
         "team_propose_role" => team_propose_role(state, m, args).await,
+        "team_propose_team" => team_propose_team(state, m, args).await,
         "team_send" => team_send(state, m, args).await,
         "team_playbook" => team_playbook(&args),
         "session_summary" => session_summary(state, m, args).await,
@@ -2205,6 +2315,7 @@ pub fn register(r: &mut Registry) {
             "team_goal" => "team_goal",
             "team_request_role" => "team_request_role",
             "team_propose_role" => "team_propose_role",
+            "team_propose_team" => "team_propose_team",
             "team_send" => "team_send",
             "session_summary" => "session_summary",
             other => {
@@ -2241,6 +2352,7 @@ mod tests {
                 "team_goal",
                 "team_request_role",
                 "team_propose_role",
+                "team_propose_team",
                 "team_send",
                 "session_summary"
             ]
@@ -2252,7 +2364,7 @@ mod tests {
         }
         let mut r = Registry::default();
         register(&mut r);
-        assert_eq!(r.len(), 16);
+        assert_eq!(r.len(), 17);
     }
 
     #[test]

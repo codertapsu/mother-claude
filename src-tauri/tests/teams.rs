@@ -6523,6 +6523,206 @@ async fn tasks_for_a_team_that_was_removed_fail() {
     assert!(v.get("leads").is_none(), "{v}");
 }
 
+/// A template names the teams an application needs, and a lead may ask for
+/// one: only the user starts it — from the template, or from the request —
+/// and the lead never asks for what is theirs to choose (docs/TEAMS.md "A
+/// team the lead asks for").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lead_asks_for_a_team_and_only_the_user_starts_it() {
+    let f = boot().await;
+    let desk = f.desktop();
+    repository(&f.project);
+    let roles = json!([
+        {"id": "lead", "title": "Lead", "lead": true, "autostart": true},
+        {"id": "dev", "title": "Developer"}
+    ]);
+    let slot = json!({ "id": "pay", "title": "Payments", "description": "Cards and refunds.",
+                       "template": "module", "owns": ["src/pay/**"] });
+    let free = json!([
+        {"id": "lead", "title": "Lead", "lead": true, "permissionMode": "bypassPermissions"}
+    ]);
+    for t in [
+        json!({ "id": "app", "name": "App", "roles": roles, "teams": [slot] }),
+        json!({ "id": "module", "name": "Module", "roles": roles }),
+        json!({ "id": "free", "name": "Unasked", "roles": free }),
+    ] {
+        let (s, v) = f.call("POST", "/team-templates", &desk, Some(t)).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+    }
+    let mut copies: Vec<PathBuf> = Vec::new();
+    for name in ["shop-pay", "shop-map", "shop-art"] {
+        let made = json!({ "project": f.project(), "name": name });
+        let (s, v) = f.call("POST", "/teams/copies", &desk, Some(made)).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        copies.push(PathBuf::from(v["path"].as_str().unwrap()));
+    }
+    let start = |project: &Path, template: &str, link: Value| {
+        let mut body = json!({ "project": project, "template": template });
+        if !link.is_null() {
+            body["ledBy"] = link;
+        }
+        let (f, desk) = (&f, desk.clone());
+        async move { f.call("POST", "/teams", &desk, Some(body)).await }
+    };
+    let (s, shop) = start(&f.project, "app", Value::Null).await;
+    assert_eq!(s, StatusCode::CREATED, "{shop}");
+    let shop_id = shop["id"].as_str().unwrap().to_string();
+    assert_eq!(shop["teamSlots"][0]["id"], "pay", "{shop}");
+    assert_eq!(shop["teamSlots"][0]["templateName"], "Module");
+    assert!(shop["teamSlots"][0].get("started").is_none());
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&shop_id, "lead").expect("the lead started");
+    let heard = |text: &str| f.messages(&lead).iter().any(|m| m.contains(text));
+    let ask = |args: Value| f.tool(Some(&lead), "team_propose_team", args);
+
+    // ── what a lead may not ask for ──
+    let roles = json_of(&f.tool(Some(&lead), "team_roles", json!({})).await);
+    assert_eq!(roles["teamsNotStarted"][0]["title"], "Payments", "{roles}");
+    let map = json!({ "id": "map", "title": "Map", "description": "The map.",
+                      "template": "module", "owns": ["src/map/**"], "why": "It is large." });
+    let with = |k: &str, v: Value| {
+        let mut a = map.clone();
+        a[k] = v;
+        a
+    };
+    for (k, v, code) in [
+        ("machine", json!("os:windows"), "denied"),
+        ("account", json!("work"), "denied"),
+        ("budgetUsd", json!(5), "denied"),
+        ("permissionMode", json!("bypassPermissions"), "denied"),
+        ("project", json!("/tmp"), "denied"),
+        ("template", json!("free"), "dangerous_blocked"),
+        ("template", json!("nothing"), "template_not_found"),
+        ("owns", json!(["../x"]), "invalid_team"),
+        ("why", json!(" "), "invalid_arguments"),
+    ] {
+        let out = ask(with(k, v)).await;
+        assert!(out.is_error, "{k}: {out:?}");
+        let said = serde_json::to_value(&out).unwrap().to_string();
+        assert!(said.contains(code), "{k}: {said}");
+    }
+    let out = ask(with("template", json!("nothing"))).await;
+    assert!(error_of(&out).contains("module (Module)"), "{out:?}");
+    assert!(f.st.teams.get(&shop_id).unwrap().team_requests.is_empty());
+
+    // ── asked: it waits for the user, and starts nothing ──
+    let out = json_of(&ask(map.clone()).await);
+    assert_eq!(
+        (&out["request"], &out["state"]),
+        (&json!(1), &json!("asked"))
+    );
+    let out = ask(map.clone()).await;
+    assert!(error_of(&out).contains("(request 1)"), "{out:?}");
+    // One its template names takes its id alone.
+    let out = json_of(&ask(json!({ "id": "pay", "why": "Now." })).await);
+    assert_eq!(out["request"], 2, "{out}");
+    let (_, v) = f.call("GET", "/teams/needs", &desk, None).await;
+    assert_eq!(v["needs"][0]["kind"], "teamRequest", "{v}");
+    assert_eq!(v["needs"][0]["request"], 1);
+    let mine = json_of(&f.tool(Some(&lead), "team_status", json!({})).await);
+    assert_eq!(mine["teamRequests"][1]["team"], "pay", "{mine}");
+    assert_eq!(f.st.teams.all().len(), 1);
+
+    // ── declined, with the reason ──
+    let url = |r: u64| format!("/teams/{shop_id}/team-requests/{r}");
+    let (s, e) = f
+        .call("POST", &url(1), &desk, Some(json!({ "allow": true })))
+        .await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY, "{e}");
+    assert_eq!(e["error"]["code"], "start_it");
+    let no = json!({ "allow": false, "reason": "Not this month." });
+    let (s, v) = f.call("POST", &url(1), &desk, Some(no.clone())).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["teamRequests"].as_array().unwrap().len(), 1);
+    wait_for("the lead hears why", || {
+        heard(
+            "declined the Map team (map) you asked for (request 1). They said: «Not this month.».",
+        )
+    })
+    .await;
+    let (s, e) = f.call("POST", &url(1), &desk, Some(no)).await;
+    assert_eq!(
+        (s, &e["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("request_decided"))
+    );
+
+    // ── started from the request: what it said, unless the user changes it ──
+    let link = |more: Value| {
+        let mut l = json!({ "team": shop_id });
+        l.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        l
+    };
+    let (s, pay) = start(&copies[0], "module", link(json!({ "request": 2 }))).await;
+    assert_eq!(s, StatusCode::CREATED, "{pay}");
+    assert_eq!(pay["ledBy"]["owns"], json!(["src/pay/**"]), "{pay}");
+    assert_eq!(pay["ledBy"]["slot"], "pay");
+    wait_for("the lead hears of it", || {
+        heard(
+            "started the shop-pay team (your request 2): it works for this one, in a copy of \
+             this project. It owns src/pay/**. Give it work with task_create {\"team\": \
+             \"shop-pay\", …}",
+        )
+    })
+    .await;
+    let (_, shop) = f
+        .call("GET", &format!("/teams/{shop_id}"), &desk, None)
+        .await;
+    assert_eq!(
+        shop["teamSlots"][0]["started"]["label"], "shop-pay",
+        "{shop}"
+    );
+    assert!(shop.get("teamRequests").is_none(), "{shop}");
+    let (_, all) = f
+        .call(
+            "GET",
+            &format!("/teams/{shop_id}/team-requests"),
+            &desk,
+            None,
+        )
+        .await;
+    assert_eq!(all["requests"][0]["team"], pay["id"], "{all}");
+    let (s, e) = start(&copies[1], "module", link(json!({ "request": 2 }))).await;
+    assert_eq!(
+        (s, &e["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("request_decided"))
+    );
+    let (s, e) = start(&copies[1], "module", link(json!({ "slot": "pay" }))).await;
+    assert_eq!(
+        (s, &e["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("team_exists"))
+    );
+    let (s, e) = start(&copies[1], "module", link(json!({ "slot": "art" }))).await;
+    assert_eq!(
+        (s, &e["error"]["code"]),
+        (StatusCode::UNPROCESSABLE_ENTITY, &json!("invalid_link"))
+    );
+    let out = ask(json!({ "id": "pay", "why": "Again." })).await;
+    assert!(
+        error_of(&out).contains("The shop-pay team works for this one"),
+        "{out:?}"
+    );
+    // One nobody asked for: the user's own choice, told while the lead runs.
+    let own = json!({ "owns": ["src/map/**"], "plans": "user" });
+    let (s, v) = start(&copies[1], "module", link(own)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    wait_for("the lead hears of that one", || {
+        heard("started the shop-map team: it works for this one")
+            && heard("its lead plans it, and your user approves that plan.")
+    })
+    .await;
+
+    // ── a team that works for another leads none ──
+    launcher::tick(&f.st).await;
+    let theirs = f.role_session(pay["id"].as_str().unwrap(), "lead").unwrap();
+    let out = tool_in(&f, &copies[0], &theirs, "team_propose_team", map).await;
+    assert!(
+        error_of(&out).contains("This team works for another one"),
+        "{out:?}"
+    );
+}
+
 /// Goals: the brief is goal 1, the lead hears of each open goal once — in
 /// its first message, or while it runs — and the board's work is for them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

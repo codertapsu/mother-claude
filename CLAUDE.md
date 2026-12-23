@@ -277,8 +277,12 @@ that goal's final review there (`Reviewer::Leading`, `task_review {team,
 goal}`). What is asked for opens the goal again (`Board::handed_back`), and
 its lead closes it again only after new work or with a ruling. Mother Claude
 only moves refs of its own between the two repositories: the leading lead
-merges. **What another team waits for ends only once the person confirmed
-it** (`links::ends`, `409 confirm_links` with `links`): a stop, a removal, a
+merges. A template may name the teams an application needs (`Template.teams`),
+and a lead may ask for one (`team_propose_team`, `links::requests`): a state
+on the team (`Team.team_requests`), never asked with a folder, a computer, an
+account, a budget or a mode without permission prompts, and granted only by
+the user starting it (`ledBy.request`). **What another team waits for ends
+only once the person confirmed it** (`links::ends`, `409 confirm_links` with `links`): a stop, a removal, a
 cancelled task or goal. While the leading team is stopped, what waits for its
 lead is the user's (`links::led_now`); once a team is gone, the tasks that
 wait for it fail and the teams it led are teams of their own

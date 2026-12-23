@@ -192,6 +192,7 @@ fn short_line(e: &PushEvent) -> String {
         | PushKind::TaskQuestion
         | PushKind::GoalReview
         | PushKind::RoleRequest
+        | PushKind::TeamRequest
         | PushKind::RoleFailed
         | PushKind::GateError
         | PushKind::CheckWaiting
@@ -206,6 +207,7 @@ fn short_line(e: &PushEvent) -> String {
                 PushKind::TaskQuestion => "A task needs your answer",
                 PushKind::GoalReview => "A goal waits for your final review",
                 PushKind::RoleRequest => "The lead asks for a role",
+                PushKind::TeamRequest => "The lead asks for a team",
                 PushKind::RoleFailed => "A role could not start",
                 PushKind::GateError => "The gate could not run",
                 PushKind::CheckWaiting => "A check waits for a computer",

@@ -148,6 +148,14 @@ pub fn router() -> axum::Router<AppState> {
         )
         .route("/teams/{id}/role-requests", get(super::requests::list))
         .route(
+            "/teams/{id}/team-requests",
+            get(super::links::list_requests),
+        )
+        .route(
+            "/teams/{id}/team-requests/{request}",
+            axum::routing::post(super::links::decide_request),
+        )
+        .route(
             "/teams/{id}/role-requests/{request}",
             post(super::requests::decide),
         )

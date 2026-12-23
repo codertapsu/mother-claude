@@ -229,7 +229,7 @@ pub(super) fn audit_lead(state: &AppState, team: &Team, action: &str, detail: Va
 }
 
 /// What the user said, as a notice quotes it.
-fn said(reason: Option<&str>) -> String {
+pub(super) fn said(reason: Option<&str>) -> String {
     reason
         .map(|r| r.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|r| !r.is_empty())
@@ -394,6 +394,7 @@ mod tests {
             gate_sha256: None,
             check_machines: Default::default(),
             role_requests: Vec::new(),
+            team_requests: Vec::new(),
             paused: None,
             routines: Vec::new(),
             led_by: None,

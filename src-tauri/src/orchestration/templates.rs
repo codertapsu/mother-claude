@@ -54,6 +54,10 @@ pub const MACHINE_CHECK_MINUTES_MAX: u32 = 120;
 pub const MAX_FOLDERS: usize = 8;
 /// Longest folder slot id.
 pub const FOLDER_ID_MAX: usize = 32;
+/// The teams a template names at most (what one team leads).
+pub const MAX_TEAMS: usize = super::links::MAX_LED;
+/// The longest id of one, which may become its label.
+pub const TEAM_SLOT_ID_MAX: usize = 32;
 /// The home folder's name wherever a folder is named (`addFolders`): the
 /// project the team is started on. Never a slot's id.
 pub const HOME_FOLDER: &str = "home";
@@ -266,6 +270,31 @@ pub struct FolderSlot {
     /// start.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// A team that works for this template's (docs/TEAMS.md "Teams that work for
+/// a team"): what it does, the template it is started from, and what it owns.
+/// Only its user starts it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TeamSlot {
+    pub id: String,
+    pub title: String,
+    /// One line: its part of the work.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// The id of the template it is started from.
+    pub template: String,
+    /// The globs of the project it may change, in a copy of it (none: every
+    /// file).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub owns: Vec<String>,
+    /// It has a repository of its own, which belongs at this folder of the
+    /// whole ("apps/pay"). Absent: it works in a copy of the project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mount: Option<String>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
@@ -656,6 +685,10 @@ pub struct Template {
     /// team is started on, where the lead works).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<FolderSlot>,
+    /// The teams that work for its team, at most [`MAX_TEAMS`]: offered on
+    /// its page, each started by its user.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub teams: Vec<TeamSlot>,
     pub integration: Integration,
     /// How work usually moves on between the roles (docs/TEAMS.md
     /// "Templates"). The editor's node positions are `layout`, kept in
@@ -2021,6 +2054,73 @@ mod tests {
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         assert_eq!(warnings[0].path, "integration.checks[0].machine");
         assert_eq!(warnings[0].message, "no os:windows");
+    }
+
+    #[test]
+    fn the_teams_a_template_names_are_checked() {
+        let valid = || builtins().remove(0);
+        let named = |teams: serde_json::Value| -> Report {
+            let mut t = valid();
+            t.teams = serde_json::from_value(teams).unwrap();
+            validate(&t)
+        };
+        let slot = |id: &str| serde_json::json!({ "id": id, "title": "Pay", "template": "module" });
+        let ok = named(serde_json::json!([
+            { "id": "pay", "title": "Payments", "description": "Cards.", "template": "module",
+              "owns": ["src/pay/**"] },
+            { "id": "map", "title": "Map", "template": "mini-app", "mount": "apps/map/" }
+        ]));
+        assert!(ok.ok() && ok.warnings.is_empty(), "{ok:?}");
+        let field = |teams: serde_json::Value| {
+            let r = named(teams);
+            r.errors.first().map(|e| e.path.clone()).unwrap_or_default()
+        };
+        let with = |k: &str, v: serde_json::Value| {
+            let mut s = slot("pay");
+            s[k] = v;
+            field(serde_json::json!([s]))
+        };
+        assert_eq!(with("id", "Pay!".into()), "teams[0].id");
+        assert_eq!(with("title", " ".into()), "teams[0].title");
+        assert_eq!(with("template", "".into()), "teams[0].template");
+        assert_eq!(with("template", valid().id.into()), "teams[0].template");
+        assert_eq!(
+            with("owns", serde_json::json!(["../x"])),
+            "teams[0].owns[0]"
+        );
+        for bad in ["/apps/pay", ".", "..", "apps/*", ""] {
+            assert_eq!(with("mount", bad.into()), "teams[0].mount", "{bad}");
+        }
+        assert_eq!(
+            field(serde_json::json!([slot("a"), slot("a")])),
+            "teams[1].id"
+        );
+        let many: Vec<_> = (0..=MAX_TEAMS).map(|i| slot(&format!("t{i}"))).collect();
+        assert_eq!(field(serde_json::json!(many)), "teams");
+        // One repository inside another's folder.
+        let at = |id: &str, m: &str| {
+            let mut s = slot(id);
+            s["mount"] = m.into();
+            s
+        };
+        assert_eq!(
+            field(serde_json::json!([at("a", "apps"), at("b", "apps/pay")])),
+            "teams[1].mount"
+        );
+        assert_eq!(
+            field(serde_json::json!([at("a", "apps"), at("b", "apps2")])),
+            ""
+        );
+        // Two that own the same files: said, not refused.
+        let mut twice = [slot("a"), slot("b")];
+        for s in &mut twice {
+            s["owns"] = serde_json::json!(["src/pay/**"]);
+        }
+        let r = named(serde_json::json!(twice));
+        assert!(r.ok());
+        assert_eq!(r.warnings[0].path, "teams[1].owns[0]");
+        // Written as before without any.
+        assert!(!serde_json::to_string(&valid()).unwrap().contains("teams"));
     }
 
     #[test]

@@ -618,6 +618,17 @@ with a repository of its own (`orchestration::links`).
   waits there until that computer is updated).
 * `plans`: who answers its plans and questions, the lead of the team it
   works for (`lead`, the default) or you (`user`).
+* `slot`: the team of the leading team's template it is, below; `request`:
+  the lead's own ask it is started from (*A team the lead asks for*).
+  Either gives `owns` unless you say otherwise.
+
+**A template may name the teams an application needs** (`Template.teams`, 8
+at most): `id`, `title`, one line of `description`, the `template` each is
+started from, the globs it `owns`, and for one with a repository of its own
+its `mount`, the folder it belongs at in the whole application (`apps/pay`).
+A team started from such a template shows them (`teamSlots`: each with the
+team that fills it) and its lead sees which are missing (`team_roles`,
+`teamsNotStarted`). Naming them starts nothing: each is yours to start.
 
 **A task for a team.** The leading lead (or you) writes it as any task,
 naming the team instead of a role (`task_create {team: "shop-pay"}`,
@@ -775,7 +786,7 @@ the team's block of `SpawnOptions` and argv:
 | `--max-budget-usd <n>` | only when the account pays per token (the scheduler decides, with your billing setting on Teams › Capacity): the role's `budgetUsd`, else the cap for role sessions on Teams › Capacity ($5 unless you changed or switched it off) |
 | `--fallback-model <a,b>` | the routing policy's fallbacks for the chosen model's family (by default Opus → Sonnet, Fable → Opus), tried when the model is overloaded or unavailable; never the model it runs on (Claude Code refuses that) |
 | `--disallowed-tools Edit,Write,MultiEdit,NotebookEdit` | a read-only role |
-| `--allowedTools mcp__plugin_mother-claude_mc__task_create,…` | the fifteen team tools by exact name, one comma-joined value (as the Agent SDK passes it): Mother Claude decides each call itself, so none raises a permission card. Never the server's name, which would allow its other tools too (the browser's) |
+| `--allowedTools mcp__plugin_mother-claude_mc__task_create,…` | the seventeen team tools by exact name, one comma-joined value (as the Agent SDK passes it): Mother Claude decides each call itself, so none raises a permission card. Never the server's name, which would allow its other tools too (the browser's) |
 | `--model`, `--effort`, `--permission-mode` | from the router and the role, as for every owned session |
 | `initialize.hooks` | the guard's `PreToolUse` callback (below) |
 
@@ -2270,6 +2281,7 @@ out of the audit log.
 | `team_playbook` | everyone, read-only | a step's checklist: `planning`, `task`, `review` or `finish` (*Playbooks*) |
 | `team_goal` | lead | set a goal, read one with its tasks, rulings, questions and answers, or change one: active (approving its plan, or asking you to), done with a report (after its final review and finish step; `pullRequest` for a pull request), cancelled, a ruling, what it comes after (`after`); ask you about it or withdraw a question (`ask`, `withdraw`); with its close, what it would change in the team (`suggestions`) (*Goals*, *Questions on a goal*, *Goals in order*, *Rulings*, *Finishing a goal*, *Suggestions*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
+| `team_propose_team` | lead | ask for a team that works for its own — one its template names, or a new one from a template of yours, what it would own, why — which you start or decline (*A team the lead asks for*) |
 | `team_propose_role` | lead | ask for a role the team lacks — its charter, the files it may change, why — which you grant or decline, or which joins at once in a team that lets its lead add roles (*A role the lead asks for*) |
 | `team_send` | everyone (`to: "all"`: the lead) | write to another role, to the lead or to every role (*Team messages*) |
 | `session_summary` | lead, read-only | what a role's session is doing: activity, task, last prompt and message, cost |
@@ -2805,6 +2817,7 @@ desktop or a phone, without stopping it:
 |---|---|---|
 | add, change or remove a role; change who approves, the review stages, the gate, the finish step | *Change the team* (the template's editor, on the team) | *Changing a running team* |
 | answer a role the lead asks for | *Needs you* › *Grant or decline* | *A role the lead asks for* |
+| start or decline a team the lead asks for | *Needs you* › *Start or decline* | *A team the lead asks for* |
 | see everything the teams wait for from you | *Needs you*, first on the Teams page and the team's page; the menu's count | *What needs you* |
 | stop the team's work for a while, at safe moments | *Pause the team*, then *Continue* | *Pausing a team* |
 | have a task filed on a schedule | *Routines* › *New routine* | *Routines* |
@@ -2962,6 +2975,37 @@ role and its charter's SHA-256 — never the text), `team.role.add` with the
 `request` it granted (`by: "lead"` where the lead added it) and
 `team.role.decline`; a device's answer is told to the desktop.
 
+### A team the lead asks for
+
+A lead that finds a part of the work too large for a role — a module with
+several features, a mini-app — asks for a team with `team_propose_team`
+(`orchestration::links::requests`): one its template names by `id` alone, or
+a new one with its `title`, `description`, the `template` of yours it starts
+from, the files it `owns` (and `mount`), and `why`.
+
+* **Only you start it**, whatever the team's settings say: a team costs money
+  and takes places. The tool refuses a folder, a computer, an account, a
+  budget and a permission mode by name, and a template with roles that run
+  without permission prompts (`403 dangerous_blocked`): all of that you
+  choose as you start it.
+* **Limits.** At most three wait at once (`409 requests_full`), one for an
+  id (`409 request_open`); a team leads eight, the ones asked for counted
+  (`409 too_many_teams`); one that works for another leads none (`409
+  team_is_led`). A template that is not there is refused with the list of
+  yours.
+* **You hear of it** as of a role the lead asks for: a notice, a push (*The
+  lead asks for a team*, under *Plans*) and *Needs you*. **To grant it, start
+  the team** (`POST /api/teams` with `ledBy {team, request}`); to decline it,
+  `POST /api/teams/{id}/team-requests/{n} {allow: false, reason?}`
+  (`ManageData`). `GET /api/teams/{id}/team-requests` lists them all; the
+  last 20 answers are kept (`Team.team_requests`).
+* **The lead hears** your answer either way — and of every team that starts
+  to work for its own, asked for or not: its name, where it works, what it
+  owns and who approves its plans.
+
+Audited: `team.team.request` and `team.team.decline`, and the start, which
+names the link.
+
 ## What needs you
 
 What a running team waits for from you is one list
@@ -2975,6 +3019,8 @@ shows on a phone as on the desktop, and is no approval card.
 | `review` | a task's work is at a review stage of yours (`"by": "user"`; *Review stages*), past its gate | your verdict |
 | `finalReview` | a goal's final review is at your stage (*Finishing a goal*) | your verdict |
 | `roleRequest` | the lead asks for a role (*A role the lead asks for*) | grant or decline it |
+| `teamRequest` | the lead asks for a team to work for its own (*A team the lead asks for*) | start it, or decline it |
+| `teamStopped` | tasks wait for a team that works for this one and is stopped (`waitsFor`); no push: you stopped it | resume that team, or cancel the task |
 | `question` | a task's holder needs a decision or context the lead passed on to you, or access (*Results and what a task needs*); or the lead asks you about a goal (*Questions on a goal*: one for each goal, however many of its questions wait) | answer it on the task, or on the goal's sheet |
 | `roleWaits` | a role has waited 10 minutes or more to start, with the reasons (your limits, a usage window, a budget, another computer to update, Mother Claude's tools off) | make room, or let it wait |
 | `roleFailed` | a role could not start, and does not run (its last error) | what the error says, or start it again |
@@ -3262,6 +3308,7 @@ sessions everywhere. Worktrees are read from the role sessions instead.
 | `…/template` (`GET`) | any authenticated caller: the template as the team runs it |
 | `…/revisions` (`GET`), `…/revisions/{n}` (`GET`) | any authenticated caller: the settings each edit replaced (`404 revision_not_found`); going back is edits (*Changing a running team*) |
 | `…/roles` (`POST`), `…/roles/{role}` (`PATCH`, `DELETE`), `…/settings` (`PATCH`) | `ManageData`; the dangerous right for a role without permission prompts, a role given another computer, or a gate or checks Mother Claude is to run anew (`409 confirm_command`); `409 role_busy`, `409 team_changed` (*Changing a running team*) |
+| `…/team-requests` (`GET`), `…/team-requests/{n}` (`POST {allow: false, reason?}`) | any authenticated caller reads the teams the lead asked for; declining is `ManageData` (`404 request_not_found`, `409 request_decided`, `422 start_it`: starting the team is what grants it, *A team the lead asks for*) |
 | `…/role-requests` (`GET`), `…/role-requests/{n}` (`POST {allow, reason?}`) | any authenticated caller reads the roles the lead asked for; answering is `ManageData` (`404 request_not_found`, `409 request_decided`, `422 invalid_decision`; a grant is checked as an added role: *A role the lead asks for*) |
 | `…/tasks` (`GET`, `POST`), `…/tasks/{n}` (`GET`, `PATCH`), `…/tasks/{n}/review` (`POST`) | any authenticated caller: a phone follows, adds, reprioritises, reassigns, accepts, cancels and gives a verdict; what a task depends on is checked (`422 invalid_task`), a wait ends by what it waits for, never by hand (`409 task_conflict`), and a verdict naming a commit the work moved on from is `409 work_moved` |
 | `…/goals` (`GET`, `POST`), `…/goals/{n}` (`GET`, `PATCH`), `…/goals/{n}/send-back` (`POST`), `…/goals/{n}/review` (`POST`) | any authenticated caller, as the tasks: a phone sets, edits, approves (`status: active`), sends back, gives a final review's verdict, closes and cancels goals; a status no goal has is `422 invalid_goal`, an unknown goal `404 goal_not_found`, a send-back with no plan waiting or a verdict with no final review waiting for it `409 goal_conflict`, an approval naming a plan that changed since `409 plan_changed`, a verdict naming a change the team's branch moved on from `409 work_moved`; what a goal comes after is checked (`422 invalid_goal`, a cancelled one `409 goal_conflict`: *Goals in order*) |

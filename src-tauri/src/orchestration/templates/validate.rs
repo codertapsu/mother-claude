@@ -59,6 +59,93 @@ pub(crate) fn is_inside_relative(p: &str) -> bool {
         && !p.split(['/', '\\']).any(|c| c == "..")
 }
 
+/// The teams that work for its team: each a part of its own.
+fn validate_teams(t: &Template, r: &mut Report) {
+    if t.teams.len() > MAX_TEAMS {
+        r.error("teams", format!("At most {MAX_TEAMS} teams work for one."));
+    }
+    // A folder and the folders above it.
+    let within = |a: &str, b: &str| a == b || a.starts_with(&format!("{b}/"));
+    let folder = |m: &str| m.trim().replace('\\', "/").trim_matches('/').to_string();
+    for (i, s) in t.teams.iter().enumerate() {
+        let at = |x: &str| format!("teams[{i}].{x}");
+        let before = &t.teams[..i];
+        if !is_id(&s.id, TEAM_SLOT_ID_MAX) {
+            r.error(
+                at("id"),
+                format!("Use lower case letters, digits and - (at most {TEAM_SLOT_ID_MAX})."),
+            );
+        } else if before.iter().any(|b| b.id == s.id) {
+            r.error(at("id"), format!("Two teams are called {:?}.", s.id));
+        }
+        if s.title.trim().is_empty() {
+            r.error(at("title"), "Give the team a title.");
+        } else if s.title.chars().count() > 60 {
+            r.error(at("title"), "At most 60 characters.");
+        }
+        if s.description.chars().count() > 300 {
+            r.error(at("description"), "At most 300 characters.");
+        }
+        if !is_id(&s.template, TEMPLATE_ID_MAX) {
+            r.error(at("template"), "Name the template it is started from.");
+        } else if s.template == t.id {
+            r.error(
+                at("template"),
+                "A team that works for another leads none: start it from another template.",
+            );
+        }
+        if s.owns.len() > crate::orchestration::links::MAX_OWNS {
+            let most = crate::orchestration::links::MAX_OWNS;
+            r.error(at("owns"), format!("At most {most} globs."));
+        }
+        for (j, g) in s.owns.iter().enumerate() {
+            let at = format!("teams[{i}].owns[{j}]");
+            if !is_inside_relative(g) {
+                r.error(
+                    at,
+                    "Use a glob inside the project, without a leading / or ..",
+                );
+                continue;
+            }
+            let same = |b: &&TeamSlot| b.owns.iter().any(|o| o.trim() == g.trim());
+            if let Some(b) = before.iter().find(same) {
+                r.warn(
+                    at,
+                    format!(
+                        "The team {:?} owns {g} too: two teams that change the same files get in \
+                         each other's way when their work comes together.",
+                        b.id
+                    ),
+                );
+            }
+        }
+        let Some(given) = s.mount.as_deref() else {
+            continue;
+        };
+        let m = folder(given);
+        if m.is_empty() || m == "." || !is_inside_relative(given) || m.contains(['*', '?', '[']) {
+            r.error(
+                at("mount"),
+                "Use a folder inside the project, such as apps/pay.",
+            );
+            continue;
+        }
+        let taken = |b: &&TeamSlot| {
+            let other = b.mount.as_deref().map(folder);
+            other.is_some_and(|o| within(&m, &o) || within(&o, &m))
+        };
+        if let Some(b) = before.iter().find(taken) {
+            r.error(
+                at("mount"),
+                format!(
+                    "The repository of the team {:?} is there: give each its own folder.",
+                    b.id
+                ),
+            );
+        }
+    }
+}
+
 /// Every problem of a template.
 pub fn validate(t: &Template) -> Report {
     let mut r = Report::default();
@@ -122,6 +209,7 @@ pub fn validate(t: &Template) -> Report {
             r.error(at("description"), "At most 300 characters.");
         }
     }
+    validate_teams(t, &mut r);
     let mut seen: Vec<&str> = Vec::new();
     for (i, role) in t.roles.iter().enumerate() {
         let at = |f: &str| format!("roles[{i}].{f}");

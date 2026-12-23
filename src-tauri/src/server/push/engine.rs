@@ -87,6 +87,9 @@ pub enum PushKind {
     /// The lead asks for a role the team lacks (`plan`); `label` is the
     /// role's id, `detail` its title.
     RoleRequest,
+    /// The lead asks for a team to work for its own (`plan`); `label` is
+    /// that team's id, `detail` its title.
+    TeamRequest,
     /// A role could not start (`failed`); `label` is the role, `detail`
     /// why.
     RoleFailed,
@@ -118,6 +121,7 @@ impl PushKind {
                 | PushKind::TaskQuestion
                 | PushKind::GoalReview
                 | PushKind::RoleRequest
+                | PushKind::TeamRequest
                 | PushKind::GoalQuestion
         )
     }
@@ -135,6 +139,7 @@ impl PushKind {
                 | PushKind::TaskQuestion
                 | PushKind::GoalReview
                 | PushKind::RoleRequest
+                | PushKind::TeamRequest
                 | PushKind::RoleFailed
                 | PushKind::GateError
                 | PushKind::CheckWaiting
@@ -296,6 +301,7 @@ impl Suppressor {
             | PushKind::TaskQuestion
             | PushKind::GoalReview
             | PushKind::RoleRequest
+            | PushKind::TeamRequest
             | PushKind::RoleFailed
             | PushKind::GateError
             | PushKind::CheckWaiting
@@ -459,7 +465,10 @@ pub fn wants(dev: &DevicePush, ev: &PushEvent, now: i64) -> bool {
         | PushKind::GateError
         | PushKind::CheckWaiting
         | PushKind::RoleStalled => p.failed,
-        PushKind::GoalPlan | PushKind::GoalReview | PushKind::RoleRequest => p.plan,
+        PushKind::GoalPlan
+        | PushKind::GoalReview
+        | PushKind::RoleRequest
+        | PushKind::TeamRequest => p.plan,
         PushKind::TaskQuestion | PushKind::GoalQuestion => p.question,
     }
 }

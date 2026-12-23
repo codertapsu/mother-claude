@@ -449,6 +449,9 @@ pub struct Team {
     /// [`ROLE_REQUESTS_KEPT`] decided), oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub role_requests: Vec<RoleRequest>,
+    /// The teams its lead asked for, open and decided, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team_requests: Vec<super::links::TeamRequest>,
     /// Paused (docs/TEAMS.md "Pausing a team"): it runs, but nothing of it
     /// starts, is handed out, stops as idle or is written to until it goes
     /// on.
@@ -1581,6 +1584,12 @@ pub struct TeamView {
     /// The roles its lead asked for that wait for the user, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub role_requests: Vec<RoleRequest>,
+    /// The teams its lead asked for that wait for the user, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub team_requests: Vec<super::links::TeamRequest>,
+    /// The teams its template names, each with the one that fills it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub team_slots: Vec<super::links::SlotView>,
     /// What it waits for from the user, oldest first (docs/TEAMS.md "What
     /// needs you"): computed, never stored; nothing while it is stopped.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1959,6 +1968,8 @@ pub async fn view(state: &AppState, team: &Team) -> TeamView {
         brief: team.brief.clone(),
         brief_goal: team.brief_goal,
         role_requests: team.open_role_requests().cloned().collect(),
+        team_requests: team.open_team_requests().cloned().collect(),
+        team_slots: super::links::slots_of(state, team),
         needs,
         paused,
         routines: team
@@ -1994,6 +2005,7 @@ mod tests {
             gate_sha256: None,
             check_machines: Default::default(),
             role_requests: Vec::new(),
+            team_requests: Vec::new(),
             paused: None,
             routines: Vec::new(),
             led_by: None,
