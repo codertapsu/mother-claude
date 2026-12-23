@@ -983,8 +983,11 @@ def run_turn(msg):
         asked = text.split("\n\n", 1)[-1].strip()
         if asked == "slow":
             pump(time.time() + 1.5)
-        stream_text("You asked: " + asked, answered)
-        result("You asked: " + asked, answered)
+        reply = "You asked: " + asked
+        if "new in version" in asked:
+            reply = "Version 6.29 adds colour labels for tasks."
+        stream_text(reply, answered)
+        result(reply, answered)
     else:
         stream_text("ok", answered)
         result("ok", answered)

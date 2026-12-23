@@ -182,6 +182,13 @@ copy carries no hooks on Windows: each would cost a PowerShell start (about
 4. Otherwise the caller has no session (`session_id: None`); tools that need
    one say so (`mc_session` answers `unknown_session`).
 
+**A ChatGPT conversation** comes with a credential of its own instead
+(`mcg_…`, `chatgpt::tools`, [CHATGPT.md](CHATGPT.md) "Claude and ChatGPT
+together"), told apart before any of this: it names the conversation, counts
+only on a connection our Codex or its descendants hold, and makes the caller
+`assistant: chatgpt`. Such a caller is listed and may call only the tools meant
+for it (`Caller::may_use`); another tool is unknown to it.
+
 `session_id` is always a canonical session id (`claude::ids::is_session_id`)
 or `None`, and `cwd` the session's working directory. `Caller.owned` is
 whether the session is Mother Claude's. A tool may key per-session state on
@@ -341,10 +348,11 @@ How a call goes:
 ### Sessions working together
 
 `src-tauri/src/mcp/sessions/` (tests: `mcp/sessions/tests.rs`,
-`tests/sessions.rs` with the fake CLI and two paired app states; the user
-guide is Help › *Sessions working together*). A session finds the user's
-other sessions — on this computer and on the paired computers that show
-theirs here — reads one, messages it, asks it something and waits for the
+`tests/sessions.rs` with the fake CLI and two paired app states,
+`tests/chatgpt/together.rs` with the fake Codex too; the user guide is Help ›
+*Sessions working together*). A session finds the user's other sessions — on
+this computer and on the paired computers that show theirs here; Claude Code's
+and ChatGPT's — reads one, messages it, asks it something and waits for the
 answer, or starts a new one in a project. Beside Claude Code's own
 `SendMessage` (sessions that run now), these reach ended ones (continued
 as owned sessions), HTTP API conversations, sessions in other apps through
@@ -360,11 +368,12 @@ the team, with its cards and permissions.
 
 | Tool | Input | Answer |
 |---|---|---|
-| `session_list` | `{computer?, query?, live_only?, limit?, projects?}` | JSON, also as `structuredContent`: `{you: {id, name, computer}, sessions: [{id, name, project, folder, computer, here, live, status, waitingFor, lastActive, reach, permissionMode, surface}], computers: [{name, here, online}], reach, projects?: [{name, folder, computer, here, lastActive}], notes?}`. Without `query`: running, waiting or active in the last 24 hours; with it: every session whose name, project, folder, branch, last prompt or id holds it. The caller is never listed. No approval |
+| `session_list` | `{computer?, query?, live_only?, limit?, projects?}` | JSON, also as `structuredContent`: `{you: {id, name, computer}, sessions: [{id, name, assistant?, project, folder, computer, here, live, status, waitingFor, lastActive, reach, permissionMode, surface}], computers: [{name, here, online}], reach, projects?: [{name, folder, computer, here, lastActive}], notes?}`. Without `query`: running, waiting or active in the last 24 hours; with it: every session whose name, project, folder, branch, last prompt or id holds it. The caller is never listed. `assistant: chatgpt` is a ChatGPT conversation. No approval for a Claude session; a ChatGPT conversation asks, and gets no folders |
 | `session_read` | `{session, computer?, last?, include_tools?}` | text: who it is (name, project, computer, running or not, last active, folder, id), then its last `last` messages (10 by default, at most 50), oldest first, each `[user · <time>]`/`[assistant · <time>]` and its text (4000 characters at most, 60 000 all told); `include_tools` adds `[tool <name>] <summary>` and `[result] …` lines between them |
 | `session_send` | `{session, computer?, message, start_if_ended?}` | JSON: `{delivered: sent\|queued\|relayed\|started, session, name, computer, forked?, approvedBy?, note}`; `started`: it had ended and was continued with the message (`session` is a fork's new id when another process held it) |
-| `session_ask` | `{session, computer?, question, timeout_s?, start_if_ended?}` | `session_send`'s answer plus `{finished, answer?, status?, waitingFor?, waitedSeconds, note?}`: its reply once its turn ended, or what is known at `timeout_s` (300 by default, at most 1800) |
-| `session_start` | `{folder? \| project?, computer?, prompt, model?, wait?, timeout_s?}` | JSON: `{started, session, computer, folder, approvedBy?}`; with `wait`, `session_ask`'s answer fields too |
+| `session_ask` | `{session, computer?, question, timeout_s?, start_if_ended?}` | `session_send`'s answer plus `{finished, answer?, status?, waitingFor?, waitedSeconds, note?}`: its reply once its turn ended, or what is known at `timeout_s` (300 by default, at most 1800). `pictures`: the files of the pictures a ChatGPT conversation here made for it |
+| `session_start` | `{folder? \| project?, computer?, assistant?, prompt, model?, wait?, timeout_s?}` | JSON: `{started, session, assistant?, computer, folder, approvedBy?}`; with `wait`, `session_ask`'s answer fields too. `assistant: "chatgpt"` starts a ChatGPT conversation (`chatgpt_off` when it is not turned on there, `update_needed` when that computer's Mother Claude has none) |
+| `image_create` | `{prompt, references?, folder?, name?}` | JSON: `{file, path, madeFrom?, approvedBy?, note}`: a picture ChatGPT made, saved into the calling session's folder. Claude's sessions only, and only while ChatGPT is turned on ([CHATGPT.md](CHATGPT.md) "Claude and ChatGPT together") |
 
 The arguments:
 
@@ -400,8 +409,9 @@ How a call goes:
   refusals come back in its words (`grant_missing`, `machines_off`,
   `untrusted_cwd`, …).
 * **The approval**: a `crate::pending` item on the *calling* session
-  (`source: "session"`, `toolName: "session_read|send|ask|start"`, its
-  `input` `{action, session, sessionName, sessionProject, folder, computer,
+  (`source: "session"`, `toolName: "session_read|send|ask|start"`, for a
+  ChatGPT conversation `session_list` too, or `image_create`; its `input`
+  `{action, assistant?, fromAssistant?, session, sessionName, sessionProject, folder, computer,
   machine?, here, live, status, permissionMode, message, last, from,
   fromSession, project, projectName}` — `project` is the caller's, what a
   permission compares), with the offer `grant: {kind: "sessions",
@@ -415,7 +425,9 @@ How a call goes:
   allowed only by someone with the dangerous right, and covered only by a
   permission that says it covers such sessions (`ungated`, saved with that
   right — on such a card, its offer is `ungated`); the delivery then
-  carries the right, as a dangerous `machine_run` does. Claude Code's own
+  carries the right, as a dangerous `machine_run` does. **Between Claude and
+  ChatGPT** the card says whose words go to which company, and only a
+  permission that says so covers it (`crossing`, on the offer of such a card). Claude Code's own
   prompt to use these tools, in a mode that asks, is answered by the same
   permissions (`pending::rules::session_tool_ask`). Denied: `denied`, with
   the user's note; unanswered for 10 minutes: `approval_timeout`.
@@ -434,19 +446,20 @@ How a call goes:
   control characters; the line never starts with `!` or `/`.
 * **Waiting** (`session_ask`, `session_start {wait}`): a session Mother
   Claude runs here is done when its stream's `result` arrives with nothing
-  queued behind it (`mcp::sessions::turn_ended`, from `claude::control`);
-  its `result` text is the answer. Any other session is watched — its status
+  queued behind it (`mcp::sessions::turn_ended`, from `claude::control`),
+  a ChatGPT conversation when its turn is over (`chatgpt::threads`); the
+  turn's last message is the answer. Any other session is watched — its status
   (busy, then not, `waiting` not counted as done) and its transcript from
   where it ended before the message (after its last prompt for a
   conversation that starts with the message) — every second here, every
   3 seconds on another computer. A hooks relay queued for a session that
   runs nothing returns at once (it is taken at its next tool call).
-* **Long calls**: `session_read` and `session_send` may wait 12 minutes (an
-  approval), `session_ask` and `session_start` 42 (an approval and the
-  wait); `session_list` keeps the 120 s ceiling.
+* **Long calls**: `session_list`, `session_read` and `session_send` may wait
+  12 minutes (an approval), `session_ask` and `session_start` 42 (an approval
+  and the wait), `image_create` 16.
 * **Records**: each read, send, ask and start is an audit line
-  (`session.read`, `session.send`, `session.ask`, `session.start`: the two
-  sessions, the paired computer, the delivery, the rule that allowed it,
+  (`session.read`, `session.send`, `session.ask`, `session.start`,
+  `image.create`: the two sessions, the paired computer, the delivery, the rule that allowed it,
   and the text's SHA-256 and length — never the text). The other computer
   audits its side as any request from a paired computer.
 

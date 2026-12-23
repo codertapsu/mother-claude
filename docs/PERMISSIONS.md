@@ -7,7 +7,9 @@ remembers the answer as a *permission*, so the same kind of request is
 allowed from then on without a card. Everything else — and everything
 dangerous — still asks, but for one thing a permission may cover when it
 says so: talking to a session that runs without permission prompts
-(below, "Sessions working together"). Permissions are listed, paused,
+(below, "Sessions working together"). A ChatGPT conversation's requests are
+cards like these, and the same permissions hold for it
+([CHATGPT.md](CHATGPT.md)). Permissions are listed, paused,
 changed and removed on the **Permissions** page; the ones for sessions
 working together also in **Settings › Sessions working together**.
 
@@ -22,7 +24,7 @@ Settings section `pages/settings/session-talk-setting.component`.
 
 | Part | Choices |
 |---|---|
-| **Kind** | a session's tool call — by family: `Bash`, `PowerShell`, `Edit` (Edit, Write, MultiEdit, NotebookEdit), `Read` (Read, Glob, Grep, LS), `WebFetch`, `WebSearch`, or one exact tool such as `mcp__github__create_issue` · a **run**: a command a session runs on another computer (`machine_run`) · a **task** handed to another computer (`machine_task`) · **sessions**: talking to other sessions — reading, messaging, asking or starting one, here or on another computer (`session_read`, `session_send`, `session_ask`, `session_start`; docs/MCP.md "Sessions working together") |
+| **Kind** | a session's tool call — by family: `Bash`, `PowerShell`, `Edit` (Edit, Write, MultiEdit, NotebookEdit), `Read` (Read, Glob, Grep, LS), `WebFetch`, `WebSearch`, or one exact tool such as `mcp__github__create_issue` · a **run**: a command a session runs on another computer (`machine_run`) · a **task** handed to another computer (`machine_task`) · **sessions**: talking to other sessions — reading, messaging, asking or starting one, here or on another computer (`session_read`, `session_send`, `session_ask`, `session_start`; docs/MCP.md "Sessions working together"), and a picture from ChatGPT (`image_create`) |
 | **Where** | **this session** · **this project** (every session whose project folder is this one: the repository's top, a worktree under `.claude/worktrees/` counting as its project and a copy the desktop made for a team as the project it is a copy of, else the folder itself) · **this computer** (every project; for runs and tasks: every project, on the computer they run on; for sessions: every session here, whichever session it talks to) |
 | **Patterns** (optional) | commands: their first words at a word boundary (`cargo test` covers `cargo test --lib`, never `cargo test-foo`; a trailing `*` means the same) · files: globs relative to the session's folder (`src/**`, `*.md`; never a path outside it) · sites: a host (`docs.rs`) or its subdomains (`*.github.com`) · tasks take none · sessions: only the other session of a permission *between two sessions* (its id; for one session only, both ways) |
 
@@ -77,20 +79,31 @@ itself, since what comes back to it is dangerous the same way. A covered
 dangerous message is delivered with the dangerous right, as one a person
 allowed is.
 
+**Between Claude and ChatGPT.** What goes from one to the other leaves for
+the other one's company, so its card says which words go where, and only a
+permission that says so covers it: `crossing` (*Claude and ChatGPT* on the
+page), saved from such a card or turned on in Settings. It is no danger to
+this computer, so a card like that is remembered for its session by anyone who
+may answer it. `ungated` and `crossing` are two words: a message from Claude to
+a ChatGPT conversation with full access needs a permission that says both, and
+two permissions that say one each are kept side by side, never made into one.
+
 **Settings › Sessions working together** has the switch *Let sessions talk
 to each other without asking*: this computer's permission for talking to
 other sessions from every session, made without a card (`POST
 /api/permissions`, the dangerous right; off removes it), and under it
 *Also sessions that run without permission prompts* (`ungated`, `PATCH`
 with the dangerous right to turn on, anyone who may manage data to turn
-off). Below them, the ones kept from cards, each with **Remove**. Each
+off) and, while ChatGPT is turned on, *Also between Claude and ChatGPT*
+(`crossing`, the same way). Below them, the ones kept from cards, each with **Remove**. Each
 computer keeps its own.
 
 **One card, not two.** A session in a mode that asks may first get Claude
 Code's own prompt to use Mother Claude's session tools
 (`mcp__plugin_mother-claude_mc__session_*`). A permission for talking to
 other sessions from that session (any of its places, or one between it
-and another) answers that prompt too (`rules::session_tool_ask`), and its
+and another) answers that prompt too (`rules::session_tool_ask`; the one for
+`image_create` only when it says `crossing`), and its
 card's **Allow for…** saves this kind; Mother Claude's own card for the
 call then decides the rest.
 
@@ -191,8 +204,8 @@ not fit is `422 invalid_pattern`.
 On the page, pausing and removing only take away, so any paired device that
 may manage data does them (never the local-script token); turning the
 permissions back on, and a change that lets one allow more (a wider place,
-patterns added or removed, `ungated` turned on), need the dangerous right
-too.
+patterns added or removed, `ungated` or `crossing` turned on), need the
+dangerous right too.
 
 ## How it applies
 
@@ -229,14 +242,14 @@ as `{t:"permissions"}`.
 |---|---|---|
 | `GET /api/permissions` | Authed | `{rules: […], paused}` |
 | `PATCH /api/permissions` `{paused}` | ManageData (resuming: the dangerous right) | pauses or resumes them |
-| `POST /api/permissions` `{kind: "sessions", scope: "computer", ungated?}` | ManageData and the dangerous right | every session here talks to the others without asking (the one made without a card; the one already there, made `ungated` when asked); `201` with the rule, and the cards it covers that wait are answered |
-| `PATCH /api/permissions/{id}` `{patterns?, scope?, ungated?}` | ManageData (allowing more: the dangerous right) | the rule as it is now (cards it covers now are answered) |
+| `POST /api/permissions` `{kind: "sessions", scope: "computer", ungated?, crossing?}` | ManageData and the dangerous right | every session here talks to the others without asking (the one made without a card; the one already there, made `ungated` when asked); `201` with the rule, and the cards it covers that wait are answered |
+| `PATCH /api/permissions/{id}` `{patterns?, scope?, ungated?, crossing?}` | ManageData (allowing more: the dangerous right) | the rule as it is now (cards it covers now are answered) |
 | `DELETE /api/permissions/{id}` | ManageData | removes one; answers the list |
 
 A rule: `{id, kind, tool?, patterns, patternKind?, scope, session?,
 sessionName?, project?, projectName?, machine?, machineName?, ungated?,
-withName?, createdAt, createdBy, usedAt?, uses}` (times in epoch ms;
-`ungated` only on talking to sessions; an older build skips a rule between
+crossing?, withName?, createdAt, createdBy, usedAt?, uses}` (times in epoch
+ms; `ungated` and `crossing` only on talking to sessions; an older build skips a rule between
 two sessions rather than read it wider).
 
 Each computer keeps its own: a session's requests are answered where the

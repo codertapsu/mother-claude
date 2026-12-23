@@ -358,7 +358,9 @@ its card.
   conversation that takes a message in the middle of a turn, is told no for something outside
   its folder, makes a picture that is saved into the project, is interrupted, goes on after
   Codex ended, and goes on in a copy.
-- **M2**: being built.
+- **M2** (2026-12-23): done, the seven commits planned. Tried once with the real ChatGPT: it
+  found a session of Claude's, asked it what is new and wrote from the answer, answered a
+  Claude session that asked it, and made a picture for one, in about 20 seconds.
 
 ## Changes to this plan
 
@@ -369,6 +371,14 @@ its card.
 - **ChatGPT is turned on once** (M0): *Use ChatGPT* on the Accounts page, on the desktop. Codex
   never starts for someone who has the ChatGPT app and does not use it here, and what goes to
   OpenAI is said before anything does.
+- **What goes between Claude and ChatGPT is a permission's own word** (M2), `crossing`, beside
+  the one for sessions without permission prompts. The plan had the card say it once per project;
+  now a permission saved before, for sessions talking to each other, never quietly covers words
+  that leave for the other company, and one switch in Settings turns the asking off for good.
+- **ChatGPT asks before it sees the list of sessions** (M2): their names are Claude's and yours,
+  and may be of other projects. It never gets their folders.
+- **`image_create` is for Claude's sessions only** (M2), not for every session: a ChatGPT
+  conversation draws by itself.
 - **A folder is never made trusted in Codex by a conversation of ours** (M1): Codex trusts a
   folder by itself when a conversation that may write starts there, and loads that project's own
   settings and hooks from then on. Mother Claude starts it as untrusted, for that conversation

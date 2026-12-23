@@ -5,10 +5,11 @@
 //! cargo test --manifest-path src-tauri/Cargo.toml --test chatgpt -- --ignored --nocapture
 //! ```
 //!
-//! It takes a few short turns of its lightest model and one picture from the
-//! person's plan, works in a temporary folder, and deletes its conversations
-//! from ChatGPT. The picture stays in Codex's own folder of pictures
-//! (`generated_images`), which nothing of ours writes to.
+//! Each takes a few short turns of its lightest model and one picture from
+//! the person's plan, works in a temporary folder, and deletes its
+//! conversations from ChatGPT. The pictures stay in Codex's own folder of
+//! pictures (`generated_images`), which nothing of ours writes to. Run one of
+//! the two by its name in place of `--ignored` alone.
 
 use std::sync::{Arc, Mutex};
 
@@ -279,9 +280,117 @@ async fn conversation(live: Arc<Live>) {
     drop(app);
 }
 
+/// ChatGPT with Mother Claude's tools, and Claude with ChatGPT (Claude is the
+/// fake one: only ChatGPT is real here).
+async fn together(live: Arc<Live>) {
+    let t = &live.t;
+    t.status_when("ChatGPT is ready", |v| v["state"] == "ready")
+        .await;
+    let (claude, _) = t.claude().await;
+    let id = t
+        .talk_with(json!({
+            "prompt": format!(
+                "Ask the session {claude} this: What is new in version 6.29? Then answer with \
+                 only what it said, word for word."
+            ),
+            "model": MODEL, "effort": "low",
+        }))
+        .await;
+    live.made(&id);
+    // It may look at the list first: allowed for this conversation.
+    let mut asked = Vec::new();
+    loop {
+        let s = live
+            .when(&id, "it asks, or is done", |s| {
+                s["pendingDetail"][0]["id"].is_string()
+                    || (s["status"] == "idle" && s["queued"] == 0)
+            })
+            .await;
+        let card = s["pendingDetail"][0].clone();
+        if !card["id"].is_string() {
+            break;
+        }
+        println!("         {} — {}", card["title"], card["detail"]);
+        asked.push(card["toolName"].as_str().unwrap_or("").to_string());
+        let remember = json!({ "decision": "allow", "remember": { "scope": "session" } });
+        t.respond(&id, &card, remember).await;
+        // The card goes before the next look.
+        t.when(&id, "answered", |s| {
+            s["pendingDetail"][0]["id"] != card["id"]
+        })
+        .await;
+    }
+    let s = t.session(&id).await;
+    println!("         it says: {}", s["lastMessage"]);
+    assert!(asked.iter().any(|a| a.starts_with("session_")), "{asked:?}");
+    assert!(asked.len() < 3, "remembered: {asked:?}");
+    assert!(
+        last(&s).contains("colour labels"),
+        "{:#?}",
+        t.events(&id).await
+    );
+
+    // Claude asks it back.
+    let allow = |what: &'static str| {
+        let live = live.clone();
+        async move {
+            let card = live.t.asked(together::CLAUDE).await;
+            println!("         {} — {}", card["title"], card["detail"]);
+            let yes = json!({ "decision": "allow" });
+            live.t.respond(together::CLAUDE, &card, yes).await;
+            live.note(what);
+        }
+    };
+    let call = t.claude_calls(
+        "session_ask",
+        json!({ "session": id, "question": "Which version did you ask about? Only the number.",
+                "timeout_s": 120 }),
+    );
+    allow("Claude may ask it").await;
+    let v = call.await.unwrap()["structuredContent"].clone();
+    live.note("it answered Claude");
+    assert_eq!(v["finished"], true, "{v}");
+    assert!(v["answer"].as_str().unwrap().contains("6.29"), "{v}");
+
+    // And has it make a picture into a folder of its own.
+    let dir = folder();
+    let call = t.claude_calls_in(
+        &dir,
+        "image_create",
+        json!({ "prompt": "A plain green square on white, no text. Square.", "name": "square" }),
+    );
+    allow("Claude may have a picture").await;
+    let out = call.await.unwrap();
+    live.note("the picture is there");
+    let v = &out["structuredContent"];
+    assert_eq!(v["file"], "pictures/square.png", "{out}");
+    let bytes = std::fs::read(dir.join("pictures/square.png")).unwrap();
+    assert!(bytes.starts_with(b"\x89PNG"), "{}", bytes.len());
+    println!(
+        "         {} KB, from: {}",
+        bytes.len() / 1024,
+        v["madeFrom"]
+    );
+}
+
 #[tokio::test]
 #[ignore = "speaks to the real ChatGPT: a few short turns and one picture of the plan"]
 async fn a_conversation_with_the_real_chatgpt() {
+    with_the_real_one(conversation).await;
+}
+
+#[tokio::test]
+#[ignore = "speaks to the real ChatGPT: a few short turns and one picture of the plan"]
+async fn the_real_chatgpt_together_with_claude() {
+    with_the_real_one(together).await;
+}
+
+/// Runs `what` with the ChatGPT installed here, and deletes from it every
+/// conversation that made.
+async fn with_the_real_one<F>(what: fn(Arc<Live>) -> F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
     let t = Test::new(json!({})).await;
     t.st.chatgpt.enable_for_real();
     chatgpt::set_enabled(&t.st, true).await.unwrap();
@@ -291,7 +400,7 @@ async fn a_conversation_with_the_real_chatgpt() {
         made: made.clone(),
         began: std::time::Instant::now(),
     });
-    let end = tokio::spawn(conversation(live.clone())).await;
+    let end = tokio::spawn(what(live.clone())).await;
     let ids = made.lock().unwrap().clone();
     let st = &live.t.st;
     for id in &ids {

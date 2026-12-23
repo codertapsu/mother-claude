@@ -600,7 +600,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
     summary:
       'Cho phiên đọc và thao tác trong chính Chrome, Edge hoặc Brave của bạn, khi bạn cho phép.',
     intro:
-      'Tiện ích Mother Claude cho các phiên Claude Code đọc và thao tác ngay trong trình duyệt của bạn, với các tài khoản bạn đang đăng nhập. Mỗi phiên chỉ làm việc trong nhóm thẻ có màu của riêng nó, mọi trang đều bắt đầu ở chế độ **Tắt**, và các bước rủi ro sẽ chờ bạn trả lời. Không có gì rời khỏi máy tính của bạn. Tiện ích chỉ có tiếng Anh, nên các nhãn của nó dưới đây được giữ nguyên.',
+      'Tiện ích Mother Claude cho các phiên Claude Code đọc và thao tác ngay trong trình duyệt của bạn, với các tài khoản bạn đang đăng nhập. Mỗi phiên chỉ làm việc trong nhóm thẻ có màu của riêng nó, mọi trang đều bắt đầu ở chế độ **Tắt**, và các bước rủi ro sẽ chờ bạn trả lời. Các cuộc trò chuyện ChatGPT dùng nó theo cùng quy tắc. Tiện ích chỉ nói chuyện với Mother Claude trên máy tính này; những gì một phiên đọc được gửi cho Claude, hoặc cho ChatGPT trong các cuộc trò chuyện của nó. Tiện ích chỉ có tiếng Anh, nên các nhãn của nó dưới đây được giữ nguyên.',
     keywords: [
       'tiện ích',
       'tiện ích mở rộng',

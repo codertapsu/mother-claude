@@ -14,6 +14,11 @@ one works for every account kind (token accounts, API keys), for the
 sessions Mother Claude starts, in `bypassPermissions` sessions (Mother
 Claude's approvals still apply), and entirely on this computer.
 
+A **ChatGPT conversation** of Mother Claude's works in it the same way, by the
+same site modes, approvals and Stop ([CHATGPT.md](CHATGPT.md)); the ChatGPT
+app's own browser stays off in those. Where this page says a session, it means
+both.
+
 - The extension's side (building, loading, the side panel, its options):
   [BROWSER-EXTENSION.md](BROWSER-EXTENSION.md).
 - The wire protocol between the two: [BROWSER-PROTOCOL.md](BROWSER-PROTOCOL.md).
@@ -332,7 +337,9 @@ Everything stays on this computer: the extension talks only to Mother Claude
 on `127.0.0.1`, and Mother Claude passes page content only to the session
 that asked for it. Snapshots and screenshots are held only for the request.
 What a session reads goes to that session's model like any other tool
-result — so open only the sites you are happy for it to read.
+result — so open only the sites you are happy for it to read. For a ChatGPT
+conversation that model is OpenAI's, and the sites you opened are open for it
+too.
 
 ## 11. Limits
 

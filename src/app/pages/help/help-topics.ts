@@ -1227,7 +1227,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'It asks in a card, as Claude does: with the command, or with every file and its changes. **Allow for…** and your saved permissions work the same.',
           'Change it above the message box whenever you like. It holds from the next answer on.',
-          "ChatGPT's own control of your browser and your computer stays off in these conversations.",
+          "ChatGPT's own control of your browser and your computer stays off in these conversations. For websites it has your browser through Mother Claude's extension, by the same rules as Claude.",
         ],
         links: [
           { label: 'How approvals work', path: '/help/approvals' },
@@ -1241,6 +1241,29 @@ const TOPICS: HelpTopicSource[] = [
           '**Save to the project** puts it into the folder `pictures` of the project. It never replaces a file.',
           'You can send ChatGPT pictures too: attach them to a message.',
         ],
+      },
+      {
+        heading: 'With your Claude sessions',
+        intro:
+          'Claude knows your code; ChatGPT writes and draws. They can ask each other, and you decide what goes from one to the other.',
+        terms: [
+          {
+            term: 'In a ChatGPT conversation',
+            text: '"Ask the session shop-app what is new in this version, then write a short post about it, with a picture."',
+          },
+          {
+            term: 'In a Claude session',
+            text: '"Ask ChatGPT for three names for this feature", or "Have ChatGPT make a banner from logo.png, 3:1, and save it in docs/img".',
+          },
+        ],
+        points: [
+          "The first time, a card asks you. It says whose words go to which company: Claude's to OpenAI, or ChatGPT's to Anthropic.",
+          'To stop the asking, choose **Allow for…** on the card, or turn on **Also between Claude and ChatGPT** in **Settings › Sessions working together**.',
+          'ChatGPT asks before it sees which sessions you have. It gets their names and projects, never their folders.',
+          "A picture made for a Claude session is saved into that session's folder, in `pictures` unless you say where. It never replaces a file.",
+          'ChatGPT does not use your other computers or your teams.',
+        ],
+        links: [{ label: 'How sessions work together', path: '/help/sessions-together' }],
       },
       {
         heading: 'Together with the ChatGPT app',
@@ -1269,7 +1292,7 @@ const TOPICS: HelpTopicSource[] = [
     summary:
       'Let a session read, message, ask or start your other sessions, on this computer or your other ones.',
     intro:
-      "With Mother Claude's tools, a Claude Code session can work with your other sessions: find them, read what one said, send it a message, ask it something and wait for the answer, or start a new session in a project. It works for sessions on this computer and on your other computers.",
+      "With Mother Claude's tools, a Claude Code session or a ChatGPT conversation can work with your other sessions: find them, read what one said, send it a message, ask it something and wait for the answer, or start a new session in a project. It works for sessions on this computer and on your other computers.",
     keywords: [
       'session_list',
       'session_read',
@@ -1312,6 +1335,7 @@ const TOPICS: HelpTopicSource[] = [
           'Press **Allow once**, or **Allow for…** and choose **With … only** for these two sessions, both ways, **From this session**, **From …** for its project, or **From every session on this Mac** (**From every session on this PC**). A project or every session needs the desktop app or a device allowed dangerous actions.',
           'To never be asked, turn on **Let sessions talk to each other without asking** in **Settings › Sessions working together**. It stays on until you turn it off there.',
           'A message to a session that runs without permission prompts (**Bypass permissions**) is marked **dangerous**: only the desktop app or a device allowed dangerous actions can allow it. Remembering it covers such sessions too, and says so: **Also sessions without permission prompts**. In Settings, that is **Also sessions that run without permission prompts**.',
+          'Between Claude and ChatGPT, the card also says whose words go to which company. Only a permission that says so covers it: one saved from such a card, or **Also between Claude and ChatGPT** in Settings.',
           'When Claude Code asks first whether a session may use these tools, the same permission answers that too: one card at most.',
           'What you allowed is on **Permissions**, as **Talking to other sessions**, and in **Settings › Sessions working together**, where **Remove** takes one back.',
         ],
@@ -1332,7 +1356,7 @@ const TOPICS: HelpTopicSource[] = [
       {
         heading: 'Which sessions a message reaches',
         points: [
-          'Sessions Mother Claude runs, and conversations of the HTTP API: at once.',
+          'Sessions Mother Claude runs, ChatGPT conversations, and conversations of the HTTP API: at once.',
           'Sessions started in a terminal, VS Code or JetBrains: through the Mother Claude plugin, at their next step, or typed into their tmux pane.',
           'Each read, message, question and start is kept in the audit log with the sessions and the computer, never the text.',
         ],
@@ -3470,7 +3494,7 @@ const TOPICS: HelpTopicSource[] = [
     group: 'settings',
     summary: 'Let sessions read and act in your own Chrome, Edge or Brave, with your approval.',
     intro:
-      'The Mother Claude extension lets your Claude Code sessions read and act in your own browser, signed in as you. Each session works only in its own coloured tab group, every site starts **Off**, and risky steps wait for your answer. Nothing leaves your computer.',
+      'The Mother Claude extension lets your Claude Code sessions read and act in your own browser, signed in as you. Each session works only in its own coloured tab group, every site starts **Off**, and risky steps wait for your answer. ChatGPT conversations use it by the same rules. The extension talks only to Mother Claude on this computer; what a session reads goes to Claude, or to ChatGPT in its conversations.',
     keywords: [
       'chrome',
       'edge',

@@ -1076,7 +1076,8 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
 - **Never a dangerous item** — but talking to a session that runs without
   permission prompts, which only a permission for talking to sessions that
   says so covers (`Rule::ungated`, saved with the dangerous right, in any
-  place) — never a question, plan or elicitation, never while paused; the
+  place; what goes between Claude and ChatGPT needs `Rule::crossing` the same
+  way) — never a question, plan or elicitation, never while paused; the
   browser keeps its own standing grants. A command
   pattern never covers a command with a shell metacharacter, and may not
   start with a shell (`bash`, `env`, `sudo`, …) or name an interpreter
@@ -1137,6 +1138,13 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   (`control::StoppedAtStart`), its role started again by Mother Claude
   only half an hour later (`launcher::PLUGIN_RETRY_MS`, on another
   computer too); while the tools are off no role starts here.
+- **A ChatGPT conversation is a caller too** (`chatgpt::tools`): Codex gets
+  the server in that conversation's own settings with a secret of its own
+  (`mcg_…`, memory only, never in a log, frame, error, answer, audit line or
+  file), which opens `/mcp` alone, as that conversation, and only on a
+  connection our Codex holds. It is offered the tools meant for it
+  (`tools::offers`: `session_*`, `browser_*`, `mc_*`), never `machine_*`,
+  `team_*`/`task_*` or `image_create`.
 - **The caller** is `X-MC-Pid` (the headers helper's `$PPID`, the CLI) mapped
   through the pidfiles, and only when that process holds the connection
   (the hooks' binding check, `verify_process`: a session's own Bash can
@@ -1158,6 +1166,10 @@ sites) — `src-tauri/src/pending/rules.rs`. Invariants:
   a card — or two sessions both ways, `PatternKind::Session`); a target
   without permission prompts makes it dangerous, covered only by an
   `ungated` permission (the delivery then carries the dangerous right).
+  **Between Claude and ChatGPT** the card says whose words go to which
+  company, and only a permission that says so (`crossing`) covers it — two
+  that say `ungated` and `crossing` apart are never made into one; a
+  ChatGPT conversation asks before `session_list` too, and gets no folders.
   The same permissions answer Claude Code's own prompt for the
   `session_*` tools (`rules::session_tool_ask`). Delivery is the composer's
   (`routes::control::deliver_message`; an ended session is continued as
@@ -1198,6 +1210,12 @@ the ChatGPT app brings (`codex app-server`, JSON lines). Invariants:
   (`transcript.rs`), never read from its files. One process writes one: ours
   is let go 10 minutes after its last turn (`RELEASE_AFTER`), and `409
   chatgpt_open_elsewhere` offers a copy.
+- **With Claude** (docs/CHATGPT.md "Claude and ChatGPT together"): the two
+  find, ask and start each other through the `session_*` tools, and a Claude
+  session has ChatGPT make a picture with `image_create` (`draw.rs`: a
+  conversation kept nowhere, read-only, without the person's servers, plugins
+  and apps; saved into the session's own folder, never over a file, and only
+  where a team's role may write). Both only while ChatGPT is on.
 - **What it may do** (`Access`: read, its folder, full) is Codex's sandbox;
   `full` needs the dangerous right and shows as `bypassPermissions`, so every
   gate for a session without prompts holds. Each conversation is told: the
@@ -1220,7 +1238,8 @@ the ChatGPT app brings (`codex app-server`, JSON lines). Invariants:
 
 ## The browser extension (docs/BROWSER.md)
 
-Sessions act in the user's real browser through the Mother Claude extension
+Sessions (Claude Code's, and ChatGPT conversations by the same rules) act in
+the user's real browser through the Mother Claude extension
 (`src-tauri/src/extension/`; the wire contract is docs/BROWSER-PROTOCOL.md,
 the `browser_*` tools are `extension::mcp`). Invariants:
 

@@ -17,7 +17,7 @@ use super::{folder, Test};
 use crate::extension::{next_of, paired, send, set_mode};
 
 /// A Claude session that calls Mother Claude's tools.
-const CLAUDE: &str = "a0ee0000-1111-4222-8333-444455556666";
+pub const CLAUDE: &str = "a0ee0000-1111-4222-8333-444455556666";
 
 impl Test {
     /// What `call` (`[mc …]`) of the conversation `id` came back with.
@@ -48,7 +48,7 @@ impl Test {
     }
 
     /// A Claude session Mother Claude runs, its first turn done.
-    async fn claude(&self) -> (String, PathBuf) {
+    pub async fn claude(&self) -> (String, PathBuf) {
         let dir = folder();
         let body = json!({ "cwd": dir, "prompt": "hello" });
         let (code, v) = self.api(Method::POST, "/sessions", body).await;
@@ -71,11 +71,11 @@ impl Test {
     }
 
     /// The session [`CLAUDE`] calls a tool.
-    fn claude_calls(&self, tool: &'static str, args: Value) -> tokio::task::JoinHandle<Value> {
+    pub fn claude_calls(&self, tool: &'static str, args: Value) -> tokio::task::JoinHandle<Value> {
         self.claude_calls_in(&std::env::temp_dir(), tool, args)
     }
 
-    fn claude_calls_in(
+    pub fn claude_calls_in(
         &self,
         cwd: &Path,
         tool: &'static str,
@@ -98,7 +98,7 @@ impl Test {
     }
 
     /// The card on a session's page about another session.
-    async fn asked(&self, id: &str) -> Value {
+    pub async fn asked(&self, id: &str) -> Value {
         for _ in 0..400 {
             let card = self.st.pending.list(id).into_iter().next();
             if let Some(card) = card {

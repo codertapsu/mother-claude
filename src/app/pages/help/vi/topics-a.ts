@@ -1226,7 +1226,7 @@ const TOPICS: HelpTopicSource[] = [
         points: [
           'Nó hỏi bằng thẻ như Claude: kèm câu lệnh, hoặc kèm từng tệp với các thay đổi. **Cho phép và ghi nhớ…** cùng các quyền đã lưu của bạn hoạt động như nhau.',
           'Bạn đổi được bất cứ lúc nào ở phía trên ô nhập tin nhắn. Thay đổi có hiệu lực từ câu trả lời kế tiếp.',
-          'Khả năng tự điều khiển trình duyệt và máy tính của chính ChatGPT luôn tắt trong các cuộc trò chuyện này.',
+          'Khả năng tự điều khiển trình duyệt và máy tính của chính ChatGPT luôn tắt trong các cuộc trò chuyện này. Để vào trang web, nó dùng trình duyệt của bạn qua tiện ích Mother Claude, theo cùng quy tắc như Claude.',
         ],
         links: [
           { label: 'Cách duyệt yêu cầu', path: '/help/approvals' },
@@ -1240,6 +1240,29 @@ const TOPICS: HelpTopicSource[] = [
           '**Lưu vào dự án** đặt hình vào thư mục `pictures` của dự án. Không bao giờ ghi đè lên tệp có sẵn.',
           'Bạn cũng có thể gửi hình cho ChatGPT: đính kèm vào tin nhắn.',
         ],
+      },
+      {
+        heading: 'Làm việc cùng các phiên Claude',
+        intro:
+          'Claude hiểu mã nguồn của bạn; ChatGPT viết và vẽ. Hai bên có thể hỏi nhau, và bạn quyết định những gì được chuyển từ bên này sang bên kia.',
+        terms: [
+          {
+            term: 'Trong cuộc trò chuyện ChatGPT',
+            text: '"Hỏi phiên shop-app xem phiên bản này có gì mới, rồi viết một bài đăng ngắn về nó, kèm một hình ảnh."',
+          },
+          {
+            term: 'Trong một phiên Claude',
+            text: '"Hỏi ChatGPT ba cái tên cho tính năng này", hoặc "Nhờ ChatGPT làm một banner từ logo.png, tỉ lệ 3:1, và lưu vào docs/img".',
+          },
+        ],
+        points: [
+          'Lần đầu, một thẻ sẽ hỏi bạn. Thẻ ghi rõ lời của ai được gửi cho công ty nào: lời của Claude cho OpenAI, hoặc lời của ChatGPT cho Anthropic.',
+          'Để không bị hỏi nữa, chọn **Cho phép và ghi nhớ…** trên thẻ, hoặc bật **Cả giữa Claude và ChatGPT** trong **Cài đặt › Các phiên làm việc cùng nhau**.',
+          'ChatGPT hỏi trước khi xem bạn có những phiên nào. Nó nhận được tên và dự án của các phiên, không bao giờ nhận thư mục.',
+          'Hình ảnh tạo cho một phiên Claude được lưu vào thư mục của phiên đó, trong `pictures` trừ khi bạn nói chỗ khác. Không bao giờ ghi đè lên tệp có sẵn.',
+          'ChatGPT không dùng các máy tính khác hay các nhóm của bạn.',
+        ],
+        links: [{ label: 'Các phiên làm việc cùng nhau thế nào', path: '/help/sessions-together' }],
       },
       {
         heading: 'Dùng cùng ứng dụng ChatGPT',
@@ -1268,7 +1291,7 @@ const TOPICS: HelpTopicSource[] = [
     summary:
       'Cho một phiên đọc, nhắn tin, hỏi hoặc khởi động các phiên khác của bạn, trên máy tính này hoặc các máy khác.',
     intro:
-      'Nhờ các công cụ của Mother Claude, một phiên Claude Code có thể làm việc với các phiên khác của bạn: tìm chúng, đọc những gì một phiên đã nói, gửi tin nhắn cho nó, hỏi nó và chờ câu trả lời, hoặc khởi động một phiên mới trong một dự án. Việc này dùng được cho các phiên trên máy tính này và trên các máy tính khác của bạn.',
+      'Nhờ các công cụ của Mother Claude, một phiên Claude Code hoặc một cuộc trò chuyện ChatGPT có thể làm việc với các phiên khác của bạn: tìm chúng, đọc những gì một phiên đã nói, gửi tin nhắn cho nó, hỏi nó và chờ câu trả lời, hoặc khởi động một phiên mới trong một dự án. Việc này dùng được cho các phiên trên máy tính này và trên các máy tính khác của bạn.',
     keywords: [
       'phiên khác',
       'nhắn tin giữa các phiên',
@@ -1308,6 +1331,7 @@ const TOPICS: HelpTopicSource[] = [
           'Nhấn **Cho phép một lần**, hoặc **Cho phép và ghi nhớ…** rồi chọn **Chỉ với “…”** cho hai phiên này, theo cả hai chiều, **Từ phiên này**, **Từ …** cho dự án của nó, hoặc **Từ mọi phiên trên máy Mac này** (**Từ mọi phiên trên máy PC này**). Một dự án hay mọi phiên cần ứng dụng máy tính hoặc một thiết bị được phép thực hiện thao tác nguy hiểm.',
           'Để không bao giờ bị hỏi, hãy bật **Cho các phiên trao đổi với nhau mà không cần hỏi** trong **Cài đặt › Các phiên làm việc cùng nhau**. Nó vẫn bật cho đến khi bạn tắt ở đó.',
           'Tin nhắn cho một phiên chạy không có lời nhắc xin quyền (**Bỏ qua quyền**) được đánh dấu **nguy hiểm**: chỉ ứng dụng máy tính hoặc thiết bị được phép thực hiện thao tác nguy hiểm mới cho phép được. Ghi nhớ nó thì cũng bao gồm các phiên như vậy, và ghi rõ: **Cả phiên không hỏi quyền**. Trong Cài đặt, đó là **Cả các phiên chạy không hỏi quyền**.',
+          'Giữa Claude và ChatGPT, thẻ còn ghi rõ lời của ai được gửi cho công ty nào. Chỉ quyền nào ghi rõ điều đó mới áp dụng: quyền lưu từ một thẻ như vậy, hoặc **Cả giữa Claude và ChatGPT** trong Cài đặt.',
           'Khi Claude Code hỏi trước liệu một phiên có được dùng các công cụ này không, cùng quyền đó cũng trả lời luôn: nhiều nhất một thẻ.',
           'Những gì bạn đã cho phép nằm trong **Quyền**, với tên **Trao đổi với các phiên khác**, và trong **Cài đặt › Các phiên làm việc cùng nhau**, nơi **Gỡ bỏ** rút lại từng quyền.',
         ],
@@ -1328,7 +1352,7 @@ const TOPICS: HelpTopicSource[] = [
       {
         heading: 'Tin nhắn đến được những phiên nào',
         points: [
-          'Các phiên do Mother Claude chạy, và các cuộc hội thoại của HTTP API: ngay lập tức.',
+          'Các phiên do Mother Claude chạy, các cuộc trò chuyện ChatGPT, và các cuộc hội thoại của HTTP API: ngay lập tức.',
           'Các phiên bắt đầu trong terminal, VS Code hoặc JetBrains: qua plugin Mother Claude, ở bước tiếp theo của chúng, hoặc được gõ vào ô tmux của chúng.',
           'Mỗi lần đọc, nhắn tin, hỏi và khởi động đều được ghi vào nhật ký kiểm tra với các phiên và máy tính, không bao giờ kèm nội dung.',
         ],

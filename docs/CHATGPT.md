@@ -170,6 +170,56 @@ conversations alone; Claude's plan is not theirs.
 A paired computer sees and drives them as it does Claude's sessions (`view`,
 `control`), and may start one where the other computer gives it `control`.
 
+## Claude and ChatGPT together
+
+**ChatGPT's tools.** Each conversation gets Mother Claude's own MCP server
+([MCP.md](MCP.md)) when Codex opens it, while *Settings › Claude Code tools* is
+on: the server `mother_claude` in that conversation's settings, on this
+computer's loopback port, with a secret of its own (`chatgpt/tools.rs`,
+`mcg_…`). The secret is kept in memory only and is in none of Codex's files. It
+opens `/mcp` and nothing else, as that conversation, and only on a connection
+our Codex or what it runs holds: another process that has it is nobody. It ends
+with the conversation, when ChatGPT is turned off, and with Mother Claude.
+
+| ChatGPT has | It does not have |
+|---|---|
+| `session_list`, `session_read`, `session_send`, `session_ask`, `session_start` | `machine_*` (the person's other computers) |
+| `browser_*`: the person's browser, through the extension | `task_*`, `team_*` |
+| `mc_ping`, `mc_session` | `image_create`: it draws itself |
+
+What the tools are for is said in the conversation's instructions, after the
+person's own (`developer_instructions` in Codex's settings stay).
+
+**Sessions of both kinds** find, read, message, ask and start each other
+([MCP.md](MCP.md) "Sessions working together"). `session_start {assistant:
+"chatgpt"}` starts a conversation that works in its folder (never with full
+access). `session_ask` waits for a conversation's turn to end as for an owned
+session's, and answers with the files of the pictures it made (`pictures`).
+
+**What crosses is asked** (`Card::crosses`, `Rule::crossing`). Between Claude
+and ChatGPT words leave for the other one's company: what a Claude session is
+called or said for OpenAI, what ChatGPT said for Anthropic. The card says which,
+and a permission for *talking to other sessions* covers it only when it says so:
+saved from such a card, or in *Settings › Sessions working together* › *Also
+between Claude and ChatGPT*. That is also why ChatGPT asks before it sees which
+sessions there are, and gets their names, never their folders.
+
+**Pictures for Claude** (`image_create {prompt, references?, folder?, name?}`,
+`chatgpt/draw.rs`, `mcp/sessions/picture.rs`): ChatGPT makes one picture in a
+conversation that is kept nowhere, with Codex's read-only sandbox and none of
+the person's servers, plugins or apps, and Mother Claude saves it into the
+calling session's folder (`pictures/` unless asked otherwise), never over a file
+and never outside. References are files the session could upload to a page: its
+own project's, never one that usually holds secrets, and pictures by their first
+bytes. A role of a team saves only where its role may write. The tool is listed
+only while ChatGPT is turned on. Codex keeps the picture in its own folder too.
+
+**The browser** ([BROWSER.md](BROWSER.md)) is one for both: the same site modes,
+approvals and Stop, a tab group of the conversation's own (*ChatGPT · its name*),
+and the side panel connects it like any session. A site that may be read may be
+read by ChatGPT too, and what it reads there goes to OpenAI; the Browser page
+says so while ChatGPT is turned on.
+
 ## Tests
 
 No test starts the real Codex: it is looked for only once `lib.rs` called
