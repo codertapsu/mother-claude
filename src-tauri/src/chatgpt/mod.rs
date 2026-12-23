@@ -1,4 +1,5 @@
-//! ChatGPT in Mother Claude: its conversations beside Claude's, through Codex's *app-server*, which the
+//! ChatGPT in Mother Claude (docs/CHATGPT.md, docs/PLAN-CHATGPT.md): its
+//! conversations beside Claude's, through Codex's *app-server*, which the
 //! ChatGPT app brings.
 //!
 //! This module is the *only* place that knows Codex's protocol, as
@@ -123,7 +124,7 @@ impl ChatGpt {
 
     /// Codex must keep running.
     pub fn is_needed(&self) -> bool {
-        false
+        self.account.is_signing_in()
     }
 
     /// Where Codex is and which one (`fresh`: look again now).
@@ -239,4 +240,6 @@ async fn asked(state: &AppState, asked: Asked, method: &str, _params: Value) {
 }
 
 /// Codex ended, with its last words when it had any.
-async fn ended(_state: &AppState, _why: Option<String>) {}
+async fn ended(state: &AppState, why: Option<String>) {
+    account::ended(state, why.as_deref());
+}

@@ -1,10 +1,10 @@
-//! ChatGPT in Mother Claude (`chatgpt/`) against a FAKE `codex app-server`
-//! (`tests/fixtures/fake-codex.py`): speaking to it, turning it on, the
-//! account and its limits, and what happens when Codex ends, refuses, stays
-//! silent or says something unknown.
+//! ChatGPT in Mother Claude (`chatgpt/`, docs/CHATGPT.md) against a FAKE
+//! `codex app-server` (`tests/fixtures/fake-codex.py`): finding it, turning
+//! it on, the account and its limits, signing in, and what happens when
+//! Codex ends, refuses, stays silent or says something unknown.
 //!
-//! Nothing here looks for the ChatGPT installed on this computer or touches
-//! `~/.codex`.
+//! Nothing here looks for the ChatGPT installed on this computer, touches
+//! `~/.codex` or opens a browser.
 #![cfg(unix)]
 
 #[path = "support/kept.rs"]
@@ -65,6 +65,14 @@ impl Fake {
             .lines()
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
             .filter_map(|v| v.get(key).cloned())
+            .collect()
+    }
+
+    /// The methods it was called with.
+    fn called(&self) -> Vec<String> {
+        self.log("in")
+            .iter()
+            .filter_map(|m| m["method"].as_str().map(str::to_string))
             .collect()
     }
 
@@ -204,18 +212,24 @@ async fn it_is_off_until_the_desktop_turns_it_on() {
 }
 
 #[tokio::test]
-async fn only_the_desktop_turns_it_on() {
+async fn only_the_desktop_turns_it_on_or_signs_in() {
     let t = Test::new(json!({})).await;
     let script = t.st.auth.script_token.clone();
-    let r = t
-        .http
-        .put(format!("{}/api/chatgpt", t.base))
-        .bearer_auth(&script)
-        .json(&json!({ "enabled": true }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    for (method, path) in [
+        (Method::PUT, "/chatgpt"),
+        (Method::POST, "/chatgpt/sign-in"),
+        (Method::DELETE, "/chatgpt/sign-in"),
+    ] {
+        let r = t
+            .http
+            .request(method.clone(), format!("{}/api{path}", t.base))
+            .bearer_auth(&script)
+            .json(&json!({ "enabled": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN, "{method} {path}");
+    }
     assert!(!t.st.chatgpt.is_on());
 }
 
@@ -397,6 +411,86 @@ async fn a_limit_reached_is_known() {
         t.st.chatgpt.account.used_up(),
         Some(Some(4_102_444_800_000))
     );
+}
+
+#[tokio::test]
+async fn signing_in_opens_openais_page_and_reads_the_account() {
+    let t = Test::on(json!({ "account": null, "login": "ok" })).await;
+    t.status_when("signed out", |v| v["state"] == "signedOut")
+        .await;
+    let (code, v) = t.api(Method::POST, "/chatgpt/sign-in", json!({})).await;
+    assert_eq!(code, StatusCode::ACCEPTED);
+    assert_eq!(v["signIn"]["state"], "waiting");
+    let link = v["signIn"]["link"].as_str().unwrap().to_string();
+    assert!(link.starts_with("https://auth.openai.com/oauth/authorize?"));
+    let opened = t.st.opener.recorded();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].args.last().unwrap().to_str().unwrap(), link);
+
+    let v = t.status_when("signed in", |v| v["state"] == "ready").await;
+    assert_eq!(v["signIn"]["state"], "done");
+    assert_eq!(v["signIn"].get("link"), None);
+    assert_eq!(v["account"]["plan"], "plus");
+}
+
+#[tokio::test]
+async fn a_sign_in_can_fail_be_cancelled_or_give_a_link_we_do_not_open() {
+    let t = Test::on(json!({ "account": null, "login": "fail" })).await;
+    t.status_when("signed out", |v| v["state"] == "signedOut")
+        .await;
+    t.api(Method::POST, "/chatgpt/sign-in", json!({})).await;
+    let v = t
+        .status_when("failed", |v| v["signIn"]["state"] == "failed")
+        .await;
+    assert_eq!(v["signIn"]["error"], "The sign-in was refused.");
+    assert_eq!(v["state"], "signedOut");
+    let (code, v) = t.api(Method::DELETE, "/chatgpt/sign-in", json!({})).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(v["error"]["code"], "sign_in_not_running");
+
+    let t = Test::on(json!({ "account": null, "login": "wait" })).await;
+    t.api(Method::POST, "/chatgpt/sign-in", json!({})).await;
+    // Asked again while it waits: the same page once more, no second run.
+    t.api(Method::POST, "/chatgpt/sign-in", json!({})).await;
+    assert_eq!(t.st.opener.recorded().len(), 2);
+    let runs = |f: &Fake| {
+        f.called()
+            .iter()
+            .filter(|m| *m == "account/login/start")
+            .count()
+    };
+    assert_eq!(runs(&t.fake), 1);
+    assert!(t.st.chatgpt.is_needed(), "Codex stays for the browser");
+    let (_, v) = t.api(Method::DELETE, "/chatgpt/sign-in", json!({})).await;
+    assert_eq!(v["signIn"]["state"], "cancelled");
+    assert!(t.fake.called().contains(&"account/login/cancel".into()));
+    assert!(!t.st.chatgpt.is_needed());
+
+    let t = Test::on(json!({ "account": null, "login": "badLink" })).await;
+    let (code, v) = t.api(Method::POST, "/chatgpt/sign-in", json!({})).await;
+    assert_eq!(code, StatusCode::BAD_GATEWAY);
+    assert_eq!(v["error"]["code"], "sign_in_link");
+    assert!(t.st.opener.recorded().is_empty());
+}
+
+#[tokio::test]
+async fn a_sign_in_ends_with_its_codex() {
+    let t =
+        Test::on(json!({ "account": null, "login": "wait", "crash": "account/rateLimits/read" }))
+            .await;
+    t.api(Method::POST, "/chatgpt/sign-in", json!({})).await;
+    let _ =
+        t.st.chatgpt
+            .rpc
+            .call(&t.st, "account/rateLimits/read", json!({}))
+            .await;
+    let v = t
+        .status_when("it failed", |v| v["signIn"]["state"] == "failed")
+        .await;
+    assert!(v["signIn"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("Codex ended before"));
 }
 
 #[tokio::test]

@@ -5,7 +5,8 @@
 //!
 //! The sign-in runs give the CLI `BROWSER=true`, so it never opens anything
 //! itself; the link it shows is opened here, and only a [`Link`]: an `https`
-//! link to `claude.ai`, `claude.com` or `anthropic.com` (or a subdomain),
+//! link to `claude.ai`, `claude.com` or `anthropic.com` (or a subdomain; for
+//! ChatGPT's own sign-in `openai.com` or `chatgpt.com`, docs/CHATGPT.md),
 //! without credentials or a port. Nothing else can be turned into a command.
 //!
 //! The command is built by a pure function per platform and browser, so it is
@@ -27,12 +28,17 @@ pub use super::reveal::Platform;
 /// The hosts a sign-in link may point at (or a subdomain of one).
 pub const ALLOWED_HOSTS: [&str; 3] = ["claude.ai", "claude.com", "anthropic.com"];
 
+/// The hosts ChatGPT's sign-in may point at ([`Link::parse_openai`]).
+pub const OPENAI_HOSTS: [&str; 2] = ["openai.com", "chatgpt.com"];
+
 /// Longest link opened.
 const LINK_MAX: usize = 4096;
 
 /// A sign-in link that may be opened: `https`, a host in [`ALLOWED_HOSTS`]
-/// or a subdomain of one, no user name, password or port. Only
-/// [`Link::parse`] makes one, so no command is ever built from anything else.
+/// (for ChatGPT's sign-in, in [`OPENAI_HOSTS`]) or a subdomain of one, no
+/// user name, password or port. Only [`Link::parse`] and
+/// [`Link::parse_openai`] make one, so no command is ever built from anything
+/// else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link(String);
 
@@ -40,6 +46,15 @@ impl Link {
     /// The link, when it is one Mother Claude may open; its normalized form
     /// (what was checked is exactly what is opened).
     pub fn parse(raw: &str) -> Option<Self> {
+        Self::among(raw, &ALLOWED_HOSTS)
+    }
+
+    /// ChatGPT's sign-in link: the same rules, OpenAI's own sites.
+    pub fn parse_openai(raw: &str) -> Option<Self> {
+        Self::among(raw, &OPENAI_HOSTS)
+    }
+
+    fn among(raw: &str, hosts: &[&str]) -> Option<Self> {
         if raw.len() > LINK_MAX || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return None;
         }
@@ -54,7 +69,7 @@ impl Link {
         // `domain()` is `None` for an IP address; the parser lowercases it
         // and turns an international name into punycode.
         let host = url.domain()?;
-        let allowed = ALLOWED_HOSTS.iter().any(|d| {
+        let allowed = hosts.iter().any(|d| {
             host == *d
                 || host
                     .strip_suffix(d)
@@ -458,6 +473,25 @@ mod tests {
             link("https://CLAUDE.AI/oauth/authorize").as_str(),
             "https://claude.ai/oauth/authorize"
         );
+    }
+
+    #[test]
+    fn chatgpts_sign_in_has_its_own_hosts() {
+        let ok = "https://auth.openai.com/oauth/authorize?state=s";
+        assert_eq!(Link::parse_openai(ok).unwrap().as_str(), ok);
+        assert!(Link::parse_openai("https://chatgpt.com/auth").is_some());
+        for bad in [
+            "http://auth.openai.com/oauth",
+            "https://auth.openai.com:8443/oauth",
+            "https://me:pw@auth.openai.com/",
+            "https://openai.com.example.com/",
+            "https://notopenai.com/",
+            AUTHORIZE,
+        ] {
+            assert!(Link::parse_openai(bad).is_none(), "{bad}");
+        }
+        // Nor does Claude's sign-in go there.
+        assert!(Link::parse(ok).is_none());
     }
 
     #[test]

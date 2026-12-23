@@ -1,22 +1,30 @@
-//! ChatGPT's account as Codex has it: who is signed in, the plan and its
-//! usage windows.
+//! ChatGPT's account as Codex has it: who is signed in, the plan, its usage
+//! windows — and signing in (docs/CHATGPT.md).
 //!
-//! Read through Codex (`account/read`, `account/rateLimits/read`), never from
-//! its files: `auth.json` is none of our business. A running conversation
-//! tells its windows as they move (`account/rateLimits/updated`), merged into
-//! the last read.
+//! * **Read through Codex** (`account/read`, `account/rateLimits/read`),
+//!   never from its files: `auth.json` is none of our business. A running
+//!   conversation tells its windows as they move
+//!   (`account/rateLimits/updated`), merged into the last read.
+//! * **Signing in** is Codex's own flow: it waits for the browser on this
+//!   computer and gives a link, which `claude::browser` opens — only an
+//!   `https` link to OpenAI's own sites. There is no signing out here: it
+//!   would sign the ChatGPT app out too.
 
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use super::rpc::RpcError;
+use crate::claude::browser::{Browser, Link, OpenError};
 use crate::claude::model::{PlanUsage, PlanUsageSource, PlanWindow};
 use crate::state::AppState;
 
 /// What was read is good this long while somebody looks.
 pub const FRESH_MS: i64 = 60_000;
+/// A sign-in nobody finishes is ended after this long.
+const SIGN_IN_LIMIT: Duration = Duration::from_secs(10 * 60);
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -55,6 +63,37 @@ pub struct Limits {
     source: Option<PlanUsageSource>,
 }
 
+/// How a sign-in stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SignInState {
+    /// The browser has the page; Codex waits for its answer.
+    Waiting,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+/// A sign-in, as the desktop shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SignInView {
+    pub state: SignInState,
+    pub started_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct SignIn {
+    /// Codex's id of it.
+    id: String,
+    link: Link,
+    view: SignInView,
+}
+
 /// What is known.
 #[derive(Debug, Clone, Default)]
 struct Known {
@@ -66,6 +105,7 @@ struct Known {
     read_at: i64,
     reading: bool,
     error: Option<String>,
+    sign_in: Option<SignIn>,
 }
 
 /// The account as last read (`state.chatgpt.account`).
@@ -104,6 +144,18 @@ impl AccountState {
 
     pub fn is_reading(&self) -> bool {
         self.lock().reading
+    }
+
+    /// Codex must stay: a sign-in waits for the browser.
+    pub fn is_signing_in(&self) -> bool {
+        self.lock()
+            .sign_in
+            .as_ref()
+            .is_some_and(|s| s.view.state == SignInState::Waiting)
+    }
+
+    pub fn sign_in(&self) -> Option<SignInView> {
+        self.lock().sign_in.as_ref().map(|s| s.view.clone())
     }
 
     /// The plan's usage, in the shape Claude's has; `None` before a read.
@@ -392,7 +444,182 @@ pub fn told(state: &AppState, method: &str, params: &Value) {
                 tokio::spawn(async move { read(&state).await });
             }
         }
+        "account/login/completed" => {
+            let id = params.get("loginId").and_then(Value::as_str);
+            let good = params.get("success").and_then(Value::as_bool) == Some(true);
+            let error = params
+                .get("error")
+                .and_then(Value::as_str)
+                .map(|e| e.chars().take(300).collect::<String>());
+            let ended = end_sign_in(
+                state,
+                id,
+                if good {
+                    SignInState::Done
+                } else {
+                    SignInState::Failed
+                },
+                error,
+            );
+            if ended && good {
+                let state = state.clone();
+                tokio::spawn(async move { read(&state).await });
+            }
+        }
         _ => {}
+    }
+}
+
+/// End the waiting sign-in (`id`: only that one). `false`: none waited.
+fn end_sign_in(
+    state: &AppState,
+    id: Option<&str>,
+    how: SignInState,
+    error: Option<String>,
+) -> bool {
+    let ended = {
+        let mut known = state.chatgpt.account.lock();
+        match known.sign_in.as_mut() {
+            Some(s) if s.view.state == SignInState::Waiting && id.is_none_or(|id| id == s.id) => {
+                s.view.state = how;
+                s.view.error = error;
+                s.view.link = None;
+                true
+            }
+            _ => false,
+        }
+    };
+    if ended {
+        super::publish(state, "status");
+    }
+    ended
+}
+
+/// Codex ended: so did a sign-in that waited in it.
+pub fn ended(state: &AppState, why: Option<&str>) {
+    let error = why.map_or_else(
+        || "Codex ended before the sign-in was finished.".to_string(),
+        |w| format!("Codex ended before the sign-in was finished: {w}"),
+    );
+    end_sign_in(state, None, SignInState::Failed, Some(error));
+}
+
+/// Why a sign-in did not start, open or end.
+#[derive(Debug, thiserror::Error)]
+pub enum SignInError {
+    #[error(transparent)]
+    Codex(#[from] RpcError),
+    #[error(transparent)]
+    Browser(#[from] OpenError),
+    #[error("Codex gave a sign-in link Mother Claude does not open.")]
+    Link,
+    #[error("No ChatGPT sign-in is running.")]
+    NotRunning,
+}
+
+impl SignInError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Codex(e) => e.code(),
+            Self::Browser(e) => e.code(),
+            Self::Link => "sign_in_link",
+            Self::NotRunning => "sign_in_not_running",
+        }
+    }
+}
+
+/// Start signing in, and open the page. One that waits already is opened
+/// again.
+pub async fn sign_in(state: &AppState) -> Result<SignInView, SignInError> {
+    if state.chatgpt.account.is_signing_in() {
+        return open(state, Browser::Default);
+    }
+    let answer = state
+        .chatgpt
+        .rpc
+        .call(state, "account/login/start", json!({ "type": "chatgpt" }))
+        .await?;
+    let id = answer.get("loginId").and_then(Value::as_str).unwrap_or("");
+    let link = answer
+        .get("authUrl")
+        .and_then(Value::as_str)
+        .and_then(Link::parse_openai);
+    let Some(link) = link.filter(|_| !id.is_empty()) else {
+        cancel_at_codex(state, id).await;
+        return Err(SignInError::Link);
+    };
+    let view = SignInView {
+        state: SignInState::Waiting,
+        started_at: now_ms(),
+        link: Some(link.as_str().to_string()),
+        error: None,
+    };
+    state.chatgpt.account.lock().sign_in = Some(SignIn {
+        id: id.to_string(),
+        link,
+        view,
+    });
+    super::publish(state, "status");
+    {
+        let (state, id) = (state.clone(), id.to_string());
+        tokio::spawn(async move {
+            tokio::time::sleep(SIGN_IN_LIMIT).await;
+            let late = "The sign-in was not finished within 10 minutes.";
+            if end_sign_in(&state, Some(&id), SignInState::Failed, Some(late.into())) {
+                cancel_at_codex(&state, &id).await;
+            }
+        });
+    }
+    open(state, Browser::Default)
+}
+
+/// Open the waiting sign-in's page (again).
+pub fn open(state: &AppState, browser: Browser) -> Result<SignInView, SignInError> {
+    let (link, view) = {
+        let known = state.chatgpt.account.lock();
+        let waiting = known
+            .sign_in
+            .as_ref()
+            .filter(|s| s.view.state == SignInState::Waiting)
+            .ok_or(SignInError::NotRunning)?;
+        (waiting.link.clone(), waiting.view.clone())
+    };
+    state.opener.open(browser, &link)?;
+    Ok(view)
+}
+
+/// Stop the waiting sign-in.
+pub async fn cancel(state: &AppState) -> Result<SignInView, SignInError> {
+    let id = state
+        .chatgpt
+        .account
+        .lock()
+        .sign_in
+        .as_ref()
+        .map(|s| s.id.clone())
+        .ok_or(SignInError::NotRunning)?;
+    if !end_sign_in(state, Some(&id), SignInState::Cancelled, None) {
+        return Err(SignInError::NotRunning);
+    }
+    cancel_at_codex(state, &id).await;
+    state
+        .chatgpt
+        .account
+        .sign_in()
+        .ok_or(SignInError::NotRunning)
+}
+
+async fn cancel_at_codex(state: &AppState, id: &str) {
+    if id.is_empty() || !state.chatgpt.rpc.is_running() {
+        return;
+    }
+    let done = state
+        .chatgpt
+        .rpc
+        .call(state, "account/login/cancel", json!({ "loginId": id }))
+        .await;
+    if let Err(e) = done {
+        tracing::debug!(error = %e, "ChatGPT's sign-in could not be cancelled in Codex");
     }
 }
 

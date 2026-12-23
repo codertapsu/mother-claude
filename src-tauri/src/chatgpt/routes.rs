@@ -1,23 +1,29 @@
-//! ChatGPT's own routes.
+//! ChatGPT's own routes (docs/CHATGPT.md); its conversations answer on the
+//! session routes.
 //!
 //! | Route | Who | Does |
 //! |---|---|---|
 //! | `GET /api/chatgpt` | Authed | [`View`]; read again in the background when what is known is old (never while it is off) |
 //! | `PUT /api/chatgpt` `{enabled}` | DesktopOnly | *Use ChatGPT in Mother Claude* |
 //! | `POST /api/chatgpt/refresh` | Authed | look for Codex and read the account now |
+//! | `POST /api/chatgpt/sign-in` | DesktopOnly | start signing in, and open the page |
+//! | `POST /api/chatgpt/sign-in/open` `{browser}` | DesktopOnly | open it again, in that browser |
+//! | `DELETE /api/chatgpt/sign-in` | DesktopOnly | stop it |
 //!
 //! A change goes out as `{t:"chatgpt", what:"status"}`.
 
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::account::{self, Account};
+use super::account::{self, Account, SignInError, SignInView};
 use super::install::{Found, Place, MIN_VERSION};
 use super::rpc::RpcError;
+use crate::claude::browser::Browser;
 use crate::claude::model::PlanUsage;
 use crate::server::auth::{Authed, DesktopOnly};
 use crate::server::context::ClientContext;
@@ -30,6 +36,11 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/chatgpt", get(get_status).put(put_enabled))
         .route("/chatgpt/refresh", post(post_refresh))
+        .route(
+            "/chatgpt/sign-in",
+            post(post_sign_in).delete(cancel_sign_in),
+        )
+        .route("/chatgpt/sign-in/open", post(open_sign_in))
 }
 
 /// How ChatGPT stands on this computer.
@@ -70,13 +81,17 @@ pub struct View {
     /// The plan makes pictures.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub images: Option<bool>,
+    /// The desktop only: the link opens the account.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<SignInView>,
     /// Being read now.
     pub refreshing: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
 
-pub async fn view(state: &AppState) -> View {
+/// The view as `ctx` may see it.
+pub async fn view(state: &AppState, desktop: bool) -> View {
     let found = state.chatgpt.found(false).await;
     let enabled = state.chatgpt.is_on();
     let known = &state.chatgpt.account;
@@ -100,15 +115,16 @@ pub async fn view(state: &AppState) -> View {
         account: known.account(),
         usage: known.usage(),
         images: known.images(),
+        sign_in: known.sign_in().filter(|_| desktop),
         refreshing: known.is_reading(),
         error: found.problem().or_else(|| known.error()),
     }
 }
 
 /// `GET /api/chatgpt`.
-pub async fn get_status(Authed(_ctx): Authed, State(state): State<AppState>) -> Json<View> {
+pub async fn get_status(Authed(ctx): Authed, State(state): State<AppState>) -> Json<View> {
     account::refresh_if_old(&state);
-    Json(view(&state).await)
+    Json(view(&state, ctx.is_desktop()).await)
 }
 
 #[derive(Debug, Deserialize)]
@@ -145,16 +161,16 @@ pub async fn put_enabled(
         json!({ "enabled": body.enabled }),
     );
     account::refresh_if_old(&state);
-    Ok(Json(view(&state).await))
+    Ok(Json(view(&state, ctx.is_desktop()).await))
 }
 
 /// `POST /api/chatgpt/refresh`.
-pub async fn post_refresh(Authed(_ctx): Authed, State(state): State<AppState>) -> Json<View> {
+pub async fn post_refresh(Authed(ctx): Authed, State(state): State<AppState>) -> Json<View> {
     state.chatgpt.found(true).await;
     if state.chatgpt.is_on() {
         account::read(&state).await;
     }
-    Json(view(&state).await)
+    Json(view(&state, ctx.is_desktop()).await)
 }
 
 /// What a call to Codex failed with, as the API says it.
@@ -166,4 +182,56 @@ pub fn rpc_error(e: RpcError) -> ApiError {
         RpcError::Start(_) | RpcError::Gone(_) => StatusCode::BAD_GATEWAY,
     };
     ApiError::new(status, e.code(), e.to_string())
+}
+
+fn sign_in_error(e: SignInError) -> ApiError {
+    match e {
+        SignInError::Codex(e) => rpc_error(e),
+        SignInError::NotRunning => ApiError::conflict(e.code(), e.to_string()),
+        SignInError::Browser(_) | SignInError::Link => {
+            ApiError::new(StatusCode::BAD_GATEWAY, e.code(), e.to_string())
+        }
+    }
+}
+
+/// `POST /api/chatgpt/sign-in`.
+pub async fn post_sign_in(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+) -> ApiResult<Response> {
+    let view = account::sign_in(&state).await.map_err(sign_in_error)?;
+    audit(&state, &ctx, "chatgpt.sign_in", json!({}));
+    Ok((StatusCode::ACCEPTED, Json(json!({ "signIn": view }))).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenBody {
+    pub browser: Browser,
+}
+
+/// `POST /api/chatgpt/sign-in/open`.
+pub async fn open_sign_in(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+    Body(body): Body<OpenBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = account::open(&state, body.browser).map_err(sign_in_error)?;
+    audit(
+        &state,
+        &ctx,
+        "chatgpt.sign_in.open",
+        json!({ "browser": body.browser }),
+    );
+    Ok(Json(json!({ "signIn": view })))
+}
+
+/// `DELETE /api/chatgpt/sign-in`.
+pub async fn cancel_sign_in(
+    DesktopOnly(ctx): DesktopOnly,
+    State(state): State<AppState>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let view = account::cancel(&state).await.map_err(sign_in_error)?;
+    audit(&state, &ctx, "chatgpt.sign_in.cancel", json!({}));
+    Ok(Json(json!({ "signIn": view })))
 }
