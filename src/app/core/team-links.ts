@@ -8,6 +8,7 @@ import { signal } from '@angular/core';
 
 import { ApiError } from './api.service';
 import { tr } from './i18n/i18n';
+import type { SharedChange } from './application';
 import type { ReviewState, TeamGoal, TeamView } from './teams';
 
 /** A team, as another one names it. */
@@ -30,6 +31,8 @@ export interface TeamLink extends TeamName {
   owns?: string[];
   /** The team of that team's template it is. */
   slot?: string;
+  /** The folder of the whole application its own repository belongs at. */
+  mount?: string;
   /** That team was removed. */
   gone?: boolean;
 }
@@ -40,6 +43,8 @@ export interface StartLink {
   plans?: LinkPlans;
   owns?: string[];
   slot?: string;
+  /** The folder of the whole its own repository belongs at ('': none). */
+  mount?: string;
   /** The request of that team's lead it is started from. */
   request?: number;
 }
@@ -96,6 +101,8 @@ export interface GoalFrom {
   code?: string;
   /** What that team asked for as it sent the work back, while it stands. */
   asked?: { at: number; text: string };
+  /** The change to the files the teams share this team was told of last. */
+  shared?: SharedChange;
 }
 
 /** The most teams a template names, and one team leads. */
@@ -103,6 +110,8 @@ export const MAX_TEAMS = 8;
 /** The longest id of a team of a template, and the most globs it owns. */
 export const TEAM_SLOT_ID_MAX = 32;
 export const MAX_OWNS = 50;
+/** The most globs of the files its teams share. */
+export const MAX_SHARED = 20;
 
 // ─────────────────────────────────────────────── who answers for a goal
 

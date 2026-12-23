@@ -26,6 +26,7 @@ import {
   checkName,
   gatePending,
   shortCommit,
+  partWords,
 } from '../../core/teams';
 import { GateLane, filesWords, gateLanes, gateSplit } from '../../core/team-checks';
 import { IconComponent } from '../../shared/icon.component';
@@ -165,10 +166,20 @@ import { formatDuration } from '../../shared/util';
           } @else if (g.state === 'queued' && !waitsElsewhere()) {
             {{ 'Waits for its turn: one gate runs at a time on this computer.' | t }}
           }
-          @if (g.commit) {
+          @if (g.commit && !g.together?.length) {
             · <span class="mono">{{ 'at {commit}' | t: { commit: short(g.commit) } }}</span>
           }
         </div>
+        @if (g.together; as parts) {
+          <details class="together small">
+            <summary>{{ 'It ran on the application put together' | t }}</summary>
+            <ul>
+              @for (p of parts; track p.mount ?? '') {
+                <li>{{ part(p) }}</li>
+              }
+            </ul>
+          </details>
+        }
         @if (g.note) {
           <p class="small warn-line wrap">{{ g.note }}</p>
         }
@@ -293,6 +304,14 @@ import { formatDuration } from '../../shared/util';
       .waits p {
         margin: 0;
       }
+      .together ul {
+        margin: 0.2rem 0 0;
+        padding-left: 1.1rem;
+        color: var(--muted);
+      }
+      .together li {
+        overflow-wrap: anywhere;
+      }
     `,
   ],
 })
@@ -327,6 +346,7 @@ export class TaskGateComponent {
     const running = !!this.gate()?.steps?.some((s) => s.state === 'running');
     return running ? '' : (this.lanes().find((l) => !!l.waits)?.name ?? '');
   });
+  protected readonly part = partWords;
   /** Something of it ran on this computer: it has a log here. */
   protected readonly ranHere = computed(
     () => !this.split() || !!this.gate()?.steps?.some((s) => !s.machine && this.hasLog(s)),

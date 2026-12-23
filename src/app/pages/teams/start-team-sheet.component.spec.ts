@@ -313,6 +313,11 @@ describe('StartTeamSheetComponent', () => {
       expect([place('copy').disabled, place('folder').checked]).toEqual([true, true]);
       expect(text(el())).toContain('can make the copy.');
       await choose('project', 'old');
+      // Where its part says its repository belongs, unless you say otherwise.
+      const mount = el().querySelector('input[name="mount"]') as HTMLInputElement;
+      expect(mount.value).toBe('apps/map');
+      mount.value = 'maps';
+      mount.dispatchEvent(new Event('input'));
       (el().querySelector('input[name="link-plans"][value="user"]') as HTMLInputElement).click();
       await choose('template', 'Research');
       expect(submit().disabled).toBe(false);
@@ -323,7 +328,7 @@ describe('StartTeamSheetComponent', () => {
         {
           project: '/Users/me/old/thing',
           template: 'research',
-          ledBy: { team: 'tm_shop', plans: 'user', owns: [], slot: 'map' },
+          ledBy: { team: 'tm_shop', plans: 'user', owns: [], mount: 'maps', slot: 'map' },
         },
       ]);
     });

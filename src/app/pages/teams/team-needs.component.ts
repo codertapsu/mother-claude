@@ -68,7 +68,7 @@ const TONES: Readonly<Record<NeedKind, string>> = {
             <li class="need" [attr.data-kind]="n.kind">
               <div class="row head">
                 <span [class]="'badge ' + tone(n.kind)">{{ label(n.kind) }}</span>
-                @if (showTeam()) {
+                @if (showTeam() || elsewhere(n)) {
                   <span class="muted small team">{{ n.label }}</span>
                 }
                 <span class="spacer"></span>
@@ -79,7 +79,7 @@ const TONES: Readonly<Record<NeedKind, string>> = {
               <strong class="title">{{ n.title }}</strong>
               <span class="small detail">{{ n.detail }}</span>
               <div class="row acts">
-                @if (links() || onCapacity(n) || n.kind === 'teamStopped') {
+                @if (elsewhere(n) || onCapacity(n) || n.kind === 'teamStopped') {
                   <a
                     class="btn small"
                     name="answer"
@@ -200,6 +200,9 @@ export class TeamNeedsComponent {
   readonly showTeam = input(false);
   /** Each one is a link to where it is answered; else `act` asks the page. */
   readonly links = input(false);
+  /** The team whose page this is: another one's need is a link to that
+   * team's page (the needs of an application's teams together). */
+  readonly here = input('');
   /** An action of the page's is under way. */
   readonly busy = input(false);
   /** Answer this one (the page opens its sheet, or does it). */
@@ -210,6 +213,11 @@ export class TeamNeedsComponent {
   protected readonly key = needKey;
   protected readonly link = needLink;
   protected readonly onCapacity = needOnCapacity;
+
+  /** Answered on another page. */
+  protected elsewhere(n: TeamNeedOf): boolean {
+    return this.links() || (!!this.here() && n.team !== this.here());
+  }
 
   protected label(kind: NeedKind): string {
     return tr(NEED_LABELS[kind] ?? kind);
@@ -223,7 +231,9 @@ export class TeamNeedsComponent {
    * what only the team's page does is a link to it on the Teams page. */
   protected action(n: TeamNeedOf): string {
     if (n.kind === 'gate' && n.task !== undefined) return tr('Open the task');
-    if (this.links() && (n.kind === 'roleFailed' || n.kind === 'gate')) return tr('Open the team');
+    if (this.elsewhere(n) && (n.kind === 'roleFailed' || n.kind === 'gate')) {
+      return tr('Open the team');
+    }
     return tr(ACTIONS[n.kind] ?? 'Open');
   }
 }

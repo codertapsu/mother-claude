@@ -5568,7 +5568,7 @@ async fn an_application_is_read_at_once() {
     );
     assert_eq!(
         given["after"],
-        json!([{ "task": 1, "title": "The contract", "role": "dev" }])
+        json!([{ "task": 1, "title": "The contract", "role": "dev", "roleTitle": "Developer" }])
     );
     assert_eq!(
         (&app["needs"], &app["total"]["tasks"]),

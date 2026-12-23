@@ -28,10 +28,12 @@ import {
   checkName,
   goalsInOrder,
   needsOfTeam,
+  withTeamNeeds,
   upsertGoal,
   upsertMessage,
   upsertTask,
 } from '../../core/teams';
+import { TeamApplication } from '../../core/application';
 import { ChecksAsk } from '../../core/team-checks';
 import { LinksAsk, TeamRequest, TeamSlotView } from '../../core/team-links';
 import { IconComponent } from '../../shared/icon.component';
@@ -42,6 +44,7 @@ import { LinksAskComponent } from './links-ask.component';
 import { RoleRequestSheetComponent } from './role-request-sheet.component';
 import { StartPreset, StartTeamSheetComponent } from './start-team-sheet.component';
 import { TeamActivityComponent } from './team-activity.component';
+import { TeamApplicationComponent } from './team-application.component';
 import { TeamBoardComponent } from './team-board.component';
 import { TeamLinksComponent } from './team-links.component';
 import { TeamNeedsComponent } from './team-needs.component';
@@ -101,6 +104,7 @@ function wantedOf(q: ParamMap): Wanted | null {
     TeamRequestSheetComponent,
     TPipe,
     TeamActivityComponent,
+    TeamApplicationComponent,
     TeamNeedsComponent,
     TeamRosterComponent,
     TeamThreadComponent,
@@ -246,15 +250,21 @@ function wantedOf(q: ParamMap): Wanted | null {
 
         <mc-team-needs
           [needs]="needs()"
+          [here]="t.id"
           [busy]="busy()"
           (act)="answer($event)"
           (gateToLead)="gateToLead()"
         />
-        <mc-team-links
-          [team]="t"
-          (changedTeam)="team.set($event)"
-          (start)="startLinked({ slot: $event })"
-        />
+        <mc-team-links [team]="t" (changedTeam)="team.set($event)" />
+        @if (!t.ledBy) {
+          <mc-team-application
+            [team]="t"
+            (loaded)="application.set($event)"
+            (start)="startLinked({ slot: $event })"
+            (openGoal)="board.showGoal($event)"
+            (openTask)="board.open($event)"
+          />
+        }
         <mc-team-roster
           [team]="t"
           [tasks]="tasks()"
@@ -272,6 +282,7 @@ function wantedOf(q: ParamMap): Wanted | null {
           [tasks]="tasks()"
           (sent)="messageIn($event)"
           (openTask)="board.open($event)"
+          (openGoal)="board.showGoal($event)"
         />
         <mc-team-board
           #board
@@ -433,10 +444,15 @@ export class TeamComponent {
   /** The team's roles and settings are being changed, a role shown first
    * (docs/TEAMS.md "Changing a running team"). */
   protected readonly changing = signal<{ role: string | null } | null>(null);
-  /** What it waits for from you (docs/TEAMS.md "What needs you"). */
+  /** The application it leads, when other teams work for it. */
+  protected readonly application = signal<TeamApplication | null>(null);
+  /** What it waits for from you (docs/TEAMS.md "What needs you") — and, of
+   * an application it leads, what any of its teams does. */
   protected readonly needs = computed(() => {
     const t = this.team();
-    return t ? needsOfTeam(t) : [];
+    if (!t) return [];
+    const app = this.application();
+    return app?.lead === t.id ? withTeamNeeds(app.needs, t) : needsOfTeam(t);
   });
   /** The role request whose sheet is open (null: none). */
   protected readonly requestId = signal<number | null>(null);
@@ -498,6 +514,7 @@ export class TeamComponent {
     this.changing.set(null);
     this.pauseAsk.set(null);
     this.starting.set(null);
+    this.application.set(null);
     for (const ask of [this.resuming, this.confirming, this.ending]) ask.clear();
     void this.load();
   }

@@ -42,6 +42,7 @@ import {
   tasksNamed,
   unmerged,
 } from '../../core/teams';
+import { sharedWords } from '../../core/application';
 import { LinksAsk, asksLeader, atLeadingTeam } from '../../core/team-links';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
@@ -156,6 +157,11 @@ export function goalStatusLabel(g: TeamGoal, team: TeamView): string {
                 }}</strong>
                 <p class="brief small">{{ asked.text }}</p>
               </div>
+            }
+            @if (from.shared?.toldAt && from.shared; as s) {
+              <p class="small muted shared">
+                {{ sharedLine(s) }} · <mc-time [ms]="s.toldAt ?? 0" />
+              </p>
             }
           }
           @if (theirs() && (questionsWaiting() || asked())) {
@@ -598,7 +604,9 @@ export function goalStatusLabel(g: TeamGoal, team: TeamView): string {
         margin: 0;
         overflow-wrap: anywhere;
       }
-      .ask {
+      .ask,
+      .from,
+      .shared {
         margin: 0;
       }
       .moved {
@@ -681,6 +689,7 @@ export function goalStatusLabel(g: TeamGoal, team: TeamView): string {
 })
 export class GoalSheetComponent {
   private api = inject(ApiService);
+  protected readonly sharedLine = sharedWords;
 
   readonly open = input(false);
   readonly team = input.required<TeamView>();

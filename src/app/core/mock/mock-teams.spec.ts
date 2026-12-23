@@ -1,4 +1,5 @@
 import { ActivityEvent, GoalCost } from '../activity';
+import { normalizeApplication } from '../application';
 import { ProjectInfo, SessionSummary } from '../models';
 import {
   Decision,
@@ -147,6 +148,51 @@ describe('MockTeams', () => {
     const tasks = (await call(`/teams/${app}/tasks`)).body.tasks as TeamTask[];
     expect(tasks.find((t) => t.id === 3)?.status).toBe('failed');
     expect((await team(app)).leads).toBeUndefined();
+  });
+
+  it('reads the application at once, and pauses, continues and stops it', async () => {
+    const [app, pay] = ['tm_demo00000002', 'tm_demo00000003'];
+    const read = async (id: string) =>
+      normalizeApplication((await call(`/teams/${id}/application`)).body);
+    const at = await read(pay);
+    expect(await read(app)).toEqual(at);
+    expect(at.teams.map((t) => [t.label, !!t.ledBy])).toEqual([
+      ['superapp', false],
+      ['superapp-pay', true],
+    ]);
+    // What somebody has to decide comes before the work under way.
+    expect(at.teams[0].goals[0].next).toMatchObject({ who: 'lead', kind: 'review', task: 2 });
+    expect(at.teams[1].goals.map((g) => [g.id, g.task, g.next?.who, g.next?.kind])).toEqual([
+      [3, 5, 'role', 'work'],
+      [2, 3, 'team', 'approve'],
+    ]);
+    expect(at.teams[1].goals[1].shared?.files).toEqual(['docs/contracts/payments.md']);
+    expect(at.teams[1].tasks.map((t) => [t.id, t.wait, t.after?.[0]?.roleTitle])).toEqual([
+      [2, undefined, undefined],
+      [3, 'team', undefined],
+      [5, 'team', undefined],
+      [6, 'deps', 'Contracts'],
+    ]);
+    expect(at.needs.map((n) => [n.label, n.kind])).toEqual([['superapp', 'teamRequest']]);
+    const sum = at.teams.reduce((n, t) => n + (t.cost?.costUsd ?? 0), 0);
+    expect(at.total?.costUsd).toBeCloseTo(sum);
+
+    const act = (what: string, body: object = {}) =>
+      call(`/teams/${app}/application/${what}`, 'POST', body);
+    const asked = await act('pause');
+    expect([asked.status, asked.body.error.code]).toEqual([409, 'confirm_pause']);
+    expect(asked.body.error.roles[0]).toMatchObject({ team: pay, label: 'superapp-pay' });
+    const paused = normalizeApplication((await act('pause', { confirmed: true })).body);
+    expect(paused.teams.every((t) => t.paused?.whole)).toBe(true);
+    // One that goes on by itself is no longer held with the others.
+    await call(`/teams/${pay}/unpause`, 'POST');
+    await call(`/teams/${pay}/pause`, 'POST', { confirmed: true });
+    const on = normalizeApplication((await act('unpause')).body);
+    expect(on.teams.map((t) => !!t.paused)).toEqual([false, true]);
+    expect((await act('unpause')).body.error.code).toBe('not_paused');
+    const stopped = normalizeApplication((await act('stop')).body);
+    expect(stopped.teams.every((t) => t.stopped && !t.paused)).toBe(true);
+    expect((await act('stop')).body.error.code).toBe('team_stopped');
   });
 
   it('starts the team a lead asks for in a copy, and declines one', async () => {

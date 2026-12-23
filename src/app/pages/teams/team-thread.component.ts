@@ -1,5 +1,6 @@
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 
 import { ApiService, describeError } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
@@ -41,7 +42,7 @@ const LONG_LINES = 7;
  */
 @Component({
   selector: 'mc-team-thread',
-  imports: [FormsModule, TimeAgoComponent, TPipe],
+  imports: [FormsModule, RouterLink, TimeAgoComponent, TPipe],
   template: `
     @let t = team();
     <h2>{{ 'Thread' | t }}</h2>
@@ -144,11 +145,21 @@ const LONG_LINES = 7;
       @for (m of shown(); track m.id) {
         <li class="message" [class.mine]="m.from === user" [attr.data-message]="m.id">
           <div class="row head small">
-            <strong>{{ author(m) }}</strong>
+            @if (m.fromTeam; as f) {
+              <a [routerLink]="['/teams', f.team]">{{ author(m) }}</a>
+            } @else {
+              <strong>{{ author(m) }}</strong>
+            }
             @if (m.from === user && m.by) {
               <span class="faint">{{ byLine(m.by) }}</span>
             }
-            <span class="muted">→ {{ recipient(m) }}</span>
+            @if (m.toTeam; as to) {
+              <span class="muted"
+                >→ <a [routerLink]="['/teams', to.team]">{{ recipient(m) }}</a></span
+              >
+            } @else {
+              <span class="muted">→ {{ recipient(m) }}</span>
+            }
             @if (m.task) {
               <button
                 class="badge about-task"
@@ -157,6 +168,10 @@ const LONG_LINES = 7;
                 (click)="openTask.emit(m.task)"
               >
                 #{{ m.task }}
+              </button>
+            } @else if (m.goal) {
+              <button class="badge about-task" type="button" (click)="openGoal.emit(m.goal)">
+                {{ 'goal #{id}' | t: { id: m.goal } }}
               </button>
             }
             <span class="spacer"></span>
@@ -307,6 +322,7 @@ export class TeamThreadComponent {
   readonly sent = output<TeamMessage>();
   /** A message's task was clicked. */
   readonly openTask = output<number>();
+  readonly openGoal = output<number>();
 
   protected readonly user = THREAD_USER;
   protected readonly all = THREAD_ALL;

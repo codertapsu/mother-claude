@@ -3,10 +3,10 @@ import { TestBed } from '@angular/core/testing';
 import { FakeBackend, flush, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { TeamTemplate } from '../../core/teams';
-import { TemplateEditor } from './template-editor';
+import { RunningTeam, TemplateEditor } from './template-editor';
 import { localIssues } from './template-graph';
 import { TemplateTeamsComponent } from './template-teams.component';
-import { addTeam, removeTeam, teamsOf, updateTeam } from './template-teams';
+import { addTeam, removeTeam, sharedOf, teamsOf, updateTeam } from './template-teams';
 
 const app: TeamTemplate = {
   id: 'app',
@@ -47,6 +47,9 @@ describe('the teams a template names', () => {
     expect(issues(Array.from({ length: 9 }, (_, i) => ({ ...ok, id: `t${i}` })))[0]).toBe(
       'teams: At most 8 teams work for one.',
     );
+    const shared = Array.from({ length: 21 }, (_, i) => `d${i}/**`);
+    expect(localIssues({ ...app, shared }).map((i) => i.path)).toEqual(['shared']);
+    expect(sharedOf({ ...app, shared: ['a/**', 3] as never })).toEqual(['a/**']);
   });
 });
 
@@ -92,10 +95,33 @@ describe('TemplateTeamsComponent', () => {
     expect(ed.template().teams).toEqual([
       { id: 'pay', title: 'Payments', template: 'module', owns: ['src/pay/**', 'tests/pay/**'] },
     ]);
+    await type('shared', 'contracts/**\n\n docs/api/** ', 'change');
+    expect(ed.template().shared).toEqual(['contracts/**', 'docs/api/**']);
+    await type('shared', '', 'change');
+    expect(ed.template()).not.toHaveProperty('shared');
     await type('team-id-0', 'Pay me');
     expect(el.querySelector('.notice.error')?.textContent).toContain('lower case');
     (el.querySelector('[name="drop-team-0"]') as HTMLButtonElement).click();
     await settle();
     expect(ed.template().teams).toBeUndefined();
+  });
+
+  it('lets a running team change what its teams share, not which they are', async () => {
+    const ed = TestBed.inject(TemplateEditor);
+    const teams = [{ id: 'pay', title: 'Pay', template: 'module' }];
+    const running: RunningTeam = { roles: new Set() };
+    const shown = { ...app, teams, shared: ['contracts/**'] };
+    ed.load(shown, { readOnly: false, isNew: false, running });
+    const fixture = TestBed.createComponent(TemplateTeamsComponent);
+    const el = fixture.nativeElement as HTMLElement;
+    fixture.detectChanges();
+    await flush();
+    fixture.detectChanges();
+    expect((el.querySelector('[name="team-title-0"]') as HTMLInputElement).readOnly).toBe(true);
+    const shared = el.querySelector('[name="shared"]') as HTMLTextAreaElement;
+    expect([shared.value, shared.readOnly]).toEqual(['contracts/**', false]);
+    shared.value = 'docs/api/**';
+    shared.dispatchEvent(new Event('change'));
+    expect(ed.template().shared).toEqual(['docs/api/**']);
   });
 });

@@ -13,6 +13,8 @@ import { formatDuration } from '../../shared/util';
 export interface RoleToPause {
   role: string;
   title: string;
+  /** Its team's label, when several teams pause at once. */
+  label?: string;
   preview: PausePreview;
 }
 
@@ -27,7 +29,8 @@ export function rolesToPause(e: unknown): RoleToPause[] | null {
     const role = typeof r['role'] === 'string' ? r['role'] : '';
     if (!role) return [];
     const title = typeof r['title'] === 'string' && r['title'] ? r['title'] : role;
-    return [{ role, title, preview: normalizePausePreview(r['preview']) }];
+    const label = typeof r['label'] === 'string' && r['label'] ? { label: r['label'] } : {};
+    return [{ role, title, ...label, preview: normalizePausePreview(r['preview']) }];
   });
 }
 
@@ -51,15 +54,19 @@ interface WorkLine {
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [IconComponent, SheetComponent, TPipe],
   template: `
-    <mc-sheet [open]="!!roles()" [title]="'Pause the team?' | t" (closed)="close()">
+    <mc-sheet
+      [open]="!!roles()"
+      [title]="whole() ? ('Pause the whole application?' | t) : ('Pause the team?' | t)"
+      (closed)="close()"
+    >
       @if (roles(); as list) {
         <div class="pause">
           <p class="lead">{{ lead() }}</p>
 
           <ul class="roles">
-            @for (r of list; track r.role) {
+            @for (r of list; track $index) {
               <li class="ask" [attr.data-role]="r.role">
-                <strong>{{ r.title }}</strong>
+                <strong>{{ r.label ? r.label + ' · ' + r.title : r.title }}</strong>
                 @if (r.preview.step; as st) {
                   <div class="step">
                     <mc-icon name="activity" [size]="14" />
@@ -119,7 +126,9 @@ interface WorkLine {
             </p>
           }
 
-          <h3>{{ 'While the team is paused' | t }}</h3>
+          <h3>
+            {{ whole() ? ('While its teams are paused' | t) : ('While the team is paused' | t) }}
+          </h3>
           <ul class="waits">
             <li>
               {{
@@ -176,7 +185,7 @@ interface WorkLine {
                 [disabled]="busy()"
                 (click)="confirmed.emit(false)"
               >
-                {{ 'Pause the team' | t }}
+                {{ whole() ? ('Pause all' | t) : ('Pause the team' | t) }}
               </button>
             }
             <button class="btn ghost" type="button" [disabled]="busy()" (click)="close()">
@@ -294,6 +303,8 @@ export class TeamPauseSheetComponent {
 
   /** What works in the team's sessions, per role (null: closed). */
   readonly roles = input<RoleToPause[] | null>(null);
+  /** Every team of an application pauses. */
+  readonly whole = input(false);
   /** The page's action is under way. */
   readonly busy = input(false);
   /** Pause it: `true` at once, `false` once each step is done. */
@@ -313,13 +324,20 @@ export class TeamPauseSheetComponent {
   );
 
   /** When it would stop, in a sentence. */
-  protected readonly lead = computed(() =>
-    this.afterStep()
+  protected readonly lead = computed(() => {
+    if (this.whole()) {
+      return this.afterStep()
+        ? tr(
+            'Work runs in sessions of its teams. Mother Claude waits until each step is done, then pauses that session, so nothing is cut off halfway; the other sessions pause at once.',
+          )
+        : tr('Work runs in sessions of its teams: pausing stops their turns now.');
+    }
+    return this.afterStep()
       ? tr(
           'Work runs in the team’s sessions. Mother Claude waits until each step is done, then pauses that session, so nothing is cut off halfway; the team’s other sessions pause at once.',
         )
-      : tr('Work runs in the team’s sessions: pausing stops their turns now.'),
-  );
+      : tr('Work runs in the team’s sessions: pausing stops their turns now.');
+  });
 
   /** "running for 2m 05s · and 1 more beside it". */
   protected stepMeta(p: PausePreview): string {

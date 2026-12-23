@@ -120,8 +120,11 @@ fn is_zero(n: &usize) -> bool {
 pub struct Next {
     pub who: Who,
     pub kind: MoveKind,
+    /// The role whose move it is (`who: role`), and its title.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -158,11 +161,14 @@ pub struct After {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub goal: Option<u64>,
     pub title: String,
-    /// The team that does the task, or the role.
+    /// The team that does the task, or the role (its title too; none for a
+    /// kind of role).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub team: Option<TeamName>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_title: Option<String>,
     /// It ended without being done.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
@@ -189,9 +195,21 @@ fn rank(m: &Move) -> u8 {
     }
 }
 
+/// A role's title, by its id.
+type Title<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+fn titles(team: &Team) -> impl Fn(&str) -> Option<String> + '_ {
+    |id| team.role(id).map(|r| r.title.clone())
+}
+
 /// The goals of `board` that have not ended, each with whose move it is
 /// (`moves`: the team's) and what it cost so far (`costs`).
-fn goals_at(board: &Board, moves: &[Move], costs: &BTreeMap<u64, f64>) -> Vec<GoalAt> {
+fn goals_at(
+    board: &Board,
+    moves: &[Move],
+    costs: &BTreeMap<u64, f64>,
+    title: Title<'_>,
+) -> Vec<GoalAt> {
     // (A move the leading lead makes for another team names its own task.)
     let goal_of = |m: &Move| {
         let its = m.task.and_then(|t| board.get(t)).and_then(|t| t.goal_id);
@@ -217,6 +235,7 @@ fn goals_at(board: &Board, moves: &[Move], costs: &BTreeMap<u64, f64>) -> Vec<Go
             next: own.first().map(|m| Next {
                 who: m.who,
                 kind: m.kind,
+                role_title: m.role.as_deref().and_then(title),
                 role: m.role.clone(),
                 team: m.team.clone(),
                 task: m.task,
@@ -236,7 +255,7 @@ fn goals_at(board: &Board, moves: &[Move], costs: &BTreeMap<u64, f64>) -> Vec<Go
 
 /// What `board`, the leading team's, has for team `team`: its tasks that
 /// have not ended, each with what it waits for there.
-fn given_to(board: &Board, team: &str) -> Vec<Given> {
+fn given_to(board: &Board, team: &str, title: Title<'_>) -> Vec<Given> {
     let mut out = Vec::new();
     for t in board.team_tasks(team) {
         let wait = t.wait.as_ref();
@@ -250,6 +269,11 @@ fn given_to(board: &Board, team: &str) -> Vec<Given> {
             Some(After {
                 task: Some(*id),
                 title: on.title.clone(),
+                role_title: on
+                    .role
+                    .as_deref()
+                    .and_then(title)
+                    .filter(|_| team.is_none()),
                 role: on
                     .role
                     .clone()
@@ -329,11 +353,11 @@ pub async fn view(state: &AppState, team: &Team) -> Application {
         keys.push(key);
         let (goals, goals_done) = boards.read(&team.project, |b| {
             let done = b.goals.iter().filter(|g| g.status == GoalStatus::Done);
-            (goals_at(b, &moves, &costs), done.count())
+            (goals_at(b, &moves, &costs, &titles(team)), done.count())
         });
         let tasks = match team.id == lead.id {
             true => Vec::new(),
-            false => boards.read(&lead.project, |b| given_to(b, &team.id)),
+            false => boards.read(&lead.project, |b| given_to(b, &team.id, &titles(&lead))),
         };
         let count = |s: RoleState| view.roles.iter().filter(|r| r.state == s).count();
         let sessions = Sessions {
@@ -407,6 +431,10 @@ mod tests {
         }
     }
 
+    fn titled(id: &str) -> Option<String> {
+        (id == "dev").then(|| "Developer".to_string())
+    }
+
     #[test]
     fn a_goal_says_whose_move_it_is_and_how_far_it_is() {
         let mut board = Board {
@@ -441,7 +469,7 @@ mod tests {
             move_(Who::User, MoveKind::Review, None, None, 1),
         ];
         let costs = BTreeMap::from([(1, 1.5)]);
-        let at = goals_at(&board, &moves, &costs);
+        let at = goals_at(&board, &moves, &costs, &titled);
         let ids: Vec<u64> = at.iter().map(|g| g.id).collect();
         assert_eq!(ids, [1, 3], "the done one is over");
         let one = &at[0];
@@ -457,7 +485,7 @@ mod tests {
         // What waits for you comes first, however new.
         let mut moves = moves.to_vec();
         moves.push(move_(Who::User, MoveKind::Answer, Some(1), None, 99));
-        let at = goals_at(&board, &moves, &costs);
+        let at = goals_at(&board, &moves, &costs, &titled);
         assert_eq!(at[0].next.as_ref().map(|n| n.who), Some(Who::User));
         assert_eq!(at[0].more, 4);
     }
@@ -498,7 +526,7 @@ mod tests {
         t[5].team = for_team("pay", Some(8));
         t[5].status = TaskStatus::Done;
 
-        let pay = given_to(&board, "pay");
+        let pay = given_to(&board, "pay", &titled);
         let ids: Vec<u64> = pay.iter().map(|g| g.id).collect();
         assert_eq!(ids, [3, 4, 5], "its own, and none that is over");
         assert_eq!(pay[0].wait, Some(WaitKind::Deps));
@@ -509,6 +537,7 @@ mod tests {
                     task: Some(1),
                     title: "Task 1".into(),
                     role: Some("dev".into()),
+                    role_title: Some("Developer".into()),
                     ..Default::default()
                 },
                 After {
@@ -530,7 +559,7 @@ mod tests {
         };
         assert_eq!(pay[1].after, [plan]);
         assert_eq!((pay[2].their_goal, &pay[2].wait), (Some(9), &None));
-        let ride = given_to(&board, "ride");
+        let ride = given_to(&board, "ride", &titled);
         assert_eq!((ride[0].their_goal, ride[0].after.len()), (Some(4), 0));
     }
 }

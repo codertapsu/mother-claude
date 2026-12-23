@@ -6,7 +6,8 @@ import { MAX_TEAMS, TEAM_SLOT_ID_MAX, TeamSlot } from '../../core/team-links';
 import { TemplateEntry, lines } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
 import { TemplateEditor } from './template-editor';
-import { addTeam, removeTeam, teamsOf, updateTeam } from './template-teams';
+import { updateTemplate } from './template-graph';
+import { addTeam, removeTeam, sharedOf, teamsOf, updateTeam } from './template-teams';
 
 /**
  * The teams a template names to work for its own, in the template editor:
@@ -19,7 +20,7 @@ import { addTeam, removeTeam, teamsOf, updateTeam } from './template-teams';
   selector: 'mc-template-teams',
   imports: [IconComponent, TPipe],
   template: `
-    @if (teams().length || !ed.fixed()) {
+    @if (teams().length || shared() || !ed.fixed()) {
       <section class="teams">
         <div class="head">
           <h4 class="lbl">{{ 'Teams that work for it' | t }}</h4>
@@ -148,6 +149,24 @@ import { addTeam, removeTeam, teamsOf, updateTeam } from './template-teams';
             }
           </div>
         }
+        @if (teams().length || shared()) {
+          <label class="field">
+            <span class="lbl">{{ 'Files they share (one per line)' | t }}</span>
+            <textarea
+              class="mono"
+              rows="2"
+              name="shared"
+              placeholder="contracts/**"
+              [value]="shared()"
+              [readOnly]="!ed.editable()"
+              (change)="setShared(value($event))"
+            ></textarea>
+            <span class="field-hint">{{
+              'What the parts agree on: only this team changes it, and each of the others hears when it did.'
+                | t
+            }}</span>
+          </label>
+        }
       </section>
     }
   `,
@@ -213,9 +232,7 @@ export class TemplateTeamsComponent {
   protected readonly issues = computed(() =>
     this.ed
       .issues()
-      .filter(
-        (i) => i.target.kind === 'template' && (i.path === 'teams' || i.path.startsWith('teams[')),
-      ),
+      .filter((i) => i.target.kind === 'template' && /^(teams|shared)(\[|$)/.test(i.path)),
   );
 
   constructor() {
@@ -253,6 +270,14 @@ export class TemplateTeamsComponent {
   protected setOwns(n: number, typed: string): void {
     const owns = lines(typed);
     this.set(n, { owns: owns.length ? owns : undefined });
+  }
+
+  protected readonly shared = computed(() => sharedOf(this.ed.template()).join('\n'));
+
+  protected setShared(typed: string): void {
+    const shared = lines(typed);
+    const t = this.ed.template();
+    this.ed.apply(updateTemplate(t, { shared: shared.length ? shared : undefined }));
   }
 
   protected drop(n: number): void {

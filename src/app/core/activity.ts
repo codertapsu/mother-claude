@@ -120,7 +120,7 @@ export function normalizeActivityPage(v: unknown): ActivityPage {
 }
 
 /** A report row read field by field: every count a number. */
-function rowOf(v: unknown): ReportRow | null {
+export function normalizeReportRow(v: unknown): ReportRow | null {
   const o = rec(v);
   if (!o) return null;
   const n = (k: string) => num(o[k]) ?? 0;
@@ -165,7 +165,7 @@ export function normalizeTeamCosts(v: unknown): TeamCosts {
   const o = rec(v) ?? {};
   const goals: GoalCost[] = [];
   for (const g of Array.isArray(o['goals']) ? o['goals'] : []) {
-    const row = rowOf(g);
+    const row = normalizeReportRow(g);
     const r = rec(g);
     if (!row || !r) continue;
     const cost: GoalCost = { ...row };
@@ -180,7 +180,7 @@ export function normalizeTeamCosts(v: unknown): TeamCosts {
   }
   return {
     goals,
-    total: rowOf(o['total']),
+    total: normalizeReportRow(o['total']),
     pending: num(o['pending']) ?? 0,
     estimateNote: str(o['estimateNote']),
   };

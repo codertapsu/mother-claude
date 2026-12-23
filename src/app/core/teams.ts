@@ -374,6 +374,9 @@ export interface TeamTemplate {
   idleStopMinutes?: number;
   /** The teams that work for its team, each started by you (at most 8). */
   teams?: TeamSlot[];
+  /** The globs of the files those teams share (at most 20): each hears when
+   * one changes. */
+  shared?: string[];
   /** The folders it needs besides the home folder (at most 8). */
   folders?: FolderSlot[];
   flow?: Handoff[];
@@ -1166,6 +1169,21 @@ export interface GateRun {
   /** Its checks in turn, when it runs more than the gate (absent: the
    * gate alone, `cmd`). It stops at the first that does not pass. */
   steps?: GateStep[];
+  /** What the application it ran on was put together from, when its parts
+   * have repositories of their own: the team's own code first. */
+  together?: PartVersion[];
+}
+
+/** One part of an application as a run had it (`board::Version`). */
+export interface PartVersion {
+  /** The folder of the whole; absent: the leading team's own code. */
+  mount?: string;
+  /** Its team's label, or the title of one nobody started. */
+  team: string;
+  /** Absent: it was not in it. */
+  commit?: string;
+  /** The leading lead accepted that version. */
+  accepted?: boolean;
 }
 
 /** One check of a run (`board::GateStep`): its id (`gate` for the
@@ -1488,6 +1506,8 @@ export interface TeamPaused {
   by: string;
   /** It was asked to stop at once, steps cut off. */
   now?: boolean;
+  /** Paused with its whole application: they go on together. */
+  whole?: boolean;
   /** The roles whose session still works until its safe moment. */
   pausing?: string[];
 }
@@ -1838,10 +1858,15 @@ export interface TeamMessage {
   at: number;
   /** The role that wrote it, or `THREAD_USER`. */
   from: string;
+  /** The other team whose lead wrote it (`from` is that session's name). */
+  fromTeam?: TeamName;
   /** The role it is for, or `THREAD_ALL`. */
   to: string;
-  /** The task it is about. */
+  /** The other team whose lead it is for (`to` is that session's name). */
+  toTeam?: TeamName;
+  /** The task it is about; the goal, when another team's lead wrote it. */
   task?: number;
+  goal?: number;
   text: string;
   /** The roles it has not reached yet. */
   waiting?: string[];
@@ -2562,6 +2587,20 @@ export function finishedWords(f: GoalFinished): string {
   }
 }
 
+/** One part of the application a run was put together from: "apps/pay:
+ * shop-pay, the version accepted (1a2b3c4d5e6f)". */
+export function partWords(p: PartVersion): string {
+  if (!p.mount) return tr('{team}: its own code ({commit})', facts(p));
+  if (!p.commit) return tr('{folder}: not in it, as nobody started {team}', facts(p));
+  return p.accepted
+    ? tr('{folder}: {team}, the version accepted ({commit})', facts(p))
+    : tr('{folder}: {team}, as it was before its work ({commit})', facts(p));
+}
+
+function facts(p: PartVersion): Record<string, string> {
+  return { folder: p.mount ?? '', team: p.team, commit: p.commit ? shortCommit(p.commit) : '' };
+}
+
 /** Where a pull request's branch was found on this computer when its goal
  * closed (`Finished::pushed`), else '' (not read). */
 export function pushedWords(f: GoalFinished): string {
@@ -2605,12 +2644,14 @@ export function upsertMessage(
 /** Who wrote a message of a team's thread: a role's title, or "You". */
 export function messageAuthor(team: TeamView, m: TeamMessage): string {
   if (m.from === THREAD_USER) return tr('You');
+  if (m.fromTeam) return tr('The lead of {team}', { team: m.fromTeam.label });
   return roleTitles(team, [m.from]);
 }
 
 /** Who a message is for: a role's title, or "every role". */
 export function messageRecipient(team: TeamView, m: TeamMessage): string {
   if (m.to === THREAD_ALL) return tr('every role');
+  if (m.toTeam) return tr('the lead of {team}', { team: m.toTeam.label });
   return roleTitles(team, [m.to]);
 }
 
@@ -2856,7 +2897,7 @@ export function openCount(team: TeamView): number {
 
 /** What `PATCH /api/teams/{id}/settings` changes at the top of a team's
  * template (`roster::SETTINGS`). */
-export const TEAM_SETTINGS = ['approvals', 'review', 'flow', 'idleStopMinutes'] as const;
+export const TEAM_SETTINGS = ['approvals', 'review', 'flow', 'idleStopMinutes', 'shared'] as const;
 
 /** What it changes of `integration` (`roster::INTEGRATION`): everything but
  * the team's branch. */

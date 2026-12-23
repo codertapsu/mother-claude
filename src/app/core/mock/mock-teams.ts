@@ -90,6 +90,7 @@ import {
 } from '../teams';
 import type { StartLink } from '../team-links';
 import BUILTIN_TEMPLATES from './builtin-templates.json';
+import { MockApplication } from './mock-application';
 import { MockLinks } from './mock-links';
 
 const M = 60_000;
@@ -751,6 +752,20 @@ export class MockTeams {
     update: (team, f) => this.update(team, f),
   });
 
+  /** The teams of an application, at once. */
+  private readonly application = new MockApplication({
+    teams: this.teams,
+    tasks: this.tasks,
+    goals: this.goals,
+    needs: (t) => (t.stopped ? [] : this.needsOf(t)),
+    cost: (t) => this.costsOf(t),
+    asksLeader: (t, g) => this.links.asksLeader(t, g),
+    working: (t) => this.pauseAsks(t),
+    pause: (t, now) => void this.pauseIt(t, now, true),
+    goOn: (t) => void this.goOn(t),
+    stop: (t) => void this.stopIt(t),
+  });
+
   constructor(private readonly host: TeamsHost) {
     this.seed(Date.now());
     this.seedLinked(Date.now());
@@ -844,21 +859,13 @@ export class MockTeams {
       this.host.broadcast({ t: 'teams', removed: team.id });
       return new Response(null, { status: 204 });
     }
-    const between = this.links.route(team, rest, method, b);
+    const between =
+      this.links.route(team, rest, method, b) ?? this.application.route(team, rest, method, b);
     if (between) return between;
     if (rest === 'stop' && method === 'POST') {
       const linked = this.links.confirm(team, 'stop', b['confirmLinks'] === true);
       if (linked) return linked;
-      if (!team.stopped) this.noteTeam(team, 'stop');
-      const view = this.update(team, (t) => {
-        t.stopped = true;
-        for (const r of t.roles) {
-          if (r.state !== 'notStarted') r.state = r.sessionId ? 'stopped' : 'notStarted';
-          r.waitReasons = undefined;
-        }
-      });
-      this.linkedChanged(view);
-      return json(view);
+      return json(this.stopIt(team));
     }
     if (rest === 'resume' && method === 'POST') {
       const unconfirmed = this.confirmGate(
@@ -1663,6 +1670,35 @@ export class MockTeams {
     return res;
   }
 
+  private stopIt(team: TeamView): TeamView {
+    if (!team.stopped) this.noteTeam(team, 'stop');
+    const view = this.update(team, (t) => {
+      t.stopped = true;
+      delete t.paused;
+      for (const r of t.roles) {
+        if (r.state !== 'notStarted') r.state = r.sessionId ? 'stopped' : 'notStarted';
+        r.waitReasons = undefined;
+        delete r.paused;
+      }
+    });
+    this.linkedChanged(view);
+    return view;
+  }
+
+  /** The roles of ours a pause would interrupt. */
+  private working(team: TeamView): RoleView[] {
+    return team.roles.filter((r) => r.state === 'running' && pausesHere(r));
+  }
+
+  /** What a pause shows of them first. */
+  private pauseAsks(team: TeamView): object[] {
+    return this.working(team).map((r, i) => ({
+      role: r.id,
+      title: r.title,
+      preview: demoPreview(r, i),
+    }));
+  }
+
   /** `POST /teams/{id}/pause` (`pause::pause`): what works is shown first
    * (`409 confirm_pause`); confirmed, the roles that work finish their step
    * a few seconds later (at once with `now`), the others pause at once, a
@@ -1675,25 +1711,26 @@ export class MockTeams {
     if (team.paused) {
       return json(now && team.paused.pausing?.length ? this.settlePause(team.id, true) : team);
     }
-    const ours = (r: RoleView) => !!r.sessionId && !r.foreign && !r.machine;
-    const working = team.roles.filter((r) => r.state === 'running' && ours(r));
-    if (working.length && b['confirmed'] !== true) {
+    const roles = this.pauseAsks(team);
+    if (roles.length && b['confirmed'] !== true) {
       return failWith(
         409,
         'confirm_pause',
         "Work runs in the team's sessions: confirm to pause it.",
-        {
-          roles: working.map((r, i) => ({
-            role: r.id,
-            title: r.title,
-            preview: demoPreview(r, i),
-          })),
-        },
+        { roles },
       );
     }
+    return json(this.pauseIt(team, now, false));
+  }
+
+  private pauseIt(team: TeamView, now: boolean, whole: boolean): TeamView {
     const at = Date.now();
     // A role in a step finishes it; one that waits for an answer stops now.
-    const steps = new Set(working.filter((_, i) => i % 2 === 0).map((r) => r.id));
+    const steps = new Set(
+      this.working(team)
+        .filter((_, i) => i % 2 === 0)
+        .map((r) => r.id),
+    );
     const paused = this.update(team, (t) => {
       const pausing: string[] = [];
       for (const r of t.roles) {
@@ -1708,14 +1745,15 @@ export class MockTeams {
           r.paused = 'pausing';
           pausing.push(r.id);
         } else if (r.state === 'running' || r.state === 'idle') {
-          r.paused = ours(r) ? 'paused' : r.state === 'running' ? 'told' : undefined;
-          if (ours(r)) r.state = 'idle';
+          r.paused = pausesHere(r) ? 'paused' : r.state === 'running' ? 'told' : undefined;
+          if (pausesHere(r)) r.state = 'idle';
         }
       }
       t.paused = {
         since: at,
         by: this.host.desktop ? 'Desktop' : 'Phone',
         ...(now ? { now } : {}),
+        ...(whole ? { whole } : {}),
         ...(pausing.length ? { pausing } : {}),
       };
     });
@@ -1723,7 +1761,7 @@ export class MockTeams {
       setTimeout(() => this.settlePause(team.id, false), 4000);
     }
     this.noteTeam(team, 'pause', now ? { now } : {});
-    return json(paused);
+    return paused;
   }
 
   /** The roles that finished their step are paused (`now`: cut off). */
@@ -1744,18 +1782,20 @@ export class MockTeams {
   /** `POST /teams/{id}/unpause` (`pause::go_on`). */
   private unpauseTeam(team: TeamView): Response {
     if (!team.paused) return fail(409, 'not_paused', "The team isn't paused.");
+    return json(this.goOn(team));
+  }
+
+  private goOn(team: TeamView): TeamView {
     this.noteTeam(team, 'unpause');
-    return json(
-      this.update(team, (t) => {
-        delete t.paused;
-        for (const r of t.roles) {
-          if (r.paused) {
-            if (r.paused === 'pausing') r.state = 'running';
-            delete r.paused;
-          }
+    return this.update(team, (t) => {
+      delete t.paused;
+      for (const r of t.roles) {
+        if (r.paused) {
+          if (r.paused === 'pausing') r.state = 'running';
+          delete r.paused;
         }
-      }),
-    );
+      }
+    });
   }
 
   private roleAction(
@@ -3372,6 +3412,33 @@ export class MockTeams {
    * from the task's number (every round one end). */
   private costs(team: TeamView): Response {
     const goals = this.goals.get(team.id) ?? [];
+    const { byGoal, total } = this.costsOf(team);
+    const order = [...byGoal.keys()].sort((a, c) =>
+      a === undefined ? 1 : c === undefined ? -1 : a - c,
+    );
+    return json({
+      goals: order.map((id) => {
+        const g = goals.find((x) => x.id === id);
+        return {
+          ...byGoal.get(id),
+          ...(id !== undefined ? { goal: id } : {}),
+          ...(g
+            ? { title: g.title, status: g.status, neededYou: this.neededYou(team, g).total }
+            : {}),
+        };
+      }),
+      total,
+      pending: 0,
+      estimateNote:
+        'Estimates: token usage from the sessions’ transcripts priced at first-party API rates. On plan accounts (Pro, Max, Team) the work is paid in usage windows, so dollars are what it would have cost through the API.',
+    });
+  }
+
+  /** What the work of `team` cost, by goal and in all. */
+  private costsOf(team: TeamView): {
+    byGoal: Map<number | undefined, ReportRow>;
+    total: ReportRow;
+  } {
     const row = (): ReportRow => ({
       class: 'all',
       model: 'all',
@@ -3416,25 +3483,8 @@ export class MockTeams {
       add(total, t);
       byGoal.set(t.goalId, r);
     }
-    const order = [...byGoal.keys()].sort((a, c) =>
-      a === undefined ? 1 : c === undefined ? -1 : a - c,
-    );
-    return json({
-      goals: order.map((id) => {
-        const g = goals.find((x) => x.id === id);
-        return {
-          ...finish(byGoal.get(id) ?? row()),
-          ...(id !== undefined ? { goal: id } : {}),
-          ...(g
-            ? { title: g.title, status: g.status, neededYou: this.neededYou(team, g).total }
-            : {}),
-        };
-      }),
-      total: finish(total),
-      pending: 0,
-      estimateNote:
-        'Estimates: token usage from the sessions’ transcripts priced at first-party API rates. On plan accounts (Pro, Max, Team) the work is paid in usage windows, so dollars are what it would have cost through the API.',
-    });
+    for (const [id, r] of byGoal) byGoal.set(id, finish(r));
+    return { byGoal, total: finish(total) };
   }
 
   /** What a goal asked of you (`retro::needed_you`), as far as the mock's
@@ -4285,6 +4335,7 @@ export class MockTeams {
       this.goals.set(s.team.id, s.goals);
       this.tasks.set(s.team.id, s.tasks);
       this.nextTask.set(s.team.id, Math.max(...s.tasks.map((t) => t.id)) + 1);
+      this.threads.set(s.team.id, s.messages);
       this.made.add(s.team.project);
     }
     for (const t of [...this.teams.values()]) this.recount(t);
@@ -5317,6 +5368,9 @@ function json(body: unknown, status = 200): Response {
 function fail(status: number, code: string, message: string): Response {
   return json({ error: { code, message } }, status);
 }
+
+/** A role session a pause holds here: ours, on this computer. */
+const pausesHere = (r: RoleView) => !!r.sessionId && !r.foreign && !r.machine;
 
 /** What `409 confirm_pause` shows of a role session that works: the first
  * one runs a step (and a background agent), the next waits for an answer. */

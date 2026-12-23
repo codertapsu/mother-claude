@@ -12,7 +12,7 @@ import type {
   TeamRequest,
   TeamSlot,
 } from '../team-links';
-import type { RoleView, TeamGoal, TeamNeed, TeamTask, TeamView } from '../teams';
+import type { RoleView, TeamGoal, TeamMessage, TeamNeed, TeamTask, TeamView } from '../teams';
 
 const M = 60_000;
 const GB = 1024 ** 3;
@@ -133,13 +133,16 @@ export class MockLinks {
     }
     const slot =
       request?.slot ?? (this.slots.get(leader.id) ?? []).find((s) => s.id === asked.slot);
+    const copy = this.copies.get(project) === leader.project;
+    const mount = asked.mount ?? slot?.mount;
     return {
       team: leader.id,
       label: leader.label,
-      copy: this.copies.get(project) === leader.project,
+      copy,
       plans: asked.plans ?? 'lead',
       ...((asked.owns ?? slot?.owns)?.length ? { owns: asked.owns ?? slot?.owns } : {}),
       ...(slot ? { slot: slot.id } : {}),
+      ...(!copy && mount ? { mount } : {}),
     };
   }
 
@@ -218,6 +221,7 @@ export class MockLinks {
           const l = t.ledBy as TeamLink;
           if (b['plans'] === 'lead' || b['plans'] === 'user') l.plans = b['plans'];
           if (Array.isArray(b['owns'])) l.owns = b['owns'].map(text).filter(Boolean);
+          if (typeof b['mount'] === 'string') l.mount = text(b['mount']) || undefined;
         }),
       );
     }
@@ -400,7 +404,13 @@ export class MockLinks {
           sessionId: 'c4d5e6f7-0000-4000-8000-00000000c011',
           startedAt: now - 50 * M,
         },
-        roleView('superapp-pay', 'dev', 'Developer'),
+        {
+          ...roleView('superapp-pay', 'dev', 'Developer'),
+          state: 'running',
+          sessionId: 'c4d5e6f7-0000-4000-8000-00000000c012',
+          startedAt: now - 40 * M,
+          currentTask: 4,
+        },
       ],
       ledBy: {
         team: shop.id,
@@ -425,7 +435,7 @@ export class MockLinks {
       ...at,
       ...t,
     });
-    const forPay = (goal: number) => ({ id: pay.id, label: pay.label, goal });
+    const forPay = (goal?: number) => ({ id: pay.id, label: pay.label, goal });
     const from = (n: number) => ({ team: shop.id, label: shop.label, task: n, code });
     const shopBoard: Seed = {
       team: shop,
@@ -442,6 +452,24 @@ export class MockLinks {
         },
       ],
       tasks: [
+        task({
+          id: 6,
+          title: 'Invoices for companies',
+          goal: 'An invoice with the company’s tax number.',
+          team: forPay(),
+          dependsOn: [4],
+          wait: { kind: 'deps', on: [4] },
+          blocked: 'Waits for task 4 to be done.',
+        }),
+        task({
+          id: 5,
+          title: 'Receipts',
+          goal: 'A receipt by mail for every payment.',
+          team: forPay(3),
+          wait: { kind: 'team', team: pay.label, on: [3] },
+          blocked: 'With the superapp-pay team: its goal 3.',
+          updatedAt: now - 95 * M,
+        }),
         task({
           id: 4,
           title: 'Show payments in the basket',
@@ -491,10 +519,39 @@ export class MockLinks {
           endedAt: now - 25 * 60 * M,
         }),
       ],
+      messages: [
+        {
+          id: 1,
+          at: now - 14 * M,
+          from: 'lead',
+          to: 'superapp-pay/lead',
+          toTeam: { team: pay.id, label: pay.label },
+          task: 3,
+          text: 'Amounts are in cents from now on: docs/contracts/payments.md says it. Plan refunds on that.',
+        },
+        {
+          id: 2,
+          at: now - 13 * M,
+          from: 'superapp-pay/lead',
+          fromTeam: { team: pay.id, label: pay.label },
+          to: 'lead',
+          text: 'Taken in. The plan for refunds is ready for you.',
+        },
+      ],
     };
     const payBoard: Seed = {
       team: pay,
       goals: [
+        {
+          id: 3,
+          title: 'Receipts',
+          brief: 'A receipt by mail for every payment.',
+          status: 'active',
+          base: code,
+          from: from(5),
+          createdBy: 'the superapp team',
+          ...at,
+        },
         {
           id: 2,
           title: 'Refunds',
@@ -502,7 +559,15 @@ export class MockLinks {
             'Give the money back when a sale fails.\n\nDone when:\n- A refunded test card shows the refund\n\n(Task 3 of the superapp team, which leads this one.)',
           status: 'planning',
           askedAt: now - 12 * M,
-          from: from(3),
+          from: {
+            ...from(3),
+            shared: {
+              changed: '4bf0c2d1e8a94c0e9d3a5b7f6c1e2d3f4a5b6c7d',
+              files: ['docs/contracts/payments.md'],
+              count: 1,
+              toldAt: now - 15 * M,
+            },
+          },
           createdBy: 'the superapp team',
           ...at,
         },
@@ -522,6 +587,25 @@ export class MockLinks {
       ],
       tasks: [
         task({
+          id: 4,
+          title: 'Send the receipt by mail',
+          goal: 'After a payment went through, once.',
+          role: 'dev',
+          goalId: 3,
+          status: 'in_progress',
+          claimedBy: 'c4d5e6f7-0000-4000-8000-00000000c012',
+          updatedAt: now - 18 * M,
+        }),
+        task({
+          id: 3,
+          title: 'The receipt',
+          goal: 'What it says, in both languages.',
+          role: 'dev',
+          goalId: 3,
+          status: 'done',
+          endedAt: now - 45 * M,
+        }),
+        task({
           id: 2,
           title: 'The refund call',
           goal: 'Call the bank and write the receipt.',
@@ -539,14 +623,34 @@ export class MockLinks {
           endedAt: now - 30 * M,
         }),
       ],
+      messages: [
+        {
+          id: 1,
+          at: now - 14 * M,
+          from: 'superapp/lead',
+          fromTeam: { team: shop.id, label: shop.label },
+          to: 'lead',
+          goal: 2,
+          text: 'Amounts are in cents from now on: docs/contracts/payments.md says it. Plan refunds on that.',
+        },
+        {
+          id: 2,
+          at: now - 13 * M,
+          from: 'lead',
+          to: 'superapp/lead',
+          toTeam: { team: shop.id, label: shop.label },
+          text: 'Taken in. The plan for refunds is ready for you.',
+        },
+      ],
     };
     return [shopBoard, payBoard];
   }
 }
 
-/** One of the demo's linked teams, with its board. */
+/** One of the demo's linked teams, with its board and its thread. */
 export interface Seed {
   team: TeamView;
   goals: TeamGoal[];
   tasks: TeamTask[];
+  messages: TeamMessage[];
 }

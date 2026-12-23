@@ -5,7 +5,7 @@
 // one is being typed.
 
 import { tr } from '../../core/i18n/i18n';
-import { MAX_OWNS, MAX_TEAMS, TEAM_SLOT_ID_MAX, TeamSlot } from '../../core/team-links';
+import { MAX_OWNS, MAX_SHARED, MAX_TEAMS, TEAM_SLOT_ID_MAX, TeamSlot } from '../../core/team-links';
 import { TeamTemplate } from '../../core/teams';
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -57,9 +57,17 @@ export function removeTeam(t: TeamTemplate, n: number): TeamTemplate {
   );
 }
 
+/** The files its teams share: their globs, as they are. */
+export function sharedOf(t: TeamTemplate): string[] {
+  return Array.isArray(t.shared) ? t.shared.filter((g) => typeof g === 'string') : [];
+}
+
 /** What the server would refuse of them at once. */
 export function teamIssues(t: TeamTemplate, add: (path: string, message: string) => void): void {
   const all = teamsOf(t);
+  if (sharedOf(t).length > MAX_SHARED) {
+    add('shared', tr('At most {n} globs.', { n: MAX_SHARED }));
+  }
   if (all.length > MAX_TEAMS) {
     add('teams', tr('At most {n} teams work for one.', { n: MAX_TEAMS }));
   }

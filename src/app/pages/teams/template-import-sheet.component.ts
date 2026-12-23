@@ -29,7 +29,7 @@ import { LeftOut, TemplateImport } from '../../core/template-file';
 import { SheetComponent } from '../../shared/sheet.component';
 import { TimeAgoComponent } from '../../shared/time-ago.component';
 import { effortLabel, modeLabel } from '../../shared/util';
-import { teamsOf } from './template-teams';
+import { sharedOf, teamsOf } from './template-teams';
 
 /**
  * A template read from a file, shown whole before it becomes one of the
@@ -265,6 +265,12 @@ import { teamsOf } from './template-teams';
             </section>
           }
 
+          @if (shared(); as files) {
+            <p class="small wrap shared">
+              {{ 'Files its teams share: {files}.' | t: { files } }}
+            </p>
+          }
+
           @if (error()) {
             <p class="notice error" role="alert">{{ error() }}</p>
           }
@@ -311,6 +317,10 @@ import { teamsOf } from './template-teams';
       .text {
         margin: 0;
         white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      .wrap {
+        margin: 0;
         overflow-wrap: anywhere;
       }
       .facts {
@@ -382,6 +392,10 @@ export class TemplateImportSheetComponent {
   protected readonly teams = computed<TeamSlot[]>(() => {
     const p = this.plan();
     return p ? teamsOf(p.template) : [];
+  });
+  protected readonly shared = computed(() => {
+    const p = this.plan();
+    return p ? sharedOf(p.template).join(', ') : '';
   });
   protected readonly gate = computed(() => this.plan()?.template.integration?.gate?.trim() ?? '');
   /** Every check besides the gate, with what it is for: shown whole, as

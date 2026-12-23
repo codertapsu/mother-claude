@@ -88,6 +88,7 @@ import {
 } from './schedules';
 import { PinsView, normalizePins } from './pins';
 import { RestartsView, normalizeRestarts } from './restarts';
+import { TeamApplication, normalizeApplication } from './application';
 import {
   ActivityPage,
   ActivityQuery,
@@ -1706,7 +1707,10 @@ export class ApiService {
 
   /** Who answers the plans of a team that works for another, and what it
    * owns. */
-  changeTeamLink(id: string, body: { plans?: LinkPlans; owns?: string[] }): Promise<TeamView> {
+  changeTeamLink(
+    id: string,
+    body: { plans?: LinkPlans; owns?: string[]; mount?: string },
+  ): Promise<TeamView> {
     return this.req<TeamView>(`/teams/${enc(id)}/link`, {
       method: 'PATCH',
       body: JSON.stringify(body),
@@ -1750,6 +1754,31 @@ export class ApiService {
    * what waited for its roles handed over. `409 not_paused`. */
   unpauseTeam(id: string): Promise<TeamView> {
     return this.post<TeamView>(`/teams/${enc(id)}/unpause`, {});
+  }
+
+  /** Every team of the application team `id` is in, at once. */
+  async teamApplication(id: string): Promise<TeamApplication> {
+    return normalizeApplication(await this.req<unknown>(`/teams/${enc(id)}/application`));
+  }
+
+  /** Every team of it that runs pauses, so that they go on together; `409
+   * confirm_pause` (its `roles` each with their team) while work runs. */
+  async pauseApplication(id: string, body: TeamPauseBody): Promise<TeamApplication> {
+    return normalizeApplication(
+      await this.post<unknown>(`/teams/${enc(id)}/application/pause`, body),
+    );
+  }
+
+  /** The teams that were paused together go on. */
+  async unpauseApplication(id: string): Promise<TeamApplication> {
+    return normalizeApplication(
+      await this.post<unknown>(`/teams/${enc(id)}/application/unpause`, {}),
+    );
+  }
+
+  /** Every team of it stops. */
+  async stopApplication(id: string): Promise<TeamApplication> {
+    return normalizeApplication(await this.post<unknown>(`/teams/${enc(id)}/application/stop`, {}));
   }
 
   /** A team's routines, each whole, and its computer's zone. */

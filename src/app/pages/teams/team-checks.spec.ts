@@ -258,12 +258,26 @@ describe('TeamComponent: the checks on a goal’s whole change', () => {
               { check: 'build', cmd: 'npm run build', state: 'passed', exit: 0 },
               { check: 'e2e', cmd: 'npm run e2e', state: 'failed', exit: 1, tail: '1 failed' },
             ],
+            commit: 'c'.repeat(40),
+            together: [
+              { team: 'shop', commit: 'a'.repeat(40), accepted: true },
+              { mount: 'apps/pay', team: 'pay', commit: 'b'.repeat(40), accepted: true },
+              { mount: 'apps/map', team: 'Map' },
+            ],
           }),
         },
       }),
     ];
     const el = await render();
     const s = await openGoal(el);
+    // It ran on several repositories put together: which version of each,
+    // never the commit of Mother Claude's own.
+    expect([...s.querySelectorAll('.together li')].map((l) => text(l))).toEqual([
+      'shop: its own code (aaaaaaaaaaaa)',
+      'apps/pay: pay, the version accepted (bbbbbbbbbbbb)',
+      'apps/map: not in it, as nobody started Map',
+    ]);
+    expect(text(s.querySelector('mc-task-gate'))).not.toContain('cccccccccccc');
     expect(text(s.querySelector('.final .warn-line'))).toBe(
       'The checks failed on its whole change: the lead writes the fix tasks, and the checks run again once they have ended, then stage lead.',
     );

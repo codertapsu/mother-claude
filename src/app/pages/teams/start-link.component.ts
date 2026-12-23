@@ -208,6 +208,24 @@ const OTHER = '';
             'The only files its roles may change, its lead’s too. None: every file.' | t
           }}</span>
         </label>
+        @if (place() === 'folder') {
+          <label class="field">
+            <span class="field-label">{{ 'Where it belongs in the whole application' | t }}</span>
+            <input
+              name="mount"
+              class="mono"
+              spellcheck="false"
+              autocapitalize="off"
+              placeholder="apps/pay"
+              [ngModel]="mount()"
+              (ngModelChange)="mount.set($event)"
+            />
+            <span class="field-hint">{{
+              'The checks on the whole put its accepted version at this folder. Empty: it is left out.'
+                | t
+            }}</span>
+          </label>
+        }
         <div class="field" role="radiogroup" [attr.aria-label]="'Its plans and questions' | t">
           <span class="field-label">{{ 'Its plans and questions' | t }}</span>
           <label class="check">
@@ -336,6 +354,8 @@ export class StartLinkComponent {
     this.auth.isDesktop() && !this.slot()?.mount ? 'copy' : 'folder',
   );
   protected readonly owns = linkedSignal(() => (this.slot()?.owns ?? []).join('\n'));
+  /** For a repository of its own: its folder of the whole. */
+  protected readonly mount = linkedSignal(() => this.slot()?.mount ?? '');
   protected readonly plans = signal<LinkPlans>('lead');
   protected readonly name = linkedSignal(() => {
     const l = this.leader();
@@ -458,10 +478,14 @@ export class StartLinkComponent {
     const owns = lines(this.owns());
     const request = this.request()?.id;
     const slot = request === undefined ? this.slot()?.id : undefined;
+    // (The part says it already, unless you changed it.)
+    const mount = this.mount().trim();
+    const named = this.place() === 'folder' && mount !== (this.slot()?.mount ?? '');
     return {
       team: l.id,
       plans: this.plans(),
       owns,
+      ...(named ? { mount } : {}),
       ...(slot ? { slot } : {}),
       ...(request === undefined ? {} : { request }),
     };

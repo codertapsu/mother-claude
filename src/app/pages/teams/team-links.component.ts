@@ -3,26 +3,16 @@ import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 
 import { ApiService, describeError } from '../../core/api.service';
-import { tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
-import { LinkPlans, MAX_OWNS, TeamName, TeamSlotView, linkWords } from '../../core/team-links';
+import { LinkPlans, MAX_OWNS, linkWords } from '../../core/team-links';
 import { TeamView, lines } from '../../core/teams';
 
-/** A row of the teams that work for this one: a team, a part its template
- * names, or both. */
-interface Row {
-  key: string;
-  title: string;
-  team?: TeamName;
-  slot?: TeamSlotView;
-}
-
 /**
- * The teams beside this one (docs/TEAMS.md "Teams that work for a team"), on
- * its page: the one it works for — what it owns there and who answers its
- * plans, which you may change here — or the ones that work for it, and the
- * parts its template names that nobody has started. Nothing for a team that
- * stands alone.
+ * The team this one works for (docs/TEAMS.md "Teams that work for a team"),
+ * on its page: what it owns there, the folder of the whole its own
+ * repository belongs at and who answers its plans, which you may change
+ * here. Nothing for a team that works for no other (the ones it leads are
+ * in `TeamApplicationComponent`).
  */
 @Component({
   selector: 'mc-team-links',
@@ -63,6 +53,17 @@ interface Row {
                 : ('You approve the plans of its goals and answer its questions.' | t)
             }}
           </li>
+          @if (!l.copy && !l.gone) {
+            <li>
+              {{
+                l.mount
+                  ? ('In the whole application it belongs at {folder}: the checks on the whole run with its accepted version.'
+                    | t: { folder: l.mount })
+                  : ('It is not in the checks on the whole application: say where it belongs with Change.'
+                    | t)
+              }}
+            </li>
+          }
         </ul>
         @if (open()) {
           <form class="stack" (ngSubmit)="save()">
@@ -79,6 +80,26 @@ interface Row {
                 'The only files its roles may change, its lead’s too. None: every file.' | t
               }}</span>
             </label>
+            @if (!l.copy) {
+              <label class="field">
+                <span class="field-label">{{
+                  'Where it belongs in the whole application' | t
+                }}</span>
+                <input
+                  name="mount"
+                  class="mono"
+                  spellcheck="false"
+                  autocapitalize="off"
+                  placeholder="apps/pay"
+                  [ngModel]="mount()"
+                  (ngModelChange)="mount.set($event)"
+                />
+                <span class="field-hint">{{
+                  'The checks on the whole put its accepted version at this folder. Empty: it is left out.'
+                    | t
+                }}</span>
+              </label>
+            }
             <div class="field" role="radiogroup" [attr.aria-label]="'Its plans and questions' | t">
               <span class="field-label">{{ 'Its plans and questions' | t }}</span>
               <label class="check">
@@ -122,45 +143,6 @@ interface Row {
           </form>
         }
       </section>
-    } @else if (rows().length) {
-      <section data-link="leads">
-        <h2>{{ 'Teams that work for it' | t }}</h2>
-        <ul class="teams">
-          @for (r of rows(); track r.key) {
-            <li
-              class="card item"
-              [attr.data-team]="r.team?.team ?? null"
-              [attr.data-slot]="r.slot?.id"
-            >
-              <div class="grow">
-                <strong class="name">{{ r.title }}</strong>
-                @if (r.team; as t) {
-                  · <a [routerLink]="['/teams', t.team]">{{ t.label }}</a>
-                } @else {
-                  {{ ' ' }}<span class="badge">{{ 'not started' | t }}</span>
-                }
-                @if (r.slot?.description) {
-                  <div class="small muted">{{ r.slot?.description }}</div>
-                }
-                @if (place(r); as p) {
-                  <div class="mono small muted">{{ p }}</div>
-                }
-              </div>
-              @if (!r.team && r.slot) {
-                <button
-                  class="btn small"
-                  type="button"
-                  name="start-slot"
-                  [disabled]="team().stopped"
-                  (click)="start.emit(r.slot)"
-                >
-                  {{ 'Start it' | t }}
-                </button>
-              }
-            </li>
-          }
-        </ul>
-      </section>
     }
   `,
   styles: [
@@ -168,12 +150,8 @@ interface Row {
       :host {
         display: block;
       }
-      .led,
-      .item {
-        margin: 0;
-      }
       .led {
-        margin-bottom: 0.75rem;
+        margin: 0 0 0.75rem;
       }
       .row {
         gap: 0.5rem;
@@ -200,19 +178,6 @@ interface Row {
         align-items: baseline;
         font-size: 0.85rem;
       }
-      .teams {
-        list-style: none;
-        margin: 0 0 1rem;
-        padding: 0;
-        display: grid;
-        gap: 0.5rem;
-      }
-      .item {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 0.5rem;
-      }
     `,
   ],
 })
@@ -222,8 +187,6 @@ export class TeamLinksComponent {
   readonly team = input.required<TeamView>();
   /** The link was changed: the team as it is now. */
   readonly changedTeam = output<TeamView>();
-  /** A part nobody works on yet is to be started. */
-  readonly start = output<TeamSlotView>();
 
   protected readonly words = linkWords;
   protected readonly open = signal(false);
@@ -233,39 +196,25 @@ export class TeamLinksComponent {
   private readonly now = computed(() => ({
     owns: (this.team().ledBy?.owns ?? []).join('\n'),
     plans: this.team().ledBy?.plans ?? 'lead',
+    mount: this.team().ledBy?.mount ?? '',
   }));
   protected readonly owns = linkedSignal(() => this.now().owns);
   protected readonly plans = linkedSignal<LinkPlans>(() => this.now().plans);
+  protected readonly mount = linkedSignal(() => this.now().mount);
   protected readonly changed = computed(
-    () => lines(this.owns()).join('\n') !== this.now().owns || this.plans() !== this.now().plans,
+    () =>
+      lines(this.owns()).join('\n') !== this.now().owns ||
+      this.plans() !== this.now().plans ||
+      this.mount().trim() !== this.now().mount,
   );
   protected readonly tooMany = computed(() => lines(this.owns()).length > MAX_OWNS);
-
-  protected readonly rows = computed<Row[]>(() => {
-    const t = this.team();
-    const slots = t.teamSlots ?? [];
-    const filled = new Set(slots.map((s) => s.started?.team));
-    return [
-      ...slots.map((s) => ({ key: `slot ${s.id}`, title: s.title, team: s.started, slot: s })),
-      ...(t.leads ?? [])
-        .filter((l) => !filled.has(l.team))
-        .map((l) => ({ key: l.team, title: tr('Another part'), team: l })),
-    ];
-  });
-
-  /** What it owns, or where its repository belongs in the whole. */
-  protected place(r: Row): string {
-    if (r.slot?.mount) {
-      return tr('{folder}, a repository of its own', { folder: r.slot.mount });
-    }
-    return (r.slot?.owns ?? []).join(', ');
-  }
 
   protected toggle(): void {
     this.open.update((o) => !o);
     this.error.set('');
     this.owns.set(this.now().owns);
     this.plans.set(this.now().plans);
+    this.mount.set(this.now().mount);
   }
 
   protected async save(): Promise<void> {
@@ -273,7 +222,12 @@ export class TeamLinksComponent {
     this.busy.set(true);
     this.error.set('');
     try {
-      const body = { owns: lines(this.owns()), plans: this.plans() };
+      const mount = this.mount().trim();
+      const body = {
+        owns: lines(this.owns()),
+        plans: this.plans(),
+        ...(mount === this.now().mount ? {} : { mount }),
+      };
       this.changedTeam.emit(await this.api.changeTeamLink(this.team().id, body));
       this.open.set(false);
     } catch (e) {

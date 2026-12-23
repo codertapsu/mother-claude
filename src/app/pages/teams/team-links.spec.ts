@@ -305,18 +305,21 @@ describe('TeamComponent: the teams beside it', () => {
   it('lists the parts of a leading team, and starts one nobody works on', async () => {
     asDesktop();
     await render();
-    const rows = [...el().querySelectorAll('mc-team-links li')].map((r) => text(r));
-    expect(rows[0]).toContain('Payments · shop-pay');
-    expect(rows[0]).toContain('src/pay/**');
-    expect(rows[1]).toContain('Map not started');
-    expect(rows[1]).toContain('apps/map, a repository of its own');
-    expect(rows[2]).toBe('Another part · shop-art');
-    await click('mc-team-links [name="start-slot"]');
+    // (Its application could not be read: what its own view says.)
+    const rows = [...el().querySelectorAll('mc-team-application li')].map((r) => text(r));
+    expect(rows[0]).toContain('shop leads');
+    expect(rows[1]).toContain('Payments shop-pay');
+    expect(rows[1]).toContain('src/pay/**');
+    expect(rows[2]).toContain('Another part shop-art');
+    expect(rows[3]).toContain('Map not started');
+    expect(rows[3]).toContain('apps/map, a repository of its own');
+    await click('mc-team-application [name="start-slot"]');
     const sheet = el().querySelector('mc-start-team-sheet') as HTMLElement;
     const led = sheet.querySelector('select[name="led-by"]') as HTMLSelectElement;
     expect(text(led.selectedOptions[0])).toBe('shop — /Users/me/dev/shop');
     // It has a repository of its own: no copy is offered for it.
     expect((sheet.querySelector('input[value="folder"]') as HTMLInputElement).checked).toBe(true);
+    expect((sheet.querySelector('input[name="mount"]') as HTMLInputElement).value).toBe('apps/map');
     const template = sheet.querySelector('select[name="template"]') as HTMLSelectElement;
     expect(text(template.selectedOptions[0])).toBe('Module');
   });
@@ -446,6 +449,46 @@ describe('TeamComponent: the teams beside it', () => {
     expect(bodies).toEqual([{ owns: ['src/pay/**', 'docs/'], plans: 'user' }]);
     expect(text(card)).toContain('You approve the plans of its goals');
     expect(card.querySelector('form')).toBeNull();
+  });
+
+  it('says where a repository of its own belongs in the whole, and changes it', async () => {
+    const own = { ...link, copy: false, owns: undefined };
+    teams[pay.id] = { ...pay, copyOf: undefined, ledBy: own };
+    await render();
+    at.next(convertToParamMap({ id: pay.id }));
+    await settle();
+    const card = el().querySelector('mc-team-links') as HTMLElement;
+    expect(text(card)).toContain('It is not in the checks on the whole application');
+    const bodies: unknown[] = [];
+    backend.routes.set(`/teams/${pay.id}/link`, (_m, body) => {
+      bodies.push(body);
+      teams[pay.id] = { ...teams[pay.id], ledBy: { ...own, mount: 'apps/pay' } };
+      return { status: 200, body: teams[pay.id] };
+    });
+    await click('mc-team-links [name="change-link"]');
+    const mount = card.querySelector('[name="mount"]') as HTMLInputElement;
+    mount.value = ' apps/pay ';
+    mount.dispatchEvent(new Event('input'));
+    await settle();
+    await click('mc-team-links [name="save-link"]');
+    expect(bodies).toEqual([{ owns: [], plans: 'lead', mount: 'apps/pay' }]);
+    expect(text(card)).toContain('In the whole application it belongs at apps/pay');
+  });
+
+  it('says which change to the shared files its team was told of', async () => {
+    const shared = { changed: 'd'.repeat(40), files: ['contracts/pay.md'], count: 1, toldAt: 7 };
+    backend.routes.set(`/teams/${pay.id}/goals`, () => ({
+      status: 200,
+      body: { goals: [{ ...goal, from: { ...goal.from, shared } }] },
+    }));
+    await render();
+    at.next(convertToParamMap({ id: pay.id }));
+    await settle();
+    (el().querySelector('.goal-title') as HTMLElement).click();
+    await settle();
+    expect(text(el().querySelector('mc-goal-sheet .shared'))).toContain(
+      'Told that shared files changed: contracts/pay.md',
+    );
   });
 
   it('says that its work came back, and what for', async () => {

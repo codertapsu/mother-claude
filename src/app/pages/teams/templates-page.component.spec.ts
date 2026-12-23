@@ -87,6 +87,7 @@ const theirs: TeamTemplate = {
     },
     { id: 'ride', title: 'Ride', template: 'mini-app', mount: 'apps/ride' },
   ],
+  shared: ['contracts/**'],
 };
 
 describe('TemplatesPageComponent: a template to and from a file', () => {
@@ -273,6 +274,7 @@ describe('TemplatesPageComponent: a template to and from a file', () => {
       'It has a repository of its own, which belongs at apps/ride in the whole.',
     );
     expect(team(1)).not.toContain('It would own');
+    expect(text(sheet.querySelector('.shared'))).toBe('Files its teams share: contracts/**.');
     // The server checked what would be saved.
     const checked = backend.bodyOf('POST /team-templates/validate') as TeamTemplate;
     expect(checked.id).toBe('mine-2');
