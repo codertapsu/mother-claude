@@ -110,8 +110,10 @@ describe('Vietnamese Help, topics B', () => {
             expect(codes(v), `${id} §${i + 1}: “${e}”`).toEqual(codes(e));
           }
         });
+        // Code may hold `**` (a glob such as `src/**`): only the rest counts.
         for (const text of strings(vi)) {
-          expect(text.split('**').length % 2, `${id}: “${text}”`).toBe(1);
+          const bare = text.replace(/`[^`]+`/g, '');
+          expect(bare.split('**').length % 2, `${id}: “${text}”`).toBe(1);
         }
       });
 

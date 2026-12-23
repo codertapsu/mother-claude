@@ -3592,6 +3592,11 @@ const TOPICS: HelpTopicSource[] = [
       'export',
       'import',
       'change a team',
+      'several teams',
+      'module',
+      'mini-app',
+      'super app',
+      'copy',
     ],
     sections: [
       {
@@ -3638,7 +3643,7 @@ const TOPICS: HelpTopicSource[] = [
         intro:
           "What your running teams wait for from you is one list, **Needs you**: first on the **Teams** tab (every team's, each with its team) and on a team's page (its own, above the roles). The menu's **Teams** item and the phone's **Teams** tab show how many.",
         points: [
-          'Each line says what it is, how long it has waited and what it is about, with one button: **Plan to approve** (**Read the plan**), **Review** (**Review it**), **Final review** (**Review the change**), **Role asked for** (**Grant or decline**), **Question** (**Answer it**), **Role waits** and **Budget** (**Capacity**), **Role could not start** (**Start it again**), **Stalled** (**See the role**), **Waits for a computer** (**See the checks**) and **Gate** (**Confirm the command**, or **Give the gate to the lead**).',
+          'Each line says what it is, how long it has waited and what it is about, with one button: **Plan to approve** (**Read the plan**), **Review** (**Review it**), **Final review** (**Review the change**), **Role asked for** (**Grant or decline**), **Team asked for** (**Start or decline**), **Waits for a team** (**Open that team**), **Question** (**Answer it**), **Role waits** and **Budget** (**Capacity**), **Role could not start** (**Start it again**), **Stalled** (**See the role**), **Waits for a computer** (**See the checks**) and **Gate** (**Confirm the command**, or **Give the gate to the lead**).',
           "On a team's page the button answers it there; on the **Teams** tab it opens the team's page at that goal, task or request. Each team's card says how many of them are its own, such as **2 need you**.",
           'Your phone gets a notification when each one begins, and one reminder if it still waits after the time you chose under **What still needs you** in **Teams › Capacity › Settings** (an hour unless you change it).',
           'The list is worked out from the board and the team each time it is read: it survives a restart and is the same on every device. A stopped team needs nothing.',
@@ -3692,7 +3697,7 @@ const TOPICS: HelpTopicSource[] = [
           'Fill in **Title** and **What to do**: what and why, and what done looks like.',
           'Optional: under **For the goal**, choose the goal it is for, and under **Builds on (task numbers)** the tasks it builds on, such as `3, 4`: it starts once each of them is done (accepted) and the lead merged its work.',
           'Optional: write its **Acceptance criteria (one per line)**.',
-          'Pick the **Role** and the **Priority**. When roles share a kind, a choice such as **Any implementer** gives the task to the first of them that is free.',
+          'Pick the **Role** and the **Priority**. When roles share a kind, a choice such as **Any implementer** gives the task to the first of them that is free. When other teams work for this one, the list has them too.',
           'Optional: pick a **Class** and fill in **Files (one per line)** and **Constraints (one per line)**.',
           "Optional: under **Deliverables (one per line)**, name the files the task must leave in its role's folder, such as `docs/report.md`. Mother Claude checks each one when the task is finished.",
           'Press **Add the task**.',
@@ -3967,6 +3972,51 @@ const TOPICS: HelpTopicSource[] = [
         ],
       },
       {
+        heading: 'Several teams, one application',
+        intro:
+          'An application too large for one team is shared by several. One team leads it, and others each do a part: a module of the same repository, or a mini-app with a repository of its own.',
+        points: [
+          "The leading team's lead writes a task for a team instead of a role. It becomes a goal on that team's board, from the application's newest code: that team's lead plans it, and its roles do it.",
+          'Its plans and questions go to the leading lead, who passes on to you what only you can decide. You may answer any of them yourself at any time.',
+          "What the team finishes comes back to the leading team as a branch. That team's checks and reviews read it, its lead merges it, and what builds on it starts then. What they ask for opens the goal again. A team with a repository of its own is reviewed there instead.",
+          'A team keeps to the files it owns: Mother Claude refuses a change elsewhere by any of its roles, its lead too.',
+          'One team leads at most eight, and a team that works for another leads none.',
+        ],
+        tips: [
+          'One team is cheaper while a role can own a module, up to about three of them: every team adds a lead and a final review. Several pay off once each module has features of its own to plan, build and test at the same time.',
+        ],
+      },
+      {
+        heading: 'Start a team that works for another',
+        steps: [
+          "On the leading team's page, under **Teams that work for it**, press **Start it** beside a part its template names. Or press **Start a team** on any tab, and choose the team that leads it under **Works for another team**.",
+          "Under **Where it works**, choose a copy of the leading team's project (made on the desktop only), or a folder of yours for a team with a repository of its own.",
+          'For a copy, check **Name of the copy** and its folder. The lines below say how much room it takes, and what stays behind.',
+          'Under **What it owns there (one per line)**, list the files its roles may change, such as `src/pay/**`.',
+          'Under **Its plans and questions**, choose who answers: the leading lead, or **Ask me**.',
+          'Choose the rest and press **Start the team**. Mother Claude makes the copy first.',
+        ],
+        points: [
+          'A copy is a git clone on this computer without a remote, so nothing is pushed from it by mistake. What git ignores, such as dependencies, is not copied, except the files `.worktreeinclude` names. The permissions and the daily budget you gave the project hold in its copies.',
+          "On the team's page, the card that says whom it works for shows what it owns and who answers it. **Change** changes both while it runs.",
+          'Stopping or removing a team, or cancelling a task or a goal, first shows what another team waits for. While the leading team is stopped, its answers are yours to give. Removed, it leaves each of the others a team of its own.',
+          'Removing a team leaves its copy where it is.',
+        ],
+      },
+      {
+        heading: 'A team the lead asks for',
+        intro:
+          'A lead that finds a part of the work too large for a role can ask you for a team to do it. Asking starts nothing.',
+        steps: [
+          'Its line under **Needs you** says **Team asked for**; press **Start or decline**.',
+          'Read which part it would do, what it would own, and why.',
+          'Press **Start this team…** to open **Start a team** with that filled in, or write why and press **Decline**.',
+        ],
+        points: [
+          'The lead never asks for a folder, a computer, an account, a budget or a mode without permission prompts: you choose them as you start the team. It may have three requests open at a time.',
+        ],
+      },
+      {
         heading: 'Pause a team',
         steps: [
           "On the team's page, press **Pause the team**.",
@@ -4006,6 +4056,7 @@ const TOPICS: HelpTopicSource[] = [
           'Your own templates have **Edit**, **Duplicate** and delete. **Edit** opens the template as a diagram (**Visual**): drag a role to move it, and drag from the dot on its right edge to another role to send its finished work there next, to **Review** to add a stage that role reviews, or to **Merge** to choose who merges. **Add role** and **Auto-arrange** are above it.',
           'Select a role, an arrow, **Review** or **Merge** to change it in the panel beside the diagram (below it on a phone), which also does all a drag does. **JSON** shows the same template as text; **Check** puts each problem on its role or arrow and lists it, and **Save** keeps the template.',
           "With nothing selected, the panel's **Folders** names the folders besides the project (**Add a folder**); a role's **Works in** and **It also uses** choose its own. **What it is for** chooses the heading it is listed under.",
+          "For an application of several teams, **Teams that work for it** (**Add a team**) names each one: its part of the work, the template it is started from, and what it owns or where its own repository belongs. Each is started from the team's page.",
           "A worker's **Kind** lets roles share tasks: the first free role of the kind takes each task written for it, and keeps it. With nothing selected, **Who approves a goal’s plan** and **Who gives a goal’s final verdict** say whether the team decides or asks you.",
           "**Merge** also says **Who runs the gate** (with a **Time limit (minutes)** when Mother Claude does), lists the **Checks** besides it and, under **Once a goal is approved**, whether the work stays on the team's branch, the lead merges it, or the lead opens a pull request (**Target branch**).",
           '**Review in stages**, on **Merge**, adds review stages: a **Review** node between the roles and **Merge**, whose panel lists the stages in order (**Add a stage**), each with who reviews it (**Reviewed by**), **What it looks at**, whether it is for **Only a goal’s final review**, **Tasks it reviews** and **Only when these files change**, and the **Rounds before a new session**.',
@@ -4050,8 +4101,10 @@ const TOPICS: HelpTopicSource[] = [
           "The account's 5-hour window is nearly used up: only the lead starts at 85 %, nothing at 95 %.",
           'Claude refused a request on a rate limit: starts wait until the reset.',
           "The project's daily budget is spent.",
+          'Another team goes first: teams share the places here, and the one that runs the fewest role sessions starts next.',
         ],
         tips: [
+          'A role session with nothing to do gives its place to a team that waits, and a lead that waits for others rests until its next move. Both keep their conversation.',
           'A role waiting longer than 10 minutes sends a push notification.',
           "The rate limits Claude reported, and how much of each account's plan is left, are also on **Accounts › Usage**.",
         ],

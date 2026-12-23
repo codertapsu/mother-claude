@@ -35,6 +35,7 @@ Everything marked **verified** was checked against Claude Code 2.1.319 on
 | Role session | The role's Claude Code session: an **owned** one Mother Claude launched, or a **foreign** live session that took the role | the usual session store; named `<project>/<role>` |
 | Board | The project's tasks (packets, claims, progress, results, history) and the goals they are for | `<app data dir>/boards/<hash of the folder>.json` (0600) |
 | Goal | What the board's work is for: your brief for the team is the first; its tasks wait until its plan is approved, by the lead or by you (*Goals*), and until the goals it comes after are done (*Goals in order*); the lead asks you about it there (*Questions on a goal*) | on the board |
+| Link | Which team a team works for, what it owns there and who answers its plans (*Teams that work for a team*) | on the team that works for another (`Team.led_by`) |
 | Thread | What the team's roles and you wrote to each other (*Team messages*) | `<app data dir>/threads/<team id>.json` (0600); it goes away with the team |
 
 Nothing is ever written in the project or in an account's config directory
@@ -328,8 +329,9 @@ saved: each role's charter, every word, where it works and what it may
 change, its model and permissions (one without permission prompts
 marked), which roles start with the team, the gate and who runs it (one
 Mother Claude runs is confirmed when a team starts, as any: *The gate*),
-and what the lead does with a goal's work (*Finishing a goal*); with
-the server's **Check**, whose errors keep it out. **The computer each role
+what the lead does with a goal's work (*Finishing a goal*) and the teams
+it names (*Teams that work for a team*), none of which starts with it;
+with the server's **Check**, whose errors keep it out. **The computer each role
 runs on and any account are left out**, and listed: they name the pairings
 and sign-ins of whoever made the file (choose a role's computer in the
 editor, its account when starting a team). An id or a name taken here
@@ -357,14 +359,14 @@ Describe the team you need to any session: it can draft the template
 with `team_template_propose {template, why}` (`orchestration::proposals`;
 any session's tool, never a team tool). The template is checked as a
 save would check it, every problem answered at once so that the session
-fixes them in one go — a field no template or role has among them, which
-a save would keep unread. One that passes waits under Teams › Templates,
+fixes them in one go — a field no template, role or team it names has
+among them, which a save would keep unread. One that passes waits under Teams › Templates,
 **Proposed by your sessions**: its name, why, which session proposed it
 in which project and when, and a line when a save would refuse it now (a
 name taken since, say); the desktop hears of it as a notice. **The
 computers and accounts it names are left out**, as an import leaves them
-out, and said; a `[Mother Claude` in its charters and descriptions is
-opened up, as in a team message.
+out, and said; a `[Mother Claude` in its charters, its descriptions and
+the titles of the teams it names is opened up, as in a team message.
 
 *Read it whole* opens it in the import sheet (*A template to and from a
 file*): every charter, command and routine, every word. *Save* makes it
@@ -2281,16 +2283,16 @@ out of the audit log.
 
 | Tool | Who | What |
 |---|---|---|
-| `task_create` | lead; a worker proposes | write a packet for one role (`role`), or for any role of a kind (`kind`), for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`), with the files it must deliver (`deliverables`, *Deliverables*); a worker's is a proposal from the task it holds (`parent`) that waits for the lead or you (*Proposals*); the answer says when a task waits, and for what |
+| `task_create` | lead; a worker proposes | write a packet for one role (`role`), for any role of a kind (`kind`), or for a team that works for this one (`team`, the lead's: *Teams that work for a team*), for a goal (`goalId`; required when you approve the plans), building on other tasks (`dependsOn`), with the files it must deliver (`deliverables`, *Deliverables*); a worker's is a proposal from the task it holds (`parent`) that waits for the lead or you (*Proposals*); the answer says when a task waits, and for what |
 | `task_list`, `task_get` | everyone | the board (by status, role, kind or goal), one task |
 | `task_claim` | a worker, a task of its role or kind | rarely needed: handed tasks are claimed |
 | `task_update` | the holder (notes, `in_progress`, blocked with what it needs, give back); the lead (also priority, role or kind, packet and deliverables, goal, what it depends on, answer what a task needs or pass it on to you with `askUser`, record a ruling, accept or decline a proposal, accept, say that a done task's work is `merged`, send back with `escalate`, cancel) | |
 | `task_done` | the holder (or the lead) | summary, branch, changed files, evidence, an answer to each acceptance criterion (`acceptance`: `done` needs every one passed, *Results and what a task needs*) and each file it delivers there (*Deliverables*); outcome `doneWithConcerns` with concerns, or `failed`; a worker commits what it changed in its own worktree first (*A task's diff*), Mother Claude reads what it changed (*What a task changed*), and the gate Mother Claude runs comes before anything else (*The gate*) |
-| `task_diff` | everyone, read-only | what a task's work changed, or a goal's as a whole: every file, then patches within a byte budget (*A task's diff*); `from: "lastReview"`, what changed since its last verdict |
-| `task_review` | a review task's holder; the lead at its own stage, when a ruling is due, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's; required when one is due), the commit it read (`head`: refused once the work moved on) (*Review stages*); with `goal`, a verdict in a goal's final review (*Finishing a goal*) |
-| `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals (each with its open questions and what it comes after); `team_status` also what waits for the caller (`yourMoves`, *Whose move it is*) |
-| `team_playbook` | everyone, read-only | a step's checklist: `planning`, `task`, `review` or `finish` (*Playbooks*) |
-| `team_goal` | lead | set a goal, read one with its tasks, rulings, questions and answers, or change one: active (approving its plan, or asking you to), done with a report (after its final review and finish step; `pullRequest` for a pull request), cancelled, a ruling, what it comes after (`after`); ask you about it or withdraw a question (`ask`, `withdraw`); with its close, what it would change in the team (`suggestions`) (*Goals*, *Questions on a goal*, *Goals in order*, *Rulings*, *Finishing a goal*, *Suggestions*) |
+| `task_diff` | everyone, read-only | what a task's work changed, or a goal's as a whole: every file, then patches within a byte budget (*A task's diff*); `from: "lastReview"`, what changed since its last verdict; with `team` and `goal`, the lead's: a goal of a team that works for this one |
+| `task_review` | a review task's holder; the lead at its own stage, when a ruling is due, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's; required when one is due), the commit it read (`head`: refused once the work moved on) (*Review stages*); with `goal`, a verdict in a goal's final review (*Finishing a goal*); with `team` too, the leading lead's, the last in a goal it gave to a team in a repository of its own |
+| `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals (each with its open questions and what it comes after); `team_status` also what waits for the caller (`yourMoves`, *Whose move it is*). For a lead, `team_roles` names the teams that work for its own and those its template names that nobody has started, and `team_status` what it asked you for (`teamRequests`) and, with `team`, how one of them stands |
+| `team_playbook` | everyone, read-only | a step's checklist: `planning`, `task`, `review`, `finish` or `leading` (*Playbooks*) |
+| `team_goal` | lead | set a goal, read one with its tasks, rulings, questions and answers, or change one: active (approving its plan, or asking you to), done with a report (after its final review and finish step; `pullRequest` for a pull request), cancelled, a ruling, what it comes after (`after`); ask you about it or withdraw a question (`ask`, `withdraw`); with its close, what it would change in the team (`suggestions`) (*Goals*, *Questions on a goal*, *Goals in order*, *Rulings*, *Finishing a goal*, *Suggestions*); with `team`, a goal of a team that works for this one: read it, approve its plan or send it back, answer its questions (`answers`), or pass it on to you (`askUser`) (*Teams that work for a team*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
 | `team_propose_team` | lead | ask for a team that works for its own — one its template names, or a new one from a template of yours, what it would own, why — which you start or decline (*A team the lead asks for*) |
 | `team_propose_role` | lead | ask for a role the team lacks — its charter, the files it may change, why — which you grant or decline, or which joins at once in a team that lets its lead add roles (*A role the lead asks for*) |
@@ -2829,6 +2831,9 @@ desktop or a phone, without stopping it:
 | add, change or remove a role; change who approves, the review stages, the gate, the finish step | *Change the team* (the template's editor, on the team) | *Changing a running team* |
 | answer a role the lead asks for | *Needs you* › *Grant or decline* | *A role the lead asks for* |
 | start or decline a team the lead asks for | *Needs you* › *Start or decline* | *A team the lead asks for* |
+| start a team that works for this one | *Teams that work for it* › *Start it*, or *Start a team* › *Works for another team* | *Teams that work for a team* |
+| change what a team owns, and who answers its plans | *Works for …* › *Change*, on that team's page | *Teams that work for a team* |
+| go between the teams of an application | the links in *Teams that work for it*, on a task for a team and on a goal that is one | *Teams that work for a team* |
 | see everything the teams wait for from you | *Needs you*, first on the Teams page and the team's page; the menu's count | *What needs you* |
 | stop the team's work for a while, at safe moments | *Pause the team*, then *Continue* | *Pausing a team* |
 | have a task filed on a schedule | *Routines* › *New routine* | *Routines* |

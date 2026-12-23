@@ -101,7 +101,9 @@ describe('Vietnamese Help: your computers', () => {
           for (const [e, v] of pairs(en.sections[i], s)) {
             expect(v, `${id} §${i + 1}: “${e}”`).toBeTruthy();
             expect(codes(v), `${id} §${i + 1}: “${e}”`).toEqual(codes(e));
-            expect(v!.split('**').length % 2, `${id} §${i + 1}: “${v}”`).toBe(1);
+            // Code may hold `**` (a glob such as `src/**`): only the rest counts.
+            const bare = v!.replace(/`[^`]+`/g, '');
+            expect(bare.split('**').length % 2, `${id} §${i + 1}: “${v}”`).toBe(1);
           }
         });
       });

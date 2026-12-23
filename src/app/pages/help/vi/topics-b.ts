@@ -820,6 +820,11 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
       'xuất',
       'nhập',
       'thay đổi nhóm',
+      'nhiều nhóm',
+      'mô-đun',
+      'ứng dụng nhỏ',
+      'siêu ứng dụng',
+      'bản sao',
     ],
     sections: [
       {
@@ -866,7 +871,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         intro:
           'Những gì các nhóm đang chạy của bạn chờ ở bạn nằm trong một danh sách, **Cần bạn**: đứng đầu thẻ **Nhóm** (của mọi nhóm, mỗi mục kèm nhóm của nó) và trên trang của một nhóm (của riêng nhóm đó, phía trên các vai trò). Mục **Nhóm** trên menu và thẻ **Nhóm** trên điện thoại cho biết có bao nhiêu.',
         points: [
-          'Mỗi dòng cho biết đó là gì, đã chờ bao lâu và nói về điều gì, kèm một nút: **Kế hoạch chờ duyệt** (**Đọc kế hoạch**), **Xem xét** (**Xem xét công việc**), **Xem xét cuối** (**Xem xét thay đổi**), **Vai trò được đề nghị** (**Chấp thuận hoặc từ chối**), **Câu hỏi** (**Trả lời**), **Vai trò đang chờ** và **Ngân sách** (**Công suất**), **Vai trò không khởi động được** (**Khởi động lại**), **Bị đình trệ** (**Xem vai trò**), **Chờ một máy tính** (**Xem các lệnh kiểm tra**) và **Cổng kiểm tra** (**Xác nhận lệnh**, hoặc **Giao cổng kiểm tra cho trưởng nhóm**).',
+          'Mỗi dòng cho biết đó là gì, đã chờ bao lâu và nói về điều gì, kèm một nút: **Kế hoạch chờ duyệt** (**Đọc kế hoạch**), **Xem xét** (**Xem xét công việc**), **Xem xét cuối** (**Xem xét thay đổi**), **Vai trò được đề nghị** (**Chấp thuận hoặc từ chối**), **Nhóm được đề nghị** (**Bắt đầu hoặc từ chối**), **Chờ một nhóm** (**Mở nhóm đó**), **Câu hỏi** (**Trả lời**), **Vai trò đang chờ** và **Ngân sách** (**Công suất**), **Vai trò không khởi động được** (**Khởi động lại**), **Bị đình trệ** (**Xem vai trò**), **Chờ một máy tính** (**Xem các lệnh kiểm tra**) và **Cổng kiểm tra** (**Xác nhận lệnh**, hoặc **Giao cổng kiểm tra cho trưởng nhóm**).',
           'Trên trang của một nhóm, nút trả lời ngay tại đó; trên thẻ **Nhóm**, nút mở trang của nhóm tại mục tiêu, tác vụ hoặc đề nghị đó. Thẻ của mỗi nhóm cho biết có bao nhiêu mục là của nó, chẳng hạn **2 cần bạn**.',
           'Điện thoại của bạn nhận một thông báo khi từng mục bắt đầu, và một lời nhắc nếu nó vẫn còn chờ sau khoảng thời gian bạn chọn ở **Những gì vẫn cần bạn** trong **Nhóm › Công suất › Cài đặt** (một giờ, trừ khi bạn đổi).',
           'Danh sách được tính từ bảng tác vụ và nhóm mỗi lần được đọc: nó vẫn còn sau khi khởi động lại và giống nhau trên mọi thiết bị. Một nhóm đã dừng không cần gì.',
@@ -920,7 +925,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Điền **Tiêu đề** và **Việc cần làm**: làm gì, vì sao, và thế nào là xong.',
           'Tùy chọn: ở **Cho mục tiêu**, chọn mục tiêu mà tác vụ phục vụ, và ở **Dựa trên (số của các tác vụ)**, các tác vụ mà nó dựa trên, ví dụ `3, 4`: tác vụ bắt đầu khi từng tác vụ đó đã xong (được chấp nhận) và trưởng nhóm đã gộp kết quả của nó.',
           'Tùy chọn: viết **Tiêu chí nghiệm thu (mỗi dòng một tiêu chí)**.',
-          'Chọn **Vai trò** và **Ưu tiên**. Khi các vai trò cùng một loại, một lựa chọn như **Bất kỳ implementer nào** giao tác vụ cho vai trò rảnh đầu tiên trong số đó.',
+          'Chọn **Vai trò** và **Ưu tiên**. Khi các vai trò cùng một loại, một lựa chọn như **Bất kỳ implementer nào** giao tác vụ cho vai trò rảnh đầu tiên trong số đó. Khi có nhóm khác làm việc cho nhóm này, danh sách có cả các nhóm đó.',
           'Tùy chọn: chọn **Loại** và điền **Tệp (mỗi dòng một tệp)** và **Ràng buộc (mỗi dòng một ràng buộc)**.',
           'Tùy chọn: ở **Sản phẩm bàn giao (mỗi dòng một tệp)**, ghi các tệp mà tác vụ phải để lại trong thư mục của vai trò, ví dụ `docs/report.md`. Mother Claude kiểm tra từng tệp khi tác vụ hoàn thành.',
           'Nhấn **Thêm tác vụ**.',
@@ -1195,6 +1200,51 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         ],
       },
       {
+        heading: 'Nhiều nhóm, một ứng dụng',
+        intro:
+          'Một ứng dụng quá lớn với một nhóm được chia cho nhiều nhóm. Một nhóm dẫn dắt, và mỗi nhóm khác làm một phần: một mô-đun của cùng kho mã, hoặc một ứng dụng nhỏ có kho mã riêng.',
+        points: [
+          'Trưởng nhóm của nhóm dẫn dắt viết tác vụ cho một nhóm thay vì cho một vai trò. Tác vụ trở thành một mục tiêu trên bảng của nhóm đó, bắt đầu từ mã mới nhất của ứng dụng: trưởng nhóm đó lập kế hoạch, và các vai trò của nhóm thực hiện.',
+          'Kế hoạch và câu hỏi của nhóm được chuyển cho trưởng nhóm dẫn dắt, người chuyển cho bạn những gì chỉ bạn mới quyết định được. Bạn có thể tự trả lời bất cứ lúc nào.',
+          'Kết quả của nhóm quay về nhóm dẫn dắt dưới dạng một nhánh. Các kiểm tra và bước xem xét của nhóm dẫn dắt đọc nó, trưởng nhóm gộp nó, và những gì dựa trên nó khi đó mới bắt đầu. Khi họ yêu cầu thay đổi, mục tiêu được mở lại. Nhóm có kho mã riêng thì được xem xét ngay tại đó.',
+          'Mỗi nhóm chỉ thay đổi các tệp mình phụ trách: Mother Claude từ chối thay đổi ở nơi khác của mọi vai trò trong nhóm, kể cả trưởng nhóm.',
+          'Một nhóm dẫn dắt tối đa tám nhóm, và nhóm làm việc cho nhóm khác thì không dẫn dắt nhóm nào.',
+        ],
+        tips: [
+          'Một nhóm sẽ rẻ hơn khi mỗi vai trò có thể phụ trách một mô-đun, tới khoảng ba mô-đun: mỗi nhóm thêm vào là thêm một trưởng nhóm và một lần xem xét cuối. Nhiều nhóm có lợi khi mỗi mô-đun có các tính năng riêng cần lập kế hoạch, xây dựng và kiểm thử cùng lúc.',
+        ],
+      },
+      {
+        heading: 'Bắt đầu một nhóm làm việc cho nhóm khác',
+        steps: [
+          'Trên trang của nhóm dẫn dắt, ở **Các nhóm làm việc cho nhóm này**, nhấn **Bắt đầu** cạnh một phần mà mẫu của nhóm nêu tên. Hoặc nhấn **Bắt đầu một nhóm** ở thẻ bất kỳ, và chọn nhóm dẫn dắt ở **Làm việc cho một nhóm khác**.',
+          'Ở **Nơi nhóm làm việc**, chọn một bản sao dự án của nhóm dẫn dắt (chỉ tạo được trên ứng dụng máy tính), hoặc một thư mục của bạn nếu nhóm có kho mã riêng.',
+          'Với bản sao, kiểm tra **Tên của bản sao** và thư mục của nó. Các dòng bên dưới cho biết nó cần bao nhiêu chỗ và những gì không được mang theo.',
+          'Ở **Những gì nhóm phụ trách ở đó (mỗi dòng một mục)**, liệt kê các tệp mà vai trò của nhóm được thay đổi, ví dụ `src/pay/**`.',
+          'Ở **Kế hoạch và câu hỏi của nhóm**, chọn ai trả lời: trưởng nhóm dẫn dắt, hoặc **Hỏi tôi**.',
+          'Chọn các mục còn lại rồi nhấn **Bắt đầu nhóm**. Mother Claude tạo bản sao trước.',
+        ],
+        points: [
+          'Bản sao là một bản clone git trên máy này, không có remote, nên không gì bị đẩy đi nhầm từ đó. Những gì git bỏ qua, như các gói phụ thuộc, không được sao chép, trừ các tệp mà `.worktreeinclude` nêu tên. Các quyền và ngân sách theo ngày bạn đã đặt cho dự án cũng áp dụng trong các bản sao của nó.',
+          'Trên trang của nhóm, thẻ cho biết nhóm làm việc cho ai cũng cho biết nhóm phụ trách những gì và ai trả lời nhóm. **Thay đổi** cho bạn đổi cả hai ngay khi nhóm đang chạy.',
+          'Khi bạn dừng hay gỡ một nhóm, hoặc hủy một tác vụ hay mục tiêu, trước hết bạn thấy nhóm khác đang chờ những gì. Khi nhóm dẫn dắt đã dừng, bạn trả lời thay cho trưởng nhóm đó. Khi nó bị gỡ, mỗi nhóm còn lại trở thành một nhóm độc lập.',
+          'Gỡ một nhóm thì bản sao của nó vẫn ở nguyên chỗ cũ.',
+        ],
+      },
+      {
+        heading: 'Một nhóm trưởng nhóm đề nghị',
+        intro:
+          'Khi thấy một phần việc quá lớn với một vai trò, trưởng nhóm có thể đề nghị bạn thêm một nhóm để làm phần đó. Đề nghị không làm gì bắt đầu cả.',
+        steps: [
+          'Dòng của nó ở **Cần bạn** ghi **Nhóm được đề nghị**; nhấn **Bắt đầu hoặc từ chối**.',
+          'Đọc nhóm sẽ làm phần nào, phụ trách những gì, và vì sao.',
+          'Nhấn **Bắt đầu nhóm này…** để mở **Bắt đầu một nhóm** với các mục đó đã điền sẵn, hoặc viết lý do rồi nhấn **Từ chối**.',
+        ],
+        points: [
+          'Trưởng nhóm không bao giờ đề nghị thư mục, máy tính, tài khoản, ngân sách hay một chế độ không cần hỏi quyền: bạn chọn những điều đó khi bắt đầu nhóm. Mỗi lúc có thể có tối đa ba đề nghị đang mở.',
+        ],
+      },
+      {
         heading: 'Tạm dừng một nhóm',
         steps: [
           'Trên trang của nhóm, nhấn **Tạm dừng nhóm**.',
@@ -1234,6 +1284,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Mẫu của bạn có **Sửa**, **Nhân bản** và xóa. **Sửa** mở mẫu dưới dạng sơ đồ (**Trực quan**): kéo một vai trò để di chuyển, và kéo từ chấm ở cạnh phải của nó sang một vai trò khác để chuyển kết quả cho vai trò đó, sang **Xem xét** để thêm một bước mà vai trò đó xem xét, hoặc sang **Gộp** để chọn ai gộp kết quả. **Thêm vai trò** và **Tự sắp xếp** nằm phía trên sơ đồ.',
           'Chọn một vai trò, một mũi tên, **Xem xét** hoặc **Gộp** để sửa trong bảng bên cạnh sơ đồ (bên dưới trên điện thoại); bảng này làm được mọi việc mà thao tác kéo làm. **JSON** hiện cùng mẫu đó dưới dạng văn bản; **Kiểm tra** đặt từng vấn đề lên vai trò hoặc mũi tên của nó và liệt kê ra, còn **Lưu** giữ lại mẫu.',
           'Khi không chọn gì, mục **Thư mục** của bảng bên cạnh nêu các thư mục ngoài dự án (**Thêm thư mục**); **Làm việc trong** và **Còn dùng** của một vai trò chọn thư mục của riêng nó. **Dùng để làm gì** chọn mục mà mẫu được liệt kê dưới đó.',
+          'Với một ứng dụng của nhiều nhóm, **Các nhóm làm việc cho nhóm này** (**Thêm một nhóm**) nêu từng nhóm: phần việc của nó, mẫu để bắt đầu nó, và những gì nó phụ trách hoặc nơi đặt kho mã riêng của nó. Mỗi nhóm được bắt đầu từ trang của nhóm.',
           '**Loại** của một vai trò (không phải trưởng nhóm) cho các vai trò dùng chung tác vụ: vai trò rảnh đầu tiên của loại đó nhận từng tác vụ viết cho loại, và giữ nó. Khi không chọn gì, **Ai duyệt kế hoạch của mục tiêu** và **Ai đưa ra kết luận cuối cùng cho mục tiêu** cho biết nhóm tự quyết hay sẽ hỏi bạn.',
           '**Gộp** còn cho biết **Ai chạy cổng kiểm tra** (kèm **Giới hạn thời gian (phút)** khi Mother Claude chạy nó), liệt kê các **Kiểm tra** ngoài nó và, ở **Khi một mục tiêu được duyệt**, kết quả ở lại trên nhánh của nhóm, trưởng nhóm gộp nó, hay trưởng nhóm mở một pull request (**Nhánh đích**).',
           '**Xem xét theo từng bước**, trên **Gộp**, thêm các bước xem xét: một nút **Xem xét** giữa các vai trò và **Gộp**, với bảng liệt kê các bước theo thứ tự (**Thêm một bước**), mỗi bước có người xem xét (**Người xem xét**), **Điều cần xem xét**, có phải là **Chỉ bước xem xét cuối của một mục tiêu** hay không, **Tác vụ được xem xét** và **Chỉ khi các tệp này thay đổi**, cùng **Số vòng trước khi sang phiên mới**.',
@@ -1278,8 +1329,10 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Khung 5 giờ của tài khoản gần cạn: từ 85 % chỉ trưởng nhóm được bắt đầu, từ 95 % thì không phiên nào.',
           'Claude đã từ chối một yêu cầu vì giới hạn tần suất: việc khởi chạy phải chờ đến lúc giới hạn được đặt lại.',
           'Ngân sách theo ngày của dự án đã dùng hết.',
+          'Một nhóm khác được đi trước: các nhóm dùng chung chỗ ở đây, và nhóm đang chạy ít phiên vai trò nhất sẽ bắt đầu trước.',
         ],
         tips: [
+          'Một phiên vai trò không có việc sẽ nhường chỗ cho nhóm đang chờ, và một trưởng nhóm đang chờ người khác sẽ nghỉ đến lượt mình. Cả hai đều giữ nguyên cuộc trò chuyện.',
           'Vai trò chờ quá 10 phút sẽ gửi thông báo đẩy.',
           'Các giới hạn tốc độ mà Claude đã báo, và gói của mỗi tài khoản còn lại bao nhiêu, cũng có trên **Tài khoản › Mức dùng**.',
         ],
