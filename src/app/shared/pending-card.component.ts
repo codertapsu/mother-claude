@@ -409,7 +409,14 @@ export class PendingCardComponent {
   });
   protected readonly elicitationMessage = computed(() => {
     const input = this.full()?.input as { message?: unknown } | undefined;
-    return typeof input?.message === 'string' ? input.message : '';
+    return typeof input?.message === 'string' ? input.message : (this.item().detail ?? '');
+  });
+  /** What ChatGPT says about its request, in words, where the preview below
+   * shows only the input: an app's tool, more access, a site to reach. */
+  protected readonly says = computed(() => {
+    const f = this.full();
+    const shown = ['Bash', 'Edit', 'Access'].includes(this.toolName());
+    return f?.source === 'chatgpt' && !shown ? (this.item().detail ?? '').trim() : '';
   });
   protected readonly icon = computed<IconName>(() => {
     switch (this.item().kind) {

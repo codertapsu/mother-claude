@@ -330,6 +330,7 @@ fn send_card<'a>(m: &'a Me, t: &'a Target, dangerous: Option<String>) -> Card<'a
         project_name: Some(t.project_name.clone()),
         message: Some("ship the docs"),
         last: None,
+        tools: false,
         dangerous,
         caller_unprompted: false,
     }
@@ -542,6 +543,9 @@ fn between_claude_and_chatgpt_the_card_says_whose_words_go_where() {
     let to_openai = "It goes to ChatGPT (OpenAI). “Docs writer” ";
     let said = "What Claude says there goes to ChatGPT (OpenAI). “Launch post” ";
     let back = "What ChatGPT says goes to Claude (Anthropic). ";
+    // Reading takes the person's own words along, not only the assistant's.
+    let read_out = "What was said there goes to ChatGPT (OpenAI). “Launch post” ";
+    let read_back = "What was said there goes to Claude (Anthropic). “Docs writer” ";
     for (me, t, action, title, detail) in [
         (
             &claude,
@@ -562,14 +566,14 @@ fn between_claude_and_chatgpt_the_card_says_whose_words_go_where() {
             &post,
             Action::Read,
             "Read the ChatGPT conversation “Launch post”",
-            back,
+            read_back,
         ),
         (
             &gpt,
             &work,
             Action::Read,
             "Read the session “Video dubbing”",
-            said,
+            read_out,
         ),
         (
             &gpt,
@@ -594,6 +598,25 @@ fn between_claude_and_chatgpt_the_card_says_whose_words_go_where() {
     // Two of one kind: as ever.
     let (_, detail, crossing) = card(&gpt, &post, Action::Send);
     assert!(detail.starts_with("“Launch post” sends: ") && !crossing);
+    // What the tools returned goes along only when the card says so.
+    let read = |tools| {
+        let item = approve::item(&Card {
+            action: Action::Read,
+            last: Some(5),
+            tools,
+            ..send_card(&gpt, &work, None)
+        });
+        (item.detail.unwrap(), item.input.unwrap())
+    };
+    let (detail, input) = read(true);
+    assert!(
+        detail.ends_with("its last 5 messages, with what its tools did and returned."),
+        "{detail}"
+    );
+    assert_eq!(input["tools"], true);
+    let (detail, input) = read(false);
+    assert!(detail.ends_with("its last 5 messages."), "{detail}");
+    assert!(input.get("tools").is_none());
 
     // The list is asked about for ChatGPT only (the tool), and says why.
     let c = Card::list(&gpt);

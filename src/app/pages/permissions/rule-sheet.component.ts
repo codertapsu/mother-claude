@@ -246,6 +246,10 @@ export class RuleSheetComponent {
   private readonly notices = inject(NoticeService);
   private readonly chatgpt = inject(ChatGptService);
 
+  constructor() {
+    this.chatgpt.ensureLoaded();
+  }
+
   /** The permission to edit (null: closed). */
   readonly rule = input<PermissionRule | null>(null);
   readonly closed = output<void>();
@@ -273,7 +277,9 @@ export class RuleSheetComponent {
   protected readonly crossingLocked = computed(
     () => !this.rule()?.crossing && !this.auth.canDangerous(),
   );
-  protected readonly withChatGpt = computed(() => !!this.chatgpt.view()?.enabled);
+  protected readonly withChatGpt = computed(
+    () => !!this.chatgpt.view()?.enabled || !!this.rule()?.crossing,
+  );
   /** What a permission for talking to sessions allows. */
   protected readonly talkText = computed(() => {
     const r = this.rule();

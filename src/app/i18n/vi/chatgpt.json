@@ -1,6 +1,7 @@
 {
   "5 hours": "5 giờ",
   "Access: {what}": "Quyền: {what}",
+  "Access: {what}, from its next answer. The one it is working on keeps what it had: interrupt it to change that now.": "Quyền: {what}, áp dụng từ câu trả lời tiếp theo. Câu trả lời đang làm vẫn giữ quyền cũ: hãy ngắt nó nếu bạn muốn đổi ngay.",
   "Asking ChatGPT…": "Đang hỏi ChatGPT…",
   "Asks before anything outside it": "Hỏi trước khi làm gì bên ngoài",
   "Assistant": "Trợ lý",
@@ -9,6 +10,10 @@
   "ChatGPT asks for more access for this answer": "ChatGPT xin thêm quyền cho câu trả lời này",
   "ChatGPT is not on this {computer}. With its app installed and signed in, you can talk to it here and let it work with your Claude sessions.": "{computer} này chưa có ChatGPT. Khi đã cài ứng dụng ChatGPT và đăng nhập, bạn có thể trò chuyện với nó ngay tại đây và để nó làm việc cùng các phiên Claude.",
   "ChatGPT is not ready on {name}: see Accounts there.": "ChatGPT trên {name} chưa sẵn sàng: xem mục Tài khoản ở đó.",
+  "ChatGPT is not on {name}: choose Claude, or another computer.": "{name} không có ChatGPT: hãy chọn Claude, hoặc một máy tính khác.",
+  "Asking {name} about ChatGPT…": "Đang hỏi {name} về ChatGPT…",
+  "What do you want ChatGPT to do? The conversation begins with it.": "Bạn muốn ChatGPT làm gì? Cuộc trò chuyện bắt đầu bằng điều đó.",
+  "ChatGPT is not on this {computer}. On Windows it is found by Codex, OpenAI’s command-line program: install that and sign in to it, then you can talk to ChatGPT here and let it work with your Claude sessions.": "{computer} này chưa có ChatGPT. Trên Windows, ChatGPT được tìm qua Codex, chương trình dòng lệnh của OpenAI: hãy cài và đăng nhập Codex, sau đó bạn có thể trò chuyện với ChatGPT ở đây và cho nó làm việc cùng các phiên Claude.",
   "ChatGPT keeps it": "ChatGPT vẫn giữ",
   "ChatGPT wants to change a file": "ChatGPT muốn sửa một tệp",
   "ChatGPT wants to change {n} files": "ChatGPT muốn sửa {n} tệp",

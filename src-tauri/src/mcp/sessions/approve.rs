@@ -89,6 +89,8 @@ pub(crate) struct Card<'a> {
     pub message: Option<&'a str>,
     /// `session_read`: how many messages.
     pub last: Option<usize>,
+    /// … with what its tools did and returned.
+    pub tools: bool,
     /// Why it is dangerous (the target runs without permission prompts).
     pub dangerous: Option<String>,
     /// The calling session runs without permission prompts: what the other
@@ -111,6 +113,7 @@ impl<'a> Card<'a> {
             project_name: None,
             message: None,
             last: None,
+            tools: false,
             dangerous: None,
             caller_unprompted: false,
         }
@@ -129,12 +132,13 @@ impl<'a> Card<'a> {
         let from_chatgpt = self.me.assistant.is_some();
         Some(match (self.action, from_chatgpt) {
             (Action::List, _) => "Their names go to ChatGPT (OpenAI).",
-            (Action::Read | Action::Ask | Action::Start, true) => {
+            // The person's own messages too, not only the assistant's.
+            (Action::Read, true) => "What was said there goes to ChatGPT (OpenAI).",
+            (Action::Read, false) => "What was said there goes to Claude (Anthropic).",
+            (Action::Ask | Action::Start, true) => {
                 "What Claude says there goes to ChatGPT (OpenAI)."
             }
-            (Action::Read, false) | (Action::Send, true) => {
-                "What ChatGPT says goes to Claude (Anthropic)."
-            }
+            (Action::Send, true) => "What ChatGPT says goes to Claude (Anthropic).",
             (Action::Picture, _) | (_, false) => "It goes to ChatGPT (OpenAI).",
         })
     }
@@ -199,8 +203,13 @@ fn detail(c: &Card) -> String {
              whether they run."
         ),
         Action::Read => format!(
-            "“{from}” wants to read its last {} messages.",
-            c.last.unwrap_or(super::READ_DEFAULT)
+            "“{from}” wants to read its last {} messages{}.",
+            c.last.unwrap_or(super::READ_DEFAULT),
+            if c.tools {
+                ", with what its tools did and returned"
+            } else {
+                ""
+            }
         ),
         Action::Send => format!("“{from}” sends: {said}"),
         Action::Picture => format!("“{from}” asks for: {said}"),
@@ -236,6 +245,7 @@ pub(crate) fn item(c: &Card) -> PendingItem {
         "permissionMode": t.and_then(|t| t.permission_mode.clone()),
         "message": c.message,
         "last": c.last,
+        "tools": c.tools.then_some(true),
         "from": c.me.name,
         "fromSession": c.me.session,
         "project": c.me.project,

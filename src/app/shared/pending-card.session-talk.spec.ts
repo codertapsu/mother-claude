@@ -274,7 +274,12 @@ describe('PendingCardComponent: a session working with another', () => {
       [
         { action: 'read', assistant: 'chatgpt' },
         'Read the ChatGPT conversation “Video dubbing” on DESKTOP-PC?',
-        'What ChatGPT says goes to Claude (Anthropic).',
+        'What was said there goes to Claude (Anthropic).',
+      ],
+      [
+        { action: 'read', here: true, fromAssistant: 'chatgpt', tools: true },
+        'Read the session “Video dubbing”?',
+        'What was said there goes to ChatGPT (OpenAI).',
       ],
       [
         { action: 'ask', here: true, fromAssistant: 'chatgpt' },

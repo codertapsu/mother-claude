@@ -127,6 +127,7 @@ pub(super) async fn create(
             project_name: me.project_name.clone(),
             message: Some(&told),
             last: None,
+            tools: false,
             dangerous: None,
             caller_unprompted: false,
         },

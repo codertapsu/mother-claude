@@ -92,6 +92,45 @@ describe('PendingCardComponent', () => {
       expect(said).toContain(there);
   });
 
+  it('says what an app of ChatGPT asks, beside what it would send', () => {
+    const fixture = TestBed.createComponent(PendingCardComponent);
+    fixture.componentRef.setInput('item', {
+      ...item,
+      source: 'chatgpt',
+      toolName: 'mcp__codex_apps__issue_create',
+      title: 'ChatGPT wants to use GitHub',
+      detail: 'Create the issue in shop/app?',
+      input: { title: 'Colour labels' },
+    } satisfies PendingItem);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('Create the issue in shop/app?');
+    [...el.querySelectorAll('button')].find((b) => b.textContent?.includes('Arguments'))!.click();
+    fixture.detectChanges();
+    expect(el.textContent).toContain('Colour labels');
+  });
+
+  it('shows the question of a form without fields: a plain yes or no', () => {
+    const fixture = TestBed.createComponent(PendingCardComponent);
+    fixture.componentRef.setInput('item', {
+      ...item,
+      source: 'chatgpt',
+      kind: 'elicitation',
+      toolName: undefined,
+      title: 'db asks',
+      detail: 'Drop table users?',
+      // Claude's forms say it in the detail alone.
+      input: { mcpServerName: 'db', mode: 'form', requestedSchema: null },
+    } satisfies PendingItem);
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('.qtext')?.textContent).toBe('Drop table users?');
+    const accept = [...el.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+      b.textContent?.includes('Accept'),
+    );
+    expect(accept).toBeTruthy();
+  });
+
   it("names ChatGPT in its cards, in the reader's language", async () => {
     try {
       await useLanguage('vi');

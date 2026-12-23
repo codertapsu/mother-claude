@@ -52,6 +52,11 @@ import { IconComponent } from './icon.component';
             <dt>{{ 'Reads' | t }}</dt>
             <dd>
               {{ 'Its last {n} messages' | t: { n: v.last ?? 10 } }}
+              @if (v.tools) {
+                <span class="block">{{
+                  'With what its tools did and returned: commands, files, pages.' | t
+                }}</span>
+              }
               <span class="muted small block">{{ 'Nothing is sent to it.' | t }}</span>
             </dd>
           }

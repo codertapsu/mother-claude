@@ -27,8 +27,9 @@ export interface SessionTalkInput {
   permissionMode: string;
   /** The message, question or first prompt. */
   message: string;
-  /** A read: how many messages. */
+  /** A read: how many messages, and whether with what its tools returned. */
   last: number | null;
+  tools: boolean;
   /** The asking session's name. */
   from: string;
   /** The other session (or the started one) is a ChatGPT conversation. */
@@ -59,6 +60,7 @@ export function sessionTalkInput(input: unknown): SessionTalkInput | null {
     permissionMode: str(o['permissionMode']),
     message: str(o['message']),
     last: typeof o['last'] === 'number' ? o['last'] : null,
+    tools: o['tools'] === true,
     from: str(o['from']),
     toChatGpt: o['assistant'] === 'chatgpt',
     fromChatGpt: o['fromAssistant'] === 'chatgpt',
@@ -108,7 +110,12 @@ export function sessionTalkHeading(v: SessionTalkInput): string {
 export function sessionTalkLeaves(v: SessionTalkInput): string {
   if (v.action === 'list') return tr('Their names go to ChatGPT (OpenAI).');
   if (v.toChatGpt === v.fromChatGpt) return '';
-  if (v.action === (v.fromChatGpt ? 'send' : 'read')) {
+  if (v.action === 'read') {
+    return v.fromChatGpt
+      ? tr('What was said there goes to ChatGPT (OpenAI).')
+      : tr('What was said there goes to Claude (Anthropic).');
+  }
+  if (v.action === 'send' && v.fromChatGpt) {
     return tr('What ChatGPT says goes to Claude (Anthropic).');
   }
   return v.fromChatGpt
@@ -165,6 +172,7 @@ const EMPTY: SessionTalkInput = {
   permissionMode: '',
   message: '',
   last: null,
+  tools: false,
   from: '',
   toChatGpt: false,
   fromChatGpt: false,
@@ -173,7 +181,7 @@ const EMPTY: SessionTalkInput = {
 /** The sentence a detail begins with when words leave for the other one's
  * company, and what follows it. */
 const LEAVES =
-  /^(It goes to ChatGPT \(OpenAI\)\.|What Claude says there goes to ChatGPT \(OpenAI\)\.|What ChatGPT says goes to Claude \(Anthropic\)\.|Their names go to ChatGPT \(OpenAI\)\.) (.*)$/s;
+  /^(It goes to ChatGPT \(OpenAI\)\.|What Claude says there goes to ChatGPT \(OpenAI\)\.|What ChatGPT says goes to Claude \(Anthropic\)\.|What was said there goes to (?:ChatGPT \(OpenAI\)|Claude \(Anthropic\))\.|Their names go to ChatGPT \(OpenAI\)\.) (.*)$/s;
 
 /** The server's detail of a session card in the language shown; any other
  * text as it came. */
@@ -190,9 +198,19 @@ export function sessionTalkDetail(detail: string): string {
       { from: list[1] },
     );
   }
-  const read = /^“(.*)” wants to read its last (\d+) messages\.$/s.exec(detail);
-  if (read)
-    return tr('“{from}” wants to read its last {n} messages.', { from: read[1], n: +read[2] });
+  const read =
+    /^“(.*)” wants to read its last (\d+) messages(, with what its tools did and returned)?\.$/s.exec(
+      detail,
+    );
+  if (read) {
+    const what = { from: read[1], n: +read[2] };
+    return read[3]
+      ? tr(
+          '“{from}” wants to read its last {n} messages, with what its tools did and returned.',
+          what,
+        )
+      : tr('“{from}” wants to read its last {n} messages.', what);
+  }
   const send = /^“(.*)” sends: (.*)$/s.exec(detail);
   if (send) return tr('“{from}” sends: {text}', { from: send[1], text: send[2] });
   const picture = /^“(.*)” asks for: (.*)$/s.exec(detail);

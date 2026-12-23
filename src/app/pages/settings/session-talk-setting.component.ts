@@ -63,8 +63,8 @@ import { relativeTime } from '../../shared/util';
         <input
           type="checkbox"
           data-switch="ungated"
-          [checked]="!!everywhere()?.ungated"
-          [disabled]="busy() || !everywhere() || (!everywhere()?.ungated && !canDangerous())"
+          [checked]="ungated()"
+          [disabled]="busy() || !everywhere() || (!ungated() && !canDangerous())"
           (change)="setUngated($any($event.target))"
         />
         <span class="switch-text">
@@ -80,8 +80,8 @@ import { relativeTime } from '../../shared/util';
           <input
             type="checkbox"
             data-switch="crossing"
-            [checked]="!!everywhere()?.crossing"
-            [disabled]="busy() || !everywhere() || (!everywhere()?.crossing && !canDangerous())"
+            [checked]="crossing()"
+            [disabled]="busy() || !everywhere() || (!crossing() && !canDangerous())"
             (change)="setCrossing($any($event.target))"
           />
           <span class="switch-text">
@@ -94,6 +94,19 @@ import { relativeTime } from '../../shared/util';
         </label>
       }
     </div>
+    @if (apart()) {
+      <p class="muted small note">
+        {{
+          'What goes between Claude and ChatGPT still asks when the other one runs without permission prompts.'
+            | t
+        }}
+        @if (canDangerous()) {
+          <button class="btn small ghost" type="button" [disabled]="busy()" (click)="join()">
+            {{ 'Allow that too' | t }}
+          </button>
+        }
+      </p>
+    }
     @if (!canDangerous()) {
       <p class="muted small note">
         {{
@@ -211,16 +224,26 @@ export class SessionTalkSettingComponent {
   protected readonly busy = signal(false);
   protected readonly error = signal('');
 
-  /** The permission the switch stands for: every session here (the one
-   * that reaches furthest, when cards made several). */
-  protected readonly everywhere = computed(() => {
+  /** The permissions for every session here, the one that reaches furthest
+   * first: cards may have made several, and each allows what it says. */
+  private readonly wide = computed(() => {
     const reach = (r: PermissionRule) => Number(!!r.ungated) + Number(!!r.crossing);
-    const all = this.permissions.rules().filter(isSessionsEverywhere);
-    return all.sort((a, b) => reach(b) - reach(a) || a.createdAt - b.createdAt)[0] ?? null;
+    return this.permissions
+      .rules()
+      .filter(isSessionsEverywhere)
+      .sort((a, b) => reach(b) - reach(a) || a.createdAt - b.createdAt);
   });
-  /** ChatGPT is used here, or the permission speaks of it. */
+  /** The one the first switch stands for. */
+  protected readonly everywhere = computed(() => this.wide()[0] ?? null);
+  protected readonly ungated = computed(() => this.wide().some((r) => r.ungated));
+  protected readonly crossing = computed(() => this.wide().some((r) => r.crossing));
+  /** Both are allowed, each by a permission of its own: never together. */
+  protected readonly apart = computed(
+    () => this.ungated() && this.crossing() && !this.wide().some((r) => r.ungated && r.crossing),
+  );
+  /** ChatGPT is used here, or a permission speaks of it. */
   protected readonly withChatGpt = computed(
-    () => !!this.chatgpt.view()?.enabled || !!this.everywhere()?.crossing,
+    () => !!this.chatgpt.view()?.enabled || this.crossing(),
   );
   /** The others for talking to sessions, kept from cards: two sessions
    * first, then sessions, then projects. */
@@ -277,36 +300,61 @@ export class SessionTalkSettingComponent {
     input.checked = !!this.everywhere();
   }
 
+  /** Say one thing of the permissions for every session, or of none of
+   * them: one is enough to allow it. */
+  private async say(what: 'ungated' | 'crossing', on: boolean): Promise<void> {
+    if (on) {
+      const r = this.everywhere();
+      if (r) await this.permissions.update(r.id, { [what]: true });
+      return;
+    }
+    const other = what === 'ungated' ? 'crossing' : 'ungated';
+    for (const r of this.wide().filter((x) => x[what])) {
+      // Without it, one that says no more than another is not needed.
+      const covered = this.wide().some((x) => x.id !== r.id && !x[what] && (x[other] || !r[other]));
+      if (covered) await this.permissions.remove(r.id);
+      else await this.permissions.update(r.id, { [what]: false });
+    }
+  }
+
+  /** Both in one permission: also what goes between Claude and ChatGPT when
+   * the other one runs without permission prompts. */
+  protected async join(): Promise<void> {
+    await this.run(async () => {
+      const r = this.everywhere();
+      if (r) await this.permissions.update(r.id, { ungated: true, crossing: true });
+      for (const x of this.wide().filter((x) => x.id !== r?.id)) {
+        await this.permissions.remove(x.id);
+      }
+    });
+  }
+
   /** What goes between Claude and ChatGPT in it, or not. */
   protected async setCrossing(input: HTMLInputElement): Promise<void> {
-    const r = this.everywhere();
     const crossing = input.checked;
-    if (!r) return;
     await this.run(async () => {
-      await this.permissions.update(r.id, { crossing });
+      await this.say('crossing', crossing);
       this.notices.success(
         crossing
           ? tr('Claude and ChatGPT talk to each other without asking now.')
           : tr('What goes between Claude and ChatGPT asks again.'),
       );
     });
-    input.checked = !!this.everywhere()?.crossing;
+    input.checked = this.crossing();
   }
 
   /** Sessions without permission prompts in it, or not. */
   protected async setUngated(input: HTMLInputElement): Promise<void> {
-    const r = this.everywhere();
     const ungated = input.checked;
-    if (!r) return;
     await this.run(async () => {
-      await this.permissions.update(r.id, { ungated });
+      await this.say('ungated', ungated);
       this.notices.success(
         ungated
           ? tr('Sessions without permission prompts are included now.')
           : tr('Talking to sessions without permission prompts asks again.'),
       );
     });
-    input.checked = !!this.everywhere()?.ungated;
+    input.checked = this.ungated();
   }
 
   protected async remove(r: PermissionRule): Promise<void> {

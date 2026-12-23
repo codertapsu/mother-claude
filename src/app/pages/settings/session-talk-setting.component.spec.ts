@@ -131,6 +131,44 @@ describe('SessionTalkSettingComponent', () => {
     expect(text(el.querySelector('.other'))).toContain('Claude and ChatGPT');
   });
 
+  it('stands for every permission of its kind, and says when two never add up', async () => {
+    asDesktop();
+    TestBed.inject(ChatGptService).view.set({ enabled: true } as ChatGptView);
+    for (const id of ['pr_0000000000e2', 'pr_0000000000e3']) {
+      backend.routes.set(`/permissions/${id}`, (method, body) => {
+        rules =
+          method === 'DELETE'
+            ? rules.filter((r) => r.id !== id)
+            : rules.map((r) => (r.id === id ? { ...r, ...(body as object) } : r));
+        return { status: 200, body: rules.find((r) => r.id === id) ?? { rules, paused: false } };
+      });
+    }
+    // Two that cards made: each allows what it says, neither both at once.
+    const two = () => [
+      rule('pr_0000000000e2', { scope: 'computer', ungated: true }),
+      rule('pr_0000000000e3', { scope: 'computer', crossing: true, createdAt: 2 }),
+    ];
+    rules = two();
+    let el = await render();
+    const on = () => ['ungated', 'crossing'].map((n) => box(el, n).checked);
+    expect(on()).toEqual([true, true]);
+    expect(text(el)).toContain('still asks when the other one runs without permission prompts');
+    box(el, 'crossing').click();
+    await settle();
+    expect(on()).toEqual([true, false]);
+    expect(rules).toHaveLength(1);
+    expect(text(el)).not.toContain('still asks when the other one');
+    fixture.destroy();
+
+    rules = two();
+    el = await render();
+    [...el.querySelectorAll('button')].find((b) => text(b) === 'Allow that too')!.click();
+    await settle();
+    expect(on()).toEqual([true, true]);
+    expect(rules).toHaveLength(1);
+    expect(rules[0]).toMatchObject({ ungated: true, crossing: true });
+  });
+
   it('lists the ones kept from cards, and a phone may only take away', async () => {
     rules = [
       rule('pr_0000000000e1', { scope: 'computer' }),

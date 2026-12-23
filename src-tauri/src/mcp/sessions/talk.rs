@@ -579,6 +579,7 @@ async fn card<'a>(
         project_name: Some(t.project_name.clone()).filter(|p| !p.is_empty()),
         message,
         last,
+        tools: false,
         dangerous,
         caller_unprompted,
     }
@@ -608,7 +609,8 @@ pub(crate) async fn read(
 ) -> Result<String, ToolError> {
     let t = target::resolve(state, me, wanted, computer, false).await?;
     may(state, &t, Grant::View)?;
-    let c = card(state, Action::Read, me, &t, None, Some(last), None).await;
+    let mut c = card(state, Action::Read, me, &t, None, Some(last), None).await;
+    c.tools = tools;
     approve::approve(state, c).await?;
     let lines = recent_lines(state, &t, last, tools).await?;
     approve::audit(
@@ -1134,6 +1136,7 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
             project_name: Some(project_name.clone()),
             message: Some(&a.prompt),
             last: None,
+            tools: false,
             dangerous: None,
             caller_unprompted: false,
         },

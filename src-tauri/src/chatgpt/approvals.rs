@@ -94,7 +94,9 @@ fn item_for(
                     format!("ChatGPT wants to reach {host}"),
                 );
                 item.tool_name = Some("WebFetch".into());
-                item.input = Some(json!({ "url": format!("https://{host}/") }));
+                item.input = Some(json!({
+                    "url": format!("https://{host}/"), "description": reason,
+                }));
                 item.detail = reason.or_else(|| Some(host.to_string()));
                 return Some((item, Reply::Decision));
             }
@@ -265,11 +267,13 @@ fn item_for(
                 .and_then(|s| s.get("properties"))
                 .and_then(Value::as_object)
                 .map_or(0, serde_json::Map::len);
-            // An app's tool waits for a yes: nothing to fill in.
-            if text(meta, "codex_approval_kind").is_some() || fields == 0 {
-                let tool = text(meta, "tool_name")
-                    .or_else(|| text(meta, "tool_title"))
-                    .unwrap_or("tool");
+            // An app's tool waits for a yes: nothing to fill in. Only one that
+            // says which tool it is is a permission: the yes may be kept, and
+            // that is for this tool alone.
+            let tool = text(meta, "tool_name")
+                .or_else(|| text(meta, "tool_title"))
+                .filter(|_| text(meta, "codex_approval_kind").is_some());
+            if let Some(tool) = tool {
                 let mut item = base(
                     PendingKind::Permission,
                     format!(
@@ -287,11 +291,19 @@ fn item_for(
                 );
                 return Some((item, Reply::Form));
             }
-            let mut item = base(PendingKind::Elicitation, format!("{server} asks for input"));
-            item.detail = message;
+            // A form to fill in, or a plain yes or no: a question either way,
+            // which no permission answers.
+            let title = if fields == 0 {
+                format!("{server} asks")
+            } else {
+                format!("{server} asks for input")
+            };
+            let mut item = base(PendingKind::Elicitation, title);
+            item.detail = message.clone();
             item.input = Some(json!({
                 "mcpServerName": server,
                 "mode": "form",
+                "message": message,
                 "requestedSchema": params.get("requestedSchema").cloned().unwrap_or(Value::Null),
             }));
             Some((item, Reply::Form))
@@ -605,6 +617,27 @@ mod tests {
                 "requestedSchema": { "type": "object", "properties": { "a": { "type": "string" } } } }),
         );
         assert_eq!(item.kind, PendingKind::Elicitation);
+        assert_eq!(item.input.unwrap()["message"], "Which one?");
+
+        // A plain yes or no is a question of its own each time: a permission
+        // for one would answer every later one of that server unseen.
+        for meta in [
+            json!({}),
+            json!({ "codex_approval_kind": "mcp_tool_call" }),
+            json!({ "tool_name": "drop" }),
+        ] {
+            let (item, reply) = made(
+                "mcpServer/elicitation/request",
+                json!({ "serverName": "db", "mode": "form", "message": "Drop table users?",
+                    "_meta": meta, "requestedSchema": { "type": "object", "properties": {} } }),
+            );
+            assert_eq!(item.kind, PendingKind::Elicitation);
+            assert_eq!(item.tool_name, None);
+            assert_eq!(item.title, "db asks");
+            assert_eq!(item.detail.as_deref(), Some("Drop table users?"));
+            assert_eq!(reply_of(&reply, &Decision::allow())["action"], "accept");
+            assert_eq!(reply_of(&reply, &Decision::deny(None))["action"], "decline");
+        }
     }
 
     #[test]
