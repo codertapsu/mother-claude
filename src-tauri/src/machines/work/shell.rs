@@ -104,13 +104,22 @@ impl Shell {
         match self.kind {
             ShellKind::Zsh | ShellKind::Bash => vec!["-lc".into(), command.into()],
             ShellKind::Sh => vec!["-c".into(), command.into()],
-            ShellKind::Pwsh | ShellKind::Powershell => vec![
-                "-NoLogo".into(),
-                "-NoProfile".into(),
-                "-NonInteractive".into(),
-                "-EncodedCommand".into(),
-                crate::machines::setup::encode_ps(&powershell_script(command)).into(),
-            ],
+            ShellKind::Pwsh | ShellKind::Powershell => {
+                let mut args: Vec<OsString> = vec![
+                    "-NoLogo".into(),
+                    "-NoProfile".into(),
+                    "-NonInteractive".into(),
+                ];
+                if self.kind == ShellKind::Powershell {
+                    // Windows PowerShell runs no script unless somebody
+                    // allowed it, and finds `npm.ps1` before `npm.cmd`: a
+                    // plain `npm test` would fail. As PowerShell 7 has it.
+                    args.extend(["-ExecutionPolicy".into(), "RemoteSigned".into()]);
+                }
+                args.push("-EncodedCommand".into());
+                args.push(crate::machines::setup::encode_ps(&powershell_script(command)).into());
+                args
+            }
         }
     }
 }
@@ -555,6 +564,22 @@ mod tests {
                 "-EncodedCommand".into()
             ]
         );
+        // Windows PowerShell is told what PowerShell 7 does by itself: a
+        // script on this computer runs (npm is one there).
+        let old = Shell {
+            kind: ShellKind::Powershell,
+            program: "powershell.exe".into(),
+        };
+        let given: Vec<OsString> = old.args("npm test");
+        assert_eq!(given.len(), args.len() + 2);
+        assert_eq!(
+            &given[3..6],
+            &[
+                OsString::from("-ExecutionPolicy"),
+                "RemoteSigned".into(),
+                "-EncodedCommand".into()
+            ]
+        );
         // Base64 of UTF-16LE: no quote survives to be misread.
         let encoded = args[4].to_string_lossy().into_owned();
         assert!(encoded
@@ -574,6 +599,27 @@ mod tests {
             assert_eq!(ShellKind::parse(k.as_str()), Some(k));
         }
         assert!(ShellKind::Pwsh.is_powershell() && !ShellKind::Zsh.is_powershell());
+    }
+
+    /// A script of this computer runs in Windows PowerShell, whose own
+    /// setting would refuse it: `npm` is one there.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_powershell_runs_a_script_that_is_here() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("tool.ps1"), "Write-Output 'it ran'\r\n").unwrap();
+        let root = std::env::var_os("SystemRoot").unwrap();
+        let old = Shell {
+            kind: ShellKind::Powershell,
+            program: PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        };
+        let (s, out) = sink();
+        let (_tx, rx) = tokio::sync::watch::channel(false);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        let ending = execute(&old, r".\tool.ps1", dir.path(), s, rx, deadline).await;
+        assert!(matches!(ending, Ok(Ending::Exited(Some(0)))), "{ending:?}");
+        let said = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
+        assert!(said.contains("it ran"), "{said}");
     }
 
     #[test]

@@ -1342,9 +1342,10 @@ open:
    without asking.
 3. **How it runs there**: macOS through `/bin/zsh -lc` (the login shell's
    `PATH`, as the app resolves it for `claude`), Windows through PowerShell
-   7 when present, else Windows PowerShell (`-NoProfile -NonInteractive
-   -Command`); `machine_list` names each computer's OS and shell, so Claude
-   writes the command for that OS. The environment is scrubbed as for owned
+   7 when present, else Windows PowerShell (`-NoProfile -NonInteractive`,
+   the latter with `-ExecutionPolicy RemoteSigned`, which PowerShell 7 has
+   by itself: `npm` is a script there); `machine_list` names each
+   computer's OS and shell, so Claude writes the command for that OS. The environment is scrubbed as for owned
    children (no tokens, no API keys), plus `MOTHER_CLAUDE_RUN=1`. One run
    at a time per work folder (a second waits, up to its timeout); a timeout
    (default 30 min, at most 2 h) or a cancel kills the whole process tree.
