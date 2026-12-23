@@ -152,6 +152,7 @@ impl Fixture {
                 pid: None,
                 cwd: Some(self.project()),
                 owned: true,
+                ..Default::default()
             },
         };
         mcp::registry().call(name, ctx, args).await.unwrap()
@@ -1556,6 +1557,7 @@ async fn a_team_works_in_several_folders() {
                     pid: None,
                     cwd: Some(cwd),
                     owned: true,
+                    ..Default::default()
                 },
             };
             mcp::registry().call(name, ctx, args).await.unwrap()
@@ -5281,6 +5283,7 @@ async fn tool_in(f: &Fixture, cwd: &Path, session: &str, name: &str, args: Value
             pid: None,
             cwd: Some(cwd.to_string_lossy().into_owned()),
             owned: true,
+            ..Default::default()
         },
     };
     mcp::registry().call(name, ctx, args).await.unwrap()
@@ -8931,6 +8934,7 @@ async fn teams_take_turns_at_this_computers_places() {
                     pid: None,
                     cwd: Some(team.project),
                     owned: true,
+                    ..Default::default()
                 },
             };
             let args = json!({ "id": id, "summary": "Done." });
@@ -11315,6 +11319,7 @@ async fn checks_run_each_in_its_folders_worktree_confirmed_as_one() {
                 pid: None,
                 cwd: Some(wt.to_string_lossy().into_owned()),
                 owned: true,
+                ..Default::default()
             },
         };
         let out = mcp::registry()

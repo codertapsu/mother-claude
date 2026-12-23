@@ -55,6 +55,9 @@ pub const HOOK_PREFIX: &str = "mch_";
 pub const SIDECAR_PREFIX: &str = "mcs_";
 /// Prefix of the MCP server's per-launch token (docs/MCP.md).
 pub const MCP_PREFIX: &str = "mcm_";
+/// Prefix of a ChatGPT conversation's own credential for `/mcp`
+/// (`chatgpt::tools`): in memory only, one per conversation.
+pub const CHATGPT_PREFIX: &str = "mcg_";
 
 /// Credentials carried in [`crate::state::Inner`]. `Debug` never prints a
 /// token.
@@ -346,6 +349,12 @@ pub fn principal_for_token(
         // one route that accepts this principal.
         return (ctx.ingress == super::context::Ingress::Loopback
             && token_matches(state.mcp.token(), token))
+        .then_some(Principal::Mcp);
+    }
+    if token.starts_with(CHATGPT_PREFIX) {
+        // As above; `/mcp` then knows which conversation it is.
+        return (ctx.ingress == super::context::Ingress::Loopback
+            && state.chatgpt.tools.knows(token))
         .then_some(Principal::Mcp);
     }
     if token.starts_with(HOOK_PREFIX) {

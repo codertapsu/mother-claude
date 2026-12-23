@@ -52,6 +52,16 @@ pub struct Caller {
     pub cwd: Option<String>,
     /// Mother Claude launched the session (an owned session).
     pub owned: bool,
+    /// A ChatGPT conversation (`chatgpt::tools`); absent: Claude Code.
+    pub assistant: Option<crate::claude::model::Assistant>,
+}
+
+impl Caller {
+    /// Whether this caller is offered a tool: ChatGPT gets the ones meant
+    /// for it, Claude Code every one.
+    pub fn may_use(&self, tool: &str) -> bool {
+        self.assistant.is_none() || crate::chatgpt::tools::offers(tool)
+    }
 }
 
 /// What a handler gets besides its arguments.

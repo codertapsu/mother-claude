@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 
 use super::{Registry, ToolAnnotations, ToolCtx, ToolDef, ToolError, ToolOutput};
 use crate::claude::accounts::{Account, DEFAULT_ID};
+use crate::claude::model::SessionSummary;
 
 pub(super) fn register(r: &mut Registry) {
     r.add(
@@ -51,6 +52,9 @@ pub async fn describe(ctx: &ToolCtx) -> Result<Value, ToolError> {
     };
     let state = &ctx.state;
     let summary = state.find_session(&id).await;
+    if ctx.caller.assistant.is_some() {
+        return Ok(describe_chatgpt(ctx, &id, summary.as_ref()));
+    }
     let live = state.control.state(&id);
     let account = state
         .control
@@ -107,6 +111,23 @@ pub async fn describe(ctx: &ToolCtx) -> Result<Value, ToolError> {
     }))
 }
 
+/// The same for a ChatGPT conversation: it has no Claude account and no
+/// process of its own, and what it may do instead of a permission mode.
+fn describe_chatgpt(ctx: &ToolCtx, id: &str, s: Option<&SessionSummary>) -> Value {
+    json!({
+        "session": id,
+        "assistant": ctx.caller.assistant,
+        "owned": ctx.caller.owned,
+        "cwd": ctx.caller.cwd,
+        "project": s.map(|s| s.project_name.clone()).filter(|p| !p.is_empty()),
+        "title": s.and_then(|s| s.title.clone()),
+        "status": s.map(|s| s.status),
+        "model": s.and_then(|s| s.model.as_ref()).map(|m| json!({ "id": m.id, "label": m.label })),
+        "access": s.and_then(|s| s.access),
+        "effort": s.and_then(|s| s.effort.clone()),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,6 +166,7 @@ mod tests {
                 pid: Some(4242),
                 cwd: Some("/tmp/proj".into()),
                 owned: true,
+                ..Caller::default()
             },
         };
         let v = describe(&ctx).await.unwrap();

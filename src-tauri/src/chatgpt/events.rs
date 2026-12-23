@@ -467,6 +467,9 @@ fn hunks_of(how: &str, diff: &str) -> (Vec<Value>, bool) {
 pub fn tool_name(item: &Value) -> String {
     let server = text_of(item, "server").unwrap_or("mcp");
     let tool = text_of(item, "tool").unwrap_or("tool");
+    if server == super::tools::SERVER {
+        return format!("{}{tool}", crate::mcp::plugin::TOOL_PREFIX);
+    }
     format!("mcp__{server}__{tool}")
 }
 

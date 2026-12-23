@@ -545,8 +545,9 @@ pub fn check_effort(effort: &str) -> ApiResult<String> {
 }
 
 /// How Codex opens a conversation here: its folder, what it may do, who
-/// answers for more, and the person's settings but for the app's own hands.
-async fn settings(state: &AppState, kept: &Kept) -> Result<Value, RpcError> {
+/// answers for more, and the person's settings but for the app's own hands —
+/// with Mother Claude's tools, called with `secret` ([`super::tools`]).
+async fn settings(state: &AppState, kept: &Kept, secret: &str) -> Result<Value, RpcError> {
     let own = state
         .chatgpt
         .rpc
@@ -561,7 +562,11 @@ async fn settings(state: &AppState, kept: &Kept) -> Result<Value, RpcError> {
         "approvalPolicy": kept.access.approval_policy(),
         "approvalsReviewer": "user",
         "sandbox": kept.access.sandbox_mode(),
-        "config": config_for(own.get("config").unwrap_or(&Value::Null), kept),
+        "config": config_for(
+            own.get("config").unwrap_or(&Value::Null),
+            kept,
+            super::tools::server_for(state, secret),
+        ),
     });
     if let Some(model) = &kept.model {
         params["model"] = json!(model);
@@ -569,8 +574,9 @@ async fn settings(state: &AppState, kept: &Kept) -> Result<Value, RpcError> {
     Ok(params)
 }
 
-/// The settings of one conversation over the person's own (`own`).
-fn config_for(own: &Value, kept: &Kept) -> Value {
+/// The settings of one conversation over the person's own (`own`), with
+/// Mother Claude's tools (`ours`).
+fn config_for(own: &Value, kept: &Kept, ours: Option<Value>) -> Value {
     let has = |table: &str, key: &str| own.get(table).and_then(|t| t.get(key)).is_some();
     let off = json!({ "enabled": false });
     let plugins: serde_json::Map<String, Value> = OWN_HANDS
@@ -584,6 +590,7 @@ fn config_for(own: &Value, kept: &Kept) -> Value {
         .iter()
         .filter(|s| has("mcp_servers", s))
         .map(|s| (s.to_string(), off.clone()))
+        .chain(ours.map(|s| (super::tools::SERVER.to_string(), s)))
         .collect();
     if !servers.is_empty() {
         config["mcp_servers"] = Value::Object(servers);
@@ -628,16 +635,11 @@ pub async fn start(state: &AppState, req: Start) -> ApiResult<String> {
         open: true,
         ..Kept::default()
     };
-    let mut params = settings(state, &kept).await.map_err(rpc_error)?;
-    params["serviceName"] = json!("mother_claude");
-    params["threadSource"] = json!("user");
-    let (process, answer) = state
-        .chatgpt
-        .rpc
-        .call_at(state, "thread/start", params)
-        .await
-        .map_err(rpc_error)?;
-    let id = thread_id(&answer)?;
+    let (process, answer, id) = open_new(state, &kept, |params| {
+        params["serviceName"] = json!("mother_claude");
+        ("thread/start", rpc_error)
+    })
+    .await?;
     kept.id = id.clone();
     let name = kept.name.clone();
     lock(&state.chatgpt.threads.all).insert(
@@ -693,17 +695,12 @@ pub(super) async fn add(state: &AppState, kept: Kept) {
 /// This is what to do with one the ChatGPT app has open.
 pub async fn copy(state: &AppState, id: &str) -> ApiResult<String> {
     let kept = state.chatgpt.threads.get(id).ok_or_else(|| no_such(id))?;
-    let mut params = settings(state, &kept).await.map_err(rpc_error)?;
-    params["threadId"] = json!(id);
-    params["excludeTurns"] = json!(true);
-    params["threadSource"] = json!("user");
-    let (process, answer) = state
-        .chatgpt
-        .rpc
-        .call_at(state, "thread/fork", params)
-        .await
-        .map_err(open_error)?;
-    let new = thread_id(&answer)?;
+    let (process, answer, new) = open_new(state, &kept, |params| {
+        params["threadId"] = json!(id);
+        params["excludeTurns"] = json!(true);
+        ("thread/fork", open_error)
+    })
+    .await?;
     let now = now_ms();
     let name = clip(&format!("{} (copy)", name_of(&kept)), NAME_MAX);
     add(
@@ -734,6 +731,37 @@ pub async fn copy(state: &AppState, id: &str) -> ApiResult<String> {
         .await;
     publish(state, &new).await;
     Ok(new)
+}
+
+/// Have Codex make a conversation: with `kept`'s settings, what `how` adds
+/// to them and the call it names. The process it is open in, Codex's answer
+/// and the new one's id.
+async fn open_new(
+    state: &AppState,
+    kept: &Kept,
+    how: impl FnOnce(&mut Value) -> (&'static str, fn(RpcError) -> ApiError),
+) -> ApiResult<(u64, Value, String)> {
+    let tools = &state.chatgpt.tools;
+    let secret = tools.secret_for(None);
+    let opened = async {
+        let mut params = settings(state, kept, &secret).await.map_err(rpc_error)?;
+        params["threadSource"] = json!("user");
+        let (method, refused) = how(&mut params);
+        let (process, answer) = state
+            .chatgpt
+            .rpc
+            .call_at(state, method, params)
+            .await
+            .map_err(refused)?;
+        let id = thread_id(&answer)?;
+        Ok((process, answer, id))
+    }
+    .await;
+    match &opened {
+        Ok((_, _, id)) => tools.bind(&secret, id),
+        Err(_) => tools.discard(&secret),
+    }
+    opened
 }
 
 /// The conversation an answer is about.
@@ -774,6 +802,7 @@ pub async fn forget(state: &AppState, id: &str) {
         return;
     }
     lock(&state.chatgpt.threads.agents).retain(|_, owner| owner != id);
+    state.chatgpt.tools.forget(id);
     state.chatgpt.save_soon(state);
     crate::pending::withdraw_session(state, id, "session ended").await;
     ws::remove_session(state, id).await;
@@ -791,7 +820,8 @@ async fn open(state: &AppState, id: &str) -> ApiResult<u64> {
     if let Some(process) = open_in.filter(|p| state.chatgpt.rpc.process() == Some(*p)) {
         return Ok(process);
     }
-    let mut params = settings(state, &kept).await.map_err(rpc_error)?;
+    let secret = state.chatgpt.tools.secret_for(Some(id));
+    let mut params = settings(state, &kept, &secret).await.map_err(rpc_error)?;
     params["threadId"] = json!(id);
     params["excludeTurns"] = json!(true);
     let (process, answer) = state
@@ -1930,7 +1960,10 @@ mod tests {
             "mcp_servers": { "node_repl": {}, "github": {} },
             "projects": { "/trusted": { "trust_level": "trusted" } },
         });
-        let c = config_for(&own, &kept());
+        let ours = json!({ "url": "http://127.0.0.1:1/mcp" });
+        let c = config_for(&own, &kept(), Some(ours.clone()));
+        assert_eq!(c["mcp_servers"]["mother_claude"], ours);
+        let c = config_for(&own, &kept(), None);
         assert_eq!(c["plugins"]["browser@openai-bundled"]["enabled"], false);
         assert_eq!(
             c["mcp_servers"],
@@ -1947,10 +1980,12 @@ mod tests {
                 effort: Some("low".into()),
                 ..kept()
             },
+            None,
         );
         assert_eq!(c.get("projects"), None);
         assert_eq!(c["model_reasoning_effort"], "low");
-        assert_eq!(config_for(&Value::Null, &kept()).get("mcp_servers"), None);
+        let c = config_for(&Value::Null, &kept(), None);
+        assert_eq!(c.get("mcp_servers"), None);
     }
 
     #[test]

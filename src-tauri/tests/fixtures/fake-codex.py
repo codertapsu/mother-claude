@@ -22,9 +22,10 @@ A turn does what the message says in square brackets, in order, and then
 answers: `[think]`, `[run <command>]` (asks first), `[free <command>]` (does
 not), `[net <host>]`, `[patch <path>,…]`, `[askpatch <path>,…]`, `[access <dir>]`,
 `[ask]`, `[app]`, `[plan]`, `[search <words>]`, `[picture <words>]`,
-`[nopicture]`, `[wait]` (until it is steered or interrupted), `[busy]` (takes
-no steer), `[fail <why>]`, `[crash]`, `[agent <command>]` (an agent's thread
-asks), `[say <text>]` (the answer; else "You said: …").
+`[nopicture]`, `[mc <tool> <json>]` (calls Mother Claude's tool; `[mc list]`
+names the ones it is offered), `[wait]` (until it is steered or interrupted),
+`[busy]` (takes no steer), `[fail <why>]`, `[crash]`, `[agent <command>]` (an
+agent's thread asks), `[say <text>]` (the answer; else "You said: …").
 """
 import base64
 import json
@@ -34,6 +35,7 @@ import re
 import sys
 import threading
 import time
+import urllib.request
 import uuid
 
 DIR = os.environ.get("FAKE_CODEX_DIR") or sys.exit("FAKE_CODEX_DIR is not set")
@@ -165,6 +167,7 @@ class Thread:
         self.server = server
         self.data = data
         self.turn = None
+        self.tools = None
 
     @property
     def id(self):
@@ -195,6 +198,11 @@ class Thread:
             pass
         with open(self.writer(), "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
+
+    def settings(self, p):
+        """Mother Claude's tools, as this opening of it says (never written
+        down)."""
+        self.tools = ((p.get("config") or {}).get("mcp_servers") or {}).get("mother_claude")
 
     def drop_writer(self):
         try:
@@ -481,6 +489,58 @@ class Turn:
             }
         )
 
+    def mother_claude(self, call):
+        """Calls one of Mother Claude's tools, as the conversation's settings
+        say how; `list` names the ones it is offered."""
+        tool, _, given = call.partition(" ")
+        args = json.loads(given) if given else {}
+        item = {
+            "type": "mcpToolCall",
+            "id": "exec-" + str(uuid.uuid4()),
+            "server": "mother_claude",
+            "environmentId": None,
+            "tool": tool,
+            "status": "inProgress",
+            "arguments": args,
+            "appContext": None,
+            "mcpAppUi": None,
+            "pluginId": None,
+            "readOnlyHint": None,
+            "result": None,
+            "error": None,
+            "durationMs": None,
+        }
+        self.begin(dict(item))
+        ours = self.t.tools or {}
+        method, params = "tools/call", {"name": tool, "arguments": args}
+        if tool == "list":
+            method, params = "tools/list", {}
+        request = urllib.request.Request(
+            ours.get("url", "http://127.0.0.1:1/none"),
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).encode(),
+            {"content-type": "application/json", **ours.get("http_headers", {})},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=30) as r:
+                answer = json.load(r)
+            if "error" in answer:
+                raise ValueError(answer["error"]["message"])
+            result = answer["result"]
+            if tool == "list":
+                names = " ".join(t["name"] for t in result["tools"])
+                result = {"content": [{"type": "text", "text": names}]}
+            item["result"] = {
+                "content": result["content"],
+                "structuredContent": result.get("structuredContent"),
+                "_meta": None,
+            }
+            item["status"] = "failed" if result.get("isError") else "completed"
+        except (OSError, ValueError) as e:
+            item["error"] = {"message": str(e)}
+            item["status"] = "failed"
+        item["startedAtMs"] = now_ms()
+        self.end(item)
+
     def step(self, what, rest):
         t = self.t
         if what == "think":
@@ -552,6 +612,8 @@ class Turn:
                 },
             )
             self.message(f"The app: {answer.get('result', {}).get('action')}.", phase="commentary")
+        elif what == "mc":
+            self.mother_claude(rest)
         elif what == "plan":
             self.tell(
                 "turn/plan/updated",
@@ -722,6 +784,7 @@ class Server:
         }
         self.apply(data, p)
         thread = Thread(self, data)
+        thread.settings(p)
         thread.take_writer()
         self.threads[thread.id] = thread
         self.after = lambda: tell("thread/started", {"thread": thread.view()})
@@ -753,6 +816,7 @@ class Server:
             thread.take_writer()
             self.threads[thread.id] = thread
         self.apply(thread.data, p)
+        thread.settings(p)
         return thread.opened()
 
     def thread_fork(self, p):
@@ -761,6 +825,7 @@ class Server:
         data.update({"id": new_id(), "forkedFrom": old.id, "name": None})
         self.apply(data, p)
         thread = Thread(self, data)
+        thread.settings(p)
         thread.take_writer()
         thread.save()
         self.threads[thread.id] = thread

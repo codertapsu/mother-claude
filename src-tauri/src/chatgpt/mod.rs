@@ -28,6 +28,7 @@ pub mod models;
 pub mod routes;
 pub mod rpc;
 pub mod threads;
+pub mod tools;
 pub mod transcript;
 
 use std::path::{Path, PathBuf};
@@ -94,6 +95,8 @@ pub struct ChatGpt {
     pub models: models::Models,
     /// The conversations Mother Claude runs.
     pub threads: threads::Threads,
+    /// Their way to Mother Claude's own tools.
+    pub tools: tools::Tools,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -242,6 +245,7 @@ pub async fn set_enabled(state: &AppState, enabled: bool) -> std::io::Result<()>
         chatgpt.rpc.stop().await;
         chatgpt.account.clear();
         chatgpt.models.clear();
+        chatgpt.tools.clear();
     }
     publish(state, "status");
     Ok(())

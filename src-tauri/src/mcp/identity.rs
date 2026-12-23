@@ -23,6 +23,8 @@
 //!   when nothing contradicts it: the pid's own pidfile wins (a `claude`
 //!   started inside an owned session inherits its variables), and an owned
 //!   session whose process the roster knows must be that pid.
+//! * A ChatGPT conversation comes with a credential of its own instead
+//!   (`chatgpt::tools`), which names it; no header of the request does.
 //! * Anything else is a [`Caller`] without a session: tools that need one
 //!   say so. No tool takes the caller for an approval: dangerous effects
 //!   still go through `crate::pending`.
@@ -95,6 +97,11 @@ pub async fn binding(state: &AppState, pid: u32, peer: SocketAddr) -> Binding {
 /// Who is calling, from the request's headers and the connection it came
 /// on (`peer`; `None` skips the binding check — in-process callers, tests).
 pub async fn resolve(state: &AppState, headers: &HeaderMap, peer: Option<SocketAddr>) -> Caller {
+    if let Some(token) = header(headers, "authorization").and_then(|a| a.strip_prefix("Bearer ")) {
+        if let Some(caller) = crate::chatgpt::tools::caller(state, token, peer).await {
+            return caller;
+        }
+    }
     let pid = pid_of(headers);
     if let (Some(p), Some(peer)) = (pid, peer) {
         if binding(state, p, peer).await == Binding::Mismatch {
@@ -127,6 +134,7 @@ pub async fn resolve(state: &AppState, headers: &HeaderMap, peer: Option<SocketA
             pid,
             cwd,
             owned,
+            assistant: None,
         };
     }
     if let Some(session_id) = claimed {
@@ -138,6 +146,7 @@ pub async fn resolve(state: &AppState, headers: &HeaderMap, peer: Option<SocketA
                 session_id: Some(session_id),
                 pid,
                 owned: true,
+                assistant: None,
             };
         }
         tracing::debug!(
@@ -146,10 +155,8 @@ pub async fn resolve(state: &AppState, headers: &HeaderMap, peer: Option<SocketA
         );
     }
     Caller {
-        session_id: None,
         pid,
-        cwd: None,
-        owned: false,
+        ..Caller::default()
     }
 }
 

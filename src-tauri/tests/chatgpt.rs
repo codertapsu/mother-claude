@@ -99,17 +99,17 @@ impl Test {
     async fn with(options: Value, auth: Auth) -> Self {
         let fake = Fake::new(options);
         let home = kept::tempdir().unwrap().keep();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
         let st = Inner::new(
             ClaudeHome::with_base(home),
             ServerConfig {
                 host: "127.0.0.1".into(),
-                port: 0,
+                port: addr.port(),
             },
             auth,
         );
         st.chatgpt.use_program(fake.program());
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
         let app = server::router(st.clone());
         tokio::spawn(async move {
             axum::serve(

@@ -170,9 +170,9 @@ fn tool(
         state: st.clone(),
         caller: mcp::Caller {
             session_id: Some(SID.into()),
-            pid: None,
             cwd: Some(cwd.into()),
             owned: true,
+            ..Default::default()
         },
     };
     tokio::spawn(async move {

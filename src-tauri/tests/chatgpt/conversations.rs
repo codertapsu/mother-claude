@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use super::{kept, Fake, Test};
 
 mod live;
+mod together;
 
 /// A project folder.
 fn folder() -> PathBuf {
@@ -184,10 +185,10 @@ async fn a_conversation_starts_answers_and_shows_like_a_session() {
         config["plugins"]["browser@openai-bundled"]["enabled"],
         false
     );
-    assert_eq!(
-        config["mcp_servers"],
-        json!({ "node_repl": { "enabled": false } })
-    );
+    let mut servers = config["mcp_servers"].clone();
+    let ours = servers.as_object_mut().unwrap().remove("mother_claude");
+    assert!(ours.is_some(), "Mother Claude's tools (together.rs)");
+    assert_eq!(servers, json!({ "node_repl": { "enabled": false } }));
 
     // It is in the list beside Claude's.
     let (_, v) = t.api(Method::GET, "/sessions", json!({})).await;

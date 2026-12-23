@@ -11,7 +11,9 @@
 //!   principal reaches nothing else, and is never dangerous: a tool's
 //!   dangerous effect is an approval through `crate::pending`.
 //! * **Which session**: `X-MC-Pid` (the CLI's pid) mapped through the
-//!   pidfiles, or an owned session's `X-MC-Session` ([`super::identity`]).
+//!   pidfiles, or an owned session's `X-MC-Session` ([`super::identity`]). A
+//!   ChatGPT conversation comes with a credential of its own (`mcg_…`,
+//!   `chatgpt::tools`), and is offered the tools meant for it.
 //! * **Protocol**: JSON-RPC 2.0, single messages and batches, answered as
 //!   `application/json` (no SSE: `GET` is `405`). `initialize` issues an
 //!   `Mcp-Session-Id`, accepted but never required later (a session that
@@ -625,10 +627,11 @@ impl Exchange {
             "initialize" => self.initialize(id, params),
             "ping" => jsonrpc::result(id, json!({})),
             "tools/list" => {
-                if let Some(session) = self.caller().await.session_id {
-                    self.state.mcp.note_session(&session);
+                let caller = self.caller().await;
+                if let Some(session) = &caller.session_id {
+                    self.state.mcp.note_session(session);
                 }
-                self.tools_list(id, params)
+                self.tools_list(id, params, &caller)
             }
             "tools/call" => self.tools_call(id, params).await,
             _ => jsonrpc::error(
@@ -672,7 +675,7 @@ impl Exchange {
         )
     }
 
-    fn tools_list(&self, id: Value, params: &Value) -> Value {
+    fn tools_list(&self, id: Value, params: &Value, caller: &Caller) -> Value {
         let Some(p) = jsonrpc::params_object(params) else {
             return jsonrpc::error(id, jsonrpc::INVALID_PARAMS, "tools/list takes an object");
         };
@@ -686,6 +689,7 @@ impl Exchange {
         let registry = self.state.mcp.registry();
         let tools: Vec<Value> = registry
             .list()
+            .filter(|d| caller.may_use(&d.name))
             .filter_map(|d| serde_json::to_value(d).ok())
             .map(|t| jsonrpc::adapt_tool(t, self.version))
             .collect();
@@ -735,7 +739,8 @@ impl Exchange {
             }
         };
         let registry = self.state.mcp.registry();
-        let Some(tool) = registry.get(&name) else {
+        let caller = self.caller().await;
+        let Some(tool) = registry.get(&name).filter(|_| caller.may_use(&name)) else {
             return jsonrpc::error(
                 id,
                 jsonrpc::INVALID_PARAMS,
@@ -749,7 +754,6 @@ impl Exchange {
             .and_then(|a| a.read_only_hint)
             .unwrap_or(false);
         let limit = tool.limit.unwrap_or(CALL_TIMEOUT);
-        let caller = self.caller().await;
         if let Some(session) = &caller.session_id {
             // A session that listed its tools before an app restart.
             self.state.mcp.note_session(session);
