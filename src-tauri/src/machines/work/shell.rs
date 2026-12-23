@@ -3,11 +3,13 @@
 //! * **The shell**: macOS `/bin/zsh -lc` (the login shell's `PATH`, on top
 //!   of the one the app recovered for `claude` at start); Windows
 //!   PowerShell 7 (`pwsh`) when it is installed, else Windows PowerShell,
-//!   both `-NoLogo -NoProfile -NonInteractive`, the command handed over
-//!   encoded (`-EncodedCommand`, no quoting to get wrong) in a wrapper that
-//!   reports a program's own exit code as the run's; elsewhere `bash -lc`,
-//!   else `sh -c`. `machine_list` names each computer's shell so Claude
-//!   writes the command for it.
+//!   both `-NoLogo -NoProfile -NonInteractive -Command`, the command in a
+//!   wrapper that reports a program's own exit code as the run's and draws
+//!   no progress bar; elsewhere `bash -lc`, else `sh -c`. Never
+//!   `-EncodedCommand`: with it PowerShell takes whoever reads its errors
+//!   for another PowerShell, and writes every error, warning and progress
+//!   bar as XML. `machine_list` names each computer's shell so Claude writes
+//!   the command for it.
 //! * **The environment**: Mother Claude's own, scrubbed as an owned
 //!   session's child is (`control::SCRUBBED_ENV`, the account's tokens, API
 //!   keys and provider switches, `MOTHER_CLAUDE_OWNED`), plus
@@ -116,20 +118,23 @@ impl Shell {
                     // plain `npm test` would fail. As PowerShell 7 has it.
                     args.extend(["-ExecutionPolicy".into(), "RemoteSigned".into()]);
                 }
-                args.push("-EncodedCommand".into());
-                args.push(crate::machines::setup::encode_ps(&powershell_script(command)).into());
+                args.push("-Command".into());
+                args.push(powershell_script(command).into());
                 args
             }
         }
     }
 }
 
-/// The script PowerShell runs for `command`: its output in UTF-8, and the
-/// exit code of the program it ran last (a cmdlet that failed: 1) as its
-/// own — PowerShell would otherwise turn every native code into 0 or 1.
+/// The script PowerShell runs for `command`: its output in UTF-8 and as a
+/// log takes it (no progress bars, PowerShell 7's errors without colours),
+/// and the exit code of the program it ran last (a cmdlet that failed: 1) as
+/// its own — PowerShell would otherwise turn every native code into 0 or 1.
 pub fn powershell_script(command: &str) -> String {
     format!(
         "$ErrorActionPreference = 'Continue'\n\
+         $ProgressPreference = 'SilentlyContinue'\n\
+         if ($PSStyle) {{ $PSStyle.OutputRendering = 'PlainText' }}\n\
          try {{ [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 }} catch {{}}\n\
          $OutputEncoding = [System.Text.Encoding]::UTF8\n\
          $global:LASTEXITCODE = 0\n\
@@ -561,7 +566,7 @@ mod tests {
                 OsString::from("-NoLogo"),
                 "-NoProfile".into(),
                 "-NonInteractive".into(),
-                "-EncodedCommand".into()
+                "-Command".into()
             ]
         );
         // Windows PowerShell is told what PowerShell 7 does by itself: a
@@ -577,15 +582,12 @@ mod tests {
             &[
                 OsString::from("-ExecutionPolicy"),
                 "RemoteSigned".into(),
-                "-EncodedCommand".into()
+                "-Command".into()
             ]
         );
-        // Base64 of UTF-16LE: no quote survives to be misread.
-        let encoded = args[4].to_string_lossy().into_owned();
-        assert!(encoded
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'='));
+        // As it is: each argument is quoted for the program as a whole.
         let script = powershell_script("cargo test; echo \"done\"");
+        assert_eq!(args[4], OsString::from(&script));
         assert!(script.contains("\ncargo test; echo \"done\"\n"));
         assert!(script.contains("exit $global:LASTEXITCODE"));
         assert!(script.ends_with("exit 0\n"));
@@ -620,6 +622,46 @@ mod tests {
         assert!(matches!(ending, Ok(Ending::Exited(Some(0)))), "{ending:?}");
         let said = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
         assert!(said.contains("it ran"), "{said}");
+    }
+
+    /// What goes wrong in either PowerShell reads as it does on a screen,
+    /// never as XML, without progress bars and colours; quotes, new lines
+    /// and other alphabets arrive as they were written.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn powershell_says_what_goes_wrong_in_plain_words() {
+        let root = std::env::var_os("SystemRoot").unwrap();
+        let old = Shell {
+            kind: ShellKind::Powershell,
+            program: PathBuf::from(root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"),
+        };
+        let command = r#"Write-Progress -Activity 'Copying' -Status 'half'
+Write-Output "a ""quoted"" word and a back\slash\"
+'Tiếng Việt'
+Write-Warning 'careful'
+Get-Item 'C:\not\there'
+no-such-tool --version"#;
+        for shell in [Shell::here().clone(), old] {
+            let dir = tempfile::tempdir().unwrap();
+            let (s, out) = sink();
+            let (_tx, rx) = tokio::sync::watch::channel(false);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+            let ending = execute(&shell, command, dir.path(), s, rx, deadline).await;
+            assert!(matches!(ending, Ok(Ending::Exited(Some(1)))), "{ending:?}");
+            let said = String::from_utf8_lossy(&out.lock().unwrap()).into_owned();
+            for part in [
+                r#"a "quoted" word and a back\slash\"#,
+                "Tiếng Việt",
+                "careful",
+                "does not exist",
+                "no-such-tool",
+            ] {
+                assert!(said.contains(part), "{shell:?}: no {part:?} in {said}");
+            }
+            for not in ["CLIXML", "<Obj", "Copying", "\u{1b}"] {
+                assert!(!said.contains(not), "{shell:?}: {not:?} in {said}");
+            }
+        }
     }
 
     #[test]

@@ -791,7 +791,9 @@ add the shared folder it is under.
   your `.zprofile` puts on the `PATH` is there; `.zshrc` is not read). On
   Windows, PowerShell 7 (`pwsh`) when it is installed, else Windows
   PowerShell 5.1, without your profile (`-NoProfile -NonInteractive`); the
-  run's exit code is the program's own (a failed cmdlet: 1). On Linux,
+  run's exit code is the program's own (a failed cmdlet: 1), and its errors
+  and warnings are in the output as you would read them, without progress
+  bars and colours. On Linux,
   `bash -lc`. `machine_list` names each computer's shell, so Claude writes
   the command for it.
 - **The environment** is Mother Claude's own, without what would let a
