@@ -1159,7 +1159,7 @@ async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOut
         out["teamsNotStarted"] = json!(missing);
     }
     if let Some(by) = &view.led_by {
-        out["worksFor"] = json!({ "team": by.label, "owns": by.by.owns });
+        out["worksFor"] = json!({ "team": by.by.label, "owns": by.by.owns });
     }
     Ok(ToolOutput::json(out))
 }
@@ -2391,7 +2391,8 @@ mod tests {
             let e = team_playbook(&asked).unwrap_err();
             assert_eq!(e.code, "invalid_arguments", "{asked}");
             assert!(
-                e.message.ends_with("planning, task, review, finish."),
+                e.message
+                    .ends_with("planning, task, review, finish, leading."),
                 "{}",
                 e.message
             );

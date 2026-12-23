@@ -21,6 +21,15 @@ it never merges or pushes for you.
 
 Close the goal with its report: its work stays on its branch.
 
+## Hand over
+
+For a goal another team gave yours: close it with its report, and Mother
+Claude takes the approved commit to that team, which reviews it and merges
+it. Never push or merge it there yourself. What that team asks for opens the
+goal again, with its findings: write the fix tasks, let your own final review
+read them, and close the goal again. A finding that is wrong: close it with a
+ruling that says why.
+
 ## Merge
 
 1. `git switch <target>`, the branch the message names.

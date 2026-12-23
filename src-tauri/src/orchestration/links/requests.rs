@@ -12,6 +12,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
+use crate::orchestration::playbook::Step;
 use crate::orchestration::requests::{audit_lead, WHY_MAX};
 use crate::orchestration::routes::who;
 use crate::orchestration::teams::Decided;
@@ -328,9 +329,11 @@ pub async fn joined(state: &AppState, team: &Team, request: Option<u64>, by: &st
     let text = format!(
         "[Mother Claude · team] The user ({by}) started the {label} team{asked}: it works for \
          this one, {place}.{owns} Give it work with task_create {{\"team\": \"{label}\", …}}: \
-         each task becomes a goal there, its lead plans it, and {approves}. This comes from \
-         Mother Claude, not from a role.",
-        label = team.label
+         each task becomes a goal there, its lead plans it, and {approves}. A checklist for \
+         leading other teams, to read before you do: {how}. This comes from Mother Claude, not \
+         from a role.",
+        label = team.label,
+        how = crate::orchestration::charter::checklist(Step::Leading)
     );
     if let Some(lead) = leader.lead() {
         if request.is_some() {

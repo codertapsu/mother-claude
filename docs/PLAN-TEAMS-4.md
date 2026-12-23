@@ -490,7 +490,7 @@ that turned into several commits, or was done differently, says so here and unde
 - [x] 8. `feat(teams): hand over, review, merge`
 - [x] 9. `feat(teams): stop, remove or cancel across linked teams`
 - [x] 10. `feat(teams): a template names its teams, and a lead may ask for one`
-- [ ] 11. `feat(teams): charters and playbooks for leading and handing over`
+- [x] 11. `feat(teams): charters and playbooks for leading and handing over`
 - [ ] 12. `feat(ui): leading teams, copies and hand-overs`
 - [ ] 13. `docs(teams): teams that work for a team`
 
@@ -537,3 +537,4 @@ that turned into several commits, or was done differently, says so here and unde
 | M3.8 | One branch `mother-claude/<team>`; once the leading lead has merged it, both close | A branch for each task, `mother-claude/<team>-<task>`: a team may work on two at a time, and a branch somebody has checked out is left alone. The team's own goal closes when it is handed over and opens again when changes are asked for, so its lead always sees what is its move |
 | M3.8 | A mini-app with its own repository is reviewed there | …by the leading lead, as the last stage of that goal's final review: nobody of the leading team works in that repository, and the stages of its template read tasks of its own |
 | M3.10 | (new) | The leading lead hears of every team that starts to work for its own, asked for or not, with the name it gives work by: else it would learn of a team only by looking |
+| M3.11 | `PLUGIN_VERSION` | Unchanged: it carries the app's version, and the skills are written into the app's own copy of the plugin at each start. Leading other teams has a checklist of its own (`leading`), as the planning one had no room left for it |

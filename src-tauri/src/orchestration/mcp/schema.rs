@@ -399,13 +399,14 @@ pub fn definitions() -> Vec<ToolDef> {
                 do it: planning (the lead takes a goal from its brief to an approved plan), \
                 task (doing a task you were handed, through to task_done), review (giving a \
                 verdict on a task's work or a goal's whole change with task_review), finish \
-                (the lead integrates a goal's approved work and closes it). Read it as you \
-                start that step, and follow it."
+                (the lead integrates a goal's approved work and closes it), leading (the lead of \
+                a team that others work for: their parts, their plans, their work). Read it as \
+                you start that step, and follow it."
                 .into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "step": { "type": "string", "enum": ["planning", "task", "review", "finish"], "description": "The step you are starting." }
+                    "step": { "type": "string", "enum": super::super::playbook::Step::ALL.map(|s| s.as_str()), "description": "The step you are starting." }
                 },
                 "required": ["step"],
                 "additionalProperties": false

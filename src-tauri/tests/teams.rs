@@ -5076,7 +5076,7 @@ async fn a_team_works_for_another_and_keeps_to_what_it_owns() {
     assert_eq!(v["copyOf"], f.project());
     assert_eq!(
         v["ledBy"],
-        json!({ "team": shop, "label": "shop", "plans": "lead",
+        json!({ "team": shop, "label": "shop", "copy": true, "plans": "lead",
                 "owns": ["src/pay/**", "docs/pay/**"] })
     );
     let (_, v) = f.call("GET", &format!("/teams/{shop}"), &desk, None).await;

@@ -1,6 +1,7 @@
 //! The team playbooks (docs/TEAMS.md "Playbooks"): a checklist for each
 //! step of a team's work — planning a goal, doing a task, reviewing work,
-//! finishing a goal — that any member of a team reads with `team_playbook`.
+//! finishing a goal, leading other teams — that any member of a team reads
+//! with `team_playbook`.
 //! They ship with Mother Claude (`assets/playbooks/`), so a role reads the
 //! same text on every computer and under every account, whatever skills its
 //! user installed besides. Each is also a skill of Mother Claude's own copy
@@ -18,10 +19,19 @@ pub enum Step {
     Review,
     /// The lead integrates a goal's approved work and closes the goal.
     Finish,
+    /// The lead of a team that others work for gives them their parts and
+    /// takes their work in.
+    Leading,
 }
 
 impl Step {
-    pub const ALL: [Step; 4] = [Step::Planning, Step::Task, Step::Review, Step::Finish];
+    pub const ALL: [Step; 5] = [
+        Step::Planning,
+        Step::Task,
+        Step::Review,
+        Step::Finish,
+        Step::Leading,
+    ];
 
     /// Its name, as `team_playbook` takes it.
     pub fn as_str(self) -> &'static str {
@@ -30,6 +40,7 @@ impl Step {
             Self::Task => "task",
             Self::Review => "review",
             Self::Finish => "finish",
+            Self::Leading => "leading",
         }
     }
 
@@ -45,6 +56,7 @@ impl Step {
             Self::Task => TASK,
             Self::Review => REVIEW,
             Self::Finish => FINISH,
+            Self::Leading => LEADING,
         }
     }
 
@@ -57,6 +69,7 @@ impl Step {
             Self::Task => "team-task",
             Self::Review => "team-review",
             Self::Finish => "team-finish",
+            Self::Leading => "team-leading",
         }
     }
 
@@ -81,6 +94,10 @@ impl Step {
                 "Use when you lead a Mother Claude team and a goal's work is done, before you \
                  merge it, open its pull request or close the goal."
             }
+            Self::Leading => {
+                "Use when you lead a Mother Claude team that other teams work for, before you cut \
+                 the work into parts, give a team one or take its work in."
+            }
         }
     }
 
@@ -100,6 +117,7 @@ const PLANNING: &str = include_str!("../../assets/playbooks/planning.md");
 const TASK: &str = include_str!("../../assets/playbooks/task.md");
 const REVIEW: &str = include_str!("../../assets/playbooks/review.md");
 const FINISH: &str = include_str!("../../assets/playbooks/finish.md");
+const LEADING: &str = include_str!("../../assets/playbooks/leading.md");
 
 /// The longest a playbook may grow: a role reads one whole at each step.
 pub const PLAYBOOK_MAX: usize = 6_000;
@@ -210,5 +228,15 @@ mod tests {
         );
         names(Step::Review, &["task_get", "task_diff", "task_review"]);
         names(Step::Finish, &["team_goal"]);
+        names(
+            Step::Leading,
+            &[
+                "team_propose_team",
+                "task_create",
+                "team_goal",
+                "task_diff",
+                "task_review",
+            ],
+        );
     }
 }

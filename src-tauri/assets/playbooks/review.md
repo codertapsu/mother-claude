@@ -13,6 +13,10 @@ the work through.
   (`reviewOfGoal`). The goal's whole change, against its brief and its
   plan: does it do what the goal asks, and is it right as a whole?
 
+- **Work another team handed over**: a task whose `team` is named. Its own
+  reviewers judged the code; judge how it fits: the contracts it keeps,
+  nothing changed outside its part, nothing broken that the rest relies on.
+
 ## Read what was asked
 
 - For a task: its packet (`task_get {"id": N}` on the task you review: its

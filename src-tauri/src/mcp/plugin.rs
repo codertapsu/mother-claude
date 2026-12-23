@@ -39,11 +39,11 @@
 //!   plugin is installed too.
 //! * **The team playbooks** (`orchestration::playbook`) are skills of owned
 //!   sessions' copy only ([`write_skills`]: `mother-claude:team-planning`,
-//!   `team-task`, `team-review`, `team-finish`). Role sessions are owned
-//!   ones; in the installed plugin the skills would be offered to every
-//!   session the user starts anywhere. A session without them — one
-//!   started elsewhere that took a role — reads the same text with
-//!   `team_playbook`, as its charter says.
+//!   `team-task`, `team-review`, `team-finish`, `team-leading`). Role
+//!   sessions are owned ones; in the installed plugin the skills would be
+//!   offered to every session the user starts anywhere. A session without
+//!   them — one started elsewhere that took a role — reads the same text
+//!   with `team_playbook`, as its charter says.
 //!
 //! The helper is quoted in `.mcp.json` (`"\"${CLAUDE_PLUGIN_ROOT}/…\""`):
 //! Claude Code runs a `headersHelper` through a shell after substituting the

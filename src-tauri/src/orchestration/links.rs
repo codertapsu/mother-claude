@@ -70,8 +70,11 @@ pub enum Plans {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct LedBy {
-    /// Its id.
+    /// Its id, and its label as this team's charters name it.
     pub team: String,
+    pub label: String,
+    /// This team works in a copy of that team's project.
+    pub copy: bool,
     pub plans: Plans,
     /// The globs of the home folder this team's roles may change; empty: all
     /// of it (a repository of its own).
@@ -123,8 +126,9 @@ impl TeamName {
 pub struct LedByView {
     #[serde(flatten)]
     pub by: LedBy,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
+    /// It was removed.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
 }
 
 /// The teams `leader` leads, by when they were started.
@@ -142,7 +146,7 @@ pub fn led_teams(state: &AppState, leader: &str) -> Vec<Team> {
 /// What a view says of a team's links.
 pub fn view_of(state: &AppState, team: &Team) -> (Option<LedByView>, Vec<TeamName>) {
     let by = team.led_by.clone().map(|by| LedByView {
-        label: state.teams.get(&by.team).map(|t| t.label),
+        gone: state.teams.get(&by.team).is_none(),
         by,
     });
     let leads = led_teams(state, &team.id)
@@ -210,8 +214,9 @@ pub fn check(state: &AppState, project: &str, asked: &StartLink) -> ApiResult<Le
     }
     // A copy is one of the leading team's project: work in any other has
     // nowhere to go.
-    if let Some(of) = state.teams.copies.of(project) {
-        if !paths::same_path(&of, &leader.project) {
+    let of = state.teams.copies.of(project);
+    if let Some(of) = &of {
+        if !paths::same_path(of, &leader.project) {
             return Err(bad(format!(
                 "This folder is a copy of {of}, and {} works on {}: make a copy of that one.",
                 leader.label, leader.project
@@ -245,6 +250,8 @@ pub fn check(state: &AppState, project: &str, asked: &StartLink) -> ApiResult<Le
     let owns = owns.or_else(|| slot.as_ref().map(|s| s.owns.clone()));
     Ok(LedBy {
         team: leader.id,
+        label: leader.label,
+        copy: of.is_some(),
         plans: asked.plans.unwrap_or_default(),
         owns: check_owns(&owns.unwrap_or_default())?,
         slot: slot.map(|s| s.id),

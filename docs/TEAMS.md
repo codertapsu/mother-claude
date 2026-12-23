@@ -723,6 +723,14 @@ with `links` (each team, with its task or its goal), until the request says
 A team that is gone leaves nothing half linked: the loop looks for it at
 each pass (`links::settle_gone`).
 
+**What the leads know.** A lead whose template names teams reads in its
+charter which they are, what each owns, and the checklist for leading them
+(`team_playbook {"step": "leading"}`, *Playbooks*); any other, that a part too
+large for a role can be a team of its own. The lead of a team that works for
+another reads whose tasks its goals may be, who approves their plans, that
+the application's newest code comes into its branch before it plans, and how
+it hands over.
+
 The link is kept by the team that works for another (`Team.led_by`), and
 nowhere else; both teams' views name it (`ledBy`, `leads`). `PATCH
 /api/teams/{id}/link {plans?, owns?}` (`ManageData`) changes it: the guard
@@ -2209,7 +2217,7 @@ never the text.
 
 How each step of a team's work is done well is written down once, in
 Mother Claude, so every role reads the same on every computer and under
-every account, whatever skills its user installed besides: four
+every account, whatever skills its user installed besides: five
 checklists (`src-tauri/assets/playbooks/`), each read whole with
 `team_playbook {"step": …}` as that step starts.
 
@@ -2218,11 +2226,13 @@ checklists (`src-tauri/assets/playbooks/`), each read whole with
 | `planning` | the lead, a goal in planning | understand the goal, reading the folders before asking; settle the design (what several tasks share is decided here, what only you can decide is asked on the goal, with options and a recommendation); write the plan file; tasks a reviewer can judge one by one, with acceptance criteria a worker can run, the files a task delivers and what they build on; check the plan, the brief saying what is in and out of scope, what done means and what is assumed, and no question left waiting; ask for the approval, and order goals that build on each other |
 | `task` | the role that holds a task | read the packet and ask before guessing; only what it asks (follow-ups are proposals); a test first; run what covers the change and read the role's own diff; commit; report with evidence and an outcome; what to do with a send-back |
 | `review` | a review task's holder; the lead at its stage | the report is a claim; read the diff and stay read-only; the spec verdict, then findings by severity with file and line, and what could not be checked; when to approve and when to ask for changes |
-| `finish` | the lead, once a goal's work is approved | look before integrating; keep, merge (`--no-ff --no-commit`, the gate on the merged result before the commit) or a pull request, each command its own Bash call; never squash, rebase or force; the report |
+| `finish` | the lead, once a goal's work is approved | look before integrating; keep, merge (`--no-ff --no-commit`, the gate on the merged result before the commit) or a pull request, each command its own Bash call; never squash, rebase or force; handing a goal over to the team it is for; the report |
+| `leading` | the lead of a team that others work for (*Teams that work for a team*) | cut the whole where the least crosses the lines, every file with one owner; what the parts share first, merged before a team builds on it; a team's part as one result, never how; approve its plans against the contracts; judge the fit of what it hands over, merge one at a time and run the checks after each; try the parts together |
 
 Each is also a **skill** of Mother Claude's own copy of its plugin, which
 every session Mother Claude starts loads (`mother-claude:team-planning`,
-`team-task`, `team-review`, `team-finish`; `mcp::plugin::write_skills`):
+`team-task`, `team-review`, `team-finish`, `team-leading`;
+`mcp::plugin::write_skills`):
 the same text under a description that says when it is for, never how — a
 model that reads a summary of the steps follows it instead of the
 checklist. The installed plugin carries none (there they would be offered
@@ -2231,8 +2241,9 @@ took a role reads the playbooks with the tool.
 
 Every charter names the steps whose checklists its role reads — the skill
 first, then `team_playbook` for a session without it: the lead's planning,
-review and finish; a worker's task; a role that a review stage names,
-review too. A playbook is read on the computer the session runs on:
+review and finish (and leading, where its template names teams that work
+for its own); a worker's task; a role that a review stage names, review
+too. A playbook is read on the computer the session runs on:
 a role on another computer reads its own computer's, without a call to the
 lead's board. A computer whose Mother Claude does not have the playbooks
 and the review tools yet (it does not list `teamReview`) gets a charter

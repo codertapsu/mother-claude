@@ -11,6 +11,10 @@ approved, so give it the time it needs.
 - Read before you ask: the code, its tests, the project's own instructions
   (CLAUDE.md, README, contributing notes) and the plans already in the
   repository. Never ask your user what the folders answer.
+- **A goal another team gave yours** says whose task it is. Bring that
+  team's newest code into your branch first, as the goal says, and plan
+  inside what your team owns. That team's lead approves the plan and answers
+  your questions; what must change elsewhere, ask for there.
 - Say in one sentence what is true once the goal is done. If you cannot,
   the brief is not clear enough yet: see step 2.
 

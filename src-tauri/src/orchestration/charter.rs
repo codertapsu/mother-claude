@@ -35,8 +35,9 @@ use crate::machines::work::roles::lead::Place;
 /// lead asks its user questions on a goal, and writes what a plan agrees
 /// to into its brief. 9 (v0.22.0): what builds on a task waits until its
 /// work is merged, and a worker's worktree starts each task at the team's
-/// newest code.
-pub const CHARTER_REV: u32 = 9;
+/// newest code; 10: a part of the work too large for a role may be a team of
+/// its own, which works for this one.
+pub const CHARTER_REV: u32 = 10;
 
 /// The revision from which a role's conversation knows that `task_done`
 /// answers each acceptance criterion and that `done` needs every one
@@ -222,7 +223,45 @@ const UPDATES: &[Update] = &[
         rev: 9,
         note: code_note,
     },
+    Update {
+        rev: 10,
+        note: teams_note,
+    },
 ];
+
+/// Revision 10: a part of the work may be a team of its own. The lead's
+/// alone, in a team that works for no other.
+fn teams_note(team: &Team, role: &RoleDef, _place: Option<&Place>) -> Option<String> {
+    (role.lead && team.led_by.is_none()).then(|| {
+        format!(
+            "A part of the work too large for a role can be a team of its own now, with a lead \
+             and a board: team_propose_team asks your user for one, and they start it. It works \
+             for this one: you give it work with task_create (team), approve its plans and answer \
+             its questions (team_goal, team), and review and merge what it hands over. The \
+             checklist: {}.",
+            checklist(Step::Leading)
+        )
+    })
+}
+
+/// The most globs of what a team owns that a charter names.
+const OWNS_NAMED: usize = 3;
+
+/// What a team works on, as the leading lead's charter names it.
+fn part_words(s: &super::templates::TeamSlot) -> String {
+    if let Some(m) = &s.mount {
+        return format!("{m}, a repository of its own");
+    }
+    let more = match s.owns.len().saturating_sub(OWNS_NAMED) {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    let named: Vec<&str> = s.owns.iter().take(OWNS_NAMED).map(String::as_str).collect();
+    match named.is_empty() {
+        true => "any file".into(),
+        false => format!("{}{more}", named.join(", ")),
+    }
+}
 
 /// Revision 9: what builds on a task waits until the lead merged its work,
 /// by the commit Mother Claude names — told a lead that has work to merge —
@@ -387,7 +426,7 @@ fn review_note(team: &Team, role: &RoleDef, place: Option<&Place>) -> Option<Str
 /// Where a step's checklist is: its skill in Mother Claude's own copy of
 /// its plugin, else `team_playbook` (for a session that has no such skill:
 /// one started elsewhere that took a role).
-fn checklist(step: Step) -> String {
+pub(super) fn checklist(step: Step) -> String {
     format!(
         "the skill {PLUGIN}:{}, else team_playbook {{\"step\": \"{}\"}}",
         step.skill(),
@@ -624,6 +663,7 @@ impl Charter<'_> {
             self.folders(),
             self.files(),
             self.code(),
+            self.teams(),
             self.duties(),
         ]
         .concat()
@@ -1029,6 +1069,76 @@ impl Charter<'_> {
         )
     }
 
+    /// The lead's part in an application of several teams (docs/TEAMS.md
+    /// "Teams that work for a team"): the teams its template names, which
+    /// work for this one, or the team this one works for.
+    fn teams(&self) -> String {
+        if !self.role.lead {
+            return String::new();
+        }
+        if let Some(l) = &self.team.led_by {
+            return self.led(l);
+        }
+        let named = &self.team.template.teams;
+        if named.is_empty() {
+            return String::new();
+        }
+        let parts = named
+            .iter()
+            .map(|s| format!("{} (\"{}\": {})", s.title, s.id, part_words(s)));
+        format!(
+            "- Other teams work for this one, each on a part of its own: {parts}. Your user \
+             starts them: team_roles names the ones at work and what each owns, \
+             team_propose_team asks for one. You lead the whole, by a checklist to read before \
+             you plan it: {checklist}. In short: what the parts share comes first, written by a \
+             role of yours, reviewed and merged; then each team gets its part with task_create \
+             {{\"team\": …}} instead of a role, builds on that (dependsOn), and plans it itself. \
+             You approve its plans and answer its questions (team_goal {{\"team\": …, \"id\": \
+             N}}), then review what it hands over as that task's work, and merge it. Every file \
+             has one owner: never change one of another team's part.\n",
+            parts = parts.collect::<Vec<_>>().join("; "),
+            checklist = checklist(Step::Leading),
+        )
+    }
+
+    /// What the lead of a team that works for another does with the goals
+    /// that team gives it.
+    fn led(&self, l: &super::links::LedBy) -> String {
+        use super::links::Plans;
+        let label = &l.label;
+        let place = match l.copy {
+            true => "a copy of its project",
+            false => "a repository of this team's own",
+        };
+        let answers = match l.plans {
+            Plans::Lead => format!(
+                "The lead of the {label} team approves their plans and answers what you ask about \
+                 them (team_goal, ask)"
+            ),
+            Plans::User => {
+                "Your user approves their plans and answers what you ask about them".to_string()
+            }
+        };
+        let end = match l.copy {
+            true => {
+                "Bring the application's newest code into your branch before you plan one: the \
+                 goal says how. Once its final review approved it, close it with its report: \
+                 Mother Claude hands the work over, and that team reviews and merges it. What it \
+                 asks for opens the goal again. Never push or merge it there yourself."
+            }
+            false => {
+                "That lead gives the last verdict in their final review, at the stage \"leading \
+                 team\"; then you finish them as your own. What it asks for later opens the goal \
+                 again."
+            }
+        };
+        format!(
+            "- This team works for the {label} team, which leads the application, here in {place}. \
+             A goal that says it is a task of that team comes from there. {answers}; what must \
+             change outside this team's part, ask for there too. {end}\n"
+        )
+    }
+
     /// Whether it reads its own change before it finishes (`task_diff`): a
     /// worker in a worktree of its own, here or in place on another
     /// computer, whose tools review. The diff reads commits; a role on the
@@ -1057,7 +1167,13 @@ impl Charter<'_> {
         if !self.role.lead {
             return format!("{}{}", self.worker_recipe(), self.reviewer_recipe());
         }
+        let led = self.team.led_by.is_some();
         let approve = match self.team.template.plans_by_user() {
+            _ if led => {
+                "Set it active (team_goal {\"id\": N, \"status\": \"active\"}): that asks \
+                 whoever approves its plan, and its tasks wait for the answer, which may send it \
+                 back with a note."
+            }
             true => {
                 "Ask your user to approve its plan (team_goal {\"id\": N, \"status\": \
                  \"active\"}): its tasks wait for their answer, which may send it back with a \
@@ -1077,7 +1193,8 @@ impl Charter<'_> {
             "- You lead: you plan the work and see it through, and the roles do it. Mother \
              Claude starts their sessions as capacity allows and hands each its task; \
              team_status shows the goals, who runs and who waits, team_request_role starts a \
-             role without a task, and team_propose_role asks for a missing one ({asking}).\n\
+             role without a task, and team_propose_role asks for a missing one \
+             ({asking}).{larger}\n\
              {kinds}\
              - The work is for the board's goals, the user's brief among them. Take each goal \
              through these steps, each with a checklist to read first — {checklists}:\n  \
@@ -1106,6 +1223,13 @@ impl Charter<'_> {
             review = self.review_step(),
             finish = self.finish_step(),
             asking = asking_for_a_role(self.team),
+            larger = match led {
+                true => "",
+                false => {
+                    " A part too large for a role can be a team of its own: ask with \
+                     team_propose_team."
+                }
+            },
             and_merged = if self.merges() { " and merged" } else { "" },
             merges = match self.merges() {
                 true => format!("- {MERGES}\n"),
@@ -2266,13 +2390,9 @@ mod tests {
             r.worktree = false;
         }
         assert!(!shared.merges());
-        for role in ["lead", "frontend"] {
-            assert_eq!(
-                update_for(&shared, shared.role(role).unwrap(), 8, None),
-                None,
-                "{role}"
-            );
-        }
+        let told = |role: &str| update_for(&shared, shared.role(role).unwrap(), 8, None);
+        assert_eq!(told("frontend"), None);
+        assert!(!told("lead").unwrap().contains("merged its work"));
         // Two changes: one for everybody, one only the lead hears.
         let updates = [
             Update {
@@ -2793,6 +2913,81 @@ mod tests {
         assert_eq!(and_list(vec!["a".into(), "b".into()]), "a and b");
     }
 
+    /// A team whose template names two that work for it.
+    fn leading() -> Team {
+        let mut t = team_of(templates::builtins().remove(0));
+        let slot = |id: &str, title: &str| templates::TeamSlot {
+            id: id.into(),
+            title: title.into(),
+            template: "software-delivery".into(),
+            ..Default::default()
+        };
+        t.template.teams = vec![
+            templates::TeamSlot {
+                owns: ["src/pay/**", "tests/pay/**", "docs/pay/**", "e2e/pay/**"]
+                    .map(String::from)
+                    .to_vec(),
+                ..slot("pay", "Payments")
+            },
+            templates::TeamSlot {
+                mount: Some("apps/map".into()),
+                ..slot("map", "Map")
+            },
+        ];
+        t
+    }
+
+    /// A team that works for the shop team: in a copy of its project, or in
+    /// a repository of its own.
+    fn led_team(copy: bool) -> Team {
+        let mut t = team_of(templates::builtins().remove(0));
+        t.led_by = Some(crate::orchestration::links::LedBy {
+            team: "tm_shop".into(),
+            label: "shop".into(),
+            copy,
+            owns: match copy {
+                true => vec!["src/pay/**".into()],
+                false => Vec::new(),
+            },
+            ..Default::default()
+        });
+        t
+    }
+
+    #[test]
+    fn a_lead_hears_of_the_teams_beside_its_own() {
+        let lead = |t: &Team| charter(t, t.role("lead").unwrap());
+        let alone = team_of(templates::builtins().remove(0));
+        let text = lead(&alone);
+        assert!(text.contains("can be a team of its own: ask with team_propose_team"));
+        assert!(!text.contains("Other teams work for this one"));
+        // A lead under way hears it once; a worker does not.
+        let told = |t: &Team, role: &str| update_for(t, t.role(role).unwrap(), 9, None);
+        let note = told(&alone, "lead").unwrap();
+        assert!(note.contains("team_propose_team") && note.contains("team-leading"));
+        assert_eq!(told(&alone, "backend"), None);
+        // One that leads: its teams, and what each owns.
+        let text = lead(&leading());
+        assert!(
+            text.contains(
+                "Payments (\"pay\": src/pay/**, tests/pay/**, docs/pay/** and 1 more); Map \
+                 (\"map\": apps/map, a repository of its own)"
+            ),
+            "{text}"
+        );
+        // One that works for another leads none, and is told who answers it.
+        let led = led_team(true);
+        let text = lead(&led);
+        assert!(!text.contains("team of its own: ask"), "{text}");
+        assert!(text.contains("The lead of the shop team approves their plans"));
+        assert!(text.contains("Set it active (team_goal"), "{text}");
+        assert_eq!(told(&led, "lead"), None);
+        // The rest of that team works as any.
+        let worker = charter(&led, led.role("backend").unwrap());
+        assert!(!worker.contains("shop team"), "{worker}");
+        assert!(worker.contains("only what this team owns: src/pay/**"));
+    }
+
     #[test]
     fn every_charter_is_the_pinned_text() {
         let mut names: Vec<String> = Vec::new();
@@ -2927,6 +3122,24 @@ mod tests {
         pin(
             "plans-by-user.lead".into(),
             charter(&asks, asks.role("lead").unwrap()),
+        );
+        // A team that leads others, by its template; and the ones that work
+        // for it: in a copy of its project, and in a repository of their
+        // own, whose plans the user approves.
+        let leading = leading();
+        pin(
+            "leading.lead".into(),
+            charter(&leading, leading.role("lead").unwrap()),
+        );
+        let led = led_team(true);
+        for id in ["lead", "backend"] {
+            pin(format!("led.{id}"), charter(&led, led.role(id).unwrap()));
+        }
+        let mut own = led_team(false);
+        own.led_by.as_mut().unwrap().plans = crate::orchestration::links::Plans::User;
+        pin(
+            "led-own-repository.lead".into(),
+            charter(&own, own.role("lead").unwrap()),
         );
         // No pinned file is left behind by a role that is gone.
         let mut on_disk: Vec<String> = std::fs::read_dir(fixtures())
