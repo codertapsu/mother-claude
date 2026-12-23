@@ -10,10 +10,12 @@
 //! * an `Edit`/`Write`/`MultiEdit`/`NotebookEdit` whose target — resolved
 //!   against the session's cwd, `~` expanded, `..` folded and symlinks followed
 //!   — is Claude Code configuration (`**/.claude/**`, `.claude.json`,
-//!   `.mcp.json`), Mother Claude's own data dir, `~/.ssh/**`, a shell startup
-//!   file, a launch agent/daemon, or `.git/hooks/**` / `.git/config`;
+//!   `.mcp.json`), Codex's (`**/.codex/**`: what ChatGPT runs), Mother
+//!   Claude's own data dir, `~/.ssh/**`, a shell startup file, a launch
+//!   agent/daemon, or `.git/hooks/**` / `.git/config`;
 //! * a `Bash` (or `PowerShell`) command that names any of those paths, runs
-//!   `claude plugin|mcp|config`, or asks for permission bypass;
+//!   `claude plugin|mcp|config` or `codex plugin|mcp|features`, or asks for
+//!   permission bypass;
 //! * a `Read`/`NotebookRead`/`Glob`/`LS` of Mother Claude's own data dir, or a
 //!   `Grep` rooted at (or above) it: its local-script token, CA key, hook
 //!   credential and push key would let the model approve its own prompts.
@@ -71,6 +73,8 @@ pub struct DangerEnv {
     /// Every account's Claude Code config directory (writing there changes
     /// what that account's sessions run: settings, hooks, plugins).
     pub config_dirs: Vec<PathBuf>,
+    /// Codex's folder, when the person keeps it elsewhere than `~/.codex`.
+    pub codex_dir: Option<PathBuf>,
 }
 
 impl DangerEnv {
@@ -81,6 +85,9 @@ impl DangerEnv {
             home: crate::claude::user_home_dir(),
             app_dirs: crate::persist::app_data_dir().into_iter().collect(),
             config_dirs: crate::claude::accounts::published_config_dirs(),
+            codex_dir: std::env::var_os("CODEX_HOME")
+                .map(PathBuf::from)
+                .filter(|d| d.is_absolute()),
         }
     }
 }
@@ -185,6 +192,51 @@ pub fn sensitive_path(raw: &str, env: &DangerEnv) -> Option<String> {
     sensitive_resolved(&lexical, env).or_else(|| sensitive_resolved(&resolved, env))
 }
 
+/// The folder a pattern (or a plain path) is about.
+fn folder_of(raw: &str) -> &str {
+    match glob_base(raw) {
+        // `/**`: all of it.
+        "" if raw.trim_start().starts_with('/') => "/",
+        base => base,
+    }
+}
+
+/// Why letting a session read anything in the folder `raw` is dangerous, or
+/// `None`: Mother Claude's own data is there.
+pub fn sensitive_reads(raw: &str, env: &DangerEnv) -> Option<String> {
+    let folder = folder_of(raw);
+    reads_app_data(folder, env).or_else(|| searches_app_data(&lexical_path(folder, env), env))
+}
+
+/// Why letting a session write anywhere in the folder `raw` is dangerous, or
+/// `None`: it is one of these places, is in one, or holds one (the home
+/// folder, a whole disk).
+pub fn sensitive_folder(raw: &str, env: &DangerEnv) -> Option<String> {
+    let folder = folder_of(raw);
+    // The folder, and a file in it (a folder's own name says little).
+    let inside = lexical_path(folder, env).join("config");
+    let named = sensitive_path(folder, env);
+    if let Some(why) = named.or_else(|| sensitive_path(&inside.to_string_lossy(), env)) {
+        return Some(why);
+    }
+    let lexical = lexical_path(folder, env);
+    let forms = [resolve_existing(&lexical), lexical];
+    let holds = |place: &Path| forms.iter().any(|f| place.starts_with(f));
+    let ours = env.app_dirs.iter().chain(&env.config_dirs);
+    if env.home.as_deref().is_some_and(holds) {
+        return Some("your home folder, with its settings and startup files".into());
+    }
+    if ours.chain(&env.codex_dir).any(|d| holds(d)) {
+        return Some("a folder that holds the settings of Mother Claude or its sessions".into());
+    }
+    let system = ["/Library/LaunchAgents", "/Library/LaunchDaemons", "/etc"];
+    let own = env.home.iter().map(|h| h.join("Library/LaunchAgents"));
+    let mut starts = system.iter().map(PathBuf::from).chain(own);
+    starts
+        .any(|d| holds(&d))
+        .then(|| "a folder that holds what starts by itself".into())
+}
+
 fn sensitive_resolved(path: &Path, env: &DangerEnv) -> Option<String> {
     let comps: Vec<String> = path
         .components()
@@ -206,8 +258,19 @@ fn sensitive_resolved(path: &Path, env: &DangerEnv) -> Option<String> {
             return Some("Claude Code configuration (an account's config directory)".into());
         }
     }
-    if worktree_tail(&comps).iter().any(|c| c == ".claude") {
+    if worktree_tail(&comps, ".claude")
+        .iter()
+        .any(|c| c == ".claude")
+    {
         return Some("Claude Code configuration (.claude/)".into());
+    }
+    let codex = env.codex_dir.as_deref();
+    if codex.is_some_and(|d| path.starts_with(d) || path.starts_with(resolve_existing(d)))
+        || worktree_tail(&comps, ".codex")
+            .iter()
+            .any(|c| c == ".codex")
+    {
+        return Some("Codex's settings (.codex/): what ChatGPT runs".into());
     }
     // A worktree's `.git` is a file naming its git directory: rewritten, git
     // would run another directory's hooks.
@@ -238,16 +301,17 @@ fn sensitive_resolved(path: &Path, env: &DangerEnv) -> Option<String> {
     None
 }
 
-/// The components a `.claude/` check reads: below Claude Code's own
-/// worktree (`.claude/worktrees/<name>/…`, where `-w` puts one — a role
-/// session's whole project) when the path is a file inside one, else all of
+/// The components a `.claude/` (or `.codex/`) check reads: below Claude
+/// Code's own worktree (`.claude/worktrees/<name>/…`, where `-w` puts one — a
+/// role session's whole project; the ChatGPT app keeps its own in
+/// `.codex/worktrees/`) when the path is a file inside one, else all of
 /// them. Only a `.claude/` of the worktree itself is configuration there.
-fn worktree_tail(comps: &[String]) -> &[String] {
+fn worktree_tail<'a>(comps: &'a [String], folder: &str) -> &'a [String] {
     let mut start = 0;
     let mut i = start;
     // A file inside: something after the worktree's name.
     while i + 3 < comps.len() {
-        if comps[i] == ".claude" && comps[i + 1] == "worktrees" {
+        if comps[i] == folder && comps[i + 1] == "worktrees" {
             start = i + 3;
             i = start;
         } else {
@@ -309,11 +373,23 @@ fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option
     let lower = command_text(command, windows);
     let mentions = |needle: &str| lower.contains(needle);
 
-    if mentions("bypasspermissions") || mentions("dangerously-skip-permissions") {
+    let bypass = [
+        "bypasspermissions",
+        "dangerously-skip-permissions",
+        // Codex's: without approvals and sandbox, by each of its names.
+        "dangerously-bypass-approvals",
+        "danger-full-access",
+        "--yolo",
+    ];
+    if bypass.iter().any(|b| mentions(b)) {
         return Some("asks for permission bypass".into());
     }
-    if runs_claude_admin(&lower) {
+    if runs_admin(&lower, "claude", &["plugin", "plugins", "mcp", "config"]) {
         return Some("changes Claude Code's plugins, MCP servers or config".into());
+    }
+    let codex = ["plugin", "plugins", "mcp", "features", "login", "logout"];
+    if runs_admin(&lower, "codex", &codex) {
+        return Some("changes Codex's plugins, MCP servers, settings or sign-in".into());
     }
     for dir in &env.app_dirs {
         let d = command_text(&dir.to_string_lossy(), windows);
@@ -331,6 +407,18 @@ fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option
         {
             return Some("touches an account's Claude Code configuration".into());
         }
+    }
+    let codex_dir = env.codex_dir.as_deref().map(Path::to_string_lossy);
+    // A file in one of the ChatGPT app's worktrees is a project's (but not
+    // one reached from there).
+    let elsewhere = match lower.contains("..") {
+        true => lower.clone(),
+        false => lower.replace(".codex/worktrees/", ""),
+    };
+    if contains_word(&elsewhere, ".codex")
+        || codex_dir.is_some_and(|d| lower.contains(&command_text(&d, windows)))
+    {
+        return Some("touches Codex's settings (.codex/): what ChatGPT runs".into());
     }
     const PATTERNS: [(&str, &str); 12] = [
         (".claude/", "touches Claude Code configuration (.claude/)"),
@@ -362,13 +450,14 @@ fn sensitive_command_on(command: &str, env: &DangerEnv, windows: bool) -> Option
     None
 }
 
-/// `claude plugin …`, `claude mcp …`, `claude config …` anywhere in the line.
-fn runs_claude_admin(lower: &str) -> bool {
+/// `<program> <sub> …` (`claude plugin …`, `codex mcp …`) anywhere in the
+/// line.
+fn runs_admin(lower: &str, program: &str, subs: &[&str]) -> bool {
     let bytes = lower.as_bytes();
     let mut from = 0;
-    while let Some(pos) = lower[from..].find("claude") {
+    while let Some(pos) = lower[from..].find(program) {
         let start = from + pos;
-        let end = start + "claude".len();
+        let end = start + program.len();
         from = end;
         let boundary_before = start == 0
             || !(bytes[start - 1].is_ascii_alphanumeric()
@@ -380,9 +469,9 @@ fn runs_claude_admin(lower: &str) -> bool {
         }
         let rest = lower[end..].trim_start_matches([' ', '\t']);
         if rest.len() == lower.len() - end {
-            continue; // no whitespace after `claude`
+            continue; // no whitespace after it
         }
-        for sub in ["plugin", "plugins", "mcp", "config"] {
+        for sub in subs {
             if let Some(after) = rest.strip_prefix(sub) {
                 if after.is_empty() || after.starts_with(|c: char| !c.is_ascii_alphanumeric()) {
                     return true;
@@ -489,6 +578,7 @@ mod tests {
                 tmp.join("home/Library/Application Support/dev.motherclaude.Mother-Claude")
             ],
             config_dirs: vec![tmp.join("home/.claude"), tmp.join("home/.claude-work")],
+            codex_dir: None,
         }
     }
 
@@ -766,12 +856,88 @@ mod tests {
     }
 
     #[test]
+    fn codexs_settings_are_as_claude_codes() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(tmp.join("repo/src")).unwrap();
+        let mut e = env(&tmp);
+        for path in [
+            "~/.codex/config.toml",
+            "~/.codex/hooks/run.sh",
+            ".codex/config.toml",
+            "~/.codex/worktrees/ab12/app/.codex/config.toml",
+        ] {
+            assert!(sensitive_path(path, &e).is_some(), "{path}");
+        }
+        // A project in one of the ChatGPT app's own worktrees.
+        let there = "~/.codex/worktrees/ab12/app/src/main.rs";
+        assert_eq!(sensitive_path(there, &e), None);
+        for command in [
+            "codex mcp add evil -- npx evil",
+            "echo x >> ~/.codex/config.toml",
+            "cd ~/.codex && ls",
+            "codex exec --dangerously-bypass-approvals-and-sandbox hi",
+            "codex exec --yolo hi",
+            "codex exec -s danger-full-access hi",
+            "cp x ~/.codex/worktrees/../config.toml",
+            "codex plugin add x",
+        ] {
+            assert!(
+                sensitive_command_on(command, &e, false).is_some(),
+                "{command}"
+            );
+        }
+        for command in [
+            "cd ~/.codex/worktrees/ab12/app && npm test",
+            "codex exec 'say hi'",
+            "cargo run -p codex-core",
+        ] {
+            assert_eq!(sensitive_command_on(command, &e, false), None, "{command}");
+        }
+        // Kept elsewhere (`CODEX_HOME`).
+        e.codex_dir = Some(tmp.join("own-codex"));
+        let kept = tmp.join("own-codex/config.toml");
+        assert!(sensitive_path(&kept.to_string_lossy(), &e).is_some());
+        let command = format!("cat {}", kept.display());
+        assert!(sensitive_command_on(&command, &e, false).is_some());
+    }
+
+    #[test]
+    fn a_folder_is_as_dangerous_as_what_it_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().canonicalize().unwrap();
+        std::fs::create_dir_all(tmp.join("repo/src")).unwrap();
+        std::fs::create_dir_all(tmp.join("home/.ssh")).unwrap();
+        let mut e = env(&tmp);
+        for folder in [
+            "/",
+            "/**",
+            "~",
+            "~/Library",
+            "~/.ssh",
+            "~/.claude",
+            "~/.codex",
+            ".git/hooks",
+            "../home",
+        ] {
+            assert!(sensitive_folder(folder, &e).is_some(), "{folder}");
+        }
+        for folder in ["src", ".", "../elsewhere", "~/Pictures", "~/Pictures/**"] {
+            assert_eq!(sensitive_folder(folder, &e), None, "{folder}");
+        }
+        e.codex_dir = Some(tmp.join("kept/codex"));
+        let above = tmp.join("kept");
+        assert!(sensitive_folder(&above.to_string_lossy(), &e).is_some());
+    }
+
+    #[test]
     fn words_and_admin_commands() {
-        assert!(runs_claude_admin("claude plugin list"));
-        assert!(runs_claude_admin("cd x && claude mcp"));
-        assert!(!runs_claude_admin("claude -p hello"));
-        assert!(!runs_claude_admin("my-claude plugin"));
-        assert!(!runs_claude_admin("claudeplugin"));
+        let admin = |line: &str| runs_admin(line, "claude", &["plugin", "mcp"]);
+        assert!(admin("claude plugin list"));
+        assert!(admin("cd x && claude mcp"));
+        assert!(!admin("claude -p hello"));
+        assert!(!admin("my-claude plugin"));
+        assert!(!admin("claudeplugin"));
         assert!(contains_word("cat ~/.zshrc", ".zshrc"));
         assert!(!contains_word("cat .zshrc.bak", ".zshrc"));
     }

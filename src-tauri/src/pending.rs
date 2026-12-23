@@ -32,7 +32,7 @@
 mod danger;
 pub mod rules;
 
-pub use danger::{sensitive_command, sensitive_path, DangerEnv};
+pub use danger::{sensitive_command, sensitive_folder, sensitive_path, sensitive_reads, DangerEnv};
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard};
