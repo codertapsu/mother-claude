@@ -1196,11 +1196,17 @@ async fn the_same_session_id_on_two_computers_stays_two_sessions() {
 
     // A's own list has one session with that id; B's arrives beside it,
     // tagged with B.
+    // (The list follows the transcript a moment later.)
+    let here = |list: &Value| {
+        let all = list["sessions"].as_array().unwrap().iter();
+        all.filter(|s| s["id"] == SID).count()
+    };
+    eventually("A's own session in its list", || async {
+        here(&a.call("GET", "/sessions", None).await.1) > 0
+    })
+    .await;
     let (_, list) = a.call("GET", "/sessions", None).await;
-    let here = list["sessions"]
-        .as_array()
-        .map(|l| l.iter().filter(|s| s["id"] == SID).count());
-    assert_eq!(here, Some(1), "{list}");
+    assert_eq!(here(&list), 1, "{list}");
     let mut ws = dashboard(&a).await;
     let from = b.id();
     frame_where(&mut ws, "B's copy, tagged with B", |v| lists_sid(v, &from)).await;
