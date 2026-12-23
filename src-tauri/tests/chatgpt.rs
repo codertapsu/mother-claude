@@ -1,6 +1,7 @@
 //! ChatGPT in Mother Claude (`chatgpt/`) against a FAKE `codex app-server`
-//! (`tests/fixtures/fake-codex.py`): speaking to it, and what happens when
-//! it ends, refuses, stays silent or says something unknown.
+//! (`tests/fixtures/fake-codex.py`): speaking to it, turning it on, the
+//! account and its limits, and what happens when Codex ends, refuses, stays
+//! silent or says something unknown.
 //!
 //! Nothing here looks for the ChatGPT installed on this computer or touches
 //! `~/.codex`.
@@ -9,6 +10,7 @@
 #[path = "support/kept.rs"]
 mod kept;
 
+use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,8 +18,11 @@ use std::time::Duration;
 use mother_claude_lib::chatgpt::rpc::RpcError;
 use mother_claude_lib::chatgpt::{self, FILE};
 use mother_claude_lib::claude::ClaudeHome;
+use mother_claude_lib::server;
 use mother_claude_lib::server::auth::Auth;
+use mother_claude_lib::server::ws::ServerEvent;
 use mother_claude_lib::state::{AppState, Inner, ServerConfig};
+use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
 /// A fake Codex with a folder of its own.
@@ -71,10 +76,16 @@ impl Fake {
 struct Test {
     st: AppState,
     fake: Fake,
+    base: String,
+    http: reqwest::Client,
 }
 
 impl Test {
-    fn with(options: Value, auth: Auth) -> Self {
+    async fn new(options: Value) -> Self {
+        Self::with(options, Auth::ephemeral()).await
+    }
+
+    async fn with(options: Value, auth: Auth) -> Self {
         let fake = Fake::new(options);
         let home = kept::tempdir().unwrap().keep();
         let st = Inner::new(
@@ -86,39 +97,126 @@ impl Test {
             auth,
         );
         st.chatgpt.use_program(fake.program());
-        Self { st, fake }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = server::router(st.clone());
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+        Self {
+            st,
+            fake,
+            base: format!("http://{addr}"),
+            http: reqwest::Client::new(),
+        }
     }
 
-    /// Turned on.
+    /// The same, turned on.
     async fn on(options: Value) -> Self {
-        let t = Self::with(options, Auth::ephemeral());
+        let t = Self::new(options).await;
         chatgpt::set_enabled(&t.st, true).await.unwrap();
         t
     }
 
-    async fn call(&self, method: &str) -> Result<Value, RpcError> {
-        self.st.chatgpt.rpc.call(&self.st, method, json!({})).await
+    async fn api(&self, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
+        let r = self
+            .http
+            .request(method, format!("{}/api{path}", self.base))
+            .bearer_auth(&self.st.auth.token)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = r.status();
+        (status, r.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn status(&self) -> Value {
+        let (code, v) = self.api(Method::GET, "/chatgpt", json!({})).await;
+        assert_eq!(code, StatusCode::OK);
+        v
+    }
+
+    /// The status once `ok` says so.
+    async fn status_when(&self, what: &str, ok: impl Fn(&Value) -> bool) -> Value {
+        for _ in 0..200 {
+            let v = self.status().await;
+            if ok(&v) {
+                return v;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        panic!("{what}: {}", self.status().await);
     }
 }
 
 #[tokio::test]
-async fn nothing_of_it_runs_until_it_is_turned_on() {
-    let t = Test::with(json!({}), Auth::ephemeral());
-    assert_eq!(t.call("account/read").await, Err(RpcError::Off));
+async fn it_is_off_until_the_desktop_turns_it_on() {
+    let t = Test::new(json!({})).await;
+    let v = t.status().await;
+    assert_eq!(v["enabled"], false);
+    assert_eq!(v["state"], "off");
+    assert_eq!(v["version"], "0.180.0-alpha.5");
+    assert_eq!(v["place"], "setting");
+    // Looking at it starts nothing.
     assert_eq!(t.fake.starts(), 0);
-    chatgpt::set_enabled(&t.st, true).await.unwrap();
-    assert_eq!(t.fake.starts(), 0, "nor by turning it on");
-    let v = t.call("account/read").await.unwrap();
-    assert_eq!(v["account"]["planType"], "plus");
-    assert!(t.st.chatgpt.rpc.is_running());
-    assert_eq!(
-        t.st.chatgpt.rpc.home().as_deref(),
-        Some(t.fake.dir.join("home").as_path())
-    );
-    // Off again: it ends.
-    chatgpt::set_enabled(&t.st, false).await.unwrap();
+    let e =
+        t.st.chatgpt
+            .rpc
+            .call(&t.st, "account/read", json!({}))
+            .await;
+    assert_eq!(e, Err(RpcError::Off));
+
+    let mut bus = t.st.bus.subscribe();
+    let (code, v) = t
+        .api(Method::PUT, "/chatgpt", json!({ "enabled": true }))
+        .await;
+    assert_eq!((code, v["enabled"].clone()), (StatusCode::OK, json!(true)));
+    let told = std::iter::from_fn(|| bus.try_recv().ok())
+        .any(|e| serde_json::to_value(&*e).unwrap() == json!({"t": "chatgpt", "what": "status"}));
+    assert!(told, "every client hears of it");
+
+    let v = t
+        .status_when("the account is read", |v| v["state"] == "ready")
+        .await;
+    assert_eq!(v["account"]["plan"], "plus");
+    assert_eq!(v["account"]["email"], "someone@example.com");
+    assert_eq!(v["images"], true);
+    let windows = v["usage"]["windows"].as_array().unwrap();
+    assert_eq!(windows[0]["key"], "five_hour");
+    assert_eq!(windows[0]["pct"], 12.0);
+    assert_eq!(windows[1]["key"], "seven_day");
+    assert_eq!(t.fake.starts(), 1);
+
+    // Off again: Codex ends, and nothing of the account stays.
+    let (_, v) = t
+        .api(Method::PUT, "/chatgpt", json!({ "enabled": false }))
+        .await;
+    assert_eq!(v["state"], "off");
+    assert_eq!(v.get("account"), None);
+    assert_eq!(v.get("usage"), None);
     assert!(!t.st.chatgpt.rpc.is_running());
-    assert_eq!(t.call("account/read").await, Err(RpcError::Off));
+}
+
+#[tokio::test]
+async fn only_the_desktop_turns_it_on() {
+    let t = Test::new(json!({})).await;
+    let script = t.st.auth.script_token.clone();
+    let r = t
+        .http
+        .put(format!("{}/api/chatgpt", t.base))
+        .bearer_auth(&script)
+        .json(&json!({ "enabled": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert!(!t.st.chatgpt.is_on());
 }
 
 #[tokio::test]
@@ -126,7 +224,7 @@ async fn the_choice_is_kept() {
     let dir = kept::tempdir().unwrap().keep();
     let mut auth = Auth::ephemeral();
     auth.config_dir = Some(dir.clone());
-    let t = Test::with(json!({}), auth);
+    let t = Test::with(json!({}), auth).await;
     chatgpt::set_enabled(&t.st, true).await.unwrap();
     let kept: Value = serde_json::from_slice(&std::fs::read(dir.join(FILE)).unwrap()).unwrap();
     assert_eq!(kept["enabled"], true);
@@ -157,7 +255,7 @@ async fn it_uses_the_plan_and_never_a_key() {
         std::env::set_var(key, value);
     }
     let t = Test::on(json!({})).await;
-    t.call("account/read").await.unwrap();
+    t.status_when("read", |v| v["state"] == "ready").await;
     let start = &t.fake.log("start")[0];
     let env = start["env"].as_object().unwrap();
     assert!(
@@ -180,9 +278,7 @@ async fn it_uses_the_plan_and_never_a_key() {
 #[tokio::test]
 async fn what_it_does_not_know_is_passed_over() {
     let t = Test::on(json!({})).await;
-    t.call("account/read").await.unwrap();
-    // After its questions: the reader takes them in order.
-    t.call("account/read").await.unwrap();
+    t.status_when("read", |v| v["state"] == "ready").await;
     // A line that is no JSON and an unknown notification changed nothing; an
     // unknown question was refused, not left waiting.
     let answer = t
@@ -219,16 +315,31 @@ async fn a_codex_that_ends_says_why_and_the_next_call_starts_another() {
 }
 
 #[tokio::test]
-async fn a_codex_that_does_not_start_or_is_too_old_is_said() {
+async fn a_codex_that_does_not_start_is_said() {
     let t = Test::on(json!({ "startError": "no such feature" })).await;
-    assert_eq!(
-        t.call("account/read").await,
-        Err(RpcError::Start("Error: no such feature".into()))
-    );
-    let t = Test::on(json!({ "version": "0.150.2" })).await;
-    let e = t.call("account/read").await.unwrap_err();
-    assert!(e.to_string().contains("0.150.2 is too old"), "{e}");
-    assert_eq!(t.fake.starts(), 0);
+    let v = t
+        .status_when("the failure shows", |v| v["state"] == "failed")
+        .await;
+    assert_eq!(v["error"], "Codex did not start: Error: no such feature");
+    // Repaired: a look finds it well.
+    t.fake.plays(json!({}));
+    let (_, v) = t.api(Method::POST, "/chatgpt/refresh", json!({})).await;
+    assert_eq!(v["state"], "ready");
+    assert_eq!(v.get("error"), None);
+}
+
+#[tokio::test]
+async fn an_old_codex_is_not_used() {
+    let t = Test::new(json!({ "version": "0.150.2" })).await;
+    let v = t.status().await;
+    assert_eq!(v["state"], "tooOld");
+    assert!(v["error"].as_str().unwrap().contains("0.150.2 is too old"));
+    let (code, v) = t
+        .api(Method::PUT, "/chatgpt", json!({ "enabled": true }))
+        .await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert_eq!(v["error"]["code"], "chatgpt_unavailable");
+    assert!(!t.st.chatgpt.is_on());
 }
 
 #[tokio::test]
@@ -268,6 +379,27 @@ async fn a_call_it_never_answers_ends() {
 }
 
 #[tokio::test]
+async fn a_limit_reached_is_known() {
+    let used_up = json!({
+        "ordinaryUsageAllowed": false,
+        "rateLimits": {},
+        "rateLimitsByLimitId": { "codex": {
+            "limitId": "codex",
+            "primary": { "usedPercent": 100, "windowDurationMins": 300, "resetsAt": 4102444800i64 },
+            "secondary": { "usedPercent": 31, "windowDurationMins": 10080, "resetsAt": 4102444800i64 },
+            "rateLimitReachedType": "rate_limit_reached",
+        } },
+    });
+    let t = Test::on(json!({ "limits": used_up })).await;
+    let v = t.status_when("read", |v| v["state"] == "ready").await;
+    assert_eq!(v["usage"]["windows"][0]["pct"], 100.0);
+    assert_eq!(
+        t.st.chatgpt.account.used_up(),
+        Some(Some(4_102_444_800_000))
+    );
+}
+
+#[tokio::test]
 async fn nothing_is_found_without_the_app_saying_so() {
     // As every other test's state: no program named, the real one not
     // looked for.
@@ -279,7 +411,12 @@ async fn nothing_is_found_without_the_app_saying_so() {
         },
         Auth::ephemeral(),
     );
+    let mut bus = st.bus.subscribe();
     chatgpt::set_enabled(&st, true).await.unwrap();
+    assert!(matches!(
+        &*bus.try_recv().unwrap(),
+        ServerEvent::ChatGpt { .. }
+    ));
     assert!(!st.chatgpt.is_on());
     assert_eq!(
         st.chatgpt.found(true).await,

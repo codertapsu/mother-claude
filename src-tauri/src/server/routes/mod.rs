@@ -433,6 +433,8 @@ pub fn api_router() -> Router<AppState> {
         .merge(crate::orchestration::routes::router())
         // ── your other computers (machines::routes, docs/PLAN-MACHINES.md) ──
         .merge(crate::machines::routes::api_router())
+        // ── ChatGPT beside Claude (chatgpt::routes) ──
+        .merge(crate::chatgpt::routes::router())
         // ── starting at sign-in, in the tray (autostart, plan §5.13) ──
         .merge(crate::autostart::api_router())
         .merge(crate::quit::api_router())

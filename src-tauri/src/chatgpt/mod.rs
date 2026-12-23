@@ -17,7 +17,9 @@
 //!   says so ([`ChatGpt::enable_for_real`]); a test names its stand-in
 //!   ([`ChatGpt::use_program`], `tests/fixtures/fake-codex.py`).
 
+pub mod account;
 pub mod install;
+pub mod routes;
 pub mod rpc;
 
 use std::path::{Path, PathBuf};
@@ -75,6 +77,7 @@ pub struct ChatGpt {
     /// One look at a time.
     looking: AsyncMutex<()>,
     pub rpc: rpc::Rpc,
+    pub account: account::AccountState,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -183,7 +186,7 @@ impl ChatGpt {
     }
 }
 
-/// Turn it on or off. Off ends Codex.
+/// Turn it on or off. Off ends Codex and forgets the account.
 pub async fn set_enabled(state: &AppState, enabled: bool) -> std::io::Result<()> {
     let chatgpt = &state.chatgpt;
     let before = chatgpt.enabled.swap(enabled, Ordering::SeqCst);
@@ -193,8 +196,17 @@ pub async fn set_enabled(state: &AppState, enabled: bool) -> std::io::Result<()>
     }
     if !enabled {
         chatgpt.rpc.stop().await;
+        chatgpt.account.clear();
     }
+    publish(state, "status");
     Ok(())
+}
+
+/// Tell every client that `what` changed (they refetch).
+pub fn publish(state: &AppState, what: &str) {
+    state.broadcast(crate::server::ws::ServerEvent::ChatGpt {
+        what: what.to_string(),
+    });
 }
 
 /// What a child of ours does not inherit.
@@ -210,8 +222,10 @@ pub(crate) fn scrub(cmd: &mut tokio::process::Command) {
 
 /// Codex tells something. In order, one at a time: this must not wait for a
 /// call to Codex.
-async fn told(_state: &AppState, method: &str, _params: Value) {
-    tracing::trace!(method, "Codex told something");
+async fn told(state: &AppState, method: &str, params: Value) {
+    if method.starts_with("account/") {
+        account::told(state, method, &params);
+    }
 }
 
 /// Codex asks something and waits for the answer.

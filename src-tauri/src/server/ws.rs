@@ -199,6 +199,10 @@ pub enum ServerEvent {
         kind: String,
         state: crate::claude::transfer::JobState,
     },
+    /// ChatGPT changed (everyone): `{t:"chatgpt", what}` with `what`
+    /// `status` — refetch `/api/chatgpt`.
+    #[serde(rename = "chatgpt")]
+    ChatGpt { what: String },
     /// The permissions changed (everyone): `{t:"permissions"}` — refetch
     /// `GET /api/permissions` (`pending::rules`, docs/PERMISSIONS.md).
     Permissions,
@@ -267,6 +271,7 @@ impl ServerEvent {
             | ServerEvent::AccountUsage { .. }
             | ServerEvent::Browser { .. }
             | ServerEvent::Jobs { .. }
+            | ServerEvent::ChatGpt { .. }
             | ServerEvent::Permissions
             | ServerEvent::UsageGuard
             | ServerEvent::Pins
