@@ -11142,14 +11142,17 @@ async fn mother_claude_runs_the_gate_in_the_workers_worktree_before_its_review()
             assert_eq!(mode, 0o600);
         }
     }
-    let audit = f.st.devices.audit.recent(500);
-    let runs: Vec<Value> = audit
-        .iter()
-        .filter(|e| e.action == "team.gate")
-        .filter_map(|e| e.detail.clone())
-        .collect();
-    // (The run that never started is none of them.)
+    let runs = || -> Vec<Value> {
+        let audit = f.st.devices.audit.recent(500).into_iter();
+        let of_gate = audit.filter(|e| e.action == "team.gate");
+        of_gate.filter_map(|e| e.detail).collect()
+    };
+    // (The run that never started is none of them. A run's line comes just
+    // after the board has its end.)
     let states = ["failed", "passed", "passed"];
+    wait_for("a line for each run", || runs().len() >= states.len()).await;
+    let audit = f.st.devices.audit.recent(500);
+    let runs = runs();
     assert_eq!(runs.len(), states.len(), "{runs:?}");
     for (d, state) in runs.iter().zip(states) {
         assert_eq!(
