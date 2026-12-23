@@ -522,6 +522,112 @@ async fn an_agents_question_is_its_conversations() {
 }
 
 #[tokio::test]
+async fn full_access_asks_nobody_and_needs_the_right_to_give_it() {
+    let t = Test::on(json!({})).await;
+    let as_script = |path: String, body: Value| {
+        let (http, base, token) = (
+            t.http.clone(),
+            t.base.clone(),
+            t.st.auth.script_token.clone(),
+        );
+        async move {
+            http.post(format!("{base}/api{path}"))
+                .bearer_auth(token)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    let full = json!({ "assistant": "chatgpt", "cwd": folder(), "access": "full", "prompt": "hi" });
+    assert_eq!(
+        as_script("/sessions".into(), full).await,
+        StatusCode::FORBIDDEN
+    );
+    let id = t.talk("hello").await;
+    t.done(&id).await;
+    let path = format!("/sessions/{id}/access");
+    assert_eq!(
+        as_script(path.clone(), json!({ "access": "full" })).await,
+        StatusCode::FORBIDDEN
+    );
+    let (code, _) = t
+        .api(Method::POST, &path, json!({ "access": "full" }))
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    let s = t.session(&id).await;
+    assert_eq!(s["access"], "full");
+    assert_eq!(s["permissionMode"], "bypassPermissions");
+    // Nor may a caller without the right write to it now.
+    let status = as_script(format!("/sessions/{id}/message"), json!({ "text": "x" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    t.send(&id, "[run make] done").await;
+    t.done(&id).await;
+    let p = t.last_call("turn/start");
+    assert_eq!(p["approvalPolicy"], "never");
+    assert_eq!(p["sandboxPolicy"]["type"], "dangerFullAccess");
+}
+
+#[tokio::test]
+async fn its_settings_hold_from_the_next_turn() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("hello").await;
+    t.done(&id).await;
+    for (path, body) in [
+        ("model", json!({ "model": "gpt-6-luna" })),
+        ("effort", json!({ "effort": "ultra" })),
+        ("access", json!({ "access": "read" })),
+        ("rename", json!({ "name": "  Launch   post " })),
+    ] {
+        let (code, v) = t
+            .api(Method::POST, &format!("/sessions/{id}/{path}"), body)
+            .await;
+        assert_eq!(code, StatusCode::OK, "{path}: {v}");
+    }
+    let s = t.session(&id).await;
+    assert_eq!(s["name"], "Launch post");
+    assert_eq!(
+        (&s["effort"], &s["access"]),
+        (&json!("ultra"), &json!("read"))
+    );
+    assert_eq!(t.last_call("thread/name/set")["name"], "Launch post");
+    t.send(&id, "again").await;
+    t.done(&id).await;
+    let p = t.last_call("turn/start");
+    assert_eq!(
+        (&p["model"], &p["effort"]),
+        (&json!("gpt-6-luna"), &json!("ultra"))
+    );
+    assert_eq!(p["sandboxPolicy"]["type"], "readOnly");
+    // A Claude mode is not one of its settings.
+    let (code, v) = t
+        .api(
+            Method::POST,
+            &format!("/sessions/{id}/mode"),
+            json!({ "mode": "plan" }),
+        )
+        .await;
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (StatusCode::CONFLICT, &json!("not_supported"))
+    );
+
+    let (_, v) = t.api(Method::GET, "/chatgpt/models", json!({})).await;
+    let names: Vec<&str> = v["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["GPT-6.3-Astra", "GPT-6-Luna"], "no hidden one");
+    assert_eq!(t.session(&id).await["model"]["label"], "gpt-6-luna");
+    t.send(&id, "once more").await;
+    let s = t.done(&id).await;
+    assert_eq!(s["model"]["label"], "GPT-6-Luna");
+}
+
+#[tokio::test]
 async fn a_turn_that_fails_says_why() {
     let t = Test::on(json!({})).await;
     let id = t.talk("[fail You have reached your limit.]").await;

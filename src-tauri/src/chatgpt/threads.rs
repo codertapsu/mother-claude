@@ -353,6 +353,8 @@ fn caps(open: bool) -> ControlCaps {
         approve: true,
         answer: true,
         interrupt: InterruptCap::Immediate,
+        set_model: true,
+        set_effort: true,
         attach_images: true,
         fork: true,
         lifecycle: LifecycleCaps {
@@ -387,7 +389,7 @@ fn first_line(s: &str) -> &str {
         .unwrap_or("")
 }
 
-fn summary_of(c: &Conversation) -> SessionSummary {
+fn summary_of(c: &Conversation, model_name: &dyn Fn(&str) -> Option<String>) -> SessionSummary {
     let k = &c.kept;
     let name = name_of(k);
     let working = c.turn.is_some();
@@ -425,7 +427,7 @@ fn summary_of(c: &Conversation) -> SessionSummary {
         status,
         activity,
         model: model.map(|id| ModelInfo {
-            label: id.clone(),
+            label: model_name(&id).unwrap_or_else(|| id.clone()),
             context_window: c.context.map(|x| x.window),
             id,
         }),
@@ -458,9 +460,10 @@ fn summary_of(c: &Conversation) -> SessionSummary {
 
 /// Each conversation as the session list shows it.
 pub fn summaries(state: &AppState) -> Vec<SessionSummary> {
+    let models = state.chatgpt.models.names();
     let mut all: Vec<SessionSummary> = lock(&state.chatgpt.threads.all)
         .values()
-        .map(summary_of)
+        .map(|c| summary_of(c, &|id| models.get(id).cloned()))
         .collect();
     for s in &mut all {
         dress(state, s);
@@ -499,7 +502,12 @@ pub fn detail(state: &AppState, summary: SessionSummary) -> SessionDetail {
 
 /// Show how one stands now, to everyone.
 pub async fn publish(state: &AppState, id: &str) {
-    let Some(mut summary) = state.chatgpt.threads.with(id, |c| summary_of(c)) else {
+    let models = state.chatgpt.models.names();
+    let summary = state
+        .chatgpt
+        .threads
+        .with(id, |c| summary_of(c, &|m| models.get(m).cloned()));
+    let Some(mut summary) = summary else {
         return;
     };
     dress(state, &mut summary);
@@ -1239,6 +1247,26 @@ pub async fn reopen(state: &AppState, id: &str) -> ApiResult<()> {
 
 // ───────────────────────────────── settings ────────────────────────────────
 
+/// The model, the effort and what it may do hold from its next turn on.
+pub async fn set_model(state: &AppState, id: &str, model: &str) -> ApiResult<()> {
+    let model = crate::claude::owned::validate_model(model)?;
+    change(state, id, |c| {
+        c.model = Some(model.clone());
+        c.kept.model = Some(model);
+    })
+    .await
+}
+
+pub async fn set_effort(state: &AppState, id: &str, effort: &str) -> ApiResult<()> {
+    let effort = check_effort(effort)?;
+    change(state, id, |c| c.kept.effort = Some(effort)).await
+}
+
+/// The caller has checked the dangerous right for [`Access::Full`].
+pub async fn set_access(state: &AppState, id: &str, access: Access) -> ApiResult<()> {
+    change(state, id, |c| c.kept.access = access).await
+}
+
 async fn change(state: &AppState, id: &str, f: impl FnOnce(&mut Conversation)) -> ApiResult<()> {
     state
         .chatgpt
@@ -1831,7 +1859,7 @@ mod tests {
     }
 
     fn shown(c: &Conversation) -> SessionSummary {
-        summary_of(c)
+        summary_of(c, &|id| (id == "gpt-6").then(|| "GPT-6".to_string()))
     }
 
     #[test]
@@ -1851,7 +1879,7 @@ mod tests {
             (s.owned, s.live, s.status),
             (true, true, SessionStatus::Idle)
         );
-        assert_eq!(s.model.unwrap().id, "gpt-6");
+        assert_eq!(s.model.unwrap().label, "GPT-6");
         assert_eq!(s.permission_mode, None);
         assert!(!s.control.slash_commands && s.control.lifecycle.stop);
 

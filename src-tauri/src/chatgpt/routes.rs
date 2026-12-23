@@ -9,10 +9,12 @@
 //! | `POST /api/chatgpt/sign-in` | DesktopOnly | start signing in, and open the page |
 //! | `POST /api/chatgpt/sign-in/open` `{browser}` | DesktopOnly | open it again, in that browser |
 //! | `DELETE /api/chatgpt/sign-in` | DesktopOnly | stop it |
+//! | `GET /api/chatgpt/models` | Authed | `{models}`: what a conversation can run with |
+//! | `POST /api/sessions/{id}/access` `{access}` | Authed | what it may do (`full`: the dangerous right) |
 //!
 //! A change goes out as `{t:"chatgpt", what:"status"}`.
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -23,6 +25,7 @@ use serde_json::json;
 use super::account::{self, Account, SignInError, SignInView};
 use super::install::{Found, Place, MIN_VERSION};
 use super::rpc::RpcError;
+use super::{models, threads};
 use crate::claude::browser::Browser;
 use crate::claude::model::{Access, PlanUsage};
 use crate::server::auth::{require_dangerous, Authed, DesktopOnly};
@@ -41,6 +44,8 @@ pub fn router() -> Router<AppState> {
             post(post_sign_in).delete(cancel_sign_in),
         )
         .route("/chatgpt/sign-in/open", post(open_sign_in))
+        .route("/chatgpt/models", get(get_models))
+        .route("/sessions/{id}/access", post(post_access))
 }
 
 /// How ChatGPT stands on this computer.
@@ -236,10 +241,50 @@ pub async fn cancel_sign_in(
     Ok(Json(json!({ "signIn": view })))
 }
 
+/// `GET /api/chatgpt/models`.
+pub async fn get_models(
+    Authed(_ctx): Authed,
+    State(state): State<AppState>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let models = models::list(&state).await.map_err(rpc_error)?;
+    Ok(Json(json!({ "models": models })))
+}
+
 /// 403 unless the caller may let ChatGPT do everything unasked.
 pub fn gate_access(ctx: &ClientContext, access: Access) -> ApiResult<()> {
     if access == Access::Full {
         require_dangerous(ctx, "Full access for ChatGPT, without asking,")?;
     }
     Ok(())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AccessBody {
+    pub access: Access,
+}
+
+/// `POST /api/sessions/{id}/access`.
+pub async fn post_access(
+    Authed(ctx): Authed,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Body(body): Body<AccessBody>,
+) -> ApiResult<Json<serde_json::Value>> {
+    crate::claude::ids::require_session_id(&id)?;
+    if !state.chatgpt.threads.has(&id) {
+        return Err(ApiError::conflict(
+            "not_supported",
+            "Only a ChatGPT conversation has this setting: change a Claude session's mode.",
+        ));
+    }
+    gate_access(&ctx, body.access)?;
+    threads::set_access(&state, &id, body.access).await?;
+    audit(
+        &state,
+        &ctx,
+        "chatgpt.access",
+        json!({ "session": id, "access": body.access }),
+    );
+    Ok(Json(json!({ "ok": true })))
 }

@@ -504,6 +504,7 @@ pub async fn set_model(
     let model = model.as_str();
     match route_for(&state, &id).await? {
         Route::Owned => owned::set_model(&state, &id, model).await?,
+        Route::ChatGpt => crate::chatgpt::threads::set_model(&state, &id, model).await?,
         Route::Bridge => {
             state
                 .bridge
@@ -590,6 +591,11 @@ pub async fn set_effort(
     Path(id): Path<String>,
     Body(body): Body<EffortBody>,
 ) -> ApiResult<Json<Value>> {
+    // ChatGPT's levels are its models' own.
+    if state.chatgpt.threads.has(&id) {
+        crate::chatgpt::threads::set_effort(&state, &id, &body.effort).await?;
+        return Ok(ok());
+    }
     owned::validate_launch(Some(&body.effort), None, None)?;
     match route_for(&state, &id).await? {
         Route::Owned => owned::set_effort(&state, &id, &body.effort).await?,
@@ -798,6 +804,12 @@ async fn continue_chatgpt(state: &AppState, id: &str, req: ContinueRequest) -> A
         threads::reopen(state, id).await?;
         id.to_string()
     };
+    if let Some(model) = req.model.filter(|m| !m.trim().is_empty()) {
+        threads::set_model(state, &id, &model).await?;
+    }
+    if let Some(effort) = req.effort.filter(|e| !e.trim().is_empty()) {
+        threads::set_effort(state, &id, &effort).await?;
+    }
     let prompt = req.prompt.unwrap_or_default();
     if !prompt.trim().is_empty() || !req.images.is_empty() {
         threads::send(state, &id, &prompt, &req.images).await?;

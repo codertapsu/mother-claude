@@ -22,6 +22,7 @@ pub mod account;
 pub mod approvals;
 pub mod events;
 pub mod install;
+pub mod models;
 pub mod routes;
 pub mod rpc;
 pub mod threads;
@@ -87,6 +88,7 @@ pub struct ChatGpt {
     unsaved: AtomicBool,
     pub rpc: rpc::Rpc,
     pub account: account::AccountState,
+    pub models: models::Models,
     /// The conversations Mother Claude runs.
     pub threads: threads::Threads,
 }
@@ -236,6 +238,7 @@ pub async fn set_enabled(state: &AppState, enabled: bool) -> std::io::Result<()>
     if !enabled {
         chatgpt.rpc.stop().await;
         chatgpt.account.clear();
+        chatgpt.models.clear();
     }
     publish(state, "status");
     Ok(())
