@@ -343,21 +343,34 @@ fn fold(s: &str, case: bool) -> Vec<char> {
     }
 }
 
-/// Glob segments against components, `**` matching any number of them.
+/// Glob segments against components, `**` matching any number of them. In a
+/// loop, as a glob may come from a file of any repository: one of many `**`
+/// neither runs out of stack nor out of time.
 fn segments_match(pat: &[String], comps: &[String], fold_case: bool) -> bool {
-    match pat.split_first() {
-        None => comps.is_empty(),
-        Some((first, rest)) if first == "**" => {
-            (0..=comps.len()).any(|skip| segments_match(rest, &comps[skip..], fold_case))
-        }
-        Some((first, rest)) => match comps.split_first() {
-            Some((c, more)) => {
-                segment_matches(&fold(first, fold_case), &fold(c, fold_case))
-                    && segments_match(rest, more, fold_case)
+    let (mut p, mut c) = (0, 0);
+    // The last `**`, and the component after those it takes.
+    let mut last: Option<(usize, usize)> = None;
+    while c < comps.len() {
+        match pat.get(p) {
+            Some(seg) if seg == "**" => {
+                last = Some((p, c));
+                p += 1;
             }
-            None => false,
-        },
+            Some(seg) if segment_matches(&fold(seg, fold_case), &fold(&comps[c], fold_case)) => {
+                p += 1;
+                c += 1;
+            }
+            _ => {
+                // It takes one more, and the rest starts over after it.
+                let Some((star, to)) = last else {
+                    return false;
+                };
+                last = Some((star, to + 1));
+                (p, c) = (star + 1, to + 1);
+            }
+        }
     }
+    pat[p..].iter().all(|seg| seg == "**")
 }
 
 /// Whether a path below the base (`rel`, its components) is one a glob
@@ -1347,6 +1360,13 @@ mod tests {
             );
         }
         // Windows paths compare without regard to case.
+        // One no repository should hold, and any may.
+        let deep = comps(&"a/".repeat(200));
+        let many = format!("{}x.ts", "**/".repeat(20_000));
+        assert!(glob_matches(&many, &comps("a/b/x.ts"), false));
+        assert!(!glob_matches(&many, &deep, false));
+        let slow = format!("{}b", "**/a/".repeat(60));
+        assert!(!glob_matches(&slow, &deep, false));
         assert!(glob_matches("src/App/**", &comps("SRC/app/x.ts"), true));
         assert!(!glob_matches("src/App/**", &comps("SRC/app/x.ts"), false));
         assert!(glob_matches(r"src\app\**", &comps("src/app/x.ts"), false));

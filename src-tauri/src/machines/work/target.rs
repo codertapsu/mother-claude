@@ -297,10 +297,15 @@ async fn drop_folder(state: &AppState, work: &str) -> bool {
         return false;
     };
     let git = state.machines.moves.git();
+    let of = work.to_string();
     tokio::task::spawn_blocking(move || {
         if folder.is_dir() {
             let checkout = code::checkouts(&git, &folder).map(|(_, main)| main);
-            let gone = checkout.and_then(|c| code::remove_work_tree(&git, &c, &folder));
+            // With the commits kept for it in its checkout's repository.
+            let gone = checkout.and_then(|c| {
+                code::remove_work_tree(&git, &c, &folder)?;
+                code::drop_task_refs(&git, &c, &of).map(|_| ())
+            });
             if let Err(e) = gone {
                 // Its checkout is gone: the folder is all there is.
                 tracing::info!(error = %e, "a team's work folder is no worktree any more");

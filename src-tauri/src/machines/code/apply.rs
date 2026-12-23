@@ -19,6 +19,7 @@ use super::types::{
     Landing, LandingKind, ParkedTrees, Raw, Reset, SnapshotMeta, SubmoduleLanding, SubmoduleState,
     TransferKind, TreeState, UndoInfo, Undone, APPLY, BUNDLE, FORMAT, META,
 };
+use super::work::forget_worktree;
 
 /// The move's record, checked (it comes from another machine).
 pub(super) fn load_meta(in_dir: &Path) -> Result<SnapshotMeta, CodeError> {
@@ -786,7 +787,7 @@ fn unchanged_since(
 /// one that landed it when nothing changed since; F7's parked rule), else
 /// [`CodeError::Unsaved`] and nothing changes. Its branch (`wt_branch`,
 /// `refs/heads/mother-claude/…` only) goes with it; the snapshots' refs
-/// stay. A worktree already gone leaves only its admin entry to prune.
+/// stay. A worktree already gone leaves only its entry to forget.
 pub fn remove_move_worktree(
     git: &GitRunner,
     repo: &Path,
@@ -831,7 +832,7 @@ pub fn remove_move_worktree(
             .arg(dir)
             .raw()?;
     }
-    op.cmd(&info.top).args(["worktree", "prune"]).raw()?;
+    forget_worktree(&op, &info.top, dir)?;
     if let Some(b) = wt_branch {
         // Not while another worktree has it checked out (git refuses too).
         if op.rev(&info.top, b)?.is_some() && other_worktree_on(&op, &info.top, b)?.is_none() {

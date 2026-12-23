@@ -305,6 +305,32 @@ mod tests {
         op.git(&shell, &["add", "apps/ride"]).unwrap();
         op.git(&shell, &["commit", "-q", "-m", "pinned"]).unwrap();
         let tip = op.git(&shell, &["rev-parse", "HEAD"]).unwrap();
+        // Signed, in a repository that shows signatures wherever it can.
+        op.git(&shell, &["config", "log.showSignature", "true"])
+            .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let gpg = dir.join("gpg");
+            std::fs::write(&gpg, "#!/bin/sh\necho 'gpg: Good signature' >&2\n").unwrap();
+            std::fs::set_permissions(&gpg, std::fs::Permissions::from_mode(0o755)).unwrap();
+            op.git(&shell, &["config", "gpg.program", gpg.to_str().unwrap()])
+                .unwrap();
+        }
+        let signed = op.git(&shell, &["cat-file", "commit", &tip]).unwrap();
+        let signed = signed.replacen(
+            "\n\n",
+            "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n none\n -----END PGP SIGNATURE-----\n\n",
+            1,
+        );
+        let signed = op
+            .cmd(&shell)
+            .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+            .input(signed.into_bytes())
+            .text()
+            .unwrap();
+        op.git(&shell, &["update-ref", "HEAD", &signed]).unwrap();
+        let tip = signed;
         put(&shell, "half.js", "a thought\n");
         let before: Vec<_> = [&shell, &pay, &ride].map(|r| seen(&op, r)).to_vec();
 

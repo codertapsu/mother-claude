@@ -267,6 +267,45 @@ fn forget_half_done(op: &GitOp, folder: &Path) -> Result<(), CodeError> {
     Ok(())
 }
 
+/// Have the repository at `top` forget its worktree at `folder`, whose
+/// folder is gone: that one alone. (A prune would forget the user's on a
+/// drive that is not here at the moment as well.)
+pub(super) fn forget_worktree(op: &GitOp, top: &Path, folder: &Path) -> Result<(), CodeError> {
+    // Git keeps the path with its links resolved, which a folder that is
+    // gone cannot be: the nearest one above it that is there.
+    let mut above = folder;
+    let mut below = Vec::new();
+    let real = loop {
+        if let Ok(real) = dunce::canonicalize(above) {
+            break below.iter().rev().fold(real, |p: PathBuf, c| p.join(c));
+        }
+        match (above.parent(), above.file_name()) {
+            (Some(up), Some(name)) => {
+                below.push(name.to_os_string());
+                above = up;
+            }
+            _ => break folder.to_path_buf(),
+        }
+    };
+    let listed = op
+        .cmd(top)
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .raw()?;
+    for field in listed.split(|b| *b == 0) {
+        let line = String::from_utf8_lossy(field);
+        let Some(at) = line.strip_prefix("worktree ").map(native) else {
+            continue;
+        };
+        if (at == real || at == folder) && !at.exists() {
+            op.cmd(top)
+                .args(["worktree", "remove", "--force", "--force"])
+                .arg(&at)
+                .raw()?;
+        }
+    }
+    Ok(())
+}
+
 /// The work folder `folder` gone: unregistered from the repository at
 /// `repo` when it is one of its worktrees (`git worktree remove`, whatever
 /// it holds: it is ours), then deleted. A repository that is gone leaves
@@ -289,6 +328,9 @@ pub fn remove_work_tree(git: &GitRunner, repo: &Path, folder: &Path) -> Result<(
     }
     if folder.exists() {
         std::fs::remove_dir_all(folder).map_err(io_err(format!("remove {}", folder.display())))?;
+    }
+    if let Some(info) = &info {
+        forget_worktree(&op, &info.top, folder)?;
     }
     Ok(())
 }

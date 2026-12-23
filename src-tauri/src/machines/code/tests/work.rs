@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::machines::code::{
-    checkouts, fetch_snapshot, head_of, reset_work_tree, top_of, CodeError,
+    checkouts, fetch_snapshot, head_of, remove_work_tree, reset_work_tree, top_of, CodeError,
 };
 
 const WORK: &str = "wk_0123456789abcdef";
@@ -232,6 +232,34 @@ fn a_folder_that_is_not_the_work_folder_is_made_again() {
         fetch_snapshot(&git, &w.dst, &dir, "wk_ffffffffffffffff"),
         Err(CodeError::WrongSession)
     ));
+}
+
+/// A work folder goes with its entry in the repository, there or not; the
+/// user's own worktrees stay known, also ones that cannot be found just now.
+#[test]
+fn only_the_work_folder_is_forgotten() {
+    let w = World::new();
+    w.seed_with(&[BASE_FILES]);
+    w.clones();
+    let git = runner();
+    let snap = send(&w, &w.src, &w.dst, 1, "r1");
+    let folder = w.dir.join("work").join(WORK);
+    // On a drive that is not plugged in at the moment.
+    let theirs = w.dir.join("usb").join("two");
+    w.fx.git(&w.dst, &["worktree", "add", "-q", "--detach", s(&theirs)]);
+    std::fs::rename(w.dir.join("usb"), w.dir.join("unplugged")).unwrap();
+    let known = || w.fx.git(&w.dst, &["worktree", "list"]);
+    for gone_already in [false, true] {
+        reset_work_tree(&git, &w.dst, &folder, &snap).expect("set");
+        assert!(known().contains(WORK));
+        if gone_already {
+            std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+        }
+        remove_work_tree(&git, &w.dst, &folder).expect("removed");
+        assert!(!folder.exists());
+        assert!(!known().contains(WORK), "{}", known());
+        assert!(known().contains("two"), "{}", known());
+    }
 }
 
 /// What asks for a snapshot at `commit`, made for what `to` has.

@@ -30,7 +30,7 @@ use super::git::{GitOp, GitRunner};
 use super::repo::{busy, checked_trees, native, repo_info, unmerged};
 use super::snapshot::snapshot;
 use super::types::{io_err, CodeError, SnapshotMeta, SnapshotRequest};
-use super::work::{fetch_snapshot, is_worktree_of};
+use super::work::{fetch_snapshot, forget_worktree, is_worktree_of};
 
 /// What the branch names start with.
 pub const TASK_BRANCH_PREFIX: &str = "refs/heads/mother-claude/";
@@ -543,7 +543,7 @@ pub fn remove_task_tree(
         std::fs::remove_dir_all(folder).map_err(io_err(format!("remove {}", folder.display())))?;
     }
     if let Some(info) = &info {
-        op.cmd(&info.top).args(["worktree", "prune"]).raw()?;
+        forget_worktree(&op, &info.top, folder)?;
         drop_refs(&op, &info.top, task)?;
         drop_refs(&op, &info.top, &result_session(task))?;
     }

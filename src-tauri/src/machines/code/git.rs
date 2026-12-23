@@ -45,6 +45,9 @@ const PRE: &[&str] = &[
     // An fsmonitor hook is a program the repository names: never run it.
     "-c",
     "core.fsmonitor=false",
+    // What a signature says is printed before what was asked for.
+    "-c",
+    "log.showSignature=false",
 ];
 
 /// F8: what git prints when it skipped a path it could not read.

@@ -1303,6 +1303,12 @@ pub(crate) async fn output_there(
 /// for long: `target::drop_unused`).
 pub(crate) async fn forget_work(state: &AppState, machine: &str, project: &str, team: &str) {
     let body = json!({ "project": counts_as(project), "team": team });
+    // What was kept here of the commits sent there.
+    if let Some(id) = m::self_id(state) {
+        let work = super::team_work_id(&id, &counts_as(project), team);
+        let (git, top) = (state.machines.moves.git(), PathBuf::from(project));
+        let _ = tokio::task::spawn_blocking(move || code::drop_task_refs(&git, &top, &work)).await;
+    }
     let path = "/peer/work/forget";
     if let Err(e) = call(state, machine, "POST", path, Some(&body), false, CALL).await {
         tracing::info!(error = %e.message, "a team's work folder stays on another computer");
