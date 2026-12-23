@@ -19,6 +19,7 @@
 //!   ([`ChatGpt::use_program`], `tests/fixtures/fake-codex.py`).
 
 pub mod account;
+pub mod approvals;
 pub mod events;
 pub mod install;
 pub mod routes;
@@ -263,18 +264,14 @@ pub(crate) fn scrub(cmd: &mut tokio::process::Command) {
 async fn told(state: &AppState, method: &str, params: Value) {
     match method.split('/').next().unwrap_or("") {
         "account" => account::told(state, method, &params),
+        "serverRequest" => approvals::resolved(state, &params).await,
         _ => threads::told(state, method, &params).await,
     }
 }
 
 /// Codex asks something and waits for the answer.
-async fn asked(state: &AppState, asked: Asked, method: &str, _params: Value) {
-    tracing::debug!(method, "Codex asked something Mother Claude does not know");
-    state
-        .chatgpt
-        .rpc
-        .refuse(&asked, "Mother Claude does not answer this.")
-        .await;
+async fn asked(state: &AppState, asked: Asked, method: &str, params: Value) {
+    approvals::asked(state, asked, method, params).await;
 }
 
 /// Codex ended, with its last words when it had any.

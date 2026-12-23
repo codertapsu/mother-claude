@@ -1201,13 +1201,18 @@ pub async fn raise(
 fn tool_ask_parts(
     item: &PendingItem,
     cwd: Option<&str>,
-) -> Option<(Option<String>, Option<String>)> {
+) -> Option<(Option<String>, Option<String>, Vec<String>)> {
     if item.dangerous || item.kind != PendingKind::Permission {
         return None;
     }
     let tool = item.tool_name.as_deref()?;
     let subject = item.input.as_ref().and_then(|i| rules::subject_of(tool, i));
-    Some((cwd.map(rules::project_of), subject))
+    let others = item.input.as_ref().map(|i| rules::others_of(tool, i));
+    Some((
+        cwd.map(rules::project_of),
+        subject,
+        others.unwrap_or_default(),
+    ))
 }
 
 /// Each way the permissions read `item`, in turn, until `found` answers for
@@ -1221,10 +1226,10 @@ fn read_as<R>(
     cwd: Option<&str>,
     found: impl FnMut(rules::Ask) -> Option<R>,
 ) -> Option<R> {
-    let (project, subject) = tool_ask_parts(item, cwd)?;
+    let (project, subject, others) = tool_ask_parts(item, cwd)?;
     let project = project.as_deref();
     let machine = machine_named(state, item, project);
-    rules::ask_of(item, cwd, project, subject.as_deref())
+    rules::ask_of(item, cwd, project, subject.as_deref(), &others)
         .into_iter()
         .chain(rules::session_tool_ask(item, project))
         .chain(rules::machine_tool_asks(item, project, machine.as_deref()))
@@ -1461,7 +1466,7 @@ pub(crate) async fn settle_covered(state: &AppState, rule: &rules::Rule) {
                     // The session it talks to (none: a start).
                     subject: field("session"),
                     unprompted: item.dangerous,
-                    any_target: false,
+                    ..Default::default()
                 },
             )
         } else {

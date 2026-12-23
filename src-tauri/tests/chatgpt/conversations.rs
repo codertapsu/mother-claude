@@ -105,6 +105,28 @@ impl Test {
             .collect()
     }
 
+    /// Its card, once it is there.
+    async fn card(&self, id: &str) -> Value {
+        let s = self
+            .when(id, "a card", |s| {
+                s["pendingDetail"].as_array().is_some_and(|p| !p.is_empty())
+            })
+            .await;
+        assert_eq!(s["status"], "waiting");
+        s["pendingDetail"][0].clone()
+    }
+
+    async fn respond(&self, id: &str, card: &Value, answer: Value) {
+        let mut body = json!({ "requestId": card["id"] });
+        for (k, v) in answer.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        let (code, v) = self
+            .api(Method::POST, &format!("/sessions/{id}/respond"), body)
+            .await;
+        assert_eq!(code, StatusCode::OK, "{v}");
+    }
+
     /// The params Codex was last called `method` with.
     fn last_call(&self, method: &str) -> Value {
         self.fake
@@ -340,6 +362,163 @@ async fn an_interrupt_loses_no_message_and_send_now_is_one() {
     assert_eq!(code, StatusCode::OK);
     let s = t.done(&id).await;
     assert_eq!(s["lastMessage"], "You said: two");
+}
+
+#[tokio::test]
+async fn what_goes_beyond_is_asked_as_a_card() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("[run npm publish] done").await;
+    let card = t.card(&id).await;
+    assert_eq!(card["source"], "chatgpt");
+    assert_eq!(card["toolName"], "Bash");
+    assert_eq!(card["title"], "ChatGPT wants to run a command");
+    assert_eq!(card["input"]["command"], "npm publish");
+    // The inbox has it too.
+    let (_, inbox) = t.api(Method::GET, "/inbox", json!({})).await;
+    assert!(inbox.to_string().contains("npm publish"));
+    t.respond(&id, &card, json!({ "decision": "allow" })).await;
+    t.done(&id).await;
+    let events = t.events(&id).await;
+    let result = events.iter().find(|e| e["kind"] == "result").unwrap();
+    assert_eq!(result["result"]["text"], "ran npm publish\n");
+
+    // A no with a reason: the reason reaches ChatGPT.
+    t.send(&id, "[run rm -r build]").await;
+    let card = t.card(&id).await;
+    t.respond(
+        &id,
+        &card,
+        json!({ "decision": "deny", "message": "Keep the build." }),
+    )
+    .await;
+    t.done(&id).await;
+    let lines = t.lines(&id, &["prompt"]).await;
+    assert_eq!(lines.last().unwrap(), "prompt: Keep the build.");
+    let events = t.events(&id).await;
+    assert!(events
+        .iter()
+        .any(|e| e["result"]["text"] == "Not allowed." && e["result"]["isError"] == true));
+}
+
+#[tokio::test]
+async fn a_saved_permission_answers_for_the_person() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("[run npm test]").await;
+    let card = t.card(&id).await;
+    t.respond(
+        &id,
+        &card,
+        json!({ "decision": "allow", "remember": { "scope": "session", "patterns": ["npm test"] } }),
+    )
+    .await;
+    t.done(&id).await;
+    t.send(&id, "[run npm test -- --all] fine").await;
+    let s = t.done(&id).await;
+    assert_eq!(s["lastMessage"], "You said: [run npm test -- --all] fine");
+    // One it does not cover is still asked, and an interrupt takes the card.
+    t.send(&id, "[run npm publish]").await;
+    t.card(&id).await;
+    t.api(
+        Method::POST,
+        &format!("/sessions/{id}/interrupt"),
+        json!({}),
+    )
+    .await;
+    let s = t.done(&id).await;
+    assert!(s["pendingDetail"].as_array().unwrap().is_empty());
+
+    // A change of several files is allowed when each of them is.
+    t.send(&id, "[askpatch social/one.md]").await;
+    let card = t.card(&id).await;
+    assert_eq!(card["grant"]["suggested"], json!(["social/**"]));
+    t.respond(
+        &id,
+        &card,
+        json!({ "decision": "allow", "remember": { "scope": "session", "patterns": ["social/**"] } }),
+    )
+    .await;
+    t.done(&id).await;
+    t.send(&id, "[askpatch social/two.md,social/three.md] fine")
+        .await;
+    let s = t.done(&id).await;
+    assert_eq!(
+        s["lastMessage"],
+        "You said: [askpatch social/two.md,social/three.md] fine"
+    );
+    t.send(&id, "[askpatch social/four.md,app/main.rs]").await;
+    let card = t.card(&id).await;
+    assert_eq!(card["title"], "ChatGPT wants to change 2 files");
+    assert_eq!(
+        card["grant"]["suggested"],
+        json!(["social/**", "app/**"]),
+        "what it offers names both"
+    );
+    t.respond(&id, &card, json!({ "decision": "deny" })).await;
+    t.done(&id).await;
+}
+
+#[tokio::test]
+async fn sites_files_access_questions_and_apps_are_cards_too() {
+    let t = Test::on(json!({})).await;
+    let id = t
+        .talk("[net docs.rs] [askpatch /work/.git/hooks/pre-commit] [access /other] [ask] [app]")
+        .await;
+    let card = t.card(&id).await;
+    assert_eq!(card["title"], "ChatGPT wants to reach docs.rs");
+    t.respond(&id, &card, json!({ "decision": "allow" })).await;
+
+    let next = |before: Value| {
+        let (t, id) = (&t, &id);
+        async move {
+            t.when(id, "the next card", |s| {
+                s["pendingDetail"][0]["id"].is_string() && s["pendingDetail"][0]["id"] != before
+            })
+            .await["pendingDetail"][0]
+                .clone()
+        }
+    };
+    let card = next(card["id"].clone()).await;
+    assert_eq!(card["toolName"], "Edit");
+    assert_eq!(card["dangerous"], true, "a git hook: {card}");
+    t.respond(&id, &card, json!({ "decision": "deny" })).await;
+
+    let card = next(card["id"].clone()).await;
+    assert!(card["detail"]
+        .as_str()
+        .unwrap()
+        .contains("change files in /other"));
+    assert!(card["grant"].is_null(), "each ask for more is its own");
+    t.respond(&id, &card, json!({ "decision": "allow" })).await;
+
+    let card = next(card["id"].clone()).await;
+    assert_eq!(card["kind"], "question");
+    assert_eq!(card["questions"][0]["options"][0]["label"], "Warm");
+    t.respond(
+        &id,
+        &card,
+        json!({ "decision": "allow", "answers": { "Which tone?": "Warm" } }),
+    )
+    .await;
+
+    let card = next(card["id"].clone()).await;
+    assert_eq!(card["title"], "ChatGPT wants to use GitHub");
+    t.respond(&id, &card, json!({ "decision": "deny" })).await;
+
+    t.done(&id).await;
+    let said = t.lines(&id, &["text"]).await;
+    assert!(said[0].contains("\"write\": [\"/other\"]"), "{said:?}");
+    assert_eq!(said[1], "text: The tone is ['Warm'].");
+    assert_eq!(said[2], "text: The app: decline.");
+}
+
+#[tokio::test]
+async fn an_agents_question_is_its_conversations() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("[agent make release]").await;
+    let card = t.card(&id).await;
+    assert_eq!(card["input"]["command"], "make release");
+    t.respond(&id, &card, json!({ "decision": "allow" })).await;
+    t.done(&id).await;
 }
 
 #[tokio::test]

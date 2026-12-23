@@ -78,6 +78,13 @@ pub enum RpcError {
     Refused { code: i64, message: String },
 }
 
+impl Asked {
+    /// Its id as Codex wrote it, for finding it again.
+    pub(super) fn key(&self) -> String {
+        self.id.to_string()
+    }
+}
+
 impl RpcError {
     /// The API's error code for it.
     pub fn code(&self) -> &'static str {

@@ -905,6 +905,10 @@ pub enum PendingSource {
     /// through Mother Claude's MCP tools (`mcp::sessions`, docs/MCP.md
     /// "Sessions working together").
     Session,
+    /// What a ChatGPT conversation asks before it goes beyond what it may
+    /// do (`chatgpt::approvals`).
+    #[serde(rename = "chatgpt")]
+    ChatGpt,
 }
 
 /// Something a human must act on (design §4.2).

@@ -329,6 +329,13 @@ fn change_events(
     vec![tool, done]
 }
 
+/// One file's change (of a `fileChange`) as the hunks a patch shows.
+pub fn change_hunks(change: &Value) -> Vec<Value> {
+    let how = change_kind(change);
+    let diff = change.get("diff").and_then(Value::as_str).unwrap_or("");
+    hunks_of(how, diff).0
+}
+
 /// `add`, `delete` or `update`.
 fn change_kind(change: &Value) -> &str {
     change

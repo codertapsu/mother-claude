@@ -14,7 +14,8 @@
 //!   says it took it; one an interrupt left behind starts the next turn, so
 //!   none is lost. *Send now* is that interrupt.
 //! * **What it may do** ([`Access`]) is Codex's own sandbox, and what goes
-//!   beyond is asked of the person — never of Codex's own automatic reviewer.
+//!   beyond is asked here ([`super::approvals`]), of the person — never of
+//!   Codex's own automatic reviewer.
 //! * Its own hands stay off: the ChatGPT app's browser and computer control
 //!   ([`OWN_HANDS`]), and a folder is never made trusted in Codex by us.
 //!
@@ -35,11 +36,11 @@ use super::rpc::RpcError;
 use super::{events, transcript};
 use crate::claude::activity::tool_activity;
 use crate::claude::model::{
-    Access, Activity, ActivityKind, Assistant, AttachCap, ContextFill, ControlCaps, ControlChannel,
-    Delivery, ImageInput, InterruptCap, LastError, LifecycleCaps, MessageCap, MessageReceipt,
-    ModelInfo, PendingPreview, QueueStatus, QueueVia, QueuedMessage, RenameCap, SessionDetail,
-    SessionStatus, SessionSummary, StreamFrame, StreamKind, Surface, Todo, TodoStatus, TodoSummary,
-    UiEvent, UiKind, UiRole, Usage,
+    Access, Activity, ActivityKind, ApproveVia, Assistant, AttachCap, ContextFill, ControlCaps,
+    ControlChannel, Delivery, ImageInput, InterruptCap, LastError, LifecycleCaps, MessageCap,
+    MessageReceipt, ModelInfo, PendingPreview, QueueStatus, QueueVia, QueuedMessage, RenameCap,
+    SessionDetail, SessionStatus, SessionSummary, StreamFrame, StreamKind, Surface, Todo,
+    TodoStatus, TodoSummary, UiEvent, UiKind, UiRole, Usage,
 };
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::ws;
@@ -189,6 +190,8 @@ struct Conversation {
     todos: Vec<Todo>,
     error: Option<LastError>,
     delta: Option<Delta>,
+    /// Items that began and have not ended, by id (approvals name them).
+    running: HashMap<String, Value>,
     log: Option<transcript::Log>,
     /// Nothing happened in it since.
     quiet_since: Option<Instant>,
@@ -202,6 +205,31 @@ struct Conversation {
 #[derive(Debug, Default)]
 pub struct Threads {
     all: Mutex<HashMap<String, Conversation>>,
+    /// Agents a conversation started: their thread, and whose it is.
+    agents: Mutex<HashMap<String, String>>,
+    /// The questions of Codex that wait as cards.
+    pub(super) cards: Cards,
+}
+
+/// Which card answers which question of Codex.
+#[derive(Debug, Default)]
+pub(super) struct Cards {
+    by_question: Mutex<HashMap<String, String>>,
+}
+
+impl Cards {
+    pub(super) fn put(&self, asked: &super::rpc::Asked, card: String) {
+        lock(&self.by_question).insert(asked.key(), card);
+    }
+
+    pub(super) fn take(&self, asked: &super::rpc::Asked) {
+        lock(&self.by_question).remove(&asked.key());
+    }
+
+    /// The card of the question with this id.
+    pub(super) fn take_request(&self, id: &Value) -> Option<String> {
+        lock(&self.by_question).remove(&id.to_string())
+    }
 }
 
 impl Threads {
@@ -225,6 +253,7 @@ impl Threads {
             .collect();
         Self {
             all: Mutex::new(all),
+            ..Self::default()
         }
     }
 
@@ -249,9 +278,23 @@ impl Threads {
         self.with(id, |c| c.kept.clone())
     }
 
+    /// The conversation a Codex thread belongs to: itself, or the one whose
+    /// agent it is.
+    pub(super) fn owner_of(&self, thread: &str) -> Option<String> {
+        if self.has(thread) {
+            return Some(thread.to_string());
+        }
+        lock(&self.agents).get(thread).cloned()
+    }
+
     /// Some conversation is open in Codex: it must keep running.
     pub fn any_open(&self) -> bool {
         lock(&self.all).values().any(|c| c.open_in.is_some())
+    }
+
+    /// An item that has begun and not ended.
+    pub(super) fn running_item(&self, id: &str, item: &str) -> Option<Value> {
+        self.with(id, |c| c.running.get(item).cloned()).flatten()
     }
 
     pub(super) fn cwd_of(&self, id: &str) -> Option<String> {
@@ -307,6 +350,8 @@ fn caps(open: bool) -> ControlCaps {
     ControlCaps {
         channel: ControlChannel::Owned,
         message: MessageCap::Direct,
+        approve: true,
+        answer: true,
         interrupt: InterruptCap::Immediate,
         attach_images: true,
         fork: true,
@@ -318,6 +363,7 @@ fn caps(open: bool) -> ControlCaps {
         },
         rename: RenameCap::Sync,
         attach: AttachCap::Inline,
+        approve_via: ApproveVia::Control,
         ..ControlCaps::default()
     }
 }
@@ -716,6 +762,7 @@ pub async fn forget(state: &AppState, id: &str) {
     if lock(&state.chatgpt.threads.all).remove(id).is_none() {
         return;
     }
+    lock(&state.chatgpt.threads.agents).retain(|_, owner| owner != id);
     state.chatgpt.save_soon(state);
     crate::pending::withdraw_session(state, id, "session ended").await;
     ws::remove_session(state, id).await;
@@ -1233,6 +1280,10 @@ pub async fn rename(state: &AppState, id: &str, name: &str) -> ApiResult<()> {
 /// One notification about a conversation. On the reader: nothing here waits
 /// for a call to Codex.
 pub async fn told(state: &AppState, method: &str, params: &Value) {
+    if method == "thread/started" {
+        note_agent(state, params);
+        return;
+    }
     let Some(thread) = params.get("threadId").and_then(Value::as_str) else {
         return;
     };
@@ -1315,6 +1366,17 @@ pub async fn told(state: &AppState, method: &str, params: &Value) {
             publish(state, id).await;
         }
         _ => {}
+    }
+}
+
+/// An agent a conversation started has a thread of its own.
+fn note_agent(state: &AppState, params: &Value) {
+    let thread = params.get("thread").unwrap_or(&Value::Null);
+    let text = |k: &str| thread.get(k).and_then(Value::as_str);
+    if let (Some(id), Some(parent)) = (text("id"), text("parentThreadId")) {
+        if let Some(owner) = state.chatgpt.threads.owner_of(parent) {
+            lock(&state.chatgpt.threads.agents).insert(id.to_string(), owner);
+        }
     }
 }
 
@@ -1448,12 +1510,12 @@ async fn item_started(state: &AppState, id: &str, params: &Value) {
     took(state, id, item);
     let doing = doing(item);
     let live = doing.as_ref().and_then(|(_, tool)| tool.clone());
-    if let Some((activity, _)) = doing {
-        state
-            .chatgpt
-            .threads
-            .with(id, |c| c.activity = Some(since_now(activity)));
-    }
+    state.chatgpt.threads.with(id, |c| {
+        c.running.insert(item_id.to_string(), item.clone());
+        if let Some((activity, _)) = doing {
+            c.activity = Some(since_now(activity));
+        }
+    });
     if let Some(tool) = live {
         ws::publish_stream(
             state,
@@ -1497,6 +1559,9 @@ fn took(state: &AppState, id: &str, item: &Value) {
 
 fn item_ended(state: &AppState, id: &str, params: &Value) {
     let item = params.get("item").unwrap_or(&Value::Null);
+    let Some(item_id) = events::id_of(item) else {
+        return;
+    };
     took(state, id, item);
     let cwd = state.chatgpt.threads.cwd_of(id);
     let shown = events::events_of(item, cwd.as_deref());
@@ -1505,6 +1570,7 @@ fn item_ended(state: &AppState, id: &str, params: &Value) {
         .flatten()
         .map(|t| clip(t, 240));
     state.chatgpt.threads.with(id, |c| {
+        c.running.remove(item_id);
         if matches!(events::kind_of(item), "agentMessage" | "userMessage") {
             c.kept.messages += 1;
         }
@@ -1612,6 +1678,7 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
             Some(t) if t.id == ended => c.turn.take(),
             _ => None,
         };
+        c.running.clear();
         c.activity = None;
         c.kept.active_at = at;
         c.quiet_since = Some(Instant::now());
@@ -1658,12 +1725,15 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
 
 /// Codex ended: every turn it ran is over, and what waited waits.
 pub async fn codex_ended(state: &AppState, why: Option<&str>) {
+    lock(&state.chatgpt.threads.cards.by_question).clear();
+    lock(&state.chatgpt.threads.agents).clear();
     let hit: Vec<(String, bool)> = {
         let mut all = lock(&state.chatgpt.threads.all);
         all.iter_mut()
             .filter(|(_, c)| c.open_in.is_some() || c.turn.is_some())
             .map(|(id, c)| {
                 c.open_in = None;
+                c.running.clear();
                 c.activity = None;
                 (id.clone(), c.turn.take().is_some())
             })

@@ -193,6 +193,18 @@ fn a_rule_applies_to_its_kind_place_and_patterns_only() {
     );
     assert!(!applies(&r, &write("/elsewhere/src/a.rs", "/w/app")));
 
+    // A change of several files: each of them.
+    let several = |others: &'static [String]| Ask {
+        others,
+        ..write("/w/app/src/main.rs", "/w/app")
+    };
+    let named: &'static [String] = vec!["/w/app/src/main.rs".into(), "src/b.rs".into()].leak();
+    let beyond: &'static [String] = vec!["src/b.rs".into(), "/w/app/Cargo.toml".into()].leak();
+    let nameless: &'static [String] = vec![String::new()].leak();
+    assert!(applies(&r, &several(named)));
+    assert!(!applies(&r, &several(beyond)), "one it does not name");
+    assert!(!applies(&r, &several(nameless)));
+
     // Sites.
     let r = rule(
         RuleKind::Tool,

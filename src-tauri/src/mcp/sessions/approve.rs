@@ -227,7 +227,7 @@ pub(crate) async fn approve(state: &AppState, c: Card<'_>) -> Result<Allowed, To
         machine: None,
         subject: c.target.map(|t| t.id.as_str()),
         unprompted: dangerous,
-        any_target: false,
+        ..Default::default()
     });
     if let Some(rule) = covered {
         return Ok(Allowed {

@@ -132,6 +132,9 @@ pub struct Ask<'a> {
     /// What patterns read: the command, the file, the site; talking to
     /// other sessions: the session it talks to (`None`: a start).
     pub subject: Option<&'a str>,
+    /// One call that changes several files ([`others_of`]): the others.
+    /// Patterns must name each of them.
+    pub others: &'a [String],
     /// `kind: sessions`: the session it talks to runs without permission
     /// prompts — only an `ungated` rule covers it.
     pub unprompted: bool,
@@ -230,6 +233,23 @@ pub fn subject_of(tool: &str, input: &Value) -> Option<String> {
         "WebFetch" => s("url").and_then(|u| host_of(&u)),
         _ => None,
     }
+}
+
+/// Every file of a change of several (`files`: a ChatGPT conversation asks
+/// about them together, `chatgpt::approvals`): a pattern that names one says
+/// nothing about the rest.
+pub fn others_of(tool: &str, input: &Value) -> Vec<String> {
+    if family_of(tool) != "Edit" {
+        return Vec::new();
+    }
+    input
+        .get("files")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        // Not a name: one no pattern matches.
+        .map(|f| f.as_str().unwrap_or_default().to_string())
+        .collect()
 }
 
 /// `pattern` as rules keep it, or why it cannot be one.
@@ -367,15 +387,20 @@ fn domain_matches(pattern: &str, host: &str) -> bool {
     }
 }
 
-fn pattern_matches(kind: PatternKind, pattern: &str, ask: &Ask) -> bool {
-    let Some(subject) = ask.subject else {
-        return false;
+/// Whether one of `patterns` names all that `ask` is about.
+fn patterns_match(kind: PatternKind, patterns: &[String], ask: &Ask) -> bool {
+    let named = |subject: &str| {
+        patterns
+            .iter()
+            .any(|p| pattern_matches(kind, p, subject, ask.folder))
     };
+    ask.subject.is_some_and(named) && ask.others.iter().all(|o| named(o))
+}
+
+fn pattern_matches(kind: PatternKind, pattern: &str, subject: &str, folder: Option<&str>) -> bool {
     match kind {
         PatternKind::Command => cmd::prefix_matches(pattern, subject),
-        PatternKind::Path => ask
-            .folder
-            .is_some_and(|base| path_matches(pattern, subject, base)),
+        PatternKind::Path => folder.is_some_and(|base| path_matches(pattern, subject, base)),
         PatternKind::Domain => domain_matches(pattern, subject),
         PatternKind::Session => pattern == subject,
     }
@@ -457,7 +482,7 @@ pub fn applies(r: &Rule, a: &Ask) -> bool {
         return true;
     }
     match pattern_kind(r.kind, r.tool.as_deref()) {
-        Some(kind) => r.patterns.iter().any(|p| pattern_matches(kind, p, a)),
+        Some(kind) => patterns_match(kind, &r.patterns, a),
         None => false,
     }
 }
@@ -605,14 +630,54 @@ pub fn suggest(
     }
 }
 
+/// The patterns that name every file of a change: each file's own, each
+/// once — none at all when one of them has none (a file outside the folder).
+fn suggest_all(
+    kind: Option<PatternKind>,
+    subject: Option<&str>,
+    others: &[String],
+    folder: Option<&str>,
+) -> Vec<String> {
+    let mut out = suggest(kind, subject, folder);
+    if out.is_empty() {
+        return out;
+    }
+    for other in others {
+        let Some(p) = suggest(kind, Some(other), folder).pop() else {
+            return Vec::new();
+        };
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    }
+    if out.len() > MAX_PATTERNS {
+        return Vec::new();
+    }
+    out
+}
+
 /// The sources whose tool calls a rule may answer (runs and tasks bring
 /// their own offer; the browser's are always dangerous and have grants of
 /// their own; an observed prompt cannot be answered).
 fn tool_source(s: PendingSource) -> bool {
     matches!(
         s,
-        PendingSource::Owned | PendingSource::Hook | PendingSource::Bridge | PendingSource::Sidecar
+        PendingSource::Owned
+            | PendingSource::Hook
+            | PendingSource::Bridge
+            | PendingSource::Sidecar
+            | PendingSource::ChatGpt
     )
+}
+
+/// Whether the answer to `item` can be remembered: a tool's call it can —
+/// not a ChatGPT conversation's ask for more access, which is about one
+/// answer and may name folders and the network together.
+fn rememberable(item: &PendingItem) -> bool {
+    item.kind == PendingKind::Permission
+        && tool_source(item.source)
+        && !(item.source == PendingSource::ChatGpt
+            && item.tool_name.as_deref() == Some(crate::chatgpt::approvals::ACCESS))
 }
 
 /// Mother Claude's own tools a session finds, reads, messages, asks and
@@ -701,14 +766,16 @@ pub fn machine_tool_asks<'a>(
 }
 
 /// What a session's tool call asks, as rules read it (`folder`: the
-/// session's, `project`: [`project_of`] it, `subject`: [`subject_of`]).
+/// session's, `project`: [`project_of`] it, `subject`: [`subject_of`],
+/// `others`: [`others_of`]).
 pub fn ask_of<'a>(
     item: &'a PendingItem,
     folder: Option<&'a str>,
     project: Option<&'a str>,
     subject: Option<&'a str>,
+    others: &'a [String],
 ) -> Option<Ask<'a>> {
-    if item.kind != PendingKind::Permission || !tool_source(item.source) {
+    if !rememberable(item) {
         return None;
     }
     let tool = item.tool_name.as_deref().filter(|t| !t.is_empty())?;
@@ -720,6 +787,7 @@ pub fn ask_of<'a>(
         project,
         machine: None,
         subject,
+        others,
         ..Default::default()
     })
 }
@@ -732,7 +800,7 @@ pub fn tool_offer(
     folder: Option<&str>,
     session_name: Option<String>,
 ) -> Option<GrantOffer> {
-    if item.kind != PendingKind::Permission || !tool_source(item.source) {
+    if !rememberable(item) {
         return None;
     }
     let tool = item.tool_name.as_deref().filter(|t| !t.is_empty())?;
@@ -757,9 +825,14 @@ pub fn tool_offer(
     let family = family_of(tool).to_string();
     let kind = pattern_kind(RuleKind::Tool, Some(&family));
     let subject = item.input.as_ref().and_then(|i| subject_of(tool, i));
+    let others = item
+        .input
+        .as_ref()
+        .map(|i| others_of(tool, i))
+        .unwrap_or_default();
     Some(GrantOffer {
         kind: RuleKind::Tool,
-        suggested: suggest(kind, subject.as_deref(), folder),
+        suggested: suggest_all(kind, subject.as_deref(), &others, folder),
         patterns: kind,
         tool: Some(family),
         session: item.session_id.clone(),
