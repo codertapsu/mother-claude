@@ -527,6 +527,9 @@ pub enum GoalChangeKind {
     /// The team it is for asked for changes, or wants it after all: it is
     /// open again ([`GoalFrom::asked`]).
     HandedBack,
+    /// That team changed files the application's teams share
+    /// ([`GoalFrom::shared`]).
+    SharedChanged,
     /// What it comes after changed ([`Goal::after`]).
     Ordered,
     /// The checks on its whole change passed: its final review goes on.

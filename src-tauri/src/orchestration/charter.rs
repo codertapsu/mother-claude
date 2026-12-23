@@ -1096,7 +1096,15 @@ impl Charter<'_> {
              You approve its plans and answer its questions (team_goal {{\"team\": …, \"id\": \
              N}}), then review what it hands over as that task's work, and merge it. team_send \
              reaches its lead (to: \"<team>/lead\"). Every file has one owner: never change one \
-             of another team's part.\n",
+             of another team's part.{shared}\n",
+            shared = match self.team.template.shared.as_slice() {
+                [] => String::new(),
+                globs => format!(
+                    " What they share is this team's to change: {}. Once your merge changes one, \
+                     Mother Claude tells every team at work.",
+                    globs.join(", ")
+                ),
+            },
             parts = parts.collect::<Vec<_>>().join("; "),
             checklist = checklist(Step::Leading),
         )
@@ -2936,6 +2944,7 @@ mod tests {
                 ..slot("map", "Map")
             },
         ];
+        t.template.shared = vec!["contracts/**".into()];
         t
     }
 
@@ -2975,6 +2984,11 @@ mod tests {
                 "Payments (\"pay\": src/pay/**, tests/pay/**, docs/pay/** and 1 more); Map \
                  (\"map\": apps/map, a repository of its own)"
             ),
+            "{text}"
+        );
+        // What they share is its own to change, and Mother Claude says when.
+        assert!(
+            text.contains("What they share is this team's to change: contracts/**."),
             "{text}"
         );
         // One that works for another leads none, and is told who answers it.

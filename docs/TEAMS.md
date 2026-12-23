@@ -628,6 +628,7 @@ with a repository of its own (`orchestration::links`).
 at most): `id`, `title`, one line of `description`, the `template` each is
 started from, the globs it `owns`, and for one with a repository of its own
 its `mount`, the folder it belongs at in the whole application (`apps/pay`).
+The files they share are named beside them (*Shared files*).
 A team started from such a template shows them (`teamSlots`: each with the
 team that fills it) and its lead sees which are missing (`team_roles`,
 `teamsNotStarted`). Naming them starts nothing: each is yours to start.
@@ -796,6 +797,30 @@ and `beside`).
   audit keeps the text's SHA-256. A stopped team is not written to.
 * The guard says it where it matters: a lead stopped on a file that is not
   its team's is told to ask the leading lead for the change.
+
+### Shared files
+
+What the parts of an application agree on — interfaces, types, a schema —
+is the leading team's to write and to change. Its template names those files
+by globs relative to the home folder (`Template.shared`, such as
+`contracts/**`; 20 at most; a team that owns one of them is a warning), and
+a running team changes them with its settings. `team_roles` shows its lead
+them (`shared`), and its charter names them.
+
+Once a commit on the leading team's branch changes one, **each team with an
+open goal of it hears of it, once for each change** (`links::shared`): which
+files, at which commit — for a merge, the merge. Into a team's copy the
+application's newest code comes first (`refs/mother-claude/app`), and its
+lead gets the one command that takes it in; a team in a repository of its
+own is told where the files are. A lead that is not running reads it at its
+next start. The goal keeps what it was told last (`Goal.from.shared`), so a
+restart says nothing twice, and a team whose code has the change already
+hears nothing. The branch is looked at when it moved, and every 30 seconds
+besides.
+
+**A hand-over made without the last change says so**: the leading team's task
+comes back *with concerns* that name the files and the commit, which its
+reviewers read. It is a fact, never a refusal.
 
 ## How a team runs
 
@@ -2352,7 +2377,7 @@ out of the audit log.
 | `task_done` | the holder (or the lead) | summary, branch, changed files, evidence, an answer to each acceptance criterion (`acceptance`: `done` needs every one passed, *Results and what a task needs*) and each file it delivers there (*Deliverables*); outcome `doneWithConcerns` with concerns, or `failed`; a worker commits what it changed in its own worktree first (*A task's diff*), Mother Claude reads what it changed (*What a task changed*), and the gate Mother Claude runs comes before anything else (*The gate*) |
 | `task_diff` | everyone, read-only | what a task's work changed, or a goal's as a whole: every file, then patches within a byte budget (*A task's diff*); `from: "lastReview"`, what changed since its last verdict; with `team` and `goal`, the lead's: a goal of a team that works for this one |
 | `task_review` | a review task's holder; the lead at its own stage, when a ruling is due, and without stages | a verdict on a task's work: approve or changes, spec, findings, what could not be checked, a ruling (the lead's; required when one is due), the commit it read (`head`: refused once the work moved on) (*Review stages*); with `goal`, a verdict in a goal's final review (*Finishing a goal*); with `team` too, the leading lead's, the last in a goal it gave to a team in a repository of its own |
-| `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals (each with its open questions and what it comes after); `team_status` also what waits for the caller (`yourMoves`, *Whose move it is*). For a lead, `team_roles` names the teams that work for its own and those its template names that nobody has started, and `team_status` what it asked you for (`teamRequests`) and, with `team`, how one of them stands |
+| `team_roles`, `team_status` | everyone | who is on the team (session names, kinds), states, the queue, the goals (each with its open questions and what it comes after); `team_status` also what waits for the caller (`yourMoves`, *Whose move it is*). For a lead, `team_roles` names the teams that work for its own, those its template names that nobody has started and the files they share, and `team_status` what it asked you for (`teamRequests`) and, with `team`, how one of them stands |
 | `team_playbook` | everyone, read-only | a step's checklist: `planning`, `task`, `review`, `finish` or `leading` (*Playbooks*) |
 | `team_goal` | lead | set a goal, read one with its tasks, rulings, questions and answers, or change one: active (approving its plan, or asking you to), done with a report (after its final review and finish step; `pullRequest` for a pull request), cancelled, a ruling, what it comes after (`after`); ask you about it or withdraw a question (`ask`, `withdraw`); with its close, what it would change in the team (`suggestions`) (*Goals*, *Questions on a goal*, *Goals in order*, *Rulings*, *Finishing a goal*, *Suggestions*); with `team`, a goal of a team that works for this one: read it, approve its plan or send it back, answer its questions (`answers`), or pass it on to you (`askUser`) (*Teams that work for a team*) |
 | `team_request_role` | lead | start a role's session now, capacity allowing |
@@ -2923,7 +2948,7 @@ A running team's roles and settings change without stopping it
 | `POST /api/teams/{id}/roles {role, account?}` | adds a role (`201`, the team; `409 role_exists`); it starts when it has work, or with the team when it autostarts |
 | `PATCH /api/teams/{id}/roles/{role} {role, account?}` | changes one: `role` is a JSON merge patch (RFC 7386) on the role as the template has it, `null` taking a field back; its id and whether it leads stay (`422 role_id_fixed`, `lead_fixed`); `account` is its own account (`null` or `""`: the team's) |
 | `DELETE /api/teams/{id}/roles/{role}` | removes one |
-| `PATCH /api/teams/{id}/settings {…, acceptCommand?}` | who approves (`approvals`), the review stages (`review`), the flow (`flow`), the idle stop (`idleStopMinutes`) and, of `integration`, `review`, `gate`, `gateRunner`, `gateMinutes`, `checks` (a list, replaced whole), `finish`, `target` and `mergeBy`, each merged in the same way. The team's branch stays (a goal's base and its final review are read on it); anything else is `422 invalid_settings` |
+| `PATCH /api/teams/{id}/settings {…, acceptCommand?}` | who approves (`approvals`), the review stages (`review`), the flow (`flow`), the idle stop (`idleStopMinutes`), the files its teams share (`shared`, a list, replaced whole) and, of `integration`, `review`, `gate`, `gateRunner`, `gateMinutes`, `checks` (a list, replaced whole), `finish`, `target` and `mergeBy`, each merged in the same way. The team's branch stays (a goal's base and its final review are read on it); anything else is `422 invalid_settings` |
 
 Each one is the team's template changed, checked as a new template is
 (`422 invalid_template`, the template editor's messages) and as a start

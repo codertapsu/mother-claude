@@ -59,6 +59,35 @@ pub(crate) fn is_inside_relative(p: &str) -> bool {
         && !p.split(['/', '\\']).any(|c| c == "..")
 }
 
+/// The files its teams share: globs inside the project, none of them one
+/// team's own.
+fn validate_shared(t: &Template, r: &mut Report) {
+    if t.shared.len() > MAX_SHARED {
+        r.error("shared", format!("At most {MAX_SHARED} globs."));
+    }
+    for (i, g) in t.shared.iter().enumerate() {
+        let at = format!("shared[{i}]");
+        if !is_inside_relative(g) {
+            r.error(
+                at,
+                "Use a glob inside the project, without a leading / or ..",
+            );
+            continue;
+        }
+        let owned = |s: &&TeamSlot| s.owns.iter().any(|o| o.trim() == g.trim());
+        if let Some(s) = t.teams.iter().find(owned) {
+            r.warn(
+                at,
+                format!(
+                    "The team {:?} owns {g}: what the teams share is this team's to change, and \
+                     the others build on it.",
+                    s.id
+                ),
+            );
+        }
+    }
+}
+
 /// The teams that work for its team: each a part of its own.
 fn validate_teams(t: &Template, r: &mut Report) {
     if t.teams.len() > MAX_TEAMS {
@@ -210,6 +239,7 @@ pub fn validate(t: &Template) -> Report {
         }
     }
     validate_teams(t, &mut r);
+    validate_shared(t, &mut r);
     let mut seen: Vec<&str> = Vec::new();
     for (i, role) in t.roles.iter().enumerate() {
         let at = |f: &str| format!("roles[{i}].{f}");

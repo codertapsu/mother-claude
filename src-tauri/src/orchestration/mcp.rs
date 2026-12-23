@@ -1158,6 +1158,9 @@ async fn team_roles(state: &AppState, m: Member, _args: Value) -> Result<ToolOut
     if m.binding.lead && !missing.is_empty() {
         out["teamsNotStarted"] = json!(missing);
     }
+    if m.binding.lead && !m.team.template.shared.is_empty() {
+        out["shared"] = json!(m.team.template.shared);
+    }
     if let Some(by) = &view.led_by {
         // Whom its lead may write to there, and beside it.
         let beside = super::links::led_teams(state, &by.by.team).into_iter();

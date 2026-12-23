@@ -44,7 +44,7 @@ pub use history::{accounts_of, get_revision, list_revisions, TeamRevision};
 
 /// What `PATCH /api/teams/{id}/settings` changes at the top of a team's
 /// template (`integration` besides, as [`INTEGRATION`] says).
-const SETTINGS: [&str; 4] = ["approvals", "review", "flow", "idleStopMinutes"];
+const SETTINGS: [&str; 5] = ["approvals", "review", "flow", "idleStopMinutes", "shared"];
 
 /// What it changes of `integration`: not the team's branch, which a goal's
 /// base and its final review are read on.
@@ -256,6 +256,7 @@ fn field_words(key: &str) -> &str {
         "review" => "the review stages",
         "flow" => "how work moves on between the roles",
         "idleStopMinutes" => "when an idle role stops",
+        "shared" => "the files the teams that work for it share",
         "integration.review" => "whether the lead reviews finished work",
         "integration.gate" => "the gate",
         "integration.gateRunner" => "who runs the gate",
@@ -1021,7 +1022,7 @@ pub async fn remove_role(
 }
 
 /// `PATCH /api/teams/{id}/settings {approvals?, review?, flow?,
-/// idleStopMinutes?, integration?: {review?, gate?, gateRunner?,
+/// idleStopMinutes?, shared?, integration?: {review?, gate?, gateRunner?,
 /// gateMinutes?, checks?, finish?, target?, mergeBy?}, acceptCommand?,
 /// checkMachines?}` →
 /// the team: each one given merged into its template (`null` takes one
@@ -1046,8 +1047,8 @@ pub async fn change_settings(
         ApiError::unprocessable(
             "invalid_settings",
             format!(
-                "{k} is not a setting a running team changes (approvals, review, flow, \
-                 idleStopMinutes, integration: {}).",
+                "{k} is not a setting a running team changes ({}, integration: {}).",
+                SETTINGS.join(", "),
                 INTEGRATION.join(", ")
             ),
         )

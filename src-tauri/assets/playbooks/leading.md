@@ -25,8 +25,10 @@ together.
   for a role of yours, reviewed and merged.
 - Make each team's task depend on that one (`dependsOn`). A team gets this
   project's code as it is when its turn comes, and plans on it.
-- It must change later? Change it here, merge it, then say so on the tasks
-  of the teams it touches (`task_update`), before they build on the old one.
+- It must change later? Change it here and merge it. Of a file named in
+  `shared` (`team_roles`) Mother Claude then tells every team at work, with
+  the commit; of another you do (`team_send`). What a team has to do about it
+  goes into its task (`task_update`).
 
 ## 3. Give a team its part
 

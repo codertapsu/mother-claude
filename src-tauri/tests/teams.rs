@@ -5816,6 +5816,177 @@ async fn the_leads_of_an_application_write_to_each_other() {
     panic!("no limit");
 }
 
+/// A commit on the leading team's branch that changes a file its teams
+/// share is told to each team with an open goal, once, with the
+/// application's code put into its copy (docs/TEAMS.md "Shared files").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn teams_hear_once_when_a_shared_file_changes() {
+    use mother_claude_lib::orchestration::board::Goal;
+    let f = boot().await;
+    let share = json!({ "integration": { "review": true }, "shared": ["contracts/**"] });
+    let (shop, pay, copy) = two_teams_as(&f, share).await;
+    // A third team, in a repository of its own.
+    let desk = f.desktop();
+    let own = f.project.parent().unwrap().join("shop-ride");
+    std::fs::create_dir_all(own.join(".git")).unwrap();
+    repository(&own);
+    let body = json!({ "project": own, "template": "module", "ledBy": { "team": shop } });
+    let (s, v) = f.call("POST", "/teams", &desk, Some(body)).await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    let ride = v["id"].as_str().unwrap().to_string();
+    f.st.mcp.set_enabled(true).unwrap();
+    std::fs::create_dir_all(f.project.join("contracts")).unwrap();
+    let first = commit_in(
+        &f.project,
+        &[("contracts/pay.md", "Amounts.\n")],
+        "contract",
+    );
+    launcher::tick(&f.st).await;
+    let lead = f.role_session(&shop, "lead").expect("the leading lead");
+    let heard = |team: &str, cwd: &Path| -> Vec<String> {
+        let session = f.role_session(team, "lead").expect("a lead");
+        let all = messages_in(cwd, &session).into_iter();
+        all.filter(|m| m.contains("changed files its teams share"))
+            .collect()
+    };
+    let goal = |st: &AppState, team: &str| -> Goal {
+        let board = st.teams.get(team).unwrap().project;
+        st.teams
+            .boards
+            .read(&board, |b| b.goal(1).cloned())
+            .unwrap()
+    };
+    let known = |team: &str| {
+        goal(&f.st, team)
+            .from
+            .unwrap()
+            .shared_at()
+            .unwrap()
+            .to_string()
+    };
+    for team in ["shop-pay", "shop-ride"] {
+        let t = json!({ "title": "Its part", "goal": "Do it.", "team": team });
+        json_of(&f.tool(Some(&lead), "task_create", t).await);
+    }
+    tick_until(&f.st, "both have their goal", || {
+        [&pay, &ride].iter().all(|t| {
+            let board = f.st.teams.get(t).unwrap().project;
+            f.st.teams.boards.read(&board, |b| b.goal(1).is_some())
+        })
+    })
+    .await;
+    assert_eq!((known(&pay), known(&ride)), (first.clone(), first));
+
+    // ── another file changes: nobody's business ──
+    commit_in(&f.project, &[("README.md", "The shop, again.\n")], "readme");
+    launcher::tick(&f.st).await;
+    assert!(heard(&pay, &copy).is_empty() && heard(&ride, &own).is_empty());
+
+    // ── a merge changes two that are shared: told once, by that merge ──
+    git(&f.project, &["switch", "-q", "-c", "work"]);
+    commit_in(
+        &f.project,
+        &[("contracts/pay.md", "Amounts in cents.\n")],
+        "cents",
+    );
+    let files = [("contracts/ride.md", "Fares.\n"), ("notes.md", "x\n")];
+    commit_in(&f.project, &files, "fares");
+    git(&f.project, &["switch", "-q", "main"]);
+    git(
+        &f.project,
+        &["merge", "-q", "--no-ff", "-m", "the contracts", "work"],
+    );
+    let merge = git(&f.project, &["rev-parse", "HEAD"]);
+    let tip = commit_in(&f.project, &[("later.md", "x\n")], "later");
+    launcher::tick(&f.st).await;
+    wait_for("both leads hear of it", || {
+        heard(&pay, &copy).len() == 1 && heard(&ride, &own).len() == 1
+    })
+    .await;
+    let said = heard(&pay, &copy).remove(0);
+    let what = format!(
+        "[Mother Claude · board] The shop team changed files its teams share: contracts/pay.md, \
+         contracts/ride.md (in {}). Your goal 1 (Its part) was planned on what they said before. ",
+        &merge[..12]
+    );
+    let bring =
+        format!("newest code into the branch this folder is on: git merge --no-edit {tip},");
+    assert!(said.starts_with(&what) && said.contains(&bring), "{said}");
+    assert!(said.contains("(team_send, to: \"shop/lead\")"), "{said}");
+    assert_eq!(git(&copy, &["rev-parse", "refs/mother-claude/app"]), tip);
+    let said = heard(&ride, &own).remove(0);
+    let there = format!(
+        "They are in {}. Then check",
+        f.st.teams.get(&shop).unwrap().project
+    );
+    assert!(said.starts_with(&what) && said.contains(&there), "{said}");
+    let told = goal(&f.st, &pay);
+    let shared = told.from.as_ref().unwrap().shared.as_ref().unwrap();
+    assert_eq!(
+        (shared.commit.as_str(), shared.changed.as_str()),
+        (&*tip, &*merge)
+    );
+    assert_eq!((shared.files.len(), shared.count), (2, 2));
+    let last = told.history.last().unwrap();
+    assert_eq!(
+        (last.by.as_str(), last.action.as_str()),
+        ("the shop team", "shared files changed")
+    );
+    let app = f
+        .call("GET", &format!("/teams/{ride}/application"), &desk, None)
+        .await
+        .1;
+    let shown = &app["teams"][1]["goals"][0]["shared"];
+    assert_eq!(
+        shown["files"],
+        json!(["contracts/pay.md", "contracts/ride.md"]),
+        "{app}"
+    );
+
+    // ── nothing new: not again, a restart included ──
+    let again = opened_again(&f);
+    for st in [&f.st, &again] {
+        launcher::tick(st).await;
+        launcher::tick(st).await;
+        assert_eq!(goal(st, &pay).history.len(), told.history.len());
+    }
+
+    // ── a team that has it already hears nothing; the other does ──
+    let newer = commit_in(
+        &f.project,
+        &[("contracts/pay.md", "In cents, always.\n")],
+        "always",
+    );
+    let pull = [
+        "fetch",
+        "-q",
+        "--no-tags",
+        &*f.project(),
+        "main:refs/heads/theirs",
+    ];
+    git(&copy, &pull);
+    git(&copy, &["merge", "-q", "--no-edit", "theirs"]);
+    launcher::tick(&f.st).await;
+    wait_for("the other team hears of it", || {
+        heard(&ride, &own).len() == 2
+    })
+    .await;
+    assert_eq!((heard(&pay, &copy).len(), known(&pay)), (1, newer));
+
+    // ── a template says which, inside the project only ──
+    let mut t = serde_json::to_value(f.st.teams.get(&shop).unwrap().template).unwrap();
+    t["shared"] = json!(["../contracts/**", "docs/**"]);
+    let (_, v) = f
+        .call("POST", "/team-templates/validate", &desk, Some(t))
+        .await;
+    assert_eq!(v["errors"][0]["path"], "shared[0]", "{v}");
+    let set = json!({ "shared": ["docs/**"] });
+    let path = format!("/teams/{shop}/settings");
+    let (s, v) = f.call("PATCH", &path, &desk, Some(set)).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(f.st.teams.get(&shop).unwrap().template.shared, ["docs/**"]);
+}
+
 /// The plan and the questions of a goal the leading team gave are its lead's
 /// to answer, nobody else's of that team — or the user's, once that lead
 /// passes them on or the link says so (docs/TEAMS.md "Teams that work for a
@@ -6067,7 +6238,10 @@ async fn worked_there(
 async fn what_a_team_hands_over_is_reviewed_and_merged_here() {
     use mother_claude_lib::orchestration::board::{Goal, MergeState, Task, WaitKind};
     let f = boot().await;
-    let stage = json!({ "review": { "stages": [{ "id": "final", "by": "lead" }] } });
+    let stage = json!({
+        "review": { "stages": [{ "id": "final", "by": "lead" }] },
+        "shared": ["contract.md"]
+    });
     let (shop, pay, copy) = two_teams_as(&f, stage).await;
     f.st.mcp.set_enabled(true).unwrap();
     std::fs::create_dir_all(copy.join("src/pay")).unwrap();
@@ -6150,6 +6324,7 @@ async fn what_a_team_hands_over_is_reviewed_and_merged_here() {
     );
     let branch = "mother-claude/shop-pay-1";
     let result = t.result.unwrap();
+    assert!(result.concerns.is_empty(), "{:?}", result.concerns);
     assert_eq!(result.summary, "Cards pay.");
     assert_eq!(result.branch.as_deref(), Some(branch));
     assert_eq!(result.changed.unwrap().files, 1);
@@ -6208,7 +6383,9 @@ async fn what_a_team_hands_over_is_reviewed_and_merged_here() {
         "{out:?}"
     );
 
-    // ── its fix tasks, its own review again, and once more here ──
+    // ── its fix tasks, its own review again, and once more here: without
+    //    what changed meanwhile of the files the two share, which it says ──
+    let newer = commit_in(&f.project, &[("contract.md", "With refunds.\n")], "refunds");
     let fix = json!({ "title": "Refunds", "goal": "Give it back.", "role": "dev", "goalId": 1 });
     json_of(&there("task_create", fix).await);
     let id =
@@ -6223,6 +6400,14 @@ async fn what_a_team_hands_over_is_reviewed_and_merged_here() {
     launcher::tick(&f.st).await;
     let t = task(1);
     assert_eq!(t.stage().unwrap().round, 2);
+    assert_eq!(
+        t.result.unwrap().concerns,
+        [format!(
+            "It was made without the last change to the files the teams share: contract.md (in \
+             {}). Check that it still fits them.",
+            &newer[..12]
+        )]
+    );
     assert_eq!(git(&f.project, &["rev-parse", branch]), second);
     let diff = json_of(&here("task_diff", json!({ "id": 1 })).await);
     assert_eq!(

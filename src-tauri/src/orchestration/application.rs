@@ -14,7 +14,7 @@ use axum::extract::{Path, State};
 use axum::Json;
 use serde::Serialize;
 
-use super::board::{self, Board, Goal, GoalStatus, Task, TaskStatus, WaitKind};
+use super::board::{self, Board, Goal, GoalStatus, Shared, Task, TaskStatus, WaitKind};
 use super::links::{led_teams, LedByView, TeamName};
 use super::moves::{self, Move, MoveKind, Who};
 use super::needs::TeamNeed;
@@ -104,6 +104,9 @@ pub struct GoalAt {
     pub more: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    /// The change to the shared files its team was told of last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared: Option<Shared>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -221,6 +224,10 @@ fn goals_at(board: &Board, moves: &[Move], costs: &BTreeMap<u64, f64>) -> Vec<Go
             }),
             more: own.len().saturating_sub(1),
             cost_usd: costs.get(&g.id).copied(),
+            shared: {
+                let known = g.from.as_ref().and_then(|f| f.shared.clone());
+                known.filter(|s| s.told_at.is_some())
+            },
         }
     };
     let open = board.goals.iter().filter(|g| !g.status.ended());

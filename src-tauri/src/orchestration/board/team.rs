@@ -50,6 +50,9 @@ pub struct GoalFrom {
     /// leading team's branch that Mother Claude put into this repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// The files the application's teams share, as this one knows them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared: Option<Shared>,
     /// What that team asked for as it sent the work back, while it stands.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asked: Option<Asked>,
@@ -59,6 +62,44 @@ pub struct GoalFrom {
     pub dropped: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
+}
+
+/// Up to where a goal's team knows the files the application's teams share
+/// (docs/TEAMS.md "Shared files"), and what it was told of last.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Shared {
+    /// The commit of the leading team's branch.
+    pub commit: String,
+    /// What changed when it was told last: at which commit, which files (the
+    /// first [`SHARED_NAMES_MAX`]) of how many, and when it heard.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub changed: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub told_at: Option<i64>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+/// The names of changed shared files a goal keeps.
+const SHARED_NAMES_MAX: usize = 20;
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+impl GoalFrom {
+    /// The commit of the leading team's branch up to which this goal's team
+    /// knows the shared files: what it was told last, else the code it
+    /// started from.
+    pub fn shared_at(&self) -> Option<&str> {
+        let told = self.shared.as_ref().map(|s| s.commit.as_str());
+        told.or(self.code.as_deref())
+    }
 }
 
 /// What the leading team asked for of work handed over to it.
@@ -348,6 +389,62 @@ impl Board {
         Ok(GoalChange {
             goal: goal.clone(),
             kinds: vec![GoalChangeKind::PassedOn],
+            actor: actor.clone(),
+            before: goal.status,
+            tasks: Vec::new(),
+            questions: Vec::new(),
+        })
+    }
+
+    /// Goal `id`'s team has the shared files as they are at `commit`:
+    /// nothing to tell it. `None`: it knew.
+    pub fn shared_known(&mut self, id: u64, commit: &str) -> Option<()> {
+        let from = self.goal_mut(id).ok()?.from.as_mut()?;
+        if from.shared_at() == Some(commit) {
+            return None;
+        }
+        from.shared.get_or_insert_with(Shared::default).commit = commit.to_string();
+        Some(())
+    }
+
+    /// `files`, which the application's teams share, changed at `changed`:
+    /// goal `id`'s team hears of it with the application's code as it is now
+    /// (`commit`). `None`: it did, or the goal is over.
+    pub fn shared_changed(
+        &mut self,
+        id: u64,
+        commit: &str,
+        changed: &str,
+        files: &[String],
+        actor: &Actor,
+        now: i64,
+    ) -> Option<GoalChange> {
+        let goal = self.goal_mut(id).ok()?;
+        if goal.status.ended() {
+            return None;
+        }
+        let from = goal.from.as_mut()?;
+        if from.shared.as_ref().is_some_and(|s| s.changed == changed) {
+            return None;
+        }
+        from.shared = Some(Shared {
+            commit: commit.to_string(),
+            changed: changed.to_string(),
+            files: files.iter().take(SHARED_NAMES_MAX).cloned().collect(),
+            count: files.len(),
+            told_at: Some(now),
+            extra: from.shared.take().map(|s| s.extra).unwrap_or_default(),
+        });
+        let more = match files.len().saturating_sub(3) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+        let named = files.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
+        let detail = format!("{named}{more} ({})", short_commit(changed));
+        goal.log(now, &actor.label(), "shared files changed", Some(detail));
+        Some(GoalChange {
+            goal: goal.clone(),
+            kinds: vec![GoalChangeKind::SharedChanged],
             actor: actor.clone(),
             before: goal.status,
             tasks: Vec::new(),

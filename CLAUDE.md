@@ -288,7 +288,11 @@ lead is the user's (`links::led_now`); once a team is gone, the tasks that
 wait for it fail and the teams it led are teams of their own
 (`links::settle_gone`, at each pass). **A whole application is read at once**
 (`orchestration::application`, `GET /api/teams/{id}/application`): computed
-from its boards, one at a time, at each read, never stored.
+from its boards, one at a time, at each read, never stored. **A change to
+the files its teams share** (`Template.shared`, globs) on the leading team's
+branch is told to each team with an open goal once (`links::shared`, read
+with git, `Goal.from.shared`), and a hand-over made without it comes with a
+concern that says so: a fact, never a refusal.
 **Only owned sessions are scheduled** — started, woken, idle-stopped and
 resumed (`--resume`, a fork when another process holds the transcript) by
 `orchestration::launcher`, which asks `router::choose` for the model and

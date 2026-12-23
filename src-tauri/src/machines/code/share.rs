@@ -79,6 +79,58 @@ pub fn merge_base(
     Ok((out.success && is_oid(&base)).then_some(base))
 }
 
+/// A commit of a branch's own line, with the paths it changed there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineCommit {
+    pub commit: String,
+    pub paths: Vec<String>,
+}
+
+/// The commits of a line read at once: the newest.
+const LINE_MAX: &str = "500";
+
+/// The commits `tip` has and `since` lacks in the repository at `repo`,
+/// newest first, on the branch's own line: a merge is one of them, with all
+/// it brought.
+pub fn line_since(
+    git: &GitRunner,
+    repo: &Path,
+    since: &str,
+    tip: &str,
+) -> Result<Vec<LineCommit>, CodeError> {
+    for commit in [since, tip] {
+        if !is_oid(commit) {
+            return Err(CodeError::Invalid {
+                what: "commit",
+                value: commit.to_string(),
+            });
+        }
+    }
+    let op = git.begin()?;
+    let info = repo_info(&op, repo)?;
+    // (Each commit starts with a character no path has: its paths follow.)
+    let out = op
+        .cmd(&info.top)
+        .args(["log", "--first-parent", "-m", "--name-only", "--no-renames"])
+        .args(["--no-ext-diff", "-z", "-n", LINE_MAX, "--format=%x01%H"])
+        .arg(format!("{since}..{tip}"))
+        .arg("--")
+        .text()?;
+    let mut line: Vec<LineCommit> = Vec::new();
+    for part in out.split('\0') {
+        let part = part.strip_prefix('\n').unwrap_or(part);
+        if let Some(commit) = part.strip_prefix('\u{1}') {
+            line.push(LineCommit {
+                commit: commit.trim().to_string(),
+                paths: Vec::new(),
+            });
+        } else if let Some(last) = line.last_mut().filter(|_| !part.is_empty()) {
+            last.paths.push(part.to_string());
+        }
+    }
+    Ok(line)
+}
+
 /// The commit is named there for the fetch: an older git gives no other.
 fn fetch(
     op: &GitOp,
@@ -117,6 +169,54 @@ mod tests {
         op.git(dir, &["add", "-A"]).unwrap();
         op.git(dir, &["commit", "-q", "-m", name]).unwrap();
         op.git(dir, &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    #[test]
+    fn a_branchs_own_line_says_what_each_commit_and_each_merge_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(tmp.path()).unwrap().join("shop");
+        let git = GitRunner::new().isolated();
+        let op = git.begin().unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        op.git(&dir, &["init", "-q", "-b", "main"]).unwrap();
+        let first = commit(&op, &dir, "a.txt");
+        op.git(&dir, &["switch", "-q", "-c", "work"]).unwrap();
+        commit(&op, &dir, "one.md");
+        // (A name git would quote.)
+        commit(&op, &dir, "gi\u{e1} \u{2019}ti\u{1ec1}n.md");
+        op.git(&dir, &["mv", "a.txt", "b.txt"]).unwrap();
+        op.git(&dir, &["commit", "-q", "-m", "renamed"]).unwrap();
+        op.git(&dir, &["switch", "-q", "main"]).unwrap();
+        let direct = commit(&op, &dir, "two.md");
+        op.git(&dir, &["merge", "-q", "--no-ff", "-m", "merged", "work"])
+            .unwrap();
+        let merge = op.git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        op.git(&dir, &["commit", "-q", "--allow-empty", "-m", "nothing"])
+            .unwrap();
+        let tip = op.git(&dir, &["rev-parse", "HEAD"]).unwrap();
+        let line = line_since(&git, &dir, &first, &tip).unwrap();
+        let got: Vec<(&str, Vec<&str>)> = line
+            .iter()
+            .map(|c| (&*c.commit, c.paths.iter().map(|p| &**p).collect()))
+            .collect();
+        let brought = vec![
+            "a.txt",
+            "b.txt",
+            "gi\u{e1} \u{2019}ti\u{1ec1}n.md",
+            "one.md",
+        ];
+        assert_eq!(
+            got,
+            [
+                (&*tip, vec![]),
+                (&*merge, brought),
+                (&*direct, vec!["two.md"])
+            ]
+        );
+        assert_eq!(line_since(&git, &dir, &tip, &tip).unwrap(), []);
+        assert!(line_since(&git, &dir, "main", &tip).is_err());
+        let gone = "0".repeat(40);
+        assert!(line_since(&git, &dir, &gone, &tip).is_err());
     }
 
     #[test]

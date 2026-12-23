@@ -56,6 +56,8 @@ pub const MAX_FOLDERS: usize = 8;
 pub const FOLDER_ID_MAX: usize = 32;
 /// The teams a template names at most (what one team leads).
 pub const MAX_TEAMS: usize = super::links::MAX_LED;
+/// The globs of the files they share at most.
+pub const MAX_SHARED: usize = 20;
 /// The longest id of one, which may become its label.
 pub const TEAM_SLOT_ID_MAX: usize = 32;
 /// The home folder's name wherever a folder is named (`addFolders`): the
@@ -689,6 +691,11 @@ pub struct Template {
     /// its page, each started by its user.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub teams: Vec<TeamSlot>,
+    /// The globs of the project's files the teams that work for its team
+    /// share, such as `contracts/**` ([`MAX_SHARED`] at most): each hears
+    /// when one changes (docs/TEAMS.md "Shared files").
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub shared: Vec<String>,
     pub integration: Integration,
     /// How work usually moves on between the roles (docs/TEAMS.md
     /// "Templates"). The editor's node positions are `layout`, kept in

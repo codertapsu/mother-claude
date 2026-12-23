@@ -921,6 +921,9 @@ pub struct Teams {
     pub gates: super::gate::Gates,
     /// When each team's code was last looked at for work that was merged.
     pub(crate) merges: super::merged::Looks,
+    /// When each leading team's code was last looked at for a change to the
+    /// files its teams share.
+    pub(crate) shared_looks: super::merged::Looks,
     /// Which folders are copies of which projects.
     pub copies: super::copies::Copies,
     inner: Mutex<TeamsInner>,
@@ -955,6 +958,7 @@ impl Teams {
             threads: ThreadStore::new(data_dir),
             gates: super::gate::Gates::default(),
             merges: super::merged::Looks::default(),
+            shared_looks: super::merged::Looks::default(),
             copies: super::copies::Copies::load(data_dir),
             inner: Mutex::new(inner),
             reminders: Mutex::default(),

@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 use super::board::{
     packet_sha, short_commit, Actor, AnswerDraft, BoardError, FinalState, ForTeam, GateRun, Goal,
     GoalChange, GoalChangeKind, GoalDraft, GoalFrom, GoalPatch, GoalRule, GoalStatus, HandOver,
-    Reviewer, Task, TaskDraft, TaskReport, TaskStatus, VerdictDraft, VerdictKind, WaitKind,
+    Reviewer, Shared, Task, TaskDraft, TaskReport, TaskStatus, VerdictDraft, VerdictKind, WaitKind,
 };
 use super::moves::{Move, MoveKind};
 use super::routes::{audit, team_of};
@@ -45,6 +45,7 @@ use crate::state::AppState;
 
 mod ends;
 mod requests;
+mod shared;
 
 pub use ends::*;
 pub use requests::*;
@@ -405,18 +406,24 @@ pub fn packet_of(leader: &Team, task: &Task) -> (String, String) {
 /// the application's newest code into its own.
 pub fn first_words(team: &Team, goal: &Goal) -> Option<String> {
     let from = goal.from.as_ref()?;
-    let code = from.code.as_ref()?;
-    let branch = team
-        .template
-        .team_branch()
-        .map_or("the branch this folder is on".to_string(), str::to_string);
+    let first = from.code.as_deref()?;
+    // The newest one it was told of is in its repository as well.
+    let told = from.shared.as_ref().filter(|s| s.told_at.is_some());
+    let code = told.map_or(first, |s| s.commit.as_str());
     (goal.status == GoalStatus::Planning).then(|| {
         format!(
-            "Before you plan it, bring the application's newest code into {branch}: git merge \
+            "Before you plan it, bring the application's newest code into {}: git merge \
              --no-edit {code}, in this team's home folder, by itself, as its own Bash call. \
-             Mother Claude put that commit into this repository."
+             Mother Claude put that commit into this repository.",
+            branch_of(team)
         )
     })
+}
+
+/// The branch `team` brings its work together on, in words.
+fn branch_of(team: &Team) -> &str {
+    let branch = team.template.team_branch();
+    branch.unwrap_or("the branch this folder is on")
 }
 
 // ─────────────────────── its plan and its questions ───────────────────────
@@ -783,6 +790,11 @@ pub async fn tick(state: &AppState) {
             take_back(state, &leader, &team).await;
         }
     }
+    for leader in state.teams.all() {
+        if !rests(&leader) {
+            shared::tell(state, &leader).await;
+        }
+    }
 }
 
 /// `leader`'s open tasks for `team`: each a goal there once it waits for
@@ -838,12 +850,23 @@ async fn give(state: &AppState, leader: &Team, team: &Team) {
 async fn file(state: &AppState, leader: &Team, team: &Team, task: &Task) -> Result<Goal, String> {
     let code = bring_code(state, leader, team).await?;
     let (title, brief) = packet_of(leader, task);
+    // Without a copy, the shared files are as they stand now.
+    let shared = match &code {
+        None if !leader.template.shared.is_empty() => {
+            super::delegation::branch_tip(state, leader).await
+        }
+        _ => None,
+    };
     let from = GoalFrom {
         team: leader.id.clone(),
         label: leader.label.clone(),
         task: task.id,
         packet: packet_sha(&title, &brief),
         code,
+        shared: shared.map(|commit| Shared {
+            commit,
+            ..Default::default()
+        }),
         ..Default::default()
     };
     let draft = GoalDraft {
@@ -984,6 +1007,9 @@ async fn hand_over(
     if let Some(commit) = commit.filter(|_| from_copy) {
         let (branch, base) = land(state, leader, team, task, &commit).await?;
         let changed = super::work::goal_changed(state, leader, Some(&base), Some(&commit)).await;
+        hand.report
+            .concerns
+            .extend(shared::lacks(state, leader, &base).await);
         hand.report.branch = Some(branch);
         hand.report.changed = changed;
         hand.work = Some((base, commit));

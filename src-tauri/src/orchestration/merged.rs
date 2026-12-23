@@ -31,16 +31,16 @@ pub struct Looks(Mutex<HashMap<String, Look>>);
 #[derive(Debug)]
 struct Look {
     at: i64,
-    /// The tasks whose work waited, and the refs of the repositories it is
-    /// merged in.
-    waiting: Vec<u64>,
+    /// What waited (the tasks whose work did), and the refs of the
+    /// repositories it is merged in.
+    waiting: Vec<String>,
     refs: Vec<Refs>,
 }
 
 impl Looks {
-    /// Whether the code of `team` is looked at now, for the work of the
-    /// tasks `waiting`; the look is kept when it is.
-    fn due(&self, team: &str, waiting: Vec<u64>, refs: Vec<Refs>, now: i64) -> bool {
+    /// Whether the code of `team` is looked at now, for what is `waiting`
+    /// (the work of those tasks); the look is kept when it is.
+    pub(super) fn due(&self, team: &str, waiting: Vec<String>, refs: Vec<Refs>, now: i64) -> bool {
         let mut looks = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if waiting.is_empty() {
             looks.remove(team);
@@ -60,11 +60,11 @@ impl Looks {
 /// When the files git keeps a repository's branches in were last written,
 /// and how long they are: any commit, merge or reset there changes one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Refs(Vec<Option<(SystemTime, u64)>>);
+pub(super) struct Refs(Vec<Option<(SystemTime, u64)>>);
 
 impl Refs {
     /// The refs of the repository whose top is `folder`, for its `branch`.
-    fn of(folder: &Path, branch: Option<&str>) -> Self {
+    pub(super) fn of(folder: &Path, branch: Option<&str>) -> Self {
         let git = folder.join(".git");
         let own = branch.map(|b| format!("refs/heads/{b}"));
         let files = ["HEAD", "logs/HEAD", "packed-refs", "reftable/tables.list"];
@@ -121,7 +121,7 @@ pub async fn follow(state: &AppState, team: &Team, now: i64) {
         .iter()
         .map(|f| Refs::of(Path::new(f), team.template.team_branch()))
         .collect();
-    let waiting = unmerged.into_iter().map(|(id, ..)| id).collect();
+    let waiting = unmerged.iter().map(|(id, ..)| id.to_string()).collect();
     if state.teams.merges.due(&team.id, waiting, refs, now) {
         look(state, team).await;
     }
@@ -212,8 +212,8 @@ mod tests {
     fn a_teams_code_is_looked_at_when_its_refs_change_and_now_and_then_besides() {
         let looks = Looks::default();
         let refs = |n: u64| vec![Refs(vec![Some((SystemTime::UNIX_EPOCH, n)), None])];
-        let due =
-            |waiting: &[u64], n: u64, now: i64| looks.due("tm_1", waiting.to_vec(), refs(n), now);
+        let ids = |waiting: &[u64]| waiting.iter().map(u64::to_string).collect();
+        let due = |waiting: &[u64], n: u64, now: i64| looks.due("tm_1", ids(waiting), refs(n), now);
         // Nothing waits: never.
         assert!(!due(&[], 1, 0));
         assert!(due(&[7], 1, 1_000), "work that waits now");
@@ -225,7 +225,7 @@ mod tests {
         assert!(!due(&[7, 8], 2, 42_999));
         assert!(due(&[7, 8], 2, 43_000));
         // Another team's look is its own.
-        assert!(looks.due("tm_2", vec![1], refs(2), 43_000));
+        assert!(looks.due("tm_2", ids(&[1]), refs(2), 43_000));
         assert!(!due(&[], 2, 44_000));
         assert!(due(&[7, 8], 2, 44_001), "it starts afresh");
     }

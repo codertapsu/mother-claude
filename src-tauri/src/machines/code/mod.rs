@@ -77,7 +77,7 @@ pub use review::{
     head_state, range_diff, DiffFile, DiffRequest, FileChange, HeadState, RangeDiff,
     DEFAULT_BUDGET, DIRTY_LISTED, MAX_ASKED, MAX_BUDGET, MAX_FILES,
 };
-pub use share::{merge_base, share_commit, APPLICATION_REF};
+pub use share::{line_since, merge_base, share_commit, LineCommit, APPLICATION_REF};
 pub use snapshot::{drop_snapshot, haves, snapshot};
 pub use start::{bring_up, came_in, may_run, merge_command, verb_of, Bring, BringUp, Steps};
 pub use sync::{
