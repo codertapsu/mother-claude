@@ -1159,8 +1159,10 @@ async fn a_role_on_another_computer_starts_there_works_the_lead_s_board_and_brin
         &w.r.a,
         &["rev-parse", "-q", "--verify", &of_task(third)]
     ));
-    assert!(w.a.task(&team, third).await["remote"].is_null());
-    // Nothing came back for it: no range, and its diff says so.
+    // Nothing came back for it, which the task says: no range, no diff.
+    let back = w.a.task(&team, third).await["remote"].clone();
+    assert_eq!(back["nothing"], true, "{back}");
+    assert!(back.get("tip").is_none() && back.get("branch").is_none());
     let (s, e) =
         w.a.call("GET", &format!("/teams/{team}/tasks/{third}/diff"), None)
             .await;
@@ -5103,6 +5105,21 @@ impl World {
         }
     }
 
+    /// The lead sends task `task` back, and the `windows` role holds it
+    /// again.
+    async fn send_back(&self, team: &str, task: u64) {
+        let path = format!("/teams/{team}/tasks/{task}");
+        let body = json!({ "status": "todo", "note": "Once more." });
+        let (s, v) = self.a.call("PATCH", &path, Some(body)).await;
+        assert_eq!(s, StatusCode::OK, "{v}");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.a.task(team, task).await["status"] == "todo" {
+            assert!(Instant::now() < deadline, "it was not handed out again");
+            launcher::tick(&self.a.st).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     /// A run on B runs its command.
     async fn running_on_b(&self) {
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -5288,6 +5305,93 @@ async fn a_finished_task_is_checked_on_each_computer_at_its_commit() {
     assert!(!w.a._dir.path().join("data/gates").join(&team).exists());
     let trees = git(&w.r.a, &["worktree", "list", "--porcelain"]);
     assert!(!trees.contains("gates"), "{trees}");
+}
+
+/// Work that did not come back is never taken for work that changed
+/// nothing: its checks wait for it, on the code it started from or that an
+/// earlier round brought they would pass for nothing. A role that did change
+/// nothing is checked where its work stood.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_result_that_does_not_arrive_is_never_checked_as_if_it_had() {
+    let w = world_with(true).await;
+    // It passes on the code the task starts from.
+    let team = w
+        .confirmed(checked_everywhere("cat a.txt", "cat a.txt"))
+        .await;
+    let first = w.task_for_windows(&team, "Windows build").await;
+    let (session, folder) = w.windows_on(&team, first, 1).await;
+    // Where its results come in on A, a file is in the way.
+    let binding = w.a.st.teams.get(&team).unwrap().slot("windows").remote;
+    let binding = binding.unwrap().binding;
+    let roles = w.a._dir.path().join("data/machines/work/roles");
+    let coming = roles.join(&binding).join(".in");
+    let _ = std::fs::remove_dir_all(&coming);
+    std::fs::write(&coming, b"in the way").unwrap();
+    let mut before: Option<String> = None;
+    for (round, text) in [(1, "round one\n"), (2, "round two\n")] {
+        put(&folder, "win.txt", text);
+        finish(&w.b, &session, first).await;
+        let t = w.a.task(&team, first).await;
+        assert_eq!(t["remote"]["pending"], true, "{:#}", t["remote"]);
+        for _ in 0..10 {
+            gate::pump(&w.a.st).await;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let t = w.a.task(&team, first).await;
+        assert_eq!(steps(&t), ["queued", "queued"], "round {round}: {t:#}");
+        // The way is clear: the next look at the role brings it.
+        std::fs::remove_file(&coming).unwrap();
+        roles::lead::land(&w.a.st, &team, "windows")
+            .await
+            .expect("landed");
+        let t = w
+            .checked(&team, first, "checked once it is here", |t| {
+                t["gate"]["state"] == "passed"
+            })
+            .await;
+        assert_eq!(t["gate"]["commit"], t["remote"]["tip"], "{t:#}");
+        assert_ne!(t["gate"]["commit"].as_str(), before.as_deref());
+        before = t["gate"]["commit"].as_str().map(str::to_string);
+        assert_eq!(
+            git(
+                &w.r.a,
+                &["show", &format!("{}:win.txt", before.clone().unwrap())]
+            ),
+            text.trim()
+        );
+        if round == 1 {
+            std::fs::remove_dir_all(&coming).unwrap();
+            std::fs::write(&coming, b"in the way").unwrap();
+        }
+        w.send_back(&team, first).await;
+    }
+    // Finished again as it is: nothing is to come, and its work is checked
+    // where it stood.
+    finish(&w.b, &session, first).await;
+    let t = w
+        .checked(&team, first, "checked where it stood", |t| {
+            t["gate"]["run"] == 3 && t["gate"]["state"] == "passed"
+        })
+        .await;
+    assert_eq!(t["gate"]["commit"].as_str(), before.as_deref(), "{t:#}");
+    // In the middle of a merge there is no work to take: its role ends that
+    // first.
+    w.send_back(&team, first).await;
+    git(&folder, &["checkout", "-q", "-b", "side", "HEAD~1"]);
+    put(&folder, "win.txt", "another way\n");
+    git(&folder, &["add", "win.txt"]);
+    git(&folder, &["commit", "-q", "-m", "side"]);
+    assert!(!git_ok(
+        &folder,
+        &["merge", "-q", before.as_deref().unwrap()]
+    ));
+    let args = json!({ "id": first, "summary": "Done." });
+    let r = w.b.tool(&session, "task_done", args).await;
+    assert!(
+        is_error(&r) && text(&r).contains("in the middle of a merge"),
+        "{}",
+        text(&r)
+    );
 }
 
 /// A computer that is off, or that says no, is no failed test: its check

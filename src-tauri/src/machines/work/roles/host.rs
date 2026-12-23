@@ -1207,12 +1207,25 @@ pub async fn relay(
             body["head"] = json!(head);
         }
     } else if tool == "task_done" {
+        // What is half done holds no work to take yet: its role ends that
+        // first, unless it gives the task up.
+        let failed = args.get("outcome").and_then(Value::as_str) == Some("failed");
+        if let (Some(what), false) = (half_done(state, &r).await, failed) {
+            return Err(ToolError::new(
+                "uncommitted",
+                format!(
+                    "Your worktree is in the middle of {what}: end it first (finish it, or \
+                     --abort it), then finish the task again."
+                ),
+            ));
+        }
         let task = crate::orchestration::mcp::task_id(&args).ok();
         match collect(state, h, task).await {
             Ok(Some(seq)) => body["result"] = json!(seq),
-            Ok(None) => {}
+            Ok(None) => body["nothing"] = json!(true),
             Err(e) => {
-                tracing::warn!(binding = %r.binding, error = %e, "a remote role's work could not be taken")
+                tracing::warn!(binding = %r.binding, error = %e, "a remote role's work could not be taken");
+                body["notTaken"] = json!(e);
             }
         }
     }
@@ -1265,6 +1278,15 @@ pub async fn relay(
             ),
         )),
     }
+}
+
+/// What is half done in the role's worktree, in words, if anything.
+async fn half_done(state: &AppState, r: &HostedRecord) -> Option<&'static str> {
+    let (git, folder) = (state.machines.moves.git(), PathBuf::from(&r.folder));
+    tokio::task::spawn_blocking(move || code::half_done(&git, &folder))
+        .await
+        .ok()?
+        .ok()?
 }
 
 /// The lead's answer to a board call: the tool's JSON, or its refusal.

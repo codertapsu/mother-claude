@@ -448,11 +448,37 @@ fn here_already(
         machine_name: name,
         note: Some(match &r.branch {
             Some(b) => format!("Nothing new since its last result, which is the branch {b}."),
-            None => "Nothing new since its last result.".to_string(),
+            None => "It changed nothing.".to_string(),
         }),
+        nothing: true,
         at: now(),
         ..Default::default()
     })
+}
+
+/// What the `task_done` of task `done` says of its work when it came
+/// without a result: nothing changed since the last one the lead has — or
+/// that computer could not take what did (`why`), which is then on that
+/// computer still.
+pub(super) fn without_result(
+    state: &AppState,
+    team: &Team,
+    r: &RemoteSlot,
+    done: Option<u64>,
+    why: Option<&str>,
+) -> RemoteWork {
+    let name = m::peer_name(state, &r.machine);
+    let Some(why) = why else {
+        return here_already(state, team, r, name, done);
+    };
+    let why: String = why.chars().filter(|c| !c.is_control()).take(300).collect();
+    RemoteWork {
+        machine: r.machine.clone(),
+        note: Some(format!("Its work could not be taken on {name}: {why}")),
+        machine_name: name,
+        at: now(),
+        ..Default::default()
+    }
 }
 
 async fn land_inner(
@@ -653,10 +679,13 @@ pub(super) async fn land_for_done(
         }
     });
     let name = m::peer_name(state, &r.machine);
+    // Still on its way — a try that failed is made again with the next look
+    // at the role: the task's checks and its review wait a while for it.
     let pending = |note: String| RemoteWork {
         machine: r.machine.clone(),
         machine_name: name.clone(),
         note: Some(note),
+        pending: true,
         at: now(),
         ..Default::default()
     };
@@ -664,13 +693,9 @@ pub(super) async fn land_for_done(
         Ok(Ok(Ok(w))) => w,
         Ok(Ok(Err(why))) => pending(why),
         Ok(Err(e)) => pending(e.to_string()),
-        // Still on its way: the task's review waits a while for it.
-        Err(_) => RemoteWork {
-            pending: true,
-            ..pending(format!(
-                "Its work is still on its way from {name}: the task records its branch once it \
-                 is here."
-            ))
-        },
+        Err(_) => pending(format!(
+            "Its work is still on its way from {name}: the task records its branch once it is \
+             here."
+        )),
     }
 }

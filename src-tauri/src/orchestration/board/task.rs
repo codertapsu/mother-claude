@@ -347,6 +347,11 @@ pub struct RemoteWork {
     /// lands (its review waits for it a while).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub pending: bool,
+    /// It changed nothing since its last result, or since the code it got:
+    /// nothing is to come. (Without a commit, `pending` or this, its work
+    /// could not be taken, and `note` says why.)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub nothing: bool,
     pub at: i64,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -785,6 +790,23 @@ pub(super) fn log_to(
 }
 
 impl Task {
+    /// The commit that holds what a role on another computer did for this
+    /// task as it last finished it: the one it brought back then, or, when
+    /// it had changed nothing, where its work stood before. `None`: that is
+    /// not here (yet).
+    pub fn brought_back(&self) -> Option<&str> {
+        let back = self.remote.as_ref().filter(|r| !r.in_place)?;
+        let stood = || {
+            let last = self.work.as_ref().and_then(|w| w.head.as_deref());
+            last.or(self.start.as_ref().map(|s| s.tip.as_str()))
+        };
+        let commit = match back.nothing {
+            true => stood(),
+            false => back.tip.as_deref(),
+        };
+        commit.filter(|c| is_oid(c))
+    }
+
     pub(super) fn log(&mut self, at: i64, by: &str, action: &str, detail: Option<String>) {
         log_to(&mut self.history, at, by, action, detail);
         self.updated_at = at;

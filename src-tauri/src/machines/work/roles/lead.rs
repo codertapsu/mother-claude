@@ -52,7 +52,7 @@ mod transfer;
 
 use place::{begin_in_place, resolve_in_place, work_in_place};
 pub use place::{deliverable, deliverables, diff, head_there};
-use transfer::{code_for, land_for_done, send_code, take_results, To};
+use transfer::{code_for, land_for_done, send_code, take_results, without_result, To};
 pub use transfer::{land, renew};
 
 /// A plain request's time.
@@ -1440,6 +1440,13 @@ pub struct BoardCall {
     /// `task_done`: the result its work became there (fetched first).
     #[serde(default)]
     pub result: Option<u32>,
+    /// `task_done` without a result: nothing changed since the last one, or
+    /// why that computer could not take what did (one from before v0.22.0
+    /// says neither).
+    #[serde(default)]
+    pub nothing: bool,
+    #[serde(default)]
+    pub not_taken: Option<String>,
     /// `task_done` of a role that works in place: where its work stands in
     /// its folder there (nothing is fetched).
     #[serde(default)]
@@ -1515,9 +1522,15 @@ pub async fn board_call(state: &AppState, ctx: &ClientContext, b: BoardCall) -> 
     let work = match (b.tool.as_str(), b.result, &b.work) {
         // In place: where its work stands there, as that computer read it.
         ("task_done", _, Some(w)) if r.in_place => Some(work_in_place(state, &r, w)),
-        ("task_done", Some(_), _) if !r.in_place => {
+        ("task_done", result, _) if !r.in_place => {
             let done = crate::orchestration::mcp::task_id(&b.args).ok();
-            Some(land_for_done(state, &team.id, &b.role, &r, done).await)
+            Some(match result {
+                Some(_) => land_for_done(state, &team.id, &b.role, &r, done).await,
+                None => {
+                    let why = b.not_taken.as_deref().filter(|_| !b.nothing);
+                    without_result(state, &team, &r, done, why)
+                }
+            })
         }
         _ => None,
     };

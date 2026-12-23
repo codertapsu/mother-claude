@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use super::apply::{fetch_into, install_lfs, load_meta, same_place};
 use super::check::is_oid;
 use super::git::{trim_text, GitOp, GitRunner};
-use super::repo::{native, repo_info, RepoInfo};
+use super::repo::{busy, native, repo_info, unmerged, RepoInfo};
 use super::types::{io_err, CodeError, SnapshotMeta};
 
 /// The top of the working tree `path` is in.
@@ -158,6 +158,22 @@ pub fn reset_work_tree(
     Ok(WorkTree {
         made,
         head: snap.to_string(),
+    })
+}
+
+/// What is half done in the worktree or checkout at `folder`, in words ("a
+/// merge"): it holds no work to take until somebody ended that. `None`:
+/// nothing.
+pub fn half_done(git: &GitRunner, folder: &Path) -> Result<Option<&'static str>, CodeError> {
+    let op = git.begin()?;
+    let info = repo_info(&op, folder)?;
+    Ok(match busy(&info).as_deref() {
+        Some("MERGE_HEAD") => Some("a merge"),
+        Some("CHERRY_PICK_HEAD") => Some("a cherry-pick"),
+        Some("REVERT_HEAD") => Some("a revert"),
+        Some("BISECT_LOG") => Some("a bisect"),
+        Some(_) => Some("a rebase"),
+        None => unmerged(&op, &info.top)?.then_some("a merge"),
     })
 }
 

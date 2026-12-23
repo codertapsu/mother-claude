@@ -827,14 +827,28 @@ async fn place_of(
                 return match super::work::checkout_of(team, role) {
                     Some(c) if c.own => {
                         let at = c.path.clone();
-                        let commit = match &g.commit {
-                            Some(c) => Some(c.clone()),
-                            None => tokio::task::spawn_blocking(move || code::head_of(&git, &at))
-                                .await
-                                .ok()
-                                .and_then(Result::ok)
-                                .flatten(),
-                        };
+                        let head = tokio::task::spawn_blocking(move || code::head_of(&git, &at))
+                            .await
+                            .ok()
+                            .and_then(Result::ok)
+                            .flatten();
+                        // The worktree goes on: to a review of another's
+                        // work, or to its role's next task. What it holds
+                        // then says nothing of this one.
+                        let ended = task.work.as_ref().and_then(|w| w.head.clone());
+                        let commit = g.commit.clone().or(ended);
+                        if let (Some(of), Some(head)) = (&commit, &head) {
+                            if of != head {
+                                return Err(format!(
+                                    "the {} role's worktree holds other work now (at {}): this \
+                                     task's ended at {}",
+                                    role.id,
+                                    super::board::short_commit(head),
+                                    super::board::short_commit(of)
+                                ));
+                            }
+                        }
+                        let commit = commit.or(head);
                         Ok(Some(Place {
                             repo: c.path.clone(),
                             dir: c.path,
@@ -856,13 +870,9 @@ async fn place_of(
             let back = task.remote.as_ref();
             let coming = back
                 .is_some_and(|r| r.pending && now_ms() - r.at < super::launcher::LANDING_GRACE_MS);
-            let brought = task.work.as_ref().and_then(|w| w.head.clone());
-            let brought = brought.or_else(|| {
-                // It changed nothing: the code it started from.
-                let from = task.start.as_ref().map(|s| s.tip.clone())?;
-                back.is_some_and(|r| !r.pending && r.tip.is_none() && r.commits == 0)
-                    .then_some(from)
-            });
+            // Never what an earlier round brought, while this one's is on
+            // its way or did not come: a pass on it would say nothing.
+            let brought = task.brought_back().map(str::to_string);
             let Some(commit) = g.commit.clone().or(brought) else {
                 if coming {
                     return Ok(None);

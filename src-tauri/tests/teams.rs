@@ -10776,6 +10776,29 @@ async fn mother_claude_runs_the_gate_in_the_workers_worktree_before_its_review()
     })
     .await;
 
+    // ── asked for again once its role's worktree holds other work: what it
+    //    holds says nothing of this task ──
+    let ended = task(1).unwrap().work.unwrap().head.unwrap();
+    commit_in(&wt, &[("next.ts", "export {};\n")], "its next task");
+    let again = format!("/teams/{team_id}/tasks/1/gate");
+    let (s, v) = f.call("POST", &again, &f.desktop(), None).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let run = || task(1).unwrap().gate.unwrap();
+    tick_until(&f.st, "the run ended", || run().state.as_str() == "error").await;
+    let why = run().note.unwrap();
+    assert!(
+        why.starts_with("the dev role's worktree holds other work now (at ")
+            && why.ends_with(&format!("this task's ended at {}", &ended[..12])),
+        "{why}"
+    );
+    git(&wt, &["reset", "-q", "--hard", &ended]);
+    let (s, v) = f.call("POST", &again, &f.desktop(), None).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    tick_until(&f.st, "it passes there", || {
+        run().state.as_str() == "passed"
+    })
+    .await;
+
     // ── its log, its audit ──
     let (status, body) = f
         .call(
@@ -10788,7 +10811,7 @@ async fn mother_claude_runs_the_gate_in_the_workers_worktree_before_its_review()
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(
         (body["gate"]["run"].clone(), body["gate"]["state"].clone()),
-        (json!(2), json!("passed"))
+        (json!(4), json!("passed"))
     );
     assert_eq!(body["log"]["text"].as_str().unwrap().trim(), "all good");
     let (status, body) = f
@@ -10804,7 +10827,7 @@ async fn mother_claude_runs_the_gate_in_the_workers_worktree_before_its_review()
         (StatusCode::NOT_FOUND, json!("gate_not_run"))
     );
     let logs = f.data.join("gates").join(&team_id);
-    for run in [1, 2] {
+    for run in [2, 4] {
         let log = logs.join(format!("1-{run}.log"));
         assert!(log.is_file(), "{}", log.display());
         #[cfg(unix)]
@@ -10820,8 +10843,10 @@ async fn mother_claude_runs_the_gate_in_the_workers_worktree_before_its_review()
         .filter(|e| e.action == "team.gate")
         .filter_map(|e| e.detail.clone())
         .collect();
-    assert_eq!(runs.len(), 2, "{runs:?}");
-    for (d, state) in runs.iter().zip(["failed", "passed"]) {
+    // (The run that never started is none of them.)
+    let states = ["failed", "passed", "passed"];
+    assert_eq!(runs.len(), states.len(), "{runs:?}");
+    for (d, state) in runs.iter().zip(states) {
         assert_eq!(
             (d["team"].clone(), d["task"].clone(), d["state"].clone()),
             (json!(team_id), json!(1), json!(state)),
@@ -11174,7 +11199,7 @@ async fn a_gate_out_of_time_cancelled_or_cut_off_and_run_again() {
     .await;
 
     // ── run again: the dangerous right ──
-    commit_in(&wt, &[("slow", "")], "fast");
+    std::fs::remove_file(wt.join("slow")).unwrap();
     let phone = f.phone();
     let again = format!("/teams/{team_id}/tasks/{t1}/gate");
     let (status, e) = f.call("POST", &again, &phone, None).await;
@@ -11248,7 +11273,7 @@ async fn a_gate_out_of_time_cancelled_or_cut_off_and_run_again() {
 
     // ── its team stopped while it ran: cut, and it waits for the resume ──
     let (t2, _) = task_for(&f, &team_id, &lead, "dev", "Logout API").await;
-    commit_in(&wt, &[("slow", "1\n")], "slow again");
+    commit_in(&wt, &[("slow", "2\n")], "slow again");
     json_of(
         &f.tool(
             Some(&dev),

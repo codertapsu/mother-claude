@@ -18,9 +18,9 @@ review it and be managed is [PLAN-TEAMS.md](PLAN-TEAMS.md): its progress,
 what changed on the way, and what it leaves for later (*Not in this
 plan*). What came next — work that never stalls unseen, questions on a
 goal, goals in order, deliverables, checks that fit the change and a team
-that learns — is [PLAN-TEAMS-3.md](PLAN-TEAMS-3.md). What is being built
-now — the same code everywhere, checks on every system and several teams
-on one application — is [PLAN-TEAMS-4.md](PLAN-TEAMS-4.md).
+that learns — is [PLAN-TEAMS-3.md](PLAN-TEAMS-3.md), and after that — the
+same code everywhere, checks on every system and several teams on one
+application — [PLAN-TEAMS-4.md](PLAN-TEAMS-4.md).
 
 Everything marked **verified** was checked against Claude Code 2.1.319 on
 2026-11-06 (the spike, at the end of this document).
@@ -2022,7 +2022,9 @@ and never runs. The audit keeps the command's SHA-256 (`team.start`,
 
 A task's sheet shows its gate (`GET …/tasks/{n}/gate`: the last run and a
 page of its log), runs it again (`POST`, the dangerous right; a pass leads
-where the last run's would have) or cancels it (`DELETE`). The lead hears
+where the last run's would have) or cancels it (`DELETE`). A run is of the
+commit the task ended at: once its role's worktree holds other work — a
+review, its next task — there is none, and the run says so. The lead hears
 of a gate once it ended: a pass that ends the task, a failure that goes
 back (only while it runs), one that stays for it or for its ruling, and a
 review it gives after a run that did not finish.
@@ -2181,7 +2183,10 @@ None: this computer, as the gate.
   checked too**, by every check for their tasks, here and there: here in
   `<app data>/gates/<team>/tasks`, a work folder of Mother Claude's own set
   to the commit the role brought back (never for a role in place in another
-  computer's folder: its work stays there, and the lead checks it).
+  computer's folder: its work stays there, and the lead checks it). They
+  wait up to ten minutes for work that is still on its way, and never run on
+  an earlier round's instead; what did not come is said on the run. A role
+  that changed nothing says so, and is checked where its work stood.
 * It is the team's, not a session's: `machine_wait` and the like do not
   reach it. That computer lists it under **Computers › Activity › Runs**,
   where its user can cancel it: the task's review then goes on without it.
