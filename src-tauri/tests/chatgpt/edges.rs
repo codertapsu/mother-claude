@@ -11,6 +11,7 @@ use mother_claude_lib::chatgpt::{account, threads};
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
+use super::together::CLAUDE;
 use super::{folder, Test};
 
 impl Test {
@@ -154,6 +155,34 @@ async fn what_waits_without_the_right_goes_when_nobody_is_asked_any_more() {
     t.done(&id).await;
     let said = t.lines(&id, &["prompt"]).await;
     assert_eq!(said, ["prompt: [busy] first", "prompt: from the desktop"]);
+}
+
+#[tokio::test]
+async fn a_question_taken_back_gets_no_answer() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("[busy] first").await;
+    t.works(&id).await;
+    let ask = json!({ "session": id, "question": "Which name?", "timeout_s": 20 });
+    let call = t.claude_calls("session_ask", ask);
+    let card = t.asked(CLAUDE).await;
+    let yes = json!({ "decision": "allow" });
+    t.respond(CLAUDE, &card, yes).await;
+    let waits = |s: &Value| s["queuedMessages"][0]["cancellable"] == true;
+    let s = t.when(&id, "the question waits", waits).await;
+    let message = s["queuedMessages"][0]["id"].as_str().unwrap();
+    let path = format!("/sessions/{id}/queue/{message}");
+    let (code, v) = t.api(Method::DELETE, &path, json!({})).await;
+    assert_eq!(code, StatusCode::OK, "{v}");
+    // Told at once, and never what that turn says in the end.
+    let v = call.await.unwrap()["structuredContent"].clone();
+    assert_eq!(
+        (&v["finished"], &v["answer"]),
+        (&json!(false), &json!(null))
+    );
+    let note = v["note"].as_str().unwrap();
+    assert!(note.contains("taken back before it was read"), "{v}");
+    t.go_on();
+    t.done(&id).await;
 }
 
 #[tokio::test]

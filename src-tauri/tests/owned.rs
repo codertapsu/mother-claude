@@ -26,6 +26,7 @@ use mother_claude_lib::claude::model::{
 use mother_claude_lib::claude::owned::{self, Caller, ContinueRequest, SendNow, SpawnRequest};
 use mother_claude_lib::claude::usage;
 use mother_claude_lib::claude::ClaudeHome;
+use mother_claude_lib::mcp::sessions::Gone;
 use mother_claude_lib::pending::{self, Decision, RespondError};
 use mother_claude_lib::server::auth::Auth;
 use mother_claude_lib::server::context::{ClientContext, Ingress, Principal};
@@ -854,6 +855,9 @@ async fn queued_messages_can_be_taken_back() {
         .filter(|l| l["request"]["subtype"] == "cancel_async_message")
         .collect();
     assert_eq!(sent[0]["request"]["message_uuid"], r.message_id);
+    // A session that asked with it waits for no answer.
+    let why = f.st.mcp.turns().why_gone(&id, &r.message_id);
+    assert_eq!(why, Some(Gone::TakenBack));
 
     // A second queued message is answered after the slow turn.
     let r2 = owned::send(&f.st, &id, "hello", &[]).await.unwrap();
@@ -2804,6 +2808,8 @@ async fn a_message_queued_behind_a_paused_turn_waits_for_the_resume() {
     assert_eq!(paused.messages, 1, "{paused:?}");
     // Taken back from the CLI: nothing queued, and no turn starts on it.
     assert!(owned::queued(&f.st, &id).is_empty());
+    let why = f.st.mcp.turns().why_gone(&id, &r.message_id);
+    assert_eq!(why, Some(Gone::Held), "who asked with it hears so");
     wait_turn_done(&f.st, &id).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(f.logged("turn"), vec![json!("slow")]);

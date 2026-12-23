@@ -43,6 +43,7 @@ use super::model::{
     MessageReceipt, ModelInfo, QueuedMessage, SessionStatus, SessionSummary, ThinkingInfo,
     ThinkingMode, ThinkingSource, UltracodeSource, UltracodeState,
 };
+use crate::mcp::sessions::Gone;
 use crate::server::context::ClientContext;
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::ws;
@@ -1540,6 +1541,16 @@ pub async fn stop_task(state: &AppState, id: &str, task_id: &str) -> ApiResult<(
 
 /// Take back a queued message (`cancel_async_message {message_uuid}`).
 pub async fn cancel_queued(state: &AppState, id: &str, message_id: &str) -> ApiResult<()> {
+    unqueue(state, id, message_id, Gone::TakenBack).await
+}
+
+/// The same for a pause, which hands the message over later
+/// (`usage_guard`).
+pub(crate) async fn hold_queued(state: &AppState, id: &str, message_id: &str) -> ApiResult<()> {
+    unqueue(state, id, message_id, Gone::Held).await
+}
+
+async fn unqueue(state: &AppState, id: &str, message_id: &str, why: Gone) -> ApiResult<()> {
     if !is_uuid(message_id) {
         return Err(ApiError::not_found("not_queued", "No such queued message."));
     }
@@ -1561,9 +1572,11 @@ pub async fn cancel_queued(state: &AppState, id: &str, message_id: &str) -> ApiR
             "That message is no longer queued: Claude already has it.",
         ));
     }
-    state
-        .control
-        .update(id, |l| l.queued.retain(|q| q.id != message_id));
+    state.control.update(id, |l| {
+        l.queued.retain(|q| q.id != message_id);
+        // A session that asked with it (`session_ask`) waits for no answer.
+        state.mcp.turns().gone(id, message_id, why);
+    });
     let n = queued(state, id).len() as u32;
     ws::patch_session(state, id, |s| s.queued = n).await;
     Ok(())

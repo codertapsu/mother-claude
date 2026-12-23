@@ -1814,7 +1814,7 @@ pub(super) async fn take_back_queued(state: &AppState, id: &str) -> Vec<String> 
     }
     let mut out = Vec::new();
     for (mid, content, _) in queued {
-        match crate::claude::owned::cancel_queued(state, id, &mid).await {
+        match crate::claude::owned::hold_queued(state, id, &mid).await {
             Ok(()) => out.push(content.text),
             Err(e) => {
                 tracing::debug!(session = %id, error = %e.message, "a queued message stays queued")

@@ -90,6 +90,8 @@ pub const IMAGE_TOOL: &str = "image_create";
 /// Sessions whose turn ends are kept (the newest), and how many of each.
 const TURNS_KEPT: usize = 256;
 const ENDS_KEPT: usize = 4;
+/// Messages of one session no turn answers that are remembered (the newest).
+const GONE_KEPT: usize = 32;
 
 // ─── the turns our sessions end ───────────────────────────────────────────────
 
@@ -112,6 +114,15 @@ pub struct TurnEnd {
     pub left: Vec<String>,
 }
 
+/// Why no turn answers a message that waited in a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gone {
+    /// Somebody took it back, or it may not go in any more.
+    TakenBack,
+    /// A pause holds it: the session gets it when it goes on.
+    Held,
+}
+
 /// The turns one session ended.
 #[derive(Debug, Default)]
 struct Ended {
@@ -119,7 +130,9 @@ struct Ended {
     count: u64,
     /// How the newest [`ENDS_KEPT`] ended.
     ends: VecDeque<TurnEnd>,
-    /// When the last one was over (ms).
+    /// The messages none of them answers.
+    gone: VecDeque<(String, Gone)>,
+    /// When something was noted here last (ms).
     at: i64,
 }
 
@@ -141,19 +154,42 @@ impl Turns {
         self.ended.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// A turn of `id` is over: which one.
-    pub fn over(&self, id: &str) -> u64 {
-        let mut m = self.lock();
-        let e = m.entry(id.to_string()).or_default();
-        e.count += 1;
-        e.at = crate::claude::registry::now_ms();
-        let n = e.count;
-        if m.len() > TURNS_KEPT {
+    /// What is kept of `id`, as the newest: the oldest makes room for it.
+    fn of<'a>(m: &'a mut HashMap<String, Ended>, id: &str) -> &'a mut Ended {
+        if m.len() >= TURNS_KEPT && !m.contains_key(id) {
             if let Some(oldest) = m.iter().min_by_key(|(_, t)| t.at).map(|(k, _)| k.clone()) {
                 m.remove(&oldest);
             }
         }
-        n
+        let e = m.entry(id.to_string()).or_default();
+        e.at = crate::claude::registry::now_ms();
+        e
+    }
+
+    /// A turn of `id` is over: which one.
+    pub fn over(&self, id: &str) -> u64 {
+        let mut m = self.lock();
+        let e = Self::of(&mut m, id);
+        e.count += 1;
+        e.count
+    }
+
+    /// `message` left the queue of `id` unread: said under the lock by which
+    /// a turn would have taken it.
+    pub fn gone(&self, id: &str, message: &str, why: Gone) {
+        let mut m = self.lock();
+        let e = Self::of(&mut m, id);
+        e.gone.push_back((message.to_string(), why));
+        if e.gone.len() > GONE_KEPT {
+            e.gone.pop_front();
+        }
+    }
+
+    /// Why no turn answers `message`, if none does.
+    pub fn why_gone(&self, id: &str, message: &str) -> Option<Gone> {
+        let m = self.lock();
+        let mut gone = m.get(id)?.gone.iter();
+        gone.find(|(g, _)| g == message).map(|(_, why)| *why)
     }
 
     /// How many are over.

@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use super::approve::{self, Action, Allowed, Card};
 use super::format::{self, Kind};
 use super::target::{self, Me, Place, Reach, Target, CALL};
+use super::Gone;
 use crate::chatgpt;
 use crate::claude::model::{Access, Assistant, Delivery, TranscriptPage, UiEvent};
 use crate::claude::owned::{self, ContinueRequest, SpawnRequest};
@@ -720,8 +721,19 @@ impl Answer {
     }
 }
 
+/// What a session that asked hears when no turn takes its question.
+fn unread(why: Gone) -> &'static str {
+    match why {
+        Gone::TakenBack => "Your message was taken back before it was read: no answer comes.",
+        Gone::Held => {
+            "The session was paused before it read your message, and gets it when it goes on: \
+             session_read shows its answer then."
+        }
+    }
+}
+
 /// A session Mother Claude runs here: until the turn that took `message`
-/// (after number `base`) ends, it stops, or `deadline`.
+/// (after number `base`) ends, none will, it stops, or `deadline`.
 async fn wait_owned(
     state: &AppState,
     id: &str,
@@ -730,6 +742,14 @@ async fn wait_owned(
     deadline: Instant,
 ) -> Answer {
     loop {
+        if let Some(why) = message.and_then(|m| state.mcp.turns().why_gone(id, m)) {
+            return Answer {
+                finished: false,
+                status: status_of(state, &Place::Here, id).await,
+                note: Some(unread(why).into()),
+                ..Default::default()
+            };
+        }
         if let Some(end) = state.mcp.turns().after(id, base, message) {
             let silent = end.pictures.is_empty();
             let (text, note) = match (end.is_error, end.text) {

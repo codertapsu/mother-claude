@@ -445,10 +445,12 @@ How a call goes:
   `[Started by …]` for a start), then a blank line and the text. Names lose
   control characters; the line never starts with `!` or `/`.
 * **Waiting** (`session_ask`, `session_start {wait}`): a session Mother
-  Claude runs here is done when its stream's `result` arrives with nothing
-  queued behind it (`mcp::sessions::turn_ended`, from `claude::control`),
-  a ChatGPT conversation when its turn is over (`chatgpt::threads`); the
-  turn's last message is the answer. Any other session is watched — its status
+  Claude runs here, or a ChatGPT conversation, is done when the turn that
+  took the message is over (`mcp::sessions::Turns`, counted by
+  `claude::control` and `chatgpt::threads`); that turn's last message is the
+  answer. A message that is taken back before it was read, or that a pause
+  holds, ends the wait at once, and `note` says so. Any other session is
+  watched — its status
   (busy, then not, `waiting` not counted as done) and its transcript from
   where it ended before the message (after its last prompt for a
   conversation that starts with the message) — every second here, every

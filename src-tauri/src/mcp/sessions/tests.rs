@@ -776,6 +776,33 @@ fn a_turn_is_counted_before_a_message_or_after_it() {
 }
 
 #[test]
+fn a_message_nobody_read_is_remembered_for_who_asked() {
+    use super::{Gone, TURNS_KEPT};
+    let turns = super::Turns::default();
+    assert_eq!(turns.why_gone("s", "a"), None);
+    turns.gone("s", "a", Gone::TakenBack);
+    turns.gone("s", "b", Gone::Held);
+    let why = |m: &str| turns.why_gone("s", m);
+    assert_eq!(why("a"), Some(Gone::TakenBack));
+    assert_eq!((why("b"), why("c")), (Some(Gone::Held), None));
+    assert_eq!(
+        (turns.count("s"), turns.over("s")),
+        (0, 1),
+        "no turn of its"
+    );
+    // The newest of a session's, and the newest sessions.
+    for n in 0..super::GONE_KEPT {
+        turns.gone("s", &n.to_string(), Gone::TakenBack);
+    }
+    assert_eq!((why("b"), why("0")), (None, Some(Gone::TakenBack)));
+    std::thread::sleep(Duration::from_millis(5));
+    for n in 0..TURNS_KEPT {
+        turns.over(&format!("s{n}"));
+    }
+    assert_eq!((turns.count("s"), turns.count("s0")), (0, 1));
+}
+
+#[test]
 fn chatgpt_hears_names_never_where_things_are() {
     let chatgpt = Some(Assistant::ChatGpt);
     let t = target(OTHER, Place::Here, true, 0);

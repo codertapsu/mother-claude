@@ -42,7 +42,7 @@ use crate::claude::model::{
     RenameCap, SessionDetail, SessionStatus, SessionSummary, StreamFrame, StreamKind, Surface,
     Todo, TodoStatus, TodoSummary, UiEvent, UiKind, UiRole, Usage,
 };
-use crate::mcp::sessions::TurnEnd;
+use crate::mcp::sessions::{Gone, TurnEnd};
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::ws;
 use crate::state::AppState;
@@ -1432,6 +1432,7 @@ async fn flush(state: &AppState, id: &str) -> ApiResult<()> {
     while let Some(message) = rest.next() {
         let sent = deliver(state, id, message.clone()).await;
         if message.restricted && sent.as_ref().is_err_and(|e| e.code == "dangerous_blocked") {
+            state.mcp.turns().gone(id, &message.id, Gone::TakenBack);
             refused += 1;
             continue;
         }
@@ -1559,6 +1560,7 @@ pub async fn cancel(state: &AppState, id: &str, message: &str) -> ApiResult<()> 
                 ));
             }
             c.waiting.remove(at);
+            state.mcp.turns().gone(id, message, Gone::TakenBack);
             Ok(())
         })
         .ok_or_else(|| no_such(id))?;
@@ -1678,9 +1680,14 @@ pub async fn set_access(state: &AppState, id: &str, access: Access) -> ApiResult
     change(state, id, |c| {
         c.kept.access = access;
         if access == Access::Full {
-            let before = c.waiting.len();
-            c.waiting.retain(|w| w.given || !w.restricted);
-            withdrawn = before - c.waiting.len();
+            let all = std::mem::take(&mut c.waiting);
+            let (stay, go): (Vec<_>, Vec<_>) =
+                all.into_iter().partition(|w| w.given || !w.restricted);
+            c.waiting = stay;
+            for w in &go {
+                state.mcp.turns().gone(id, &w.id, Gone::TakenBack);
+            }
+            withdrawn = go.len();
         }
     })
     .await?;
