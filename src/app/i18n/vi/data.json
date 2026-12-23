@@ -495,6 +495,7 @@
   "Is that browser signed in to another Claude account? Copy the link into a private (incognito) window.": "Trình duyệt đó đang đăng nhập một tài khoản Claude khác? Hãy sao chép liên kết vào một cửa sổ riêng tư (ẩn danh).",
   "Show the link": "Hiện liên kết",
   "The sign-in link": "Liên kết đăng nhập",
+  "publish and send in your name": "đăng và gửi thay bạn",
   "read or change cookies and site storage": "đọc hoặc thay đổi cookie và dữ liệu lưu trữ của trang",
   "Claude was working in {conversations}, so they were not backed up: back up again once they are idle.": "Claude đang làm việc trong {conversations} nên chúng chưa được sao lưu: hãy sao lưu lại khi chúng rảnh.",
   "Don't replace": "Không thay thế",

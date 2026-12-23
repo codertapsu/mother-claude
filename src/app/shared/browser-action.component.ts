@@ -27,7 +27,8 @@ const VERBS: Record<string, string> = {
 /**
  * What a browser approval would do (the pending card's body for items whose
  * source is `browser`): the action, the page, the element, what would be
- * typed (never into a secret field: those are refused), the script, the
+ * typed (never into a secret field: those are refused), what is written on a
+ * page where it could go out in your name, the script, the
  * files, the browser (and whether the tab is in a private window). Read
  * tolerantly from the item's `input`.
  */
@@ -59,6 +60,20 @@ const VERBS: Record<string, string> = {
         @if (v.text !== undefined) {
           <dt>{{ 'Text' | t }}</dt>
           <dd class="mono">{{ v.text }}</dd>
+        }
+        @if (v.written.length) {
+          <dt>{{ 'Written on the page' | t }}</dt>
+          @for (w of v.written; track $index) {
+            <dd>
+              @if (w.name && v.written.length > 1) {
+                <span class="field">{{ w.name }}</span>
+              }
+              <span class="written">{{ w.text }}</span>
+            </dd>
+          }
+          @if (v.writtenMore) {
+            <dd class="muted">{{ 'And in {n} more fields.' | t: { n: v.writtenMore } }}</dd>
+          }
         }
         @if (v.fields.length) {
           <dt>{{ 'Fields' | t }}</dt>
@@ -134,6 +149,14 @@ const VERBS: Record<string, string> = {
       .fields {
         margin: 0;
         padding-left: 1rem;
+      }
+      .written {
+        white-space: pre-wrap;
+      }
+      .field {
+        display: block;
+        color: var(--muted);
+        font-size: 0.8rem;
       }
       .priv {
         display: inline-flex;

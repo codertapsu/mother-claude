@@ -11,7 +11,7 @@ export const SITE_MODES: SiteMode[] = ['off', 'read', 'act'];
 
 /** The kind of approval a standing grant skips on one origin. */
 export type GrantAction =
-  'eval' | 'upload' | 'navigate' | 'act' | 'secretForm' | 'burst' | 'secrets';
+  'eval' | 'upload' | 'navigate' | 'act' | 'secretForm' | 'burst' | 'secrets' | 'publish';
 
 export const GRANT_ACTIONS: GrantAction[] = [
   'eval',
@@ -21,6 +21,7 @@ export const GRANT_ACTIONS: GrantAction[] = [
   'secretForm',
   'burst',
   'secrets',
+  'publish',
 ];
 
 export interface BrowserInfo {
@@ -334,6 +335,7 @@ export const GRANT_LABELS: Record<GrantAction, string> = {
   secretForm: 'fill and submit forms with password or card fields',
   burst: 'go over the per-minute limit',
   secrets: 'read or change cookies and site storage',
+  publish: 'publish and send in your name',
 };
 
 export function grantLabel(action: string): string {
@@ -473,6 +475,10 @@ export interface BrowserActionView {
   private?: boolean;
   touchesStorage?: boolean;
   submit?: boolean;
+  /** What is written on the page, when it could go out in your name, and in
+   * how many more fields there is something. */
+  written: { name?: string; text: string }[];
+  writtenMore: number;
   /** `cookies` with `export`: the values go to a file for a program, never to the session. */
   export?: boolean;
   /** The cookies an export takes (all when empty). */
@@ -508,6 +514,11 @@ export function browserActionView(input: unknown): BrowserActionView | null {
     ...(i['private'] === true ? { private: true } : {}),
     touchesStorage: i['touchesStorage'] === true,
     submit: i['submit'] === true,
+    written: list(i['written']).map((w) => ({
+      name: str(w['name']),
+      text: str(w['text']) ?? '',
+    })),
+    writtenMore: typeof i['writtenMore'] === 'number' ? i['writtenMore'] : 0,
     export: i['export'] === true,
     names: Array.isArray(i['names'])
       ? (i['names'] as unknown[]).filter((n): n is string => typeof n === 'string')

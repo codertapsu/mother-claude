@@ -44,6 +44,7 @@ pub mod redact;
 pub mod routes;
 pub mod session_view;
 pub mod sites;
+pub mod speaks;
 pub mod store;
 pub mod upload;
 

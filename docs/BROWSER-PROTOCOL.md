@@ -461,7 +461,10 @@ Rich editors, file dialogs, and what an action lands on (both sides,
 extension 0.1.7):
 
 27. `hello`'s `capabilities` add `inspect: true`: the command `inspect` (the
-    table above), which reads only.
+    table above). The desktop asks it on social sites before an action that
+    could publish or send something in the user's name, and shows what the
+    page's editors hold on the approval card; without it, it judges by the
+    last snapshot.
 28. `type` and `fill` may answer `holds`. A new line in a text is typed as
     Shift+Enter in a field of several lines, and as a space in one of a single
     line, so a text of several lines is never sent or posted in pieces. Only

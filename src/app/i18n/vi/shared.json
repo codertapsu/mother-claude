@@ -508,6 +508,8 @@
   "Element": "Phần tử",
   "Text": "Văn bản",
   "Fields": "Trường",
+  "Written on the page": "Nội dung đang viết trên trang",
+  "And in {n} more fields.": "Và trong {n} ô khác.",
   "Then": "Sau đó",
   "submits the form": "gửi biểu mẫu",
   "Key": "Phím",

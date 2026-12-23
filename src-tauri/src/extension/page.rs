@@ -79,6 +79,8 @@ pub struct TabInfo {
     /// The last snapshot showed a secret field (with or without a ref).
     pub secret_fields: bool,
     pub dialog: Option<Dialog>,
+    /// What the session did on this page.
+    pub did: super::speaks::Did,
     /// In a private (incognito, InPrivate) window, as the extension said.
     pub private: bool,
 }
@@ -94,6 +96,7 @@ impl TabInfo {
             self.refs.clear();
             self.secret_fields = false;
             self.dialog = None;
+            self.did = Default::default();
         }
         if url.is_some() {
             self.url = url;

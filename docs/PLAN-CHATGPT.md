@@ -15,7 +15,8 @@ writes the Facebook post, makes the pictures or a short video, and publishes thr
 browser extension.
 
 **Your answers.** Videos are made on this Mac. Posts go to the product's Page. You approve
-each post.
+each post. Later, on 2026-12-23: the post was an example, not a feature to build
+([M3](#changes-to-this-plan)).
 
 **What I checked** (on this Mac, in the code and in OpenAI's own documents):
 
@@ -66,7 +67,7 @@ each post.
 | **M0** The connection | Mother Claude finds ChatGPT, shows plan and limits, signs in | 6 |
 | **M1** ChatGPT conversations | Talk to it on Mac and phone, with pictures and approvals | 10 |
 | **M2** Working together | Claude and ChatGPT read, ask and start each other; browser tools; pictures for Claude sessions | 7 |
-| **M3** Posts | Proposal, your approval, publishing to the Page, the link | 8 |
+| **M3** Speaking in your name | Sessions publish on the site itself, once you allow it on the browser's own card ([changed](#changes-to-this-plan)) | 2 |
 | **M4** Campaign teams | ChatGPT as a role, the *Launch campaign* template | 7 |
 | **M5** Promo videos | Clips from screens, pictures, text and sound | 4 |
 | **M6** Finish | Review, help in English and Vietnamese, v0.23.0 | 3 |
@@ -178,6 +179,9 @@ while I build). If one fails, I tell you before going on:
 | 7 | `docs(chatgpt): Claude and ChatGPT together` (help en + vi) |
 
 ## M3 — Posts, and your approval
+
+**Changed on 2026-12-23, and built as two commits** ([Changes to this plan](#changes-to-this-plan)).
+What was planned:
 
 A **post** is a thing of its own (`src-tauri/src/posts/`, `<app data>/posts/`, 0600): text,
 pictures or video, destination, who wrote it, who checked its facts. States: *draft →
@@ -320,8 +324,8 @@ Every commit: `cargo fmt --check`, `clippy -D warnings`, the full `cargo test`,
 - **`fake-codex.py`** plays the app-server: turns, streaming, approvals, pictures, limits, a
   crash in the middle, unknown messages. Its messages are checked against the schema the real
   Codex writes (`codex app-server generate-json-schema`).
-- **The publishing gate**: no pass, a used pass, another post's text, a changed picture, a
-  second click: each is refused and nothing is posted (a local test page plays Facebook).
+- **Before anything is published** (M3 as changed): the press waits for the card, a text that
+  changed meanwhile is refused, and nothing is posted (a local test page plays Facebook).
 - **The Windows suite** on the PC before the release.
 - **With the real ChatGPT**: the six facts of M0, then one conversation of each kind at the
   end of M1, M2, M4 and M5. The real campaign in M6 is the end-to-end test.
@@ -361,9 +365,17 @@ its card.
 - **M2** (2026-12-23): done, the seven commits planned. Tried once with the real ChatGPT: it
   found a session of Claude's, asked it what is new and wrote from the answer, answered a
   Claude session that asked it, and made a picture for one, in about 20 seconds.
+- **M3** (2026-12-23): done as changed, in two commits.
+- **M4** and **M5**: not begun. Both came from the same example, so the person says first which
+  of their parts they want.
 
 ## Changes to this plan
 
+- **No posts of their own** (M3): publishing a post was the person's example, not a feature to
+  build. The extension and the browser tools are there, so a session works on the site itself,
+  with the person's permission: before anything is published, commented or sent on a social
+  site, the browser's own approval card asks and shows what is written there. No store of posts,
+  no tools for them and no page.
 - **The extension needs a change after all** (M3): text goes into a rich text editor with real
   key events, or as a paste, and is read back; and a button that opens the system's file dialog
   is given the files through the browser instead. Found by the sixth fact, before anything was

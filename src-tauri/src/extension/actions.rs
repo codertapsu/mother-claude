@@ -33,7 +33,7 @@ use super::hub::{Conn, RequestError};
 use super::leases::{Lease, Stop};
 use super::page::TabInfo;
 use super::sites::{self, GrantAction, Resolved, SiteMode};
-use super::Approval;
+use super::{speaks, Approval};
 use crate::mcp::{Caller, ToolCtx, ToolError};
 use crate::pending::{
     self, PendingItem, PendingKind, PendingSource, PermissionSuggestion, WaitEnd,
@@ -1032,6 +1032,11 @@ fn learn(
     let private = |v: &Value| v.get("private").and_then(Value::as_bool);
     let key = leases.tab_key(id, tab);
     match action {
+        "type" | "fill" | "press" => leases.with_tab(id, key, |info| info.did.wrote = true),
+        "upload" => leases.with_tab(id, key, |info| info.did.gave = true),
+        _ => {}
+    }
+    match action {
         "tabs.list" => {
             for t in data
                 .get("tabs")
@@ -1339,16 +1344,40 @@ fn approval_title(call: &Call, tab: Option<&TabInfo>, origin: Option<&str>) -> S
     }
 }
 
+/// What a person is asked about: where, why, and what is written there when
+/// it could go out in their name.
+struct Asked<'a> {
+    page_url: Option<&'a str>,
+    tab: Option<&'a TabInfo>,
+    dangers: &'a [Danger],
+    written: Vec<&'a speaks::Editor>,
+}
+
+/// Fields a card shows what is written in; it says how many more there are.
+const WRITTEN_MAX: usize = 8;
+
+/// A text as a person must be able to judge it: whole, or it says what is
+/// missing.
+fn said(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        None => text.to_string(),
+        Some((at, _)) => {
+            let more = text[at..].chars().count();
+            format!("{}… (+{more} characters)", &text[..at])
+        }
+    }
+}
+
 /// What the card shows: the action, where, the element, and what would be
 /// typed (fields the model may type into only — secret fields are refused
 /// before this). The audit log never sees any of it.
-fn approval_input(
-    call: &Call,
-    page_url: Option<&str>,
-    tab: Option<&TabInfo>,
-    browser: &str,
-    dangers: &[Danger],
-) -> Value {
+fn approval_input(call: &Call, asked: &Asked<'_>, browser: &str) -> Value {
+    let Asked {
+        page_url,
+        tab,
+        dangers,
+        ref written,
+    } = *asked;
     let p = &call.params;
     let element = p.get("ref").and_then(Value::as_str).and_then(|r| {
         let info = tab?.get(r)?;
@@ -1359,6 +1388,20 @@ fn approval_input(
         "browser": browser,
         "reasons": dangers.iter().map(|d| d.text.clone()).collect::<Vec<_>>(),
     });
+    if !written.is_empty() {
+        let shown = written
+            .iter()
+            .take(WRITTEN_MAX)
+            .map(|e| match e.name.trim() {
+                "" => json!({ "text": said(e.text.trim(), 4000) }),
+                name => json!({ "name": clip(name, 100), "text": said(e.text.trim(), 4000) }),
+            });
+        out["written"] = json!(shown.collect::<Vec<_>>());
+        let more = written.len().saturating_sub(WRITTEN_MAX);
+        if more > 0 {
+            out["writtenMore"] = json!(more);
+        }
+    }
     // A private (incognito, InPrivate) window: the card says so.
     if tab.is_some_and(|t| t.private) || call.private == Some(true) {
         out["private"] = json!(true);
@@ -1378,7 +1421,7 @@ fn approval_input(
     match call.action {
         "type" => {
             if let Some(t) = p.get("text").and_then(Value::as_str) {
-                out["text"] = json!(clip(t, 200));
+                out["text"] = json!(said(t, 4000));
             }
             out["submit"] = json!(p.get("submit").and_then(Value::as_bool).unwrap_or(false));
         }
@@ -1398,7 +1441,7 @@ fn approval_input(
                         .get("value")
                         .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_string))
                         .unwrap_or_default();
-                    json!({ "ref": r, "name": name, "value": clip(&value, 200) })
+                    json!({ "ref": r, "name": name, "value": said(&value, 1000) })
                 })
                 .collect();
             out["fields"] = json!(fields);
@@ -1625,11 +1668,15 @@ async fn approve(
     session: &str,
     leased: &Leased,
     call: &Call,
-    page_url: Option<&str>,
-    tab: Option<&TabInfo>,
-    dangers: &[Danger],
+    asked: &Asked<'_>,
 ) -> Result<(), ToolError> {
     let ext = &state.extension;
+    let Asked {
+        page_url,
+        tab,
+        dangers,
+        ..
+    } = *asked;
     let (lease, conn) = (&leased.lease, &leased.conn);
     // Show the user what is about to be touched (best effort, not awaited).
     if let Some(r) = call.params.get("ref").and_then(Value::as_str) {
@@ -1676,7 +1723,7 @@ async fn approve(
         tool_name: Some(call.tool.to_string()),
         title: title.clone(),
         detail: Some(reasons.clone()),
-        input: Some(approval_input(call, page_url, tab, &browser, dangers)),
+        input: Some(approval_input(call, asked, &browser)),
         suggestions: suggestion.iter().cloned().collect(),
         dangerous: true,
         dangerous_reason: Some(reasons.clone()),
@@ -1747,6 +1794,45 @@ async fn approve(
             )),
         },
     }
+}
+
+/// What the page is like where the action lands, now (`inspect`): for the
+/// actions that can speak in the person's name, from an extension that tells.
+async fn look(
+    state: &AppState,
+    leased: &Leased,
+    call: &Call,
+) -> Result<Option<speaks::Seen>, ToolError> {
+    let tells = leased
+        .conn
+        .capabilities
+        .lock()
+        .is_ok_and(|c| c.get("inspect").and_then(Value::as_bool) == Some(true));
+    let asks = matches!(
+        call.action,
+        "click" | "dblclick" | "drag" | "press" | "type" | "fill" | "upload"
+    );
+    if !tells || !asks {
+        return Ok(None);
+    }
+    let mut at = json!({});
+    for key in ["ref", "selector", "trusted"] {
+        if let Some(v) = call.params.get(key) {
+            at[key] = v.clone();
+        }
+    }
+    let data = command(
+        state,
+        &leased.conn,
+        &leased.lease.id,
+        leased.tab,
+        "inspect",
+        &at,
+        10_000,
+    )
+    .await
+    .map_err(|e| tool_error(&e, None))?;
+    Ok(Some(serde_json::from_value(data).unwrap_or_default()))
 }
 
 // ───────────────────────────────────────────────────────── perform
@@ -1910,6 +1996,23 @@ async fn run(
     } else {
         page_origin.clone()
     };
+    // On a social site: what would go out in the person's name, unless they
+    // allowed that there for good.
+    let social = class == Class::Act
+        && page_origin.as_deref().is_some_and(|o| {
+            speaks::is_social(sites::host_of(o))
+                && settings.grant_for(GrantAction::Publish, o).is_none()
+        });
+    let seen = if social {
+        look(state, &leased, call).await?
+    } else {
+        None
+    };
+    let known = call
+        .params
+        .get("ref")
+        .and_then(Value::as_str)
+        .and_then(|r| tab.as_ref()?.get(r));
     let limit = settings.actions_per_minute;
     let over_limit = class.counts()
         && counted
@@ -1928,19 +2031,24 @@ async fn run(
         over_limit,
         limit,
         after_stop: ext.leases.after_stop(&leased.lease.browser, session),
+        speaks: if social {
+            let did = tab.as_ref().map(|t| t.did).unwrap_or_default();
+            speaks::says(call.action, &call.params, seen.as_ref(), known, did)
+        } else {
+            None
+        },
     };
     let dangers = danger::uncovered(danger::classify(&facts), &settings);
+    let publishes = dangers.iter().any(|d| d.kind == DangerKind::Publish);
     if !dangers.is_empty() {
-        approve(
-            state,
-            session,
-            &leased,
-            call,
-            page_url.as_deref(),
-            tab.as_ref(),
-            &dangers,
-        )
-        .await?;
+        let written = seen.as_ref().filter(|_| publishes);
+        let asked = Asked {
+            page_url: page_url.as_deref(),
+            tab: tab.as_ref(),
+            dangers: &dangers,
+            written: written.map(speaks::Seen::written).unwrap_or_default(),
+        };
+        approve(state, session, &leased, call, &asked).await?;
         *approved = true;
         if let Some(stop) = ext.leases.stopped(session) {
             return Err(stopped(&stop));
@@ -1952,6 +2060,17 @@ async fn run(
         }
         // The lease may have changed while the person decided.
         leased = ensure_lease(state, session, &target).await?;
+        // What they read is what goes out.
+        if let Some(before) = seen.as_ref().filter(|_| publishes) {
+            let now = look(state, &leased, call).await?.unwrap_or_default();
+            if !before.same(&now, call.action) {
+                return Err(ToolError::new(
+                    "page_changed",
+                    "The page, or what is written on it, changed while the user decided. Look at \
+                     it (browser_snapshot), then try again: they are asked once more.",
+                ));
+            }
+        }
     }
     if class.counts() {
         if let Some(o) = &counted {
@@ -2199,13 +2318,13 @@ mod tests {
             json!({"fields": [{"ref": "e3", "value": "marcus"}], "submit": true}),
         );
         call.summary = "Fill a form".into();
-        let input = approval_input(
-            &call,
-            Some("https://x.test/login?next=/a&token=zzz"),
-            Some(&tab),
-            "Chrome",
-            &[],
-        );
+        let asked = Asked {
+            page_url: Some("https://x.test/login?next=/a&token=zzz"),
+            tab: Some(&tab),
+            dangers: &[],
+            written: Vec::new(),
+        };
+        let input = approval_input(&call, &asked, "Chrome");
         assert_eq!(input["url"], "https://x.test/login", "never the query");
         assert_eq!(input["origin"], "https://x.test");
         assert_eq!(input["fields"][0]["name"], "Username");

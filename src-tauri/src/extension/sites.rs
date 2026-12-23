@@ -278,6 +278,9 @@ pub enum GrantAction {
     Burst,
     /// Reading cookie or storage values, and changing cookies or storage.
     Secrets,
+    /// Publishing, commenting or sending in the person's name on a social
+    /// site.
+    Publish,
     /// A grant written by a newer version: never matches.
     #[serde(other)]
     Unknown,
@@ -293,6 +296,7 @@ impl GrantAction {
             GrantAction::SecretForm => "secretForm",
             GrantAction::Burst => "burst",
             GrantAction::Secrets => "secrets",
+            GrantAction::Publish => "publish",
             GrantAction::Unknown => "unknown",
         }
     }
@@ -306,6 +310,7 @@ impl GrantAction {
             "secretForm" => Some(GrantAction::SecretForm),
             "burst" => Some(GrantAction::Burst),
             "secrets" => Some(GrantAction::Secrets),
+            "publish" => Some(GrantAction::Publish),
             _ => None,
         }
     }
@@ -320,6 +325,7 @@ impl GrantAction {
             GrantAction::SecretForm => "fill and submit forms with password or card fields",
             GrantAction::Burst => "act more than the per-minute limit",
             GrantAction::Secrets => "read or change cookies and site storage",
+            GrantAction::Publish => "publish and send in your name",
             GrantAction::Unknown => "an unknown action",
         }
     }

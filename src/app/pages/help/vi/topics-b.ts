@@ -659,6 +659,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
           'Trong bảng bên, **This tab** đặt chế độ cho trang bạn đang mở. **Use the default for this site** xóa chế độ riêng đó.',
           'Mục riêng của một trang được ưu tiên hơn mẫu có ký tự đại diện, và `https://*.example.com` gồm các tên miền con nhưng không gồm chính `example.com`.',
           'Trang nhạy cảm (danh sách có sẵn gồm các trang thanh toán, ngân hàng và đăng nhập) luôn ở **Tắt** cho đến khi bạn đặt chế độ riêng cho trang đó, và luôn hỏi trước khi một phiên mở hoặc thao tác trên trang ấy.',
+          'Trên các mạng xã hội như Facebook, Instagram, X, LinkedIn và YouTube, phiên sẽ hỏi bạn trước khi đăng bài, bình luận hoặc gửi bất cứ điều gì. Yêu cầu duyệt hiện nội dung đang viết, và chỉ nội dung đó được gửi đi.',
           '**Thao tác** trên **Mọi trang khác**, trên một mẫu có ký tự đại diện hoặc trên trang nhạy cảm cần ứng dụng máy tính, hoặc một thiết bị được phép làm thao tác nguy hiểm.',
         ],
       },
@@ -721,7 +722,7 @@ export const VI_TOPICS_B: Partial<Record<string, HelpTopicSource>> = {
         heading: 'Yêu cầu duyệt',
         points: [
           'Yêu cầu hiện trong Hộp thư, trên trang của phiên, ở **Đang chờ bạn** trên trang **Trình duyệt**, và trong bảng bên. Câu trả lời đầu tiên được tính; không trả lời trong 5 phút được coi là từ chối.',
-          'Luôn hỏi khi: vào trang nhạy cảm, điền biểu mẫu có ô mật khẩu, thẻ thanh toán hoặc mã dùng một lần, chạy script, tải tệp lên, đọc hoặc thay đổi giá trị cookie và dữ liệu lưu trữ, vượt giới hạn mỗi phút, và mọi thao tác trong một phút sau khi bị dừng (Stop).',
+          'Luôn hỏi khi: vào trang nhạy cảm, điền biểu mẫu có ô mật khẩu, thẻ thanh toán hoặc mã dùng một lần, chạy script, tải tệp lên, đọc hoặc thay đổi giá trị cookie và dữ liệu lưu trữ, đăng bài hoặc gửi trên mạng xã hội, vượt giới hạn mỗi phút, và mọi thao tác trong một phút sau khi bị dừng (Stop).',
           '**Luôn cho phép…** trên một yêu cầu duyệt sẽ lưu một quyền cho phép lâu dài. Các quyền này được liệt kê ở **Luôn cho phép**, nơi **Gỡ bỏ** sẽ rút lại một quyền.',
         ],
       },

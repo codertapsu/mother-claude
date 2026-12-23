@@ -10,6 +10,8 @@
 //! * `eval`; `upload`;
 //! * reading cookie or storage values (`cookies`, `storage` with `values`),
 //!   and every change to cookies or storage: they hold the user's sign-in;
+//! * on a social site, what publishes or sends something in the person's name
+//!   ([`super::speaks`]);
 //! * more than the per-minute limit of actions on one site (a runaway loop);
 //! * any action while the user pressed Stop for another session in the same
 //!   browser less than a minute ago.
@@ -77,6 +79,8 @@ pub enum DangerKind {
     SecretForm,
     Burst,
     Secrets,
+    /// It publishes or sends something in the person's name.
+    Publish,
     AfterStop,
 }
 
@@ -91,6 +95,7 @@ impl DangerKind {
             DangerKind::SecretForm => Some(GrantAction::SecretForm),
             DangerKind::Burst => Some(GrantAction::Burst),
             DangerKind::Secrets => Some(GrantAction::Secrets),
+            DangerKind::Publish => Some(GrantAction::Publish),
             DangerKind::AfterStop => None,
         }
     }
@@ -125,6 +130,8 @@ pub struct Facts<'a> {
     pub limit: u32,
     /// Another session's lease in this browser was stopped < 60 s ago.
     pub after_stop: bool,
+    /// Why it speaks in the person's name ([`super::speaks::says`]).
+    pub speaks: Option<&'static str>,
 }
 
 fn param<'a>(f: &Facts<'a>, key: &str) -> Option<&'a Value> {
@@ -250,6 +257,9 @@ pub fn classify(f: &Facts) -> Vec<Danger> {
     }
     if let Some(text) = secrets_text(f) {
         push(DangerKind::Secrets, &page, text.into());
+    }
+    if let Some(text) = f.speaks {
+        push(DangerKind::Publish, &page, text.into());
     }
     if class == Class::Navigate {
         if let (Some(target), Some(category)) = (f.target_origin, f.target_sensitive) {

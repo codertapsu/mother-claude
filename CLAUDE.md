@@ -1257,10 +1257,19 @@ the `browser_*` tools are `extension::mcp`). Invariants:
   before a command is sent and again on the URL a result reports.
   `extension::danger` classifies every action (sensitive sites, forms with
   secret fields, `eval`, `upload`, reading cookie or storage values and
-  changing either, the per-minute limit, a recent Stop) and
+  changing either, on a social site whatever publishes or sends in the
+  user's name, the per-minute limit, a recent Stop) and
   raises a `crate::pending` item (`source: browser`, always dangerous); the
   extension's own checks are only defence in depth. A standing grant is a
   dangerous setting (audited, revocable); the Stop rule has none.
+- **Speaking in the user's name** (`extension::speaks`) is judged before the
+  action is sent from what the page is then (the command `inspect`: what a
+  press lands on, what has the focus, what the editors hold), never from what
+  a session says; the card carries what is written there, whole or with how
+  much is missing, and a page whose text changed while the user decided is
+  refused (`page_changed`). An extension before 0.1.7 is judged by the last
+  snapshot. What nobody can tell asks while a text is written, or a file
+  handed over.
 - **Typing goes where it was meant** (extension 0.1.7): it reads, clears and
   writes only the part of an editor that was named (a page may keep a whole
   document in one), real keys go only to the element named, and it stops,

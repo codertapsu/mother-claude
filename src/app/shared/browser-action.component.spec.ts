@@ -108,6 +108,32 @@ describe('BrowserActionComponent', () => {
     expect(text(el)).toMatch(/700(\.0)? MB/);
   });
 
+  it('shows what is written when it could go out in your name, line by line', () => {
+    const fixture = TestBed.createComponent(BrowserActionComponent);
+    fixture.componentRef.setInput('input', {
+      action: 'click',
+      url: 'https://business.facebook.com/latest/composer',
+      element: { ref: 'e1', role: 'button', name: 'Publish' },
+      written: [{ name: 'Post', text: 'Tasks in colour!\n\n#shop' }],
+    });
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    const written = () => [...el.querySelectorAll('.written')].map((n) => n.textContent);
+    expect(written()).toEqual(['Tasks in colour!\n\n#shop']);
+    expect(text(el)).toContain('Written on the page');
+    // One is the text; several are told apart, and what is missing is said.
+    expect(el.querySelector('.field')).toBeNull();
+    fixture.componentRef.setInput('input', {
+      action: 'click',
+      written: [{ name: 'Post', text: 'Hi' }, { name: 'Title', text: 'Colours' }, 7],
+      writtenMore: 3,
+    });
+    fixture.detectChanges();
+    expect(written().slice(0, 2)).toEqual(['Hi', 'Colours']);
+    expect([...el.querySelectorAll('.field')].map((n) => text(n))).toEqual(['Post', 'Title']);
+    expect(text(el)).toContain('And in 3 more fields.');
+  });
+
   it('is the body of a browser approval card', async () => {
     const fixture = TestBed.createComponent(PendingCardComponent);
     fixture.componentRef.setInput('item', item());

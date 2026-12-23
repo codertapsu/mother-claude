@@ -127,19 +127,21 @@ describe('the extension against the real desktop', { skip }, () => {
     return r.text;
   }
 
-  /** Answer this session's next browser approval, as the desktop would. */
+  /** Answer this session's next browser approval, as the desktop would; what
+   * its card said. */
   async function answerNext(decision: 'allow' | 'deny'): Promise<Json> {
     for (let i = 0; i < 150; i++) {
       const o = await api('GET', '/browser');
       const approvals = (o.json['approvals'] ?? []) as Json[];
       const mine = approvals.find((a) => a['session'] === session);
       if (mine) {
+        const inbox = ((await api('GET', '/inbox')).json['items'] ?? []) as Json[];
         const r = await api('POST', `/sessions/${session}/respond`, {
           requestId: mine['id'],
           decision,
         });
         assert.ok(r.status < 300, `respond: ${r.status} ${JSON.stringify(r.json)}`);
-        return mine;
+        return { ...mine, ...inbox.find((i) => i['id'] === mine['id']) };
       }
       await sleep(100);
     }
@@ -286,6 +288,41 @@ describe('the extension against the real desktop', { skip }, () => {
     assert.equal(clicked.isError, false, clicked.text);
     const submitted = await okTool('browser_read', { mode: 'text', selector: '#submitted' });
     assert.match(submitted, /yes: Ada/);
+  });
+
+  it('writes on a social site unasked, and asks before it publishes', async () => {
+    const put = await api('PUT', '/browser/sites', { origin: fixtures.social, mode: 'act' });
+    assert.ok(put.status < 300, JSON.stringify(put.json));
+    await okTool('browser_navigate', { url: `${fixtures.social}/editors.html` });
+    const snap = await okTool('browser_snapshot', {});
+    const text = 'Màu sắc đã có mặt! 🎨\n\nLabels for every task\n#shop';
+    const typed = await okTool('browser_type', { ref: refOf(snap, /textbox "Post"/), text });
+    assert.doesNotMatch(typed, /it now holds/);
+    const published = (): Promise<string> =>
+      okTool('browser_read', { mode: 'text', selector: '#published' });
+
+    const publish = { ref: refOf(snap, /button "Publish"/) };
+    const refused = tool('browser_click', publish);
+    const card = await answerNext('deny');
+    const input = card['input'] as Json;
+    // What is being written first, by the name of its field.
+    assert.deepEqual((input['written'] as Json[])[0], { name: 'Post', text });
+    assert.match(String(card['detail']), /in your name/);
+    assert.match((await refused).text, /denied/);
+    assert.match(await published(), /\b0\b/);
+
+    const pressed = tool('browser_click', publish);
+    await answerNext('allow');
+    assert.equal((await pressed).isError, false, (await pressed).text);
+    assert.match(await published(), /\b1\b/);
+
+    // A comment asks as well: Enter sends it.
+    const comment = { ref: refOf(snap, /textbox "Comment"/), text: 'Hello', submit: true };
+    const sending = tool('browser_type', comment);
+    await answerNext('allow');
+    assert.equal((await sending).isError, false, (await sending).text);
+    const sent = await okTool('browser_read', { mode: 'text', selector: '#sent' });
+    assert.match(sent, /Hello/);
   });
 
   it('connects a running session to the tab you are on, from the side panel', async () => {

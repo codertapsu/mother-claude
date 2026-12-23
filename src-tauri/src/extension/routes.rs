@@ -410,7 +410,8 @@ pub async fn post_grant(
     let action = GrantAction::parse(&body.action).ok_or_else(|| {
         ApiError::unprocessable(
             "invalid_action",
-            "The action is one of eval, upload, navigate, act, secretForm, burst.",
+            "The action is one of eval, upload, navigate, act, secretForm, burst, secrets, \
+             publish.",
         )
         .with("field", "action")
     })?;

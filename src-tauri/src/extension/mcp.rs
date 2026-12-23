@@ -1403,6 +1403,13 @@ async fn check(ctx: ToolCtx, args: Value) -> Result<ToolOutput, ToolError> {
 
 async fn press(ctx: ToolCtx, args: Value) -> Result<ToolOutput, ToolError> {
     let key = required_str(&args, "key", 32)?.to_string();
+    // One key by its name: a line break in it would be an *Enter* that does
+    // not look like one.
+    if key.chars().any(char::is_control) {
+        return Err(ToolError::invalid(
+            "`key` names one key: Enter, Tab, Escape, ArrowDown, a, Control+a.",
+        ));
+    }
     let mut params = json!({ "key": key });
     if let Some(m) = args.get("modifiers").and_then(Value::as_array) {
         let mods: Vec<&str> = m

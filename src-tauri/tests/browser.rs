@@ -2127,3 +2127,255 @@ async fn a_private_window_opens_only_where_the_user_allowed_it() {
     .await;
     assert!(text_of(&task.await.unwrap()).contains("(denied)"));
 }
+
+// ───────────────────────────────────────── speaking in the person's name
+
+const SUITE: &str = "https://business.facebook.com/latest/composer";
+
+/// What `inspect` answers: a press lands on this button, this is written.
+fn seen(button: &str, text: &str) -> Value {
+    json!({
+        "on": { "role": "button", "name": button },
+        "editors": [{ "text": text }], "lang": "en", "url": SUITE
+    })
+}
+
+/// A session at work on Business Suite, where it may act, in a browser whose
+/// extension tells what a press lands on.
+async fn on_facebook(st: &AppState, base: &str) -> Ws {
+    let caps = json!({"tabGroups": true, "debugger": true, "inspect": true});
+    let (mut ws, _, _) = paired_as(base, st, "Chrome", caps).await;
+    set_mode(st, "https://business.facebook.com", "act").await;
+    let task = call(st, SESSION, "browser_scroll", json!({}));
+    open_lease_with_tab(&mut ws, SUITE).await;
+    let look = next_of(&mut ws, "command").await;
+    assert_eq!(look["action"], "scroll", "nothing to ask about");
+    send(
+        &mut ws,
+        json!({"type": "result", "id": look["id"], "ok": true, "data": {}}),
+    )
+    .await;
+    assert!(!task.await.unwrap().is_error);
+    ws
+}
+
+/// The next command but the highlight before an approval.
+async fn next_command(ws: &mut Ws) -> Value {
+    loop {
+        let cmd = next_of(ws, "command").await;
+        if cmd["action"] != "highlight" {
+            return cmd;
+        }
+    }
+}
+
+/// The call waits for a person, who says no.
+async fn refused(st: &AppState, ws: &mut Ws, task: tokio::task::JoinHandle<ToolOutput>) {
+    let id = pending_approval(st).await;
+    let no = json!({"type": "answer", "id": "a", "pending": id, "allow": false});
+    send(ws, no).await;
+    assert!(text_of(&task.await.unwrap()).contains("(denied)"));
+}
+
+async fn tell(ws: &mut Ws, action: &str, data: Value) {
+    let cmd = next_command(ws).await;
+    assert_eq!(cmd["action"], action);
+    send(
+        ws,
+        json!({"type": "result", "id": cmd["id"], "ok": true, "data": data}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn publishing_on_a_social_site_asks_with_what_is_written() {
+    let (base, st) = boot().await;
+    let mut ws = on_facebook(&st, &base).await;
+    let press = || call(&st, SESSION, "browser_click", json!({"ref": "e1"}));
+    let allow = |id: String| json!({"type": "answer", "id": "a", "pending": id, "allow": true});
+
+    let task = press();
+    tell(&mut ws, "inspect", seen("Publish", "Tasks in colour!")).await;
+    let id = pending_approval(&st).await;
+    let item = st.pending.get(&id).unwrap();
+    assert!(item.dangerous && item.detail.unwrap().contains("in your name"));
+    let written = json!([{ "text": "Tasks in colour!" }]);
+    assert_eq!(item.input.unwrap()["written"], written);
+    let label = &item.suggestions[0].label;
+    assert!(label.contains("publish and send in your name"), "{label}");
+    // Allowed: looked at once more, then pressed.
+    send(&mut ws, allow(id)).await;
+    tell(&mut ws, "inspect", seen("Publish", "Tasks in colour!")).await;
+    tell(&mut ws, "click", json!({})).await;
+    assert!(!task.await.unwrap().is_error);
+
+    // What was read is what goes out: not another text.
+    let task = press();
+    tell(&mut ws, "inspect", seen("Publish", "Tasks in colour!")).await;
+    send(&mut ws, allow(pending_approval(&st).await)).await;
+    tell(&mut ws, "inspect", seen("Publish", "Half price!")).await;
+    let text = text_of(&task.await.unwrap());
+    assert!(text.contains("(page_changed)"), "{text}");
+
+    // Writing, adding a picture and looking around ask nobody.
+    let task = press();
+    tell(
+        &mut ws,
+        "inspect",
+        seen("Add photo/video", "Tasks in colour!"),
+    )
+    .await;
+    tell(&mut ws, "click", json!({})).await;
+    assert!(!task.await.unwrap().is_error);
+    assert!(st.pending.all().is_empty());
+    // The audit has none of it.
+    let audit = serde_json::to_string(&st.devices.audit.recent(100)).unwrap();
+    assert!(!audit.contains("in colour"), "{audit}");
+}
+
+#[tokio::test]
+async fn the_card_shows_all_that_would_go_out_or_how_much_is_missing() {
+    let (base, st) = boot().await;
+    let mut ws = on_facebook(&st, &base).await;
+    let task = call(&st, SESSION, "browser_click", json!({"ref": "e1"}));
+    let mut editors = vec![
+        json!({ "name": "Title", "text": "Colours", "one": true }),
+        json!({ "name": "Post", "text": "x".repeat(4100), "focused": true }),
+    ];
+    let more = (0..9).map(|n| json!({ "name": format!("Card {n}"), "text": "Hi" }));
+    editors.extend(more);
+    let page = json!({
+        "on": { "role": "button", "name": "Publish" }, "editors": editors, "lang": "en",
+        "url": SUITE
+    });
+    tell(&mut ws, "inspect", page).await;
+    let id = pending_approval(&st).await;
+    let input = st.pending.get(&id).unwrap().input.unwrap();
+    let written = input["written"].as_array().unwrap();
+    assert_eq!((written.len(), &input["writtenMore"]), (8, &json!(3)));
+    assert_eq!(written[0]["name"], "Post", "what is being written first");
+    let text = written[0]["text"].as_str().unwrap();
+    assert!(text.ends_with("x… (+100 characters)"), "{}", &text[3990..]);
+    refused(&st, &mut ws, task).await;
+}
+
+#[tokio::test]
+async fn a_picture_alone_is_an_answer_too() {
+    let (base, st) = boot().await;
+    let mut ws = on_facebook(&st, &base).await;
+    let project = kept::tempdir().unwrap();
+    std::fs::write(project.path().join("cat.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+    let reply = || call(&st, SESSION, "browser_click", json!({"ref": "e1"}));
+    let page =
+        || json!({ "on": { "role": "button", "name": "Reply" }, "lang": "en", "url": SUITE });
+    // Nothing is there: it opens the field for one.
+    let task = reply();
+    tell(&mut ws, "inspect", page()).await;
+    tell(&mut ws, "click", json!({})).await;
+    assert!(!task.await.unwrap().is_error);
+    let args = json!({"ref": "e2", "paths": ["cat.png"]});
+    let task = call_in(&st, project.path(), "browser_upload", args);
+    tell(&mut ws, "inspect", seen("Add photo/video", "")).await;
+    let yes = pending_approval(&st).await;
+    send(
+        &mut ws,
+        json!({"type": "answer", "id": "a", "pending": yes, "allow": true}),
+    )
+    .await;
+    tell(&mut ws, "upload", json!({"files": 1})).await;
+    assert!(!task.await.unwrap().is_error);
+    let task = reply();
+    tell(&mut ws, "inspect", page()).await;
+    refused(&st, &mut ws, task).await;
+}
+
+#[tokio::test]
+async fn a_drag_and_keys_that_press_ask_too() {
+    let (base, st) = boot().await;
+    let mut ws = on_facebook(&st, &base).await;
+    // A line break is no name of a key: it would be an *Enter* nobody sees.
+    let task = call(&st, SESSION, "browser_press", json!({"key": "+\n"}));
+    assert!(text_of(&task.await.unwrap()).contains("(invalid_arguments)"));
+    for (tool, args, page) in [
+        (
+            "browser_drag",
+            json!({"ref": "e1", "toRef": "e1", "trusted": true}),
+            seen("Publish", ""),
+        ),
+        (
+            "browser_press",
+            json!({"key": "Enter"}),
+            json!({ "focus": { "role": "textbox", "name": "Title", "editable": true,
+                    "submits": { "role": "button", "name": "Post" } }, "lang": "en",
+                    "url": SUITE }),
+        ),
+        (
+            "browser_type",
+            json!({"ref": "e9", "text": " ", "trusted": true}),
+            json!({ "on": { "role": "heading", "name": "News" }, "lang": "en", "url": SUITE }),
+        ),
+    ] {
+        let task = call(&st, SESSION, tool, args);
+        tell(&mut ws, "inspect", page).await;
+        refused(&st, &mut ws, task).await;
+    }
+}
+
+#[tokio::test]
+async fn publishing_may_be_allowed_on_a_site_for_good() {
+    let (base, st) = boot().await;
+    let mut ws = on_facebook(&st, &base).await;
+    let c = reqwest::Client::new();
+    let grant = json!({"action": "publish", "origin": "https://business.facebook.com"});
+    let r = c
+        .post(format!("{base}/api/browser/grants"))
+        .bearer_auth(&st.auth.token)
+        .json(&grant)
+        .send()
+        .await
+        .unwrap();
+    assert!(r.status().is_success(), "{}", r.status());
+    let task = call(&st, SESSION, "browser_click", json!({"ref": "e1"}));
+    tell(&mut ws, "click", json!({})).await;
+    assert!(!task.await.unwrap().is_error);
+    assert!(st.pending.all().is_empty());
+}
+
+#[tokio::test]
+async fn an_older_extension_is_judged_by_the_last_snapshot() {
+    let (base, st) = boot().await;
+    let (mut ws, _, _) = paired(&base, &st).await;
+    for site in ["https://business.facebook.com", "https://example.test"] {
+        set_mode(&st, site, "act").await;
+    }
+    let task = call(&st, SESSION, "browser_snapshot", json!({}));
+    open_lease_with_tab(&mut ws, SUITE).await;
+    let shown = |url: &str| {
+        json!({
+            "url": url, "title": "A page",
+            "snapshot": "- main\n  - button \"Publish\" [ref=e1]\n  - button \"Menu\" [ref=e2]"
+        })
+    };
+    tell(&mut ws, "snapshot", shown(SUITE)).await;
+    assert!(!task.await.unwrap().is_error);
+    let click = |r: &str| call(&st, SESSION, "browser_click", json!({ "ref": r }));
+    let task = click("e2");
+    tell(&mut ws, "click", json!({})).await;
+    assert!(!task.await.unwrap().is_error);
+    refused(&st, &mut ws, click("e1")).await;
+    let space = json!({"key": "Space"});
+    refused(&st, &mut ws, call(&st, SESSION, "browser_press", space)).await;
+    // Once the session wrote something there, no button is known to be safe.
+    let write = json!({"ref": "e3", "text": "Hello"});
+    let task = call(&st, SESSION, "browser_type", write);
+    tell(&mut ws, "type", json!({})).await;
+    assert!(!task.await.unwrap().is_error);
+    refused(&st, &mut ws, click("e2")).await;
+    // Elsewhere the same button is just a button.
+    let task = call(&st, SESSION, "browser_snapshot", json!({}));
+    tell(&mut ws, "snapshot", shown("https://example.test/")).await;
+    assert!(!task.await.unwrap().is_error);
+    let task = click("e1");
+    tell(&mut ws, "click", json!({})).await;
+    assert!(!task.await.unwrap().is_error);
+}

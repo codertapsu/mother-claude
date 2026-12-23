@@ -209,6 +209,16 @@ page says — which browser actions wait for you:
   fields (typing *into* such a field is never allowed: see §6);
 - `browser_eval` (a script in the page);
 - `browser_upload` (files from this computer);
+- on a **social site**, whatever publishes or sends something in your name:
+  pressing *Publish*, *Post*, *Share*, *Schedule* or *Send* (in the languages
+  people use these sites in most), *Enter* in a comment or a message or in a
+  field whose form has such a button, submitting a form. While a text is
+  written there or a file was handed over, *Comment*, *Reply*, *Submit* or
+  *Save* too, and any button Mother Claude cannot tell (one without a name, in
+  a language whose words it does not know all). The card shows what is written on the page, field by
+  field, and that is what goes out: when that or the button changed while you
+  decided, nothing is pressed. Writing, adding pictures and looking around ask
+  nothing;
 - reading cookie or storage **values** (exporting cookies to a file too),
   and every change to cookies or storage (they can hold your sign-in);
 - more than the per-minute limit of actions on one site (30 by default: a
@@ -222,6 +232,10 @@ side panel. The first answer wins. A phone can approve only when you granted
 it dangerous actions (Phone & devices › Paired devices); any
 device can deny. Nobody answering within 5 minutes counts as no. Every
 approval allowed in the side panel also shows a notice on the Mac.
+
+Social sites are facebook.com (Meta Business Suite included), messenger.com,
+instagram.com, threads.net, threads.com, x.com, twitter.com, linkedin.com,
+tiktok.com, youtube.com, reddit.com, pinterest.com and zalo.me.
 
 **Always allow** on a card adds a standing grant ("sessions may run scripts
 on `http://localhost:3000`"): it skips that one kind of approval on that one

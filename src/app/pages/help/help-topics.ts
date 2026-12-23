@@ -3550,6 +3550,7 @@ const TOPICS: HelpTopicSource[] = [
           'In the side panel, **This tab** sets the mode of the site you are on. **Use the default for this site** clears it.',
           "A site's own entry beats a wildcard, and `https://*.example.com` covers the subdomains but not `example.com` itself.",
           'Sensitive sites (a built-in list of payment, banking and sign-in sites) stay **Off** until you give one its own mode, and always ask before a session opens or acts on one.',
+          'On social sites such as Facebook, Instagram, X, LinkedIn and YouTube, a session asks you before it publishes, comments or sends anything. The card shows what is written, and only that goes out.',
           '**Act** on **Every other site**, on a wildcard or on a sensitive site needs the desktop app, or a device allowed dangerous actions.',
         ],
       },
@@ -3612,7 +3613,7 @@ const TOPICS: HelpTopicSource[] = [
         heading: 'Approvals',
         points: [
           "Requests appear in the Inbox, on the session's page, under **Waiting for you** on the **Browser** page, and in the side panel. The first answer wins; no answer within 5 minutes counts as no.",
-          'Always asked: a sensitive site, forms with password, card or one-time-code fields, running a script, uploading files, reading or changing cookie and storage values, going over the per-minute limit, and any action in the minute after a Stop.',
+          'Always asked: a sensitive site, forms with password, card or one-time-code fields, running a script, uploading files, reading or changing cookie and storage values, publishing or sending on a social site, going over the per-minute limit, and any action in the minute after a Stop.',
           '**Always…** on a card saves a standing grant. Grants are listed under **Always allowed**, where **Remove** takes one back.',
         ],
       },
