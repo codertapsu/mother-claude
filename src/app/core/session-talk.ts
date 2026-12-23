@@ -1,10 +1,11 @@
 // A session asking to read, message, ask or start another session through
 // Mother Claude's `session_*` tools (docs/MCP.md "Sessions working
 // together"): the approval card's input, read tolerantly, and its words.
+// Between Claude and ChatGPT the card says whose words go to whom.
 
 import { tr } from './i18n/i18n';
 
-export type SessionTalkAction = 'read' | 'send' | 'ask' | 'start';
+export type SessionTalkAction = 'list' | 'read' | 'send' | 'ask' | 'start';
 
 /** What the card shows (`PendingItem.input` of a `session` card). */
 export interface SessionTalkInput {
@@ -30,9 +31,13 @@ export interface SessionTalkInput {
   last: number | null;
   /** The asking session's name. */
   from: string;
+  /** The other session (or the started one) is a ChatGPT conversation. */
+  toChatGpt: boolean;
+  /** A ChatGPT conversation asks. */
+  fromChatGpt: boolean;
 }
 
-const ACTIONS: readonly SessionTalkAction[] = ['read', 'send', 'ask', 'start'];
+const ACTIONS: readonly SessionTalkAction[] = ['list', 'read', 'send', 'ask', 'start'];
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 /** A session card's input (null: not one). */
@@ -55,28 +60,40 @@ export function sessionTalkInput(input: unknown): SessionTalkInput | null {
     message: str(o['message']),
     last: typeof o['last'] === 'number' ? o['last'] : null,
     from: str(o['from']),
+    toChatGpt: o['assistant'] === 'chatgpt',
+    fromChatGpt: o['fromAssistant'] === 'chatgpt',
   };
 }
 
-/** The card's heading: "Message the session “docs”?", "… on DESKTOP-PC?". */
+/** The card's heading: "Message the session “docs”?", "Ask the ChatGPT
+ * conversation “launch” on DESKTOP-PC?". */
 export function sessionTalkHeading(v: SessionTalkInput): string {
-  const name = v.sessionName;
   const computer = v.computer;
+  const session = v.toChatGpt
+    ? tr('the ChatGPT conversation “{name}”', { name: v.sessionName })
+    : tr('the session “{name}”', { name: v.sessionName });
   switch (v.action) {
+    case 'list':
+      return tr('Show ChatGPT which sessions you have?');
     case 'read':
       return v.here
-        ? tr('Read the session “{name}”?', { name })
-        : tr('Read the session “{name}” on {computer}?', { name, computer });
+        ? tr('Read {session}?', { session })
+        : tr('Read {session} on {computer}?', { session, computer });
     case 'send':
       return v.here
-        ? tr('Message the session “{name}”?', { name })
-        : tr('Message the session “{name}” on {computer}?', { name, computer });
+        ? tr('Message {session}?', { session })
+        : tr('Message {session} on {computer}?', { session, computer });
     case 'ask':
       return v.here
-        ? tr('Ask the session “{name}”?', { name })
-        : tr('Ask the session “{name}” on {computer}?', { name, computer });
+        ? tr('Ask {session}?', { session })
+        : tr('Ask {session} on {computer}?', { session, computer });
     default: {
       const project = v.sessionProject || tr('a project');
+      if (v.toChatGpt) {
+        return v.here
+          ? tr('Start a ChatGPT conversation in {project}?', { project })
+          : tr('Start a ChatGPT conversation in {project} on {computer}?', { project, computer });
+      }
       return v.here
         ? tr('Start a session in {project}?', { project })
         : tr('Start a session in {project} on {computer}?', { project, computer });
@@ -84,27 +101,47 @@ export function sessionTalkHeading(v: SessionTalkInput): string {
   }
 }
 
+/** Between Claude and ChatGPT: which words go to the other one's company
+ * (`mcp::sessions::approve` `leaves`); '' for two of one kind. */
+export function sessionTalkLeaves(v: SessionTalkInput): string {
+  if (v.action === 'list') return tr('Their names go to ChatGPT (OpenAI).');
+  if (v.toChatGpt === v.fromChatGpt) return '';
+  if (v.action === (v.fromChatGpt ? 'send' : 'read')) {
+    return tr('What ChatGPT says goes to Claude (Anthropic).');
+  }
+  return v.fromChatGpt
+    ? tr('What Claude says there goes to ChatGPT (OpenAI).')
+    : tr('It goes to ChatGPT (OpenAI).');
+}
+
 /** The server's title of a session card (`mcp::sessions::approve::title`)
  * in the language shown; `null` when it is not one. */
 export function sessionTalkTitle(title: string): string | null {
-  const m = /^(Read|Message|Ask) the session “(.*)”(?: on (.+))?$/s.exec(title);
+  if (title === 'See which sessions you have') {
+    return sessionTalkHeading({ ...EMPTY, action: 'list' });
+  }
+  const m = /^(Read|Message|Ask) the (session|ChatGPT conversation) “(.*)”(?: on (.+))?$/s.exec(
+    title,
+  );
   if (m) {
     return sessionTalkHeading({
       ...EMPTY,
       action: m[1] === 'Read' ? 'read' : m[1] === 'Message' ? 'send' : 'ask',
-      sessionName: m[2],
-      computer: m[3] ?? '',
-      here: !m[3],
+      toChatGpt: m[2] !== 'session',
+      sessionName: m[3],
+      computer: m[4] ?? '',
+      here: !m[4],
     });
   }
-  const s = /^Start a session in (.+?)(?: on (.+))?$/s.exec(title);
+  const s = /^Start a (session|ChatGPT conversation) in (.+?)(?: on (.+))?$/s.exec(title);
   if (s) {
     return sessionTalkHeading({
       ...EMPTY,
       action: 'start',
-      sessionProject: s[1],
-      computer: s[2] ?? '',
-      here: !s[2],
+      toChatGpt: s[1] !== 'session',
+      sessionProject: s[2],
+      computer: s[3] ?? '',
+      here: !s[3],
     });
   }
   return null;
@@ -124,11 +161,30 @@ const EMPTY: SessionTalkInput = {
   message: '',
   last: null,
   from: '',
+  toChatGpt: false,
+  fromChatGpt: false,
 };
+
+/** The sentence a detail begins with when words leave for the other one's
+ * company, and what follows it. */
+const LEAVES =
+  /^(It goes to ChatGPT \(OpenAI\)\.|What Claude says there goes to ChatGPT \(OpenAI\)\.|What ChatGPT says goes to Claude \(Anthropic\)\.|Their names go to ChatGPT \(OpenAI\)\.) (.*)$/s;
 
 /** The server's detail of a session card in the language shown; any other
  * text as it came. */
 export function sessionTalkDetail(detail: string): string {
+  const leaves = LEAVES.exec(detail);
+  if (leaves) return `${tr(leaves[1])} ${sessionTalkDetail(leaves[2])}`;
+  const list =
+    /^“(.*)” wants to see your sessions: their names, projects and computers, and whether they run\.$/s.exec(
+      detail,
+    );
+  if (list) {
+    return tr(
+      '“{from}” wants to see your sessions: their names, projects and computers, and whether they run.',
+      { from: list[1] },
+    );
+  }
   const read = /^“(.*)” wants to read its last (\d+) messages\.$/s.exec(detail);
   if (read)
     return tr('“{from}” wants to read its last {n} messages.', { from: read[1], n: +read[2] });

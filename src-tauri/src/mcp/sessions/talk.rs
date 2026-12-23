@@ -3,9 +3,9 @@
 //! dashboard uses, on a paired computer through its `/api/sessions/*`
 //! routes.
 //!
-//! **Waiting for an answer.** A session Mother Claude runs here says when
-//! its turn ends (its stream's `result`, [`super::turn_ended`]), and its
-//! last message with it. Any other session is watched: its status (busy,
+//! **Waiting for an answer.** A session Mother Claude runs here (Claude's or
+//! ChatGPT's) says when its turn ends ([`super::turn_ended`]), and its last
+//! message with it. Any other session is watched: its status (busy,
 //! then not) and its transcript from where it ended before the message
 //! (for a conversation that starts with the message, a continued fork or a
 //! new session: after its last prompt).
@@ -17,7 +17,8 @@ use serde_json::{json, Value};
 use super::approve::{self, Action, Allowed, Card};
 use super::format::{self, Kind};
 use super::target::{self, Me, Place, Reach, Target, CALL};
-use crate::claude::model::{Delivery, UiEvent};
+use crate::chatgpt;
+use crate::claude::model::{Assistant, Delivery, TranscriptPage, UiEvent};
 use crate::claude::owned::{self, ContinueRequest, SpawnRequest};
 use crate::claude::uievents;
 use crate::machines::grants::Grant;
@@ -52,6 +53,29 @@ struct Page {
     reset: bool,
 }
 
+/// A page of a ChatGPT conversation here.
+async fn chatgpt_page(
+    state: &AppState,
+    id: &str,
+    asked: chatgpt::transcript::Asked,
+) -> Result<Page, ToolError> {
+    let p: TranscriptPage = chatgpt::transcript::page(state, id, asked)
+        .await
+        .map_err(api_err)?;
+    Ok(Page {
+        events: p.events,
+        before: p.before,
+        tail: p.tail,
+        reset: p.reset == Some(true),
+    })
+}
+
+/// Mother Claude runs `id` here and hears how its turns end: a Claude
+/// session of its own, or a ChatGPT conversation.
+fn runs_here(state: &AppState, id: &str) -> bool {
+    owned::has_handle(state, id) || state.chatgpt.threads.has(id)
+}
+
 /// A page's events as another computer sent them, each read on its own (one
 /// a newer build added is skipped, not the page).
 fn page_of(v: &Value) -> Page {
@@ -79,6 +103,14 @@ async fn page(
     limit: usize,
 ) -> Result<Page, ToolError> {
     match place {
+        Place::Here if state.chatgpt.threads.has(id) => {
+            let asked = chatgpt::transcript::Asked {
+                before: before.and_then(uievents::parse_cursor),
+                limit,
+                ..Default::default()
+            };
+            chatgpt_page(state, id, asked).await
+        }
         Place::Here => {
             let Some(path) = state.transcript_path(id).await else {
                 return Ok(Page {
@@ -129,6 +161,13 @@ async fn page(
 /// `id`'s events after the cursor `from`.
 async fn after(state: &AppState, place: &Place, id: &str, from: &str) -> Result<Page, ToolError> {
     match place {
+        Place::Here if state.chatgpt.threads.has(id) => {
+            let asked = chatgpt::transcript::Asked {
+                after: Some(uievents::parse_cursor(from).unwrap_or(0)),
+                ..Default::default()
+            };
+            chatgpt_page(state, id, asked).await
+        }
         Place::Here => {
             let Some(path) = state.transcript_path(id).await else {
                 return Ok(Page {
@@ -321,12 +360,22 @@ async fn deliver(
     start_if_ended: bool,
     dangerous: bool,
 ) -> Result<Delivered, ToolError> {
-    match &t.place {
+    // A ChatGPT conversation takes a message whenever one comes: it goes on
+    // with it.
+    let resting = t.assistant.is_some() && !t.live;
+    if resting && !start_if_ended {
+        return Err(ended(t));
+    }
+    let d = match &t.place {
         Place::Here => deliver_here(state, t, text, start_if_ended, dangerous).await,
         Place::Peer { id, .. } => {
             deliver_there(state, id, t, text, start_if_ended, dangerous).await
         }
-    }
+    }?;
+    Ok(Delivered {
+        delivery: if resting { "started" } else { d.delivery },
+        ..d
+    })
 }
 
 async fn deliver_here(
@@ -523,6 +572,7 @@ async fn card<'a>(
         action,
         me,
         target: Some(t),
+        to: t.assistant,
         computer: t.computer.clone(),
         machine: t.place.machine().map(str::to_string),
         folder: Some(t.cwd.clone()).filter(|c| !c.is_empty()),
@@ -570,7 +620,7 @@ pub(crate) async fn read(
         None,
         json!({ "last": last, "tools": tools }),
     );
-    Ok(format::render(&t, &lines, last))
+    Ok(format::render(&t, &lines, last, me.assistant))
 }
 
 /// `session_send`.
@@ -620,10 +670,15 @@ struct Mark {
 async fn mark(state: &AppState, t: &Target) -> Mark {
     Mark {
         turns: state.mcp.turns().get(&t.id).count,
-        tail: page(state, &t.place, &t.id, None, 1)
-            .await
-            .ok()
-            .map(|p| p.tail),
+        // One that says how its turns end is not read for it.
+        tail: if t.place.is_here() && t.assistant.is_some() {
+            None
+        } else {
+            page(state, &t.place, &t.id, None, 1)
+                .await
+                .ok()
+                .map(|p| p.tail)
+        },
     }
 }
 
@@ -653,8 +708,8 @@ impl Answer {
     }
 }
 
-/// An owned session here: until a turn ends after `base` with nothing
-/// queued behind it, it stops, or `deadline`.
+/// A session Mother Claude runs here: until a turn ends after `base` with
+/// nothing queued behind it, it stops, or `deadline`.
 async fn wait_owned(state: &AppState, id: &str, base: u64, deadline: Instant) -> Answer {
     loop {
         let end = state.mcp.turns().get(id);
@@ -682,7 +737,7 @@ async fn wait_owned(state: &AppState, id: &str, base: u64, deadline: Instant) ->
                 note,
             };
         }
-        if !owned::has_handle(state, id) {
+        if !runs_here(state, id) {
             return Answer {
                 finished: false,
                 status: status_of(state, &Place::Here, id).await,
@@ -793,7 +848,7 @@ async fn wait(
     deadline: Instant,
 ) -> Answer {
     let same = d.session == t.id;
-    if t.place.is_here() && owned::has_handle(state, &d.session) {
+    if t.place.is_here() && runs_here(state, &d.session) {
         let base = if same { mark.turns } else { 0 };
         return wait_owned(state, &d.session, base, deadline).await;
     }
@@ -932,7 +987,14 @@ async fn folder_for(
     let names: Vec<&str> = known.iter().take(20).map(|(n, _)| n.as_str()).collect();
     Err(ToolError::new(
         "unknown_project",
-        if names.is_empty() {
+        // The other projects' names are asked for (`session_list`) before
+        // they go to ChatGPT.
+        if me.assistant == Some(Assistant::ChatGpt) {
+            format!(
+                "No project called {wanted:?} on {}. session_list with projects: true names them.",
+                place.name(state)
+            )
+        } else if names.is_empty() {
             format!(
                 "No project called {wanted:?} on {}. Name its folder instead.",
                 place.name(state)
@@ -967,6 +1029,7 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
             action: Action::Start,
             me,
             target: None,
+            to: None,
             computer: computer.clone(),
             machine: place.machine().map(str::to_string),
             folder: Some(folder.clone()),

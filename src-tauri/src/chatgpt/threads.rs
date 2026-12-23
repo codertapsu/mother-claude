@@ -195,6 +195,9 @@ struct Conversation {
     delta: Option<Delta>,
     /// Items that began and have not ended, by id (approvals name them).
     running: HashMap<String, Value>,
+    /// The last message of the turn that runs: its answer to a session that
+    /// asked (`mcp::sessions`).
+    said: Option<String>,
     log: Option<transcript::Log>,
     /// Nothing happened in it since.
     quiet_since: Option<Instant>,
@@ -557,17 +560,19 @@ async fn settings(state: &AppState, kept: &Kept, secret: &str) -> Result<Value, 
             json!({ "cwd": kept.cwd, "excludeOrigins": true }),
         )
         .await?;
+    let own = own.get("config").unwrap_or(&Value::Null);
+    let tools = super::tools::server_for(state, secret);
+    let told = tools.is_some().then(|| super::tools::instructions(own));
     let mut params = json!({
         "cwd": kept.cwd,
         "approvalPolicy": kept.access.approval_policy(),
         "approvalsReviewer": "user",
         "sandbox": kept.access.sandbox_mode(),
-        "config": config_for(
-            own.get("config").unwrap_or(&Value::Null),
-            kept,
-            super::tools::server_for(state, secret),
-        ),
+        "config": config_for(own, kept, tools),
     });
+    if let Some(told) = told {
+        params["developerInstructions"] = json!(told);
+    }
     if let Some(model) = &kept.model {
         params["model"] = json!(model);
     }
@@ -1095,6 +1100,7 @@ fn begin(state: &AppState, id: &str, turn: &str) {
             started_at: now_ms(),
         });
         c.error = None;
+        c.said = None;
         c.activity = Some(since_now(Activity::new(ActivityKind::Thinking, "Thinking")));
     });
 }
@@ -1630,14 +1636,15 @@ fn item_ended(state: &AppState, id: &str, params: &Value) {
     let said = (events::kind_of(item) == "agentMessage")
         .then(|| item.get("text").and_then(Value::as_str))
         .flatten()
-        .map(|t| clip(t, 240));
+        .filter(|t| !t.trim().is_empty());
     state.chatgpt.threads.with(id, |c| {
         c.running.remove(item_id);
         if matches!(events::kind_of(item), "agentMessage" | "userMessage") {
             c.kept.messages += 1;
         }
-        if said.is_some() {
-            c.kept.last_message = said;
+        if let Some(said) = said {
+            c.kept.last_message = Some(clip(said, 240));
+            c.said = Some(said.to_string());
         }
         c.kept.active_at = now_ms();
         c.quiet_since = Some(Instant::now());
@@ -1720,7 +1727,8 @@ fn todos_of(params: &Value) -> Vec<Todo> {
 async fn turn_ended(state: &AppState, id: &str, params: &Value) {
     let turn = params.get("turn").unwrap_or(&Value::Null);
     let ended = turn.get("id").and_then(Value::as_str).unwrap_or("");
-    let failed = turn.get("status").and_then(Value::as_str) == Some("failed");
+    let status = turn.get("status").and_then(Value::as_str);
+    let failed = status == Some("failed");
     let error = turn
         .get("error")
         .filter(|e| !e.is_null())
@@ -1754,11 +1762,20 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
         (
             ran.map(|t| (t.started.elapsed().as_millis() as u64, t.started_at)),
             !c.waiting.is_empty(),
+            c.said.take(),
         )
     });
-    let Some((ran, left)) = ending else {
+    let Some((ran, left, said)) = ending else {
         return;
     };
+    // A session that asked it something hears how it ended.
+    let answer = match status {
+        Some("failed") => Some(error.clone().unwrap_or_else(|| "The turn failed.".into())),
+        Some("interrupted") => Some("It was stopped.".into()),
+        _ => said,
+    };
+    let good = !failed && status != Some("interrupted");
+    crate::mcp::sessions::turn_ended(state, id, answer.as_deref(), !good, left);
     // The bubble of an answer that was cut off goes.
     ws::publish_stream(
         state,
@@ -1815,6 +1832,7 @@ pub async fn codex_ended(state: &AppState, why: Option<&str>) {
                 });
             });
             say(state, &id, "error", UiKind::Error, text.clone());
+            crate::mcp::sessions::turn_ended(state, &id, Some(&text), true, false);
             crate::server::push::on_session_failed(state, &id, &text);
             crate::pending::withdraw_session(state, &id, "process exited").await;
         }

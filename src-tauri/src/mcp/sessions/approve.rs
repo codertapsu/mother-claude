@@ -10,13 +10,20 @@
 //! too, by someone with the dangerous right: the permission then says it
 //! covers such sessions (`ungated`), and only such a permission covers
 //! them; the delivery it allows carries that right, as an approval does.
+//!
+//! **Between Claude and ChatGPT** ([`Card::crosses`]) words leave for the
+//! other one's company: what a Claude session said or is called for OpenAI,
+//! what a ChatGPT conversation said for Anthropic. The card says so, and it
+//! asks each time. That is also why a ChatGPT conversation asks before it
+//! sees which sessions there are, which a Claude session does not.
 
 use serde_json::{json, Value};
 
+use super::format::noun;
 use super::target::{Me, Target};
 use super::APPROVAL_TIMEOUT;
 use crate::claude::model::{
-    GrantOffer, PendingItem, PendingKind, PendingSource, RuleKind, TalkWith,
+    Assistant, GrantOffer, PendingItem, PendingKind, PendingSource, RuleKind, TalkWith,
 };
 use crate::mcp::ToolError;
 use crate::pending::{self, rules, WaitEnd};
@@ -26,6 +33,8 @@ use crate::state::AppState;
 /// What the calling session asks to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
+    /// See which sessions there are (asked for a ChatGPT conversation).
+    List,
     Read,
     Send,
     Ask,
@@ -36,6 +45,7 @@ impl Action {
     /// The tool, as the card names it (`tool_name`).
     pub(crate) fn tool(self) -> &'static str {
         match self {
+            Action::List => "session_list",
             Action::Read => "session_read",
             Action::Send => "session_send",
             Action::Ask => "session_ask",
@@ -45,6 +55,7 @@ impl Action {
 
     fn key(self) -> &'static str {
         match self {
+            Action::List => "list",
             Action::Read => "read",
             Action::Send => "send",
             Action::Ask => "ask",
@@ -57,8 +68,10 @@ impl Action {
 pub(crate) struct Card<'a> {
     pub action: Action,
     pub me: &'a Me,
-    /// The session it reads, messages or asks (`None`: a start).
+    /// The session it reads, messages or asks (`None`: a start, the list).
     pub target: Option<&'a Target>,
+    /// Whose session that is, or the started one (absent: Claude's).
+    pub to: Option<Assistant>,
     /// Where: this computer's name or the paired computer's.
     pub computer: String,
     /// The paired computer's id (`None`: here).
@@ -77,6 +90,49 @@ pub(crate) struct Card<'a> {
     /// session would say back to it is dangerous too (*these two sessions*
     /// covers both ways).
     pub caller_unprompted: bool,
+}
+
+impl<'a> Card<'a> {
+    /// A ChatGPT conversation asks which sessions there are.
+    pub(crate) fn list(me: &'a Me) -> Self {
+        Self {
+            action: Action::List,
+            me,
+            target: None,
+            to: None,
+            computer: me.computer.clone(),
+            machine: None,
+            folder: None,
+            project_name: None,
+            message: None,
+            last: None,
+            dangerous: None,
+            caller_unprompted: false,
+        }
+    }
+
+    /// Between Claude and ChatGPT: words leave for the other one's company.
+    pub(crate) fn crosses(&self) -> bool {
+        self.me.assistant != self.to
+    }
+
+    /// Which words go to whom, for a card between the two.
+    fn leaves(&self) -> Option<&'static str> {
+        if !self.crosses() {
+            return None;
+        }
+        let from_chatgpt = self.me.assistant.is_some();
+        Some(match (self.action, from_chatgpt) {
+            (Action::List, _) => "Their names go to ChatGPT (OpenAI).",
+            (Action::Read | Action::Ask | Action::Start, true) => {
+                "What Claude says there goes to ChatGPT (OpenAI)."
+            }
+            (Action::Read, false) | (Action::Send, true) => {
+                "What ChatGPT says goes to Claude (Anthropic)."
+            }
+            (_, false) => "It goes to ChatGPT (OpenAI).",
+        })
+    }
 }
 
 /// Who agreed.
@@ -110,12 +166,14 @@ pub(crate) fn title(c: &Card) -> String {
         String::new()
     };
     let name = c.target.map(|t| clip(&t.name, 60)).unwrap_or_default();
+    let who = noun(c.to);
     match c.action {
-        Action::Read => format!("Read the session “{name}”{on}"),
-        Action::Send => format!("Message the session “{name}”{on}"),
-        Action::Ask => format!("Ask the session “{name}”{on}"),
+        Action::List => "See which sessions you have".to_string(),
+        Action::Read => format!("Read the {who} “{name}”{on}"),
+        Action::Send => format!("Message the {who} “{name}”{on}"),
+        Action::Ask => format!("Ask the {who} “{name}”{on}"),
         Action::Start => format!(
-            "Start a session in {}{on}",
+            "Start a {who} in {}{on}",
             c.project_name
                 .as_deref()
                 .filter(|p| !p.is_empty())
@@ -129,7 +187,11 @@ pub(crate) fn title(c: &Card) -> String {
 fn detail(c: &Card) -> String {
     let from = clip(&c.me.name, 60);
     let said = c.message.map(|m| clip(m, 160)).unwrap_or_default();
-    match c.action {
+    let what = match c.action {
+        Action::List => format!(
+            "“{from}” wants to see your sessions: their names, projects and computers, and \
+             whether they run."
+        ),
         Action::Read => format!(
             "“{from}” wants to read its last {} messages.",
             c.last.unwrap_or(super::READ_DEFAULT)
@@ -140,6 +202,11 @@ fn detail(c: &Card) -> String {
             "“{from}” starts it in {} with: {said}",
             c.folder.as_deref().unwrap_or_default()
         ),
+    };
+    match c.leaves() {
+        // First: a long message is cut on a phone's notice.
+        Some(leaves) => format!("{leaves} {what}"),
+        None => what,
     }
 }
 
@@ -151,6 +218,8 @@ pub(crate) fn item(c: &Card) -> PendingItem {
         "session": t.map(|t| t.id.clone()),
         "sessionName": t.map(|t| t.name.clone()),
         "sessionProject": c.project_name,
+        "assistant": c.to,
+        "fromAssistant": c.me.assistant,
         "folder": c.folder,
         "computer": c.computer,
         "machine": c.machine,
@@ -176,7 +245,7 @@ pub(crate) fn item(c: &Card) -> PendingItem {
         input: Some(input),
         dangerous: c.dangerous.is_some(),
         dangerous_reason: c.dangerous.clone(),
-        grant: Some(GrantOffer {
+        grant: (!c.crosses()).then(|| GrantOffer {
             kind: RuleKind::Sessions,
             tool: None,
             patterns: None,
@@ -218,17 +287,21 @@ pub(crate) async fn approve(state: &AppState, c: Card<'_>) -> Result<Allowed, To
     // A dangerous card (its target runs without permission prompts) is
     // covered only by a permission that says so, saved with the dangerous
     // right: the delivery then acts with that right.
-    let covered = state.rules.covering(&rules::Ask {
-        kind: RuleKind::Sessions,
-        tool: None,
-        session: &c.me.session,
-        folder: c.me.project.as_deref(),
-        project: c.me.project.as_deref(),
-        machine: None,
-        subject: c.target.map(|t| t.id.as_str()),
-        unprompted: dangerous,
-        ..Default::default()
-    });
+    let covered = (!c.crosses())
+        .then(|| {
+            state.rules.covering(&rules::Ask {
+                kind: RuleKind::Sessions,
+                tool: None,
+                session: &c.me.session,
+                folder: c.me.project.as_deref(),
+                project: c.me.project.as_deref(),
+                machine: None,
+                subject: c.target.map(|t| t.id.as_str()),
+                unprompted: dangerous,
+                ..Default::default()
+            })
+        })
+        .flatten();
     if let Some(rule) = covered {
         return Ok(Allowed {
             by: Some(format!("your permission ({})", rules::describe(&rule))),
@@ -237,6 +310,7 @@ pub(crate) async fn approve(state: &AppState, c: Card<'_>) -> Result<Allowed, To
         });
     }
     let what = match c.action {
+        Action::List => "seeing the list of sessions",
         Action::Read => "reading that session",
         Action::Send => "this message",
         Action::Ask => "this question",
@@ -297,6 +371,7 @@ pub(crate) fn audit(
 ) {
     let mut detail = json!({
         "from": me.session,
+        "fromAssistant": me.assistant,
         "to": to,
         "textSha256": text.map(|t| crate::claude::secrets::sha256_hex(t.as_bytes())),
         "textBytes": text.map(str::len),

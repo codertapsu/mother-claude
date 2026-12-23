@@ -3,7 +3,7 @@
 
 use super::approve::clip;
 use super::target::{Me, Target};
-use crate::claude::model::{UiEvent, UiKind, UiRole};
+use crate::claude::model::{Assistant, UiEvent, UiKind, UiRole};
 
 /// One message at most this long in a read.
 pub(crate) const ENTRY_MAX: usize = 4_000;
@@ -26,9 +26,18 @@ fn clean(s: &str, max: usize) -> String {
     clip(&t, max)
 }
 
+/// What a session is called: ChatGPT's say so.
+pub(crate) fn noun(assistant: Option<Assistant>) -> &'static str {
+    match assistant {
+        Some(Assistant::ChatGpt) => "ChatGPT conversation",
+        None => "session",
+    }
+}
+
 /// The first line of whatever one session sends another: who it is from
 /// (the session, its project, its computer) and how to answer.
 pub(crate) fn attribution(me: &Me, kind: Kind) -> String {
+    let who = noun(me.assistant);
     let name = clean(&me.name, 80);
     let computer = clean(&me.computer, 64);
     let whence = match me
@@ -43,15 +52,15 @@ pub(crate) fn attribution(me: &Me, kind: Kind) -> String {
     let reply = format!("session_send to {} on {computer}", me.session);
     match kind {
         Kind::Message => format!(
-            "[Message from the session “{name}” ({whence}) through Mother Claude — reply with \
+            "[Message from the {who} “{name}” ({whence}) through Mother Claude — reply with \
              {reply}]"
         ),
         Kind::Question => format!(
-            "[Question from the session “{name}” ({whence}) through Mother Claude — it waits for \
+            "[Question from the {who} “{name}” ({whence}) through Mother Claude — it waits for \
              your answer: reply in this turn (to write to it later, use {reply})]"
         ),
         Kind::Start => format!(
-            "[Started by the session “{name}” ({whence}) through Mother Claude — to write back to \
+            "[Started by the {who} “{name}” ({whence}) through Mother Claude — to write back to \
              it, use {reply}]"
         ),
     }
@@ -172,8 +181,9 @@ pub(crate) fn last_messages(lines: &[Line], n: usize) -> Vec<String> {
     out
 }
 
-/// Who the target is: name, project, computer, status, when, where.
-pub(crate) fn header(t: &Target) -> String {
+/// Who the target is: name, project, computer, status, when, where (not to
+/// ChatGPT, `to`, as in the list).
+pub(crate) fn header(t: &Target, to: Option<Assistant>) -> String {
     let project = if t.project_name.is_empty() {
         String::new()
     } else {
@@ -195,19 +205,28 @@ pub(crate) fn header(t: &Target) -> String {
     } else {
         "not running".to_string()
     };
+    let what = match t.assistant {
+        None => "Session",
+        some => noun(some),
+    };
+    let folder = match to {
+        None => format!("Folder: {}\n", t.cwd),
+        Some(_) => String::new(),
+    };
     format!(
-        "Session “{}” ({project}on {}) — {state}{last}.\nFolder: {}\nSession id: {}",
-        t.name, t.computer, t.cwd, t.id
+        "{what} “{}” ({project}on {}) — {state}{last}.\n{folder}Session id: {}",
+        t.name, t.computer, t.id
     )
 }
 
-/// A read: the header, then the last `n` messages, oldest first.
-pub(crate) fn render(t: &Target, lines: &[Line], n: usize) -> String {
+/// A read (`to`: who reads): the header, then the last `n` messages, oldest
+/// first.
+pub(crate) fn render(t: &Target, lines: &[Line], n: usize, to: Option<Assistant>) -> String {
     let picked = last_messages(lines, n);
     if picked.is_empty() {
-        return format!("{}\n\nNo messages yet.", header(t));
+        return format!("{}\n\nNo messages yet.", header(t, to));
     }
-    format!("{}\n\n{}", header(t), picked.join("\n\n"))
+    format!("{}\n\n{}", header(t, to), picked.join("\n\n"))
 }
 
 /// What a session said in `events`: its texts, joined (the end kept when

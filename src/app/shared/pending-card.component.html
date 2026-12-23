@@ -53,7 +53,10 @@
       <span
         class="tag"
         [title]="
-          'A Claude Code session wants to work with another session through Mother Claude' | t
+          (fromChatGpt()
+            ? 'ChatGPT wants to work with another session through Mother Claude'
+            : 'A Claude Code session wants to work with another session through Mother Claude'
+          ) | t
         "
         ><mc-icon name="sessions" [size]="12" /> {{ 'another session' | t }}</span
       >

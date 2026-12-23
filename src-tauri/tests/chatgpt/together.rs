@@ -1,11 +1,20 @@
 //! ChatGPT and Claude together (docs/CHATGPT.md): a ChatGPT conversation
 //! calls Mother Claude's own tools as itself, and nobody else does with its
-//! secret.
+//! secret; the two ask each other, once a person allows it, against the fake
+//! Codex and the fake `claude`.
 
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use mother_claude_lib::claude::owned;
+use mother_claude_lib::mcp::{self, ToolCtx};
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 
-use super::Test;
+use super::{folder, Test};
+
+/// A Claude session that calls Mother Claude's tools.
+const CLAUDE: &str = "a0ee0000-1111-4222-8333-444455556666";
 
 impl Test {
     /// What `call` (`[mc …]`) of the conversation `id` came back with.
@@ -33,6 +42,52 @@ impl Test {
         let r = last.unwrap_or_else(|| panic!("a result: {events:#?}"));
         let text = r["result"]["text"].as_str().unwrap_or("");
         serde_json::from_str(text).unwrap_or_else(|_| r.clone())
+    }
+
+    /// A Claude session Mother Claude runs, its first turn done.
+    async fn claude(&self) -> (String, PathBuf) {
+        let dir = folder();
+        let body = json!({ "cwd": dir, "prompt": "hello" });
+        let (code, v) = self.api(Method::POST, "/sessions", body).await;
+        assert_eq!(code, StatusCode::CREATED, "{v}");
+        let id = v["id"].as_str().unwrap().to_string();
+        for _ in 0..400 {
+            if owned::live_state(&self.st, &id).is_some_and(|l| l.started && !l.turn_active) {
+                return (id, dir);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the Claude session does not answer");
+    }
+
+    /// The session [`CLAUDE`] calls a tool.
+    fn claude_calls(&self, tool: &'static str, args: Value) -> tokio::task::JoinHandle<Value> {
+        let st = self.st.clone();
+        tokio::spawn(async move {
+            let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+            st.mark_owned(CLAUDE, &cwd, 1).await;
+            let caller = mcp::Caller {
+                session_id: Some(CLAUDE.into()),
+                cwd: Some(cwd),
+                owned: true,
+                ..Default::default()
+            };
+            let ctx = ToolCtx { state: st, caller };
+            let out = mcp::registry().call(tool, ctx, args).await.unwrap();
+            serde_json::to_value(out).unwrap()
+        })
+    }
+
+    /// The card on a session's page about another session.
+    async fn asked(&self, id: &str) -> Value {
+        for _ in 0..400 {
+            let card = self.st.pending.list(id).into_iter().next();
+            if let Some(card) = card {
+                return serde_json::to_value(card).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no card on {id}");
     }
 
     /// The secret the conversation's last opening gave Codex.
@@ -132,4 +187,222 @@ async fn with_the_tools_off_a_conversation_has_none() {
     t.done(&id).await;
     let p = t.last_call("thread/start");
     assert!(p["config"]["mcp_servers"].get("mother_claude").is_none());
+}
+
+/// The user messages the fake `claude` in `dir` read.
+fn claude_heard(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("fake-claude.log"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .filter(|l| l["in"]["type"] == "user")
+        .filter_map(|l| {
+            l["in"]["message"]["content"][0]["text"]
+                .as_str()
+                .map(str::to_string)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn chatgpt_asks_a_claude_session_once_the_person_allows_it() {
+    let t =
+        Test::on(json!({ "config": { "developer_instructions": "Answer in Vietnamese." } })).await;
+    let (claude, dir) = t.claude().await;
+    let id = t.talk("The launch post").await;
+    t.done(&id).await;
+    // It is told what the tools are for, after the person's own words.
+    let told = t.last_call("thread/start")["developerInstructions"].clone();
+    let told = told.as_str().unwrap();
+    assert!(told.starts_with("Answer in Vietnamese.\n\n"), "{told}");
+    assert!(told.contains("session_ask"), "{told}");
+
+    let ask = |question: &str| {
+        let args = json!({ "session": claude, "question": question, "timeout_s": 20 });
+        format!("[mc session_ask {args}]")
+    };
+    t.send(&id, &ask("What is new?")).await;
+    let card = t.card(&id).await;
+    assert_eq!(
+        (&card["source"], &card["toolName"]),
+        (&json!("session"), &json!("session_ask"))
+    );
+    assert_eq!(card["input"]["fromAssistant"], "chatgpt");
+    assert!(card["input"].get("assistant").is_none(), "Claude's: {card}");
+    let detail = card["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("What Claude says there goes to ChatGPT (OpenAI)."),
+        "{detail}"
+    );
+    t.respond(&id, &card, json!({ "decision": "allow" })).await;
+    t.done(&id).await;
+    let answer = t.last_result(&id).await;
+    assert_eq!(answer["finished"], true, "{answer}");
+    assert_eq!(answer["answer"], "You asked: What is new?");
+    // Claude knows who asked.
+    let heard = claude_heard(&dir).pop().unwrap();
+    assert!(
+        heard.starts_with("[Question from the ChatGPT conversation “The launch post”"),
+        "{heard}"
+    );
+    assert!(
+        heard.contains(&format!("session_send to {id} on")),
+        "{heard}"
+    );
+
+    // A no is a no, and Claude hears nothing of it.
+    t.send(&id, &ask("And the prices?")).await;
+    let card = t.card(&id).await;
+    let no = json!({ "decision": "deny", "message": "Not the prices" });
+    t.respond(&id, &card, no).await;
+    t.done(&id).await;
+    let events = t.events(&id).await;
+    let last = events.iter().rev().find(|e| e["kind"] == "result").unwrap();
+    assert_eq!(last["result"]["isError"], true);
+    let why = last["result"]["text"].as_str().unwrap();
+    assert!(why.contains("Not the prices"), "{why}");
+    assert!(!claude_heard(&dir).iter().any(|m| m.contains("prices")));
+}
+
+#[tokio::test]
+async fn chatgpt_asks_before_it_sees_which_sessions_there_are() {
+    let t = Test::on(json!({})).await;
+    let (claude, dir) = t.claude().await;
+    let id = t.talk("The launch post").await;
+    t.done(&id).await;
+    for allowed in [false, true] {
+        t.send(&id, "[mc session_list {}]").await;
+        let card = t.card(&id).await;
+        assert_eq!(card["title"], "See which sessions you have");
+        assert_eq!(card["input"]["action"], "list");
+        let decision = if allowed { "allow" } else { "deny" };
+        t.respond(&id, &card, json!({ "decision": decision })).await;
+        t.done(&id).await;
+        let v = t.last_result(&id).await;
+        let rows = v["sessions"].as_array();
+        assert_eq!(rows.is_some(), allowed, "{v}");
+        let Some(rows) = rows else { continue };
+        let row = rows.iter().find(|r| r["id"] == claude.as_str()).unwrap();
+        // What it is called, never where it is.
+        assert!(row.get("folder").is_none(), "{row}");
+        assert!(row.get("assistant").is_none(), "Claude's: {row}");
+        assert!(!v.to_string().contains(dir.to_str().unwrap()), "{v}");
+        assert_eq!(v["you"]["id"], json!(id));
+    }
+
+    // Claude sees it in its own list, which asks nobody.
+    let out = t.claude_calls("session_list", json!({})).await.unwrap();
+    let rows = out["structuredContent"]["sessions"].as_array().unwrap();
+    let row = rows.iter().find(|r| r["id"] == id.as_str()).unwrap();
+    assert_eq!(
+        (&row["assistant"], &row["reach"], &row["surface"]),
+        (&json!("chatgpt"), &json!("owned"), &json!("chatgpt"))
+    );
+    assert!(row["folder"].is_string());
+}
+
+#[tokio::test]
+async fn a_claude_session_asks_chatgpt_once_the_person_allows_it() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("The launch post").await;
+    t.done(&id).await;
+    let ask = |question: &str| {
+        t.claude_calls(
+            "session_ask",
+            json!({ "session": id, "question": question, "timeout_s": 20 }),
+        )
+    };
+    let call = ask("[think] [say Two short lines.]");
+    let card = t.asked(CLAUDE).await;
+    assert_eq!(
+        card["title"],
+        "Ask the ChatGPT conversation “The launch post”"
+    );
+    assert_eq!(card["input"]["assistant"], "chatgpt");
+    assert!(card["detail"]
+        .as_str()
+        .unwrap()
+        .starts_with("It goes to ChatGPT (OpenAI)."));
+    t.respond(CLAUDE, &card, json!({ "decision": "allow" }))
+        .await;
+    let v = call.await.unwrap()["structuredContent"].clone();
+    assert_eq!(
+        (&v["finished"], &v["answer"], &v["delivered"]),
+        (&json!(true), &json!("Two short lines."), &json!("sent"))
+    );
+    let prompts = t.lines(&id, &["prompt"]).await;
+    assert!(
+        prompts[1].starts_with("prompt: [Question from the session “"),
+        "{prompts:?}"
+    );
+
+    // What was said is read back.
+    let call = t.claude_calls("session_read", json!({ "session": id, "last": 1 }));
+    let card = t.asked(CLAUDE).await;
+    assert_eq!(
+        card["title"],
+        "Read the ChatGPT conversation “The launch post”"
+    );
+    t.respond(CLAUDE, &card, json!({ "decision": "allow" }))
+        .await;
+    let out = call.await.unwrap();
+    let read = out["content"][0]["text"].as_str().unwrap();
+    assert!(
+        read.starts_with("ChatGPT conversation “The launch post” ("),
+        "{read}"
+    );
+    assert!(read.ends_with("Two short lines."), "{read}");
+
+    // Stopped by the person: the one who asked hears that, at once.
+    let call = ask("[wait]");
+    let card = t.asked(CLAUDE).await;
+    t.respond(CLAUDE, &card, json!({ "decision": "allow" }))
+        .await;
+    t.when(&id, "it works", |s| s["status"] == "working").await;
+    t.api(
+        Method::POST,
+        &format!("/sessions/{id}/interrupt"),
+        json!({}),
+    )
+    .await;
+    let v = call.await.unwrap()["structuredContent"].clone();
+    assert!(v.get("answer").is_none(), "{v}");
+    assert!(
+        v["note"].as_str().unwrap().contains("It was stopped."),
+        "{v}"
+    );
+}
+
+#[tokio::test]
+async fn a_closed_conversation_goes_on_with_a_message_unless_it_may_not() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("The launch post").await;
+    t.done(&id).await;
+    t.api(Method::POST, &format!("/sessions/{id}/stop"), json!({}))
+        .await;
+    let send = |start: bool| {
+        t.claude_calls(
+            "session_send",
+            json!({ "session": id, "message": "One more line.", "start_if_ended": start }),
+        )
+    };
+    let call = send(false);
+    let card = t.asked(CLAUDE).await;
+    t.respond(CLAUDE, &card, json!({ "decision": "allow" }))
+        .await;
+    let out = call.await.unwrap();
+    assert_eq!(out["isError"], true, "{out}");
+    assert!(out["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("(ended)"));
+
+    let call = send(true);
+    let card = t.asked(CLAUDE).await;
+    t.respond(CLAUDE, &card, json!({ "decision": "allow" }))
+        .await;
+    let v = call.await.unwrap()["structuredContent"].clone();
+    assert_eq!(v["delivered"], "started", "{v}");
+    assert_eq!(v["session"], json!(id), "the same conversation");
+    t.done(&id).await;
 }

@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 use super::format::iso;
 use crate::claude::ids;
-use crate::claude::model::{ControlChannel, SessionSummary};
+use crate::claude::model::{Assistant, ControlChannel, SessionSummary};
 use crate::machines::grants::Grant;
 use crate::mcp::{Caller, ToolError};
 use crate::state::AppState;
@@ -35,13 +35,15 @@ pub(crate) struct Me {
     pub project_name: Option<String>,
     /// This computer's name.
     pub computer: String,
+    /// A ChatGPT conversation (absent: Claude Code).
+    pub assistant: Option<Assistant>,
 }
 
-fn unknown_caller() -> ToolError {
+pub(crate) fn unknown_caller() -> ToolError {
     ToolError::new(
         "unknown_session",
-        "Mother Claude could not tell which Claude Code session is calling, so it cannot say \
-         who this comes from. If this session started moments ago, try again.",
+        "Mother Claude could not tell which session is calling, so it cannot say who this comes \
+         from. If this session started moments ago, try again.",
     )
 }
 
@@ -75,6 +77,7 @@ pub(crate) async fn me_if_known(state: &AppState, caller: &Caller) -> Option<Me>
         project,
         project_name,
         computer: crate::machines::this_name(state),
+        assistant: caller.assistant,
     })
 }
 
@@ -291,6 +294,8 @@ pub(crate) struct Target {
     /// The user paused it in Mother Claude (`SessionSummary::paused`): it
     /// takes no message from another session until they resume it.
     pub paused_by_hand: bool,
+    /// A ChatGPT conversation (absent: Claude Code).
+    pub assistant: Option<Assistant>,
 }
 
 impl Target {
@@ -311,7 +316,7 @@ fn word<T: serde::Serialize>(v: T) -> String {
 pub(crate) async fn from_summary(state: &AppState, s: &SessionSummary) -> Target {
     let reach = if state.bridge.thread(&s.id).await.is_some() {
         Reach::Api
-    } else if crate::claude::owned::has_handle(state, &s.id) {
+    } else if (s.live && !s.is_claude()) || crate::claude::owned::has_handle(state, &s.id) {
         Reach::Owned
     } else if !s.live {
         Reach::Continue
@@ -339,7 +344,13 @@ pub(crate) async fn from_summary(state: &AppState, s: &SessionSummary) -> Target
         surface: word(s.surface),
         lives_on: s.lives_on.as_ref().map(|l| l.machine.clone()),
         paused_by_hand: s.paused.as_ref().is_some_and(|p| p.kind == "manual"),
+        assistant: s.assistant,
     }
+}
+
+/// Whose session a paired computer's summary describes.
+fn assistant_of(v: &Value) -> Option<Assistant> {
+    serde_json::from_value(v.get("assistant")?.clone()).ok()
 }
 
 /// A session a paired computer described (its summary's JSON).
@@ -384,17 +395,20 @@ pub(crate) fn from_value(v: &Value, machine: &str, computer: &str) -> Option<Tar
         surface: s("surface").unwrap_or_default(),
         lives_on: None,
         paused_by_hand: v.pointer("/paused/kind").and_then(Value::as_str) == Some("manual"),
+        assistant: assistant_of(v),
         id,
     })
 }
 
-/// A row of `session_list`.
-pub(crate) fn row(t: &Target) -> Value {
+/// A row of `session_list`. `to`: who asks; ChatGPT, whose answers come from
+/// OpenAI, gets names and projects, never where anything is on the disk.
+pub(crate) fn row(t: &Target, to: Option<Assistant>) -> Value {
     super::approve::strip_nulls(json!({
         "id": t.id,
         "name": t.name,
+        "assistant": t.assistant,
         "project": Some(&t.project_name).filter(|p| !p.is_empty()),
-        "folder": Some(&t.cwd).filter(|c| !c.is_empty()),
+        "folder": Some(&t.cwd).filter(|c| !c.is_empty() && to.is_none()),
         "computer": t.computer,
         "here": t.place.is_here(),
         "live": t.live,
@@ -754,6 +768,7 @@ pub(crate) async fn list(
     let now = crate::claude::registry::now_ms();
     let q = a.query.as_deref().map(str::to_lowercase);
     let mine = me.map(|m| m.session.as_str());
+    let to = me.and_then(|m| m.assistant);
     let mut rows: Vec<Target> = Vec::new();
     let mut computers: Vec<Value> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
@@ -841,12 +856,18 @@ pub(crate) async fn list(
     }
     let mut out = json!({
         "you": me.map(|m| json!({ "id": m.session, "name": m.name, "computer": m.computer })),
-        "sessions": rows.iter().map(row).collect::<Vec<_>>(),
+        "sessions": rows.iter().map(|t| row(t, to)).collect::<Vec<_>>(),
         "computers": computers,
         "reach": REACH_KEY,
     });
     if a.projects {
-        out["projects"] = Value::Array(projects(state, place.as_ref()).await);
+        let mut found = projects(state, place.as_ref()).await;
+        if to.is_some() {
+            for p in found.iter_mut().filter_map(Value::as_object_mut) {
+                p.remove("folder");
+            }
+        }
+        out["projects"] = Value::Array(found);
     }
     if !notes.is_empty() {
         out["notes"] = json!(notes);

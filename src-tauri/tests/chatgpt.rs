@@ -16,6 +16,7 @@ mod kept;
 use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use mother_claude_lib::chatgpt::rpc::RpcError;
@@ -84,6 +85,20 @@ impl Fake {
     }
 }
 
+/// Claude's part of this program, once: a fake CLI, and a config directory
+/// that is never the user's own.
+fn setup() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    ONCE.get_or_init(|| {
+        let fake = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-claude.py");
+        let _ = std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755));
+        std::env::set_var("MOTHER_CLAUDE_CLI", &fake);
+        std::env::remove_var("MOTHER_CLAUDE_SIDECAR");
+        let unused = kept::tempdir().unwrap().keep().join("unused-config");
+        std::env::set_var("CLAUDE_CONFIG_DIR", unused);
+    });
+}
+
 struct Test {
     st: AppState,
     fake: Fake,
@@ -97,6 +112,7 @@ impl Test {
     }
 
     async fn with(options: Value, auth: Auth) -> Self {
+        setup();
         let fake = Fake::new(options);
         let home = kept::tempdir().unwrap().keep();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

@@ -1,7 +1,8 @@
 import { ChangeDetectionStrategy, Component, computed, input } from '@angular/core';
 
 import { TPipe } from '../core/i18n/t.pipe';
-import { runsUnapproved, sessionTalkInput } from '../core/session-talk';
+import { runsUnapproved, sessionTalkInput, sessionTalkLeaves } from '../core/session-talk';
+import { IconComponent } from './icon.component';
 
 /**
  * What a session asks to do with another one (the pending card's body for
@@ -12,11 +13,14 @@ import { runsUnapproved, sessionTalkInput } from '../core/session-talk';
 @Component({
   selector: 'mc-session-talk-action',
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [TPipe],
+  imports: [IconComponent, TPipe],
   template: `
     @if (view(); as v) {
+      @if (leaves()) {
+        <p class="leaves"><mc-icon name="info" [size]="14" /> {{ leaves() }}</p>
+      }
       <dl class="kv">
-        @if (v.action !== 'start') {
+        @if (v.action !== 'start' && v.action !== 'list') {
           <dt>{{ 'Session' | t }}</dt>
           <dd>
             {{ v.sessionName }}
@@ -37,6 +41,15 @@ import { runsUnapproved, sessionTalkInput } from '../core/session-talk';
         <dt>{{ 'Computer' | t }}</dt>
         <dd>{{ v.here ? ('This one' | t) : v.computer }}</dd>
         @switch (v.action) {
+          @case ('list') {
+            <dt>{{ 'Sees' | t }}</dt>
+            <dd>
+              {{ 'Your sessions’ names, projects and computers, and whether they run' | t }}
+              <span class="muted small block">{{
+                'Not what was said in them: each of those is asked about.' | t
+              }}</span>
+            </dd>
+          }
           @case ('read') {
             <dt>{{ 'Reads' | t }}</dt>
             <dd>
@@ -49,7 +62,10 @@ import { runsUnapproved, sessionTalkInput } from '../core/session-talk';
             <dd>
               <pre class="msg">{{ v.message }}</pre>
               <span class="muted small block">{{
-                'A new session Mother Claude runs, in the folder above.' | t
+                (v.toChatGpt
+                  ? 'A new ChatGPT conversation Mother Claude runs, in the folder above.'
+                  : 'A new session Mother Claude runs, in the folder above.'
+                ) | t
               }}</span>
             </dd>
           }
@@ -94,6 +110,17 @@ import { runsUnapproved, sessionTalkInput } from '../core/session-talk';
       .block {
         display: block;
       }
+      .leaves {
+        display: flex;
+        gap: 0.35rem;
+        align-items: baseline;
+        margin: 0 0 0.5rem;
+        font-size: 0.85rem;
+      }
+      .leaves mc-icon {
+        flex: none;
+        align-self: center;
+      }
       .warn {
         color: var(--red);
       }
@@ -113,5 +140,9 @@ export class SessionTalkActionComponent {
   readonly input = input<unknown>(undefined);
 
   protected readonly view = computed(() => sessionTalkInput(this.input()));
+  protected readonly leaves = computed(() => {
+    const v = this.view();
+    return v ? sessionTalkLeaves(v) : '';
+  });
   protected readonly unapproved = computed(() => runsUnapproved(this.view()?.permissionMode ?? ''));
 }

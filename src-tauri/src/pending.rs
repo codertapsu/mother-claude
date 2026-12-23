@@ -1444,6 +1444,10 @@ pub(crate) async fn settle_covered(state: &AppState, rule: &rules::Rule) {
                 )
             })
         } else if item.source == PendingSource::Session {
+            // Between Claude and ChatGPT: asked each time.
+            if crate::mcp::sessions::crosses(&item) {
+                continue;
+            }
             // Talking to another session: the asking session's project, from
             // the card's input (`mcp::sessions`).
             let field = |k: &str| {

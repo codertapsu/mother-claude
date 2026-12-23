@@ -1,13 +1,14 @@
 //! Sessions working together (docs/MCP.md "Sessions working together"): the
-//! `session_*` tools let a Claude Code session find the user's other
-//! sessions — on this computer and on the paired computers that show theirs
-//! here — read what one said, message it, ask it something and wait for its
-//! answer, or start a new one in a project.
+//! `session_*` tools let a Claude Code session or a ChatGPT conversation
+//! find the user's other sessions — on this computer and on the paired
+//! computers that show theirs here — read what one said, message it, ask it
+//! something and wait for its answer, or start a new one in a project.
 //!
 //! * `session_list {computer?, query?, live_only?, limit?, projects?}` —
 //!   who else there is: id, name, project, folder, computer, live, status,
 //!   last activity, how a message reaches it, its permission mode (and, with
-//!   `projects`, the folders a session can start in). No approval.
+//!   `projects`, the folders a session can start in). No approval for a
+//!   Claude session; a ChatGPT conversation asks, and gets no folders.
 //! * `session_read {session, computer?, last?, include_tools?}` — its last
 //!   messages, read only.
 //! * `session_send {session, computer?, message, start_if_ended?}` — a
@@ -27,7 +28,8 @@
 //! permission prompts (`bypassPermissions`, `dontAsk`) makes the card
 //! dangerous: only someone with the dangerous right may allow it, and only
 //! a permission that says it covers such sessions (`ungated`, saved with
-//! that right) covers it.
+//! that right) covers it. Between Claude and ChatGPT the card says whose
+//! words go to whom ([`approve::Card::crosses`]).
 //!
 //! **Delivery.** Here, through what the dashboard's composer uses
 //! (`routes::control::deliver_message`: an owned session, an HTTP API
@@ -59,6 +61,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::{Registry, ToolAnnotations, ToolCtx, ToolDef, ToolError, ToolOutput};
+use crate::claude::model::PendingItem;
 use crate::state::AppState;
 
 /// How long an approval waits for someone to answer.
@@ -78,14 +81,15 @@ const ASK_LIMIT: Duration = Duration::from_secs(42 * 60);
 /// Turn ends kept (the newest).
 const TURNS_KEPT: usize = 256;
 
-// ─── the turns owned sessions end ─────────────────────────────────────────────
+// ─── the turns our sessions end ───────────────────────────────────────────────
 
-/// How an owned session's last turn ended (its stream's `result`).
+/// How the last turn of a session Mother Claude runs ended (an owned
+/// session's `result`, a ChatGPT conversation's last message).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TurnEnd {
     /// Turns ended since Mother Claude started.
     pub count: u64,
-    /// The `result` text: the turn's last message.
+    /// The turn's last message.
     pub text: Option<String>,
     pub is_error: bool,
     /// Messages still queued started the next turn at once.
@@ -94,7 +98,7 @@ pub(crate) struct TurnEnd {
     pub at: i64,
 }
 
-/// The turns owned sessions here ended, for `session_ask` and a waiting
+/// The turns those sessions ended, for `session_ask` and a waiting
 /// `session_start` (`McpState::turns`): the newest [`TURNS_KEPT`].
 #[derive(Debug, Default)]
 pub struct Turns {
@@ -127,10 +131,18 @@ impl Turns {
     }
 }
 
-/// An owned session's turn ended (`claude::control`, its stream's
-/// `result`): `more` when queued messages start the next one at once.
+/// A turn ended (`claude::control`: an owned session's `result`;
+/// `chatgpt::threads`): `more` when messages that wait start the next one at
+/// once.
 pub fn turn_ended(state: &AppState, id: &str, text: Option<&str>, is_error: bool, more: bool) {
     state.mcp.turns().note(id, text, is_error, more);
+}
+
+/// Whether a card of these tools ([`approve::item`]) is between Claude and
+/// ChatGPT.
+pub fn crosses(item: &PendingItem) -> bool {
+    let who = |k: &str| item.input.as_ref().and_then(|i| i.get(k)).cloned();
+    who("assistant") != who("fromAssistant")
 }
 
 // ─── the tools ─────────────────────────────────────────────────────────────────
@@ -223,18 +235,19 @@ const COMPUTER: &str = "Which computer: this one (\"here\") or a paired computer
                         shows its sessions here.";
 
 pub(crate) fn register(r: &mut Registry) {
-    r.add(
+    r.add_with_limit(
         def(
             "session_list",
-            "List other Claude Code sessions",
-            "List the user's other Claude Code sessions that Mother Claude knows: on this \
-             computer and on the paired computers that show theirs here. Each has an id, a \
-             name, its project and folder, the computer, whether it runs now and its status, \
-             when it was last active, how a message reaches it, and its permission mode. \
-             Without a query: the ones running, waiting or active in the last 24 hours; with \
-             one: every session whose name, project, folder, last prompt or id matches. \
-             projects: true also lists the project folders a new session can start in \
-             (session_start). Read-only, no approval.",
+            "List other sessions",
+            "List the user's other sessions that Mother Claude knows, on this computer and on \
+             the paired computers that show theirs here: Claude Code sessions, and ChatGPT \
+             conversations (assistant: chatgpt). Each has an id, a name, its project and \
+             folder, the computer, whether it runs now and its status, when it was last active, \
+             how a message reaches it, and its permission mode. Without a query: the ones \
+             running, waiting or active in the last 24 hours; with one: every session whose \
+             name, project, folder, last prompt or id matches. projects: true also lists the \
+             projects a new session can start in (session_start). Read-only: no approval for a \
+             Claude Code session; a ChatGPT conversation asks the user first.",
             json!({
                 "type": "object",
                 "properties": {
@@ -253,11 +266,16 @@ pub(crate) fn register(r: &mut Registry) {
                 ..Default::default()
             },
         ),
+        Some(TALK_LIMIT),
         |ctx: ToolCtx, args: Value| async move {
             let limit = number(&args, "limit")?
                 .map(|n| (n as usize).clamp(1, LIST_MAX))
                 .unwrap_or(LIST_DEFAULT);
             let me = target::me_if_known(&ctx.state, &ctx.caller).await;
+            if ctx.caller.assistant.is_some() {
+                let me = me.as_ref().ok_or_else(target::unknown_caller)?;
+                approve::approve(&ctx.state, approve::Card::list(me)).await?;
+            }
             let v = target::list(
                 &ctx.state,
                 me.as_ref(),
@@ -278,10 +296,10 @@ pub(crate) fn register(r: &mut Registry) {
         def(
             "session_read",
             "Read another session",
-            "Read the last messages of another Claude Code session (here or on a paired \
-             computer): what its user asked and what it answered, newest last; with \
-             include_tools, the tools it ran too. Asks the user's approval in Mother Claude \
-             unless a permission covers it.",
+            "Read the last messages of another session (a Claude Code session or a ChatGPT \
+             conversation, here or on a paired computer): what its user asked and what it \
+             answered, newest last; with include_tools, the tools it ran too. Asks the user's \
+             approval in Mother Claude unless a permission covers it.",
             json!({
                 "type": "object",
                 "properties": {
@@ -324,12 +342,13 @@ pub(crate) fn register(r: &mut Registry) {
         def(
             "session_send",
             "Message another session",
-            "Send a message to another Claude Code session (here or on a paired computer) and \
-             return at once. The message starts with a line saying it comes from this session \
-             and how to answer (session_send back to this session's id). A session that ended \
-             is continued with the message as a session Mother Claude runs, unless \
-             start_if_ended is false. Asks the user's approval in Mother Claude unless a \
-             permission covers it. To wait for the answer, use session_ask.",
+            "Send a message to another session (a Claude Code session or a ChatGPT \
+             conversation, here or on a paired computer) and return at once. The message starts \
+             with a line saying it comes from this session and how to answer (session_send back \
+             to this session's id). A session that ended is continued with the message as a \
+             session Mother Claude runs, unless start_if_ended is false. Asks the user's \
+             approval in Mother Claude unless a permission covers it. To wait for the answer, \
+             use session_ask.",
             json!({
                 "type": "object",
                 "properties": {
@@ -370,13 +389,13 @@ pub(crate) fn register(r: &mut Registry) {
         def(
             "session_ask",
             "Ask another session",
-            "Ask another Claude Code session (here or on a paired computer) something and wait \
-             for its answer: the question goes to it as a message saying it comes from this \
-             session, and when that session's turn ends its reply is returned. Waits up to \
-             timeout_s (default 300, at most 1800); on a timeout it says what it knows and \
-             session_read shows the answer later. A session that ended is continued with the \
-             question unless start_if_ended is false. Asks the user's approval in Mother Claude \
-             unless a permission covers it.",
+            "Ask another session (a Claude Code session or a ChatGPT conversation, here or on a \
+             paired computer) something and wait for its answer: the question goes to it as a \
+             message saying it comes from this session, and when that session's turn ends its \
+             reply is returned. Waits up to timeout_s (default 300, at most 1800); on a timeout \
+             it says what it knows and session_read shows the answer later. A session that ended \
+             is continued with the question unless start_if_ended is false. Asks the user's \
+             approval in Mother Claude unless a permission covers it.",
             json!({
                 "type": "object",
                 "properties": {

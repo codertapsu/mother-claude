@@ -262,6 +262,60 @@ describe('PendingCardComponent: a session working with another', () => {
     );
   });
 
+  it('says whose words go where between Claude and ChatGPT', () => {
+    const body = (el: HTMLElement) => text(el.querySelector('mc-session-talk-action'));
+    const input = send().input as object;
+    const cases: [object, string, string][] = [
+      [
+        { action: 'ask', here: true, assistant: 'chatgpt' },
+        'Ask the ChatGPT conversation “Video dubbing”?',
+        'It goes to ChatGPT (OpenAI).',
+      ],
+      [
+        { action: 'read', assistant: 'chatgpt' },
+        'Read the ChatGPT conversation “Video dubbing” on DESKTOP-PC?',
+        'What ChatGPT says goes to Claude (Anthropic).',
+      ],
+      [
+        { action: 'ask', here: true, fromAssistant: 'chatgpt' },
+        'Ask the session “Video dubbing”?',
+        'What Claude says there goes to ChatGPT (OpenAI).',
+      ],
+      [
+        { action: 'send', here: true, fromAssistant: 'chatgpt' },
+        'Message the session “Video dubbing”?',
+        'What ChatGPT says goes to Claude (Anthropic).',
+      ],
+      [
+        { action: 'start', here: true, assistant: 'chatgpt', sessionProject: 'app' },
+        'Start a ChatGPT conversation in app?',
+        'It goes to ChatGPT (OpenAI).',
+      ],
+      [
+        { action: 'list', here: true, fromAssistant: 'chatgpt' },
+        'Show ChatGPT which sessions you have?',
+        'Their names go to ChatGPT (OpenAI).',
+      ],
+    ];
+    cases.forEach(([over, title, leaves], n) => {
+      const { el, fixture } = render(send({ id: `req-x${n}`, input: { ...input, ...over } }));
+      expect(text(el.querySelector('.title'))).toBe(title);
+      expect(text(el.querySelector('.leaves'))).toBe(leaves);
+      fixture.destroy();
+    });
+    // The list names no session, and what is in them is asked about apart.
+    const { el } = render(
+      send({ id: 'req-list', input: { action: 'list', fromAssistant: 'chatgpt' } }),
+    );
+    expect(body(el)).toContain('each of those is asked about');
+    expect(body(el)).not.toContain('Session ');
+    // Two of one kind: nothing leaves for another company.
+    for (const over of [{}, { assistant: 'chatgpt', fromAssistant: 'chatgpt' }]) {
+      const { el } = render(send({ id: 'req-same', input: { ...input, ...over } }));
+      expect(el.querySelector('.leaves')).toBeNull();
+    }
+  });
+
   it("reads the server's title and detail in the language shown", async () => {
     expect(pendingTitle('Ask the session “Video dubbing”')).toBe(
       'Ask the session “Video dubbing”?',
@@ -278,9 +332,25 @@ describe('PendingCardComponent: a session working with another', () => {
         'Nhắn cho phiên “Video dubbing” trên DESKTOP-PC?',
       );
       expect(sessionTalkDetail('“Docs writer” sends: hi')).toBe('“Docs writer” gửi: hi');
+      expect(pendingTitle('Ask the ChatGPT conversation “Launch”')).toBe(
+        'Hỏi cuộc trò chuyện ChatGPT “Launch”?',
+      );
+      expect(pendingTitle('See which sessions you have')).toBe(
+        'Cho ChatGPT xem bạn có những phiên nào?',
+      );
+      expect(
+        sessionTalkDetail(
+          'What Claude says there goes to ChatGPT (OpenAI). “Launch” asks, and waits for the answer: hi',
+        ),
+      ).toBe(
+        'Lời của Claude ở đó được gửi cho ChatGPT (OpenAI). “Launch” hỏi, và chờ câu trả lời: hi',
+      );
     } finally {
       await useLanguage('en');
     }
+    expect(pendingTitle('Start a ChatGPT conversation in app on DESKTOP-PC')).toBe(
+      'Start a ChatGPT conversation in app on DESKTOP-PC?',
+    );
     expect(sessionTalkDetail('Something else.')).toBe('Something else.');
     expect(sessionTalkInput({ action: 'dance' })).toBeNull();
     expect(sessionTalkInput(null)).toBeNull();

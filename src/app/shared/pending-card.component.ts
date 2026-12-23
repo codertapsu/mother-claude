@@ -332,6 +332,10 @@ export class PendingCardComponent {
   protected readonly isSessionTalk = computed(
     () => (this.full()?.source ?? this.item().source) === 'session',
   );
+  /** A ChatGPT conversation asks (its card about another session). */
+  protected readonly fromChatGpt = computed(
+    () => sessionTalkInput(this.full()?.input)?.fromChatGpt ?? false,
+  );
   /** What Mother Claude can remember of the answer (the server's offer). */
   protected readonly offer = computed<GrantOffer | null>(() => this.full()?.grant ?? null);
   /** *Allow for…*: an offer nothing blocks. */

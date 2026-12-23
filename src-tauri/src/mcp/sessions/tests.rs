@@ -9,7 +9,7 @@ use super::approve::{self, Action, Card};
 use super::format::{self, Kind};
 use super::target::{self, Me, Place, Reach, Target};
 use crate::claude::model::{
-    PendingKind, PendingSource, RuleKind, RuleScope, UiEvent, UiKind, UiRole, UiTool,
+    Assistant, PendingKind, PendingSource, RuleKind, RuleScope, UiEvent, UiKind, UiRole, UiTool,
 };
 use crate::pending::{self, Decision, Remember};
 use crate::server::context::{ClientContext, Principal};
@@ -25,6 +25,7 @@ fn me() -> Me {
         project: Some("/tmp/proj".into()),
         project_name: Some("proj".into()),
         computer: "Studio Mac".into(),
+        assistant: None,
     }
 }
 
@@ -217,7 +218,7 @@ fn another_computers_summary_reads_back() {
         Reach::Continue
     );
     assert!(target::from_value(&json!({"id": "../x"}), "m1", "D").is_none());
-    let row = target::row(&t);
+    let row = target::row(&t, None);
     assert_eq!(row["reach"], "hooks");
     assert_eq!(row["here"], false);
     assert!(row.get("waitingFor").is_none(), "nulls left out: {row}");
@@ -286,11 +287,11 @@ fn a_read_counts_messages_and_keeps_the_tools_between_them() {
     assert_eq!(all.len(), 5, "the tool between two messages comes along");
     assert!(all[1].contains("[tool Bash] cargo test"), "{all:?}");
     let t = target(OTHER, Place::Here, true, 0);
-    let read = format::render(&t, &plain, 10);
+    let read = format::render(&t, &plain, 10, None);
     assert!(read.starts_with("Session “Video dubbing” (multilingual-dubbed-video, on Studio Mac)"));
     assert!(read.contains(&format!("Session id: {OTHER}")));
     assert!(read.ends_with("[assistant]\nthree"), "{read}");
-    assert!(format::render(&t, &[], 3).ends_with("No messages yet."));
+    assert!(format::render(&t, &[], 3, None).ends_with("No messages yet."));
 }
 
 #[test]
@@ -322,6 +323,7 @@ fn send_card<'a>(m: &'a Me, t: &'a Target, dangerous: Option<String>) -> Card<'a
         action: Action::Send,
         me: m,
         target: Some(t),
+        to: t.assistant,
         computer: t.computer.clone(),
         machine: t.place.machine().map(str::to_string),
         folder: Some(t.cwd.clone()),
@@ -511,6 +513,149 @@ async fn a_permission_saved_for_the_project_settles_the_cards_still_waiting() {
 }
 
 #[test]
+fn between_claude_and_chatgpt_the_card_says_whose_words_go_where() {
+    let chatgpt = Some(Assistant::ChatGpt);
+    let claude = me();
+    let gpt = Me {
+        name: "Launch post".into(),
+        assistant: chatgpt,
+        ..me()
+    };
+    let post = Target {
+        assistant: chatgpt,
+        name: "Launch post".into(),
+        ..target(OTHER, Place::Here, true, 0)
+    };
+    let work = target(OTHER, Place::Here, true, 0);
+    let card = |me, t, action| {
+        let c = Card {
+            action,
+            ..send_card(me, t, None)
+        };
+        let item = approve::item(&c);
+        (item.title, item.detail.unwrap(), item.grant.is_some())
+    };
+    let to_openai = "It goes to ChatGPT (OpenAI). “Docs writer” ";
+    let said = "What Claude says there goes to ChatGPT (OpenAI). “Launch post” ";
+    let back = "What ChatGPT says goes to Claude (Anthropic). ";
+    for (me, t, action, title, detail) in [
+        (
+            &claude,
+            &post,
+            Action::Send,
+            "Message the ChatGPT conversation “Launch post”",
+            to_openai,
+        ),
+        (
+            &claude,
+            &post,
+            Action::Ask,
+            "Ask the ChatGPT conversation “Launch post”",
+            to_openai,
+        ),
+        (
+            &claude,
+            &post,
+            Action::Read,
+            "Read the ChatGPT conversation “Launch post”",
+            back,
+        ),
+        (
+            &gpt,
+            &work,
+            Action::Read,
+            "Read the session “Video dubbing”",
+            said,
+        ),
+        (
+            &gpt,
+            &work,
+            Action::Ask,
+            "Ask the session “Video dubbing”",
+            said,
+        ),
+        (
+            &gpt,
+            &work,
+            Action::Send,
+            "Message the session “Video dubbing”",
+            back,
+        ),
+    ] {
+        let (says, more, offers) = card(me, t, action);
+        assert_eq!(says, title);
+        assert!(more.starts_with(detail), "{more}");
+        assert!(!offers, "asked each time");
+    }
+    // Two of one kind: as ever.
+    let (_, detail, offers) = card(&gpt, &post, Action::Send);
+    assert!(detail.starts_with("“Launch post” sends: ") && offers);
+
+    // The list is asked about for ChatGPT only (the tool), and says why.
+    let c = Card::list(&gpt);
+    assert!(c.crosses());
+    let item = approve::item(&c);
+    assert_eq!(item.tool_name.as_deref(), Some("session_list"));
+    assert!(item
+        .detail
+        .unwrap()
+        .starts_with("Their names go to ChatGPT (OpenAI)."));
+}
+
+#[tokio::test]
+async fn a_permission_for_sessions_leaves_what_crosses_to_a_card() {
+    let st = state();
+    st.rules
+        .add(crate::pending::rules::sessions_everywhere(true, "Mac"));
+    let m = me();
+    let t = Target {
+        assistant: Some(Assistant::ChatGpt),
+        ..target(OTHER, Place::Here, true, 0)
+    };
+    let task = {
+        let (st, m) = (st.clone(), m.clone());
+        tokio::spawn(async move { approve::approve(&st, send_card(&m, &t, None)).await })
+    };
+    let card = waiting_card(&st).await;
+    // Nor does one that is saved while the card waits answer it.
+    let rule = st.rules.list().0[0].clone();
+    pending::settle_covered(&st, &rule).await;
+    assert_eq!(waiting_card(&st).await.id, card.id);
+    pending::respond(&st, ME, &card.id, Decision::allow(), &desktop())
+        .await
+        .unwrap();
+    assert!(task.await.unwrap().unwrap().rule.is_none());
+    // Between two of Claude's it answers, as ever.
+    let t = target(OTHER, Place::Here, true, 0);
+    let allowed = approve::approve(&st, send_card(&m, &t, None)).await;
+    assert!(allowed.unwrap().rule.is_some());
+}
+
+#[test]
+fn chatgpt_hears_names_never_where_things_are() {
+    let chatgpt = Some(Assistant::ChatGpt);
+    let t = target(OTHER, Place::Here, true, 0);
+    assert_eq!(target::row(&t, None)["folder"], "/tmp/video");
+    let row = target::row(&t, chatgpt);
+    assert!(row.get("folder").is_none(), "{row}");
+    assert_eq!(row["project"], "multilingual-dubbed-video");
+    assert!(format::header(&t, None).contains("\nFolder: /tmp/video\n"));
+    let header = format::header(&t, chatgpt);
+    assert!(!header.contains("/tmp/video"), "{header}");
+    assert!(header.ends_with(&format!("\nSession id: {OTHER}")));
+    // Its own messages say who they are from.
+    let gpt = Me {
+        assistant: chatgpt,
+        ..me()
+    };
+    let line = format::attribution(&gpt, Kind::Question);
+    assert!(
+        line.starts_with("[Question from the ChatGPT conversation “Docs writer” (proj,"),
+        "{line}"
+    );
+}
+
+#[test]
 fn every_tool_is_registered_with_a_schema() {
     let r = crate::mcp::registry();
     for name in [
@@ -524,7 +669,7 @@ fn every_tool_is_registered_with_a_schema() {
         assert_eq!(t.def.input_schema["type"], "object", "{name}");
         assert!(t.def.description.len() > 80, "{name}");
     }
-    assert!(r.get("session_list").unwrap().limit.is_none());
+    assert!(r.get("session_list").unwrap().limit.is_some(), "it may ask");
     assert!(r.get("session_ask").unwrap().limit.unwrap() > Duration::from_secs(30 * 60));
 }
 
@@ -673,6 +818,7 @@ async fn these_two_sessions_talk_both_ways_without_asking() {
         project: Some("/tmp/video".into()),
         project_name: Some("video".into()),
         computer: "Studio Mac".into(),
+        assistant: None,
     };
     let mine = Target {
         id: ME.into(),
