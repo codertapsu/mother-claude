@@ -160,6 +160,109 @@ describe('teamJourney', () => {
     expect(j.stations.find((s) => s.id === 'integrate')?.title).toBe('Gate and merge');
   });
 
+  it('mac and windows: checked on both, and tried on each by a tester at the end alone', () => {
+    const j = teamJourney(builtin('mac-windows-delivery'));
+    const at = (id: string) => j.stations.find((s) => s.id === id);
+    // The testers only review: they take no lane of the work.
+    expect(at('work')?.lanes?.map((l) => l.id)).toEqual(['kind:developer', 'windows-developer']);
+    expect(at('gate')?.text).toContain('Then its checks: On Windows (any Windows computer).');
+    expect(at('gate')?.text).toContain('Work that comes from another computer is checked');
+    expect(at('gate')?.text).not.toContain('another team');
+    expect(at('review')?.who).toBe('Reviewer → The lead');
+    expect(at('final')?.who).toBe('Reviewer → Mac tester → Windows tester → The lead → You');
+    expect(at('final')?.stages?.map((s) => s.who)).toEqual(['Mac tester', 'Windows tester']);
+    expect(at('final')?.text).toMatch(/^Mother Claude first checks the whole change: .*Windows/);
+    // Without a computer or a team beside it, nothing comes from elsewhere.
+    const plain = teamJourney(builtin('end-to-end-delivery')).stations;
+    expect(plain.find((s) => s.id === 'gate')?.text).not.toContain('the same way');
+    expect(plain.find((s) => s.id === 'final')?.stages).toEqual([]);
+  });
+
+  it('a team that leads others: what they share first, then each its part, handed over', () => {
+    const t = builtin('several-teams');
+    const j = teamJourney(t);
+    const at = (id: string) => j.stations.find((s) => s.id === id);
+    const lanes = at('work')?.lanes ?? [];
+    expect(lanes.map((l) => [l.id, !!l.team])).toEqual([
+      ['contracts', false],
+      ['teams', true],
+    ]);
+    expect(lanes[1].detail).toContain('the lead asks you for them, you start them');
+    expect(at('work')?.text).toContain('A part for another team becomes a goal there');
+    expect(at('gate')?.text).toContain('What another team hands over is checked the same way');
+    const work = j.beats.filter((b) => b.station === 'work');
+    expect(work.map((b) => [b.lanes, b.tone])).toEqual([
+      [['contracts'], 'go'],
+      [['teams'], 'go'],
+      [['teams'], 'go'],
+      [['teams'], 'back'],
+      [['teams'], 'back'],
+    ]);
+    expect(work[0].caption).toBe(
+      'First what the teams share: Contracts and shell writes it, and the lead merges it.',
+    );
+    expect(work[3].caption).toBe('The work goes back to that team, with the output.');
+
+    // The ones a template names, each with its part; put together to be
+    // checked when one has a repository of its own.
+    const named: TeamTemplate = {
+      ...t,
+      teams: [
+        { id: 'pay', title: 'Pay', template: 'module-team', mount: 'apps/pay' },
+        {
+          id: 'map',
+          title: 'Map',
+          template: 'module-team',
+          owns: ['src/a/**', 'src/b/**', 'src/c/**', 'src/d/**'],
+        },
+      ],
+    };
+    const k = teamJourney(named);
+    const beside = (k.stations.find((s) => s.id === 'work')?.lanes ?? []).filter((l) => l.team);
+    expect(beside.map((l) => [l.id, l.title, l.detail])).toEqual([
+      ['team:pay', 'Pay', 'a team of its own · apps/pay, a repository of its own'],
+      ['team:map', 'Map', 'a team of its own · src/a/**, src/b/**, src/c/**, …'],
+    ]);
+    expect(k.stations.find((s) => s.id === 'final')?.text).toContain(
+      'Mother Claude first puts the repositories together, then checks the whole: The whole application.',
+    );
+    expect(at('final')?.text).toContain('Mother Claude first checks the whole change:');
+  });
+
+  it('a team started for another: its goals, its approvals and its work go by that team', () => {
+    const t = builtin('module-team');
+    const led = (plans: 'lead' | 'user', copy: boolean) =>
+      teamJourney(t, { plan: 'user', finish: 'user', leader: { label: 'shop', plans, copy } });
+    const j = led('lead', true);
+    const at = (x: typeof j, id: string) => x.stations.find((s) => s.id === id);
+    expect(j.stations[0]).toEqual(
+      expect.objectContaining({ id: 'brief', title: 'Its part', who: 'The lead of shop' }),
+    );
+    expect(at(j, 'approve')?.who).toBe('The lead of shop');
+    expect(at(j, 'approve')?.text).toContain('or passes them on to you');
+    // Nobody asks for your last verdict: yours is the one on the whole.
+    expect(at(j, 'final')?.who).toBe('Reviewer → The lead');
+    expect(at(j, 'finish')).toEqual(
+      expect.objectContaining({ title: 'Hand-over', actor: 'mc', who: 'Mother Claude' }),
+    );
+    expect(j.beats[j.beats.length - 1]).toEqual({
+      station: 'finish',
+      tone: 'done',
+      caption: 'The work is handed over to the shop team.',
+    });
+    // In a repository of its own that lead reads it there, and it finishes
+    // it itself; the plans are yours when the link says so.
+    const own = led('user', false);
+    expect(at(own, 'approve')?.who).toBe('You');
+    expect(at(own, 'final')?.who).toBe('Reviewer → The lead → You → The lead of shop');
+    expect(at(own, 'finish')?.title).toBe('Finish');
+    // It leads none itself.
+    const both = teamJourney(builtin('several-teams'), {
+      leader: { label: 'shop', plans: 'lead', copy: true },
+    });
+    expect(at(both, 'work')?.lanes?.some((l) => l.team)).toBe(false);
+  });
+
   it('follows the choices made when starting: who approves the plan and the finish', () => {
     const t = builtin('research');
     const lead = teamJourney(t, { plan: 'lead', finish: 'lead' });

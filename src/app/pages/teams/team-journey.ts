@@ -1,4 +1,5 @@
 import { tr } from '../../core/i18n/i18n';
+import { LinkPlans } from '../../core/team-links';
 import {
   Approver,
   DEFAULT_MAX_ROUNDS,
@@ -22,15 +23,18 @@ import {
   stagesOf,
   titleOf,
 } from './template-graph';
+import { sharedOf, teamsOf } from './template-teams';
 
 /**
  * How a team made from a template works, step by step, for *How it works*
  * (docs/TEAMS.md "How a team works"): the stations a goal and its tasks go
  * through — the brief, the plan and its approval, the work, the gate, the
  * review, the merge, the final review and the finish — each with who acts,
- * and the beats an animation steps through, the send-backs among them. It
- * reads the template only, as the server runs it: the charters say the
- * same (`charter::review_step`, `finish_step`).
+ * and the beats an animation steps through, the send-backs among them. A
+ * template that leads other teams has a lane for their work; a team started
+ * for another gets its goals from there and hands its work over. It reads
+ * the template (and that link) only, as the server runs it: the charters
+ * say the same (`charter::review_step`, `finish_step`, `teams`).
  */
 
 /** A station a goal's work passes. */
@@ -41,9 +45,9 @@ export type JourneyStep =
 export type JourneyActor = 'you' | 'lead' | 'roles' | 'mc';
 
 /** The work's lanes: a role, or the roles of one kind, who share its
- * tasks. */
+ * tasks; or another team, which does a part of it. */
 export interface JourneyLane {
-  /** A role's id, or `kind:<kind>`. */
+  /** A role's id, `kind:<kind>`, `team:<id>` or `teams`. */
   id: string;
   title: string;
   /** Who takes a task in it, for a sentence: "Fixer 1 or Fixer 2". */
@@ -54,6 +58,8 @@ export interface JourneyLane {
   detail: string;
   /** It changes no files. */
   readOnly: boolean;
+  /** Another team's: a part of the work it does on its own board. */
+  team?: boolean;
 }
 
 export interface JourneyStage {
@@ -94,11 +100,23 @@ export interface Journey {
   beats: JourneyBeat[];
 }
 
+/** The team a team is started for (docs/TEAMS.md "Teams that work for a
+ * team"): its goals come from there. */
+export interface JourneyLeader {
+  label: string;
+  /** Who approves the plans of those goals: that team's lead, or you. */
+  plans: LinkPlans;
+  /** It works in a copy of that team's project, whose work is handed over;
+   * else in a repository of its own, where it finishes it itself. */
+  copy: boolean;
+}
+
 /** Who approves a goal's plan and its finish, when the start sheet chose
- * (else the template's, else the lead). */
+ * (else the template's, else the lead), and the team it is started for. */
 export interface JourneyChoice {
   plan?: Approver;
   finish?: Approver;
+  leader?: JourneyLeader | null;
 }
 
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
@@ -176,6 +194,44 @@ export function journeyLanes(t: TeamTemplate): JourneyLane[] {
   return lanes;
 }
 
+/** The other teams a template leads, each a lane of the work: the ones it
+ * names, else one for whichever its lead asks for, when it says what they
+ * share. */
+export function teamLanes(t: TeamTemplate): JourneyLane[] {
+  const lane = (id: string, title: string, detail: string): JourneyLane => ({
+    id,
+    title,
+    name: title,
+    roles: [],
+    detail,
+    readOnly: false,
+    team: true,
+  });
+  const named = teamsOf(t);
+  if (named.length) {
+    return named.map((s, n) => {
+      const mount = str(s.mount);
+      const owns = (Array.isArray(s.owns) ? s.owns : []).map(str).filter(Boolean);
+      const where = mount
+        ? tr('{folder}, a repository of its own', { folder: mount })
+        : owns.slice(0, 3).join(', ') + (owns.length > 3 ? ', …' : '');
+      return lane(
+        `team:${str(s.id) || n}`,
+        str(s.title) || str(s.id),
+        [tr('a team of its own'), where].filter(Boolean).join(' · '),
+      );
+    });
+  }
+  if (!sharedOf(t).length) return [];
+  return [
+    lane(
+      'teams',
+      tr('Other teams'),
+      tr('each with a lead and a board of its own: the lead asks you for them, you start them'),
+    ),
+  ];
+}
+
 /** The lanes the work passes first: along the flow from where it starts
  * (each lane once), else the lanes at once. */
 function workPath(t: TeamTemplate, lanes: JourneyLane[]): { path: string[]; chained: boolean } {
@@ -211,6 +267,11 @@ function leadMerges(t: TeamTemplate): boolean {
   );
 }
 
+/** Where the repository of the team in lane `id` belongs in the whole. */
+function mountOf(t: TeamTemplate, id: string): string {
+  return str(teamsOf(t).find((s) => `team:${str(s.id)}` === id)?.mount);
+}
+
 /** The template's integration, whatever its JSON holds. */
 function integrationOf(t: TeamTemplate): Integration {
   return t.integration && typeof t.integration === 'object' ? t.integration : {};
@@ -232,8 +293,14 @@ function checksText(i: Integration, whole: boolean): string {
 
 /** How a team made from `t` works, and the beats that animate it. */
 export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journey {
-  const plan: Approver = choice.plan ?? t.approvals?.plan ?? 'lead';
-  const finish: Approver = choice.finish ?? t.approvals?.finish ?? 'lead';
+  // Started for another team, its goals come from there: that team's lead
+  // answers for them, and nobody asks for your last verdict, unless the
+  // link leaves them to you.
+  const leader = choice.leader ?? null;
+  const theirs = leader?.plans === 'lead';
+  const plan: Approver = leader ? 'user' : (choice.plan ?? t.approvals?.plan ?? 'lead');
+  const finish: Approver = theirs ? 'lead' : (choice.finish ?? t.approvals?.finish ?? 'lead');
+  const leading = leader ? tr('The lead of {team}', { team: leader.label }) : '';
   const i = integrationOf(t);
   const lead = leadOf(t);
   const leadTitle = lead ? titleOf(t, lead.id) : tr('The lead');
@@ -251,35 +318,61 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
   const leadReviews = !stages.length && i.review !== false;
   const max = t.review?.maxRounds;
   const rounds = typeof max === 'number' && max > 0 ? max : DEFAULT_MAX_ROUNDS;
-  const lanes = journeyLanes(t);
-  const { path, chained } = workPath(t, lanes);
+  const own = journeyLanes(t);
+  const { path, chained } = workPath(t, own);
+  // (A team that works for another leads none.)
+  const teams = leader ? [] : teamLanes(t);
+  const lanes = [...own, ...teams];
   const laneOf = (id: string) => lanes.find((l) => l.id === id);
   const laneTitle = (id: string) => laneOf(id)?.name ?? id;
-  // The lane a send-back returns to: the last one on the path that writes.
-  const doer = [...path].reverse().find((id) => !laneOf(id)?.readOnly) ?? path[0];
+  // The lane a send-back returns to: the last one on the path that writes,
+  // or the team that did it.
+  const doer =
+    teams[teams.length - 1]?.id ??
+    [...path].reverse().find((id) => !laneOf(id)?.readOnly) ??
+    path[0];
 
   const stations: JourneyStation[] = [];
   const beats: JourneyBeat[] = [];
 
-  stations.push({
-    id: 'brief',
-    title: tr('Brief'),
-    who: you,
-    actor: 'you',
-    icon: 'send',
-    text: t.folders?.length
-      ? tr(
-          'You choose its folders, on this computer or a paired one, and give the team a brief: what you want and what done looks like. The brief becomes its first goal.',
-        )
-      : tr(
-          'You choose a folder, or a new project, and give the team a brief: what you want and what done looks like. The brief becomes its first goal.',
-        ),
-  });
-  beats.push({
-    station: 'brief',
-    tone: 'go',
-    caption: tr('You give the team a brief: it becomes the team’s first goal.'),
-  });
+  if (leader) {
+    stations.push({
+      id: 'brief',
+      title: tr('Its part'),
+      who: leading,
+      actor: 'lead',
+      icon: 'send',
+      text: tr(
+        'The lead of the {team} team gives this one its part of the application and says what is true once it is done. It becomes a goal here.',
+        { team: leader.label },
+      ),
+    });
+    beats.push({
+      station: 'brief',
+      tone: 'go',
+      caption: tr('The {team} team gives it a part of the application.', { team: leader.label }),
+    });
+  } else {
+    stations.push({
+      id: 'brief',
+      title: tr('Brief'),
+      who: you,
+      actor: 'you',
+      icon: 'send',
+      text: t.folders?.length
+        ? tr(
+            'You choose its folders, on this computer or a paired one, and give the team a brief: what you want and what done looks like. The brief becomes its first goal.',
+          )
+        : tr(
+            'You choose a folder, or a new project, and give the team a brief: what you want and what done looks like. The brief becomes its first goal.',
+          ),
+    });
+    beats.push({
+      station: 'brief',
+      tone: 'go',
+      caption: tr('You give the team a brief: it becomes the team’s first goal.'),
+    });
+  }
 
   stations.push({
     id: 'plan',
@@ -287,9 +380,13 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
     who: leadTitle,
     actor: 'lead',
     icon: 'list',
-    text: tr(
-      'The lead agrees the approach with you, writes the plan as a file and splits it into tasks on the board: who does each, what it waits for, and how it is checked.',
-    ),
+    text: theirs
+      ? tr(
+          'The lead writes the plan as a file and splits it into tasks on the board: who does each, what it waits for, and how it is checked.',
+        )
+      : tr(
+          'The lead agrees the approach with you, writes the plan as a file and splits it into tasks on the board: who does each, what it waits for, and how it is checked.',
+        ),
   });
   beats.push({
     station: 'plan',
@@ -297,32 +394,52 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
     caption: tr('The lead writes the plan and its tasks.'),
   });
 
-  stations.push(
-    plan === 'user'
-      ? {
-          id: 'approve',
-          title: tr('Plan approval'),
-          who: you,
-          actor: 'you',
-          icon: 'check',
-          text: tr(
-            'You approve the plan, here or on your phone, or send it back with a note. Its tasks wait until you do.',
-          ),
-        }
-      : {
-          id: 'approve',
-          title: tr('Plan approval'),
-          who: leadTitle,
-          actor: 'lead',
-          icon: 'check',
-          text: tr('The lead approves its own plan, and the work starts at once.'),
-        },
-  );
-  beats.push({
-    station: 'approve',
-    tone: 'go',
-    caption: plan === 'user' ? tr('You approve the plan.') : tr('The lead approves its plan.'),
-  });
+  if (leader && theirs) {
+    const team = leader.label;
+    stations.push({
+      id: 'approve',
+      title: tr('Plan approval'),
+      who: leading,
+      actor: 'lead',
+      icon: 'check',
+      text: tr(
+        'The lead of the {team} team approves the plan and answers its questions, or passes them on to you. Its tasks wait until then.',
+        { team },
+      ),
+    });
+    beats.push({
+      station: 'approve',
+      tone: 'go',
+      caption: tr('The lead of the {team} team approves the plan.', { team }),
+    });
+  } else {
+    stations.push(
+      plan === 'user'
+        ? {
+            id: 'approve',
+            title: tr('Plan approval'),
+            who: you,
+            actor: 'you',
+            icon: 'check',
+            text: tr(
+              'You approve the plan, here or on your phone, or send it back with a note. Its tasks wait until you do.',
+            ),
+          }
+        : {
+            id: 'approve',
+            title: tr('Plan approval'),
+            who: leadTitle,
+            actor: 'lead',
+            icon: 'check',
+            text: tr('The lead approves its own plan, and the work starts at once.'),
+          },
+    );
+    beats.push({
+      station: 'approve',
+      tone: 'go',
+      caption: plan === 'user' ? tr('You approve the plan.') : tr('The lead approves its plan.'),
+    });
+  }
 
   stations.push({
     id: 'work',
@@ -330,9 +447,18 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
     who: lanes.length ? tr('The roles') : leadTitle,
     actor: lanes.length ? 'roles' : 'lead',
     icon: 'workflow',
-    text: tr(
-      'Mother Claude starts a role when one of its tasks can begin, as your limits allow, and stops it once it is idle. A worker reports what it did, with evidence, and proposes follow-up work instead of doing it.',
-    ),
+    text: [
+      tr(
+        'Mother Claude starts a role when one of its tasks can begin, as your limits allow, and stops it once it is idle. A worker reports what it did, with evidence, and proposes follow-up work instead of doing it.',
+      ),
+      ...(teams.length
+        ? [
+            tr(
+              'A part for another team becomes a goal there: its lead plans it, this team’s lead approves the plan, and the finished work comes back here.',
+            ),
+          ]
+        : []),
+    ].join(' '),
     lanes,
     handoffs: drawnFlow(t).map((h) => {
       const step = `${titleOf(t, h.from)} → ${titleOf(t, h.to)}`;
@@ -342,6 +468,31 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
   });
   if (!lanes.length) {
     beats.push({ station: 'work', tone: 'go', caption: tr('The lead does the work itself.') });
+  } else if (teams.length) {
+    if (path.length) {
+      beats.push({
+        station: 'work',
+        lanes: path,
+        tone: 'go',
+        caption: sharedOf(t).length
+          ? tr('First what the teams share: {role} writes it, and the lead merges it.', {
+              role: laneTitle(path[0]),
+            })
+          : tr('{role} takes the first task.', { role: laneTitle(path[0]) }),
+      });
+    }
+    beats.push({
+      station: 'work',
+      lanes: teams.map((l) => l.id),
+      tone: 'go',
+      caption: tr('Each team gets its part, and plans, builds and reviews it on its own board.'),
+    });
+    beats.push({
+      station: 'work',
+      lanes: [doer],
+      tone: 'go',
+      caption: tr('A team hands its work over: from here it goes on as any finished task.'),
+    });
   } else if (chained) {
     beats.push({
       station: 'work',
@@ -383,6 +534,21 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
     caption,
   });
   const doerTitle = doer ? laneTitle(doer) : leadTitle;
+  // What the one the work goes back to does with it, in words.
+  const goesBack = teams.length
+    ? tr('The work goes back to that team, with the output.')
+    : tr('The task goes back to {role}, with the output.', { role: doerTitle });
+  const passes = teams.length
+    ? tr('That team fixes it, and {command} passes.', { command: gate })
+    : tr('{role} fixes it, and {command} passes.', { role: doerTitle, command: gate });
+  const fixes = teams.length
+    ? tr('That team fixes what the findings name.')
+    : tr('{role} fixes what the findings name.', { role: doerTitle });
+  // Work that comes from elsewhere is checked too: another computer's once
+  // a check names one, another team's always.
+  const away =
+    checksOf(i).some((c) => !!str(c.machine)) &&
+    rolesOf(t).some((r) => r.lead !== true && !r.readOnly && !!str(r.machine));
 
   if (gate && auto) {
     stations.push({
@@ -397,6 +563,16 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
           { command: gate },
         ),
         ...(taskChecks ? [tr('Then its checks: {checks}.', { checks: taskChecks })] : []),
+        ...(away
+          ? [
+              tr(
+                'Work that comes from another computer is checked the same way, in a folder of its own.',
+              ),
+            ]
+          : []),
+        ...(teams.length
+          ? [tr('What another team hands over is checked the same way, in a folder of its own.')]
+          : []),
       ].join(' '),
       back: tr('A failure goes straight back to the worker, with the output.'),
     });
@@ -405,12 +581,8 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
       tone: 'back',
       caption: tr('Mother Claude runs {command}, and it fails.', { command: gate }),
     });
-    beats.push(sentBack(tr('The task goes back to {role}, with the output.', { role: doerTitle })));
-    beats.push({
-      station: 'gate',
-      tone: 'go',
-      caption: tr('{role} fixes it, and {command} passes.', { role: doerTitle, command: gate }),
-    });
+    beats.push(sentBack(goesBack));
+    beats.push({ station: 'gate', tone: 'go', caption: passes });
   }
 
   const backText = tr(
@@ -444,7 +616,7 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
               who: stageWho(t, firstBy),
             }),
     });
-    beats.push(sentBack(tr('{role} fixes what the findings name.', { role: doerTitle })));
+    beats.push(sentBack(fixes));
     if (gate && auto) {
       beats.push({
         station: 'gate',
@@ -470,7 +642,7 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
       tone: 'back',
       caption: tr('The lead reads the change and sends it back with findings.'),
     });
-    beats.push(sentBack(tr('{role} fixes what the findings name.', { role: doerTitle })));
+    beats.push(sentBack(fixes));
     if (gate && auto) {
       beats.push({
         station: 'gate',
@@ -514,15 +686,23 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
       ? [leadTitle]
       : [];
   if (finish === 'user' && finalWho[finalWho.length - 1] !== you) finalWho.push(you);
+  // In a repository of its own that team's lead reads it there, last.
+  if (leader && !leader.copy) finalWho.push(leading);
+  const tries = everyStage.filter((s) => s.finalOnly === true);
+  const checks = teams.some((l) => l.id.startsWith('team:') && !!mountOf(t, l.id))
+    ? tr('Mother Claude first puts the repositories together, then checks the whole: {checks}.', {
+        checks: wholeChecks,
+      })
+    : tr('Mother Claude first checks the whole change: {checks}.', { checks: wholeChecks });
   stations.push({
     id: 'final',
     title: tr('Final review'),
     who: finalWho.join(' → ') || leadTitle,
     actor: finish === 'user' ? 'you' : 'lead',
     icon: 'diff',
-    text: wholeChecks
-      ? `${tr('Mother Claude first checks the whole change: {checks}.', { checks: wholeChecks })} ${finalReviewWords(t, finish)}`
-      : finalReviewWords(t, finish),
+    text: wholeChecks ? `${checks} ${finalReviewWords(t, finish)}` : finalReviewWords(t, finish),
+    // Who takes part only here, and what for.
+    stages: tries.map((s) => ({ who: stageWho(t, s.by), focus: str(s.focus) })),
     back: tr('Changes asked for become fix tasks that the lead writes.'),
   });
   beats.push({
@@ -534,6 +714,26 @@ export function teamJourney(t: TeamTemplate, choice: JourneyChoice = {}): Journe
         : tr('Once every task is done, the whole change is reviewed.'),
   });
 
+  if (leader?.copy) {
+    const team = leader.label;
+    stations.push({
+      id: 'finish',
+      title: tr('Hand-over'),
+      who: tr('Mother Claude'),
+      actor: 'mc',
+      icon: 'check',
+      text: tr(
+        'The lead closes the goal with its report, and Mother Claude brings the approved work to the {team} team, which reviews and merges it. What that team asks for opens the goal again.',
+        { team },
+      ),
+    });
+    beats.push({
+      station: 'finish',
+      tone: 'done',
+      caption: tr('The work is handed over to the {team} team.', { team }),
+    });
+    return { stations, beats };
+  }
   const step = i.finish ?? 'keep';
   const kept =
     step === 'keep' && !branch ? tr('The work stays in the team’s folders.') : finishWords(i);

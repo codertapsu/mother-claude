@@ -27,6 +27,7 @@ import {
   TeamSlot,
 } from '../../core/team-links';
 import { PROJECT_NAME_MAX, TeamView, lines, projectNameProblem } from '../../core/teams';
+import { JourneyLeader } from './team-journey';
 
 /** The team a start is opened to work for, and what it is there: the lead's
  * request, or a team of that team's template. */
@@ -404,6 +405,12 @@ export class StartLinkComponent {
 
   /** The team works in a copy: the sheet asks for no project. */
   readonly inCopy = computed(() => !!this.leader() && this.place() === 'copy');
+
+  /** What the link makes of the way its goals go, for *How this team works*. */
+  readonly journey = computed<JourneyLeader | null>(() => {
+    const l = this.leader();
+    return l && { label: l.label, plans: this.plans(), copy: this.place() === 'copy' };
+  });
 
   private asked = 0;
 

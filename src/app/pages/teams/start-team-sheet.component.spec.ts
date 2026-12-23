@@ -255,8 +255,20 @@ describe('StartTeamSheetComponent', () => {
       );
       expect(leaders).toEqual(['None: it works on its own', 'shop — /Users/me/dev/shop']);
       expect(el().querySelector('select[name="project"]')).not.toBeNull();
+      const asked = () => el().querySelectorAll('fieldset.approver').length;
+      expect(asked()).toBe(2);
       await choose('led-by', 'shop');
       await looked();
+      // Its goals come from that team: nothing is asked about them here, and
+      // how the team works says who answers and where the work goes.
+      expect(asked()).toBe(0);
+      expect(text(el())).toContain('Leave it empty: the lead of shop gives it its goals.');
+      const who = [...el().querySelectorAll('mc-team-journey .who')].map((w) => text(w));
+      expect([who[0], who[2], who[who.length - 1]]).toEqual([
+        'The lead of shop',
+        'The lead of shop',
+        'Mother Claude',
+      ]);
       // Its first part nobody works on, with its template and its files, in
       // a copy: no project to choose.
       expect(text(el().querySelector('mc-start-link'))).toContain('Cards.');

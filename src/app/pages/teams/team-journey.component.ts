@@ -15,7 +15,13 @@ import {
 import { TPipe } from '../../core/i18n/t.pipe';
 import { Approver, TeamTemplate } from '../../core/teams';
 import { IconComponent } from '../../shared/icon.component';
-import { JourneyBeat, JourneyStation, JourneyStep, teamJourney } from './team-journey';
+import {
+  JourneyBeat,
+  JourneyLeader,
+  JourneyStation,
+  JourneyStep,
+  teamJourney,
+} from './team-journey';
 
 /** How long the animation stays on a beat. */
 const STEP_MS = 2600;
@@ -116,10 +122,16 @@ const reducedMotion = () =>
                 @for (l of s.lanes; track l.id) {
                   <li
                     class="lane"
+                    [class.team]="l.team"
                     [class.on]="laneOn(s, l.id)"
                     [class.back]="laneOn(s, l.id) && beat().tone === 'back'"
                   >
-                    <strong>{{ l.title }}</strong>
+                    <strong>
+                      @if (l.team) {
+                        <mc-icon name="layers" [size]="13" />
+                      }
+                      {{ l.title }}
+                    </strong>
                     @if (l.detail) {
                       <span class="detail">{{ l.detail }}</span>
                     }
@@ -374,6 +386,14 @@ const reducedMotion = () =>
           background 0.35s,
           transform 0.35s;
       }
+      .lane.team {
+        border-style: dashed;
+        border-color: var(--border-strong);
+      }
+      .lane.team mc-icon {
+        color: var(--accent-text);
+        vertical-align: -2px;
+      }
       .lane.on {
         border-color: var(--accent);
         background: var(--accent-soft);
@@ -449,6 +469,8 @@ export class TeamJourneyComponent {
    * start sheet chose (else the template's). */
   readonly plan = input<Approver | undefined>(undefined);
   readonly finish = input<Approver | undefined>(undefined);
+  /** The team it is started for, when it is to work for one. */
+  readonly leader = input<JourneyLeader | null>(null);
   /** Play on its own once in view (never under reduced motion). */
   readonly autoplay = input(true);
   private host?: HTMLElement;
@@ -456,7 +478,11 @@ export class TeamJourneyComponent {
   private readonly inView = signal(false);
 
   protected readonly journey = computed(() =>
-    teamJourney(this.template(), { plan: this.plan(), finish: this.finish() }),
+    teamJourney(this.template(), {
+      plan: this.plan(),
+      finish: this.finish(),
+      leader: this.leader(),
+    }),
   );
   protected readonly stations = computed(() => this.journey().stations);
   protected readonly beats = computed(() => this.journey().beats);

@@ -271,7 +271,10 @@ computer, its folder, or *changes nothing*; the flow's steps under them),
 Mother Claude's gate, the review stages or the lead's review, the lead's
 gate and merge of each task, the final review and the finish — each with
 who acts and what sends the work back (`pages/teams/team-journey.ts`,
-read from the template as the charters say it, never from a team). An
+read from the template as the charters say it, never from a team). A
+template that leads other teams — it names some, or the files they share —
+has a lane for their work too: first what they share, then each its part,
+handed over to the same gate and review. An
 animation walks a task through them: where the work is, which lanes have
 it, a gate that fails and a review that sends it back, then the approval
 and the finish, a caption saying each step (`aria-live`). It plays once in
@@ -282,8 +285,11 @@ that brief. *Start a team* shows the same walk under *How this team
 works*, following who you chose to approve the plan and the final review,
 and offers the examples above the brief (*Start from an example*: a brief
 of your own is replaced only once you say so); an example's brief shows
-what to have ready and what comes out. *Start…* on Teams › Templates
-opens *Start a team* on that template.
+what to have ready and what comes out. For a team that is to work for
+another (*Teams that work for a team*) the sheet asks neither question:
+the walk begins with the part that team's lead gives it, whose plan that
+lead approves (you, if you chose so), and ends with the hand-over.
+*Start…* on Teams › Templates opens *Start a team* on that template.
 
 **Teams › Templates** edits a template in a visual editor
 (`pages/teams/template-*`), with its JSON on a second tab kept in step:

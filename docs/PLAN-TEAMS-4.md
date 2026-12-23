@@ -507,7 +507,7 @@ that turned into several commits, or was done differently, says so here and unde
 ### M5 — Ready to use, and the release
 
 - [x] 1. `feat(teams): three templates for one application on every system`
-- [ ] 2. `feat(ui): examples and How it works for several teams`
+- [x] 2. `feat(ui): examples and How it works for several teams`
 - [ ] 3. `docs(help): several teams, every system`
 - [ ] 4. `docs(teams): Teams 4 is done`
 

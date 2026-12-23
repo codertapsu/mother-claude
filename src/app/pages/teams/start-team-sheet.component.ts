@@ -221,7 +221,12 @@ export interface StartPreset {
         @if (template(); as t) {
           <details class="how">
             <summary>{{ 'How this team works' | t }}</summary>
-            <mc-team-journey [template]="t" [plan]="approver()" [finish]="finisher()" />
+            <mc-team-journey
+              [template]="t"
+              [plan]="approver()"
+              [finish]="finisher()"
+              [leader]="leader()"
+            />
           </details>
         }
 
@@ -344,7 +349,10 @@ export interface StartPreset {
             (ngModelChange)="brief.set($event)"
           ></textarea>
           <span class="field-hint">{{
-            "The lead's first message. Without one it waits quietly." | t
+            leader()
+              ? ('Leave it empty: the lead of {team} gives it its goals. A brief of yours is one more, which you answer for.'
+                | t: { team: leader()!.label })
+              : ("The lead's first message. Without one it waits quietly." | t)
           }}</span>
           @if (chosen(); as x) {
             @if (x.setup) {
@@ -360,64 +368,67 @@ export interface StartPreset {
           }
         </div>
 
-        <fieldset class="approver">
-          <legend class="field-label">{{ "Each goal's plan" | t }}</legend>
-          <div class="row">
-            <label class="check">
-              <input
-                type="radio"
-                name="plan-approver"
-                value="user"
-                [checked]="approver() === 'user'"
-                (change)="approver.set('user')"
-              />
-              <span>{{ 'Ask me' | t }}</span>
-            </label>
-            <label class="check">
-              <input
-                type="radio"
-                name="plan-approver"
-                value="lead"
-                [checked]="approver() === 'lead'"
-                (change)="approver.set('lead')"
-              />
-              <span>{{ 'Go ahead' | t }}</span>
-            </label>
-          </div>
-          <span class="field-hint">{{
-            approver() === 'user'
-              ? ('The lead writes each goal’s plan and its tasks, which wait until you approve the plan here or on your phone.'
-                | t)
-              : ('The lead writes each goal’s plan and its tasks, and sets them going itself.' | t)
-          }}</span>
-        </fieldset>
+        @if (!leader()) {
+          <fieldset class="approver">
+            <legend class="field-label">{{ "Each goal's plan" | t }}</legend>
+            <div class="row">
+              <label class="check">
+                <input
+                  type="radio"
+                  name="plan-approver"
+                  value="user"
+                  [checked]="approver() === 'user'"
+                  (change)="approver.set('user')"
+                />
+                <span>{{ 'Ask me' | t }}</span>
+              </label>
+              <label class="check">
+                <input
+                  type="radio"
+                  name="plan-approver"
+                  value="lead"
+                  [checked]="approver() === 'lead'"
+                  (change)="approver.set('lead')"
+                />
+                <span>{{ 'Go ahead' | t }}</span>
+              </label>
+            </div>
+            <span class="field-hint">{{
+              approver() === 'user'
+                ? ('The lead writes each goal’s plan and its tasks, which wait until you approve the plan here or on your phone.'
+                  | t)
+                : ('The lead writes each goal’s plan and its tasks, and sets them going itself.'
+                  | t)
+            }}</span>
+          </fieldset>
 
-        <fieldset class="approver">
-          <legend class="field-label">{{ "Each goal's final review" | t }}</legend>
-          <div class="row">
-            <label class="check">
-              <input
-                type="radio"
-                name="finish-approver"
-                value="user"
-                [checked]="finisher() === 'user'"
-                (change)="finisher.set('user')"
-              />
-              <span>{{ 'Ask me' | t }}</span>
-            </label>
-            <label class="check">
-              <input
-                type="radio"
-                name="finish-approver"
-                value="lead"
-                [checked]="finisher() === 'lead'"
-                (change)="finisher.set('lead')"
-              />
-              <span>{{ 'Go ahead' | t }}</span>
-            </label>
-          </div>
-          <span class="field-hint">{{ finishHint() }}</span>
-        </fieldset>
+          <fieldset class="approver">
+            <legend class="field-label">{{ "Each goal's final review" | t }}</legend>
+            <div class="row">
+              <label class="check">
+                <input
+                  type="radio"
+                  name="finish-approver"
+                  value="user"
+                  [checked]="finisher() === 'user'"
+                  (change)="finisher.set('user')"
+                />
+                <span>{{ 'Ask me' | t }}</span>
+              </label>
+              <label class="check">
+                <input
+                  type="radio"
+                  name="finish-approver"
+                  value="lead"
+                  [checked]="finisher() === 'lead'"
+                  (change)="finisher.set('lead')"
+                />
+                <span>{{ 'Go ahead' | t }}</span>
+              </label>
+            </div>
+            <span class="field-hint">{{ finishHint() }}</span>
+          </fieldset>
+        }
 
         @if (template()?.routines?.length) {
           <fieldset class="routines">
@@ -505,7 +516,7 @@ export interface StartPreset {
                     </select>
                   </label>
                   @if (!r.lead && (peers().length || r.machine)) {
-                    <label class="field">
+                    <label class="field wide">
                       <span class="field-hint">{{ 'Computer' | t }}</span>
                       <select
                         [name]="'machine-' + r.id"
@@ -714,6 +725,9 @@ export interface StartPreset {
       .box {
         gap: 0.6rem;
       }
+      .box > p {
+        margin: 0;
+      }
       .path-row {
         display: flex;
         gap: 0.4rem;
@@ -871,6 +885,9 @@ export class StartTeamSheetComponent {
    * itself. */
   protected readonly leaders = signal<TeamView[]>([]);
   private readonly linked = viewChild(StartLinkComponent);
+  /** The team it is started for: its goals come from there, so the start
+   * asks nothing about them (the template's choices hold for your own). */
+  protected readonly leader = computed(() => this.linked()?.journey() ?? null);
   /** It starts in a copy of the leading team's project, made as it does. */
   protected readonly inCopy = computed(() => !!this.linked()?.inCopy());
   protected readonly copying = signal(false);
