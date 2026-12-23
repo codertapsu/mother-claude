@@ -1223,9 +1223,10 @@ pub async fn send(
         ));
     }
     let images = validate_images(images)?;
-    let (message_id, delivery) = state
+    let over = || state.mcp.turns().count(id);
+    let (message_id, delivery, after) = state
         .control
-        .send_user(id, text, &images)
+        .send_user(id, text, &images, over)
         .await
         .map_err(control_error)?;
     let queued = queued(state, id).len() as u32;
@@ -1235,6 +1236,7 @@ pub async fn send(
     Ok(MessageReceipt {
         delivery,
         message_id,
+        after: Some(after),
     })
 }
 

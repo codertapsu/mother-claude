@@ -1869,6 +1869,10 @@ pub enum Delivery {
 pub struct MessageReceipt {
     pub delivery: Delivery,
     pub message_id: String,
+    /// For a session Mother Claude runs: how many of its turns were over
+    /// when the message went in (`mcp::sessions::Turns`).
+    #[serde(skip)]
+    pub after: Option<u64>,
 }
 
 #[cfg(test)]

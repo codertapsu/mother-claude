@@ -42,6 +42,7 @@ use crate::claude::model::{
     RenameCap, SessionDetail, SessionStatus, SessionSummary, StreamFrame, StreamKind, Surface,
     Todo, TodoStatus, TodoSummary, UiEvent, UiKind, UiRole, Usage,
 };
+use crate::mcp::sessions::TurnEnd;
 use crate::server::error::{ApiError, ApiResult};
 use crate::server::ws;
 use crate::state::AppState;
@@ -225,9 +226,15 @@ struct Conversation {
     /// Items that began and have not ended, by id (approvals name them).
     running: HashMap<String, Value>,
     /// The last message of the turn that runs, and the pictures made in it:
-    /// its answer to a session that asked (`mcp::sessions`).
+    /// its answer to a session that asked (`mcp::sessions`). `answered`: it
+    /// answers what the turn was asked, and is no word on the way there.
     said: Option<String>,
+    answered: bool,
     made: Vec<String>,
+    /// The messages the turn took and has yet to answer, and what it answered
+    /// to the ones before them.
+    taken: Vec<String>,
+    earlier: HashMap<String, String>,
     log: Option<transcript::Log>,
     /// Nothing happened in it since.
     quiet_since: Option<Instant>,
@@ -266,6 +273,12 @@ impl Conversation {
             }
         }
         (left, untaken)
+    }
+
+    /// The messages that go with the next turn.
+    fn still_waiting(&self) -> Vec<String> {
+        let next = self.waiting.iter().filter(|w| !w.given && !w.stuck);
+        next.map(|w| w.id.clone()).collect()
     }
 }
 
@@ -1105,7 +1118,7 @@ async fn put_in(state: &AppState, id: &str, message: Waiting) -> ApiResult<Messa
     let gate = gate_of(state, id)?;
     let (text, message_id) = (message.text.clone(), message.id.clone());
     let _one = gate.lock().await;
-    let delivery = deliver(state, id, message).await?;
+    let (delivery, after) = deliver(state, id, message).await?;
     drop(_one);
     state.chatgpt.threads.with(id, |c| {
         let k = &mut c.kept;
@@ -1124,6 +1137,7 @@ async fn put_in(state: &AppState, id: &str, message: Waiting) -> ApiResult<Messa
     Ok(MessageReceipt {
         delivery,
         message_id,
+        after: Some(after),
     })
 }
 
@@ -1133,9 +1147,10 @@ fn gate_of(state: &AppState, id: &str) -> ApiResult<Arc<AsyncMutex<()>>> {
     gate.ok_or_else(|| no_such(id))
 }
 
-/// Give one message to Codex. Call with the conversation's gate held. One
-/// that could not be given does not wait.
-async fn deliver(state: &AppState, id: &str, message: Waiting) -> ApiResult<Delivery> {
+/// Give one message to Codex: how it went in, and how many turns were over
+/// then. Call with the conversation's gate held. One that could not be given
+/// does not wait.
+async fn deliver(state: &AppState, id: &str, message: Waiting) -> ApiResult<(Delivery, u64)> {
     let given = give(state, id, &message).await;
     if given.is_err() {
         state
@@ -1146,12 +1161,12 @@ async fn deliver(state: &AppState, id: &str, message: Waiting) -> ApiResult<Deli
     given
 }
 
-async fn give(state: &AppState, id: &str, message: &Waiting) -> ApiResult<Delivery> {
+async fn give(state: &AppState, id: &str, message: &Waiting) -> ApiResult<(Delivery, u64)> {
     let mut last = RpcError::Timeout;
     for _ in 0..4 {
         let process = open(state, id).await?;
         let input = input_of(&message.text, &message.images);
-        let (turn, settings) = state
+        let (turn, settings, after) = state
             .chatgpt
             .threads
             .with(id, |c| {
@@ -1177,7 +1192,7 @@ async fn give(state: &AppState, id: &str, message: &Waiting) -> ApiResult<Delive
                     stuck: false,
                     ..message.clone()
                 });
-                Ok((turn, turn_settings(&c.kept)))
+                Ok((turn, turn_settings(&c.kept), state.mcp.turns().count(id)))
             })
             .ok_or_else(|| no_such(id))??;
         let sent = match &turn {
@@ -1208,7 +1223,7 @@ async fn give(state: &AppState, id: &str, message: &Waiting) -> ApiResult<Delive
             }
         };
         match (sent, turn) {
-            (Ok(_), Some(_)) => return Ok(Delivery::Queued),
+            (Ok(_), Some(_)) => return Ok((Delivery::Queued, after)),
             (Ok(answer), None) => {
                 let started = answer
                     .get("turn")
@@ -1217,7 +1232,7 @@ async fn give(state: &AppState, id: &str, message: &Waiting) -> ApiResult<Delive
                 if let Some(turn) = started {
                     note_started(state, process, id, &message.id, turn);
                 }
-                return Ok(Delivery::Sent);
+                return Ok((Delivery::Sent, after));
             }
             // A turn that takes nothing (it compacts, it reviews): after it.
             (Err(RpcError::Refused { message: why, .. }), Some(turn))
@@ -1227,7 +1242,7 @@ async fn give(state: &AppState, id: &str, message: &Waiting) -> ApiResult<Delive
                     let mine = c.waiting.iter_mut().filter(|w| w.id == message.id);
                     mine.for_each(Waiting::take_back);
                 });
-                return Ok(Delivery::Queued);
+                return Ok((Delivery::Queued, after));
             }
             // The turn ended (or another began) meanwhile: once Codex said so.
             (Err(e @ RpcError::Refused { .. }), Some(turn)) => {
@@ -1311,12 +1326,17 @@ fn never_ended(state: &AppState, id: &str, turn: &str) {
         c.turn = None;
         c.ended_turn = Some(turn.to_string());
         c.activity = None;
-        let (left, _) = c.left_by(turn);
-        Some((c.said.take(), left))
+        c.left_by(turn);
+        Some(TurnEnd {
+            count: state.mcp.turns().over(id),
+            text: c.said.take(),
+            earlier: std::mem::take(&mut c.earlier),
+            left: c.still_waiting(),
+            ..TurnEnd::default()
+        })
     });
-    if let Some((said, left)) = over.flatten() {
-        let (said, none) = (said.as_deref(), Vec::new());
-        crate::mcp::sessions::chatgpt_turn_ended(state, id, said, none, false, left);
+    if let Some(end) = over.flatten() {
+        state.mcp.turns().note(id, end);
     }
 }
 
@@ -1368,7 +1388,10 @@ fn begin(state: &AppState, id: &str, turn: &str) {
         }
         c.error = None;
         c.said = None;
+        c.answered = false;
         c.made.clear();
+        c.taken.clear();
+        c.earlier.clear();
         c.activity = Some(since_now(Activity::new(ActivityKind::Thinking, "Thinking")));
     });
 }
@@ -2076,9 +2099,18 @@ fn took(state: &AppState, id: &str, item: &Value) {
             Some(client) => w.id == client,
             None => w.given && w.text.trim() == text.trim(),
         });
-        if let Some(at) = at {
-            c.waiting.remove(at);
+        let Some(at) = at else {
+            return;
+        };
+        let message = c.waiting.remove(at).id;
+        // What it said last is the answer to the ones before this one.
+        if std::mem::take(&mut c.answered) {
+            if let Some(said) = c.said.take() {
+                let before = c.taken.drain(..).map(|m| (m, said.clone()));
+                c.earlier.extend(before);
+            }
         }
+        c.taken.push(message);
     });
 }
 
@@ -2104,6 +2136,7 @@ fn item_ended(state: &AppState, id: &str, params: &Value) {
         if let Some(said) = said {
             c.kept.last_message = Some(clip(said, 240));
             c.said = Some(said.to_string());
+            c.answered = item.get("phase").and_then(Value::as_str) == Some("final_answer");
         }
         c.made.extend(events::made_at(item).map(str::to_string));
         c.kept.active_at = now_ms();
@@ -2224,21 +2257,27 @@ async fn turn_ended(state: &AppState, id: &str, params: &Value) {
             });
         }
         let (left, untaken) = c.left_by(ended);
+        let end = TurnEnd {
+            count: state.mcp.turns().over(id),
+            text: c.said.take(),
+            earlier: std::mem::take(&mut c.earlier),
+            pictures: std::mem::take(&mut c.made),
+            is_error: failed || status == Some("interrupted"),
+            left: c.still_waiting(),
+        };
         let ran = ran.map(|t| (t.started.elapsed().as_millis() as u64, t.started_at));
-        let (said, made) = (c.said.take(), std::mem::take(&mut c.made));
-        Some((ran, left, untaken, said, made))
+        Some((end, ran, left, untaken))
     });
-    let Some((ran, left, untaken, said, made)) = ending.flatten() else {
+    let Some((mut end, ran, left, untaken)) = ending.flatten() else {
         return;
     };
     // A session that asked it something hears how it ended.
-    let answer = match status {
+    end.text = match status {
         Some("failed") => Some(error.clone().unwrap_or_else(|| "The turn failed.".into())),
         Some("interrupted") => Some("It was stopped.".into()),
-        _ => said,
+        _ => end.text,
     };
-    let good = !failed && status != Some("interrupted");
-    crate::mcp::sessions::chatgpt_turn_ended(state, id, answer.as_deref(), made, !good, left);
+    state.mcp.turns().note(id, end);
     // The bubble of an answer that was cut off goes.
     ws::publish_stream(
         state,
@@ -2314,12 +2353,12 @@ async fn cut_off(state: &AppState, process: u64, id: &str, why: Option<&str>) {
         c.running.clear();
         c.activity = None;
         c.waiting.iter_mut().for_each(Waiting::take_back);
-        Some(c.turn.take().is_some())
+        Some(c.turn.take().map(|_| state.mcp.turns().over(id)))
     });
     let Some(ran) = ran.flatten() else {
         return;
     };
-    if ran {
+    if let Some(n) = ran {
         let text = match why {
             Some(w) => format!("Codex ended in the middle of the turn: {}", clip(w, 300)),
             None => "Codex ended in the middle of the turn.".to_string(),
@@ -2332,7 +2371,13 @@ async fn cut_off(state: &AppState, process: u64, id: &str, why: Option<&str>) {
             });
         });
         say(state, id, "error", UiKind::Error, text.clone());
-        crate::mcp::sessions::chatgpt_turn_ended(state, id, Some(&text), Vec::new(), true, false);
+        let end = TurnEnd {
+            count: n,
+            text: Some(text.clone()),
+            is_error: true,
+            ..TurnEnd::default()
+        };
+        state.mcp.turns().note(id, end);
         crate::server::push::on_session_failed(state, id, &text);
         crate::pending::withdraw_session(state, id, "process exited").await;
     }

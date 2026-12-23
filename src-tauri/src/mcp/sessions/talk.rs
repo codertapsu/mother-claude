@@ -304,6 +304,9 @@ pub(crate) struct Delivered {
     /// The session that has it: a continued fork's new id.
     pub session: String,
     pub forked: bool,
+    /// For a session that runs here: how many of its turns were over as the
+    /// message went in, and the message's id.
+    pub went_in: Option<(u64, String)>,
 }
 
 fn delivery_word(d: Delivery) -> &'static str {
@@ -399,6 +402,7 @@ async fn deliver_here(
             delivery: delivery_word(r.delivery),
             session: t.id.clone(),
             forked: false,
+            went_in: r.after.map(|n| (n, r.message_id)),
         }),
         Err(e) if e.code == "no_channel" && !t.live && start_if_ended => {
             let id = owned::continue_as(
@@ -420,6 +424,7 @@ async fn deliver_here(
                 delivery: "started",
                 forked: id != t.id,
                 session: id,
+                went_in: None,
             })
         }
         Err(e) if e.code == "no_channel" && !t.live => Err(ended(t)),
@@ -456,6 +461,7 @@ async fn deliver_there(
             delivery,
             session: t.id.clone(),
             forked: false,
+            went_in: None,
         });
     }
     let code = v
@@ -494,6 +500,7 @@ async fn deliver_there(
         delivery: "started",
         forked: id != t.id,
         session: id,
+        went_in: None,
     })
 }
 
@@ -608,7 +615,7 @@ pub(crate) async fn read(
     tools: bool,
 ) -> Result<String, ToolError> {
     let t = target::resolve(state, me, wanted, computer, false).await?;
-    may(state, &t, Grant::View)?;
+    may(state, &t, Grant::View).map_err(|e| me.hears(e))?;
     let mut c = card(state, Action::Read, me, &t, None, Some(last), None).await;
     c.tools = tools;
     approve::approve(state, c).await?;
@@ -635,9 +642,9 @@ pub(crate) async fn send(
     start_if_ended: bool,
 ) -> Result<Value, ToolError> {
     let t = target::resolve(state, me, wanted, computer, true).await?;
-    may(state, &t, Grant::Control)?;
+    may(state, &t, Grant::Control).map_err(|e| me.hears(e))?;
     if let Some(e) = paused_by_hand(&t) {
-        return Err(e);
+        return Err(me.hears(e));
     }
     let dangerous = unapproved(state, &t).await;
     let c = card(state, Action::Send, me, &t, Some(message), None, dangerous).await;
@@ -671,7 +678,7 @@ struct Mark {
 
 async fn mark(state: &AppState, t: &Target) -> Mark {
     Mark {
-        turns: state.mcp.turns().get(&t.id).count,
+        turns: state.mcp.turns().count(&t.id),
         // One that says how its turns end is not read for it.
         tail: if t.place.is_here() && t.assistant.is_some() {
             None
@@ -713,12 +720,17 @@ impl Answer {
     }
 }
 
-/// A session Mother Claude runs here: until a turn ends after `base` with
-/// nothing queued behind it, it stops, or `deadline`.
-async fn wait_owned(state: &AppState, id: &str, base: u64, deadline: Instant) -> Answer {
+/// A session Mother Claude runs here: until the turn that took `message`
+/// (after number `base`) ends, it stops, or `deadline`.
+async fn wait_owned(
+    state: &AppState,
+    id: &str,
+    base: u64,
+    message: Option<&str>,
+    deadline: Instant,
+) -> Answer {
     loop {
-        let end = state.mcp.turns().get(id);
-        if end.count > base && !end.more {
+        if let Some(end) = state.mcp.turns().after(id, base, message) {
             let silent = end.pictures.is_empty();
             let (text, note) = match (end.is_error, end.text) {
                 (true, t) => (
@@ -864,8 +876,13 @@ async fn wait(
 ) -> Answer {
     let same = d.session == t.id;
     if t.place.is_here() && runs_here(state, &d.session) {
-        let base = if same { mark.turns } else { 0 };
-        return wait_owned(state, &d.session, base, deadline).await;
+        // The turns that were over as it went in, not as we began to send it.
+        let (base, message) = match &d.went_in {
+            Some((n, message)) => (*n, Some(message.as_str())),
+            None if same => (mark.turns, None),
+            None => (0, None),
+        };
+        return wait_owned(state, &d.session, base, message, deadline).await;
     }
     // A relay waiting for a session that runs nothing: it reaches it only
     // when it next runs a tool or ends a turn.
@@ -899,9 +916,9 @@ pub(crate) async fn ask(
     start_if_ended: bool,
 ) -> Result<Value, ToolError> {
     let t = target::resolve(state, me, wanted, computer, true).await?;
-    may(state, &t, Grant::Control)?;
+    may(state, &t, Grant::Control).map_err(|e| me.hears(e))?;
     if let Some(e) = paused_by_hand(&t) {
-        return Err(e);
+        return Err(me.hears(e));
     }
     let dangerous = unapproved(state, &t).await;
     let c = card(state, Action::Ask, me, &t, Some(question), None, dangerous).await;
@@ -1006,10 +1023,9 @@ async fn folder_for(
         "unknown_project",
         // The other projects' names are asked for (`session_list`) before
         // they go to ChatGPT.
-        if me.assistant == Some(Assistant::ChatGpt) {
+        if !me.hears_names() {
             format!(
-                "No project called {wanted:?} on {}. session_list with projects: true names them.",
-                place.name(state)
+                "No project called {wanted:?} there. session_list with projects: true names them."
             )
         } else if names.is_empty() {
             format!(
@@ -1108,19 +1124,25 @@ async fn start_here(
 
 /// `session_start`.
 pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Value, ToolError> {
+    // An API server's client never gets the user's ChatGPT (`bridge`).
+    if a.assistant.is_some() {
+        me.may_use_chatgpt()?;
+    }
     let place = match a.computer.as_deref() {
-        Some(c) => target::place_of(state, c)?,
+        Some(c) => target::place_for(state, me, c)?,
         None => Place::Here,
     };
     if let Some(m) = place.machine() {
         if let Some(why) = target::why_not(state, m, Grant::Control) {
-            return Err(ToolError::new("not_allowed", why));
+            return Err(me.hears(ToolError::new("not_allowed", why)));
         }
     }
     if a.assistant.is_some() {
-        chatgpt_there(state, &place).await?;
+        let there = chatgpt_there(state, &place).await;
+        there.map_err(|e| me.hears(e))?;
     }
-    let folder = folder_for(state, me, &place, a.folder.as_deref(), a.project.as_deref()).await?;
+    let folder = folder_for(state, me, &place, a.folder.as_deref(), a.project.as_deref()).await;
+    let folder = folder.map_err(|e| me.hears(e))?;
     let computer = place.name(state);
     let project_name = crate::machines::setup::folders::name_of(&folder);
     let allowed = approve::approve(
@@ -1142,9 +1164,16 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
         },
     )
     .await?;
+    // ChatGPT hears of a folder only what it said itself: also when the
+    // start is refused there.
+    let told = me.hears_names() || a.folder.is_some();
+    let words = |e: ToolError| match told {
+        true => e,
+        false => ToolError::new(e.code, e.message.replace(&folder, &project_name)),
+    };
     let text = format::message(me, Kind::Start, &a.prompt);
     let id = match &place {
-        Place::Here => start_here(state, &folder, text, &a).await?,
+        Place::Here => start_here(state, &folder, text, &a).await.map_err(words)?,
         Place::Peer { id: machine, .. } => {
             let mut body = json!({ "cwd": folder, "prompt": text });
             if let Some(m) = &a.model {
@@ -1164,7 +1193,7 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
             )
             .await?;
             if !(200..300).contains(&s) {
-                return Err(target::refused(state, machine, s, &v));
+                return Err(words(target::refused(state, machine, s, &v)));
             }
             v.get("id")
                 .and_then(Value::as_str)
@@ -1189,14 +1218,15 @@ pub(crate) async fn start(state: &AppState, me: &Me, a: StartArgs) -> Result<Val
         "session": id,
         "assistant": a.assistant,
         "computer": computer,
-        "folder": folder,
+        "project": project_name,
+        "folder": told.then_some(&folder),
         "approvedBy": allowed.by,
     }));
     if a.wait {
         let began = Instant::now();
         let deadline = began + a.timeout;
         let answer = if place.is_here() {
-            wait_owned(state, &id, 0, deadline).await
+            wait_owned(state, &id, 0, None, deadline).await
         } else {
             wait_transcript(state, &place, &id, None, deadline).await
         };

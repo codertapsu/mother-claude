@@ -37,6 +37,59 @@ pub(crate) struct Me {
     pub computer: String,
     /// A ChatGPT conversation (absent: Claude Code).
     pub assistant: Option<Assistant>,
+    /// A conversation of an HTTP API server: its client is another program,
+    /// and maybe another person.
+    pub api: bool,
+}
+
+impl Me {
+    /// Errors may name other sessions, computers and folders to it. They
+    /// would go to OpenAI, which the user is asked about (`session_list`).
+    pub fn hears_names(&self) -> bool {
+        self.assistant != Some(Assistant::ChatGpt)
+    }
+
+    /// An error from before the user was asked, as this session may hear it.
+    pub fn hears(&self, e: ToolError) -> ToolError {
+        if self.hears_names() {
+            return e;
+        }
+        let why = match e.code.as_str() {
+            // These say only what it said itself.
+            "not_found" | "self" | "invalid_arguments" | "unknown_project" | "unknown_machine"
+            | "not_supported" => return e,
+            "paused" => {
+                "The user paused that session: it takes no messages until they resume it. Tell \
+                 the user what you wanted it to do instead."
+            }
+            "ambiguous" => {
+                "More than one session matches that. session_list names them: use the id, and say \
+                 on which computer."
+            }
+            "chatgpt_off" => {
+                "ChatGPT is not turned on there: the user turns it on in Mother Claude, on the \
+                 Accounts page."
+            }
+            _ => {
+                "That is not possible there now. Ask the user to look at Mother Claude, under \
+                 Computers."
+            }
+        };
+        ToolError::new(e.code, why)
+    }
+
+    /// The user's ChatGPT is for them on this computer, never for the client
+    /// of an API server (docs/CHATGPT.md).
+    pub fn may_use_chatgpt(&self) -> Result<(), ToolError> {
+        if self.api {
+            return Err(ToolError::new(
+                "not_supported",
+                "A conversation of the HTTP API cannot use the user's ChatGPT: it is only for \
+                 sessions the user runs on this computer.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn unknown_caller() -> ToolError {
@@ -56,6 +109,7 @@ pub(crate) async fn me(state: &AppState, caller: &Caller) -> Result<Me, ToolErro
 pub(crate) async fn me_if_known(state: &AppState, caller: &Caller) -> Option<Me> {
     let session = caller.session_id.clone()?;
     let summary = state.find_session(&session).await;
+    let api = state.bridge.thread(&session).await.is_some();
     let cwd = caller.cwd.clone().filter(|c| !c.is_empty()).or_else(|| {
         summary
             .as_ref()
@@ -78,6 +132,7 @@ pub(crate) async fn me_if_known(state: &AppState, caller: &Caller) -> Option<Me>
         project_name,
         computer: crate::machines::this_name(state),
         assistant: caller.assistant,
+        api,
     })
 }
 
@@ -161,6 +216,18 @@ pub(crate) fn place_of(state: &AppState, computer: &str) -> Result<Place, ToolEr
         }
         Err(e) => Err(e),
     }
+}
+
+/// [`place_of`] for a calling session: what it hears when there is none.
+pub(crate) fn place_for(state: &AppState, me: &Me, computer: &str) -> Result<Place, ToolError> {
+    place_of(state, computer).map_err(|e| {
+        if me.hears_names() {
+            return e;
+        }
+        let why =
+            format!("No computer called {computer:?} is known here. session_list names them.");
+        ToolError::new(e.code, why)
+    })
 }
 
 /// Why this computer may not ask `machine` for `grant` now, if it may not.
@@ -579,7 +646,18 @@ pub(crate) async fn resolve(
     computer: Option<&str>,
     strict: bool,
 ) -> Result<Target, ToolError> {
-    let place = computer.map(|c| place_of(state, c)).transpose()?;
+    let found = find(state, me, wanted, computer, strict).await;
+    found.map_err(|e| me.hears(e))
+}
+
+async fn find(
+    state: &AppState,
+    me: &Me,
+    wanted: &str,
+    computer: Option<&str>,
+    strict: bool,
+) -> Result<Target, ToolError> {
+    let place = computer.map(|c| place_for(state, me, c)).transpose()?;
     let mut found: Vec<Target> = Vec::new();
     if place.as_ref().is_none_or(Place::is_here) {
         found.extend(local_matches(state, wanted).await);
@@ -614,7 +692,11 @@ pub(crate) async fn resolve(
         }
         _ => {}
     }
-    choose(me, wanted, found, strict, place.is_some())
+    let t = choose(me, wanted, found, strict, place.is_some())?;
+    if t.assistant.is_some() {
+        me.may_use_chatgpt()?;
+    }
+    Ok(t)
 }
 
 /// One of `found`, or why not.

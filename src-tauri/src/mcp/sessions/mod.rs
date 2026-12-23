@@ -59,8 +59,8 @@ mod target;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
-use std::sync::Mutex;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -87,84 +87,108 @@ const ASK_LIMIT: Duration = Duration::from_secs(42 * 60);
 const PICTURE_LIMIT: Duration = Duration::from_secs(16 * 60);
 /// `image_create`: offered only while ChatGPT is turned on.
 pub const IMAGE_TOOL: &str = "image_create";
-/// Turn ends kept (the newest).
+/// Sessions whose turn ends are kept (the newest), and how many of each.
 const TURNS_KEPT: usize = 256;
+const ENDS_KEPT: usize = 4;
 
 // ─── the turns our sessions end ───────────────────────────────────────────────
 
-/// How the last turn of a session Mother Claude runs ended (an owned
-/// session's `result`, a ChatGPT conversation's last message).
+/// How a turn of a session Mother Claude runs ended (an owned session's
+/// `result`, a ChatGPT conversation's last message).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct TurnEnd {
-    /// Turns ended since Mother Claude started.
+pub struct TurnEnd {
+    /// Which one it was, counted since Mother Claude started
+    /// ([`Turns::over`]).
     pub count: u64,
     /// The turn's last message.
     pub text: Option<String>,
+    /// What it had answered to messages (by id) before it took another one:
+    /// `text` is for the later ones.
+    pub earlier: HashMap<String, String>,
     /// The pictures ChatGPT made in it: their files here.
     pub pictures: Vec<String>,
     pub is_error: bool,
-    /// Messages still queued started the next turn at once.
-    pub more: bool,
-    /// When (ms).
-    pub at: i64,
+    /// The messages it did not take: they start the next turn at once.
+    pub left: Vec<String>,
+}
+
+/// The turns one session ended.
+#[derive(Debug, Default)]
+struct Ended {
+    /// How many are over.
+    count: u64,
+    /// How the newest [`ENDS_KEPT`] ended.
+    ends: VecDeque<TurnEnd>,
+    /// When the last one was over (ms).
+    at: i64,
 }
 
 /// The turns those sessions ended, for `session_ask` and a waiting
-/// `session_start` (`McpState::turns`): the newest [`TURNS_KEPT`].
+/// `session_start` (`McpState::turns`): of the newest [`TURNS_KEPT`].
+///
+/// A turn is counted ([`Turns::over`]) at the moment its session stops
+/// counting it as running, and under the same lock by which it takes a
+/// message: so a message went in before a turn was over, or after it, and
+/// [`Turns::count`] read then says which turn is its answer. How the turn
+/// ended is told after that ([`Turns::note`]).
 #[derive(Debug, Default)]
 pub struct Turns {
-    ended: Mutex<HashMap<String, TurnEnd>>,
+    ended: Mutex<HashMap<String, Ended>>,
 }
 
 impl Turns {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, TurnEnd>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Ended>> {
         self.ended.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    pub(crate) fn get(&self, id: &str) -> TurnEnd {
-        self.lock().get(id).cloned().unwrap_or_default()
-    }
-
-    fn note(&self, id: &str, end: TurnEnd) {
+    /// A turn of `id` is over: which one.
+    pub fn over(&self, id: &str) -> u64 {
         let mut m = self.lock();
         let e = m.entry(id.to_string()).or_default();
-        *e = TurnEnd {
-            count: e.count + 1,
-            at: crate::claude::registry::now_ms(),
-            ..end
-        };
+        e.count += 1;
+        e.at = crate::claude::registry::now_ms();
+        let n = e.count;
         if m.len() > TURNS_KEPT {
             if let Some(oldest) = m.iter().min_by_key(|(_, t)| t.at).map(|(k, _)| k.clone()) {
                 m.remove(&oldest);
             }
         }
+        n
     }
-}
 
-/// An owned session's turn ended (`claude::control`, its stream's
-/// `result`): `more` when queued messages start the next one at once.
-pub fn turn_ended(state: &AppState, id: &str, text: Option<&str>, is_error: bool, more: bool) {
-    chatgpt_turn_ended(state, id, text, Vec::new(), is_error, more);
-}
+    /// How many are over.
+    pub fn count(&self, id: &str) -> u64 {
+        self.lock().get(id).map_or(0, |e| e.count)
+    }
 
-/// A ChatGPT conversation's turn ended (`chatgpt::threads`), with the
-/// pictures it made.
-pub fn chatgpt_turn_ended(
-    state: &AppState,
-    id: &str,
-    text: Option<&str>,
-    pictures: Vec<String>,
-    is_error: bool,
-    more: bool,
-) {
-    let end = TurnEnd {
-        text: text.map(str::to_string),
-        pictures,
-        is_error,
-        more,
-        ..Default::default()
-    };
-    state.mcp.turns().note(id, end);
+    /// How the turn ended that answers `message`: the first after number `n`
+    /// that did not leave it waiting (without one: that left none).
+    pub(crate) fn after(&self, id: &str, n: u64, message: Option<&str>) -> Option<TurnEnd> {
+        let took = |e: &&TurnEnd| match message {
+            Some(m) => !e.left.iter().any(|l| l == m),
+            None => e.left.is_empty(),
+        };
+        let m = self.lock();
+        let ends = m.get(id)?.ends.iter();
+        let first = ends.filter(|e| e.count > n).filter(took);
+        let mut end = first.min_by_key(|e| e.count)?.clone();
+        if let Some(said) = message.and_then(|m| end.earlier.remove(m)) {
+            // Answered, however the turn went on.
+            end.text = Some(said);
+            end.is_error = false;
+        }
+        Some(end)
+    }
+
+    /// Turn `end.count` of `id` ended so.
+    pub fn note(&self, id: &str, end: TurnEnd) {
+        if let Some(e) = self.lock().get_mut(id) {
+            e.ends.push_back(end);
+            if e.ends.len() > ENDS_KEPT {
+                e.ends.pop_front();
+            }
+        }
+    }
 }
 
 /// What a message says, without the line on which session it comes from.

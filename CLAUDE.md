@@ -1192,7 +1192,8 @@ the ChatGPT app brings (`codex app-server`, JSON lines). Invariants:
   Nothing reads Codex's sign-in file or writes into its folder; there is no
   *Sign out* (it would sign the ChatGPT app out).
 - **On this computer only**: never through an API server, the Claude API or
-  `mother-claude-server` — OpenAI permits this sign-in for a local
+  `mother-claude-server`, nor for an API server's conversation through our
+  tools (`Me::may_use_chatgpt`) — OpenAI permits this sign-in for a local
   application, not for a service.
 - **Off until the desktop turns it on** (`PUT /api/chatgpt`,
   `chatgpt.json`), and then one Codex runs only while something needs it

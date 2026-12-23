@@ -26,13 +26,14 @@ fn me() -> Me {
         project_name: Some("proj".into()),
         computer: "Studio Mac".into(),
         assistant: None,
+        api: false,
     }
 }
 
 fn peer() -> Place {
     Place::Peer {
         id: "b".repeat(64),
-        name: "DESKTOP-74CV1M6".into(),
+        name: "Office PC".into(),
     }
 }
 
@@ -382,7 +383,7 @@ fn the_card_names_the_action_and_offers_talking_to_sessions() {
     let item = approve::item(&send_card(&m, &there, Some("it bypasses".into())));
     assert_eq!(
         item.title,
-        "Message the session “Video dubbing” on DESKTOP-74CV1M6"
+        "Message the session “Video dubbing” on Office PC"
     );
     assert!(item.dangerous);
     assert_eq!(item.dangerous_reason.as_deref(), Some("it bypasses"));
@@ -675,6 +676,106 @@ async fn a_permission_covers_what_crosses_only_when_it_says_so() {
 }
 
 #[test]
+fn chatgpt_is_not_told_which_sessions_a_word_could_mean() {
+    let two = || {
+        vec![
+            target(OTHER, Place::Here, true, 0),
+            target(THIRD, peer(), true, 0),
+        ]
+    };
+    let why = |me: &Me| {
+        let e = me.hears(target::choose(me, "video", two(), true, false).unwrap_err());
+        assert_eq!(e.code, "ambiguous");
+        e.message
+    };
+    assert!(why(&me()).contains(OTHER) && why(&me()).contains("Office PC"));
+    let gpt = Me {
+        assistant: Some(Assistant::ChatGpt),
+        ..me()
+    };
+    let said = why(&gpt);
+    assert!(
+        !said.contains(OTHER) && !said.contains("Office PC"),
+        "{said}"
+    );
+    // Nor what else an error from before the user is asked could name.
+    let paused = Target {
+        paused_by_hand: true,
+        ..target(OTHER, peer(), true, 0)
+    };
+    let e = super::talk::paused_by_hand(&paused).unwrap();
+    assert!(e.message.contains("Video dubbing"));
+    let heard = gpt.hears(e);
+    assert_eq!(heard.code, "paused");
+    assert!(!heard.message.contains("Video dubbing"));
+    let offline = || crate::mcp::ToolError::new("not_allowed", "Office PC is offline.");
+    assert!(!gpt.hears(offline()).message.contains("Office PC"));
+    assert_eq!(me().hears(offline()).message, "Office PC is offline.");
+}
+
+#[tokio::test]
+async fn the_client_of_an_api_server_never_gets_the_users_chatgpt() {
+    let st = state();
+    let api = Me { api: true, ..me() };
+    let start = super::talk::StartArgs {
+        folder: Some("/tmp".into()),
+        project: None,
+        computer: None,
+        assistant: Some(Assistant::ChatGpt),
+        prompt: "hi".into(),
+        model: None,
+        wait: false,
+        timeout: Duration::from_secs(1),
+    };
+    let e = super::talk::start(&st, &api, start).await.unwrap_err();
+    assert_eq!(e.code, "not_supported");
+    assert!(st.pending.all().is_empty(), "nobody is asked");
+    assert!(me().may_use_chatgpt().is_ok());
+}
+
+#[test]
+fn a_turn_is_counted_before_a_message_or_after_it() {
+    let turns = super::Turns::default();
+    let end = |text: &str, left: &[&str]| super::TurnEnd {
+        count: turns.over("s"),
+        text: Some(text.into()),
+        left: left.iter().map(|l| l.to_string()).collect(),
+        ..Default::default()
+    };
+    let answer = |at: u64, message: Option<&str>| {
+        let end = turns.after("s", at, message)?;
+        end.text
+    };
+    // One was over when the message went in, though how is told later.
+    let old = end("old", &[]);
+    let at = turns.count("s");
+    turns.note("s", old);
+    assert_eq!(answer(at, Some("a")), None);
+    // The next left it waiting: the one after that answers it.
+    turns.note("s", end("not yet", &["a"]));
+    assert_eq!(answer(at, Some("a")), None);
+    // Another's message still waits then: it is not that one's answer.
+    turns.note("s", end("this", &["b"]));
+    turns.note("s", end("for b", &[]));
+    assert_eq!(answer(at, Some("a")).as_deref(), Some("this"));
+    assert_eq!(answer(at, Some("b")).as_deref(), Some("not yet"));
+    let late = turns.count("s") - 2;
+    assert_eq!(answer(late, Some("b")).as_deref(), Some("for b"));
+    // Without a message to go by: the first that left nobody waiting.
+    assert_eq!(answer(at, None).as_deref(), Some("for b"));
+    // One turn answered both, one after the other.
+    let at = turns.count("s");
+    let mut both = end("for d", &[]);
+    both.earlier.insert("c".into(), "for c".into());
+    both.is_error = true;
+    turns.note("s", both);
+    assert_eq!(answer(at, Some("c")).as_deref(), Some("for c"));
+    assert_eq!(answer(at, Some("d")).as_deref(), Some("for d"));
+    let error = |message: &str| turns.after("s", at, Some(message)).unwrap().is_error;
+    assert_eq!((error("c"), error("d")), (false, true));
+}
+
+#[test]
 fn chatgpt_hears_names_never_where_things_are() {
     let chatgpt = Some(Assistant::ChatGpt);
     let t = target(OTHER, Place::Here, true, 0);
@@ -863,6 +964,7 @@ async fn these_two_sessions_talk_both_ways_without_asking() {
         project_name: Some("video".into()),
         computer: "Studio Mac".into(),
         assistant: None,
+        api: false,
     };
     let mine = Target {
         id: ME.into(),

@@ -801,6 +801,7 @@ pub async fn resume_with(
     Ok(Some(crate::claude::model::MessageReceipt {
         delivery: crate::claude::model::Delivery::Sent,
         message_id: uuid::Uuid::new_v4().to_string(),
+        after: None,
     }))
 }
 

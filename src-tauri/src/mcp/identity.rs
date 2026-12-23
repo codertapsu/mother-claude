@@ -97,8 +97,9 @@ pub async fn binding(state: &AppState, pid: u32, peer: SocketAddr) -> Binding {
 /// Who is calling, from the request's headers and the connection it came
 /// on (`peer`; `None` skips the binding check — in-process callers, tests).
 pub async fn resolve(state: &AppState, headers: &HeaderMap, peer: Option<SocketAddr>) -> Caller {
-    if let Some(token) = header(headers, "authorization").and_then(|a| a.strip_prefix("Bearer ")) {
-        if let Some(caller) = crate::chatgpt::tools::caller(state, token, peer).await {
+    // Read as the door reads it, or a secret that opens it would name nobody.
+    if let Some(token) = crate::server::auth::bearer(headers) {
+        if let Some(caller) = crate::chatgpt::tools::caller(state, &token, peer).await {
             return caller;
         }
     }

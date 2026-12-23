@@ -220,6 +220,26 @@ async fn a_message_sent_now_is_not_lost_when_the_page_closes() {
 }
 
 #[tokio::test]
+async fn a_turn_given_up_on_counts_once() {
+    let refuse = json!({ "turn/interrupt": "no active turn to interrupt" });
+    let t = Test::on(json!({ "refuse": refuse })).await;
+    let id = t.talk("[busy] first").await;
+    t.works(&id).await;
+    // Codex says that no turn runs, and nothing of this one's end.
+    threads::interrupt(&t.st, &id).await.unwrap();
+    assert_eq!(t.session(&id).await["status"], "idle");
+    assert_eq!(t.st.mcp.turns().count(&id), 1);
+    t.go_on();
+    t.until("it says so later", || {
+        let told = t.fake.log("out").into_iter();
+        told.filter(|m| m["method"] == "turn/completed").count() == 1
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(t.st.mcp.turns().count(&id), 1);
+}
+
+#[tokio::test]
 async fn a_note_with_a_no_has_the_right_of_who_wrote_it() {
     let t = Test::on(json!({})).await;
     let over = |s: &Value| s["lastMessage"].as_str().is_some_and(|m| m == "over");

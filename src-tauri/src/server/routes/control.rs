@@ -338,6 +338,7 @@ async fn deliver_on(
     Ok(MessageReceipt {
         delivery,
         message_id,
+        after: None,
     })
 }
 
@@ -398,6 +399,7 @@ async fn relay(
             Delivery::Queued
         },
         message_id: queued.id,
+        after: None,
     })
 }
 

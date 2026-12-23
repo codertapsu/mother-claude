@@ -288,26 +288,29 @@ fn urldecode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// `Authorization: Bearer …`.
+pub fn bearer(headers: &HeaderMap) -> Option<String> {
+    let value = headers.get(axum::http::header::AUTHORIZATION)?;
+    let s = value.to_str().ok()?.trim();
+    let (scheme, token) = s.split_at_checked(7)?;
+    let token = token.trim();
+    (scheme.eq_ignore_ascii_case("bearer ") && !token.is_empty()).then(|| token.to_string())
+}
+
 /// The credential a request presents: `Authorization: Bearer`, or `?token=`
 /// when `allow_query` (only genuinely local requests). No cookies.
 pub fn presented_token(headers: &HeaderMap, uri: &Uri, allow_query: bool) -> Option<String> {
-    if let Some(value) = headers.get(axum::http::header::AUTHORIZATION) {
-        if let Ok(s) = value.to_str() {
-            let s = s.trim();
-            if s.len() > 7 && s[..7].eq_ignore_ascii_case("bearer ") {
-                let t = s[7..].trim();
-                if !t.is_empty() {
-                    return Some(t.to_string());
-                }
-            }
-        }
+    if let Some(token) = bearer(headers) {
+        return Some(token);
     }
     if allow_query {
         if let Some(query) = uri.query() {
             for pair in query.split('&') {
                 if let Some(v) = pair.strip_prefix("token=") {
                     let t = urldecode(v);
-                    if !t.is_empty() {
+                    // A ChatGPT conversation's says who calls, which is read
+                    // from the header (`mcp::identity`).
+                    if !t.is_empty() && !t.starts_with(CHATGPT_PREFIX) {
                         return Some(t);
                     }
                 }

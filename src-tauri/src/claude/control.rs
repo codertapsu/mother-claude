@@ -1295,7 +1295,7 @@ impl ControlRegistry {
         // argv could be parsed as a flag). The sidecar takes it from its env.
         if driver == Driver::Stream && (!opts.prompt.trim().is_empty() || !opts.images.is_empty()) {
             let uuid = Uuid::new_v4().to_string();
-            if let Err(e) = write_user(&handle, &opts.prompt, &opts.images, &uuid).await {
+            if let Err(e) = write_user(&handle, &opts.prompt, &opts.images, &uuid, || ()).await {
                 // Its input is closed: the process ended (or is ending)
                 // before it took the message. Not a launch that went ahead
                 // — the caller must not count the message as in (a pause's
@@ -1448,13 +1448,15 @@ impl ControlRegistry {
 
     /// Send a user message (text + images) to an owned session. Returns the
     /// message id (its stream-json `uuid`) and whether it was sent now or
-    /// queued behind the running turn.
-    pub async fn send_user(
+    /// queued behind the running turn. `seen` is called as it goes in: under
+    /// the lock a turn ends by.
+    pub async fn send_user<R>(
         &self,
         id: &str,
         text: &str,
         images: &[ImageInput],
-    ) -> Result<(String, Delivery), ControlError> {
+        seen: impl FnOnce() -> R,
+    ) -> Result<(String, Delivery, R), ControlError> {
         let handle = self.handle(id)?;
         if handle.driver == Driver::Sidecar && !images.is_empty() {
             return Err(ControlError::NotSupported(
@@ -1465,13 +1467,13 @@ impl ControlRegistry {
             return Err(ControlError::Closed);
         }
         let uuid = Uuid::new_v4().to_string();
-        let delivery = write_user(&handle, text, images, &uuid).await?;
-        Ok((uuid, delivery))
+        let (delivery, seen) = write_user(&handle, text, images, &uuid, seen).await?;
+        Ok((uuid, delivery, seen))
     }
 
     /// Send a text message to an owned session's stdin (stream-json input).
     pub async fn send_message(&self, id: &str, text: &str) -> Result<()> {
-        self.send_user(id, text, &[])
+        self.send_user(id, text, &[], || ())
             .await
             .map(|_| ())
             .map_err(|e| anyhow!("{e}"))
@@ -1541,13 +1543,15 @@ pub(crate) async fn terminate_within(
 
 /// Write a user message line and do the queue/turn bookkeeping. The first
 /// message after a move to this computer carries the move's note before
-/// its own text (once: it is gone when the line went out).
-async fn write_user(
+/// its own text (once: it is gone when the line went out). `seen` is asked
+/// under the lock that decides whether a turn takes the message.
+async fn write_user<R>(
     h: &Arc<OwnedHandle>,
     text: &str,
     images: &[ImageInput],
     uuid: &str,
-) -> Result<Delivery, ControlError> {
+    seen: impl FnOnce() -> R,
+) -> Result<(Delivery, R), ControlError> {
     let note = lock(&h.note).clone();
     let shown = text;
     let with_note;
@@ -1575,7 +1579,7 @@ async fn write_user(
     // Decide queued-vs-sent and record the message BEFORE writing, so a fast
     // answer cannot race the bookkeeping. A session closed for an account
     // switch takes nothing more (decided under the same lock as the switch).
-    let queued = {
+    let (queued, seen) = {
         let mut live = h.live();
         if live.closing {
             return Err(if live.restarting {
@@ -1606,7 +1610,7 @@ async fn write_user(
                 },
             );
         }
-        queued
+        (queued, seen())
     };
     if let Err(e) = h.write_line(&line).await {
         h.live().queued.retain(|q| q.id != uuid);
@@ -1619,11 +1623,12 @@ async fn write_user(
         }
     }
     start_turn(h);
-    Ok(if queued {
+    let delivery = if queued {
         Delivery::Queued
     } else {
         Delivery::Sent
-    })
+    };
+    Ok((delivery, seen))
 }
 
 fn start_turn(h: &OwnedHandle) {
@@ -2497,7 +2502,7 @@ async fn on_assistant(state: &AppState, h: &OwnedHandle, v: &Value) {
 
 async fn on_result(state: &AppState, h: &OwnedHandle, v: &Value) {
     let now = crate::claude::registry::now_ms();
-    let (worked_ms, still_busy) = {
+    let (worked_ms, left, turn) = {
         let mut live = h.live();
         // `turn_started_at` is the start of the busy period: queued messages
         // chain turns without it being reset.
@@ -2508,7 +2513,8 @@ async fn on_result(state: &AppState, h: &OwnedHandle, v: &Value) {
             .and_then(Value::as_u64)
             .map_or(wall, |d| d.max(wall));
         // Messages still queued start the next turn right away.
-        let busy = !live.queued.is_empty();
+        let left: Vec<String> = live.queued.iter().map(|q| q.id.clone()).collect();
+        let busy = !left.is_empty();
         live.turn_active = busy;
         live.running_tools.clear();
         if !busy {
@@ -2516,8 +2522,10 @@ async fn on_result(state: &AppState, h: &OwnedHandle, v: &Value) {
         } else if live.turn_started_at.is_none() {
             live.turn_started_at = Some(now);
         }
-        (worked, busy)
+        // Over from here on, for a message that goes in next.
+        (worked, left, state.mcp.turns().over(&h.id))
     };
+    let still_busy = !left.is_empty();
     let subtype = v.get("subtype").and_then(Value::as_str).unwrap_or_default();
     let is_error = v.get("is_error").and_then(Value::as_bool).unwrap_or(false);
     if !is_error && subtype == "success" {
@@ -2581,13 +2589,15 @@ async fn on_result(state: &AppState, h: &OwnedHandle, v: &Value) {
     );
     // A session asked through `session_ask` waits for this (docs/MCP.md
     // "Sessions working together").
-    crate::mcp::sessions::turn_ended(
-        state,
-        &h.id,
-        v.get("result").and_then(Value::as_str),
+    let result = v.get("result").and_then(Value::as_str);
+    let end = crate::mcp::sessions::TurnEnd {
+        count: turn,
+        text: result.map(str::to_string),
         is_error,
-        still_busy,
-    );
+        left,
+        ..Default::default()
+    };
+    state.mcp.turns().note(&h.id, end);
     // A task another computer handed over: done when nothing waits
     // (docs/PLAN-MACHINES.md Phase 4); its last message is the summary.
     let text = v.get("result").and_then(Value::as_str).map(str::to_string);
@@ -3383,7 +3393,9 @@ mod tests {
         let h = Arc::new(test_handle("s"));
         *lock(&h.note) = Some("[moved]".into());
         assert!(matches!(
-            write_user(&h, "hello", &[], "u1").await,
+            write_user(&h, "hello", &[], "u1", || ())
+                .await
+                .map(|(d, ())| d),
             Err(ControlError::Io(_))
         ));
         assert_eq!(
@@ -3393,7 +3405,9 @@ mod tests {
         );
         h.live().closing = true;
         assert!(matches!(
-            write_user(&h, "hello", &[], "u2").await,
+            write_user(&h, "hello", &[], "u2", || ())
+                .await
+                .map(|(d, ())| d),
             Err(ControlError::Switching)
         ));
         assert_eq!(lock(&h.note).as_deref(), Some("[moved]"));
@@ -3448,7 +3462,9 @@ mod tests {
         assert_eq!(closing.live.model.as_deref(), Some("opus"));
         assert_eq!(closing.queued["m1"].text.len(), 5000);
         assert!(matches!(
-            write_user(&h, "hello", &[], "u1").await,
+            write_user(&h, "hello", &[], "u1", || ())
+                .await
+                .map(|(d, ())| d),
             Err(ControlError::Switching)
         ));
         assert_eq!(h.live().queued.len(), 1, "nothing was queued");
@@ -3458,7 +3474,9 @@ mod tests {
         assert!(!h.live().closing);
         assert!(
             matches!(
-                write_user(&h, "hello", &[], "u2").await,
+                write_user(&h, "hello", &[], "u2", || ())
+                    .await
+                    .map(|(d, ())| d),
                 Err(ControlError::Io(_))
             ),
             "it is let through (and fails on the closed stdin)"
@@ -3474,7 +3492,9 @@ mod tests {
         assert!(r.close_for_restart("s").is_ok());
         assert!(h.live().closing && h.live().restarting);
         assert!(matches!(
-            write_user(&h, "hello", &[], "u3").await,
+            write_user(&h, "hello", &[], "u3", || ())
+                .await
+                .map(|(d, ())| d),
             Err(ControlError::Restarting)
         ));
         r.reopen("s");

@@ -89,6 +89,7 @@ pub(super) async fn create(
     caller: &Caller,
     a: Args,
 ) -> Result<Value, ToolError> {
+    me.may_use_chatgpt()?;
     if !state.chatgpt.is_on() {
         return Err(super::talk::chatgpt_off(&me.computer));
     }

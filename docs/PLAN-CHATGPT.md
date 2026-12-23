@@ -368,6 +368,12 @@ its card.
 - **M3** (2026-12-23): done as changed, in two commits.
 - **M4** and **M5**: not begun. Both came from the same example, so the person says first which
   of their parts they want.
+- **The review of M6** (2026-12-24): three readers who had not written it went through everything
+  since v0.22.0. What they found is fixed, each with a test. The ones that mattered most:
+  a phone without the right to dangerous actions could write into a turn that still ran with
+  full access; a moved file's destination and the folder a command runs in were not on the card;
+  a text meant for one paragraph could replace a whole document kept in one editor; real keys
+  could reach a button that had the focus; and an agent's questions were refused unasked.
 
 ## Changes to this plan
 

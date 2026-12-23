@@ -178,8 +178,21 @@ async fn a_conversation_calls_mother_claudes_tools_as_itself() {
         assert!(!r.status().is_success(), "{path}: {}", r.status());
     }
 
+    // However the secret is written, it names a ChatGPT conversation or
+    // opens nothing: never a session of Claude's.
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let r = t.http.post(format!("{}/mcp", t.base)).json(&list);
+    let r = r.header("authorization", format!("bearer  {secret}"));
+    let v: Value = r.send().await.unwrap().json().await.unwrap();
+    let tools = v["result"]["tools"].as_array().unwrap();
+    assert!(tools.iter().any(|x| x["name"] == "session_list"));
+    assert!(!tools.iter().any(|x| x["name"] == "machine_run"), "{v}");
+    let r = t.http.post(format!("{}/mcp?token={secret}", t.base));
+    let r = r.json(&list).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+
     // Letting go and taking up again: the same conversation, still itself.
-    mother_claude_lib::chatgpt::threads::sweep(&t.st, std::time::Duration::ZERO).await;
+    chatgpt::threads::sweep(&t.st, Duration::ZERO).await;
     let me = t.tool_json(&one, "mc_session").await;
     assert_eq!(me["session"], json!(one));
 
@@ -390,6 +403,98 @@ async fn a_claude_session_asks_chatgpt_once_the_person_allows_it() {
         v["note"].as_str().unwrap().contains("It was stopped."),
         "{v}"
     );
+}
+
+#[tokio::test]
+async fn an_answer_is_the_one_to_the_question() {
+    // Opening the conversation again takes a moment.
+    let t = Test::on(json!({ "slow": { "thread/resume": 0.3 } })).await;
+    let id = t.talk("hello").await;
+    t.done(&id).await;
+    chatgpt::threads::sweep(&t.st, Duration::ZERO).await;
+    let ask = json!({ "session": id, "question": "[say The new one.]", "timeout_s": 20 });
+    let call = t.claude_calls("session_ask", ask);
+    let card = t.asked(CLAUDE).await;
+    t.respond(CLAUDE, &card, json!({ "decision": "allow" }))
+        .await;
+    while t.calls("thread/resume") == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    // An earlier turn is over only now, before the question went in.
+    let old = mcp::sessions::TurnEnd {
+        count: t.st.mcp.turns().over(&id),
+        text: Some("The old one.".into()),
+        ..Default::default()
+    };
+    t.st.mcp.turns().note(&id, old);
+    let v = call.await.unwrap()["structuredContent"].clone();
+    assert_eq!(v["answer"], "The new one.", "{v}");
+}
+
+#[tokio::test]
+async fn two_that_ask_at_once_each_get_their_own_answer() {
+    let t = Test::on(json!({})).await;
+    let id = t.talk("hello").await;
+    t.done(&id).await;
+    let ask = |question: &str| {
+        let ask = json!({ "session": id, "question": question, "timeout_s": 20 });
+        t.claude_calls("session_ask", ask)
+    };
+    let allow = async || {
+        let card = t.asked(CLAUDE).await;
+        let yes = json!({ "decision": "allow" });
+        t.respond(CLAUDE, &card, yes).await;
+    };
+    // The second goes into the turn that works on the first.
+    let first = ask("[wait] [say For the first.]");
+    allow().await;
+    t.when(&id, "it works", |s| s["status"] == "working").await;
+    let second = ask("[say For the second.]");
+    allow().await;
+    for (call, want) in [(first, "For the first."), (second, "For the second.")] {
+        let v = call.await.unwrap()["structuredContent"].clone();
+        assert_eq!(v["answer"], want, "{v}");
+    }
+    assert_eq!(t.calls("turn/start"), 2, "one turn took both");
+}
+
+#[tokio::test]
+async fn chatgpt_hears_no_name_the_person_was_not_asked_about() {
+    let t = Test::on(json!({})).await;
+    // A project another session works on (one in a temporary folder is none).
+    let place = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let dir = place.path().join("the-app");
+    std::fs::create_dir(&dir).unwrap();
+    let project = "the-app";
+    let cwd = dir.to_string_lossy().into_owned();
+    t.st.mark_owned(CLAUDE, &cwd, 1).await;
+    let id = t.talk("hello").await;
+    t.done(&id).await;
+    let start = format!(r#"session_start {{"project":"{project}","prompt":"hi"}}"#);
+    // Refused there, or started: it does not hear where it is.
+    t.send(&id, &format!("[mc {start}]")).await;
+    let card = t.asked(&id).await;
+    t.respond(&id, &card, json!({ "decision": "allow" })).await;
+    t.done(&id).await;
+    let said = t.last_result(&id).await.to_string();
+    assert!(said.contains("untrusted_cwd"), "{said}");
+    assert!(!said.contains(&cwd), "{said}");
+    t.trust(&dir);
+    t.send(&id, &format!("[mc {start}]")).await;
+    let card = t.asked(&id).await;
+    t.respond(&id, &card, json!({ "decision": "allow" })).await;
+    t.done(&id).await;
+    let v = t.last_result(&id).await;
+    assert_eq!(
+        (&v["started"], &v["project"]),
+        (&json!(true), &json!(project))
+    );
+    assert!(v.get("folder").is_none(), "{v}");
+    // Nor which computers there are.
+    let call = r#"session_send {"session":"x","computer":"Nowhere","message":"hi"}"#;
+    let v = t.calls_tool(&id, call).await;
+    let why = v["text"].as_str().unwrap();
+    assert!(why.contains("No computer called \"Nowhere\""), "{why}");
 }
 
 #[tokio::test]

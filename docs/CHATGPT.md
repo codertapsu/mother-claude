@@ -21,7 +21,9 @@ everything that knows Claude Code's files is in `src-tauri/src/claude/`.
 - **This computer only.** ChatGPT is never reachable through an API server,
   the Claude API or `mother-claude-server`: OpenAI permits this sign-in for a
   local application and "has never" permitted it "for commercial or hosted
-  services". A server without a desktop never looks for Codex.
+  services". A server without a desktop never looks for Codex, and a
+  conversation of an API server gets nothing from ChatGPT through Mother
+  Claude's tools either (`not_supported`).
 - Mother Claude never reads Codex's sign-in file and never writes into its
   folder.
 
@@ -224,8 +226,9 @@ person's own (`developer_instructions` in Codex's settings stay).
 **Sessions of both kinds** find, read, message, ask and start each other
 ([MCP.md](MCP.md) "Sessions working together"). `session_start {assistant:
 "chatgpt"}` starts a conversation that works in its folder (never with full
-access). `session_ask` waits for a conversation's turn to end as for an owned
-session's, and answers with the files of the pictures it made (`pictures`).
+access). `session_ask` waits for the turn that took the question to end, as for
+an owned session's, and answers with the files of the pictures it made
+(`pictures`).
 
 **What crosses is asked** (`Card::crosses`, `Rule::crossing`). Between Claude
 and ChatGPT words leave for the other one's company: what a Claude session is
@@ -233,7 +236,9 @@ called or said for OpenAI, what ChatGPT said for Anthropic. The card says which,
 and a permission for *talking to other sessions* covers it only when it says so:
 saved from such a card, or in *Settings › Sessions working together* › *Also
 between Claude and ChatGPT*. That is also why ChatGPT asks before it sees which
-sessions there are, and gets their names, never their folders.
+sessions there are, and gets their names, never their folders. Nor does an
+error name to it a session, a project, a computer or a folder it did not name
+itself.
 
 **Pictures for Claude** (`image_create {prompt, references?, folder?, name?}`,
 `chatgpt/draw.rs`, `mcp/sessions/picture.rs`): ChatGPT makes one picture in a
