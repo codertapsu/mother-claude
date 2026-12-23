@@ -14,8 +14,11 @@ use serde_json::{json, Map, Value};
 
 use super::events;
 use super::rpc::Asked;
-use crate::claude::model::{PendingItem, PendingKind, PendingSource, Question, QuestionOption};
+use crate::claude::model::{
+    NoticeLevel, PendingItem, PendingKind, PendingSource, Question, QuestionOption,
+};
 use crate::pending::{self, Decision, WaitEnd};
+use crate::server::ws;
 use crate::state::AppState;
 
 /// The name on the card of an ask for more access. Not a tool: no saved
@@ -606,6 +609,11 @@ pub async fn asked(state: &AppState, asked: Asked, method: &str, params: Value) 
         };
         if let Err(e) = said {
             tracing::debug!(session = %id, code = %e.code, "what came with a no was not told");
+            let text = format!(
+                "ChatGPT has the no, but the rest of the answer did not reach it: {}",
+                e.message
+            );
+            ws::publish_notice(&state, NoticeLevel::Warning, text, Some(&id));
         }
     });
 }

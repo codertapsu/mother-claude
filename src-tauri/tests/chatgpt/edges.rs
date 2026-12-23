@@ -4,12 +4,15 @@
 //! another runs.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use mother_claude_lib::chatgpt::draw::{self, Ask};
 use mother_claude_lib::chatgpt::{account, threads};
+use mother_claude_lib::server::ws::ServerEvent;
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
+use tokio::sync::broadcast;
 
 use super::together::CLAUDE;
 use super::{folder, Test};
@@ -77,6 +80,13 @@ impl Test {
         std::fs::write(&file, "").unwrap();
         file
     }
+}
+
+/// Whether every screen was told `what` since `bus` was listened to.
+fn noticed(bus: &mut broadcast::Receiver<Arc<ServerEvent>>, what: &str) -> bool {
+    std::iter::from_fn(|| bus.try_recv().ok())
+        .map(|e| serde_json::to_value(&*e).unwrap())
+        .any(|e| e["t"] == "notice" && e.to_string().contains(what))
 }
 
 #[tokio::test]
@@ -147,10 +157,7 @@ async fn what_waits_without_the_right_goes_when_nobody_is_asked_any_more() {
     t.set_access(&id, "full").await;
     let s = t.when(&id, "one is left", waits(1)).await;
     assert_eq!(s["queuedMessages"][0]["text"], "from the desktop");
-    let said = std::iter::from_fn(|| bus.try_recv().ok())
-        .map(|e| serde_json::to_value(&*e).unwrap())
-        .any(|e| e["t"] == "notice" && e.to_string().contains("were withdrawn"));
-    assert!(said, "the desktop is told");
+    assert!(noticed(&mut bus, "were withdrawn"), "the desktop is told");
     t.go_on();
     t.done(&id).await;
     let said = t.lines(&id, &["prompt"]).await;
@@ -281,6 +288,7 @@ async fn a_note_with_a_no_has_the_right_of_who_wrote_it() {
     // Nobody is asked any more, and somebody without the right writes a note.
     let (id, card) = ask().await;
     t.set_access(&id, "full").await;
+    let mut bus = t.st.bus.subscribe();
     let no = json!({ "requestId": card["id"], "decision": "deny", "message": "run it in /tmp" });
     let respond = format!("/sessions/{id}/respond");
     let (code, v) = t.as_script(&respond, no.clone()).await;
@@ -291,6 +299,8 @@ async fn a_note_with_a_no_has_the_right_of_who_wrote_it() {
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(t.calls("turn/start"), 1, "it starts nothing");
+    let lost = "the rest of the answer did not reach it";
+    assert!(noticed(&mut bus, lost), "and nothing is lost unsaid");
     // The person's own says what it is about.
     let (id, mut card) = ask().await;
     card["message"] = json!("run it in /tmp");
