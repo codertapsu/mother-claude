@@ -475,3 +475,52 @@ async fn a_claude_session_starts_a_conversation_and_gets_its_pictures() {
     let why = out["content"][0]["text"].as_str().unwrap();
     assert!(why.contains("(chatgpt_off)"), "{why}");
 }
+
+#[tokio::test]
+async fn once_remembered_the_two_talk_without_asking() {
+    let t = Test::on(json!({})).await;
+    let (claude, _) = t.claude().await;
+    let id = t.talk("The launch post").await;
+    t.done(&id).await;
+    // Sessions may talk without asking, but nobody said Claude and ChatGPT.
+    let (code, rule) = t
+        .api(
+            Method::POST,
+            "/permissions",
+            json!({ "kind": "sessions", "scope": "computer" }),
+        )
+        .await;
+    assert_eq!(code, StatusCode::CREATED, "{rule}");
+    t.send(&id, "[mc session_list {}]").await;
+    let card = t.card(&id).await;
+    assert_eq!(card["grant"]["crossing"], true, "{card}");
+    let remember = json!({ "decision": "allow", "remember": { "scope": "session" } });
+    t.respond(&id, &card, remember).await;
+    t.done(&id).await;
+    // From this conversation, from now on.
+    let args = json!({ "session": claude, "question": "What is new?", "timeout_s": 20 });
+    let v = t.tool_json(&id, &format!("session_ask {args}")).await;
+    assert_eq!(v["answer"], "You asked: What is new?", "{v}");
+    let by = v["approvedBy"].as_str().unwrap();
+    assert!(by.contains("also between Claude and ChatGPT"), "{by}");
+
+    // Not from a Claude session, until Settings says so for all.
+    let ask = || {
+        t.claude_calls(
+            "session_ask",
+            json!({ "session": id, "question": "[say Fine.]", "timeout_s": 20 }),
+        )
+    };
+    let call = ask();
+    let card = t.asked(CLAUDE).await;
+    t.respond(CLAUDE, &card, json!({ "decision": "deny" }))
+        .await;
+    assert_eq!(call.await.unwrap()["isError"], true);
+    let path = format!("/permissions/{}", rule["id"].as_str().unwrap());
+    let (code, _) = t
+        .api(Method::PATCH, &path, json!({ "crossing": true }))
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    let v = ask().await.unwrap()["structuredContent"].clone();
+    assert_eq!(v["answer"], "Fine.", "{v}");
+}

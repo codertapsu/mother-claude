@@ -1,6 +1,8 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 
+import { ChatGptView } from '../../core/chatgpt';
+import { ChatGptService } from '../../core/chatgpt.service';
 import { FakeBackend, asDesktop, flush, useFakeServer } from '../../core/mock/fake-server.testing';
 import { setActiveMock } from '../../core/mock/mock-api';
 import { PermissionRule } from '../../core/permission-rules';
@@ -45,10 +47,7 @@ describe('SessionTalkSettingComponent', () => {
         rules = rules.filter((r) => r.id !== 'pr_0000000000e1');
         return { status: 200, body: { rules, paused: false } };
       }
-      const b = body as { ungated?: boolean };
-      rules = rules.map((r) =>
-        r.id === 'pr_0000000000e1' ? { ...r, ungated: b.ungated || undefined } : r,
-      );
+      rules = rules.map((r) => (r.id === 'pr_0000000000e1' ? { ...r, ...(body as object) } : r));
       return { status: 200, body: rules.find((r) => r.id === 'pr_0000000000e1') };
     });
     useFakeServer(backend, [provideRouter([])]);
@@ -99,6 +98,37 @@ describe('SessionTalkSettingComponent', () => {
     await settle();
     expect(backend.calls).toContain('DELETE /permissions/pr_0000000000e1');
     expect(box(el, 'everywhere').checked).toBe(false);
+  });
+
+  it('has a word of its own for Claude and ChatGPT, once ChatGPT is used here', async () => {
+    asDesktop();
+    rules = [rule('pr_0000000000e1', { scope: 'computer', ungated: true })];
+    let el = await render();
+    expect(box(el, 'crossing')).toBeNull();
+    fixture.destroy();
+
+    TestBed.inject(ChatGptService).view.set({ enabled: true } as ChatGptView);
+    el = await render();
+    expect(box(el, 'crossing').checked).toBe(false);
+    expect(text(el)).toContain('What Claude’s sessions say then goes to OpenAI');
+    box(el, 'crossing').click();
+    await settle();
+    expect(backend.bodyOf('PATCH /permissions/pr_0000000000e1')).toEqual({ crossing: true });
+    expect(box(el, 'crossing').checked).toBe(true);
+    expect(box(el, 'ungated').checked).toBe(true);
+    fixture.destroy();
+
+    // Two that cards made: the one that reaches further stands for them, and
+    // a permission that says so is shown even with ChatGPT off.
+    TestBed.inject(ChatGptService).view.set({ enabled: false } as ChatGptView);
+    rules = [
+      rule('pr_0000000000e2', { scope: 'computer' }),
+      rule('pr_0000000000e1', { scope: 'computer', crossing: true }),
+      rule('pr_0000000000e3', { session: 's1', sessionName: 'launch', crossing: true }),
+    ];
+    el = await render();
+    expect(box(el, 'crossing').checked).toBe(true);
+    expect(text(el.querySelector('.other'))).toContain('Claude and ChatGPT');
   });
 
   it('lists the ones kept from cards, and a phone may only take away', async () => {

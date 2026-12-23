@@ -375,6 +375,37 @@ describe('PermissionsComponent', () => {
     expect(backend.bodyOf(`PATCH /permissions/${pair.id}`)).toEqual({ ungated: false });
   });
 
+  it('says which reach between Claude and ChatGPT, and takes that back alone', async () => {
+    const one = rule('pr_0000000000d2', {
+      kind: 'sessions',
+      tool: undefined,
+      scope: 'session',
+      session: 's1',
+      sessionName: 'launch',
+      crossing: true,
+    });
+    view = { rules: [one], paused: false };
+    backend.routes.set(`/permissions/${one.id}`, (_method, body) => {
+      const saved = { ...view.rules[0], ...(body as object) };
+      view = { ...view, rules: [saved] };
+      return { status: 200, body: saved };
+    });
+    const el = await open();
+    expect(text(row(el, one.id).querySelector('.what'))).toBe(
+      'Talking to other sessions Claude and ChatGPT',
+    );
+    button(row(el, one.id), 'Edit')!.click();
+    await settle();
+    const dlg = sheet();
+    const check = dlg.querySelector<HTMLInputElement>('input[data-check="crossing"]')!;
+    expect(check.checked).toBe(true);
+    check.click();
+    await settle();
+    button(dlg, 'Save')!.click();
+    await settle();
+    expect(backend.bodyOf(`PATCH /permissions/${one.id}`)).toEqual({ crossing: false });
+  });
+
   it('teaches how to make one when there is none', async () => {
     view = { rules: [], paused: false };
     const el = await open();

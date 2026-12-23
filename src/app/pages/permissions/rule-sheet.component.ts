@@ -11,6 +11,7 @@ import {
 
 import { describeError } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
+import { ChatGptService } from '../../core/chatgpt.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { GrantScope } from '../../core/models';
@@ -125,6 +126,23 @@ let sheets = 0;
                 }}</span>
               </span>
             </label>
+            @if (r.crossing || withChatGpt()) {
+              <label class="check" [class.locked]="crossingLocked()">
+                <input
+                  type="checkbox"
+                  data-check="crossing"
+                  [checked]="crossing()"
+                  [disabled]="crossingLocked()"
+                  (change)="crossing.set($any($event.target).checked)"
+                />
+                <span>
+                  {{ 'Also between Claude and ChatGPT' | t }}
+                  <span class="muted small hint">{{
+                    'What one says then goes to the other one’s company: OpenAI or Anthropic.' | t
+                  }}</span>
+                </span>
+              </label>
+            }
           }
           @if (lockedText()) {
             <p class="muted small why">{{ lockedText() }}</p>
@@ -226,6 +244,7 @@ export class RuleSheetComponent {
   private readonly permissions = inject(PermissionRulesService);
   private readonly auth = inject(AuthService);
   private readonly notices = inject(NoticeService);
+  private readonly chatgpt = inject(ChatGptService);
 
   /** The permission to edit (null: closed). */
   readonly rule = input<PermissionRule | null>(null);
@@ -248,6 +267,13 @@ export class RuleSheetComponent {
   protected readonly ungatedLocked = computed(
     () => !this.rule()?.ungated && !this.auth.canDangerous(),
   );
+  /** Talking to sessions: also between Claude and ChatGPT, offered while
+   * ChatGPT is used here. */
+  protected readonly crossing = linkedSignal<boolean>(() => !!this.rule()?.crossing);
+  protected readonly crossingLocked = computed(
+    () => !this.rule()?.crossing && !this.auth.canDangerous(),
+  );
+  protected readonly withChatGpt = computed(() => !!this.chatgpt.view()?.enabled);
   /** What a permission for talking to sessions allows. */
   protected readonly talkText = computed(() => {
     const r = this.rule();
@@ -323,7 +349,10 @@ export class RuleSheetComponent {
       if (patterns.join('\n') !== r.patterns.join('\n')) patch.patterns = patterns;
     }
     if (this.scope() !== r.scope) patch.scope = this.scope();
-    if (r.kind === 'sessions' && this.ungated() !== !!r.ungated) patch.ungated = this.ungated();
+    if (r.kind === 'sessions') {
+      if (this.ungated() !== !!r.ungated) patch.ungated = this.ungated();
+      if (this.crossing() !== !!r.crossing) patch.crossing = this.crossing();
+    }
     if (!Object.keys(patch).length) {
       this.closed.emit();
       return;

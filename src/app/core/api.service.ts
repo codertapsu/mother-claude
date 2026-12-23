@@ -681,7 +681,7 @@ export class ApiService {
   }
 
   /** `POST /api/permissions {kind: 'sessions', scope: 'computer',
-   * ungated?}`: every session here may talk to the others without asking
+   * ungated?, crossing?}`: every session here may talk to the others without asking
    * (`403 dangerous_blocked` without the dangerous right). Answers the
    * permission — the one already there when there is one. */
   async createPermission(body: SessionsEverywhere): Promise<PermissionRule> {
@@ -696,7 +696,7 @@ export class ApiService {
   }
 
   /** `PATCH /api/permissions/{id}`: its patterns, its scope or (talking to
-   * sessions) `ungated` (`422 invalid_pattern`; `403 dangerous_blocked`
+   * sessions) `ungated` and `crossing` (`422 invalid_pattern`; `403 dangerous_blocked`
    * when it widens it without the dangerous right). */
   async updatePermission(id: string, patch: PermissionRulePatch): Promise<PermissionRule> {
     const rule = normalizeRule(

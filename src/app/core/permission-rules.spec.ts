@@ -188,6 +188,16 @@ describe('permission words (core/permission-rules.ts)', () => {
     const back = quickChoices({ ...talk, with: { ...talk.with!, ungated: true } });
     expect(back.map((c) => !!c.ungated)).toEqual([true, false, false, false]);
 
+    // Between Claude and ChatGPT: what outlasts the two of them says so.
+    const crossing = quickChoices({ ...talk, crossing: true });
+    expect(crossing[0].hint).not.toContain('ChatGPT');
+    expect(
+      crossing
+        .slice(1)
+        .every((c) => c.hint.endsWith(' Includes what goes between Claude and ChatGPT.')),
+    ).toBe(true);
+    expect(crossing.some((c) => c.ungated)).toBe(false);
+
     // As permissions: two sessions by name, no chips; everywhere is Settings'.
     const between = normalizeRule({
       id: 'pr_7',
@@ -208,6 +218,10 @@ describe('permission words (core/permission-rules.ts)', () => {
     expect(isSessionsEverywhere(between)).toBe(false);
     const everywhere = normalizeRule({ id: 'pr_8', kind: 'sessions', scope: 'computer' })!;
     expect(everywhere.ungated).toBeUndefined();
+    expect(everywhere.crossing).toBeUndefined();
+    expect(
+      normalizeRule({ id: 'pr_8', kind: 'sessions', scope: 'computer', crossing: true })!.crossing,
+    ).toBe(true);
     expect(isSessionsEverywhere(everywhere)).toBe(true);
     expect(
       normalizeRule({ id: 'pr_9', kind: 'sessions', scope: 'computer', ungated: 'yes' })!.ungated,

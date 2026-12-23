@@ -13,9 +13,10 @@
 //!
 //! **Between Claude and ChatGPT** ([`Card::crosses`]) words leave for the
 //! other one's company: what a Claude session said or is called for OpenAI,
-//! what a ChatGPT conversation said for Anthropic. The card says so, and it
-//! asks each time. That is also why a ChatGPT conversation asks before it
-//! sees which sessions there are, which a Claude session does not.
+//! what a ChatGPT conversation said for Anthropic. The card says so, and only
+//! a permission saved from such a card, or in Settings, covers it
+//! (`crossing`). That is also why a ChatGPT conversation asks before it sees
+//! which sessions there are, which a Claude session does not.
 
 use serde_json::{json, Value};
 
@@ -245,7 +246,7 @@ pub(crate) fn item(c: &Card) -> PendingItem {
         input: Some(input),
         dangerous: c.dangerous.is_some(),
         dangerous_reason: c.dangerous.clone(),
-        grant: (!c.crosses()).then(|| GrantOffer {
+        grant: Some(GrantOffer {
             kind: RuleKind::Sessions,
             tool: None,
             patterns: None,
@@ -258,6 +259,7 @@ pub(crate) fn item(c: &Card) -> PendingItem {
             machine_name: None,
             blocked: None,
             ungated: c.dangerous.is_some(),
+            crossing: c.crosses(),
             // These two, both ways: a session on this computer (the other
             // way round is asked here too).
             with: t
@@ -287,21 +289,18 @@ pub(crate) async fn approve(state: &AppState, c: Card<'_>) -> Result<Allowed, To
     // A dangerous card (its target runs without permission prompts) is
     // covered only by a permission that says so, saved with the dangerous
     // right: the delivery then acts with that right.
-    let covered = (!c.crosses())
-        .then(|| {
-            state.rules.covering(&rules::Ask {
-                kind: RuleKind::Sessions,
-                tool: None,
-                session: &c.me.session,
-                folder: c.me.project.as_deref(),
-                project: c.me.project.as_deref(),
-                machine: None,
-                subject: c.target.map(|t| t.id.as_str()),
-                unprompted: dangerous,
-                ..Default::default()
-            })
-        })
-        .flatten();
+    let covered = state.rules.covering(&rules::Ask {
+        kind: RuleKind::Sessions,
+        tool: None,
+        session: &c.me.session,
+        folder: c.me.project.as_deref(),
+        project: c.me.project.as_deref(),
+        machine: None,
+        subject: c.target.map(|t| t.id.as_str()),
+        unprompted: dangerous,
+        crossing: c.crosses(),
+        ..Default::default()
+    });
     if let Some(rule) = covered {
         return Ok(Allowed {
             by: Some(format!("your permission ({})", rules::describe(&rule))),

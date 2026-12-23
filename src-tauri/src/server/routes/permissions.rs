@@ -4,8 +4,8 @@
 //! |---|---|---|
 //! | `GET /api/permissions` | Authed | `{rules: […], paused}` |
 //! | `PATCH /api/permissions` `{paused}` | ManageData (resuming: the dangerous right) | pauses or resumes them all; answers the list |
-//! | `POST /api/permissions` `{kind: "sessions", scope: "computer", ungated?}` | ManageData and the dangerous right | every session here may talk to the others without asking (Settings › Sessions working together); `201` with the rule |
-//! | `PATCH /api/permissions/{id}` `{patterns?, scope?, ungated?}` | ManageData (a change that allows more: the dangerous right) | the rule as it is now |
+//! | `POST /api/permissions` `{kind: "sessions", scope: "computer", ungated?, crossing?}` | ManageData and the dangerous right | every session here may talk to the others without asking (Settings › Sessions working together); `201` with the rule |
+//! | `PATCH /api/permissions/{id}` `{patterns?, scope?, ungated?, crossing?}` | ManageData (a change that allows more: the dangerous right) | the rule as it is now |
 //! | `DELETE /api/permissions/{id}` | ManageData | removes one; answers the list |
 //!
 //! Rules are made by answering a card with `remember` (`pending::respond`),
@@ -104,6 +104,8 @@ pub struct CreateBody {
     scope: RuleScope,
     #[serde(default)]
     ungated: bool,
+    #[serde(default)]
+    crossing: bool,
 }
 
 /// Who saves a permission, by name: a paired device or computer, else this
@@ -121,10 +123,11 @@ fn saved_by(state: &AppState, ctx: &ClientContext) -> String {
     }
 }
 
-/// `POST /api/permissions` `{kind: "sessions", scope: "computer", ungated?}`:
-/// every session here may read, message, ask and start the others without
-/// asking — with `ungated`, sessions that run without permission prompts
-/// too. A standing grant: the dangerous right. The cards it covers that
+/// `POST /api/permissions` `{kind: "sessions", scope: "computer", ungated?,
+/// crossing?}`: every session here may read, message, ask and start the
+/// others without asking — with `ungated`, sessions that run without
+/// permission prompts too; with `crossing`, also between Claude and ChatGPT.
+/// A standing grant: the dangerous right. The cards it covers that
 /// wait now are answered.
 pub async fn create(
     ManageData(ctx): ManageData,
@@ -148,6 +151,7 @@ pub async fn create(
     )?;
     let rule = state.rules.add(rules::sessions_everywhere(
         body.ungated,
+        body.crossing,
         &saved_by(&state, &ctx),
     ));
     changed(
@@ -172,9 +176,23 @@ pub struct UpdateBody {
     /// permission prompts.
     #[serde(default)]
     ungated: Option<bool>,
+    /// Also what goes between Claude and ChatGPT.
+    #[serde(default)]
+    crossing: Option<bool>,
 }
 
-/// `PATCH /api/permissions/{id}` `{patterns?, scope?, ungated?}`.
+impl UpdateBody {
+    fn change(&self) -> rules::Change<'_> {
+        rules::Change {
+            patterns: self.patterns.as_deref(),
+            scope: self.scope,
+            ungated: self.ungated,
+            crossing: self.crossing,
+        }
+    }
+}
+
+/// `PATCH /api/permissions/{id}` `{patterns?, scope?, ungated?, crossing?}`.
 pub async fn update(
     ManageData(ctx): ManageData,
     State(state): State<AppState>,
@@ -186,15 +204,11 @@ pub async fn update(
     }
     let before = state.rules.get(&id).ok_or_else(unknown)?;
     // Judged first: a change that allows more needs the right.
-    let (_, widened) = rules::changed(&before, body.patterns.as_deref(), body.scope, body.ungated)
-        .map_err(rule_error)?;
+    let (_, widened) = rules::changed(&before, body.change()).map_err(rule_error)?;
     if widened {
         require_dangerous(&ctx, "Widening a permission")?;
     }
-    let (rule, _) = state
-        .rules
-        .update(&id, body.patterns.as_deref(), body.scope, body.ungated)
-        .map_err(rule_error)?;
+    let (rule, _) = state.rules.update(&id, body.change()).map_err(rule_error)?;
     if widened {
         // What it allows now may answer cards that wait.
         crate::pending::settle_covered(&state, &rule).await;

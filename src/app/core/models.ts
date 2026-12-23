@@ -491,6 +491,9 @@ export interface GrantOffer {
    * session it talks to runs without permission prompts: what it remembers
    * covers those too, so every choice needs the dangerous right. */
   ungated?: boolean;
+  /** Talking to other sessions, on a card between Claude and ChatGPT: what
+   * it remembers covers words that go from one to the other too. */
+  crossing?: boolean;
   /** Talking to other sessions: the session on this computer it talks to,
    * offered as *with this session only* (both ways). */
   with?: TalkWith;

@@ -242,6 +242,9 @@ function scopeGroups(rules: PermissionRule[]): ScopeGroup[] {
                           'Also sessions without permission prompts' | t
                         }}</span>
                       }
+                      @if (r.crossing) {
+                        {{ ' ' }}<span class="badge">{{ 'Claude and ChatGPT' | t }}</span>
+                      }
                     </div>
                     <span class="muted small meta">{{ meta(r) }}</span>
                     @if (confirming() === r.id) {

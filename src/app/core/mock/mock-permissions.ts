@@ -131,6 +131,8 @@ function covers(r: PermissionRule, g: GrantOffer, item: PendingItem): boolean {
   if (r.kind === 'sessions') {
     // A session without permission prompts: only a permission saying so.
     if (item.dangerous && !r.ungated) return false;
+    // Between Claude and ChatGPT: the same.
+    if (g.crossing && !r.crossing) return false;
     if (r.patterns.length) {
       // Between two sessions, both ways.
       const to = talksTo(item);
@@ -359,7 +361,9 @@ export class MockPermissions {
    * `pendingResolved` ("Bash commands like npm test in api-server"). */
   describe(r: PermissionRule): string {
     if (r.kind === 'sessions') {
-      const even = r.ungated ? ', even without permission prompts' : '';
+      const even =
+        (r.crossing && !r.patterns.length ? ', also between Claude and ChatGPT' : '') +
+        (r.ungated ? ', even without permission prompts' : '');
       if (r.patterns.length) {
         return `talking between ${r.sessionName ?? 'this session'} and ${r.withName ?? 'another session'}${even}`;
       }
@@ -445,6 +449,7 @@ export class MockPermissions {
         ? { project: g.project, ...(g.projectName ? { projectName: g.projectName } : {}) }
         : {}),
       ...(ungated ? { ungated: true } : {}),
+      ...(g.crossing ? { crossing: true } : {}),
       ...(pair && g.with ? { withName: g.with.name } : {}),
       createdAt: Date.now(),
       createdBy: this.host.who,
@@ -462,6 +467,7 @@ export class MockPermissions {
     );
     if (same) {
       if (ungated) same.ungated = true;
+      if (g.crossing) same.crossing = true;
       this.changed();
       return same;
     }
@@ -470,10 +476,15 @@ export class MockPermissions {
     return rule;
   }
 
-  /** `POST /permissions {kind: 'sessions', scope: 'computer', ungated?}`:
+  /** `POST /permissions {kind: 'sessions', scope: 'computer', ungated?, crossing?}`:
    * every session here may talk to the others (the desktop only). */
   private create(body: unknown): Response {
-    const b = (body ?? {}) as { kind?: unknown; scope?: unknown; ungated?: unknown };
+    const b = (body ?? {}) as {
+      kind?: unknown;
+      scope?: unknown;
+      ungated?: unknown;
+      crossing?: unknown;
+    };
     if (b.kind !== 'sessions' || b.scope !== 'computer') {
       return err(
         422,
@@ -483,11 +494,13 @@ export class MockPermissions {
     }
     if (!this.host.desktop) return this.refused();
     const ungated = b.ungated === true;
+    const crossing = b.crossing === true;
     let rule = this.rules.find(
       (r) => r.kind === 'sessions' && r.scope === 'computer' && !r.patterns.length,
     );
     if (rule) {
       if (ungated) rule.ungated = true;
+      if (crossing) rule.crossing = true;
     } else {
       rule = {
         id: `pr_${(0xb00 + ++this.made).toString(16).padStart(12, '0')}`,
@@ -496,6 +509,7 @@ export class MockPermissions {
         patternKind: 'session',
         scope: 'computer',
         ...(ungated ? { ungated: true } : {}),
+        ...(crossing ? { crossing: true } : {}),
         createdAt: Date.now(),
         createdBy: this.host.who,
         uses: 0,
@@ -528,7 +542,23 @@ export class MockPermissions {
    * — talking to sessions — whether sessions without permission prompts are
    * in it. */
   private patch(rule: PermissionRule, body: unknown): Response {
-    const b = (body ?? {}) as { patterns?: unknown; scope?: unknown; ungated?: unknown };
+    const b = (body ?? {}) as {
+      patterns?: unknown;
+      scope?: unknown;
+      ungated?: unknown;
+      crossing?: unknown;
+    };
+    if (b.crossing !== undefined) {
+      if (typeof b.crossing !== 'boolean') {
+        return err(400, 'invalid_request', 'crossing must be true or false.');
+      }
+      if (b.crossing && rule.kind !== 'sessions') {
+        return invalid(
+          'Only talking to other sessions can include what goes between Claude and ChatGPT.',
+        );
+      }
+      if (b.crossing && !rule.crossing && !this.host.desktop) return this.refused();
+    }
     if (b.ungated !== undefined) {
       if (typeof b.ungated !== 'boolean') {
         return err(400, 'invalid_request', 'ungated must be true or false.');
@@ -568,6 +598,10 @@ export class MockPermissions {
     if (typeof b.ungated === 'boolean') {
       if (b.ungated) rule.ungated = true;
       else delete rule.ungated;
+    }
+    if (typeof b.crossing === 'boolean') {
+      if (b.crossing) rule.crossing = true;
+      else delete rule.crossing;
     }
     this.changed();
     return json({ ...rule, patterns: [...rule.patterns] });

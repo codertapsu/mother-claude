@@ -75,7 +75,7 @@ export class PermissionRulesService {
     this.apply(await this.api.setPermissionsPaused(paused));
   }
 
-  /** Change one's patterns, scope or `ungated`; answers it as saved. */
+  /** Change one's patterns, scope, `ungated` or `crossing`; answers it as saved. */
   async update(id: string, patch: PermissionRulePatch): Promise<PermissionRule> {
     const rule = await this.api.updatePermission(id, patch);
     this.rules.update((list) => list.map((r) => (r.id === rule.id ? rule : r)));

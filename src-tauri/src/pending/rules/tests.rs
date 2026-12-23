@@ -26,6 +26,7 @@ fn rule(kind: RuleKind, tool: Option<&str>, patterns: &[&str], scope: RuleScope)
         machine: matches!(kind, RuleKind::Run | RuleKind::Task).then(|| MAC.to_string()),
         machine_name: "MacBook".into(),
         ungated: false,
+        crossing: false,
         with_name: String::new(),
         created_at: now(),
         created_by: "Mac".into(),
@@ -316,28 +317,21 @@ fn the_store_finds_the_narrowest_rule_counts_it_and_keeps_rules_across_a_restart
 
     // Changing one: narrower is not widening; more is.
     let (r, widened) = back
-        .update(&wide.id, Some(&["npm test".into()]), None, None)
+        .update(&wide.id, patterns(&["npm test".into()]))
         .unwrap();
     assert!(!widened && r.patterns == ["npm test"]);
     let (_, widened) = back
-        .update(
-            &wide.id,
-            Some(&["npm test".into(), "make".into()]),
-            None,
-            None,
-        )
+        .update(&wide.id, patterns(&["npm test".into(), "make".into()]))
         .unwrap();
     assert!(widened, "a pattern added");
-    let (_, widened) = back
-        .update(&narrow.id, None, Some(RuleScope::Project), None)
-        .unwrap();
+    let (_, widened) = back.update(&narrow.id, scope(RuleScope::Project)).unwrap();
     assert!(widened, "a wider place");
     assert!(matches!(
-        back.update(&narrow.id, Some(&["bash".into()]), None, None),
+        back.update(&narrow.id, patterns(&["bash".into()])),
         Err(RuleError::Invalid(_))
     ));
     assert_eq!(
-        back.update("pr_000000000000", None, None, None)
+        back.update("pr_000000000000", Change::default())
             .unwrap_err(),
         RuleError::NotFound
     );
@@ -802,6 +796,27 @@ fn talk_to<'a>(from: &'a str, to: Option<&'a str>) -> Ask<'a> {
     }
 }
 
+fn patterns(p: &[String]) -> Change<'_> {
+    Change {
+        patterns: Some(p),
+        ..Change::default()
+    }
+}
+
+fn scope(s: RuleScope) -> Change<'static> {
+    Change {
+        scope: Some(s),
+        ..Change::default()
+    }
+}
+
+fn ungated_to(ungated: bool) -> Change<'static> {
+    Change {
+        ungated: Some(ungated),
+        ..Change::default()
+    }
+}
+
 fn between_rule(ungated: bool) -> Rule {
     Rule {
         session: Some(A.into()),
@@ -840,10 +855,10 @@ fn a_permission_between_two_sessions_covers_them_both_ways_and_nothing_else() {
         ..r.clone()
     };
     assert!(!readable(&wide) && !applies(&wide, &talk_to(A, Some(B))));
-    assert!(changed(&r, None, Some(RuleScope::Computer), None).is_err());
+    assert!(changed(&r, scope(RuleScope::Computer)).is_err());
     // It keeps its other session; dropping it lets A talk to any (more).
-    assert!(changed(&r, Some(&[C.into()]), None, None).is_err());
-    let (any_one, widened) = changed(&r, Some(&[]), None, None).unwrap();
+    assert!(changed(&r, patterns(&[C.into()])).is_err());
+    let (any_one, widened) = changed(&r, patterns(&[])).unwrap();
     assert!(widened && any_one.with_name.is_empty());
     assert!(applies(&any_one, &talk_to(A, Some(C))));
 
@@ -914,11 +929,11 @@ fn sessions_without_permission_prompts_are_covered_only_by_a_permission_that_say
     };
     assert!(!readable(&tool));
     let bash = rule(RuleKind::Tool, Some("Bash"), &[], RuleScope::Session);
-    assert!(changed(&bash, None, None, Some(true)).is_err());
+    assert!(changed(&bash, ungated_to(true)).is_err());
 
     // Saying so allows more; taking it back does not.
-    assert!(changed(&plain, None, None, Some(true)).unwrap().1);
-    assert!(!changed(&ungated, None, None, Some(false)).unwrap().1);
+    assert!(changed(&plain, ungated_to(true)).unwrap().1);
+    assert!(!changed(&ungated, ungated_to(false)).unwrap().1);
 
     // Remembered on a card that is dangerous for that reason: it says so.
     let offer = GrantOffer {
@@ -951,9 +966,95 @@ fn sessions_without_permission_prompts_are_covered_only_by_a_permission_that_say
     assert!(again.ungated && rules.get(&kept.id).unwrap().ungated);
 
     // Settings' own: every session, here.
-    let everywhere = sessions_everywhere(true, "Mac");
+    let everywhere = sessions_everywhere(true, false, "Mac");
     assert!(readable(&everywhere) && everywhere.scope == RuleScope::Computer);
     assert!(applies(&everywhere, &unprompted(C, Some(A))));
+}
+
+#[test]
+fn between_claude_and_chatgpt_only_a_permission_that_says_so_covers_it() {
+    let crossing = |from, to| Ask {
+        crossing: true,
+        ..talk_to(from, to)
+    };
+    let both = |from, to| Ask {
+        unprompted: true,
+        ..crossing(from, to)
+    };
+    let plain = rule(RuleKind::Sessions, None, &[], RuleScope::Computer);
+    assert!(!applies(&plain, &crossing(A, Some(B))));
+    let says = Rule {
+        crossing: true,
+        ..plain.clone()
+    };
+    assert!(readable(&says));
+    assert!(applies(&says, &crossing(A, Some(B))));
+    assert!(applies(&says, &talk_to(A, Some(B))), "and the rest");
+    assert!(applies(&says, &crossing(A, None)), "a start, the list");
+    assert!(!applies(&says, &both(A, Some(B))), "without prompts: no");
+    assert!(describe(&says).ends_with(", also between Claude and ChatGPT"));
+    let pair = Rule {
+        crossing: true,
+        ..between_rule(false)
+    };
+    assert!(applies(&pair, &crossing(B, Some(A))));
+    assert!(!applies(&between_rule(false), &crossing(B, Some(A))));
+    assert!(!applies(&pair, &crossing(A, None)), "not the list");
+
+    // Only talking to sessions can say so; saying so allows more.
+    let bash = rule(RuleKind::Tool, Some("Bash"), &[], RuleScope::Session);
+    let to = |crossing| Change {
+        crossing: Some(crossing),
+        ..Change::default()
+    };
+    assert!(changed(&bash, to(true)).is_err());
+    assert!(!readable(&Rule {
+        crossing: true,
+        ..bash
+    }));
+    assert!(changed(&plain, to(true)).unwrap().1);
+    assert!(!changed(&says, to(false)).unwrap().1);
+
+    // From a card that said so, and only from one.
+    let offer = GrantOffer {
+        kind: RuleKind::Sessions,
+        session: A.into(),
+        crossing: true,
+        ..Default::default()
+    };
+    let made = |offer: &GrantOffer| rule_from_offer(offer, RuleScope::Session, &[], "Mac").unwrap();
+    assert!(made(&offer).crossing);
+    assert!(
+        !made(&GrantOffer {
+            crossing: false,
+            ..offer
+        })
+        .crossing
+    );
+
+    // Added again saying so, the one kept says so too…
+    let again = |r: &Rule| Rule {
+        id: new_rule_id(),
+        ..r.clone()
+    };
+    let rules = Rules::load(None);
+    let kept = rules.add(plain.clone());
+    assert_eq!(rules.add(again(&says)).id, kept.id);
+    assert!(rules.get(&kept.id).unwrap().crossing);
+    // …but one that says something else stays beside it: together they would
+    // allow what neither does.
+    let ungated = Rule {
+        ungated: true,
+        ..plain
+    };
+    let other = rules.add(again(&ungated));
+    assert_ne!(other.id, kept.id);
+    assert!(!rules.would_cover(&both(A, Some(B))));
+    assert!(rules.would_cover(&crossing(A, Some(B))));
+    let everything = rules.add(sessions_everywhere(true, true, "Mac"));
+    assert!(everything.ungated && everything.crossing);
+    assert!(rules.would_cover(&both(A, Some(B))));
+    assert_eq!(rules.list().0.len(), 2);
 }
 
 fn session_tool_call(session: &str, tool: &str) -> PendingItem {

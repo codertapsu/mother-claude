@@ -165,11 +165,28 @@ async fn every_session_talks_to_the_others_once_someone_with_the_dangerous_right
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["ungated"], true);
 
+    // What goes between Claude and ChatGPT is its own word, given and taken
+    // back by the same rules.
+    assert!(v.get("crossing").is_none_or(Value::is_null));
+    for (who, crossing, answer) in [
+        (&phone, true, StatusCode::FORBIDDEN),
+        (&desktop, true, StatusCode::OK),
+        (&phone, false, StatusCode::OK),
+    ] {
+        let body = json!({ "crossing": crossing });
+        let (s, v) = api.call(who, Method::PATCH, &path, body).await;
+        assert_eq!(s, answer, "{v}");
+        if s == StatusCode::OK {
+            assert_eq!(v["crossing"].as_bool().unwrap_or(false), crossing, "{v}");
+            assert_eq!(v["ungated"], true, "the rest stays");
+        }
+    }
+
     // Made once more without saying so: the one kept, still saying so.
     let same = st
         .rules
         .add(mother_claude_lib::pending::rules::sessions_everywhere(
-            false, "Mac",
+            false, false, "Mac",
         ));
     assert_eq!(same.id, id, "kept once");
     assert!(same.ungated);

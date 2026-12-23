@@ -1033,6 +1033,10 @@ pub struct GrantOffer {
     /// those sessions too, so every choice needs the dangerous right.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ungated: bool,
+    /// `kind: sessions`, on a card between Claude and ChatGPT: what it
+    /// remembers covers words that go from one to the other too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub crossing: bool,
     /// `kind: sessions`: the session the card talks to, on this computer —
     /// offered as *with this session only* (both ways).
     #[serde(skip_serializing_if = "Option::is_none")]

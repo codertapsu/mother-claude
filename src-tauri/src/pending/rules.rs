@@ -21,7 +21,10 @@
 //! nor anything while the rules are paused. The one exception is talking
 //! to a session that runs without permission prompts: a rule for talking to
 //! other sessions that says so (`ungated`, saved only with the dangerous
-//! right) covers it. Answering a card with `remember` makes one: for one
+//! right) covers it. What goes between Claude and ChatGPT leaves for the
+//! other one's company, so only a rule that says so (`crossing`, saved from
+//! a card that said it, or in Settings) covers that either. Answering a card
+//! with `remember` makes one: for one
 //! session by anyone who may answer it, for a project or the computer only
 //! with the dangerous right (a standing grant, [`super::is_dangerous`]).
 //!
@@ -100,6 +103,10 @@ pub struct Rule {
     /// right.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ungated: bool,
+    /// `kind: sessions`: it also covers what goes between Claude and
+    /// ChatGPT (the other one's company then sees it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crossing: bool,
     /// `kind: sessions` between two sessions: the other one's name, as it
     /// was when the rule was made (its pattern is its id).
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -138,6 +145,9 @@ pub struct Ask<'a> {
     /// `kind: sessions`: the session it talks to runs without permission
     /// prompts — only an `ungated` rule covers it.
     pub unprompted: bool,
+    /// `kind: sessions`: one of the two is Claude's, the other ChatGPT's —
+    /// only a `crossing` rule covers it.
+    pub crossing: bool,
     /// `kind: sessions`: Claude Code's own prompt for a session tool, before
     /// the session it talks to is known (Mother Claude's card decides that
     /// next): a rule between two sessions covers its two sessions' calls.
@@ -459,6 +469,10 @@ pub fn applies(r: &Rule, a: &Ask) -> bool {
             if a.unprompted && !r.ungated {
                 return false;
             }
+            // Between Claude and ChatGPT: only one that says so.
+            if a.crossing && !r.crossing {
+                return false;
+            }
             if !r.patterns.is_empty() {
                 return r.scope == RuleScope::Session && between_applies(r, a);
             }
@@ -556,12 +570,17 @@ pub fn describe(r: &Rule) -> String {
         ),
         (RuleKind::Run | RuleKind::Task, RuleScope::Computer) => "from any project".to_string(),
     };
+    let also = if r.crossing {
+        ", also between Claude and ChatGPT"
+    } else {
+        ""
+    };
     let even = if r.ungated {
         ", even to sessions without permission prompts"
     } else {
         ""
     };
-    format!("{what}{like} {place}{even}")
+    format!("{what}{like} {place}{also}{even}")
 }
 
 // ─────────────────────────────── offers ───────────────────────────────
@@ -914,6 +933,7 @@ pub fn rule_from_offer(
             .filter(|_| matches!(offer.kind, RuleKind::Run | RuleKind::Task)),
         machine_name: offer.machine_name.clone().unwrap_or_default(),
         ungated,
+        crossing: offer.crossing && offer.kind == RuleKind::Sessions,
         with_name: crate::server::devices::sanitize_label(&with_name, 120),
         created_at: now(),
         created_by: crate::server::devices::sanitize_label(by, 64),
@@ -924,8 +944,9 @@ pub fn rule_from_offer(
 
 /// Every session on this computer may talk to the others without asking
 /// (Settings › Sessions working together) — `ungated`: sessions that run
-/// without permission prompts too. The one permission made without a card.
-pub fn sessions_everywhere(ungated: bool, by: &str) -> Rule {
+/// without permission prompts too; `crossing`: also between Claude and
+/// ChatGPT. The one permission made without a card.
+pub fn sessions_everywhere(ungated: bool, crossing: bool, by: &str) -> Rule {
     Rule {
         id: new_rule_id(),
         kind: RuleKind::Sessions,
@@ -939,6 +960,7 @@ pub fn sessions_everywhere(ungated: bool, by: &str) -> Rule {
         machine: None,
         machine_name: String::new(),
         ungated,
+        crossing,
         with_name: String::new(),
         created_at: now(),
         created_by: crate::server::devices::sanitize_label(by, 64),
@@ -953,17 +975,22 @@ pub fn remembers_ungated(offer: &GrantOffer, scope: RuleScope, patterns: &[Strin
     rule_from_offer(offer, scope, patterns, "").is_ok_and(|r| r.ungated)
 }
 
-/// `r` with new patterns, scope and `ungated`, and whether it then allows
-/// more than before — a wider scope, patterns removed or added, sessions
-/// without permission prompts included (which needs the dangerous right).
-pub fn changed(
-    r: &Rule,
-    patterns: Option<&[String]>,
-    scope: Option<RuleScope>,
-    ungated: Option<bool>,
-) -> Result<(Rule, bool), RuleError> {
+/// What to change of a rule; what is left out stays.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Change<'a> {
+    pub patterns: Option<&'a [String]>,
+    pub scope: Option<RuleScope>,
+    pub ungated: Option<bool>,
+    pub crossing: Option<bool>,
+}
+
+/// `r` changed as `to` says, and whether it then allows more than before —
+/// a wider scope, patterns removed or added, sessions without permission
+/// prompts or what goes between Claude and ChatGPT included (which needs
+/// the dangerous right).
+pub fn changed(r: &Rule, to: Change) -> Result<(Rule, bool), RuleError> {
     let mut next = r.clone();
-    if let Some(p) = patterns {
+    if let Some(p) = to.patterns {
         next.patterns = clean_patterns(pattern_kind(next.kind, next.tool.as_deref()), p)
             .map_err(RuleError::Invalid)?;
         // Between two sessions: the other one stays (its name is kept);
@@ -982,7 +1009,16 @@ pub fn changed(
             next.with_name.clear();
         }
     }
-    if let Some(u) = ungated {
+    if let Some(c) = to.crossing {
+        if c && next.kind != RuleKind::Sessions {
+            return Err(RuleError::Invalid(
+                "Only talking to other sessions can include what goes between Claude and ChatGPT."
+                    .into(),
+            ));
+        }
+        next.crossing = c;
+    }
+    if let Some(u) = to.ungated {
         if u && next.kind != RuleKind::Sessions {
             return Err(RuleError::Invalid(
                 "Only talking to other sessions can include sessions without permission prompts."
@@ -991,7 +1027,7 @@ pub fn changed(
         }
         next.ungated = u;
     }
-    if let Some(s) = scope {
+    if let Some(s) = to.scope {
         let anchored = match s {
             RuleScope::Session => next.session.is_some(),
             RuleScope::Project => next.project.is_some(),
@@ -1021,7 +1057,7 @@ pub fn changed(
     // No patterns allow anything: from there every change narrows it.
     let wider_patterns = !r.patterns.is_empty()
         && (next.patterns.is_empty() || next.patterns.iter().any(|p| !r.patterns.contains(p)));
-    let wider_reach = next.ungated && !r.ungated;
+    let wider_reach = !includes(r, &next);
     Ok((next, wider_place || wider_patterns || wider_reach))
 }
 // ─────────────────────────────── the store ───────────────────────────────
@@ -1081,8 +1117,14 @@ fn readable(r: &Rule) -> bool {
     };
     let patterns_ok = clean_patterns(pattern_kind(r.kind, r.tool.as_deref()), &r.patterns)
         .is_ok_and(|c| c == r.patterns);
-    let ungated_ok = !r.ungated || r.kind == RuleKind::Sessions;
-    is_rule_id(&r.id) && anchored && kind_ok && patterns_ok && ungated_ok
+    let reach_ok = !(r.ungated || r.crossing) || r.kind == RuleKind::Sessions;
+    is_rule_id(&r.id) && anchored && kind_ok && patterns_ok && reach_ok
+}
+
+/// Whether `a` reaches at least the sessions `b` does: the ones without
+/// permission prompts, and the ones of the other assistant.
+fn includes(a: &Rule, b: &Rule) -> bool {
+    (a.ungated || !b.ungated) && (a.crossing || !b.crossing)
 }
 
 /// The two sessions of a rule between two sessions, in order (`None`: it is
@@ -1098,8 +1140,9 @@ fn between(r: &Rule) -> Option<Vec<&str>> {
     Some(ids)
 }
 
-/// Whether `a` and `b` name the same thing the same way (`ungated` aside):
-/// a rule between two sessions is the same from either of them.
+/// Whether `a` and `b` name the same thing the same way (whom they reach,
+/// [`includes`], aside): a rule between two sessions is the same from either
+/// of them.
 fn same_thing(a: &Rule, b: &Rule) -> bool {
     if a.kind != b.kind || a.tool != b.tool || a.machine != b.machine {
         return false;
@@ -1141,6 +1184,7 @@ fn import_run_grants(data_dir: &Path) -> Vec<Rule> {
             machine: Some(g.machine),
             machine_name: String::new(),
             ungated: false,
+            crossing: false,
             with_name: String::new(),
             created_at: g.created_at,
             created_by: g.created_by,
@@ -1268,12 +1312,19 @@ impl Rules {
     }
 
     /// Keeps `rule` — or the one there already naming the same thing, the
-    /// same way (made `ungated` when `rule` is). The one kept.
+    /// same way, reaching as far or (from now on) as far as `rule`. The one
+    /// kept. Two that reach in different directions both stay: one that did
+    /// both would allow what nobody allowed.
     pub fn add(&self, rule: Rule) -> Rule {
         let mut k = self.lock();
-        if let Some(at) = k.rules.iter().position(|r| same_thing(r, &rule)) {
-            if rule.ungated && !k.rules[at].ungated {
-                k.rules[at].ungated = true;
+        let same = k
+            .rules
+            .iter()
+            .position(|r| same_thing(r, &rule) && (includes(r, &rule) || includes(&rule, r)));
+        if let Some(at) = same {
+            if !includes(&k.rules[at], &rule) {
+                k.rules[at].ungated = rule.ungated;
+                k.rules[at].crossing = rule.crossing;
                 let out = k.rules[at].clone();
                 self.save(&k);
                 return out;
@@ -1297,26 +1348,21 @@ impl Rules {
         rule
     }
 
-    /// Changes a rule's patterns, scope and `ungated` ([`changed`]). The
-    /// rule as it is now, and whether it allows more than before.
-    pub fn update(
-        &self,
-        id: &str,
-        patterns: Option<&[String]>,
-        scope: Option<RuleScope>,
-        ungated: Option<bool>,
-    ) -> Result<(Rule, bool), RuleError> {
+    /// Changes a rule ([`changed`]). The rule as it is now, and whether it
+    /// allows more than before.
+    pub fn update(&self, id: &str, to: Change) -> Result<(Rule, bool), RuleError> {
         let mut k = self.lock();
         let r = k
             .rules
             .iter_mut()
             .find(|r| r.id == id)
             .ok_or(RuleError::NotFound)?;
-        let (next, widened) = changed(r, patterns, scope, ungated)?;
+        let (next, widened) = changed(r, to)?;
         *r = next.clone();
         self.save(&k);
         Ok((next, widened))
     }
+
     /// Removes one: it, when it was there.
     pub fn remove(&self, id: &str) -> Option<Rule> {
         let mut k = self.lock();
@@ -1349,6 +1395,7 @@ pub fn view(state: &crate::state::AppState, r: &Rule) -> Value {
         "machine": r.machine,
         "machineName": (!machine_name.is_empty()).then_some(machine_name),
         "ungated": r.ungated.then_some(true),
+        "crossing": r.crossing.then_some(true),
         "withName": (!r.with_name.is_empty()).then_some(&r.with_name),
         "createdAt": r.created_at,
         "createdBy": r.created_by,
@@ -1368,6 +1415,7 @@ pub fn audit_detail(r: &Rule) -> Value {
         "project": r.project_name,
         "machine": r.machine,
         "ungated": r.ungated,
+        "crossing": r.crossing,
         "patterns": r.patterns.len(),
         "patternsSha256": r.patterns.iter().map(|p| crate::machines::work::command_sha256(p)).collect::<Vec<_>>(),
     })

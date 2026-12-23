@@ -6,7 +6,9 @@
 // every session here (also Settings › Sessions working together), or
 // between two sessions, both ways. Anything else, and anything dangerous,
 // still asks — but talking to sessions that run without permission prompts,
-// which a permission that says so (`ungated`) covers. The words for them
+// which a permission that says so (`ungated`) covers. What goes between
+// Claude and ChatGPT asks too, unless one says that (`crossing`): the other
+// one's company then sees it. The words for them
 // live here, shared by the card, the Permissions page, its sheet and
 // Settings.
 
@@ -34,6 +36,8 @@ export interface PermissionRule {
   /** Talking to other sessions: also sessions that run without permission
    * prompts (dangerous). */
   ungated?: boolean;
+  /** Talking to other sessions: also between Claude and ChatGPT. */
+  crossing?: boolean;
   /** Between two sessions: the other one's name (its id is the pattern). */
   withName?: string;
   /** Epoch ms. */
@@ -57,8 +61,10 @@ export interface PermissionRulePatch {
   patterns?: string[];
   scope?: GrantScope;
   /** Talking to other sessions: also sessions that run without permission
-   * prompts (saying so needs the dangerous right). */
+   * prompts, or also between Claude and ChatGPT (saying either needs the
+   * dangerous right). */
   ungated?: boolean;
+  crossing?: boolean;
 }
 
 /** `POST /api/permissions`: every session here may talk to the others
@@ -67,6 +73,7 @@ export interface SessionsEverywhere {
   kind: 'sessions';
   scope: 'computer';
   ungated?: boolean;
+  crossing?: boolean;
 }
 
 /** `{t:'permissions'}`: they changed — refetch. */
@@ -147,6 +154,7 @@ export function normalizeRule(v: unknown): PermissionRule | null {
     if (s) rule[key] = s;
   }
   if (o['ungated'] === true) rule.ungated = true;
+  if (o['crossing'] === true) rule.crossing = true;
   const usedAt = num(o['usedAt']);
   if (usedAt) rule.usedAt = usedAt;
   return rule;
@@ -297,6 +305,12 @@ export function ungatedText(): string {
   return tr('Includes sessions that run without permission prompts.');
 }
 
+/** What remembering covers beyond the rest: words that go from Claude to
+ * ChatGPT, or back. */
+export function crossingText(): string {
+  return tr('Includes what goes between Claude and ChatGPT.');
+}
+
 /** The heading over the pattern rows. */
 export function patternsHeading(kind: PatternKind): string {
   switch (kind) {
@@ -399,10 +413,13 @@ export function quickChoices(offer: GrantOffer, host: string | null = null): Qui
   const choices = scopes.map((scope) => ({ key: scope, ...scopeChoice(offer, scope, host) }));
   if (offer.kind !== 'sessions') return choices;
   // Talking to sessions: *with this session only* first (both ways), and
-  // what each covers when sessions without permission prompts are in it.
+  // what each covers when the other assistant's sessions, or ones without
+  // permission prompts, are in it.
   const ungated = (c: QuickChoice, yes: boolean): QuickChoice =>
     yes ? { ...c, ungated: true, hint: `${c.hint} ${ungatedText()}` } : c;
-  const out = choices.map((c) => ungated(c, !!offer.ungated));
+  const crossing = (c: QuickChoice): QuickChoice =>
+    offer.crossing ? { ...c, hint: `${c.hint} ${crossingText()}` } : c;
+  const out = choices.map((c) => ungated(crossing(c), !!offer.ungated));
   const w = offer.with;
   if (w) {
     out.unshift(

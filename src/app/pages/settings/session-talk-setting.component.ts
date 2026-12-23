@@ -10,6 +10,7 @@ import { RouterLink } from '@angular/router';
 
 import { describeError } from '../../core/api.service';
 import { AuthService } from '../../core/auth.service';
+import { ChatGptService } from '../../core/chatgpt.service';
 import { computerNoun, tr } from '../../core/i18n/i18n';
 import { TPipe } from '../../core/i18n/t.pipe';
 import { NoticeService } from '../../core/notice.service';
@@ -28,8 +29,10 @@ import { relativeTime } from '../../shared/util';
  * each other without a card. The switch is this computer's permission for
  * talking to other sessions from every session (`POST /api/permissions`;
  * off removes it), and its second line says whether sessions that run
- * without permission prompts are in it (`ungated`, dangerous). Turning
- * either on needs the dangerous right — this computer, or a device allowed
+ * without permission prompts are in it (`ungated`, dangerous). With ChatGPT
+ * turned on here, a third says whether what goes between Claude and ChatGPT
+ * is (`crossing`: the other one's company then sees it). Turning any of
+ * them on needs the dangerous right — this computer, or a device allowed
  * dangerous actions; turning them off is anyone's who may manage data.
  * Below, the ones kept with *Allow for…* on a card (a session, a project,
  * two sessions both ways), each with *Remove*. Each computer keeps its own.
@@ -72,6 +75,24 @@ import { relativeTime } from '../../shared/util';
           }}</span>
         </span>
       </label>
+      @if (withChatGpt()) {
+        <label class="switch list-row" [class.off]="!everywhere()">
+          <input
+            type="checkbox"
+            data-switch="crossing"
+            [checked]="!!everywhere()?.crossing"
+            [disabled]="busy() || !everywhere() || (!everywhere()?.crossing && !canDangerous())"
+            (change)="setCrossing($any($event.target))"
+          />
+          <span class="switch-text">
+            <span>{{ 'Also between Claude and ChatGPT' | t }}</span>
+            <span class="muted small">{{
+              'What Claude’s sessions say then goes to OpenAI, and what ChatGPT says goes to Anthropic. Off, each of those still asks.'
+                | t
+            }}</span>
+          </span>
+        </label>
+      }
     </div>
     @if (!canDangerous()) {
       <p class="muted small note">
@@ -103,6 +124,9 @@ import { relativeTime } from '../../shared/util';
                 }}<span class="badge ungated">{{
                   'Also sessions without permission prompts' | t
                 }}</span>
+              }
+              @if (r.crossing) {
+                {{ ' ' }}<span class="badge">{{ 'Claude and ChatGPT' | t }}</span>
               }
             </span>
             <span class="muted small">{{ meta(r) }}</span>
@@ -180,15 +204,23 @@ export class SessionTalkSettingComponent {
   protected readonly permissions = inject(PermissionRulesService);
   private readonly auth = inject(AuthService);
   private readonly notices = inject(NoticeService);
+  private readonly chatgpt = inject(ChatGptService);
 
   protected readonly computer = computerNoun;
   protected readonly canDangerous = this.auth.canDangerous;
   protected readonly busy = signal(false);
   protected readonly error = signal('');
 
-  /** The permission the switch stands for: every session here. */
-  protected readonly everywhere = computed(
-    () => this.permissions.rules().find(isSessionsEverywhere) ?? null,
+  /** The permission the switch stands for: every session here (the one
+   * that reaches furthest, when cards made several). */
+  protected readonly everywhere = computed(() => {
+    const reach = (r: PermissionRule) => Number(!!r.ungated) + Number(!!r.crossing);
+    const all = this.permissions.rules().filter(isSessionsEverywhere);
+    return all.sort((a, b) => reach(b) - reach(a) || a.createdAt - b.createdAt)[0] ?? null;
+  });
+  /** ChatGPT is used here, or the permission speaks of it. */
+  protected readonly withChatGpt = computed(
+    () => !!this.chatgpt.view()?.enabled || !!this.everywhere()?.crossing,
   );
   /** The others for talking to sessions, kept from cards: two sessions
    * first, then sessions, then projects. */
@@ -203,6 +235,7 @@ export class SessionTalkSettingComponent {
 
   constructor() {
     inject(DestroyRef).onDestroy(this.permissions.watch());
+    this.chatgpt.ensureLoaded();
   }
 
   /** Who talks: "From the session docs", "From shop". */
@@ -242,6 +275,22 @@ export class SessionTalkSettingComponent {
       }
     });
     input.checked = !!this.everywhere();
+  }
+
+  /** What goes between Claude and ChatGPT in it, or not. */
+  protected async setCrossing(input: HTMLInputElement): Promise<void> {
+    const r = this.everywhere();
+    const crossing = input.checked;
+    if (!r) return;
+    await this.run(async () => {
+      await this.permissions.update(r.id, { crossing });
+      this.notices.success(
+        crossing
+          ? tr('Claude and ChatGPT talk to each other without asking now.')
+          : tr('What goes between Claude and ChatGPT asks again.'),
+      );
+    });
+    input.checked = !!this.everywhere()?.crossing;
   }
 
   /** Sessions without permission prompts in it, or not. */

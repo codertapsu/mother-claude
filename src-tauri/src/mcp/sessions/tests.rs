@@ -533,7 +533,11 @@ fn between_claude_and_chatgpt_the_card_says_whose_words_go_where() {
             ..send_card(me, t, None)
         };
         let item = approve::item(&c);
-        (item.title, item.detail.unwrap(), item.grant.is_some())
+        (
+            item.title,
+            item.detail.unwrap(),
+            item.grant.unwrap().crossing,
+        )
     };
     let to_openai = "It goes to ChatGPT (OpenAI). “Docs writer” ";
     let said = "What Claude says there goes to ChatGPT (OpenAI). “Launch post” ";
@@ -582,14 +586,14 @@ fn between_claude_and_chatgpt_the_card_says_whose_words_go_where() {
             back,
         ),
     ] {
-        let (says, more, offers) = card(me, t, action);
+        let (says, more, crossing) = card(me, t, action);
         assert_eq!(says, title);
         assert!(more.starts_with(detail), "{more}");
-        assert!(!offers, "asked each time");
+        assert!(crossing, "remembered saying so");
     }
     // Two of one kind: as ever.
-    let (_, detail, offers) = card(&gpt, &post, Action::Send);
-    assert!(detail.starts_with("“Launch post” sends: ") && offers);
+    let (_, detail, crossing) = card(&gpt, &post, Action::Send);
+    assert!(detail.starts_with("“Launch post” sends: ") && !crossing);
 
     // The list is asked about for ChatGPT only (the tool), and says why.
     let c = Card::list(&gpt);
@@ -603,17 +607,18 @@ fn between_claude_and_chatgpt_the_card_says_whose_words_go_where() {
 }
 
 #[tokio::test]
-async fn a_permission_for_sessions_leaves_what_crosses_to_a_card() {
+async fn a_permission_covers_what_crosses_only_when_it_says_so() {
     let st = state();
-    st.rules
-        .add(crate::pending::rules::sessions_everywhere(true, "Mac"));
+    st.rules.add(crate::pending::rules::sessions_everywhere(
+        true, false, "Mac",
+    ));
     let m = me();
     let t = Target {
         assistant: Some(Assistant::ChatGpt),
         ..target(OTHER, Place::Here, true, 0)
     };
     let task = {
-        let (st, m) = (st.clone(), m.clone());
+        let (st, m, t) = (st.clone(), m.clone(), t.clone());
         tokio::spawn(async move { approve::approve(&st, send_card(&m, &t, None)).await })
     };
     let card = waiting_card(&st).await;
@@ -621,11 +626,26 @@ async fn a_permission_for_sessions_leaves_what_crosses_to_a_card() {
     let rule = st.rules.list().0[0].clone();
     pending::settle_covered(&st, &rule).await;
     assert_eq!(waiting_card(&st).await.id, card.id);
-    pending::respond(&st, ME, &card.id, Decision::allow(), &desktop())
+    // Remembered for this session: said on the permission, and the next one
+    // asks nothing.
+    pending::respond(
+        &st,
+        ME,
+        &card.id,
+        remember(RuleScope::Session, &[]),
+        &desktop(),
+    )
+    .await
+    .unwrap();
+    assert!(task.await.unwrap().unwrap().rule.is_none());
+    let allowed = approve::approve(&st, send_card(&m, &t, None))
         .await
         .unwrap();
-    assert!(task.await.unwrap().unwrap().rule.is_none());
-    // Between two of Claude's it answers, as ever.
+    assert!(allowed
+        .by
+        .unwrap()
+        .ends_with("from this session, also between Claude and ChatGPT)"));
+    // Between two of Claude's any of them answers, as ever.
     let t = target(OTHER, Place::Here, true, 0);
     let allowed = approve::approve(&st, send_card(&m, &t, None)).await;
     assert!(allowed.unwrap().rule.is_some());
@@ -728,8 +748,9 @@ async fn a_card_for_a_session_without_prompts_is_remembered_saying_so() {
     let bypass = || Some("“Video dubbing” runs without permission prompts".to_string());
 
     // A plain permission does not cover it.
-    st.rules
-        .add(crate::pending::rules::sessions_everywhere(false, "Mac"));
+    st.rules.add(crate::pending::rules::sessions_everywhere(
+        false, false, "Mac",
+    ));
     let task = {
         let (st, m, t) = (st.clone(), m.clone(), t.clone());
         tokio::spawn(async move { approve::approve(&st, send_card(&m, &t, bypass())).await })
