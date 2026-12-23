@@ -1,7 +1,7 @@
 # Teams 4: one application, several teams, every system
 
-**Status: approved on 2026-12-23, grounded in v0.21.0 (main at `03e97797`), and built: M0 to M5
-are on main. The release, v0.22.0, and the end-to-end runs are still to come: the
+**Status: approved on 2026-12-23, grounded in v0.21.0 (main at `03e97797`), built, and released
+as v0.22.0 on the same day. The end-to-end runs with real sessions are still to come: the
 [Progress](#progress) section says where they stand.** This is the plan the work followed.
 Where the implementation had to depart from it, the departure and its reason were written
 under [Changes to this plan](#changes-to-this-plan) in the same commit. What ships is
@@ -515,7 +515,7 @@ that turned into several commits, or was done differently, says so here and unde
 ### The release
 
 - [x] The Windows suite on the Windows desktop (2026-12-23; the five suites that start the Unix fake CLI run on the Mac only)
-- [ ] Released on both computers: v0.22.0
+- [x] Released on both computers: v0.22.0 (2026-12-23)
 - [ ] End to end, M1 to M4
 
 ## Changes to this plan
