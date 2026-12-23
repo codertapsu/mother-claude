@@ -293,13 +293,16 @@ pub(super) fn forget_worktree(op: &GitOp, top: &Path, folder: &Path) -> Result<(
         .raw()?;
     for field in listed.split(|b| *b == 0) {
         let line = String::from_utf8_lossy(field);
-        let Some(at) = line.strip_prefix("worktree ").map(native) else {
+        let Some(named) = line.strip_prefix("worktree ") else {
             continue;
         };
+        let at = native(named);
         if (at == real || at == folder) && !at.exists() {
+            // By the name git has for it: with the folders above it gone as
+            // well, it knows no other (on Windows, not even that name with
+            // backslashes).
             op.cmd(top)
-                .args(["worktree", "remove", "--force", "--force"])
-                .arg(&at)
+                .args(["worktree", "remove", "--force", "--force", named])
                 .raw()?;
         }
     }
