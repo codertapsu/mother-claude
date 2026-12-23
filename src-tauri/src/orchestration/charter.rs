@@ -1379,19 +1379,28 @@ impl Charter<'_> {
             }
             false => "in the same stages".to_string(),
         };
+        // (A goal of the team it works for needs no verdict of the user's.)
+        let users = match self.team.answered_by() {
+            Some(_) => "your user's, for a goal they gave you themselves",
+            None => "your user's",
+        };
+        let last = match self.team.answered_by() {
+            Some(_) => ", your user's last for a goal they gave you themselves",
+            None => ", your user's last",
+        };
         let (whose, approved) = match (t.stages().is_empty(), t.finish_by_user()) {
             _ if stages.iter().all(|s| self.by_lead(s)) => {
                 (format!("which is yours: {verdict}"), "you approve it")
             }
             (true, true) if mine => (
-                format!("yours ({verdict}), then your user's"),
+                format!("yours ({verdict}), then {users}"),
                 "they approve it",
             ),
-            (true, _) => ("which is your user's".to_string(), "they approve it"),
+            (true, _) => (format!("which is {users}"), "they approve it"),
             (false, user) => (
                 format!(
                     "{named}{}{}",
-                    if user { ", your user's last" } else { "" },
+                    if user { last } else { "" },
                     if mine {
                         format!(": at yours, {verdict}")
                     } else {

@@ -357,6 +357,10 @@ pub struct ReviewRule {
     /// The user gives a goal's final review its last verdict
     /// (`approvals.finish`).
     pub finish_by_user: bool,
+    /// The team this one works for, while its lead answers for the goals it
+    /// gave (`links::Plans::Lead`): theirs need no last verdict of the
+    /// user's, who gives the one on the whole application.
+    pub leading: Option<String>,
 }
 
 impl ReviewRule {
@@ -479,13 +483,24 @@ impl ReviewRule {
         out
     }
 
-    /// [`Self::final_stages`] for `goal`: one that is the task of the team
-    /// this one works for, in a repository of its own, ends with that
-    /// team's lead ([`Reviewer::Leading`]). (In a copy of the leading
-    /// team's project the work is handed over, and reviewed there.)
+    /// [`Self::final_stages`] for `goal`. One that is the task of the team
+    /// this one works for goes without the user's last verdict while that
+    /// team's lead answers for it ([`Self::leading`]), and in a repository
+    /// of its own ends with that lead's ([`Reviewer::Leading`]). (In a copy
+    /// of the leading team's project the work is handed over, and reviewed
+    /// there.)
     pub fn final_stages_for(&self, goal: &Goal) -> Vec<super::super::templates::Stage> {
-        let mut out = self.final_stages();
-        if goal.from.as_ref().is_some_and(|f| f.code.is_none()) {
+        let from = goal.from.as_ref();
+        let theirs = from.is_some_and(|f| self.leading.as_ref() == Some(&f.team));
+        let mut out = match self.finish_by_user && theirs {
+            true => Self {
+                finish_by_user: false,
+                ..self.clone()
+            }
+            .final_stages(),
+            false => self.final_stages(),
+        };
+        if from.is_some_and(|f| f.code.is_none()) {
             out.push(super::super::templates::Stage {
                 id: LEADING_STAGE.to_string(),
                 by: BY_LEADING.to_string(),

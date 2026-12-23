@@ -564,7 +564,14 @@ impl Team {
             max_rounds: self.template.max_rounds(),
             gate: self.gate_rule(),
             finish_by_user: self.template.finish_by_user(),
+            leading: self.answered_by().map(|l| l.team.clone()),
         }
+    }
+
+    /// The team it works for, while that team's lead answers for its goals.
+    pub fn answered_by(&self) -> Option<&super::links::LedBy> {
+        let by = self.led_by.as_ref();
+        by.filter(|l| l.plans == super::links::Plans::Lead)
     }
 
     /// The SHA-256 of what Mother Claude runs for it, as a person confirms

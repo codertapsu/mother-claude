@@ -1658,6 +1658,7 @@ mod tests {
             max_rounds: 1,
             gate: None,
             finish_by_user: false,
+            leading: None,
         };
         let scout = Actor::Session {
             session: "s-scout".into(),
@@ -2213,6 +2214,7 @@ mod tests {
             max_rounds: 0,
             gate: None,
             finish_by_user: true,
+            leading: None,
         };
         let user = Actor::User("Pixel".into());
         let scout = Actor::Session {

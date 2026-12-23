@@ -677,7 +677,10 @@ that team is the leading lead's to change: what the work is to do, it
 changes on its own task. `team_status {team}` shows it how the team stands.
 
 **Handing over.** That team does the goal as any of its own: its work, its
-checks, its final review. What comes of it depends on where it works:
+checks, its final review. Yours is not asked for there, whatever its template
+says (`approvals.finish`): you give the last verdict on the whole
+application, in the leading team — unless the link leaves its plans to you
+(`plans: user`). What comes of it depends on where it works:
 
 * **In a copy** the finish step is always the hand-over (`handOver`),
   whatever its template says. Its lead closes the goal with a report, and

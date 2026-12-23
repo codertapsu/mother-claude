@@ -6840,7 +6840,8 @@ async fn a_team_with_a_repository_of_its_own_is_reviewed_there() {
     std::fs::create_dir_all(pay_dir.join(".git")).unwrap();
     repository(&pay_dir);
     std::fs::create_dir_all(pay_dir.join("src/pay")).unwrap();
-    let review = json!({ "integration": { "review": true } });
+    // (Its user gives the last verdict on its own goals: not on this one.)
+    let review = json!({ "integration": { "review": true }, "approvals": { "finish": "user" } });
     let (shop, pay) = linked_teams(&f, &pay_dir, review).await;
     f.st.mcp.set_enabled(true).unwrap();
     launcher::tick(&f.st).await;

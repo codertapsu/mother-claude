@@ -1093,3 +1093,41 @@ fn a_stage_for_final_reviews_takes_the_goal_and_never_a_task() {
     assert_eq!(b.get(1).unwrap().status, TaskStatus::Done);
     assert_eq!(rule.final_stages().len(), 3);
 }
+
+/// The user gives the last verdict on the whole application, not on what a
+/// team that works for another does of it — unless that team asks them.
+#[test]
+fn a_goal_another_team_gave_needs_no_last_verdict_of_the_users() {
+    let mut rule = staged(&[("check", "checker"), ("final", "lead")]);
+    rule.finish_by_user = true;
+    let of = |rule: &ReviewRule, from: Option<GoalFrom>| -> Vec<String> {
+        let goal = Goal {
+            from,
+            ..Default::default()
+        };
+        let stages = rule.final_stages_for(&goal).into_iter();
+        stages.map(|s| s.id).collect()
+    };
+    let from = |team: &str, code: Option<&str>| {
+        Some(GoalFrom {
+            team: team.into(),
+            code: code.map(str::to_string),
+            ..Default::default()
+        })
+    };
+    let copy = from("tm_shop", Some("c0de"));
+    // That team asks the user (`plans: user`), or works for none.
+    assert_eq!(of(&rule, copy.clone()), ["check", "final", "user"]);
+    rule.leading = Some("tm_shop".into());
+    assert_eq!(of(&rule, copy), ["check", "final"]);
+    assert_eq!(
+        of(&rule, from("tm_shop", None)),
+        ["check", "final", "leading team"]
+    );
+    // One the user gave it, or a team it worked for before.
+    assert_eq!(of(&rule, None), ["check", "final", "user"]);
+    assert_eq!(
+        of(&rule, from("tm_old", Some("c0de"))),
+        ["check", "final", "user"]
+    );
+}

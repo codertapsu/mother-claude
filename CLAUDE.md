@@ -268,7 +268,9 @@ moves them, one board at a time and by what both say now, never by what
 happened: every step may be taken again. That goal's plan and questions are
 the leading lead's to answer (`links::answer`, `Actor::Leading`, `team_goal
 {team, id}`), or the user's once that lead passes them on (`Goal.for_user`)
-or the link says so (`plans: user`); never its own lead's. **Its work is
+or the link says so (`plans: user`); never its own lead's. Nor does it wait
+for the user's last verdict there (`ReviewRule.leading`): theirs is the one
+on the whole application. **Its work is
 handed over** once that goal is done there, once for each time it ends
 (`ForTeam.taken_at`): from a copy the approved commit comes here as a branch
 (`mother-claude/<team>-<task>`, `links::land`; never one somebody has
