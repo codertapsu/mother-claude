@@ -441,7 +441,8 @@ before its final review's task opens (`GoalReview.gate`,
 worktree of the home repository at the team's branch
 (`code::reset_work_tree`: the user's checkout never touched, the files
 git ignores kept, unregistered when the team goes); a pass opens the
-review, a failure asks the lead for fix tasks (never its to overrule), a
+review, a failure asks the lead for fix tasks (the user's alone to
+overrule), a
 cancel lets the review go on without it. It may bring back files its
 command made, such as an installer (`Check.artifacts`, confirmed with the
 command; `gate::packages`, `Goal.packages`): only what that run made, never

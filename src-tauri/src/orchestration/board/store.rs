@@ -50,8 +50,9 @@ impl BoardStore {
         f(self.load(&mut map, project))
     }
 
-    /// Change a project's board; written when `f` succeeds. A failed write
-    /// is logged (the change stays in memory and goes out with the next).
+    /// Change a project's board; written when `f` succeeds, and left as it
+    /// was when it does not, however far `f` came. A failed write is logged
+    /// (the change stays in memory and goes out with the next).
     pub fn mutate<R, E>(
         &self,
         project: &str,
@@ -59,7 +60,7 @@ impl BoardStore {
     ) -> Result<R, E> {
         let mut map = self.lock();
         let board = self.load(&mut map, project);
-        let out = f(board)?;
+        let out = whole(board, f)?;
         self.save(project, board);
         Ok(out)
     }
@@ -75,7 +76,7 @@ impl BoardStore {
     ) -> Result<(R, Vec<Change>), E> {
         let mut map = self.lock();
         let board = self.load(&mut map, project);
-        let out = f(board)?;
+        let out = whole(board, f)?;
         let settled = board.settle(crate::claude::registry::now_ms());
         self.save(project, board);
         Ok((out, settled))
@@ -100,4 +101,14 @@ impl BoardStore {
             }
         }
     }
+}
+
+/// `f`'s change to `board`, whole or not at all.
+fn whole<R, E>(board: &mut Board, f: impl FnOnce(&mut Board) -> Result<R, E>) -> Result<R, E> {
+    let before = board.clone();
+    let out = f(board);
+    if out.is_err() {
+        *board = before;
+    }
+    out
 }

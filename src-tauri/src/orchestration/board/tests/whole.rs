@@ -229,6 +229,21 @@ fn a_failure_on_the_whole_change_asks_the_lead_for_the_fixes() {
         .review_goal(1, verdict("approve"), &user(), &rule, None, 9)
         .unwrap();
     assert_eq!(c.goal.review.as_ref().unwrap().at.stage, "final");
+    // Nor the leading lead's, whose stage the checks come before, whatever
+    // it asked for in a round of its own.
+    let mut theirs = b.clone();
+    let review = theirs.goal_mut(1).unwrap().review.as_mut().unwrap();
+    review.at.reviewer = Reviewer::Leading;
+    let shop = Actor::Leading("shop".into());
+    let e = theirs
+        .review_goal(1, verdict("approve"), &shop, &rule, None, 9)
+        .unwrap_err();
+    assert_eq!(e.code(), "denied");
+    assert!(
+        e.to_string().contains("its lead writes the fix tasks")
+            && e.to_string().contains("Only your user can accept"),
+        "{e}"
+    );
     // Nothing is due until the fixes have ended; then a round runs the
     // checks again — those for the files the whole change touched.
     assert!(b.final_reviews_due(&rule).is_empty());

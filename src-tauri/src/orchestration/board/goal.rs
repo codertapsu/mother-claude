@@ -1004,8 +1004,9 @@ impl Board {
         let leading = matches!(actor, Actor::Leading(_));
         let st = review.at.clone();
         // Who asked for changes may accept the change as it is after all;
-        // the user always may.
-        let may_accept = user || leading && st.reviewer == Reviewer::Leading;
+        // the user always may, and only they once its checks failed.
+        let asked = leading && st.reviewer == Reviewer::Leading;
+        let may_accept = user || asked && !review.checks_failed();
         let child = st
             .child
             .and_then(|c| self.get(c))
@@ -1019,6 +1020,19 @@ impl Board {
                     "Goal {g}'s final review approved it already: its finish step is the \
                      lead's, then team_goal {{\"id\": {g}, \"status\": \"done\", \"report\": …}}."
                 )))
+            }
+            // A failing check is nobody's but the user's to overrule.
+            FinalState::Changes if review.checks_failed() && !user => {
+                let fix = match lead {
+                    true => format!("write the fix tasks it needs (task_create with goalId {g})"),
+                    false => "its lead writes the fix tasks it needs".to_string(),
+                };
+                return Err(BoardError::Denied(format!(
+                    "The checks failed on goal {g}'s whole change: {fix}; once they have ended, \
+                     the checks run again, then its final review at stage {}. Only your user can \
+                     accept the change as it is.",
+                    st.stage
+                )));
             }
             FinalState::Changes if !lead && !may_accept => {
                 return Err(BoardError::Denied(format!(
@@ -1052,16 +1066,6 @@ impl Board {
                         st.stage
                     )));
                 }
-            }
-            // A failing check is not the lead's to overrule.
-            FinalState::Changes if review.checks_failed() => {
-                return Err(BoardError::Denied(format!(
-                    "The checks failed on goal {g}'s whole change: write the fix tasks it needs \
-                     (task_create with goalId {g}); once they have ended, the checks run again, \
-                     then its final review at stage {}. Only your user can accept the change as \
-                     it is.",
-                    st.stage
-                )))
             }
             FinalState::Changes => {
                 if draft.verdict.trim() != "approve" || draft.ruling.is_none() {

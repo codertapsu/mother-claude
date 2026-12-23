@@ -189,6 +189,14 @@ impl Goal {
     pub fn asking_since(&self) -> Option<i64> {
         self.open_questions().map(|q| q.asked_at).min()
     }
+
+    /// Once nothing of it waits for an answer, what it asks for next is its
+    /// leading lead's again ([`Self::for_user`]).
+    fn nothing_waits(&mut self) {
+        if self.asked_at.is_none() && self.asking_since().is_none() {
+            self.for_user = false;
+        }
+    }
 }
 
 impl Board {
@@ -307,6 +315,7 @@ impl Board {
                 kinds.push(GoalChangeKind::Unasked);
             }
         }
+        goal.nothing_waits();
         Ok(GoalChange {
             goal: goal.clone(),
             kinds,
@@ -397,9 +406,7 @@ impl Board {
             });
         }
         goal.log(now, &by, "answered", Some(questions_named(&[q])));
-        if goal.asked_at.is_none() && goal.asking_since().is_none() {
-            goal.for_user = false;
-        }
+        goal.nothing_waits();
         Ok(GoalChange {
             goal: goal.clone(),
             kinds: vec![GoalChangeKind::Answered],

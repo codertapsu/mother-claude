@@ -38,3 +38,23 @@ fn the_store_writes_privately_and_reads_tolerantly() {
     assert_eq!(board_key(r"C:\Work\App"), board_key("c:/work/app"));
     assert_ne!(board_key("/work/app"), board_key("/work/App"));
 }
+
+#[test]
+fn a_change_that_is_refused_part_way_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = BoardStore::new(Some(dir.path()));
+    let create = |b: &mut Board, title: &str| {
+        let made = b.create(draft(title, "frontend"), &lead(), &roles(), 1);
+        made.map(|_| ())
+    };
+    store.mutate("/p", |b| create(b, "A")).unwrap();
+    let before = store.read("/p", Board::clone);
+    let twice = |b: &mut Board| {
+        create(b, "B")?;
+        create(b, " ")
+    };
+    assert!(store.mutate("/p", twice).is_err());
+    assert_eq!(store.read("/p", Board::clone), before);
+    assert!(store.mutate_settled("/p", twice).is_err());
+    assert_eq!(store.read("/p", Board::clone), before);
+}

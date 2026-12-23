@@ -2110,9 +2110,9 @@ most six, in order): lint, tests, a build, each with its own result.
   * **A failure**, or a run out of time, asks for changes at the round's
     stage: the lead hears the command, the commit and the end of the
     output, and writes the fix tasks (`task_create` with the goal); once
-    they have ended the checks run again, then the review. The lead
-    cannot rule the failure away; only you may approve the change as it
-    is.
+    they have ended the checks run again, then the review. Neither the
+    lead nor, at its own stage, the lead of the team the goal is for can
+    rule the failure away; only you may approve the change as it is.
   * **Cancelled** (`DELETE /api/teams/{id}/goals/{n}/gate`, the goal's
     sheet), or a run that could not start: the review goes on without it,
     and says so.

@@ -277,6 +277,28 @@ fn the_user_answers_and_the_lead_withdraws() {
 }
 
 #[test]
+fn what_was_passed_on_is_the_users_until_nothing_of_it_waits() {
+    let shop = Actor::Leading("shop".into());
+    let ask = |b: &mut Board, now: i64| {
+        let one = vec![q("Which database?", &["Postgres", "SQLite"])];
+        b.ask_questions(1, one, vec![], &lead(), now).unwrap();
+        b.pass_on(1, &shop, now).unwrap();
+        assert!(b.goal(1).unwrap().for_user);
+    };
+    // Answered, or withdrawn: what comes next is not theirs by that.
+    let mut b = planning();
+    ask(&mut b, 2);
+    b.answer_question(1, 1, picked(&[1]), &user(), 3).unwrap();
+    assert!(!b.goal(1).unwrap().for_user);
+    ask(&mut b, 4);
+    let more = vec![q("And the cache?", &["None", "Redis"])];
+    b.ask_questions(1, more, vec![2], &lead(), 5).unwrap();
+    assert!(b.goal(1).unwrap().for_user, "one more waits with it");
+    b.ask_questions(1, vec![], vec![3], &lead(), 6).unwrap();
+    assert!(!b.goal(1).unwrap().for_user);
+}
+
+#[test]
 fn a_plan_waits_for_the_answers_to_its_questions() {
     let rule = GoalRule {
         by_user: true,
